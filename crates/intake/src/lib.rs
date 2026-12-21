@@ -1,1 +1,17 @@
-//! Stub; see docs/plan.md for the public API this crate must expose.
+//! Intake: source polling (Jira, GitHub, Slack), task briefs, finish actions,
+//! Obsidian export and token usage parsing.
+
+pub mod brief;
+pub mod error;
+pub mod finish;
+pub mod github;
+pub mod http;
+pub mod jira;
+pub mod obsidian;
+pub mod slack;
+pub mod source;
+pub mod usage;
+
+pub use error::IntakeError;
+pub use http::{FakeHttp, HttpClient, HttpRequest, HttpResponse, ReqwestClient, RetryPolicy};
+pub use source::{Source, Token};
