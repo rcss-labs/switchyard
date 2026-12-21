@@ -10,12 +10,9 @@ extension Extension {
     }
 }
 
-let installWarning = "Plugins can include hooks and MCP servers. Those run outside the agent's sandbox with your access, not the agent's. Only install plugins you trust."
 
 struct ExtensionsView: View {
     @Environment(AppStore.self) private var store
-    @State private var showInstall = false
-    @State private var showMarketplaces = false
 
     private var items: [Extension] {
         store.extensions.filter { store.extensionFilter.matches($0) && (store.searchText.isEmpty || $0.name.lowercased().contains(store.searchText.lowercased())) }
@@ -40,8 +37,8 @@ struct ExtensionsView: View {
                 }.frame(width: 130)
                 TextField("Filter", text: $store.extensionFilter.text).textFieldStyle(.roundedBorder).frame(maxWidth: 200)
                 Spacer()
-                Button("Marketplaces…") { showMarketplaces = true }
-                Button("Install…") { showInstall = true }.buttonStyle(SignalButtonStyle(compact: true))
+                Button("Marketplaces…") { store.showMarketplacesSheet = true }
+                Button("Install…") { store.showInstallSheet = true }.buttonStyle(SignalButtonStyle(compact: true))
             }
             .labelsHidden().controlSize(.small)
             .padding(.horizontal, 12).padding(.vertical, 6)
@@ -71,8 +68,8 @@ struct ExtensionsView: View {
             }
         }
         .navigationTitle("Skills & Plugins")
-        .sheet(isPresented: $showInstall) { InstallPluginSheet() }
-        .sheet(isPresented: $showMarketplaces) { MarketplacesSheet() }
+        .sheet(isPresented: $store.showInstallSheet) { InstallPluginSheet() }
+        .sheet(isPresented: $store.showMarketplacesSheet) { MarketplacesSheet() }
     }
 }
 
@@ -212,10 +209,12 @@ struct InstallPluginSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var agent: AgentKind?
     @State private var query = ""
-    @State private var chosen: AvailablePlugin?
     @State private var installing = false
+    @State private var available: [AvailablePlugin] = []
+    private var chosen: AvailablePlugin? { available.first { $0.id == store.installCandidateId } }
 
     var body: some View {
+        @Bindable var store = store
         VStack(alignment: .leading, spacing: 12) {
             Text("Install a plugin").font(.headline)
             HStack {
@@ -228,10 +227,11 @@ struct InstallPluginSheet: View {
             let client = store.client
             let a = agent, q = query
             Remote(id: "avail-\(a?.rawValue ?? "")-\(q)-\(store.extensions.count)", load: { try await client.availablePlugins(agent: a, query: q) }) { plugins in
+                let _ = DispatchQueue.main.async { if available != plugins { available = plugins } }
                 if plugins.isEmpty {
                     EmptyState(title: "No plugins found", symbol: "magnifyingglass", message: store.marketplaces.isEmpty ? "Add a marketplace first." : "Try another search.")
                 } else {
-                    List(plugins, selection: Binding(get: { chosen?.id }, set: { id in chosen = plugins.first { $0.id == id } })) { p in
+                    List(plugins, selection: $store.installCandidateId) { p in
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(p.name).fontWeight(.medium)
@@ -246,21 +246,26 @@ struct InstallPluginSheet: View {
                 }
             }
             .frame(height: 260)
-            if let chosen, !chosen.installed {
-                Label(installWarning, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(Brand.orangeText)
+            if let chosen, !chosen.installed, let warning = chosen.installWarning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(Brand.orangeText)
             }
             HStack {
                 Label("Installing needs Touch ID.", systemImage: "touchid").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button {
-                    guard let chosen else { return }
-                    Task { installing = true; if await store.installPlugin(chosen) { dismiss() }; installing = false }
+                    store.confirmInstall = true
                 } label: { HStack { if installing { ProgressView().controlSize(.small) }; Text("Install") } }
                 .buttonStyle(SignalButtonStyle()).disabled(chosen == nil || chosen?.installed == true || installing)
             }
         }
         .padding(20).frame(width: 640)
+        .confirmationDialog("Install \(chosen?.name ?? "plugin")?", isPresented: $store.confirmInstall, titleVisibility: .visible) {
+            Button("Install") {
+                guard let chosen else { return }
+                Task { installing = true; if await store.installPlugin(chosen) { store.installCandidateId = nil; dismiss() }; installing = false }
+            }
+        } message: { Text((chosen?.installWarning.map { $0 + " " } ?? "") + "Needs Touch ID.") }
     }
 }
 
