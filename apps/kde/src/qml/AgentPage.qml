@@ -66,6 +66,14 @@ Item {
                     text: page.agent.failureReason || ""
                 }
                 QQC2.Button {
+                    objectName: "failureDiscard"
+                    visible: page.agent.isScratch !== true // a scratch agent already has Finish & discard in the header
+                    text: "Discard"
+                    icon.name: "edit-delete"
+                    Layout.alignment: Qt.AlignTop
+                    onClicked: failedDiscard.open()
+                }
+                QQC2.Button {
                     id: failureRetry
                     objectName: "failureRetry"
                     text: "Retry"
@@ -134,4 +142,5 @@ Item {
             InfoTab { agent: page.agent }
         }
     }
+    DiscardDialog { id: failedDiscard; agent: page.agent }
 }

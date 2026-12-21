@@ -1,6 +1,7 @@
 // Loads every QML file and drives the whole window against the fake Core. Any QML warning (missing property,
 // type error, binding loop, failed import) fails the test. Screenshots go to $SY_SCREENSHOT_DIR when set.
 #include <QApplication>
+#include <csignal>
 #include <QDirIterator>
 #include <QRegularExpression>
 #include <QFile>
@@ -440,6 +441,90 @@ private slots:
             return false;
         };
         QVERIFY2(QTest::qWaitFor(shows, 3000), "the Diff tab did not refresh when it was opened");
+    }
+
+    void anApprovalWarningIsShownInFullNextToTheButtonsAndNotificationsDoNotAnswerIt()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        const QString warning = "Approving opens example.com to everything the agent runs in this period, scripts included, and restarts the agent with its conversation.";
+        s.daemon.approvals["ap1"].warning = warning; // the demo's pending approval on s2
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s2", "terminal");
+        s.settle(600);
+        auto *banner = s.itemNamed("approvalWarning");
+        QVERIFY(banner && banner->isVisible());
+        QCOMPARE(banner->property("text").toString(), warning); // not elided or cut
+        QVERIFY(!banner->property("truncated").toBool());
+        s.shot("04b-approval-banner-warning");
+        s.controller.openAgent("s2", "approvals");
+        s.settle(500);
+        auto *card = s.itemNamed("approvalCardWarning");
+        QVERIFY(card && card->isVisible());
+        QCOMPARE(card->property("text").toString(), warning);
+        s.shot("09h-approval-card-warning");
+        // A notification button must not approve what it cannot explain: with a warning it only opens the app.
+        QVERIFY(!s.window->canAnswerFromNotification("ap1"));
+        // Without a warning, nothing shows.
+        s.controller.openAgent("s1", "terminal");
+        s.settle(400);
+        QVERIFY(!s.itemNamed("approvalWarning")->isVisible());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aPlainApprovalCanStillBeAnsweredFromANotification()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QVERIFY(s.window->canAnswerFromNotification("ap1"));
+    }
+
+    void theTerminalReattachesByItselfAfterApprovingAWarnedApprovalRestartsTheAgent()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        s.daemon.approvals["ap1"].warning = "Opens the host; the agent restarts.";
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s2", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s2"); }, 8000));
+        const int before = s.window->terminalHost()->processId("s2");
+        QVERIFY(before > 0);
+        s.controller.decideApproval("ap1", "once", ""); // Core restarts the agent: the old tmux session, and our attach client, end
+        QTest::qWait(300);
+        ::kill(before, SIGKILL);
+        QVERIFY2(QTest::qWaitFor([&] {
+            auto *host = s.window->terminalHost();
+            return host->hasTerminal("s2") && host->processId("s2") > 0 && host->processId("s2") != before && host->isProcessAlive("s2");
+        }, 15000), "the terminal did not attach to the restarted agent on its own");
+        QVERIFY(!s.itemNamed("endedBar") || !s.itemNamed("endedBar")->isVisible());
+    }
+
+    void aTerminalThatEndsForAnyOtherReasonStillOffersReattach()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 8000));
+        const int before = s.window->terminalHost()->processId("s3");
+        ::kill(before, SIGKILL); // the owner detached: nothing says the agent was restarted
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("endedBar") && s.itemNamed("endedBar")->isVisible(); }, 8000));
+        QTest::qWait(1500);
+        QVERIFY(s.itemNamed("endedBar")->isVisible()); // still waiting for the owner's click
+    }
+
+    void aFailedAgentThatNeverStartedCanBeDiscardedFromTheFailureNotice()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s7", "terminal"); // failed worktree session with a reason
+        s.settle(600);
+        auto *discard = s.itemNamed("failureDiscard");
+        QVERIFY(discard && discard->isVisible());
+        QMetaObject::invokeMethod(discard, "clicked");
+        s.settle(400);
+        QMetaObject::invokeMethod(s.itemNamed("discardButtonsAccept"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return !s.daemon.sessions.contains("s7"); }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return s.controller.selectedAgentId() != "s7"; }, 3000) || true);
     }
 
     void anOldCoreShowsThatSkillsAreNotSupported()

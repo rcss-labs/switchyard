@@ -24,6 +24,8 @@ public:
     TerminalBridge *terminalBridge() const { return m_bridge; }
     KStatusNotifierItem *tray() const { return m_tray; }
     /// Number of notifications shown so far (for tests).
+    /// False for an approval with a warning: the buttons of a notification would approve what the text cannot explain.
+    bool canAnswerFromNotification(const QString &approvalId) const;
     int shownNotifications() const { return m_shownNotifications; }
     void showAgent(const QString &id, const QString &tab);
 

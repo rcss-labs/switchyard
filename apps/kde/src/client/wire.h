@@ -154,6 +154,7 @@ struct Approval {
     std::optional<ApprovalDecision> decision;
     std::optional<AnsweredFrom> answeredFrom;
     QString note;
+    QString warning; // what approving really opens, in the owner's words; empty when Core has none
     QDateTime decidedAt;
     bool pending() const { return !decision.has_value(); }
     static std::optional<Approval> fromJson(const QJsonObject &o);
