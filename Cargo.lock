@@ -1346,6 +1346,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "switchyard-extensions",
  "switchyard-intake",
  "switchyard-policies",
  "switchyard-proto",

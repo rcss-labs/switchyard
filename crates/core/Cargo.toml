@@ -28,6 +28,7 @@ switchyard-store.workspace = true
 switchyard-workspace.workspace = true
 switchyard-secrets.workspace = true
 switchyard-intake.workspace = true
+switchyard-extensions.workspace = true
 switchyard-runner = { path = "../runner" }
 async-trait = "0.1"
 libc = "0.2"

@@ -2,6 +2,7 @@
 //! secrets broker and intake. Split by concern; this file holds shared state and helpers.
 
 mod admin;
+mod ext;
 mod approvals;
 mod creds;
 mod hooks;
@@ -78,6 +79,7 @@ pub struct Engine {
     pub(crate) bus: EventBus,
     pub(crate) broker: Arc<Broker>,
     pub(crate) http: Arc<dyn HttpClient>,
+    pub(crate) extensions: Arc<switchyard_extensions::Extensions>,
     pub(crate) prices: PriceTable,
     pub(crate) links: OnceLock<Arc<HostLinks>>,
     /// Last hook event name per session, for state inference.
@@ -104,12 +106,17 @@ impl Engine {
         http: Arc<dyn HttpClient>,
         bus: EventBus,
     ) -> Arc<Engine> {
+        let extensions = Arc::new(switchyard_extensions::Extensions::new(
+            Arc::new(switchyard_extensions::SystemRunner),
+            cfg.home.clone(),
+        ));
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             cfg,
             store,
             bus,
             broker,
+            extensions,
             http,
             prices: PriceTable::builtin(),
             links: OnceLock::new(),
@@ -351,6 +358,26 @@ impl Api for Engine {
             Call::UsageSummary(p) => self.usage_summary(p.day.as_deref()),
             Call::ConnectorsList => self.connectors_list().await,
             Call::ConnectorsSetToken(p) => self.connectors_set_token(p).await,
+            Call::ExtensionsList(p) => self.extensions_list(p).await,
+            Call::ExtensionsGet(p) => self.extensions_call(move |x| x.get(&p.id)).await,
+            Call::ExtensionsSetEnabled(p) => {
+                self.extensions_change(move |x| x.set_enabled(&p.id, p.enabled)).await
+            }
+            Call::ExtensionsAvailable(p) => {
+                self.extensions_call(move |x| x.available(p.agent, p.query.as_deref())).await
+            }
+            Call::ExtensionsInstall(p) => {
+                self.extensions_change(move |x| x.install(p.agent, &p.name, &p.marketplace)).await
+            }
+            Call::ExtensionsUpdate(p) => self.extensions_change(move |x| x.update(&p.id)).await,
+            Call::ExtensionsRemove(p) => self.extensions_change(move |x| x.remove(&p.id)).await,
+            Call::MarketplacesList => self.extensions_call(|x| x.marketplaces()).await,
+            Call::MarketplacesAdd(p) => {
+                self.extensions_change(move |x| x.add_marketplace(p.agent, &p.source)).await
+            }
+            Call::MarketplacesRemove(p) => {
+                self.extensions_change(move |x| x.remove_marketplace(p.agent, &p.name)).await
+            }
             Call::SystemPing | Call::EventsSubscribe | Call::AdminUnlock => {
                 Err(internal("handled by the dispatcher"))
             }
