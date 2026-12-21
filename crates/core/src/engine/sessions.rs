@@ -996,7 +996,9 @@ impl Engine {
             return Err(conflict(reason));
         }
         to_value(&self.update_session(id, |s| {
-            s.state = SessionState::Running;
+            if s.state == SessionState::Failed {
+                s.state = SessionState::Running;
+            }
             s.failure_reason = None;
             s.ended_at = None;
             true
@@ -1488,13 +1490,24 @@ impl Engine {
         self.launch_agent(&session, &ws, &options)
             .await
             .map_err(Keep)?;
+        // A resumed conversation with no new prompt is waiting for the owner, not working.
+        let idle_after_resume = options.resume.is_some() && options.first_prompt.is_none();
+        if idle_after_resume {
+            self.last_events.lock().unwrap().remove(id);
+        }
         let _ = self.update_session(id, |s| {
-            if s.state == SessionState::Failed {
-                s.state = if plan_first_launch {
-                    SessionState::Planning
-                } else {
-                    SessionState::Running
-                };
+            let was_failed = s.state == SessionState::Failed;
+            if was_failed || s.state == SessionState::Running {
+                if idle_after_resume && !plan_first_launch {
+                    s.state = SessionState::WaitingOnMe;
+                    s.waiting_reason = Some(WaitingReason::Question);
+                } else if was_failed {
+                    s.state = if plan_first_launch {
+                        SessionState::Planning
+                    } else {
+                        SessionState::Running
+                    };
+                }
                 s.failure_reason = None;
                 s.ended_at = None;
                 return true;

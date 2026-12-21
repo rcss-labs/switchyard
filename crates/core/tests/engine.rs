@@ -1117,8 +1117,8 @@ async fn restart_recovers_live_sessions_resumes_lost_agents_and_fails_interrupte
     );
     let lost = rig.session(&lose_id).await;
     assert_eq!(
-        lost["state"], "running",
-        "an agent that lost its tmux session is resumed"
+        lost["state"], "waiting_on_me",
+        "an agent that lost its tmux session is resumed, and waits for input"
     );
     assert!(rig.screen_has(&Rig::tmux_name(&lose), "agent ready").await);
     let int = rig.session("interrupted").await;
@@ -1517,7 +1517,11 @@ async fn an_agent_whose_tmux_server_dies_is_resumed_with_the_same_conversation()
         "{argv}"
     );
     let after = rig.session(&id).await;
-    assert_eq!(after["state"], "running");
+    assert_eq!(
+        after["state"], "waiting_on_me",
+        "a resumed agent waits for input"
+    );
+    assert_eq!(after["waiting_reason"], "question");
     assert_eq!(after["conversation_id"], id.as_str());
     assert_eq!(after["path"], s["path"]);
     // Scrollback is saved privately and goes with the session.
@@ -1994,7 +1998,7 @@ async fn consent_to_repository_hooks_is_asked_for_and_ends_when_the_hooks_change
         json!({"id": id, "trust_project_hooks": true}),
     )
     .await;
-    rig.wait_state(&id, "running").await;
+    rig.wait_state(&id, "waiting_on_me").await;
 }
 
 #[tokio::test]

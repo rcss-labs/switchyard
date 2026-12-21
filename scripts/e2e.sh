@@ -212,7 +212,7 @@ kill "$core_pid"; wait "$core_pid" 2>/dev/null || true
 tmux -S "$work/data/tmux/server.sock" kill-server
 start_core
 wait_pane "$(target_of "$rid")" "(resumed $rid)"
-wait_state "$rid" running
+wait_state "$rid" waiting_on_me
 wait_pane "$(target_of "$pid")" "(resumed $pid)"
 plan_session="$(rpc sessions.get "{\"id\":\"$pid\"}")"
 [[ "$(field "$plan_session" 'x["waiting_reason"]')" == "plan_ready" ]] || fail "the plan is no longer waiting after a reboot"

@@ -13,11 +13,13 @@ settings=""
 prompt=""
 conv=""
 resumed=""
+name=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --settings) settings="$2"; shift 2 ;;
     --session-id) conv="$2"; shift 2 ;;
     --resume) conv="$2"; resumed=1; shift 2 ;;
+    -n|--name) name="$2"; shift 2 ;;
     --) prompt="${2:-}"; shift 2 || shift ;;
     *) shift ;;
   esac
@@ -40,6 +42,14 @@ print(shlex.join([h["command"]] + h.get("args", [])))
 # Like Claude, leave a transcript once there is a conversation.
 if [[ -n "$conv" ]]; then
   mkdir -p "$HOME/.claude/projects/fake" && echo '{}' > "$HOME/.claude/projects/fake/$conv.jsonl"
+fi
+# Like the real thing, a folder it has not met gets the trust dialog first (No preselected).
+if [[ ! -f .switchyard/trusted ]]; then
+  mkdir -p .switchyard
+  printf ' Accessing workspace:\n\n %s\n\n Quick safety check: Is this a project you created or one you trust?\n\n ❯ 1. No, exit\n   2. Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n' "$PWD"
+  IFS= read -r -n1 trust_key
+  [[ "$trust_key" == "2" ]] || exit 1
+  touch .switchyard/trusted
 fi
 echo "fake agent ready${resumed:+ (resumed $conv)}"
 
@@ -65,7 +75,8 @@ while IFS= read -r line; do
 import json, sys
 print(json.load(sys.stdin)["hookSpecificOutput"]["permissionDecision"])')"
       if [[ "$decision" == "ask" ]]; then
-        printf '\nBash command\n\n  %s\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No, and tell Claude what to do differently (esc)\n' "$command"
+        rule() { printf '%*s\n' 120 '' | tr ' ' "$1"; }
+        printf '\n%s\n Bash command\n\n   %s\n%s\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel\n%s %s ─\n' "$(rule ─)" "$command" "$(rule ╌)" "$(rule ─)" "$name"
         IFS= read -r -n1 key
         if [[ "$key" == "1" ]]; then decision=allow; else decision=deny; fi
         echo "key: $key"
