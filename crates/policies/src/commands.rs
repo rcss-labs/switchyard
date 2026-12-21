@@ -68,6 +68,27 @@ fn dispatch(e: &mut Engine, argv: &[Word], via: &Via) {
     }
     let name = basename(&first.text).to_string();
     let args = &argv[1..];
+    // commands that can put a repository, or a link to one, where there was none
+    if matches!(
+        name.as_str(),
+        "ln" | "cp"
+            | "mv"
+            | "rsync"
+            | "tar"
+            | "unzip"
+            | "ditto"
+            | "install"
+            | "cpio"
+            | "7z"
+            | "gunzip"
+            | "bsdtar"
+            | "pax"
+            | "scp"
+            | "curl"
+            | "wget"
+    ) {
+        e.layout_changed = true;
+    }
     if try_runner(e, &name, args, via) {
         return;
     }
@@ -1710,6 +1731,12 @@ fn git(e: &mut Engine, args: &[Word], detail: &str) {
         );
         return;
     }
+    if matches!(
+        sub,
+        "init" | "clone" | "worktree" | "submodule" | "bundle" | "checkout" | "restore"
+    ) {
+        e.layout_changed = true;
+    }
     if let Some(why) = git_runs_or_fetches_elsewhere(e, sub, rest) {
         e.ask(C::LocalCommands, &format!("{why}: {detail}"));
     }
@@ -1944,6 +1971,14 @@ fn push_remote(
     };
     if !e.roots.iter().any(|r| cwd.starts_with(r)) || own_checkout() != Some(true) {
         return unsure(e, "not the workspace's own checkout");
+    }
+    let at_root =
+        std::fs::canonicalize(cwd).ok() == std::fs::canonicalize(&e.ctx.workspace_root).ok();
+    if e.layout_changed && !at_root {
+        return unsure(
+            e,
+            "a repository may have been created, cloned or linked earlier in the command",
+        );
     }
     let Some(config) = git_config(cwd) else {
         return unsure(e, "git configuration unreadable");

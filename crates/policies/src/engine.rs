@@ -34,6 +34,8 @@ pub(crate) struct Engine<'a> {
     /// Something earlier in the script set, exported or unset a variable that later commands
     /// (git among them) may read.
     pub env_sticky: bool,
+    /// An earlier command may have created, cloned, moved or linked a repository or directory.
+    pub layout_changed: bool,
     /// Where the latest `cd` went, for the command that follows it on `&&` (it only runs if
     /// the `cd` worked, so it runs there and nowhere else).
     pub last_cd: Option<Vec<PathBuf>>,
@@ -136,6 +138,7 @@ impl<'a> Engine<'a> {
             head_unknown: false,
             env_now: false,
             env_sticky: false,
+            layout_changed: false,
             last_cd: None,
             cur_and_only: false,
             head_hints: Vec::new(),
