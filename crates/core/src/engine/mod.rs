@@ -20,9 +20,11 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use switchyard_intake::usage::PriceTable;
 use switchyard_intake::HttpClient;
+use switchyard_proto::SessionState;
 use switchyard_proto::{error_code, Event, PolicyProfile, RpcError, Session, Settings};
 use switchyard_runner::ops::{Backend, LocalBackend, RemoteBackend, Workspace};
 use switchyard_secrets::Broker;
@@ -62,6 +64,14 @@ pub(crate) fn store_err(e: StoreError) -> RpcError {
     }
 }
 
+/// An approved-once Codex call waiting for its single retry.
+pub(crate) struct Armed {
+    pub session_id: String,
+    pub capability: switchyard_proto::Capability,
+    pub detail: String,
+    pub expires: std::time::Instant,
+}
+
 pub struct Engine {
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
@@ -72,11 +82,13 @@ pub struct Engine {
     pub(crate) links: OnceLock<Arc<HostLinks>>,
     /// Last hook event name per session, for state inference.
     pub(crate) last_events: Mutex<HashMap<String, String>>,
-    /// Approved-once Codex calls waiting for their retry: (session id, capability, detail).
     /// What the agent's own prompt shows for a pending approval (the raw command, path or URL),
     /// which differs from the classifier's `detail`. Lost on restart; the detail is the fallback.
     pub(crate) screen_text: Mutex<HashMap<String, String>>,
-    pub(crate) armed: Mutex<Vec<(String, switchyard_proto::Capability, String)>>,
+    pub(crate) armed: Mutex<Vec<Armed>>,
+    pub(crate) dispatcher: OnceLock<Arc<crate::dispatch::Dispatcher>>,
+    /// Per-session agent sockets of local sessions.
+    pub(crate) agent_sockets: Mutex<HashMap<String, crate::server::AgentSocket>>,
     /// Serialises read-modify-write of session rows.
     pub(crate) session_lock: Mutex<()>,
     pub(crate) stop: watch::Sender<bool>,
@@ -103,6 +115,8 @@ impl Engine {
             links: OnceLock::new(),
             last_events: Mutex::new(HashMap::new()),
             armed: Mutex::new(Vec::new()),
+            dispatcher: OnceLock::new(),
+            agent_sockets: Mutex::new(HashMap::new()),
             screen_text: Mutex::new(HashMap::new()),
             session_lock: Mutex::new(()),
             stop: watch::channel(false).0,
@@ -113,6 +127,50 @@ impl Engine {
     /// Connects the host links (built from the server's dispatcher) to the engine.
     pub fn set_links(&self, links: Arc<HostLinks>) {
         let _ = self.links.set(links);
+    }
+
+    /// The server's dispatcher, which per-session agent sockets serve through.
+    pub fn set_dispatcher(&self, dispatcher: Arc<crate::dispatch::Dispatcher>) {
+        let _ = self.dispatcher.set(dispatcher);
+    }
+
+    /// Deterministic path, so a recovered session's socket reappears where its agent expects it.
+    pub(crate) fn agent_socket_path(&self, session_id: &str) -> PathBuf {
+        let short: String = session_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(16)
+            .collect();
+        self.cfg.agent_socket_dir.join(format!("{short}.sock"))
+    }
+
+    /// Starts (or keeps) the session's own socket and returns its path.
+    pub(crate) fn open_agent_socket(&self, session_id: &str) -> Result<PathBuf, String> {
+        use std::os::unix::fs::DirBuilderExt;
+        let path = self.agent_socket_path(session_id);
+        let mut sockets = self.agent_sockets.lock().unwrap();
+        if sockets.contains_key(session_id) {
+            return Ok(path);
+        }
+        let dispatcher = self
+            .dispatcher
+            .get()
+            .ok_or("the server is not running")?
+            .clone();
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.cfg.agent_socket_dir)
+            .map_err(|e| format!("cannot create the agent socket directory: {e}"))?;
+        let uid = switchyard_runner::secure_socket::current_uid();
+        let socket = crate::server::bind_agent_socket(&path, session_id, dispatcher, uid)
+            .map_err(|e| format!("cannot open the agent socket: {e}"))?;
+        sockets.insert(session_id.to_string(), socket);
+        Ok(path)
+    }
+
+    pub(crate) fn close_agent_socket(&self, session_id: &str) {
+        self.agent_sockets.lock().unwrap().remove(session_id);
     }
 
     pub(crate) fn arc(&self) -> Arc<Engine> {
@@ -176,6 +234,12 @@ impl Engine {
     }
 
     pub(crate) fn emit_session(&self, session: &Session) {
+        if matches!(
+            session.state,
+            SessionState::Done | SessionState::Failed | SessionState::Review
+        ) {
+            self.close_agent_socket(&session.id);
+        }
         self.bus.publish(&Event::SessionChanged(session.clone()));
     }
 
@@ -226,6 +290,7 @@ impl Engine {
 
     /// Stops background work. Running agents are left alone: they outlive Core by design.
     pub fn stop_background(&self) {
+        self.agent_sockets.lock().unwrap().clear();
         self.stop.send_replace(true);
         for task in self.tasks.lock().unwrap().drain(..) {
             task.abort();

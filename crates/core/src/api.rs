@@ -14,6 +14,8 @@ pub enum Scope {
     /// The Runner link of one remote host. Only hook and credential calls for that host's
     /// sessions are allowed.
     Host(String),
+    /// One local agent's own socket: hook and credential calls for that session only.
+    Session(String),
 }
 
 #[async_trait]

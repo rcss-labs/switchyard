@@ -100,6 +100,9 @@ fn config(root: &Path, server: &str) -> CoreConfig {
         claude_executable: Some(agent_script()),
         codex_executable: Some(agent_script()),
         user: "tester".into(),
+        agent_socket_dir: root.join("agents"),
+        prompt_wait: Duration::from_millis(1500),
+        once_retry_ttl: Duration::from_secs(2),
         monitor_interval: Duration::from_millis(150),
         usage_interval: Duration::from_secs(3600),
     }
@@ -139,6 +142,10 @@ async fn rig() -> Rig {
 }
 
 impl Rig {
+    fn tmux_server(&self) -> String {
+        self.cfg.tmux_server.clone()
+    }
+
     async fn ok(&mut self, id: u64, method: &str, params: Value) -> Value {
         let r = self.client.call(id, method, params).await;
         assert!(r.get("error").is_none(), "{method} failed: {r}");
@@ -1101,4 +1108,242 @@ async fn an_agent_that_exits_cleanly_is_done_and_one_that_crashes_is_failed() {
         .as_str()
         .unwrap()
         .contains("exited with code 3"));
+}
+
+fn socket_of(s: &Value) -> String {
+    Rig::file(s, "env.log")
+        .lines()
+        .find_map(|l| l.strip_prefix("SWITCHYARD_SOCKET="))
+        .expect("SWITCHYARD_SOCKET")
+        .to_string()
+}
+
+#[tokio::test]
+async fn each_agent_gets_its_own_socket_that_serves_only_its_own_hooks_and_credentials() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = rig().await;
+    let a = rig.scratch(json!({})).await;
+    let b = rig.scratch(json!({})).await;
+    assert!(rig.screen_has(&Rig::tmux_name(&a), "agent ready").await);
+    assert!(rig.screen_has(&Rig::tmux_name(&b), "agent ready").await);
+    let (sock_a, sock_b) = (socket_of(&a), socket_of(&b));
+    assert_ne!(sock_a, sock_b);
+    assert_ne!(Path::new(&sock_a), rig.cfg.socket_path);
+    assert!(
+        !sock_a.starts_with(&rig.cfg.data_dir.display().to_string()),
+        "outside Core's data directory"
+    );
+    assert_eq!(
+        std::fs::metadata(&sock_a).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(Path::new(&sock_a).parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    let (ida, idb) = (
+        a["id"].as_str().unwrap().to_string(),
+        b["id"].as_str().unwrap().to_string(),
+    );
+    let mut agent = Client::connect(Path::new(&sock_a)).await;
+    let ok = agent
+        .call(
+            1,
+            "hook.check",
+            json!({"session_id": ida, "tool_name": "Read", "tool_input": {"file_path": "x"}}),
+        )
+        .await;
+    assert_eq!(ok["result"]["mode"], "allow", "{ok}");
+    // Everything else is refused, whatever the parameters.
+    for (method, params) in [
+        ("admin.unlock", Value::Null),
+        (
+            "approvals.decide",
+            json!({"id": "x", "decision": "once", "answered_from": "app"}),
+        ),
+        ("sessions.list", Value::Null),
+        ("events.subscribe", Value::Null),
+        ("credentials.save", json!({})),
+    ] {
+        let r = agent.call(2, method, params).await;
+        assert_eq!(
+            r["error"]["code"],
+            error_code::POLICY_DENIED,
+            "{method}: {r}"
+        );
+    }
+    // Another session's id is refused like a missing one.
+    for method in ["hook.check", "hook.event", "creds.aws"] {
+        let params = match method {
+            "hook.check" => json!({"session_id": idb, "tool_name": "Read", "tool_input": {}}),
+            "hook.event" => json!({"session_id": idb, "event": "Stop"}),
+            _ => json!({"session_id": idb, "binding": "x"}),
+        };
+        let r = agent.call(3, method, params).await;
+        assert_eq!(r["error"]["code"], error_code::NOT_FOUND, "{method}: {r}");
+    }
+
+    // The socket goes away with the session.
+    rig.ok(4, "sessions.discard", json!({"id": ida})).await;
+    for _ in 0..20 {
+        if !Path::new(&sock_a).exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!Path::new(&sock_a).exists());
+    assert!(Path::new(&sock_b).exists());
+
+    // After a Core restart the live session's socket reappears at the same path.
+    rig.core.take().unwrap().stop().await;
+    assert!(!Path::new(&sock_b).exists(), "closed with Core");
+    let store = Arc::new(Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap());
+    rig.core = Some(start_core(&rig.cfg, store, rig.runner.clone()).await);
+    assert!(Path::new(&sock_b).exists());
+    let mut agent = Client::connect(Path::new(&sock_b)).await;
+    let ok = agent
+        .call(
+            1,
+            "hook.check",
+            json!({"session_id": idb, "tool_name": "Read", "tool_input": {"file_path": "x"}}),
+        )
+        .await;
+    assert_eq!(ok["result"]["mode"], "allow", "{ok}");
+}
+
+#[tokio::test]
+async fn an_approval_answered_before_the_prompt_is_drawn_waits_for_it() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let approval = rig.ask_bash(&id, "curl https://late.example/x").await;
+    let name = Rig::tmux_name(&s);
+    let tmux = Tmux::new(rig.tmux_server()).with_binary(tmux_binary().to_string_lossy());
+    let drawer = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        tmux.send_text(&name, "prompt curl https://late.example/x")
+            .unwrap();
+        tmux.send_key(&name, Key::Enter).unwrap();
+    });
+    let decided = rig
+        .ok(
+            20,
+            "approvals.decide",
+            json!({"id": approval, "decision": "once", "answered_from": "app"}),
+        )
+        .await;
+    drawer.await.unwrap();
+    assert_eq!(decided["decision"], "once");
+    assert!(Rig::file_has(&s, "keys.log", "1").await);
+}
+
+#[tokio::test]
+async fn a_prompt_that_never_appears_fails_and_leaves_the_approval_pending() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let approval = rig.ask_bash(&id, "curl https://never.example/x").await;
+    let started = std::time::Instant::now();
+    let code = rig
+        .err(
+            21,
+            "approvals.decide",
+            json!({"id": approval, "decision": "once", "answered_from": "app"}),
+        )
+        .await;
+    assert_eq!(code, error_code::CONFLICT);
+    assert!(
+        started.elapsed() >= Duration::from_millis(1400),
+        "it waited before giving up"
+    );
+    let pending = rig
+        .ok(
+            22,
+            "approvals.list",
+            json!({"session_id": id, "pending_only": true}),
+        )
+        .await;
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+    // Retrying once the prompt is there works.
+    rig.show_prompt(&s, "curl https://never.example/x").await;
+    rig.ok(
+        23,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_approved_once_codex_call_is_bound_to_its_session_and_detail_expires_and_works_once() {
+    let mut rig = rig().await;
+    let a = rig.scratch(json!({"agent": "codex"})).await;
+    let b = rig.scratch(json!({"agent": "codex"})).await;
+    let (ida, idb) = (
+        a["id"].as_str().unwrap().to_string(),
+        b["id"].as_str().unwrap().to_string(),
+    );
+    let cmd = "curl https://once.example/x";
+
+    // Bound to the session: the same call in another session still asks.
+    let approval = rig.ask_bash(&ida, cmd).await;
+    rig.ok(
+        30,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    assert_eq!(
+        rig.hook(&idb, "Bash", json!({"command": cmd})).await["mode"],
+        "ask"
+    );
+    // Bound to the exact detail: a different host still asks.
+    assert_eq!(
+        rig.hook(
+            &ida,
+            "Bash",
+            json!({"command": "curl https://other.example/x"})
+        )
+        .await["mode"],
+        "ask"
+    );
+
+    // Parallel retries: exactly one gets through.
+    let mut c1 = Client::connect(&rig.cfg.socket_path).await;
+    let mut c2 = Client::connect(&rig.cfg.socket_path).await;
+    let params = json!({"session_id": ida, "tool_name": "Bash", "tool_input": {"command": cmd}});
+    let (r1, r2) = tokio::join!(
+        c1.call(1, "hook.check", params.clone()),
+        c2.call(1, "hook.check", params)
+    );
+    let modes = [r1["result"]["mode"].clone(), r2["result"]["mode"].clone()];
+    assert_eq!(
+        modes.iter().filter(|m| **m == "allow").count(),
+        1,
+        "{modes:?}"
+    );
+
+    // Unused approvals expire.
+    let approval = rig.ask_bash(&idb, "curl https://expiring.example/x").await;
+    rig.ok(
+        31,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(2300)).await;
+    assert_eq!(
+        rig.hook(
+            &idb,
+            "Bash",
+            json!({"command": "curl https://expiring.example/x"})
+        )
+        .await["mode"],
+        "ask"
+    );
 }

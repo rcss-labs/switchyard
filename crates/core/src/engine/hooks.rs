@@ -60,31 +60,48 @@ impl Engine {
             .into_iter()
             .filter(|a| a.session_id == session.id)
             .collect();
-        let mut grants = crate::policy::grants_from(&mine);
-        let armed: Vec<(Capability, String)> = self
-            .armed
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(s, ..)| *s == session.id)
-            .map(|(_, c, d)| (*c, d.clone()))
-            .collect();
-        grants.extend(armed.iter().map(|(c, d)| crate::policy::exact_grant(*c, d)));
-        let eval = crate::policy::evaluate(
-            &check,
-            std::path::Path::new(&session.path),
-            session.branch.clone(),
-            profile,
-            &session.overrides,
-            &grants,
-        );
+        let grants = crate::policy::grants_from(&mine);
+        let profile_for_retry = profile.clone();
+        let workspace = std::path::Path::new(&session.path);
+        let evaluate = |grants: &[switchyard_policies::Grant]| {
+            crate::policy::evaluate(
+                &check,
+                workspace,
+                session.branch.clone(),
+                profile_for_retry.clone(),
+                &session.overrides,
+                grants,
+            )
+        };
+        // Approved-once calls (Codex) are checked and used up under one lock, so two parallel
+        // retries cannot both pass. Entries are per session, capability and exact detail, and
+        // expire.
+        let eval = {
+            let mut armed = self.armed.lock().unwrap();
+            let now = std::time::Instant::now();
+            armed.retain(|a| a.expires > now);
+            let mut with_armed = grants.clone();
+            with_armed.extend(
+                armed
+                    .iter()
+                    .filter(|a| a.session_id == session.id)
+                    .map(|a| crate::policy::exact_grant(a.capability, &a.detail)),
+            );
+            let eval = evaluate(&with_armed);
+            if eval.verdict.mode == RuleMode::Allow
+                && evaluate(&grants).verdict.mode != RuleMode::Allow
+            {
+                if let Some(pos) = armed.iter().position(|a| {
+                    a.session_id == session.id
+                        && a.capability == eval.verdict.capability
+                        && a.detail == eval.detail
+                }) {
+                    armed.remove(pos);
+                }
+            }
+            eval
+        };
         let mut verdict = eval.verdict;
-        if verdict.mode == RuleMode::Allow {
-            // An approved-once call is used up by its retry.
-            self.armed.lock().unwrap().retain(|(s, c, d)| {
-                !(*s == session.id && *c == verdict.capability && *d == eval.detail)
-            });
-        }
         if verdict.mode == RuleMode::Ask {
             let existing = mine.iter().find(|a| {
                 a.decision.is_none()

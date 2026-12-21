@@ -308,6 +308,8 @@ pub struct Settings {
     pub graduate_root: String,
     pub finish_defaults: FinishSteps,
     pub obsidian_export_dir: String,
+    /// Run agents inside their CLI's OS sandbox, which allows only the per-session socket.
+    pub sandbox_agents: bool,
 }
 
 impl Default for Settings {
@@ -327,6 +329,7 @@ impl Default for Settings {
             graduate_root: "~/IdeaProjects".into(),
             finish_defaults: FinishSteps::default(),
             obsidian_export_dir: String::new(),
+            sandbox_agents: true,
         }
     }
 }

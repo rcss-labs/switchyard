@@ -19,6 +19,12 @@ pub struct CoreConfig {
     pub claude_executable: Option<String>,
     pub codex_executable: Option<String>,
     pub user: String,
+    /// Private directory (0700, outside `data_dir`) holding the per-session agent sockets.
+    pub agent_socket_dir: PathBuf,
+    /// How long `approvals.decide` waits for the agent's prompt to be drawn.
+    pub prompt_wait: Duration,
+    /// How long an approved-once Codex call may wait for its single retry.
+    pub once_retry_ttl: Duration,
     pub monitor_interval: Duration,
     pub usage_interval: Duration,
 }
@@ -63,6 +69,9 @@ impl CoreConfig {
                 .ok()
                 .filter(|v| !v.is_empty()),
             user,
+            agent_socket_dir: agent_socket_dir(),
+            prompt_wait: Duration::from_secs(5),
+            once_retry_ttl: Duration::from_secs(600),
             monitor_interval: Duration::from_secs(2),
             usage_interval: Duration::from_secs(60),
         })
@@ -74,5 +83,24 @@ impl CoreConfig {
 
     pub fn requests_dir(&self) -> PathBuf {
         self.data_dir.join("requests")
+    }
+}
+
+/// `$SWITCHYARD_AGENT_SOCKET_DIR`, else a per-user private runtime directory: `$XDG_RUNTIME_DIR`
+/// on Linux, `$TMPDIR` (per-user on macOS), else `/tmp` with the uid in the name. Kept short
+/// because unix socket paths are limited to about 104 bytes.
+fn agent_socket_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("SWITCHYARD_AGENT_SOCKET_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
+    let uid = switchyard_runner::secure_socket::current_uid();
+    let base = ["XDG_RUNTIME_DIR", "TMPDIR"]
+        .iter()
+        .filter_map(|v| std::env::var_os(v).filter(|d| !d.is_empty()))
+        .map(PathBuf::from)
+        .find(|p| p.is_absolute());
+    match base {
+        Some(b) => b.join("switchyard-agents"),
+        None => PathBuf::from(format!("/tmp/switchyard-agents-{uid}")),
     }
 }

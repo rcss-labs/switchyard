@@ -106,13 +106,11 @@ impl Dispatcher {
     ) -> Result<Value, RpcError> {
         // Scope first, before params are even parsed, so a remote caller learns nothing about
         // methods it may not use.
-        if let Scope::Host(_) = scope {
-            if !AGENT_METHODS.contains(&method) {
-                return Err(rpc(
-                    error_code::POLICY_DENIED,
-                    format!("{method} is not available to a remote host"),
-                ));
-            }
+        if matches!(scope, Scope::Host(_) | Scope::Session(_)) && !AGENT_METHODS.contains(&method) {
+            return Err(rpc(
+                error_code::POLICY_DENIED,
+                format!("{method} is not available to an agent"),
+            ));
         }
         let call = Call::parse(method, &params)?;
         call.validate()?;
@@ -122,6 +120,13 @@ impl Dispatcher {
             match self.api.session_host(session_id).await {
                 Some(h) if &h == host => {}
                 _ => return Err(rpc(error_code::NOT_FOUND, "session not found")),
+            }
+        }
+
+        if let Scope::Session(own) = scope {
+            // Same error whether the session is missing or someone else's.
+            if call.session_id() != Some(own.as_str()) {
+                return Err(rpc(error_code::NOT_FOUND, "session not found"));
             }
         }
 

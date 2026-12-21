@@ -309,7 +309,15 @@ impl Engine {
         } else {
             ws.yard_path().await.map_err(|e| e.0)?
         };
-        let socket = ws.agent_socket().await.map_err(|e| e.0)?;
+        // A local agent gets a socket of its own that serves only its hooks and credentials; a
+        // remote one uses the Runner's agent socket on its host.
+        let socket = if session.host == LOCAL_HOST {
+            self.open_agent_socket(&session.id)?
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            ws.agent_socket().await.map_err(|e| e.0)?
+        };
 
         let mut spec = LaunchSpec::new(session.agent, &session.path, &session.id);
         spec.name = session.name.clone();
@@ -1064,6 +1072,8 @@ impl Engine {
                             &session.id,
                             "the agent's tmux session no longer exists (restart or crash)",
                         );
+                    } else if let Err(e) = self.open_agent_socket(&session.id) {
+                        tracing::warn!(session = %session.id, "agent socket not recreated: {e}");
                     }
                 }
                 _ => {}
