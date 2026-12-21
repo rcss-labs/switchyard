@@ -80,6 +80,10 @@ fn session(
         waiting_reason: reason,
         pr_url: None,
         failure_reason: None,
+        conversation_id: None,
+        known_gaps: vec![],
+        outside_policy: vec![],
+        uses_lfs: false,
         created_at: Utc::now() - Duration::minutes(age_minutes),
         ended_at: None,
         usage: TokenUsage {
@@ -127,7 +131,7 @@ fn item(
 
 pub fn sample_data() -> FakeData {
     let mut data = FakeData::default();
-    let docdb = session(
+    let mut docdb = session(
         "ag-docdb",
         "Move dev Mongo to DocumentDB",
         AgentKind::Claude,
@@ -205,8 +209,42 @@ pub fn sample_data() -> FakeData {
         None,
         400,
     );
-    failed.failure_reason = Some("Could not resume: the workspace folder no longer exists".into());
-    data.sessions = vec![docdb, flaky, scratch, certs, review, failed, done];
+    failed.failure_reason = Some("Could not resume: the workspace folder no longer exists, so the branch DO-4688-ci-cache cannot be checked out again. Retry to create it from main.".into());
+    let mut consent = session(
+        "ag-consent",
+        "Add lint hook to CI",
+        AgentKind::Claude,
+        WorkspaceKind::Worktree,
+        SessionState::Failed,
+        None,
+        Some("DO-4690-lint"),
+        None,
+        500,
+    );
+    consent.failure_reason = Some("The repository has hooks that run outside the policy".into());
+    consent.outside_policy = vec![
+        "Hook PreToolUse (Bash): ./scripts/pre-tool-check.sh --strict".into(),
+        "MCP server internal-db: npx -y @example/internal-db-mcp".into(),
+    ];
+    data.consent.insert(consent.id.clone());
+    docdb.known_gaps = vec![
+        "Outbound network traffic is not filtered on this platform.".into(),
+        "Files outside the workspace can be read.".into(),
+    ];
+    docdb.outside_policy = vec!["Hook PostToolUse (Edit): ./scripts/format.sh".into()];
+    docdb.uses_lfs = true;
+    data.known_gaps.insert(
+        "claude".into(),
+        vec![
+            "Outbound network traffic is not filtered on this platform.".into(),
+            "Files outside the workspace can be read.".into(),
+        ],
+    );
+    data.known_gaps.insert(
+        "codex".into(),
+        vec!["Hooks cannot ask, so a gated call is denied until you decide.".into()],
+    );
+    data.sessions = vec![docdb, flaky, scratch, certs, review, failed, consent, done];
 
     data.approvals = vec![
         Approval {

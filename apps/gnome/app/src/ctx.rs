@@ -3,6 +3,7 @@
 
 use app_core::controller::Controller;
 use app_core::viewstate::ViewState;
+use switchyard_proto::AgentKind;
 use app_core::{RpcError, RpcResult};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -169,6 +170,20 @@ impl Ctx {
         let controller = self.controller.clone();
         let method = method.to_string();
         on_main(move |done| controller.request(&method, params, done), then);
+    }
+
+    /// What the sandbox cannot cover for an agent (and host). Empty when Core cannot say.
+    pub fn known_gaps(
+        &self,
+        agent: AgentKind,
+        host: Option<String>,
+        then: impl FnOnce(Vec<String>) + 'static,
+    ) {
+        let controller = self.controller.clone();
+        on_main(
+            move |done| controller.known_gaps(agent, host.as_deref(), move |gaps| done(Ok(gaps))),
+            move |result| then(result.unwrap_or_default()),
+        );
     }
 
     /// A call that asks the person to confirm admin access first.

@@ -326,9 +326,3 @@ impl Default for KnownGapsNote {
         Self::new()
     }
 }
-
-/// Where a session's `known_gaps` come from. Proto does not carry the field yet, so this is empty
-/// until it does; it is the one place to change.
-pub fn session_known_gaps(_session: &switchyard_proto::Session) -> Vec<String> {
-    vec![]
-}

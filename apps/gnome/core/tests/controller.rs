@@ -503,3 +503,69 @@ fn approvals_keep_the_other_gated_parts_and_policies_keep_the_mcp_allowlist() {
         vec!["github__*".to_string(), "jira__search".to_string()]
     );
 }
+
+#[test]
+fn known_gaps_follow_the_chosen_agent_and_a_core_without_the_method_gives_none() {
+    let mut data = sample_data();
+    data.known_gaps.clear();
+    data.known_gaps.insert(
+        "claude".into(),
+        vec!["Outbound traffic is not filtered.".into()],
+    );
+    let r = rig(data);
+    start_and_load(&r);
+    let gaps = blocking_gaps(&r, AgentKind::Claude);
+    assert_eq!(gaps, vec!["Outbound traffic is not filtered.".to_string()]);
+    assert!(blocking_gaps(&r, AgentKind::Codex).is_empty());
+    assert!(r.core.last_params("policies.known_gaps").unwrap()["agent"] == "codex");
+
+    let mut old = sample_data();
+    old.known_gaps_supported = false;
+    let r = rig(old);
+    start_and_load(&r);
+    assert!(blocking_gaps(&r, AgentKind::Claude).is_empty());
+}
+
+fn blocking_gaps(r: &Rig, agent: AgentKind) -> Vec<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    r.controller.known_gaps(agent, None, move |gaps| {
+        let _ = tx.send(gaps);
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
+}
+
+#[test]
+fn an_agent_that_needs_consent_is_flagged_from_the_list_and_cleared_after_a_retry() {
+    let mut data = sample_data();
+    data.consent.insert("ag-consent".into());
+    let r = rig(data);
+    start_and_load(&r);
+    wait_for_state(&r.controller, "consent", |s| s.needs_consent("ag-consent"));
+    assert!(!r.controller.snapshot().needs_consent("ag-docdb"));
+    // Without a choice Core refuses; with one the agent starts and the flag goes away.
+    let err = blocking::<Session>(|d| {
+        r.controller
+            .request(method::SESSIONS_RETRY, json!({"id": "ag-consent"}), d)
+    })
+    .unwrap_err();
+    assert!(matches!(err, RpcError::Rpc { .. }));
+    blocking::<Session>(|d| {
+        r.controller
+            .retry_agent("ag-consent", app_core::controller::RetryChoice::Trust, d)
+    })
+    .unwrap();
+    assert_eq!(
+        r.core.last_params("sessions.retry").unwrap()["trust_project_hooks"],
+        true
+    );
+    wait_for_state(&r.controller, "cleared", |s| !s.needs_consent("ag-consent"));
+    blocking::<Session>(|d| {
+        r.controller
+            .retry_agent("ag-consent", app_core::controller::RetryChoice::Isolate, d)
+    })
+    .unwrap();
+    assert_eq!(
+        r.core.last_params("sessions.retry").unwrap()["isolate_project"],
+        true
+    );
+}
