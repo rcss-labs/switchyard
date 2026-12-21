@@ -14,10 +14,8 @@ use switchyard_runner::ops::TmuxNew;
 use switchyard_workspace::launch::{self, LaunchSpec};
 use switchyard_workspace::{expand_tilde, git};
 
-const PLAN_FILE: &str = "plan.md";
-
-pub(crate) const PLAN_INSTRUCTIONS: &str = "Plan first. Do not change any file except .switchyard/plan.md until the user approves \
-your plan. Investigate with read-only tools, write your plan to .switchyard/plan.md, then stop and wait for approval.";
+pub(crate) const PLAN_INSTRUCTIONS: &str = "Plan first. Do not change anything until the user approves your plan. Investigate with \
+read-only tools, then reply with your complete plan as your final message and stop to wait for approval.";
 
 #[derive(Default)]
 struct Created {
@@ -30,6 +28,7 @@ pub(crate) struct LaunchOptions {
     pub first_prompt: Option<String>,
 }
 
+/// Where the agent's brief lives: inside the workspace, readable by the agent.
 fn state_path(session: &Session, file: &str) -> String {
     format!("{}/.switchyard/{}", session.path, file)
 }
@@ -256,21 +255,33 @@ impl Engine {
             AgentKind::Claude => self.cfg.claude_executable.clone(),
             AgentKind::Codex => self.cfg.codex_executable.clone(),
         };
+        let private = self.private_dir(session, ws).await?;
+        let mut codex_home_env = None;
         match session.agent {
             AgentKind::Claude => {
                 let settings = crate::policy::claude_settings(&yard, &session.id, &profile);
-                let path = state_path(session, "claude-settings.json");
+                let path = format!("{private}/claude-settings.json");
                 let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
                 ws.write_file(&path, &text, 0o600).await.map_err(|e| e.0)?;
                 spec.claude_settings_path = Some(path.into());
             }
             AgentKind::Codex => {
-                let files = crate::policy::codex_config(&yard, &session.id, &profile, Path::new(&session.path));
-                ws.write_file(&state_path(session, "codex-config.toml"), &files.config_toml, 0o600).await.map_err(|e| e.0)?;
+                let home = ws.home().await.map_err(|e| e.0)?;
+                let files = crate::policy::codex_config(&yard, &session.id, &profile, Path::new(&session.path), Path::new(&home));
+                let codex_home = private.clone();
+                ws.write_file(&format!("{codex_home}/{}.config.toml", files.profile_name), &files.config_toml, 0o600)
+                    .await
+                    .map_err(|e| e.0)?;
+                // The profile lives in a private CODEX_HOME; keep the user's login usable there.
+                let _ = ws.link_file(&format!("{home}/.codex/auth.json"), &format!("{codex_home}/auth.json")).await;
                 spec.codex_args = files.args;
+                codex_home_env = Some(codex_home);
             }
         }
-        spec.env = self.session_env(session, &profile, &yard, &socket, ws).await?;
+        spec.env = self.session_env(session, &profile, &yard, &socket, ws, &private).await?;
+        if let Some(h) = codex_home_env {
+            spec.env.insert("CODEX_HOME".into(), h);
+        }
         let launch = launch::build(&spec).map_err(|e| e.to_string())?;
         ws.tmux_new(TmuxNew {
             name: session.tmux_target.clone(),
@@ -292,6 +303,7 @@ impl Engine {
         yard: &str,
         socket: &str,
         ws: &Workspace,
+        private: &str,
     ) -> Result<BTreeMap<String, String>, String> {
         let mut env = BTreeMap::new();
         env.insert("SWITCHYARD_SOCKET".to_string(), socket.to_string());
@@ -308,7 +320,7 @@ impl Engine {
         let aws: Vec<_> = bindings.iter().filter(|b| b.kind == CredentialKind::AwsRole).cloned().collect();
         if let Some(first) = aws.iter().map(|b| b.name.clone()).min() {
             let config = switchyard_secrets::aws_config_file(&aws, Path::new(yard), &session.id).map_err(|e| e.to_string())?;
-            let path = state_path(session, "aws-config");
+            let path = format!("{private}/aws-config");
             ws.write_file(&path, &config, 0o600).await.map_err(|e| e.0)?;
             env.insert("AWS_CONFIG_FILE".into(), path);
             env.insert("AWS_SHARED_CREDENTIALS_FILE".into(), "/dev/null".into());
@@ -348,6 +360,15 @@ impl Engine {
             _ => base,
         };
         mode == RuleMode::Allow
+    }
+
+    /// Per-session files the agent must not be able to edit live outside its workspace.
+    pub(crate) async fn private_dir(&self, session: &Session, ws: &Workspace) -> Result<String, String> {
+        if session.host == LOCAL_HOST {
+            return Ok(format!("{}/sessions/{}/.switchyard", self.cfg.data_dir.display(), session.id));
+        }
+        let home = ws.home().await.map_err(|e| e.0)?;
+        Ok(format!("{home}/.local/share/switchyard/sessions/{}/.switchyard", session.id))
     }
 
     async fn cleanup(&self, id: &str, created: &Created) {
@@ -395,27 +416,26 @@ impl Engine {
 
     // ---- plan first ----
 
-    pub(crate) async fn capture_plan(&self, session: &Session) -> Option<String> {
-        let ws = self.workspace(&session.host).ok()?;
-        match ws.read_file(&state_path(session, PLAN_FILE)).await {
-            Ok(Some(text)) if !text.trim().is_empty() => Some(text),
-            // The agent stopped without writing the file: keep what it said on screen.
-            _ => {
-                let screen = ws.tmux_capture(&session.tmux_target, 200).await.ok()?;
-                let tail: Vec<&str> = screen.lines().rev().take(80).collect();
-                let text = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
-                (!text.trim().is_empty()).then(|| format!("(captured from the terminal)\n\n{text}"))
-            }
+    /// The plan: what the agent said when it stopped (hook payload or transcript), else the
+    /// tail of the terminal.
+    pub(crate) async fn capture_plan(&self, session: &Session, payload: Option<&serde_json::Value>) -> Option<String> {
+        if let Some(text) = payload.and_then(plan_from_payload) {
+            return Some(text);
         }
+        let ws = self.workspace(&session.host).ok()?;
+        let screen = ws.tmux_capture(&session.tmux_target, 200).await.ok()?;
+        let tail: Vec<&str> = screen.lines().rev().take(80).collect();
+        let text = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
+        (!text.trim().is_empty()).then(|| format!("(captured from the terminal)\n\n{text}"))
     }
 
     /// Called when a planning agent stops: stores the plan and asks the user.
-    pub(crate) async fn plan_ready(&self, id: &str) {
+    pub(crate) async fn plan_ready(&self, id: &str, payload: Option<&serde_json::Value>) {
         let Ok(session) = self.session(id) else { return };
         if session.state != SessionState::Planning {
             return;
         }
-        if let Some(plan) = self.capture_plan(&session).await {
+        if let Some(plan) = self.capture_plan(&session, payload).await {
             let note = Note {
                 id: uuid::Uuid::new_v4().to_string(),
                 session_id: id.to_string(),
@@ -460,7 +480,7 @@ impl Engine {
             return Err(conflict("the session has no plan waiting for review"));
         }
         let ws = self.workspace(&session.host)?;
-        let text = format!("Revise the plan: {note} Update .switchyard/plan.md, then stop and wait for approval.");
+        let text = format!("Revise the plan: {note} Reply with the full revised plan, then stop and wait for approval.");
         self.type_into_agent(&ws, &session, &text).await?;
         let updated = self.update_session(id, |s| {
             s.state = SessionState::Planning;
@@ -479,19 +499,14 @@ impl Engine {
 
     pub(crate) async fn sessions_plan(&self, id: &str) -> ApiResult {
         let session = self.session(id)?;
-        let from_file = match self.session_markdown(id, PLAN_FILE).await {
-            Ok(v) => v["markdown"].as_str().map(str::to_string),
-            Err(_) => None,
-        };
-        let text = from_file.or_else(|| {
-            self.store
-                .list_notes(&session.id)
-                .ok()?
-                .into_iter()
-                .filter(|n| n.kind == NoteKind::Plan)
-                .max_by_key(|n| n.created_at)
-                .map(|n| n.body)
-        });
+        let text = self
+            .store
+            .list_notes(&session.id)
+            .map_err(store_err)?
+            .into_iter()
+            .filter(|n| n.kind == NoteKind::Plan)
+            .max_by_key(|n| n.created_at)
+            .map(|n| n.body);
         Ok(json!({"markdown": text}))
     }
 
@@ -834,4 +849,23 @@ pub(crate) fn git_host_of(binding_name: &str) -> Option<&str> {
 fn valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Claude and Codex Stop hooks carry the final message (`last_assistant_message`); older Claude
+/// versions only a `transcript_path` whose last assistant entry is the answer.
+fn plan_from_payload(payload: &serde_json::Value) -> Option<String> {
+    if let Some(t) = payload.get("last_assistant_message").and_then(|v| v.as_str()).filter(|t| !t.trim().is_empty()) {
+        return Some(t.to_string());
+    }
+    let path = payload.get("transcript_path").and_then(|v| v.as_str())?;
+    let text = std::fs::read_to_string(path).ok()?;
+    text.lines().rev().find_map(|line| {
+        let v: serde_json::Value = serde_json::from_str(line).ok()?;
+        if v.get("type")?.as_str()? != "assistant" {
+            return None;
+        }
+        let parts = v.pointer("/message/content")?.as_array()?;
+        let joined: Vec<&str> = parts.iter().filter_map(|p| p.get("text").and_then(|t| t.as_str())).collect();
+        (!joined.is_empty()).then(|| joined.join("\n"))
+    })
 }

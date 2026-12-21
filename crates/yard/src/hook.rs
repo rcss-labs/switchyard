@@ -82,23 +82,16 @@ pub fn read_stdin_capped(mut input: impl Read) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-/// Decides one tool call. Never panics and never returns anything but a decision.
-pub fn check(
+/// Asks Core about one tool call. Every failure is an `Err` with a reason.
+pub fn decide(
     stdin: Result<Vec<u8>, String>,
     session: Option<String>,
     socket: Option<&Path>,
     timeout: Duration,
-) -> Value {
-    let input = match stdin.and_then(|b| parse_input(&b)) {
-        Ok(i) => i,
-        Err(e) => return deny_output(&e),
-    };
-    let Some(session_id) = session else {
-        return deny_output("no session id; pass --session or set SWITCHYARD_SESSION_ID");
-    };
-    let Some(socket) = socket else {
-        return deny_output("cannot locate the Core socket");
-    };
+) -> Result<HookVerdict, String> {
+    let input = stdin.and_then(|b| parse_input(&b))?;
+    let session_id = session.ok_or("no session id; pass --session or set SWITCHYARD_SESSION_ID")?;
+    let socket = socket.ok_or("cannot locate the Core socket")?;
     let request = HookCheck {
         session_id,
         tool_name: input.tool_name,
@@ -106,21 +99,62 @@ pub fn check(
         cwd: input.cwd,
     };
     let params = serde_json::to_value(&request).unwrap_or(Value::Null);
-    match client::call(
-        socket,
-        method::HOOK_CHECK,
-        params,
-        timeout,
-        MAX_VERDICT_BYTES,
-    ) {
-        Ok(result) => match serde_json::from_value::<HookVerdict>(result) {
-            Ok(verdict) => verdict_output(&verdict),
-            Err(_) => deny_output("Core returned an unreadable verdict"),
+    match client::call(socket, method::HOOK_CHECK, params, timeout, MAX_VERDICT_BYTES) {
+        Ok(result) => serde_json::from_value::<HookVerdict>(result)
+            .map_err(|_| "Core returned an unreadable verdict".to_string()),
+        Err(CallError::Timeout) => Err("Core did not answer in time".into()),
+        Err(CallError::Unreachable(_)) => Err("Core is unreachable".into()),
+        Err(CallError::Protocol(_)) => Err("Core returned an invalid response".into()),
+        Err(CallError::Rpc(e)) => Err(format!("Core refused the check: {}", e.message)),
+    }
+}
+
+/// Decides one Claude Code tool call. Never panics and never returns anything but a decision.
+pub fn check(
+    stdin: Result<Vec<u8>, String>,
+    session: Option<String>,
+    socket: Option<&Path>,
+    timeout: Duration,
+) -> Value {
+    match decide(stdin, session, socket, timeout) {
+        Ok(verdict) => verdict_output(&verdict),
+        Err(e) => deny_output(&e),
+    }
+}
+
+/// What a Codex hook process should do: print `stdout` (if any) and exit with `exit_code`.
+#[derive(Debug, PartialEq)]
+pub struct CodexOutcome {
+    pub stdout: Option<Value>,
+    pub exit_code: i32,
+}
+
+/// Codex hooks cannot ask, so `ask` is a deny that tells the agent to wait and retry once the
+/// approval is decided. Any error exits 2 (Codex treats that as a block), never 0.
+pub fn codex_outcome(decision: Result<HookVerdict, String>) -> CodexOutcome {
+    match decision {
+        Ok(v) => match v.mode {
+            RuleMode::Allow => CodexOutcome { stdout: None, exit_code: 0 },
+            RuleMode::Ask => CodexOutcome {
+                stdout: Some(output(
+                    "deny",
+                    &format!(
+                        "Switchyard: needs approval ({}). Wait for the approval, then retry the same call.",
+                        v.reason
+                    ),
+                )),
+                exit_code: 0,
+            },
+            RuleMode::Block => CodexOutcome { stdout: Some(deny_output(&v.reason)), exit_code: 0 },
         },
-        Err(CallError::Timeout) => deny_output("Core did not answer in time"),
-        Err(CallError::Unreachable(_)) => deny_output("Core is unreachable"),
-        Err(CallError::Protocol(_)) => deny_output("Core returned an invalid response"),
-        Err(CallError::Rpc(e)) => deny_output(&format!("Core refused the check: {}", e.message)),
+        Err(e) => CodexOutcome { stdout: None, exit_code: 2 }.with_error(&e),
+    }
+}
+
+impl CodexOutcome {
+    fn with_error(self, message: &str) -> Self {
+        eprintln!("Switchyard policy check failed: {message}");
+        self
     }
 }
 

@@ -58,7 +58,7 @@ impl Engine {
         use SessionState::*;
         match (s.state, s.waiting_reason, state, reason) {
             // A stopped planner has a plan to show.
-            (Planning, _, WaitingOnMe, Some(WaitingReason::Question)) => self.plan_ready(&s.id).await,
+            (Planning, _, WaitingOnMe, Some(WaitingReason::Question)) => self.plan_ready(&s.id, None).await,
             (Planning, ..) => {}
             // These wait for the user, not for the agent's screen.
             (WaitingOnMe, Some(WaitingReason::PlanReady | WaitingReason::CredentialsUnavailable), ..) => {}

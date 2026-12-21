@@ -26,15 +26,18 @@ impl Engine {
         if d.decision == ApprovalDecision::Always {
             let profile = self.profile(&session.policy)?;
             let approvable = profile.rules.get(&approval.capability).is_some_and(|r| r.approvable);
-            if !approvable {
-                return Err(invalid("this capability cannot be allowed permanently"));
+            // An approved unknown command must never become "every local command, always".
+            if !approvable || approval.capability == switchyard_proto::Capability::LocalCommands {
+                return Err(invalid("this approval cannot be made permanent; allow it for the session instead"));
             }
         }
+        let codex = session.agent == switchyard_proto::AgentKind::Codex;
 
         // Only the newest pending approval can be the prompt on screen. Older ones are stale
         // (the agent has moved on) and are only recorded.
         let newest = self.pending_for(&session.id).last().map(|a| a.id.clone());
-        let answer_on_screen = newest.as_deref() == Some(approval.id.as_str())
+        let answer_on_screen = !codex
+            && newest.as_deref() == Some(approval.id.as_str())
             && matches!(session.state, SessionState::WaitingOnMe | SessionState::Running);
         let ws = self.workspace(&session.host)?;
         if answer_on_screen {
@@ -56,6 +59,9 @@ impl Engine {
         self.bus.publish(&Event::ApprovalDecided(decided.clone()));
         self.reset_state_if_idle(&session.id);
 
+        if codex {
+            self.after_codex_decision(&ws, &session, &approval, &d).await;
+        }
         if answer_on_screen {
             // The check above passed moments ago; this re-checks and sends in one step.
             let outcome = ws.tmux_answer(&session.tmux_target, d.decision, Some(&approval.detail)).await.map_err(|e| internal(e.0))?;
@@ -67,6 +73,22 @@ impl Engine {
             }
         }
         to_value(&decided)
+    }
+
+    /// Codex was denied with "wait and retry": arm the exact call so its retry passes (a `once`
+    /// grant is used up by that one retry), then tell the agent to go ahead.
+    async fn after_codex_decision(&self, ws: &Workspace, session: &Session, approval: &Approval, d: &DecideApproval) {
+        use ApprovalDecision::*;
+        let text = if d.decision == Deny {
+            let note = d.note.as_deref().filter(|n| !n.trim().is_empty());
+            format!("The approval was denied.{}", note.map(|n| format!(" Reason: {n}")).unwrap_or_default())
+        } else {
+            if d.decision == Once {
+                self.armed.lock().unwrap().push((session.id.clone(), approval.capability, approval.detail.clone()));
+            }
+            "The approval was granted. Retry the same call now.".to_string()
+        };
+        let _ = self.type_into_agent(ws, session, &text).await;
     }
 
     /// Confirms the approval's prompt is on screen before anything is recorded, waiting briefly

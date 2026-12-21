@@ -90,6 +90,8 @@ pub enum Op {
     WriteFile { path: String, content: String, mode: u32 },
     ReadFile { path: String },
     IsDir { path: String },
+    /// Symlink `link` (inside a `.switchyard` dir) to an existing absolute `target`; skipped if the target is absent.
+    LinkFile { target: String, link: String },
     Rules { agent: AgentKind, repo: String, cwd: String },
     TmuxNew(TmuxNew),
     TmuxKill { name: String },
@@ -252,6 +254,15 @@ impl LocalBackend {
                     Err(e) => return Err(e.into()),
                 }
             }
+            Op::LinkFile { target, link } => {
+                let link = checked_state_path(&link)?;
+                let linked = Path::new(&target).is_absolute() && Path::new(&target).is_file();
+                if linked {
+                    let _ = std::fs::remove_file(&link);
+                    std::os::unix::fs::symlink(&target, &link)?;
+                }
+                json!(linked)
+            }
             Op::IsDir { path } => json!(Path::new(&path).is_dir()),
             Op::Rules { agent, repo, cwd } => {
                 json!(rules::discover(agent, &self.home, &p(&repo), &p(&cwd)))
@@ -395,6 +406,9 @@ impl Workspace {
     }
     pub async fn read_file(&self, path: &str) -> OpResult<Option<String>> {
         self.typed(Op::ReadFile { path: path.into() }).await
+    }
+    pub async fn link_file(&self, target: &str, link: &str) -> OpResult<bool> {
+        self.typed(Op::LinkFile { target: target.into(), link: link.into() }).await
     }
     pub async fn is_dir(&self, path: &str) -> OpResult<bool> {
         self.typed(Op::IsDir { path: path.into() }).await

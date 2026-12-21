@@ -53,11 +53,16 @@ Covers M1 to M7 of [design.md](design.md). [api.md](api.md) and `crates/proto` a
 
 ### T6 `apps/macos`
 - SwiftPM app, Swift 6, macOS 15+, SwiftTerm. `SwitchyardKit` (models, client with reconnect, observable store) is separate from the UI and tested against a fake socket server.
-- All of design 12.1, 12.2 and 12.4, plus 13. The terminal runs `yard attach <id>`. Script to assemble `Switchyard.app`.
+- All of design 12.1, 12.2 and 12.5, plus 13. The terminal runs `yard attach <id>`. Script to assemble `Switchyard.app`.
 
 ### T7 `apps/kde`
-- CMake, Qt 6, Kirigami, KF6. A C++ client library with QtTest tests, and QML UI. All of design 12.1, 12.3 and 12.4.
+- CMake, Qt 6, Kirigami, KF6. A C++ client library with QtTest tests, and QML UI. All of design 12.1, 12.3 and 12.5.
 - Builds and tests in a Docker image from a pinned tag, committed as `apps/kde/Dockerfile.build`.
+
+### T10 `apps/gnome`
+- Rust, gtk4-rs, libadwaita, vte4, in its own Cargo workspace so macOS builds don't need GTK. Reuses `switchyard-proto`. All of design 12.1, 12.4 and 12.5, plus 13.
+- Client, store and view models are a library without GTK, tested against a fake socket server.
+- Builds and tests in a container on Ubuntu 24.04, the oldest supported release, committed as `apps/gnome/Dockerfile.build`.
 
 ### T8 `packaging`, `.github`
 - launchd plist, systemd user units for Core and Runner, `.deb` metadata, Homebrew cask template, install script. CI: Rust on macOS and Linux, Swift build and test, KDE container build.
@@ -74,6 +79,7 @@ Covers M1 to M7 of [design.md](design.md). [api.md](api.md) and `crates/proto` a
 2. End to end with a fake agent binary, real tmux and real git: create scratch, gated call, approve, finish, discard; create worktree, diff, finish; restart Core and recover.
 3. The macOS app builds, launches and shows live sessions from a running Core.
 4. The KDE app builds and its tests pass in the container.
-5. An independent review of security-sensitive paths has no open important findings.
+5. The GNOME app builds and its tests pass in the container; the package installs on Ubuntu 24.04, Ubuntu 26.04 and Debian 13.
+6. An independent review of security-sensitive paths has no open important findings.
 
 Needs the owner's accounts, so not verifiable here: live Jira and Slack polling, AWS agent roles, 1Password service account, signing and notarization, and a real remote host.

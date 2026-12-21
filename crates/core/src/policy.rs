@@ -17,13 +17,32 @@ pub struct Evaluation {
     pub detail: String,
 }
 
-/// Session-wide grants come from stored approvals decided `session`, so they survive restarts.
+/// Session-wide grants come from stored approvals decided `session` or `always`, so they
+/// survive restarts. Each yields a grant for exactly the approved detail, which is the only kind
+/// that lifts an ask floor. A capability-wide grant is added for `session` only where one is
+/// safe: never for `local_commands`, where an approved unknown command must not open the door to
+/// every command.
 pub fn grants_from(approvals: &[Approval]) -> Vec<p::Grant> {
-    approvals
-        .iter()
-        .filter(|a| a.decision == Some(ApprovalDecision::Session))
-        .map(|a| p::Grant { capability: a.capability, detail: None })
-        .collect()
+    let mut grants = Vec::new();
+    for a in approvals {
+        match a.decision {
+            Some(ApprovalDecision::Session) => {
+                grants.push(p::Grant { capability: a.capability, detail: Some(a.detail.clone()) });
+                if a.capability != Capability::LocalCommands {
+                    grants.push(p::Grant { capability: a.capability, detail: None });
+                }
+            }
+            Some(ApprovalDecision::Always) => {
+                grants.push(p::Grant { capability: a.capability, detail: Some(a.detail.clone()) });
+            }
+            _ => {}
+        }
+    }
+    grants
+}
+
+pub fn exact_grant(capability: Capability, detail: &str) -> p::Grant {
+    p::Grant { capability, detail: Some(detail.to_string()) }
 }
 
 pub fn evaluate(
@@ -59,15 +78,16 @@ pub fn validate_overrides(profile: &PolicyProfile, overrides: &BTreeMap<Capabili
 }
 
 pub fn claude_settings(yard: &str, session_id: &str, profile: &PolicyProfile) -> Value {
-    p::claude_settings(yard, session_id, Path::new(yard), profile)
+    p::claude_settings(yard, session_id, Path::new(""), profile)
 }
 
 pub struct CodexFiles {
     pub args: Vec<String>,
     pub config_toml: String,
+    pub profile_name: String,
 }
 
-pub fn codex_config(yard: &str, session_id: &str, profile: &PolicyProfile, workspace: &Path) -> CodexFiles {
-    let launch = p::codex_config(yard, session_id, Path::new(yard), profile, workspace);
-    CodexFiles { args: launch.args, config_toml: launch.config_toml }
+pub fn codex_config(yard: &str, session_id: &str, profile: &PolicyProfile, workspace: &Path, home: &Path) -> CodexFiles {
+    let launch = p::codex_config(yard, session_id, workspace, profile, home);
+    CodexFiles { args: launch.args, config_toml: launch.config_toml, profile_name: launch.profile_name }
 }

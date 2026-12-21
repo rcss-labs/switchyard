@@ -1,0 +1,22 @@
+#!/bin/sh
+# Enables Core for every user and starts it for those already logged in.
+set -e
+
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+    # Enable on first install only, so an upgrade keeps an administrator's choice.
+    if [ -z "$2" ]; then
+        systemctl --global enable switchyard-core.service || true
+    fi
+    for runtime_dir in /run/user/*; do
+        uid="${runtime_dir##*/}"
+        [ -S "$runtime_dir/systemd/private" ] && [ "$uid" -ge 1000 ] || continue
+        # Not fatal: Core also starts at the next login. Agents survive a restart in tmux.
+        systemctl --user -M "$uid@.host" daemon-reload || true
+        if [ -z "$2" ]; then
+            systemctl --user -M "$uid@.host" start switchyard-core.service || true
+        else
+            systemctl --user -M "$uid@.host" try-restart switchyard-core.service || true
+        fi
+    done
+fi
+exit 0

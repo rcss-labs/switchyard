@@ -69,6 +69,8 @@ pub struct Engine {
     pub(crate) links: OnceLock<Arc<HostLinks>>,
     /// Last hook event name per session, for state inference.
     pub(crate) last_events: Mutex<HashMap<String, String>>,
+    /// Approved-once Codex calls waiting for their retry: (session id, capability, detail).
+    pub(crate) armed: Mutex<Vec<(String, switchyard_proto::Capability, String)>>,
     /// Serialises read-modify-write of session rows.
     pub(crate) session_lock: Mutex<()>,
     pub(crate) stop: watch::Sender<bool>,
@@ -94,6 +96,7 @@ impl Engine {
             prices: PriceTable::builtin(),
             links: OnceLock::new(),
             last_events: Mutex::new(HashMap::new()),
+            armed: Mutex::new(Vec::new()),
             session_lock: Mutex::new(()),
             stop: watch::channel(false).0,
             tasks: Mutex::new(Vec::new()),

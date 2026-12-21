@@ -2,15 +2,13 @@
 //! the agent's own hooks.
 
 use super::*;
-use std::path::Path;
 use switchyard_proto::{
-    Approval, ApprovalDecision, AnsweredFrom, Capability, HookCheck, HookEvent, HookVerdict, NoticeKind, RuleMode,
-    SessionState, WaitingReason,
+    AgentKind, AnsweredFrom, Approval, ApprovalDecision, Capability, HookCheck, HookEvent, HookVerdict, NoticeKind,
+    RuleMode, SessionState, WaitingReason,
 };
 
-/// Tools an agent may use while its plan is not approved.
+/// Tools Claude may use while its plan is not approved: nothing that changes anything.
 const READ_ONLY_TOOLS: &[&str] = &["Read", "Glob", "Grep", "LS", "NotebookRead", "TodoWrite", "WebSearch", "WebFetch"];
-const FILE_WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit"];
 
 fn live(state: SessionState) -> bool {
     matches!(state, SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe)
@@ -20,51 +18,55 @@ fn block(capability: Capability, reason: impl Into<String>) -> ApiResult {
     to_value(&HookVerdict { mode: RuleMode::Block, capability, reason: reason.into(), approval_id: None })
 }
 
-/// While planning only reads and the plan file are allowed. This is Core's own plan mode: it
-/// holds for Claude and (where hooks exist) Codex alike, and does not depend on a CLI dialog.
-fn planning_allows(check: &HookCheck, session: &Session) -> bool {
-    if READ_ONLY_TOOLS.contains(&check.tool_name.as_str()) {
-        return true;
-    }
-    if FILE_WRITE_TOOLS.contains(&check.tool_name.as_str()) {
-        let Some(path) = check.tool_input.get("file_path").and_then(|v| v.as_str()) else { return false };
-        let plan = Path::new(&session.path).join(".switchyard/plan.md");
-        let given = Path::new(path);
-        return given == plan || (given.starts_with(&session.path) && given.ends_with(".switchyard/plan.md") && !path.contains(".."));
-    }
-    false
-}
-
 impl Engine {
     pub(crate) async fn hook_check(&self, check: HookCheck) -> ApiResult {
         let session = self.session(&check.session_id)?;
         if !live(session.state) {
             return block(Capability::LocalCommands, "this session is not running");
         }
-        if session.state == SessionState::Planning && !planning_allows(&check, &session) {
+        // Core's own plan mode for Claude (its built-in one ends in a dialog with several "Yes"
+        // options that cannot be answered reliably). Codex gets plan-first through its prompt.
+        if session.state == SessionState::Planning
+            && session.agent == AgentKind::Claude
+            && !READ_ONLY_TOOLS.contains(&check.tool_name.as_str())
+        {
             return block(
                 Capability::WorkspaceFiles,
-                "The plan is not approved yet. Write your plan to .switchyard/plan.md, then stop and wait.",
+                "The plan is not approved yet. Reply with your plan as a message and stop to wait for approval.",
             );
         }
         let profile = self.profile(&session.policy)?;
-        let approvals = self.store.list_approvals().map_err(store_err)?;
-        let mine: Vec<Approval> = approvals.into_iter().filter(|a| a.session_id == session.id).collect();
-        let grants = crate::policy::grants_from(&mine);
+        let mine: Vec<Approval> =
+            self.store.list_approvals().map_err(store_err)?.into_iter().filter(|a| a.session_id == session.id).collect();
+        let mut grants = crate::policy::grants_from(&mine);
+        let armed: Vec<(Capability, String)> = self
+            .armed
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(s, ..)| *s == session.id)
+            .map(|(_, c, d)| (*c, d.clone()))
+            .collect();
+        grants.extend(armed.iter().map(|(c, d)| crate::policy::exact_grant(*c, d)));
         let eval = crate::policy::evaluate(
             &check,
-            Path::new(&session.path),
+            std::path::Path::new(&session.path),
             session.branch.clone(),
             profile,
             &session.overrides,
             &grants,
         );
         let mut verdict = eval.verdict;
+        if verdict.mode == RuleMode::Allow {
+            // An approved-once call is used up by its retry.
+            self.armed
+                .lock()
+                .unwrap()
+                .retain(|(s, c, d)| !(*s == session.id && *c == verdict.capability && *d == eval.detail));
+        }
         if verdict.mode == RuleMode::Ask {
-            // A retried hook for the same pending question reuses its approval.
-            let existing = mine
-                .iter()
-                .find(|a| a.decision.is_none() && a.capability == verdict.capability && a.detail == eval.detail);
+            let existing =
+                mine.iter().find(|a| a.decision.is_none() && a.capability == verdict.capability && a.detail == eval.detail);
             let approval = match existing {
                 Some(a) => a.clone(),
                 None => {
@@ -120,14 +122,16 @@ impl Engine {
     pub(crate) async fn hook_event(&self, event: HookEvent) -> ApiResult {
         let session = self.session(&event.session_id)?;
         self.last_events.lock().unwrap().insert(session.id.clone(), event.event.clone());
+        // Codex cannot ask: it is denied and told to wait, so it stops with the approval still
+        // pending. Only Claude's events say anything about its pending prompts.
+        let prompts_on_screen = session.agent == AgentKind::Claude;
         match event.event.as_str() {
             "PostToolUse" => self.resolve_after_tool(&session, &event.payload),
-            // The agent moved on without the approval being used: it was answered "no".
-            "Stop" | "UserPromptSubmit" => self.resolve_pending(&session.id, ApprovalDecision::Deny),
+            "Stop" | "UserPromptSubmit" if prompts_on_screen => self.resolve_pending(&session.id, ApprovalDecision::Deny),
             _ => {}
         }
         if event.event == "Stop" && session.state == SessionState::Planning {
-            self.plan_ready(&session.id).await;
+            self.plan_ready(&session.id, Some(&event.payload)).await;
         } else {
             self.refresh_session(&session.id).await;
         }

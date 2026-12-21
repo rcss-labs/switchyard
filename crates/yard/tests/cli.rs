@@ -139,6 +139,34 @@ fn hook_check_maps_each_verdict_and_sends_the_right_request() {
 }
 
 #[test]
+fn codex_hook_check_allows_silently_denies_asks_and_exits_2_on_every_error() {
+    for (mode, silent, wants) in [("allow", true, ""), ("ask", false, "retry"), ("block", false, "nope")] {
+        let core = fake_core(move |_| Reply::Result(json!({"mode": mode, "capability": "local_commands", "reason": "nope"})));
+        let out = yard(&core.socket, &["hook", "check", "--agent", "codex", "--session", "s"], HOOK_STDIN, &[]);
+        assert_eq!(out.status.code(), Some(0), "{mode}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(stdout.trim().is_empty(), silent, "{mode}: {stdout}");
+        if !silent {
+            let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+            assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+            assert!(v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains(wants));
+        }
+    }
+    // Unreachable Core, bad stdin and a missing session all exit 2 with nothing on stdout.
+    let gone = PathBuf::from("/tmp/yd-no-such-socket");
+    let cases: [(&PathBuf, &[&str], &str); 3] = [
+        (&gone, &["hook", "check", "--agent", "codex", "--session", "s"], HOOK_STDIN),
+        (&gone, &["hook", "check", "--agent", "codex", "--session", "s"], "not json"),
+        (&gone, &["hook", "check", "--agent", "codex"], HOOK_STDIN),
+    ];
+    for (socket, args, stdin) in cases {
+        let out = yard(socket, args, stdin, &[]);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty());
+    }
+}
+
+#[test]
 fn hook_check_takes_the_session_from_the_environment() {
     let core = fake_core(|_| verdict("allow"));
     let out = yard(

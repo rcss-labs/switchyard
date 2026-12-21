@@ -19,12 +19,10 @@ RestartSec=5
 KillMode=process
 
 # Same constraints as Core: worktrees, git, ssh and tmux live in the home directory.
-NoNewPrivileges=yes
 ProtectSystem=full
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-RestrictSUIDSGID=yes
 LockPersonality=yes
 
 [Install]

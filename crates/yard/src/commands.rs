@@ -168,6 +168,9 @@ pub enum HookCommand {
         /// Seconds to wait for Core before denying (1 to 60)
         #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=60))]
         timeout_secs: u64,
+        /// Calling agent: claude (default) or codex. Codex cannot ask, and every error exits 2.
+        #[arg(long, value_parser = parse_agent)]
+        agent: Option<AgentKind>,
     },
     /// Report an agent event (Stop, PostToolUse, ...) with the CLI's JSON on stdin. Never fails the agent.
     Event {
@@ -175,6 +178,9 @@ pub enum HookCommand {
         event: Option<String>,
         #[arg(long)]
         session: Option<String>,
+        /// Calling agent (accepted for symmetry with `check`)
+        #[arg(long, value_parser = parse_agent)]
+        agent: Option<AgentKind>,
     },
 }
 
@@ -265,9 +271,10 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         if let Command::Hook(HookCommand::Check {
             session,
             timeout_secs,
+            agent,
         }) = cli.command
         {
-            return hook_check(None, session, timeout_secs, out);
+            return hook_check(None, session, timeout_secs, agent, out);
         }
         return Err(Failure::new(
             "cannot locate the Core socket: set SWITCHYARD_SOCKET",
@@ -286,8 +293,9 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         Command::Hook(HookCommand::Check {
             session,
             timeout_secs,
-        }) => hook_check(Some(ctx.socket), session, timeout_secs, out),
-        Command::Hook(HookCommand::Event { event, session }) => hook_event(&ctx, event, session),
+            agent,
+        }) => hook_check(Some(ctx.socket), session, timeout_secs, agent, out),
+        Command::Hook(HookCommand::Event { event, session, .. }) => hook_event(&ctx, event, session),
         Command::Creds(CredsCommand::Aws { session, binding }) => {
             creds_aws(&ctx, session, binding, out)
         }
@@ -522,6 +530,7 @@ fn hook_check(
     socket: Option<PathBuf>,
     session: Option<String>,
     timeout_secs: u64,
+    agent: Option<AgentKind>,
     out: &mut dyn Write,
 ) -> Result<(), Failure> {
     let timeout = Duration::from_secs(timeout_secs);
@@ -530,11 +539,26 @@ fn hook_check(
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let stdin = hook::read_stdin_capped(std::io::stdin());
-        let _ = tx.send(hook::check(stdin, session, socket.as_deref(), timeout));
+        let _ = tx.send(hook::decide(stdin, session, socket.as_deref(), timeout));
     });
-    let decision = match rx.recv_timeout(timeout + Duration::from_secs(1)) {
-        Ok(v) => v,
-        Err(_) => hook::deny_output("hook check did not finish in time"),
+    let decision = rx
+        .recv_timeout(timeout + Duration::from_secs(1))
+        .unwrap_or_else(|_| Err("hook check did not finish in time".to_string()));
+    if agent == Some(AgentKind::Codex) {
+        let outcome = hook::codex_outcome(decision);
+        if let Some(value) = &outcome.stdout {
+            if writeln!(out, "{value}").and_then(|_| out.flush()).is_err() {
+                std::process::exit(2);
+            }
+        }
+        if outcome.exit_code != 0 {
+            std::process::exit(outcome.exit_code);
+        }
+        return Ok(());
+    }
+    let decision = match decision {
+        Ok(v) => hook::verdict_output(&v),
+        Err(e) => hook::deny_output(&e),
     };
     // Exit 0 with the decision on stdout; Claude Code applies it. If stdout is gone there is no
     // way to answer, so exit 2, which Claude Code treats as a block.

@@ -87,3 +87,36 @@ jobs:
       # The Dockerfile builds the KDE app and runs its tests; a failing test fails this step.
       - name: Build and test in container
         run: docker build --file apps/kde/Dockerfile.build --tag switchyard-kde-build .
+
+  pkg:
+    name: macOS installer (.pkg)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: packaging/macos/build-pkg.sh
+
+  deb:
+    name: Ubuntu and Kubuntu package (.deb, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No package comes out unless it installs and removes cleanly.
+      - name: Build and install-test
+        run: packaging/linux/build-deb-container.sh

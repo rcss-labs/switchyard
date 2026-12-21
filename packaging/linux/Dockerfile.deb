@@ -1,0 +1,34 @@
+# Builds the .deb and proves that it installs on a clean system.
+# Use packaging/linux/build-deb-container.sh; the build context is the repo root.
+# The base matches apps/kde/Dockerfile.build (Ubuntu and Kubuntu 26.04).
+ARG KDE_TOOLCHAIN=switchyard-kde-toolchain
+ARG BASE=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+
+FROM ${BASE} AS rust
+RUN apt-get update && apt-get install -y --no-install-recommends cargo rustc gcc libc6-dev ca-certificates
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN cargo build --release --locked -p switchyard-core -p yard
+
+FROM ${KDE_TOOLCHAIN} AS deb
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends dpkg-dev desktop-file-utils
+COPY . /src
+COPY --from=rust /src/target/release/switchyard-core /src/target/release/yard /bins/
+WORKDIR /src
+RUN cmake -S apps/kde -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF \
+ && cmake --build /build && DESTDIR=/kde cmake --install /build \
+ && desktop-file-validate /kde/usr/share/applications/*.desktop
+ARG VERSION=
+RUN packaging/linux/build-deb.sh --bin-dir /bins --kde-root /kde --out-dir /out ${VERSION:+--version "$VERSION"}
+
+FROM ${BASE} AS install-test
+COPY --from=deb /out /out
+COPY packaging/linux/test-deb.sh /test-deb.sh
+RUN SWITCHYARD_DEB_TEST=container /test-deb.sh /out/*.deb
+HEALTHCHECK NONE
+
+# Copying from the test stage means no .deb comes out unless the test passed.
+FROM scratch AS artifact
+COPY --from=install-test /out/ /
