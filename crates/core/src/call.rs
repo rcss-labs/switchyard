@@ -1,0 +1,497 @@
+//! Typed parameters for every method in the contract (`docs/api.md`).
+//!
+//! `crates/proto` only defines a few request types; the small ones live here. Parsing turns a
+//! method name plus raw params into a [`Call`], or a JSON-RPC error with the right code.
+
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use switchyard_proto::{
+    error_code, Capability, CreateSession, CredentialBinding, DecideApproval, FinishSteps,
+    HookCheck, HookEvent, PolicyProfile, RepoConfig, RpcError, RuleMode, Settings,
+};
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct IdParams {
+    pub id: String,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct SessionIdParams {
+    pub session_id: String,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct NameParams {
+    pub name: String,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlanChangesParams {
+    pub id: String,
+    pub note: String,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct FinishParams {
+    pub id: String,
+    #[serde(default)]
+    pub steps: Option<FinishSteps>,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct GraduateParams {
+    pub id: String,
+    #[serde(default)]
+    pub destination: Option<String>,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct LinkSourceParams {
+    pub id: String,
+    pub source_item_id: String,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct SetOverridesParams {
+    pub id: String,
+    pub overrides: BTreeMap<Capability, RuleMode>,
+}
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ApprovalsListParams {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub pending_only: Option<bool>,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct CredsAwsParams {
+    pub session_id: String,
+    pub binding: String,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct CredsGitParams {
+    pub session_id: String,
+    pub operation: String,
+    pub input: String,
+}
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct InboxListParams {
+    #[serde(default)]
+    pub include_dismissed: Option<bool>,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct SaveProfileParams {
+    pub profile: PolicyProfile,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct SaveSettingsParams {
+    pub settings: Settings,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct SaveBindingParams {
+    pub binding: CredentialBinding,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct HostsAddParams {
+    pub name: String,
+    pub ssh_target: String,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct SaveRepoParams {
+    pub repo: RepoConfig,
+}
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UsageParams {
+    #[serde(default)]
+    pub day: Option<String>,
+}
+
+macro_rules! calls {
+    (
+        none { $($nv:ident = $nn:literal),* $(,)? }
+        typed { $($tv:ident($ty:ty) = $tn:literal),* $(,)? }
+    ) => {
+        #[derive(Debug, Clone)]
+        pub enum Call {
+            $($nv,)*
+            $($tv($ty),)*
+        }
+
+        impl Call {
+            pub fn parse(method: &str, params: &Value) -> Result<Call, RpcError> {
+                match method {
+                    $($nn => Ok(Call::$nv),)*
+                    $($tn => Ok(Call::$tv(parse_params(params)?)),)*
+                    other => Err(err(error_code::METHOD_NOT_FOUND, format!("unknown method {other}"))),
+                }
+            }
+
+            pub fn method(&self) -> &'static str {
+                match self {
+                    $(Call::$nv => $nn,)*
+                    $(Call::$tv(_) => $tn,)*
+                }
+            }
+        }
+    };
+}
+
+calls! {
+    none {
+        SystemPing = "system.ping",
+        EventsSubscribe = "events.subscribe",
+        AdminUnlock = "admin.unlock",
+        SessionsList = "sessions.list",
+        InboxRefresh = "inbox.refresh",
+        PoliciesList = "policies.list",
+        SettingsGet = "settings.get",
+        CredentialsList = "credentials.list",
+        HostsList = "hosts.list",
+        ReposList = "repos.list",
+    }
+    typed {
+        SessionsGet(IdParams) = "sessions.get",
+        SessionsCreate(CreateSession) = "sessions.create",
+        SessionsAttachCommand(IdParams) = "sessions.attach_command",
+        SessionsApprovePlan(IdParams) = "sessions.approve_plan",
+        SessionsRequestPlanChanges(PlanChangesParams) = "sessions.request_plan_changes",
+        SessionsRetry(IdParams) = "sessions.retry",
+        SessionsFinish(FinishParams) = "sessions.finish",
+        SessionsGraduate(GraduateParams) = "sessions.graduate",
+        SessionsDiscard(IdParams) = "sessions.discard",
+        SessionsLinkSource(LinkSourceParams) = "sessions.link_source",
+        SessionsSetOverrides(SetOverridesParams) = "sessions.set_overrides",
+        SessionsBrief(IdParams) = "sessions.brief",
+        SessionsPlan(IdParams) = "sessions.plan",
+        SessionsDiff(IdParams) = "sessions.diff",
+        SessionsRules(IdParams) = "sessions.rules",
+        ApprovalsList(ApprovalsListParams) = "approvals.list",
+        ApprovalsDecide(DecideApproval) = "approvals.decide",
+        HookCheck(HookCheck) = "hook.check",
+        HookEvent(HookEvent) = "hook.event",
+        CredsAws(CredsAwsParams) = "creds.aws",
+        CredsGit(CredsGitParams) = "creds.git",
+        InboxList(InboxListParams) = "inbox.list",
+        InboxMarkSeen(IdParams) = "inbox.mark_seen",
+        InboxDismiss(IdParams) = "inbox.dismiss",
+        PoliciesSave(SaveProfileParams) = "policies.save",
+        PoliciesDelete(NameParams) = "policies.delete",
+        SettingsSave(SaveSettingsParams) = "settings.save",
+        CredentialsSave(SaveBindingParams) = "credentials.save",
+        CredentialsDelete(NameParams) = "credentials.delete",
+        HostsAdd(HostsAddParams) = "hosts.add",
+        HostsRemove(NameParams) = "hosts.remove",
+        ReposSave(SaveRepoParams) = "repos.save",
+        NotesList(SessionIdParams) = "notes.list",
+        NotesExport(SessionIdParams) = "notes.export",
+        UsageSummary(UsageParams) = "usage.summary",
+    }
+}
+
+fn err(code: i64, message: impl Into<String>) -> RpcError {
+    RpcError {
+        code,
+        message: message.into(),
+    }
+}
+
+/// Parses params; an absent or null `params` is treated as an empty object so that types with
+/// all-optional fields work without them.
+fn parse_params<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, RpcError> {
+    let value = if params.is_null() {
+        Value::Object(Default::default())
+    } else {
+        params.clone()
+    };
+    serde_json::from_value(value)
+        .map_err(|e| err(error_code::INVALID_PARAMS, format!("invalid params: {e}")))
+}
+
+impl Call {
+    /// Methods that need an admin token (`docs/api.md`). `approvals.decide` needs one only for
+    /// `always`.
+    pub fn requires_admin(&self) -> bool {
+        match self {
+            Call::PoliciesSave(_)
+            | Call::PoliciesDelete(_)
+            | Call::SettingsSave(_)
+            | Call::CredentialsSave(_)
+            | Call::CredentialsDelete(_)
+            | Call::HostsAdd(_)
+            | Call::HostsRemove(_) => true,
+            Call::ApprovalsDecide(d) => d.decision == switchyard_proto::ApprovalDecision::Always,
+            _ => false,
+        }
+    }
+
+    /// The session a call acts on behalf of, for host scoping.
+    pub fn session_id(&self) -> Option<&str> {
+        match self {
+            Call::HookCheck(h) => Some(&h.session_id),
+            Call::HookEvent(h) => Some(&h.session_id),
+            Call::CredsAws(c) => Some(&c.session_id),
+            Call::CredsGit(c) => Some(&c.session_id),
+            _ => None,
+        }
+    }
+
+    /// Semantic checks beyond what serde enforces.
+    pub fn validate(&self) -> Result<(), RpcError> {
+        let bad = |m: &str| Err(err(error_code::INVALID_PARAMS, m.to_string()));
+        let id_ok = |s: &str| !s.is_empty() && s.len() <= 256;
+        match self {
+            Call::SessionsGet(p)
+            | Call::SessionsAttachCommand(p)
+            | Call::SessionsApprovePlan(p)
+            | Call::SessionsRetry(p)
+            | Call::SessionsDiscard(p)
+            | Call::SessionsBrief(p)
+            | Call::SessionsPlan(p)
+            | Call::SessionsDiff(p)
+            | Call::SessionsRules(p)
+            | Call::InboxMarkSeen(p)
+            | Call::InboxDismiss(p)
+                if !id_ok(&p.id) =>
+            {
+                bad("id must be 1 to 256 characters")
+            }
+            Call::HookCheck(h) if !id_ok(&h.session_id) || h.tool_name.is_empty() => {
+                bad("session_id and tool_name are required")
+            }
+            Call::HookEvent(h) if !id_ok(&h.session_id) || h.event.is_empty() => {
+                bad("session_id and event are required")
+            }
+            Call::CredsAws(c) if !id_ok(&c.session_id) || c.binding.is_empty() => {
+                bad("session_id and binding are required")
+            }
+            Call::CredsGit(c) if !id_ok(&c.session_id) => bad("session_id is required"),
+            Call::CredsGit(c) if !matches!(c.operation.as_str(), "get" | "store" | "erase") => {
+                bad("operation must be get, store or erase")
+            }
+            Call::HostsAdd(h) => {
+                if !valid_host_name(&h.name) {
+                    return bad("host name must be lowercase letters, digits and hyphens (max 63)");
+                }
+                if h.name == switchyard_proto::LOCAL_HOST {
+                    return bad("'local' is reserved");
+                }
+                switchyard_runner::ssh::validate_target(&h.ssh_target)
+                    .map_err(|e| err(error_code::INVALID_PARAMS, e.to_string()))
+            }
+            Call::UsageSummary(u) => match &u.day {
+                Some(day) if chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_err() => {
+                    bad("day must be YYYY-MM-DD")
+                }
+                _ => Ok(()),
+            },
+            Call::SessionsCreate(c) if c.name.as_deref().is_some_and(|n| n.len() > 256) => {
+                bad("name is too long")
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+pub fn valid_host_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 63
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn every_contract_method_parses() {
+        // Params that satisfy each typed method; none-methods accept null.
+        let id = json!({"id": "s1"});
+        let cases: Vec<(&str, Value)> = vec![
+            ("system.ping", Value::Null),
+            ("events.subscribe", Value::Null),
+            ("admin.unlock", Value::Null),
+            ("sessions.list", Value::Null),
+            ("sessions.get", id.clone()),
+            ("sessions.create", json!({"workspace": {"kind": "scratch"}})),
+            ("sessions.attach_command", id.clone()),
+            ("sessions.approve_plan", id.clone()),
+            (
+                "sessions.request_plan_changes",
+                json!({"id": "s", "note": "n"}),
+            ),
+            ("sessions.retry", id.clone()),
+            ("sessions.finish", id.clone()),
+            ("sessions.graduate", id.clone()),
+            ("sessions.discard", id.clone()),
+            (
+                "sessions.link_source",
+                json!({"id": "s", "source_item_id": "i"}),
+            ),
+            (
+                "sessions.set_overrides",
+                json!({"id": "s", "overrides": {"aws_read": "allow"}}),
+            ),
+            ("sessions.brief", id.clone()),
+            ("sessions.plan", id.clone()),
+            ("sessions.diff", id.clone()),
+            ("sessions.rules", id.clone()),
+            ("approvals.list", Value::Null),
+            (
+                "approvals.decide",
+                json!({"id": "a", "decision": "once", "answered_from": "terminal"}),
+            ),
+            (
+                "hook.check",
+                json!({"session_id": "s", "tool_name": "Bash", "tool_input": {}}),
+            ),
+            ("hook.event", json!({"session_id": "s", "event": "Stop"})),
+            ("creds.aws", json!({"session_id": "s", "binding": "b"})),
+            (
+                "creds.git",
+                json!({"session_id": "s", "operation": "get", "input": ""}),
+            ),
+            ("inbox.list", Value::Null),
+            ("inbox.refresh", Value::Null),
+            ("inbox.mark_seen", id.clone()),
+            ("inbox.dismiss", id.clone()),
+            ("policies.list", Value::Null),
+            ("policies.delete", json!({"name": "n"})),
+            ("settings.get", Value::Null),
+            ("credentials.list", Value::Null),
+            ("credentials.delete", json!({"name": "n"})),
+            ("hosts.list", Value::Null),
+            ("hosts.add", json!({"name": "box", "ssh_target": "u@box"})),
+            ("hosts.remove", json!({"name": "box"})),
+            ("repos.list", Value::Null),
+            ("notes.list", json!({"session_id": "s"})),
+            ("notes.export", json!({"session_id": "s"})),
+            ("usage.summary", Value::Null),
+        ];
+        for (method, params) in cases {
+            let call = Call::parse(method, &params).unwrap_or_else(|e| panic!("{method}: {e:?}"));
+            assert_eq!(call.method(), method);
+            call.validate()
+                .unwrap_or_else(|e| panic!("{method}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn contract_methods_are_all_covered() {
+        // Guards against a method added to proto::method without a typed Call.
+        use switchyard_proto::method::*;
+        for m in [
+            SYSTEM_PING,
+            EVENTS_SUBSCRIBE,
+            ADMIN_UNLOCK,
+            SESSIONS_LIST,
+            SESSIONS_GET,
+            SESSIONS_CREATE,
+            SESSIONS_ATTACH_COMMAND,
+            SESSIONS_APPROVE_PLAN,
+            SESSIONS_REQUEST_PLAN_CHANGES,
+            SESSIONS_RETRY,
+            SESSIONS_FINISH,
+            SESSIONS_GRADUATE,
+            SESSIONS_DISCARD,
+            SESSIONS_LINK_SOURCE,
+            SESSIONS_SET_OVERRIDES,
+            SESSIONS_BRIEF,
+            SESSIONS_PLAN,
+            SESSIONS_DIFF,
+            SESSIONS_RULES,
+            APPROVALS_LIST,
+            APPROVALS_DECIDE,
+            HOOK_CHECK,
+            HOOK_EVENT,
+            CREDS_AWS,
+            CREDS_GIT,
+            INBOX_LIST,
+            INBOX_REFRESH,
+            INBOX_MARK_SEEN,
+            INBOX_DISMISS,
+            POLICIES_LIST,
+            POLICIES_SAVE,
+            POLICIES_DELETE,
+            SETTINGS_GET,
+            SETTINGS_SAVE,
+            CREDENTIALS_LIST,
+            CREDENTIALS_SAVE,
+            CREDENTIALS_DELETE,
+            HOSTS_LIST,
+            HOSTS_ADD,
+            HOSTS_REMOVE,
+            REPOS_LIST,
+            REPOS_SAVE,
+            NOTES_LIST,
+            NOTES_EXPORT,
+            USAGE_SUMMARY,
+        ] {
+            let err = Call::parse(m, &json!({})).err();
+            // Either parses or fails on params, never "unknown method".
+            assert!(
+                err.is_none_or(|e| e.code != error_code::METHOD_NOT_FOUND),
+                "{m} is not routed"
+            );
+        }
+    }
+
+    #[test]
+    fn wrong_param_types_are_invalid_params() {
+        let err = Call::parse("sessions.get", &json!({"id": 5})).unwrap_err();
+        assert_eq!(err.code, error_code::INVALID_PARAMS);
+        let err = Call::parse("sessions.get", &json!({})).unwrap_err();
+        assert_eq!(err.code, error_code::INVALID_PARAMS);
+        let err = Call::parse("nope.nothing", &json!({})).unwrap_err();
+        assert_eq!(err.code, error_code::METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn semantic_validation_rejects_bad_values() {
+        let bad = [
+            ("sessions.get", json!({"id": ""})),
+            ("hosts.add", json!({"name": "Box", "ssh_target": "h"})),
+            ("hosts.add", json!({"name": "local", "ssh_target": "h"})),
+            (
+                "hosts.add",
+                json!({"name": "box", "ssh_target": "-oProxyCommand=x"}),
+            ),
+            (
+                "creds.git",
+                json!({"session_id": "s", "operation": "rm", "input": ""}),
+            ),
+            ("usage.summary", json!({"day": "yesterday"})),
+        ];
+        for (m, p) in bad {
+            let call = Call::parse(m, &p).unwrap();
+            assert_eq!(
+                call.validate().unwrap_err().code,
+                error_code::INVALID_PARAMS,
+                "{m} {p}"
+            );
+        }
+    }
+
+    #[test]
+    fn admin_requirement_matches_the_contract() {
+        let admin = [
+            ("policies.delete", json!({"name": "n"})),
+            ("credentials.delete", json!({"name": "n"})),
+            ("hosts.remove", json!({"name": "n"})),
+            (
+                "approvals.decide",
+                json!({"id": "a", "decision": "always", "answered_from": "app"}),
+            ),
+        ];
+        for (m, p) in admin {
+            assert!(Call::parse(m, &p).unwrap().requires_admin(), "{m}");
+        }
+        let open = Call::parse(
+            "approvals.decide",
+            &json!({"id": "a", "decision": "once", "answered_from": "app"}),
+        )
+        .unwrap();
+        assert!(!open.requires_admin());
+        assert!(!Call::parse("sessions.list", &Value::Null)
+            .unwrap()
+            .requires_admin());
+    }
+}
