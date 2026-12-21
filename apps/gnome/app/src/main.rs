@@ -176,7 +176,7 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
             _ => switchyard_proto::ApprovalDecision::Deny,
         };
         if let Some(win) = w2.upgrade() {
-            dialogs::decide(win.ctx(), &id, decision, None);
+            win.decide_from_outside(&id, decision);
         }
     });
     app.add_action(&decide);

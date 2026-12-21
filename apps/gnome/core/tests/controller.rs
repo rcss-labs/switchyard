@@ -100,7 +100,17 @@ fn deciding_an_approval_updates_state_and_sends_the_answer_source() {
         "allow once must not need admin"
     );
     assert_eq!(r.gate.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(r.controller.snapshot().pending_approvals().count(), 0);
+    let pending: Vec<String> = r
+        .controller
+        .snapshot()
+        .pending_approvals()
+        .map(|a| a.id.clone())
+        .collect();
+    assert_eq!(
+        pending,
+        vec!["appr-2".to_string()],
+        "only the one with a warning is left"
+    );
 }
 
 #[test]
@@ -536,8 +546,7 @@ fn blocking_gaps(r: &Rig, agent: AgentKind) -> Vec<String> {
 
 #[test]
 fn an_agent_that_needs_consent_is_flagged_from_the_list_and_cleared_after_a_retry() {
-    let mut data = sample_data();
-    data.consent.insert("ag-consent".into());
+    let data = sample_data();
     let r = rig(data);
     start_and_load(&r);
     wait_for_state(&r.controller, "consent", |s| s.needs_consent("ag-consent"));

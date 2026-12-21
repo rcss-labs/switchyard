@@ -8,6 +8,7 @@ use crate::theme::{CARBON_BLACK, OFF_WHITE, SIGNAL_ORANGE};
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::AttachCommand;
+use app_core::viewmodel::reattach_delay;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -31,6 +32,10 @@ struct TermPage {
     phase: RefCell<Phase>,
     terminal: RefCell<Option<vte::Terminal>>,
     generation: Cell<u64>,
+    /// Attach commands that ended soon after starting, in a row: a restarted agent's tmux session is
+    /// briefly missing, and this bounds how long the view keeps following it.
+    quick_exits: Cell<u32>,
+    started_at: Cell<Option<std::time::Instant>>,
 }
 
 pub struct Terminals {
@@ -132,6 +137,8 @@ impl Terminals {
             phase: RefCell::new(Phase::Idle),
             terminal: RefCell::new(None),
             generation: Cell::new(0),
+            quick_exits: Cell::new(0),
+            started_at: Cell::new(None),
         });
         self.root.add_named(&page.stack, Some(id));
         self.pages.borrow_mut().insert(id.to_string(), page.clone());
@@ -233,8 +240,9 @@ impl Terminals {
 
     fn reattach(self: &Rc<Self>, session: &Session, page: &Rc<TermPage>) {
         if let Some(old) = page.terminal.borrow_mut().take() {
-            if let Some(parent) = old.parent().and_then(|p| p.parent()) {
-                page.stack.remove(&parent);
+            // The terminal sits directly in its scrolled window, which is the stack's child.
+            if let Some(holder) = old.parent() {
+                page.stack.remove(&holder);
             }
         }
         *page.phase.borrow_mut() = Phase::Idle;
@@ -266,8 +274,46 @@ impl Terminals {
 
         let exit_page = page.clone();
         let exit_this = self.clone();
+        let exit_id = id.to_string();
         terminal.connect_child_exited(move |_, status| {
             *exit_page.phase.borrow_mut() = Phase::Exited;
+            // An approval can restart the agent, which replaces its tmux session and ends this attach.
+            // While the agent is still alive the view follows it by itself.
+            let ran_long = exit_page
+                .started_at
+                .get()
+                .is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(5));
+            let quick = if ran_long { 1 } else { exit_page.quick_exits.get() + 1 };
+            exit_page.quick_exits.set(quick);
+            let alive_state = exit_this
+                .ctx
+                .controller
+                .snapshot()
+                .agents
+                .get(&exit_id)
+                .map(|s| s.state);
+            if let Some(delay) = alive_state.and_then(|s| reattach_delay(s, quick)) {
+                exit_this.show_status(
+                    &exit_page,
+                    "view-refresh-symbolic",
+                    "Reconnecting to the agent",
+                    "The agent restarted. This view follows it.",
+                    None,
+                );
+                let (this, page, id) = (exit_this.clone(), exit_page.clone(), exit_id.clone());
+                let generation = page.generation.get();
+                glib::timeout_add_local_once(delay, move || {
+                    if page.generation.get() != generation
+                        || !matches!(*page.phase.borrow(), Phase::Exited)
+                    {
+                        return;
+                    }
+                    if let Some(session) = this.ctx.controller.snapshot().agents.get(&id).cloned() {
+                        this.reattach(&session, &page);
+                    }
+                });
+                return;
+            }
             exit_this.show_status(
                 &exit_page,
                 "utilities-terminal-symbolic",
@@ -294,6 +340,7 @@ impl Terminals {
             move |result| match result {
                 Ok(_) => {
                     *ok_page.phase.borrow_mut() = Phase::Running;
+                    ok_page.started_at.set(Some(std::time::Instant::now()));
                     ok_page.stack.set_visible_child_name("terminal");
                     if ok_this.root.visible_child_name().as_deref() == Some(ok_id.as_str()) {
                         if let Some(t) = ok_page.terminal.borrow().as_ref() {
