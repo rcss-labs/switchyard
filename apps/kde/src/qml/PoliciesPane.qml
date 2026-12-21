@@ -23,7 +23,7 @@ SettingsPane {
         isNew = true
         const rules = {}
         for (const c of app.capabilities()) rules[c.id] = { mode: "ask", approvable: true }
-        draft = { name: "", rules: rules, network_allowlist: [], protected_branches: ["main"], prod_aws_profiles: [], credential_bindings: [] }
+        draft = { name: "", rules: rules, network_allowlist: [], protected_branches: ["main"], prod_aws_profiles: [], mcp_allowlist: [], credential_bindings: [] }
         message = ""
         loadFields()
     }
@@ -44,6 +44,7 @@ SettingsPane {
         network.text = (draft.network_allowlist || []).join("\n")
         branches.text = (draft.protected_branches || []).join("\n")
         prod.text = (draft.prod_aws_profiles || []).join("\n")
+        mcp.text = (draft.mcp_allowlist || []).join("\n")
     }
     function setRule(cap, key, value) {
         const next = JSON.parse(JSON.stringify(draft))
@@ -64,6 +65,7 @@ SettingsPane {
         profile.network_allowlist = lines(network.text)
         profile.protected_branches = lines(branches.text)
         profile.prod_aws_profiles = lines(prod.text)
+        profile.mcp_allowlist = lines(mcp.text)
         if (profile.name === "") { report(false, "Give the profile a name"); return }
         saving = true
         app.call("policies.save", { profile: profile }, function(ok, r, m) {
@@ -148,6 +150,7 @@ SettingsPane {
             TextBlock { id: network; Kirigami.FormData.label: "Network allowlist:"; Layout.fillWidth: true; rows: 4; placeholderText: "One host per line"; monospace: "monospace" }
             TextBlock { id: branches; Kirigami.FormData.label: "Protected branches:"; Layout.fillWidth: true; rows: 3; placeholderText: "One branch per line"; monospace: "monospace" }
             TextBlock { id: prod; Kirigami.FormData.label: "Prod AWS profiles:"; Layout.fillWidth: true; rows: 3; placeholderText: "One profile per line"; monospace: "monospace" }
+            TextBlock { id: mcp; objectName: "mcpAllowlist"; Kirigami.FormData.label: "MCP allowlist:"; Layout.fillWidth: true; rows: 3; placeholderText: "One tool name per line, or a server prefix ending in *"; monospace: "monospace" }
             ColumnLayout {
                 Kirigami.FormData.label: "Credential bindings:"
                 Repeater {

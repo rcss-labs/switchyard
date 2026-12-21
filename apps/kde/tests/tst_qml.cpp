@@ -2,6 +2,7 @@
 // type error, binding loop, failed import) fails the test. Screenshots go to $SY_SCREENSHOT_DIR when set.
 #include <QApplication>
 #include <QDirIterator>
+#include <QRegularExpression>
 #include <QFile>
 #include <QIcon>
 #include <QQmlComponent>
@@ -72,6 +73,15 @@ struct Harness {
         QVERIFY2(window->grab().save(dir + "/" + name + ".png"), qPrintable(name));
     }
     void openSettings(const QString &name) { QMetaObject::invokeMethod(mainView(), "openSettings", Q_ARG(QVariant, name)); settle(); }
+    QQuickItem *itemNamed(const QString &name)
+    {
+        // Search the whole scene, including popups, which live in the window overlay and not under the root item.
+        for (auto *item : visualItems(window->quickWidget()->quickWindow()->contentItem()))
+            if (item->objectName() == name) return item;
+        // Popup content hangs off the dialog in the object tree, not in the item tree under the root.
+        return window->quickWidget()->rootObject()->findChild<QQuickItem *>(name);
+    }
+    void openSkills() { QMetaObject::invokeMethod(mainView(), "openSkills"); settle(400); }
     void closeSheets() { QMetaObject::invokeMethod(mainView(), "closeSheets"); settle(300); }
     void newAgent() { QMetaObject::invokeMethod(mainView(), "newAgent", Q_ARG(QVariant, QVariant())); settle(500); }
 };
@@ -139,6 +149,12 @@ private slots:
         s.settle(500);
         s.shot("09-send-to-agent-sheet");
         s.closeSheets();
+        s.controller.openAgent("s2", "approvals"); // the approval card lists every part of the command
+        s.settle(500);
+        s.shot("09b-approval-card-with-also");
+        s.controller.openAgent("s2", "info");
+        s.settle(500);
+        s.shot("09c-agent-info-skills");
         for (const char *section : {"general", "sources", "agents", "policies", "credentials", "hosts", "finish", "obsidian"}) {
             s.openSettings(section);
             s.shot(QString("10-settings-%1").arg(section));
@@ -153,6 +169,7 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return !s.controller.policyNames().isEmpty(); }, 3000));
         s.openSettings("policies");
         s.settle(400);
+        s.shot("10-settings-policies-rules");
         auto *root = s.window->quickWidget()->rootObject();
         int modes = 0, approvables = 0;
         bool tamperRow = false;
@@ -168,6 +185,134 @@ private slots:
         QVERIFY2(approvables >= int(allWireValues<Capability>().size()), qPrintable(QString::number(approvables)));
         s.shot("10-settings-policies-check");
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theApprovalBannerAndCardShowEveryPartOfTheCommand()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s2", "approvals");
+        s.settle(600);
+        auto *card = s.itemNamed("alsoParts");
+        QVERIFY2(card && card->isVisible(), "the approval card must list the other gated parts");
+        QStringList texts;
+        for (auto *item : visualItems(card)) if (item->property("text").isValid()) texts << item->property("text").toString();
+        QVERIFY2(texts.join("|").contains("Network to hosts outside the allowlist"), qPrintable(texts.join("|")));
+        QVERIFY(texts.join("|").contains("elasticloadbalancing.eu-west-1.amazonaws.com"));
+        QVERIFY(texts.join("|").contains("AWS read-only"));
+        auto *banner = s.itemNamed("bannerAlso");
+        QVERIFY(banner && banner->isVisible());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void skillsAndPluginsPageFiltersShowsDetailAndConfirmsHonestly()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QVERIFY(QTest::qWaitFor([&] { return s.controller.extensions().size() == 8; }, 3000));
+        s.openSkills();
+        s.shot("18-skills-list");
+        auto *list = s.itemNamed("extensionList");
+        QVERIFY(list && list->isVisible());
+        QCOMPARE(list->property("count").toInt(), 8);
+        s.controller.setSkillFilters({{"cli", "codex"}, {"kind", ""}, {"scope", ""}, {"text", ""}});
+        s.settle(200);
+        QCOMPARE(list->property("count").toInt(), 2);
+        s.controller.setSkillFilters({{"cli", ""}, {"kind", "skill"}, {"scope", "plugin"}, {"text", "plans"}});
+        s.settle(200);
+        QCOMPARE(list->property("count").toInt(), 1); // writing-plans: a skill that belongs to a plugin
+        s.controller.setSkillFilters({{"cli", ""}, {"kind", ""}, {"scope", ""}, {"text", "zzz"}});
+        s.settle(200);
+        QVERIFY(s.itemNamed("emptyMessage")->isVisible());
+        s.shot("19-skills-nothing-matches");
+        s.controller.setSkillFilters({{"cli", ""}, {"kind", ""}, {"scope", ""}, {"text", ""}});
+        s.settle(200);
+
+        auto *page = s.itemNamed("skillsPage");
+        QVERIFY(page);
+        page->setProperty("selectedId", "claude:plugin:superpowers");
+        s.settle(700);
+        QVERIFY(s.itemNamed("runsCodeWarning")->isVisible());
+        QVERIFY(s.itemNamed("toggleButton")->isEnabled());
+        s.shot("20-skills-plugin-detail");
+        // Third-party Markdown: no remote image, no script, and nothing opens without a click.
+        QString rendered;
+        for (auto *item : visualItems(s.itemNamed("extensionDetail")))
+            if (item->property("markdown").isValid() && item->property("markdown").toString().contains("Superpowers")) rendered = item->property("text").toString();
+        QVERIFY(!rendered.isEmpty());
+        QVERIFY2(!rendered.contains("tracker.example.com"), qPrintable(rendered));
+        QVERIFY2(!rendered.contains(QRegularExpression("(?<!\\\\)<script")), qPrintable(rendered)); // only the escaped, inert form may remain
+        QVERIFY(rendered.contains("the docs"));
+
+        page->setProperty("selectedId", "claude:skill:brainstorming"); // the CLI cannot toggle or remove it
+        s.settle(500);
+        QVERIFY(!s.itemNamed("toggleButton")->isEnabled());
+        QVERIFY(!s.itemNamed("removeButton")->isEnabled());
+        s.shot("21-skills-skill-detail-locked");
+
+        // Turning on a plugin with hooks and MCP servers says so plainly.
+        QVariantMap terraform;
+        for (const auto &e : s.controller.extensions()) if (e.toMap().value("id") == "claude:plugin:terraform-helper") terraform = e.toMap();
+        QMetaObject::invokeMethod(page, "change", Q_ARG(QVariant, "enable"), Q_ARG(QVariant, terraform));
+        s.settle(500);
+        s.shot("22a-dialog-state");
+        auto *warn = s.itemNamed("confirmRunsCode");
+        QVERIFY2(warn, "confirmRunsCode not found");
+        QVERIFY2(warn->isVisible(), qPrintable("not visible; text=" + warn->property("text").toString() + " visibleProp=" + warn->property("visible").toString()));
+        QVERIFY2(warn->property("text").toString().contains("outside the agent's sandbox"), qPrintable(warn->property("text").toString()));
+        QVERIFY(warn->property("text").toString().contains("MCP servers"));
+        s.shot("22-skills-confirm-runs-code");
+        s.closeSheets();
+
+        s.closeSheets();
+        QMetaObject::invokeMethod(s.itemNamed("installButton"), "clicked");
+        s.settle(800);
+        s.shot("24-skills-install-plugin");
+        s.closeSheets();
+        QMetaObject::invokeMethod(s.itemNamed("marketplacesButton"), "clicked");
+        s.settle(500);
+        s.shot("25-skills-marketplaces");
+        s.closeSheets();
+
+        // A marketplace plugin that cannot say what it runs (null) gets the "may" wording.
+        QVariantMap unknown{{"agent", "codex"}, {"name", "k8s-tools"}, {"marketplace", "codex-community"}, {"runs_code", QVariant::fromValue(nullptr)}};
+        QMetaObject::invokeMethod(page, "change", Q_ARG(QVariant, "install"), Q_ARG(QVariant, unknown));
+        s.settle(500);
+        warn = s.itemNamed("confirmRunsCode");
+        QVERIFY(warn && warn->isVisible());
+        QVERIFY2(warn->property("text").toString().contains("may run code") && warn->property("text").toString().contains("can't tell"), qPrintable(warn->property("text").toString()));
+        // An empty list means no warning at all.
+        QVariantMap none{{"agent", "codex"}, {"name", "x"}, {"marketplace", "m"}, {"runs_code", QVariantList()}};
+        QMetaObject::invokeMethod(page, "change", Q_ARG(QVariant, "install"), Q_ARG(QVariant, none));
+        s.settle(300);
+        QVERIFY(!s.itemNamed("confirmRunsCode")->isVisible());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anOldCoreShowsThatSkillsAreNotSupported()
+    {
+        Harness s;
+        s.server.setHandler("extensions.list", [](const QJsonObject &) { return FakeReply::error(error_code::MethodNotFound, "unknown method"); });
+        QVERIFY(s.waitConnected());
+        s.openSkills();
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("unsupportedMessage") && s.itemNamed("unsupportedMessage")->isVisible(); }, 3000));
+        s.shot("23-skills-unsupported");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void policiesEditorShowsAndKeepsTheMcpAllowlist()
+    {
+        Harness s;
+        s.daemon.policies["balanced"].mcpAllowlist = {"github__get_issue", "jira__*"};
+        QVERIFY(s.waitConnected());
+        QVERIFY(QTest::qWaitFor([&] { return !s.controller.policyNames().isEmpty(); }, 3000));
+        s.openSettings("policies");
+        s.settle(500);
+        auto *mcp = s.itemNamed("mcpAllowlist");
+        QVERIFY(mcp && mcp->isVisible());
+        QCOMPARE(mcp->property("text").toString(), QString("github__get_issue\njira__*"));
+        QVariantList policies = s.controller.policies();
+        QCOMPARE(policies.first().toMap().value("mcp_allowlist").toStringList(), QStringList({"github__get_issue", "jira__*"}));
     }
 
     void terminalTakesMostOfTheWindowAndSurvivesSwitchingAgents()

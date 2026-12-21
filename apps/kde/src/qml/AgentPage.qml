@@ -19,7 +19,11 @@ Item {
         target: app
         function onTabRequested() { if (app.requestedTab !== "") page.showTab(app.requestedTab) }
     }
-    onAgentChanged: if (agent && agent.id !== undefined && page.lastAgentId !== agent.id) { page.lastAgentId = String(agent.id); tabs.currentIndex = 0 }
+    // Each agent remembers its own tab, also across restarts.
+    onAgentChanged: if (agent && agent.id !== undefined && page.lastAgentId !== agent.id) {
+        page.lastAgentId = String(agent.id)
+        tabs.currentIndex = Math.max(0, tabNames.indexOf(app.tabFor(page.lastAgentId)))
+    }
     property string lastAgentId: ""
 
     ColumnLayout {
@@ -49,6 +53,7 @@ Item {
                 id: tabs
                 readonly property string currentTab: page.tabNames[currentIndex] || "terminal"
                 background: null
+                onCurrentIndexChanged: if (page.hasAgent && page.lastAgentId === String(page.agent.id)) app.setTab(page.lastAgentId, currentTab)
                 Repeater {
                     model: page.tabLabels
                     QQC2.TabButton {

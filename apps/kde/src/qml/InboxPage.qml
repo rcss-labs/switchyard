@@ -8,9 +8,9 @@ Item {
     id: page
     signal sendToAgent(var item)
     signal openSettings(string name)
-    property string sourceFilter: ""
-    property bool unseenOnly: false
-    property bool showDismissed: false
+    property string sourceFilter: app.inboxFilter.source || ""
+    property bool unseenOnly: app.inboxFilter.unseenOnly === true
+    property bool showDismissed: app.inboxFilter.showDismissed === true
     property var refreshErrors: []
     property bool refreshing: false
     property string actionError: ""

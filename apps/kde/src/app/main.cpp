@@ -8,6 +8,7 @@
 #include "adminauth.h"
 #include "appcontroller.h"
 #include "mainwindow.h"
+#include "viewstate.h"
 #include "terminalslot.h"
 
 int main(int argc, char **argv)
@@ -41,6 +42,8 @@ int main(int argc, char **argv)
     KWalletAuthenticator authenticator;
     AppController controller;
     controller.setAuthenticator(&authenticator);
+    ViewState viewState(ViewState::defaultPath());
+    controller.setViewState(&viewState);
     MainWindow window(&controller, &authenticator);
     window.show();
     controller.connectToCore(parser.value(socketOption));

@@ -160,8 +160,18 @@ int InboxModel::unseenCount() const
 
 // ---- approvals ---------------------------------------------------------------------------------------
 
+QVariantList alsoList(const Approval &a)
+{
+    QVariantList out;
+    for (const auto &p : a.also) {
+        const auto cap = fromWire<Capability>(p.capability);
+        out << QVariantMap{{"capability", p.capability}, {"capabilityLabel", cap ? capabilityLabel(*cap) : humanizedCapability(p.capability)}, {"detail", p.detail}};
+    }
+    return out;
+}
+
 namespace ApprovalRole {
-enum { Id = Qt::UserRole + 1, SessionId, Capability, CapabilityLabel, Detail, RequestedAt, Decision, AnsweredFrom, Note, Pending };
+enum { Id = Qt::UserRole + 1, SessionId, Capability, CapabilityLabel, Detail, RequestedAt, Decision, AnsweredFrom, Note, Pending, Also };
 }
 bool ApprovalTraits::before(const Approval &a, const Approval &b)
 {
@@ -173,7 +183,7 @@ QHash<int, QByteArray> ApprovalTraits::roles()
     return {{ApprovalRole::Id, "approvalId"}, {ApprovalRole::SessionId, "sessionId"}, {ApprovalRole::Capability, "capability"},
             {ApprovalRole::CapabilityLabel, "capabilityLabel"}, {ApprovalRole::Detail, "detail"},
             {ApprovalRole::RequestedAt, "requestedAt"}, {ApprovalRole::Decision, "decision"},
-            {ApprovalRole::AnsweredFrom, "answeredFrom"}, {ApprovalRole::Note, "note"}, {ApprovalRole::Pending, "pending"}};
+            {ApprovalRole::AnsweredFrom, "answeredFrom"}, {ApprovalRole::Note, "note"}, {ApprovalRole::Pending, "pending"}, {ApprovalRole::Also, "also"}};
 }
 QVariant ApprovalTraits::data(const Approval &a, int role)
 {
@@ -189,6 +199,7 @@ QVariant ApprovalTraits::data(const Approval &a, int role)
     case ApprovalRole::AnsweredFrom: return a.answeredFrom ? toWire(*a.answeredFrom) : QString();
     case ApprovalRole::Note: return a.note;
     case ApprovalRole::Pending: return a.pending();
+    case ApprovalRole::Also: return alsoList(a);
     }
     return {};
 }

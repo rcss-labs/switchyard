@@ -7,6 +7,7 @@ Rectangle {
     id: sidebar
     property string section: "inbox"
     signal inboxRequested()
+    signal skillsRequested()
     signal settingsRequested(string name)
     signal newAgentRequested()
     function focusSearch() { search.forceActiveFocus() }
@@ -33,6 +34,7 @@ Rectangle {
             id: search
             Layout.fillWidth: true
             placeholderText: "Search agents"
+            Component.onCompleted: text = app.agentSearch
             onTextChanged: app.setAgentSearch(text)
         }
 
@@ -130,6 +132,17 @@ Rectangle {
         }
 
         Kirigami.Separator { Layout.fillWidth: true }
+        QQC2.ItemDelegate {
+            objectName: "skillsRow"
+            font: Kirigami.Theme.defaultFont
+            Layout.fillWidth: true
+            highlighted: sidebar.section === "skills" && app.selectedAgentId === ""
+            onClicked: sidebar.skillsRequested()
+            contentItem: RowLayout {
+                Kirigami.Icon { source: "plugins"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                QQC2.Label { text: "Skills & Plugins"; Layout.fillWidth: true; elide: Text.ElideRight }
+            }
+        }
         QQC2.ItemDelegate {
             font: Kirigami.Theme.defaultFont
             Layout.fillWidth: true

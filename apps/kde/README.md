@@ -50,6 +50,22 @@ until it expires and retry once on -32002. Connector tokens (`connectors.set_tok
 write-only field that is cleared on send and never read back or logged. Older Cores without `connectors.*` are
 handled (feature shown as unsupported, no error).
 
+## Skills and plugins, and keeping state
+
+The sidebar has a Skills & Plugins page (design 12.6): one list for Claude Code and Codex with CLI, kind, scope
+and text filters, a detail view (version, source, files, parent plugin, rendered SKILL.md or README), turn on/off,
+install from a marketplace, update, remove and marketplace management. Changes go through the KWallet unlock;
+`can_toggle` and `can_remove` are respected; anything with `runs_code` (or a marketplace plugin that cannot say)
+is called out plainly before it is confirmed, and every change says running agents pick it up after a restart.
+Each agent's Info tab lists what that agent sees (`extensions.list` with `session_id`). Markdown from third
+parties goes through `sy::sanitizeMarkdown`: images are replaced by their alt text, HTML is escaped, and links open
+only after a click and only for http, https and mailto.
+
+The view is restored after quit and reopen (`ViewState`, a small INI in the config directory): the open agent or
+page, each agent's tab, filters, sidebar width and window geometry. A saved agent that is gone falls back to the
+first agent waiting on you. Closing the window hides to the tray and quitting only detaches the terminals (the
+`yard attach` clients end); agents live in tmux, and `tst_restore` checks that no changing call is sent on quit.
+
 ## Build and test (container only; the Mac has no Qt)
 
 ```sh
@@ -66,7 +82,7 @@ module directory `Switchyard` collides with the `switchyard` executable.
 
 Tests: `tst_wire` (serde-shaped JSON), `tst_client` (socket client vs a fake server), `tst_models`,
 `tst_controller` (controller vs a stateful fake Core, `src/testing/fakedaemon.*`), `tst_terminal`,
-`tst_qml` (compiles every QML file, tours every screen and tab, and fails on any QML warning).
+`tst_markdown`, `tst_restore`, `tst_qml` (compiles every QML file, tours every screen and tab, and fails on any QML warning).
 `build/bin/switchyard-fake-core <socket>` serves demo data so the app can be tried without the Rust daemon:
 `switchyard --socket <socket>`.
 
@@ -83,3 +99,6 @@ Both this app (`switchyard-kde`) and the GNOME app own `/usr/bin/switchyard`; in
 Konsole colours/profile, KWallet prompt, KStatusNotifierItem and KNotification rendering on Plasma, Wayland
 behaviour, icon theme rendering (the container has no icon theme, so chip icons are blank in screenshots) and the
 real Core are untested here.
+
+Screenshots in `apps/kde/screenshots/` are a few representative ones (Breeze light and dark). Regenerate all of
+them with `SY_COLOR_SCHEME=light|dark SY_SCREENSHOT_DIR=... tst_qml`.

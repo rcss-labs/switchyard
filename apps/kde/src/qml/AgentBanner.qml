@@ -34,6 +34,8 @@ Rectangle {
     Rectangle { anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: Kirigami.Units.smallSpacing; color: banner.accent }
     Kirigami.Separator { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } }
 
+    readonly property var alsoParts: agent && agent.firstApprovalAlso ? agent.firstApprovalAlso : []
+
     function decide(decision, note) {
         app.decideApproval(agent.firstApprovalId, decision, note || "", function(ok, res, message) {
             if (!ok) errorText.text = message
@@ -51,6 +53,16 @@ Rectangle {
             visible: banner.kind === "approval"
             font.bold: true
             text: "Approval needed: " + banner.agent.firstApprovalLabel
+        }
+        QQC2.Label {
+            objectName: "bannerAlso"
+            visible: banner.kind === "approval" && banner.alsoParts.length > 0
+            opacity: 0.85
+            text: "+" + banner.alsoParts.length + (banner.alsoParts.length === 1 ? " more part" : " more parts")
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 10
+            HoverHandler { id: alsoHover }
+            QQC2.ToolTip.visible: alsoHover.hovered
+            QQC2.ToolTip.text: "Allowing covers the whole command:\n" + banner.alsoParts.map(p => p.capabilityLabel + ": " + p.detail).join("\n")
         }
         QQC2.Label {
             id: message
@@ -75,7 +87,7 @@ Rectangle {
             HoverHandler { id: messageHover }
             QQC2.ToolTip.visible: messageHover.hovered && message.truncated
             QQC2.ToolTip.delay: 400
-            QQC2.ToolTip.text: message.text
+            QQC2.ToolTip.text: message.text + banner.alsoParts.map(p => "\n" + p.capabilityLabel + ": " + p.detail).join("")
         }
         QQC2.Label { id: errorText; color: Kirigami.Theme.negativeTextColor; visible: text !== ""; elide: Text.ElideRight; Layout.maximumWidth: Kirigami.Units.gridUnit * 14 }
 

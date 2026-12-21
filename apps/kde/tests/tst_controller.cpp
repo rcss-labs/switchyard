@@ -249,6 +249,68 @@ private slots:
         QVERIFY(listed);
     }
 
+    void skillsAndPluginsLoadAndRefreshWhenCoreSaysTheyChanged()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return !env.controller.extensions().isEmpty(); }));
+        QVERIFY(env.controller.extensionsSupported());
+        QCOMPARE(env.controller.marketplaces().size(), 3);
+        const int before = env.controller.extensions().size();
+        QJsonObject extra{{"id", "claude:skill:new"}, {"kind", "skill"}, {"agent", "claude"}, {"scope", "user"}, {"name", "new"}, {"description", "d"},
+                          {"path", "/p"}, {"enabled", true}, {"can_toggle", true}, {"can_remove", true}, {"runs_code", QJsonArray()}};
+        env.daemon.extensions.append(extra);
+        env.server.pushEvent({{"type", "extensions_changed"}, {"data", QJsonObject()}});
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.extensions().size() == before + 1; }));
+    }
+
+    void anOldCoreWithoutExtensionsIsNotAnError()
+    {
+        Env env;
+        env.server.setHandler("extensions.list", [](const QJsonObject &) { return FakeReply::error(error_code::MethodNotFound, "unknown method"); });
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return !env.controller.extensionsSupported(); }));
+        QVERIFY(!env.controller.loadErrors().contains("extensions"));
+    }
+
+    void changingAnExtensionAsksForTheAdminUnlockAndRespectsWhatTheCliAllows()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto r = call(env.controller, "extensions.set_enabled", {{"id", "claude:plugin:terraform-helper"}, {"enabled", true}});
+        QVERIFY2(r.ok, qPrintable(r.errorMessage));
+        QVERIFY(env.auth.calls >= 1);
+        QVERIFY(env.daemon.extensions.at(1).value("enabled").toBool());
+        r = call(env.controller, "extensions.set_enabled", {{"id", "claude:skill:brainstorming"}, {"enabled", false}}); // can_toggle is false
+        QVERIFY(!r.ok);
+        r = call(env.controller, "extensions.remove", {{"id", "claude:skill:brainstorming"}}); // can_remove is false
+        QVERIFY(!r.ok);
+        r = call(env.controller, "extensions.install", {{"agent", "claude"}, {"name", "sql-tools"}, {"marketplace", "infra-marketplace"}});
+        QVERIFY(r.ok);
+        QVERIFY(QTest::qWaitFor([&] {
+            for (const auto &e : env.controller.extensions()) if (e.toMap().value("name") == "sql-tools") return true;
+            return false;
+        }));
+    }
+
+    void anApprovalListsTheOtherGatedPartsOfTheSameCommand()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        const auto a = env.controller.selectedAgent(); // none selected yet
+        Q_UNUSED(a)
+        env.controller.selectAgent("s2");
+        const auto agent = env.controller.selectedAgent();
+        const auto also = agent.value("firstApprovalAlso").toList();
+        QCOMPARE(also.size(), 2);
+        QCOMPARE(also.at(0).toMap().value("capabilityLabel").toString(), QString("Network to hosts outside the allowlist"));
+        const int role = env.controller.approvalModel()->roleNames().key("also");
+        bool found = false;
+        for (int i = 0; i < env.controller.approvalModel()->rowCount(); ++i)
+            if (env.controller.approvalModel()->index(i, 0).data(role).toList().size() == 2) found = true;
+        QVERIFY(found);
+    }
+
     void aFailedListShowsALoadErrorForThatArea()
     {
         Env env;

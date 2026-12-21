@@ -17,6 +17,10 @@ MainWindow::MainWindow(AppController *controller, AdminAuthenticator *authentica
     setWindowTitle(QStringLiteral("Switchyard"));
     setWindowIcon(QIcon::fromTheme(QStringLiteral("com.rcsslabs.switchyard"), QIcon(QStringLiteral(":/icons/switchyard.svg"))));
     resize(1360, 860);
+    if (const auto *view = controller->viewState(); view && !view->windowGeometry().isEmpty()) restoreGeometry(view->windowGeometry());
+    m_geometryTimer.setSingleShot(true);
+    m_geometryTimer.setInterval(500);
+    connect(&m_geometryTimer, &QTimer::timeout, this, &MainWindow::saveGeometryNow);
 
     if (auto *kwallet = qobject_cast<KWalletAuthenticator *>(authenticator)) {
         // Parent the wallet prompt to this window once it has a native handle.
@@ -55,9 +59,23 @@ MainWindow::MainWindow(AppController *controller, AdminAuthenticator *authentica
     updateTray();
 }
 
+MainWindow::~MainWindow() { saveGeometryNow(); }
+
+void MainWindow::saveGeometryNow()
+{
+    if (auto *view = m_controller->viewState()) { view->setWindowGeometry(saveGeometry()); view->sync(); }
+}
+
+void MainWindow::moveEvent(QMoveEvent *event)
+{
+    QMainWindow::moveEvent(event);
+    m_geometryTimer.start();
+}
+
 void MainWindow::resizeEvent(QResizeEvent *event)
 {
     QMainWindow::resizeEvent(event);
+    m_geometryTimer.start();
     m_quick->setGeometry(m_central->rect());
     placeTerminal();
 }
@@ -84,6 +102,7 @@ void MainWindow::showAgent(const QString &id, const QString &tab)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    saveGeometryNow();
     // Closing the window keeps the app (and every agent terminal) alive in the tray.
     if (m_tray && !m_quitting && QApplication::instance()->property("switchyardQuitOnClose").toBool() == false) {
         hide();
@@ -115,7 +134,7 @@ void MainWindow::rebuildTrayMenu()
     const auto pending = m_controller->approvalModel()->pending();
     for (const auto &approval : pending) {
         const auto agent = m_controller->agentModel()->find(approval.sessionId);
-        const QString label = (agent ? agent->name : approval.sessionId) + QStringLiteral(": ") + sy::capabilityLabel(approval.capability);
+        const QString label = (agent ? agent->name : approval.sessionId) + QStringLiteral(": ") + sy::approvalCapabilityLabel(approval);
         auto *sub = m_trayMenu->addMenu(label.left(60));
         const QString id = approval.id;
         sub->addAction(QStringLiteral("Allow once"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("once"), {}); });

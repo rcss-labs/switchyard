@@ -1,5 +1,10 @@
 #include "appcontroller.h"
 
+#include <QDesktopServices>
+#include <QUrl>
+
+#include "client/markdown.h"
+
 #include <QJSEngine>
 #include <QJsonDocument>
 
@@ -88,6 +93,7 @@ void AppController::refreshAll()
         if (!m_selected.isEmpty() && !m_agents.find(m_selected)) { m_selected.clear(); Q_EMIT selectedAgentChanged(); }
         emitCounts();
         Q_EMIT selectedAgentChanged();
+        restoreView();
     });
     load(method::ApprovalsList, "approvals", {}, [this](const QJsonValue &v) {
         QList<Approval> list;
@@ -119,6 +125,7 @@ void AppController::refreshAll()
         Q_EMIT configChanged();
     });
     refreshConnectors();
+    refreshExtensions();
     load(method::SettingsGet, "settings", {}, [this](const QJsonValue &v) {
         m_settings = Settings::fromJson(v.toObject());
         Q_EMIT settingsChanged();
@@ -189,6 +196,7 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::SessionRemoved:
         if (!m_agents.remove(event.id)) break; // already removed by the discard reply
+        if (m_view) m_view->forgetAgent(event.id);
         if (m_selected == event.id) { m_selected.clear(); m_approvalsFiltered.setFilters({{"sessionId", QString()}}); Q_EMIT selectedAgentChanged(); }
         emitCounts();
         Q_EMIT agentRemoved(event.id);
@@ -211,6 +219,9 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::InboxChanged:
         refreshInbox();
+        break;
+    case Event::Type::ExtensionsChanged:
+        refreshExtensions();
         break;
     case Event::Type::HostChanged:
         m_hosts.upsert(event.host);
@@ -411,18 +422,30 @@ void AppController::selectAgent(const QString &id)
 {
     if (m_selected == id) return;
     m_selected = id;
+    if (m_view) m_view->setSelectedAgent(id);
     m_approvalsFiltered.setFilters({{"sessionId", id.isEmpty() ? QStringLiteral("\x01none") : id}});
     Q_EMIT selectedAgentChanged();
 }
 
 void AppController::openAgent(const QString &id, const QString &tab)
 {
+    setTab(id, tab);
     selectAgent(id);
     m_requestedTab = tab;
     Q_EMIT tabRequested();
 }
 
 void AppController::showInbox() { selectAgent(QString()); }
+
+QVariantList AppController::approvalAlso(const Approval &approval)
+{
+    QVariantList out;
+    for (const auto &p : approval.also) {
+        const auto cap = fromWire<Capability>(p.capability);
+        out << QVariantMap{{"capability", p.capability}, {"capabilityLabel", cap ? sy::capabilityLabel(*cap) : sy::humanizedCapability(p.capability)}, {"detail", p.detail}};
+    }
+    return out;
+}
 
 QVariantMap AppController::agentMap(const Session &s) const
 {
@@ -469,7 +492,9 @@ QVariantMap AppController::agentMap(const Session &s) const
         m["firstApprovalId"] = pending.first().id;
         m["firstApprovalLabel"] = sy::approvalCapabilityLabel(pending.first());
         m["firstApprovalDetail"] = pending.first().detail;
+        m["firstApprovalAlso"] = approvalAlso(pending.first());
     } else {
+        m["firstApprovalAlso"] = QVariantList();
         m["firstApprovalId"] = QString();
         m["firstApprovalLabel"] = QString();
         m["firstApprovalDetail"] = QString();
@@ -537,9 +562,118 @@ void AppController::setInboxFilter(const QString &source, bool unseenOnly, bool 
     if (!source.isEmpty()) f.insert("source", source);
     if (unseenOnly) f.insert("seen", false);
     m_inboxFiltered.setFilters(f);
+    m_inboxFilterState = {{"source", source}, {"unseenOnly", unseenOnly}, {"showDismissed", showDismissed}};
+    if (m_view) m_view->setInboxFilter(source, unseenOnly, showDismissed);
 }
 
-void AppController::setAgentSearch(const QString &text) { m_agentsFiltered.setSearchText(text); }
+void AppController::setAgentSearch(const QString &text)
+{
+    m_agentsFiltered.setSearchText(text);
+    m_agentSearch = text;
+    if (m_view) m_view->setAgentSearch(text);
+}
+
+// ---- saved view ---------------------------------------------------------------------------------------
+
+void AppController::setViewState(ViewState *state)
+{
+    m_view = state;
+    if (!m_view) return;
+    m_section = m_view->section();
+    m_settingsSection = m_view->settingsSection();
+    m_sidebarWidth = m_view->sidebarWidth();
+    m_skillFilters = m_view->skillFilters();
+    const auto f = m_view->inboxFilter();
+    setInboxFilter(f.value("source").toString(), f.value("unseenOnly").toBool(), f.value("showDismissed").toBool());
+    setAgentSearch(m_view->agentSearch());
+    Q_EMIT viewChanged();
+}
+
+void AppController::restoreView()
+{
+    if (m_restored) return;
+    m_restored = true;
+    if (!m_view) return;
+    const QString saved = m_view->selectedAgent();
+    if (saved.isEmpty()) return; // a page was open: section was restored in setViewState
+    if (m_agents.find(saved)) { selectAgent(saved); return; }
+    // The agent is gone (finished and cleaned up, or removed). Land on the first agent waiting on the owner.
+    for (const auto &s : m_agents.all()) {
+        if (s.state == SessionState::WaitingOnMe) { selectAgent(s.id); return; }
+    }
+    m_view->setSelectedAgent({});
+    setSection(QStringLiteral("inbox"));
+}
+
+void AppController::setSection(const QString &section)
+{
+    if (m_section == section) return;
+    m_section = section;
+    if (m_view) m_view->setSection(section);
+    Q_EMIT viewChanged();
+}
+void AppController::setSettingsSection(const QString &section)
+{
+    if (m_settingsSection == section) return;
+    m_settingsSection = section;
+    if (m_view) m_view->setSettingsSection(section);
+    Q_EMIT viewChanged();
+}
+void AppController::setSidebarWidth(int width)
+{
+    if (m_sidebarWidth == width) return;
+    m_sidebarWidth = width;
+    if (m_view) m_view->setSidebarWidth(width);
+    Q_EMIT viewChanged();
+}
+void AppController::setSkillFilters(const QVariantMap &filters)
+{
+    if (m_skillFilters == filters) return;
+    m_skillFilters = filters;
+    if (m_view) m_view->setSkillFilters(filters);
+    Q_EMIT viewChanged();
+}
+QString AppController::tabFor(const QString &agentId) const { return m_view ? m_view->tabFor(agentId) : m_tabs.value(agentId, QStringLiteral("terminal")); }
+void AppController::setTab(const QString &agentId, const QString &tab)
+{
+    if (agentId.isEmpty()) return;
+    m_tabs.insert(agentId, tab);
+    if (m_view) m_view->setTab(agentId, tab);
+}
+
+bool AppController::openLink(const QString &url) const
+{
+    if (!sy::isSafeLink(url)) return false;
+    return QDesktopServices::openUrl(QUrl(url));
+}
+QString AppController::safeMarkdown(const QString &markdown) const { return sy::sanitizeMarkdown(markdown); }
+
+void AppController::refreshExtensions()
+{
+    // Older Cores have no extensions.*: method-not-found means "not supported", not an error.
+    auto fail = [this](const RpcResult &r) {
+        const bool unsupported = r.errorCode == error_code::MethodNotFound;
+        m_extensionsSupported = !unsupported && m_extensionsSupported;
+        if (!unsupported) setLoadError(QStringLiteral("extensions"), r.errorMessage);
+        m_extensions.clear();
+        m_marketplaces.clear();
+        Q_EMIT extensionsChanged();
+    };
+    m_client.call(QLatin1String(method::ExtensionsList), {}, this, [this, fail](const RpcResult &r) {
+        if (!r.ok) { fail(r); return; }
+        setLoadError(QStringLiteral("extensions"), {});
+        m_extensionsSupported = true;
+        m_extensions.clear();
+        for (const auto &x : r.result.toArray()) m_extensions << x.toObject().toVariantMap();
+        Q_EMIT extensionsChanged();
+    });
+    m_client.call(QLatin1String(method::MarketplacesList), {}, this, [this](const RpcResult &r) {
+        if (!r.ok) return;
+        m_marketplaces.clear();
+        for (const auto &x : r.result.toArray()) m_marketplaces << x.toObject().toVariantMap();
+        Q_EMIT extensionsChanged();
+    });
+}
 
 QString AppController::formatTime(const QVariant &time) const
 {

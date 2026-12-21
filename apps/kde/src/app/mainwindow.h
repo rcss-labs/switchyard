@@ -3,6 +3,7 @@
 #include <KStatusNotifierItem>
 #include <QMainWindow>
 #include <QQuickWidget>
+#include <QTimer>
 
 #include "adminauth.h"
 #include "appcontroller.h"
@@ -15,6 +16,9 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(AppController *controller, AdminAuthenticator *authenticator = nullptr, QWidget *parent = nullptr);
+    ~MainWindow() override;
+    /// Writes window geometry to the saved view. Closing or quitting only detaches terminals; agents live in tmux.
+    void saveGeometryNow();
     QQuickWidget *quickWidget() const { return m_quick; }
     TerminalHost *terminalHost() const { return m_host; }
     TerminalBridge *terminalBridge() const { return m_bridge; }
@@ -26,6 +30,7 @@ public:
 protected:
     void closeEvent(QCloseEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
+    void moveEvent(QMoveEvent *event) override;
 
 private:
     void placeTerminal();
@@ -44,4 +49,5 @@ private:
     bool m_slotVisible = false;
     int m_shownNotifications = 0;
     bool m_quitting = false;
+    QTimer m_geometryTimer;
 };

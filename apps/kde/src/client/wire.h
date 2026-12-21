@@ -127,15 +127,22 @@ struct CapabilityRule {
 struct PolicyProfile {
     QString name;
     QMap<Capability, CapabilityRule> rules;
+    QStringList mcpAllowlist; // exact MCP tool names, or a server prefix ending in *
     QJsonObject unknownRules; // capabilities a newer Core knows and this client does not; kept so saving never drops them
     QStringList networkAllowlist, protectedBranches, prodAwsProfiles, credentialBindings;
     static std::optional<PolicyProfile> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
 
+/// Another gated part of the same command. Allowing the approval allows all of them.
+struct ApprovalPart {
+    QString capability, detail;
+};
+
 struct Approval {
     QString id, sessionId;
     Capability capability = Capability::WorkspaceFiles;
+    QList<ApprovalPart> also; // other gated parts of the same command
     QString capabilityName; // raw wire value, also set for capabilities this client does not know
     QString detail;
     QDateTime requestedAt;
@@ -218,6 +225,14 @@ struct Settings {
 // ---- rpc.rs ----------------------------------------------------------------------------------------
 
 namespace method {
+inline constexpr auto ExtensionsList = "extensions.list";
+inline constexpr auto ExtensionsSetEnabled = "extensions.set_enabled";
+inline constexpr auto ExtensionsInstall = "extensions.install";
+inline constexpr auto ExtensionsUpdate = "extensions.update";
+inline constexpr auto ExtensionsRemove = "extensions.remove";
+inline constexpr auto MarketplacesList = "marketplaces.list";
+inline constexpr auto MarketplacesAdd = "marketplaces.add";
+inline constexpr auto MarketplacesRemove = "marketplaces.remove";
 inline constexpr auto SystemPing = "system.ping";
 inline constexpr auto EventsSubscribe = "events.subscribe";
 inline constexpr auto AdminUnlock = "admin.unlock";
@@ -275,7 +290,7 @@ inline constexpr int Disconnected = -1;
 bool isAdminMethod(const QString &method);
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, ApprovalRequested, ApprovalDecided, InboxChanged, HostChanged, Notice };
+    enum class Type { SessionChanged, SessionRemoved, ApprovalRequested, ApprovalDecided, InboxChanged, HostChanged, Notice, ExtensionsChanged };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Approval approval;   // ApprovalRequested, ApprovalDecided
