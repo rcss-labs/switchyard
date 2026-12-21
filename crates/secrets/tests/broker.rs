@@ -877,3 +877,19 @@ fn kwallet_missing_wallet_is_unavailable_with_hint() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_new_broker_has_no_keychain_until_one_is_chosen() {
+    let broker = Broker::new(Arc::new(NoCommands)).with_platform(Platform::MacOs);
+    assert!(matches!(
+        broker.op_service_account_token(),
+        Err(SecretsError::StoreUnavailable { .. })
+    ));
+}
+
+struct NoCommands;
+impl CommandRunner for NoCommands {
+    fn run(&self, spec: &CommandSpec) -> std::io::Result<CommandOutput> {
+        panic!("no command expected: {}", spec.program)
+    }
+}

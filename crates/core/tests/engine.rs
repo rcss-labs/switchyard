@@ -4,6 +4,7 @@
 mod common;
 use common::{private_tempdir, Client};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -12,7 +13,10 @@ use switchyard_core::app::{self, CoreHandle};
 use switchyard_core::config::CoreConfig;
 use switchyard_intake::{FakeHttp, HttpResponse};
 use switchyard_proto::error_code;
-use switchyard_secrets::{Broker, CommandOutput, CommandRunner, CommandSpec, Platform, Secret};
+use switchyard_secrets::{
+    Broker, CommandOutput, CommandRunner, CommandSpec, KeychainBackend, KeychainError, Platform,
+    Secret,
+};
 use switchyard_store::Store;
 use switchyard_workspace::tmux::{Key, Tmux};
 
@@ -108,8 +112,28 @@ fn config(root: &Path, server: &str) -> CoreConfig {
     }
 }
 
+/// Stands in for the macOS Keychain; these tests must never reach the real one.
+#[derive(Default)]
+struct MemoryKeychain(std::sync::Mutex<HashMap<(String, String), Secret>>);
+
+impl KeychainBackend for MemoryKeychain {
+    fn get(&self, service: &str, account: &str) -> Result<Option<Secret>, KeychainError> {
+        let key = (service.to_string(), account.to_string());
+        Ok(self.0.lock().unwrap().get(&key).cloned())
+    }
+    fn set(&self, service: &str, account: &str, value: &Secret) -> Result<(), KeychainError> {
+        let key = (service.to_string(), account.to_string());
+        self.0.lock().unwrap().insert(key, value.clone());
+        Ok(())
+    }
+}
+
 async fn start_core(cfg: &CoreConfig, store: Arc<Store>, runner: Arc<FakeRunner>) -> CoreHandle {
-    let broker = Arc::new(Broker::new(runner).with_platform(Platform::MacOs));
+    let broker = Arc::new(
+        Broker::new(runner)
+            .with_platform(Platform::MacOs)
+            .with_keychain(Arc::new(MemoryKeychain::default())),
+    );
     let http = Arc::new(FakeHttp::new(|_| HttpResponse::json(200, &json!({}))));
     // A just-stopped Core's socket lock can take a moment to be released under load.
     let mut attempt = 0;

@@ -65,7 +65,7 @@ impl Platform {
     }
 }
 
-fn default_keychain() -> Arc<dyn crate::KeychainBackend> {
+fn system_keychain() -> Arc<dyn crate::KeychainBackend> {
     #[cfg(target_os = "macos")]
     return Arc::new(crate::SystemKeychain::default_keychain());
     #[cfg(not(target_os = "macos"))]
@@ -113,12 +113,14 @@ pub struct Broker {
 }
 
 impl Broker {
+    /// Has no macOS Keychain access until `with_system_keychain` or `with_keychain` is
+    /// called, so a test can never reach the owner's real keychain by omission.
     pub fn new(runner: Arc<dyn CommandRunner>) -> Self {
         Broker {
             runner,
             clock: Arc::new(Utc::now),
             platform: Platform::current(),
-            keychain: default_keychain(),
+            keychain: Arc::new(crate::UnavailableKeychain),
             git_hosts: Vec::new(),
             env_lookup: Arc::new(|k| std::env::var(k).ok()),
             aws_cache: Mutex::new(HashMap::new()),
@@ -127,6 +129,22 @@ impl Broker {
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
         self
+    }
+    /// Uses the owner's real login keychain on macOS. Only the Core binary calls this.
+    pub fn with_system_keychain(self) -> Self {
+        self.with_keychain(system_keychain())
+    }
+    /// A broker over the same stores that answers git only for `hosts`.
+    pub fn scoped_to_git_hosts(&self, hosts: Vec<GitHostGrant>) -> Self {
+        Broker {
+            runner: self.runner.clone(),
+            clock: self.clock.clone(),
+            platform: self.platform,
+            keychain: self.keychain.clone(),
+            git_hosts: hosts,
+            env_lookup: self.env_lookup.clone(),
+            aws_cache: Mutex::new(HashMap::new()),
+        }
     }
     /// Replaces the keychain backend (tests use a fake).
     pub fn with_keychain(mut self, keychain: Arc<dyn crate::KeychainBackend>) -> Self {
