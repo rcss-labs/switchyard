@@ -23,7 +23,7 @@ settings-reference).
 | `filesystem.allowWrite` | the shared `.git`'s `objects`, `refs`, `logs`, `worktrees` | A worktree commits into the main repository. |
 | `filesystem.denyWrite` | `.claude`, `.codex`, `.switchyard`, `~/.claude`, `~/.codex`, shared `.git`'s `hooks`, `config`, `config.worktree`, `modules`, and a worktree's `.git` file | Hooks and configuration run code outside the sandbox later. |
 | `network.allowedDomains` | the profile allowlist plus `*.amazonaws.com` | Unknown hosts prompt by default. |
-| `network.strictAllowlist` | true only when the profile blocks `network_outside_allowlist` | Otherwise unknown hosts ask rather than fail. |
+| `network.strictAllowlist` | always true | Unknown hosts are refused, so Claude's own "Allow host in the sandbox?" box never offers a way around Switchyard's record. Approving a host in Switchyard opens exactly that host (restart with the conversation). |
 
 Not covered by `allowWrite`: `packed-refs` (written by `git gc`, `git branch -d`). Those commands
 fail in the sandbox; run them yourself.

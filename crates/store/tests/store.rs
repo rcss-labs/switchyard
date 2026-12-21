@@ -70,6 +70,7 @@ fn approval(id: &str) -> Approval {
         note: None,
         decided_at: None,
         also: vec![],
+        warning: None,
     }
 }
 

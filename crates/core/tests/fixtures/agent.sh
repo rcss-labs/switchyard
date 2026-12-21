@@ -73,6 +73,7 @@ if [[ -z "$is_claude" ]]; then
   fi
 fi
 echo "agent ready${resumed:+ (resumed $conv)}"
+[[ -n "$is_claude" ]] && printf '❯ \n'
 # Codex treats text that arrives together with Enter as a paste: that Enter is a newline in the
 # input box, not a submit. The input line is drawn as "› <text>" like the real one.
 read_codex_line() {

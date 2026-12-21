@@ -572,9 +572,9 @@ async fn approving_in_the_app_answers_the_prompt_that_is_on_screen() {
     let mut rig = rig().await;
     let s = rig.scratch(json!({})).await;
     let id = s["id"].as_str().unwrap().to_string();
-    let approval = rig.ask_bash(&id, "curl https://one.example/x").await;
+    let approval = rig.ask_bash(&id, "$FOO one.example/x").await;
     assert_eq!(rig.session(&id).await["waiting_reason"], "approval");
-    rig.show_prompt(&s, "curl https://one.example/x").await;
+    rig.show_prompt(&s, "$FOO one.example/x").await;
 
     let decided = rig
         .ok(
@@ -603,7 +603,7 @@ async fn nothing_is_sent_when_the_prompt_on_screen_is_not_the_approvals() {
     let mut rig = rig().await;
     let s = rig.scratch(json!({})).await;
     let id = s["id"].as_str().unwrap().to_string();
-    let prefix = "curl https://some-very-long-host-name-that-goes-on-and-on.example/a/very/long/path/that/keeps/going/and/going";
+    let prefix = "$FOO some-very-long-host-name-that-goes-on-and-on.example/a/very/long/path/that/keeps/going/and/going";
     let asked = rig.ask_bash(&id, &format!("{prefix}-one")).await;
     rig.show_prompt(&s, &format!("{prefix}-one-and-more")).await;
     let code = rig
@@ -630,9 +630,9 @@ async fn only_the_newest_pending_approval_is_answered_on_screen() {
     let mut rig = rig().await;
     let s = rig.scratch(json!({})).await;
     let id = s["id"].as_str().unwrap().to_string();
-    let older = rig.ask_bash(&id, "curl https://older.example/x").await;
-    let newer = rig.ask_bash(&id, "curl https://newer.example/x").await;
-    rig.show_prompt(&s, "curl https://newer.example/x").await;
+    let older = rig.ask_bash(&id, "$FOO older.example/x").await;
+    let newer = rig.ask_bash(&id, "$FOO newer.example/x").await;
+    rig.show_prompt(&s, "$FOO newer.example/x").await;
     rig.ok(
         24,
         "approvals.decide",
@@ -710,7 +710,6 @@ async fn session_and_always_decisions_apply_to_the_next_check_for_a_rule_based_a
 
     // "session": the capability is allowed for this session only, from the very next check.
     let approval = rig.ask_bash(&ids[0], "curl https://one.example/x").await;
-    rig.show_prompt(&a, "curl https://one.example/x").await;
     rig.ok(
         33,
         "approvals.decide",
@@ -737,7 +736,6 @@ async fn session_and_always_decisions_apply_to_the_next_check_for_a_rule_based_a
         )
         .await;
     assert_eq!(denied, error_code::ADMIN_REQUIRED);
-    rig.show_prompt(&b, "curl https://three.example/x").await;
     let token = rig.unlock().await;
     rig.ok(
         35,
@@ -745,9 +743,14 @@ async fn session_and_always_decisions_apply_to_the_next_check_for_a_rule_based_a
         json!({"id": approval, "decision": "always", "answered_from": "app", "admin_token": token}),
     )
     .await;
+    // "always" for a network host opens that host in the profile's allowlist, nothing wider.
+    assert_eq!(
+        rig.hook(&ids[2], "Bash", curl("three.example")).await["mode"],
+        "allow"
+    );
     assert_eq!(
         rig.hook(&ids[2], "Bash", curl("four.example")).await["mode"],
-        "allow"
+        "ask"
     );
 }
 
@@ -1269,15 +1272,14 @@ async fn an_approval_answered_before_the_prompt_is_drawn_waits_for_it() {
     let mut rig = rig().await;
     let s = rig.scratch(json!({})).await;
     let id = s["id"].as_str().unwrap().to_string();
-    let approval = rig.ask_bash(&id, "curl https://late.example/x").await;
+    let approval = rig.ask_bash(&id, "$FOO late.example/x").await;
     let name = Rig::tmux_name(&s);
     let tmux = Tmux::new(rig.tmux_server())
         .with_binary(tmux_binary().to_string_lossy())
         .with_socket(rig.cfg.tmux_socket.clone());
     let drawer = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(700)).await;
-        tmux.send_text(&name, "prompt curl https://late.example/x")
-            .unwrap();
+        tmux.send_text(&name, "prompt $FOO late.example/x").unwrap();
         tmux.send_key(&name, Key::Enter).unwrap();
     });
     let decided = rig
@@ -1297,7 +1299,7 @@ async fn a_prompt_that_never_appears_fails_and_leaves_the_approval_pending() {
     let mut rig = rig().await;
     let s = rig.scratch(json!({})).await;
     let id = s["id"].as_str().unwrap().to_string();
-    let approval = rig.ask_bash(&id, "curl https://never.example/x").await;
+    let approval = rig.ask_bash(&id, "$FOO never.example/x").await;
     let started = std::time::Instant::now();
     let code = rig
         .err(
@@ -1320,7 +1322,7 @@ async fn a_prompt_that_never_appears_fails_and_leaves_the_approval_pending() {
         .await;
     assert_eq!(pending.as_array().unwrap().len(), 1);
     // Retrying once the prompt is there works.
-    rig.show_prompt(&s, "curl https://never.example/x").await;
+    rig.show_prompt(&s, "$FOO never.example/x").await;
     rig.ok(
         23,
         "approvals.decide",
@@ -1628,6 +1630,7 @@ async fn resuming_without_a_conversation_starts_fresh_and_a_missing_workspace_fa
     // A workspace that vanished is a clear failure, not an agent in $HOME.
     let b = rig.scratch(json!({})).await;
     let bid = b["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&Rig::tmux_name(&b), "agent ready").await);
     std::fs::remove_dir_all(b["path"].as_str().unwrap()).unwrap();
     rig.tmux.kill_server().unwrap();
     let failed = rig.wait_state(&bid, "failed").await;
@@ -1813,7 +1816,7 @@ async fn compound_commands_list_every_gated_part_and_one_approval_covers_exactly
     let mut rig = rig().await;
     let s = rig.scratch(json!({})).await;
     let id = s["id"].as_str().unwrap().to_string();
-    let both = "curl https://one.example/a && curl https://two.example/b";
+    let both = "$FOO one.example/a && $FOO two.example/b";
     let v = rig.hook(&id, "Bash", json!({"command": both})).await;
     assert_eq!(v["mode"], "ask", "{v}");
     let approval_id = v["approval_id"].as_str().unwrap().to_string();
@@ -2196,11 +2199,11 @@ async fn an_approval_is_answered_even_when_the_dialog_is_drawn_late() {
     let mut rig = rig().await;
     let s = rig.scratch(json!({})).await;
     let id = s["id"].as_str().unwrap().to_string();
-    let approval = rig.ask_bash(&id, "curl https://slow.example/x").await;
+    let approval = rig.ask_bash(&id, "$FOO slow.example/x").await;
     let name = Rig::tmux_name(&s);
     assert!(rig.screen_has(&name, "agent ready").await);
     rig.tmux
-        .send_text(&name, "prompt-slow curl https://slow.example/x")
+        .send_text(&name, "prompt-slow $FOO slow.example/x")
         .unwrap();
     rig.tmux.send_key(&name, Key::Enter).unwrap();
     // Decided before the owner's slow second hook lets the dialog appear.
@@ -2218,8 +2221,8 @@ async fn typing_while_asked_does_not_settle_the_approval_until_the_dialog_is_gon
     let mut rig = rig().await;
     let s = rig.scratch(json!({})).await;
     let id = s["id"].as_str().unwrap().to_string();
-    let approval = rig.ask_bash(&id, "curl https://typed.example/x").await;
-    rig.show_prompt(&s, "curl https://typed.example/x").await;
+    let approval = rig.ask_bash(&id, "$FOO typed.example/x").await;
+    rig.show_prompt(&s, "$FOO typed.example/x").await;
     let name = Rig::tmux_name(&s);
     rig.tmux.send_text(&name, "hello").unwrap();
     rig.tmux.send_key(&name, Key::Enter).unwrap();
@@ -2244,7 +2247,7 @@ async fn typing_while_asked_does_not_settle_the_approval_until_the_dialog_is_gon
     assert!(Rig::file_has(&s, "keys.log", "1").await);
 
     // With the dialog gone from the screen the same event does settle (as a denial).
-    let second = rig.ask_bash(&id, "curl https://typed2.example/x").await;
+    let second = rig.ask_bash(&id, "$FOO typed2.example/x").await;
     rig.ok(
         33,
         "hook.event",
@@ -2501,4 +2504,178 @@ async fn running_outside_the_sandbox_is_never_allowed_for_codex() {
         .as_str()
         .unwrap()
         .contains("outside the sandbox"));
+}
+
+#[tokio::test]
+async fn a_codex_session_carries_its_usage_from_the_rollout_files_without_counting_twice() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"agent": "codex"})).await;
+    let id = s["id"].as_str().unwrap();
+    let day = rig
+        .cfg
+        .data_dir
+        .join("sessions")
+        .join(id)
+        .join(".switchyard/sessions/2026/12/22");
+    std::fs::create_dir_all(&day).unwrap();
+    let now = chrono::Utc::now().to_rfc3339();
+    let count = |input: u64, cached: u64, output: u64| {
+        json!({"type": "event_msg", "timestamp": now, "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"input_tokens": input, "cached_input_tokens": cached, "output_tokens": output},
+            "last_token_usage": {"input_tokens": input}}}})
+    };
+    let context = json!({"type": "turn_context", "payload": {"model": "gpt-5"}});
+    // The resumed conversation's file carries on from the earlier totals.
+    std::fs::write(
+        day.join("rollout-2026-12-22T10-00-00-a.jsonl"),
+        format!("{context}\n{}\n", count(100, 20, 10)),
+    )
+    .unwrap();
+    std::fs::write(
+        day.join("rollout-2026-12-22T11-00-00-b.jsonl"),
+        format!("{context}\n{}\n", count(250, 50, 40)),
+    )
+    .unwrap();
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine.ingest_usage();
+    engine.ingest_usage();
+    let usage = &rig.session(id).await["usage"];
+    assert_eq!(usage["input_tokens"], 200, "{usage}");
+    assert_eq!(usage["output_tokens"], 40, "{usage}");
+    assert_eq!(usage["cache_read_tokens"], 50, "{usage}");
+}
+
+fn claude_domains(s: &Value, cfg: &CoreConfig) -> Vec<String> {
+    let path = cfg
+        .data_dir
+        .join("sessions")
+        .join(s["id"].as_str().unwrap())
+        .join(".switchyard/claude-settings.json");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    v["sandbox"]["network"]["allowedDomains"]
+        .as_array()
+        .map(|a| a.iter().map(|d| d.as_str().unwrap().to_string()).collect())
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn approving_a_host_for_claude_opens_it_in_its_sandbox_through_a_restart() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    let approval = rig.ask_bash(&id, "curl https://c-once.example/x").await;
+    // The approval says what it really opens.
+    let listed = rig
+        .ok(
+            81,
+            "approvals.list",
+            json!({"session_id": id, "pending_only": true}),
+        )
+        .await;
+    let warning = listed[0]["warning"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        warning.contains("c-once.example") && warning.contains("turn"),
+        "{listed}"
+    );
+    rig.show_prompt(&s, "curl https://c-once.example/x").await;
+    rig.ok(
+        82,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    for _ in 0..100 {
+        if claude_domains(&s, &rig.cfg).contains(&"c-once.example".to_string()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(claude_domains(&s, &rig.cfg).contains(&"c-once.example".to_string()));
+    assert!(
+        rig.screen_has(&name, "(resumed").await,
+        "restarted with resume"
+    );
+    assert!(
+        Rig::file(&s, "keys.log").is_empty(),
+        "the dialog died with the old terminal; no key was sent into it"
+    );
+    assert!(Rig::file_has(&s, "stdin.log", "Retry the same call").await);
+    let retry = rig
+        .hook(
+            &id,
+            "Bash",
+            json!({"command": "curl https://c-once.example/x"}),
+        )
+        .await;
+    assert_eq!(retry["mode"], "allow", "{retry}");
+    let other = rig
+        .hook(
+            &id,
+            "Bash",
+            json!({"command": "curl https://c-other.example/x"}),
+        )
+        .await;
+    assert_eq!(other["mode"], "ask", "nothing else is let through: {other}");
+    let all = rig
+        .ok(83, "approvals.list", json!({"session_id": id}))
+        .await;
+    assert_eq!(
+        all.as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["decision"] == "once")
+            .count(),
+        1,
+        "recorded once"
+    );
+    rig.ok(84, "hook.event", json!({"session_id": id, "event": "Stop"}))
+        .await;
+    for _ in 0..100 {
+        if !claude_domains(&s, &rig.cfg).contains(&"c-once.example".to_string()) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the once host was never closed");
+}
+
+#[tokio::test]
+async fn codex_plans_with_a_read_only_profile_until_the_plan_is_approved() {
+    let mut rig = rig().await;
+    let s = rig
+        .scratch(json!({"agent": "codex", "first_prompt": "do it", "plan_first": true}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    assert!(
+        codex_profile_text(&s).contains("extends = \":read-only\""),
+        "{}",
+        codex_profile_text(&s)
+    );
+    rig.ok(
+        1,
+        "hook.event",
+        json!({"session_id": id, "event": "Stop", "payload": {"session_id": "codex-plan-1", "last_assistant_message": "# Plan"}}),
+    )
+    .await;
+    rig.wait_state(&id, "waiting_on_me").await;
+
+    // A reboot while the plan waits keeps the gate closed.
+    rig.tmux.kill_server().unwrap();
+    assert!(rig.screen_has(&name, "(resumed").await);
+    assert!(codex_profile_text(&s).contains("extends = \":read-only\""));
+    let waiting = rig.session(&id).await;
+    assert_eq!(waiting["waiting_reason"], "plan_ready", "{waiting}");
+
+    // Approving writes the normal profile, restarts Codex with its conversation, then types.
+    rig.ok(2, "sessions.approve_plan", json!({"id": id})).await;
+    assert!(codex_profile_text(&s).contains("extends = \":workspace\""));
+    assert!(rig.screen_has(&name, "(resumed").await);
+    assert!(Rig::file_has(&s, "stdin.log", "plan is approved").await);
 }

@@ -433,6 +433,13 @@ impl Engine {
         let sandbox = self.settings().sandbox_agents;
         match session.agent {
             AgentKind::Claude => {
+                // Hosts the owner approved for this session are open in Claude's own sandbox.
+                let mut profile = profile.clone();
+                for h in self.net_hosts(session, ws).await {
+                    if !profile.network_allowlist.contains(&h.host) {
+                        profile.network_allowlist.push(h.host);
+                    }
+                }
                 let settings = crate::policy::claude_settings(
                     &yard,
                     &session.id,
@@ -466,6 +473,9 @@ impl Engine {
                         profile.network_allowlist.push(h.host);
                     }
                 }
+                // Until the plan is approved Codex gets a read-only profile; approving writes the
+                // normal one and restarts it with its conversation.
+                let read_only = self.plan_unapproved(session);
                 let files = crate::policy::codex_config(
                     &yard,
                     &session.id,
@@ -473,6 +483,7 @@ impl Engine {
                     Path::new(&session.path),
                     Path::new(&home),
                     &sandbox_paths,
+                    read_only,
                 );
                 let codex_home = private.clone();
                 ws.write_file(
@@ -773,6 +784,19 @@ impl Engine {
         }
     }
 
+    /// Is this session still under the plan gate (planning, or its plan waits for approval)?
+    pub(crate) fn plan_unapproved(&self, session: &Session) -> bool {
+        match session.state {
+            SessionState::Planning => true,
+            SessionState::WaitingOnMe => session.waiting_reason == Some(WaitingReason::PlanReady),
+            SessionState::Preparing | SessionState::Failed => {
+                !session.agent_started
+                    && self.load_request(&session.id).and_then(|r| r.plan_first) == Some(true)
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) async fn sessions_approve_plan(&self, id: &str) -> ApiResult {
         let session = self.session(id)?;
         if !(session.state == SessionState::WaitingOnMe
@@ -781,6 +805,34 @@ impl Engine {
             return Err(conflict("the session has no plan waiting for approval"));
         }
         let ws = self.workspace(&session.host)?;
+        if session.agent == AgentKind::Codex {
+            // Codex was started with a read-only profile for planning: open the gate by writing
+            // the normal profile and restarting it with its conversation.
+            let opened = self.update_session(id, |s| {
+                s.state = SessionState::Running;
+                s.waiting_reason = None;
+                true
+            })?;
+            if !self.restart_with_resume(id).await {
+                let _ = self.update_session(id, |s| {
+                    s.state = SessionState::WaitingOnMe;
+                    s.waiting_reason = Some(WaitingReason::PlanReady);
+                    true
+                });
+                return Err(conflict(
+                    "Codex could not be restarted with write access; the plan is still waiting",
+                ));
+            }
+            let session = self.session(id).unwrap_or(opened);
+            self.type_into_agent(&ws, &session, "The plan is approved. Implement it now.")
+                .await?;
+            let updated = self.update_session(id, |s| {
+                s.state = SessionState::Running;
+                s.waiting_reason = None;
+                true
+            })?;
+            return to_value(&updated);
+        }
         self.type_into_agent(&ws, &session, "The plan is approved. Implement it now.")
             .await?;
         let updated = self.update_session(id, |s| {

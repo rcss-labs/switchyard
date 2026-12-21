@@ -150,8 +150,14 @@ pub fn codex_config(
     workspace: &Path,
     home: &Path,
     paths: &SandboxPaths,
+    read_only: bool,
 ) -> CodexFiles {
-    let launch = p::codex_config(yard, session_id, workspace, profile, home, paths);
+    let make = if read_only {
+        p::codex_config_read_only
+    } else {
+        p::codex_config
+    };
+    let launch = make(yard, session_id, workspace, profile, home, paths);
     CodexFiles {
         args: launch.args,
         config_toml: launch.config_toml,
@@ -181,6 +187,7 @@ mod tests {
                 capability: Capability::LocalCommands,
                 detail: "make two".into(),
             }],
+            warning: None,
         };
         let details: Vec<Option<String>> = grants_from(&[approval])
             .into_iter()

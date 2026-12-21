@@ -1479,8 +1479,9 @@ fn claude_sandbox_network_follows_the_profile() {
     for d in &profile.network_allowlist {
         assert!(domains.contains(d), "{d}");
     }
-    // unknown hosts prompt rather than fail unless the profile blocks the capability
-    assert!(sb["network"].get("strictAllowlist").is_none());
+    // An unknown host is refused outright, never offered in Claude's own "Allow host in the
+    // sandbox?" box, which would bypass Switchyard's record. An approval opens the host instead.
+    assert_eq!(sb["network"]["strictAllowlist"], true);
     profile.rules.insert(
         C::NetworkOutsideAllowlist,
         switchyard_proto::model::CapabilityRule {
@@ -1521,6 +1522,39 @@ fn claude_sandbox_can_be_switched_off_with_one_parameter() {
     assert!(deny
         .iter()
         .any(|d| d == "Read(//Users/u/Library/Application Support/Switchyard/**)"));
+}
+
+#[test]
+fn codex_config_for_planning_cannot_write_the_workspace() {
+    let toml = switchyard_policies::codex_config_read_only(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        Path::new("/Users/u"),
+        &sandbox_paths(SandboxPlatform::MacOs),
+    )
+    .config_toml;
+    assert!(toml.contains("extends = \":read-only\""), "{toml}");
+    assert!(!toml.contains(":workspace\""), "{toml}");
+    // the repository's git data is not writable while planning, only readable
+    assert!(
+        !toml.contains("/Users/u/repo/.git/objects\" = \"write\""),
+        "{toml}"
+    );
+    // hooks and the session's own socket stay
+    assert!(toml.contains("[[hooks.PreToolUse]]"));
+    assert!(toml.contains("\"/private/tmp/sw/agent-s1.sock\" = \"write\""));
+    let normal = codex_config(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        Path::new("/Users/u"),
+        &sandbox_paths(SandboxPlatform::MacOs),
+    )
+    .config_toml;
+    assert!(normal.contains("extends = \":workspace\""));
 }
 
 #[test]
