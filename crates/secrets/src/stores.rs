@@ -107,8 +107,22 @@ impl Broker {
                 Ok(Some(Secret::new(out.stdout.expose().to_string())))
             }
             (Store::Keychain, Some(SECURITY_NOT_FOUND)) => Ok(None),
-            // secret-tool exits 1 with no message when nothing matches.
-            (Store::SecretService, Some(1)) if out.stderr.trim().is_empty() => Ok(None),
+            // secret-tool exits 1 with no message both when nothing matches and when the
+            // keyring is locked or missing, so the default collection is checked.
+            (Store::SecretService, Some(1)) if out.stderr.trim().is_empty() => {
+                self.check_default_collection()?;
+                Ok(None)
+            }
+            // kwallet-query prints "Wallet <name> not found" when the wallet was never
+            // created. Missing-entry behaviour of a wallet that exists is UNVERIFIED (no
+            // headless KWallet): any other failure is reported as unavailable too.
+            (Store::KWallet, _) => Err(SecretsError::StoreUnavailable {
+                store: store.name(),
+                detail: format!(
+                    "{}; set up KWallet or set SWITCHYARD_SECRET_STORE=secret-service",
+                    truncated(&out.stderr)
+                ),
+            }),
             (Store::Keychain, code) => Err(SecretsError::Command {
                 program: spec.program,
                 code: code.unwrap_or(-1),
@@ -119,6 +133,41 @@ impl Broker {
                 detail: truncated(&out.stderr),
             }),
         }
+    }
+
+    /// Confirms the Secret Service default collection exists and is unlocked, so that a
+    /// silent `secret-tool lookup` miss really means "no entry". If `busctl` cannot be run
+    /// the check is skipped (the miss is then unverified).
+    fn check_default_collection(&self) -> Result<(), SecretsError> {
+        let spec = CommandSpec::new(
+            "busctl",
+            [
+                "--user",
+                "get-property",
+                "org.freedesktop.secrets",
+                "/org/freedesktop/secrets/aliases/default",
+                "org.freedesktop.Secret.Collection",
+                "Locked",
+            ]
+            .map(String::from)
+            .to_vec(),
+        );
+        let Ok(out) = self.runner.run(&spec) else {
+            return Ok(());
+        };
+        let unavailable = |detail: &str| SecretsError::StoreUnavailable {
+            store: Store::SecretService.name(),
+            detail: format!(": {detail}"),
+        };
+        if !out.success() {
+            return Err(unavailable(
+                "no default keyring found; create and unlock one (for example in Passwords and Keys)",
+            ));
+        }
+        if out.stdout.expose().trim() == "b true" {
+            return Err(unavailable("the default keyring is locked; unlock it"));
+        }
+        Ok(())
     }
 
     /// Reads from the platform's store; on Linux, an entry missing there is also looked

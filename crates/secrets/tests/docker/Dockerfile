@@ -9,7 +9,7 @@ RUN cargo test -p switchyard-secrets --test real_linux_store --no-run \
 FROM ubuntu:24.04
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    dbus dbus-x11 gnome-keyring libsecret-tools ca-certificates \
+    dbus dbus-x11 systemd gnome-keyring libsecret-tools ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /real_linux_store /usr/local/bin/real_linux_store
 COPY crates/secrets/tests/docker/in-container.sh /usr/local/bin/in-container.sh

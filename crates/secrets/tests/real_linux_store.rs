@@ -48,3 +48,27 @@ fn real_store_round_trip_and_failure_modes() {
         other => panic!("expected StoreUnavailable, got {other:?}"),
     }
 }
+
+/// One scenario per container session; `SWITCHYARD_REAL_SCENARIO` selects the expectation.
+#[test]
+#[ignore = "needs a real keyring; run via tests/docker/run.sh"]
+fn real_secret_service_scenario() {
+    let broker = Broker::new(Arc::new(SystemRunner)).with_platform(Platform::SecretService);
+    let result = broker.connector_token(SourceKind::Jira);
+    match std::env::var("SWITCHYARD_REAL_SCENARIO").as_deref() {
+        Ok("empty-unlocked") => assert!(result.unwrap().is_none()),
+        Ok("locked") => match result {
+            Err(SecretsError::StoreUnavailable { detail, .. }) => {
+                assert!(detail.contains("locked"), "{detail}")
+            }
+            other => panic!("locked keyring must be unavailable, got {other:?}"),
+        },
+        Ok("missing-collection") => match result {
+            Err(SecretsError::StoreUnavailable { detail, .. }) => {
+                assert!(detail.contains("no default keyring"), "{detail}")
+            }
+            other => panic!("missing keyring must be unavailable, got {other:?}"),
+        },
+        other => panic!("unknown scenario {other:?}"),
+    }
+}
