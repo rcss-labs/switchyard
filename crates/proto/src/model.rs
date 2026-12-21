@@ -1,0 +1,320 @@
+//! Entities from section 5 of the design document.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Declares a snake_case string enum that is comparable, hashable and serializable.
+macro_rules! wire_enum {
+    ($(#[$meta:meta])* $name:ident { $($variant:ident),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name { $($variant),+ }
+        impl $name {
+            pub const ALL: &'static [$name] = &[$($name::$variant),+];
+        }
+    };
+}
+
+wire_enum!(SourceKind {
+    Jira,
+    Github,
+    Slack
+});
+wire_enum!(AgentKind { Claude, Codex });
+wire_enum!(WorkspaceKind {
+    Worktree,
+    Folder,
+    Scratch
+});
+wire_enum!(SessionState {
+    Preparing,
+    Planning,
+    WaitingOnMe,
+    Running,
+    Review,
+    Done,
+    Failed
+});
+wire_enum!(
+    /// Why a session is in `WaitingOnMe`.
+    WaitingReason { PlanReady, Approval, Question, CredentialsUnavailable }
+);
+wire_enum!(RuleMode { Allow, Ask, Block });
+wire_enum!(
+    /// One variant per row of the capability table in design section 8.1.
+    Capability {
+        WorkspaceFiles,
+        LocalCommands,
+        FilesOutsideWorkspace,
+        GitPushOwnBranch,
+        OpenDraftPr,
+        MarkPrReady,
+        PushProtectedOrMerge,
+        AwsRead,
+        AwsWriteNonprod,
+        AwsWriteProd,
+        TerraformPlan,
+        TerraformApply,
+        UseCredentialHelpers,
+        ReadRawSecrets,
+        WriteBackComments,
+        NetworkOutsideAllowlist,
+        InstallSystemPackages,
+    }
+);
+wire_enum!(ApprovalDecision {
+    Once,
+    Session,
+    Always,
+    Deny
+});
+wire_enum!(AnsweredFrom { App, Terminal });
+wire_enum!(CredentialKind {
+    AwsRole,
+    OnePassword,
+    Keychain,
+    Kwallet,
+    Env
+});
+wire_enum!(CredentialVisibility {
+    HelperOnly,
+    EnvVisible
+});
+wire_enum!(HostStatus {
+    Connected,
+    Connecting,
+    Disconnected
+});
+wire_enum!(NoteKind {
+    Plan,
+    Decision,
+    Summary
+});
+wire_enum!(RuleScope {
+    Global,
+    Repo,
+    Folder
+});
+
+/// Name of the implicit local host.
+pub const LOCAL_HOST: &str = "local";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceItem {
+    pub id: String,
+    pub source: SourceKind,
+    pub external_id: String,
+    pub url: String,
+    pub title: String,
+    pub body: String,
+    pub status: String,
+    pub seen: bool,
+    pub dismissed: bool,
+    /// What changed since the item was last seen.
+    #[serde(default)]
+    pub changes: Vec<String>,
+    /// Session already working on this item.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TokenUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub estimated_cost_usd: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub source_item_id: Option<String>,
+    pub agent: AgentKind,
+    pub host: String,
+    pub workspace_kind: WorkspaceKind,
+    pub path: String,
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub base_branch: Option<String>,
+    #[serde(default)]
+    pub graduated_to: Option<String>,
+    pub tmux_target: String,
+    pub policy: String,
+    #[serde(default)]
+    pub overrides: BTreeMap<Capability, RuleMode>,
+    pub state: SessionState,
+    #[serde(default)]
+    pub waiting_reason: Option<WaitingReason>,
+    #[serde(default)]
+    pub pr_url: Option<String>,
+    pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub ended_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub usage: TokenUsage,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CapabilityRule {
+    pub mode: RuleMode,
+    /// When false, neither an approval nor an override may loosen this rule.
+    pub approvable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PolicyProfile {
+    pub name: String,
+    pub rules: BTreeMap<Capability, CapabilityRule>,
+    #[serde(default)]
+    pub network_allowlist: Vec<String>,
+    #[serde(default)]
+    pub protected_branches: Vec<String>,
+    /// AWS profile names treated as production.
+    #[serde(default)]
+    pub prod_aws_profiles: Vec<String>,
+    /// Names of the credential bindings granted by this profile.
+    #[serde(default)]
+    pub credential_bindings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Approval {
+    pub id: String,
+    pub session_id: String,
+    pub capability: Capability,
+    pub detail: String,
+    pub requested_at: DateTime<Utc>,
+    #[serde(default)]
+    pub decision: Option<ApprovalDecision>,
+    #[serde(default)]
+    pub answered_from: Option<AnsweredFrom>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub decided_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CredentialBinding {
+    pub name: String,
+    pub kind: CredentialKind,
+    /// Role ARN, `op://` reference or keychain item name. Never a secret value.
+    pub reference: String,
+    pub ttl_seconds: u32,
+    pub visibility: CredentialVisibility,
+    /// Environment variable name for `EnvVisible` bindings.
+    #[serde(default)]
+    pub env_var: Option<String>,
+    /// SSO profile used as the source identity for `AwsRole` bindings.
+    #[serde(default)]
+    pub aws_source_profile: Option<String>,
+    #[serde(default)]
+    pub aws_region: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Host {
+    pub name: String,
+    pub ssh_target: String,
+    #[serde(default)]
+    pub daemon_version: Option<String>,
+    pub status: HostStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepoConfig {
+    pub path: String,
+    pub default_base_branch: String,
+    pub default_agent: AgentKind,
+    pub default_policy: String,
+    pub worktree_root: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub id: String,
+    pub session_id: String,
+    pub kind: NoteKind,
+    pub body: String,
+    pub exported: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuleFile {
+    pub scope: RuleScope,
+    pub path: String,
+    /// CLI that reads this file: CLAUDE.md for Claude, AGENTS.md for Codex.
+    pub agent: AgentKind,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FinishSteps {
+    pub open_draft_pr: bool,
+    pub comment_back: bool,
+    pub remove_worktree: bool,
+    pub export_to_obsidian: bool,
+}
+
+impl Default for FinishSteps {
+    fn default() -> Self {
+        Self {
+            open_draft_pr: true,
+            comment_back: true,
+            remove_worktree: true,
+            export_to_obsidian: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub poll_interval_seconds: u64,
+    pub jira_base_url: String,
+    pub jira_email: String,
+    pub jira_jql: String,
+    pub slack_trigger_emoji: String,
+    pub enabled_sources: Vec<SourceKind>,
+    pub default_agent: AgentKind,
+    pub default_policy: String,
+    pub plan_first_sourced: bool,
+    pub plan_first_blank: bool,
+    pub scratch_root: String,
+    pub graduate_root: String,
+    pub finish_defaults: FinishSteps,
+    pub obsidian_export_dir: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            poll_interval_seconds: 120,
+            jira_base_url: String::new(),
+            jira_email: String::new(),
+            jira_jql: "assignee = currentUser() AND statusCategory != Done".into(),
+            slack_trigger_emoji: "robot_face".into(),
+            enabled_sources: Vec::new(),
+            default_agent: AgentKind::Claude,
+            default_policy: "balanced".into(),
+            plan_first_sourced: true,
+            plan_first_blank: false,
+            scratch_root: "~/switchyard/scratch".into(),
+            graduate_root: "~/IdeaProjects".into(),
+            finish_defaults: FinishSteps::default(),
+            obsidian_export_dir: String::new(),
+        }
+    }
+}

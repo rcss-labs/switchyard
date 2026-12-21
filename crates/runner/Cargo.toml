@@ -1,0 +1,18 @@
+[package]
+name = "switchyard-runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+switchyard-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+switchyard-workspace.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
