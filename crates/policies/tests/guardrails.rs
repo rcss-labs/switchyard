@@ -1685,7 +1685,10 @@ fn claude_settings_cover_all_tools_and_fail_closed() {
         "Read(**/.env)",
         "Edit(.claude/settings*.json)",
     ] {
-        assert!(deny.contains(&rule), "missing deny rule {rule}");
+        assert!(
+            deny.contains(&any_case_rule(rule).as_str()),
+            "missing deny rule {rule}"
+        );
     }
     assert!(
         !s.to_string().contains("\"allow\""),
@@ -2524,4 +2527,68 @@ fn claude_launch_closes_owner_defaults_and_project_mcp() {
         "{isolated:?}"
     );
     assert!(!args.iter().any(|a| a == "--setting-sources"));
+}
+
+#[test]
+fn claude_permission_rules_do_not_depend_on_letter_case() {
+    let s = claude_settings(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        &sandbox_paths(SandboxPlatform::MacOs),
+        true,
+    );
+    let deny: Vec<&str> = s["permissions"]["deny"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for rule in [
+        "Read(~/.[aA][wW][sS]/**)",
+        "Read(~/.[sS][sS][hH]/**)",
+        "Edit(.[cC][lL][aA][uU][dD][eE]/[sS][eE][tT][tT][iI][nN][gG][sS]*.[jJ][sS][oO][nN])",
+        "Edit(.[cC][oO][dD][eE][xX]/**)",
+        "Read(**/.[eE][nN][vV])",
+    ] {
+        assert!(deny.contains(&rule), "missing {rule}");
+    }
+    assert!(!deny
+        .iter()
+        .any(|r| r.contains("~/.aws") || r.contains(".claude/")));
+}
+
+#[test]
+fn known_gaps_are_listed_per_agent_and_platform() {
+    use switchyard_proto::model::AgentKind;
+    let codex_mac = known_gaps(AgentKind::Codex, SandboxPlatform::MacOs).join(" ");
+    assert!(codex_mac.contains("/usr/bin/security"), "{codex_mac}");
+    assert!(codex_mac.contains("process-exec"), "{codex_mac}");
+    let claude_mac = known_gaps(AgentKind::Claude, SandboxPlatform::MacOs).join(" ");
+    assert!(claude_mac.contains("Security framework"), "{claude_mac}");
+    for agent in [AgentKind::Claude, AgentKind::Codex] {
+        for platform in [SandboxPlatform::MacOs, SandboxPlatform::Linux] {
+            assert!(
+                !known_gaps(agent, platform).is_empty(),
+                "{agent:?} {platform:?}"
+            );
+        }
+    }
+}
+
+/// The case-independent spelling of a rule: every letter after the opening parenthesis.
+fn any_case_rule(rule: &str) -> String {
+    let (tool, rest) = rule.split_once('(').unwrap();
+    let spelled: String = rest
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphabetic() {
+                format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase())
+            } else {
+                c.to_string()
+            }
+        })
+        .collect();
+    format!("{tool}({spelled}")
 }

@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use switchyard_proto::model::{Capability, PolicyProfile, RuleMode};
+use switchyard_proto::model::{AgentKind, Capability, PolicyProfile, RuleMode};
 
 use crate::profile::effective_rule_mode;
 use switchyard_proto::rpc::HookVerdict;
@@ -385,6 +385,22 @@ fn hook_entry(yard: &str, session: &str, verb: &str, fail_closed: bool) -> Value
     hook
 }
 
+/// Spells a path pattern so it matches whatever the letter case: each letter outside the
+/// `Read(`-style wrapper becomes `[xX]`. Permission rules are gitignore-style patterns and it
+/// is not documented whether they ignore case, while macOS volumes do.
+fn any_case(pattern: &str) -> String {
+    pattern
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphabetic() {
+                format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase())
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
 /// Whether the repository's own Claude Code configuration is loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProjectConfig {
@@ -440,6 +456,7 @@ pub fn claude_settings(
         json!([{ "matcher": "*", "hooks": [hook_entry(yard_path, session_id, "event", false)] }]);
     let mut deny: Vec<String> = Vec::new();
     for (path, is_file) in HOME_SECRET_PATHS {
+        let path = any_case(path);
         deny.push(if *is_file {
             format!("Read(~/{path})")
         } else {
@@ -448,12 +465,12 @@ pub fn claude_settings(
     }
     deny.extend(
         [
-            "Read(**/.env)",
-            "Read(**/.env.local)",
-            "Read(**/.env.production)",
-            "Read(**/.env.development)",
+            "**/.env",
+            "**/.env.local",
+            "**/.env.production",
+            "**/.env.development",
         ]
-        .map(String::from),
+        .map(|pattern| format!("Read({})", any_case(pattern))),
     );
     for guarded in [
         ".claude/settings*.json",
@@ -463,7 +480,7 @@ pub fn claude_settings(
         "~/.claude/**",
         "~/.codex/**",
     ] {
-        deny.push(format!("Edit({guarded})"));
+        deny.push(format!("Edit({})", any_case(guarded)));
     }
     for hidden in [&paths.data_dir, &paths.main_socket] {
         // permission rules spell an absolute path with a leading `//`
@@ -730,4 +747,53 @@ pub fn codex_unavailable_output(why: &str) -> HookOutput {
         ),
         exit_code: 0,
     }
+}
+
+/// What the sandbox for this agent on this platform does not cover. Core and the apps show it
+/// when a session starts, so the owner knows what only the hook (and the owner) stand behind.
+pub fn known_gaps(agent: AgentKind, platform: SandboxPlatform) -> Vec<String> {
+    let mut gaps: Vec<String> = Vec::new();
+    match (agent, platform) {
+        (AgentKind::Codex, SandboxPlatform::MacOs) => {
+            gaps.push(
+                "Codex's macOS seatbelt profile allows process-exec for everything and lets every \
+                 process talk to the Security service (com.apple.SecurityServer), and a profile \
+                 cannot change either. A script can therefore run /usr/bin/security and read \
+                 keychain items that trust it (for example a CLI's stored token); only the hook \
+                 sees the outer command. A second sandbox around Codex is refused by macOS \
+                 (sandbox_apply: Operation not permitted)."
+                    .into(),
+            );
+        }
+        (AgentKind::Claude, SandboxPlatform::MacOs) => {
+            gaps.push(
+                "The sandbox denies the keychain CLI and password-manager binaries, but a script \
+                 that calls the Security framework in-process (Python, Swift) still reaches \
+                 keychain items that trust it."
+                    .into(),
+            );
+        }
+        (AgentKind::Claude, SandboxPlatform::Linux) => {
+            gaps.push(
+                "Secret and socket hiding relies on bubblewrap; it has been exercised only in \
+                 an ad-hoc container run, not on a real desktop session. A running keyring or \
+                 session bus outside the listed paths is not hidden."
+                    .into(),
+            );
+        }
+        (AgentKind::Codex, SandboxPlatform::Linux) => {
+            gaps.push(
+                "The Codex profile's deny entries for secret tools and sockets were not checked \
+                 on Linux, and Codex's Linux sandbox may not hide Unix sockets the way its macOS \
+                 profile does."
+                    .into(),
+            );
+        }
+    }
+    gaps.push(
+        "Hooks, MCP servers and the agent's own file tools run outside the sandbox; the hook \
+         and permission rules are what cover them."
+            .into(),
+    );
+    gaps
 }

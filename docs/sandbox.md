@@ -42,8 +42,8 @@ passed in as `SandboxPaths::agent_socket`; keep it outside the data directory if
   hidden with `denyRead`: Core's main socket and data dir, `/var/run/docker.sock`,
   `/run/docker.sock`, `~/.docker/run/docker.sock`, `/run/podman/podman.sock`, Colima and Rancher
   Desktop sockets. Not hidden: `SSH_AUTH_SOCK` and other sockets at paths Switchyard cannot know.
-  Hiding relies on bubblewrap masking denied paths; this has not been confirmed on a Linux host
-  and needs a live check (connect to the main socket from a sandboxed command, expect failure).
+  Hiding relies on bubblewrap masking denied paths; the owner has not confirmed it on a Linux host
+  (see "What has been observed") and needs a live check (connect to the main socket from a sandboxed command, expect failure).
 
 ## TLS for Go tools on macOS (`gh`, `terraform`)
 
@@ -102,36 +102,49 @@ outside the data directory.
 - Git writes in a worktree can move local refs (for example `refs/heads/main`); pushes are still
   decided by the hook.
 - Case: guarded names (`.git`, `.claude`, `.aws`, ...) are compared lowercased and Unicode-aware
-  by the hook, and an existing ancestor is resolved to its real path first. The sandbox lists
-  hold real-case paths; Codex's seatbelt profile was checked live with `.AWS/CREDENTIALS` (denied).
-  Claude's `permissions.deny` rules were not checked for case.
+  by the hook, and an existing ancestor is resolved to its real path first (unit tests). Claude's
+  `permissions.deny` patterns are spelled with `[aA]` classes so they match whatever the case; the
+  docs do not say whether those patterns ignore case. Whether Claude accepts the classes was not
+  tested live; the hook covers the same paths either way.
 
-## Secret tools, sockets and tmux
+## Secret tools, sockets and tmux (configured)
 
 - `denyRead` / Codex `deny`: `security`, `pbpaste`, `op`, `pass`, `bw` and friends (macOS), and
   `secret-tool`, `kwallet-query`, `xclip`, `wl-paste` and friends (Linux); the session bus,
   keyring, gnupg and ssh-agent sockets under the real `XDG_RUNTIME_DIR`; `SSH_AUTH_SOCK`;
   `/Library/Keychains`; the tmux socket directories (`/tmp/tmux-UID`, `/private/tmp/tmux-UID`,
   `$TMUX_TMPDIR/tmux-UID`).
-- Verified: `srt` under bubblewrap in a container hides files and sockets (a denied socket is
-  "Connection refused", a denied directory looks empty) and `allowRead` re-opens the agent socket.
-  `codex sandbox` hides bait files and sockets; its `network.unix_sockets` table needs the agent
-  socket listed and `dangerously_allow_all_unix_sockets = false`, otherwise every socket is open.
-- Known gap (Codex, macOS): a `deny` on `/usr/bin/security` does not stop it executing, so only
-  the hook blocks its verbs. Scripts that call the Security framework directly are not covered.
-- Ignored integration tests: `cargo test -p switchyard-policies --test sandbox_live -- --ignored`
-  (Codex on macOS; `srt` through npx on macOS; Docker with bubblewrap for Linux). The last two were
-  written but not run here: the environment refused to let them start.
 
-## Claude launch hardening
+## What has been observed, and what is only configured
 
-`claude_settings` forces `defaultMode: default`, disables bypass and auto mode (top level and under
-`permissions`) and sets `enableAllProjectMcpServers: false`, so the owner's daily auto mode does not
-answer this guardrail's `ask`. Pass `claude_launch_args(&ClaudeLaunchOptions)` too:
-`--permission-mode default --strict-mcp-config` (plus an approved `--mcp-config`).
+Observed live by the owner: Claude Code's sandbox on macOS, before the secret-tool, socket and
+tmux entries were added. Nothing from this round has been run by the owner.
 
-Unresolved trade-off: project hooks run from the `project` setting source, the same source that
-loads project CLAUDE.md, rules and skills. `ProjectConfig::Keep` (default) keeps all of them, so a
-repository's hooks can run code outside the sandbox. `ProjectConfig::Isolate` passes
-`--setting-sources user` and drops all of them. Not confirmed live: whether project hooks run
-before workspace trust, and whether auto mode could answer a hook `ask` if it were left on.
+Observed by the agent that wrote this (one machine, macOS, local tests):
+- `codex sandbox` hides bait files and Unix sockets under `/private/tmp`, including
+  `.AWS/CREDENTIALS` in another case, and keeps the session's agent socket reachable. Without the
+  `network.unix_sockets` table every socket stayed open.
+- A Codex `deny` on `/usr/bin/security` does not stop it from executing.
+- A seatbelt profile cannot be applied around `codex sandbox`: `sandbox_apply: Operation not
+  permitted`.
+- One ad-hoc run of the real `srt` under bubblewrap in a Docker container hid bait files and
+  sockets and let `allowRead` re-open the agent socket. That run is not part of the test suite,
+  was not repeated, and was not run on a real Linux desktop.
+
+Configured and not run by anyone: the Claude macOS entries for secret tools and tmux, every
+Linux entry for Claude and Codex, the `sandbox_live` tests for `srt` on macOS and in Docker (the
+permission system refused to start them), and the `[xX]` permission patterns.
+
+## Codex on macOS: keychain tools (evidence)
+
+From the 0.163.0 binary's embedded seatbelt profile: `(deny default)` is followed by
+`(allow process-exec)` and `(allow process-fork)` with no path filter, and `com.apple.SecurityServer`
+is in the `mach-lookup` allowlist (it is needed for TLS). The permission-profile TOML only offers
+filesystem entries, network and Unix sockets; it cannot narrow process execution or Mach
+services. A filesystem `deny` of the binary (literal, glob or its directory) did not stop
+`/usr/bin/security` from running. An outer seatbelt profile cannot be put around Codex because
+macOS refuses to apply a second one. The one design left is to run Codex with its own sandbox off
+inside an outer profile that Switchyard generates (as Claude's `srt` does); that moves every
+filesystem and network rule out of Codex and still leaves in-process Security framework calls, so it
+was not built. `known_gaps(agent, platform)` in the policies API returns the text to show when a
+session starts.
