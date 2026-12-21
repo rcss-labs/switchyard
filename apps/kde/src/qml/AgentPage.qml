@@ -43,6 +43,40 @@ Item {
             onShowTab: (name) => page.showTab(name)
         }
 
+        // The whole reason a failed agent gave, selectable, with Retry.
+        Rectangle {
+            id: failure
+            visible: page.agent.state === "failed" && !!page.agent.failureReason && page.agent.needsProjectConsent !== true
+            Layout.fillWidth: true
+            implicitHeight: visible ? failureRow.implicitHeight + Kirigami.Units.largeSpacing * 2 : 0
+            color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.rgba(Kirigami.Theme.negativeTextColor.r, Kirigami.Theme.negativeTextColor.g, Kirigami.Theme.negativeTextColor.b, 0.10))
+            RowLayout {
+                id: failureRow
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: Kirigami.Units.largeSpacing; rightMargin: Kirigami.Units.largeSpacing }
+                spacing: Kirigami.Units.largeSpacing
+                Kirigami.Icon { source: "dialog-error"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth; Layout.alignment: Qt.AlignTop }
+                QQC2.TextArea {
+                    objectName: "failureReason"
+                    Layout.fillWidth: true
+                    readOnly: true
+                    selectByMouse: true
+                    background: null
+                    padding: 0
+                    wrapMode: TextEdit.Wrap
+                    text: page.agent.failureReason || ""
+                }
+                QQC2.Button {
+                    id: failureRetry
+                    objectName: "failureRetry"
+                    text: "Retry"
+                    icon.name: "view-refresh"
+                    Layout.alignment: Qt.AlignTop
+                    onClicked: app.call("sessions.retry", { id: page.agent.id }, function(ok, r, m) { if (!ok) retryError.text = m })
+                }
+            }
+        }
+        QQC2.Label { id: retryError; visible: text !== ""; color: Kirigami.Theme.negativeTextColor; Layout.leftMargin: Kirigami.Units.largeSpacing; wrapMode: Text.Wrap; Layout.fillWidth: true }
+
         // Tabs with branch and source on the same row.
         RowLayout {
             Layout.fillWidth: true
@@ -53,7 +87,9 @@ Item {
                 id: tabs
                 readonly property string currentTab: page.tabNames[currentIndex] || "terminal"
                 background: null
-                onCurrentIndexChanged: if (page.hasAgent && page.lastAgentId === String(page.agent.id)) app.setTab(page.lastAgentId, currentTab)
+                // Read the tab from the index, not from currentTab: that binding may not have updated yet when this runs, which saved
+                // the previous tab. A negative index is the tab bar being torn down.
+                onCurrentIndexChanged: if (currentIndex >= 0 && page.hasAgent && page.lastAgentId === String(page.agent.id)) app.setTab(page.lastAgentId, page.tabNames[currentIndex])
                 Repeater {
                     model: page.tabLabels
                     QQC2.TabButton {
@@ -90,11 +126,11 @@ Item {
             Layout.fillHeight: true
             currentIndex: tabs.currentIndex
             TerminalTab { agent: page.agent; active: page.tab === "terminal" }
-            BriefTab { agent: page.agent; onLinkRequested: page.linkRequested() }
-            PlanTab { agent: page.agent }
-            DiffTab { agent: page.agent }
+            BriefTab { agent: page.agent; active: page.tab === "brief"; onLinkRequested: page.linkRequested() }
+            PlanTab { agent: page.agent; active: page.tab === "plan" }
+            DiffTab { agent: page.agent; active: page.tab === "diff" }
             ApprovalsTab { agent: page.agent }
-            RulesTab { agent: page.agent }
+            RulesTab { agent: page.agent; active: page.tab === "rules" }
             InfoTab { agent: page.agent }
         }
     }

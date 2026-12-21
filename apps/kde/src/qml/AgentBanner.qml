@@ -12,11 +12,12 @@ Rectangle {
     readonly property string kind: {
         const a = agent
         if (!a || a.state === undefined) return ""
+        if (a.needsProjectConsent === true) return "consent"
         if (a.pendingApprovalCount > 0) return "approval"
         if (a.waitingReason === "plan_ready") return "plan"
         if (a.waitingReason === "credentials_unavailable") return "credentials"
         if (a.waitingReason === "question") return "question"
-        if (a.state === "failed") return "failed"
+        if (a.state === "failed" && !a.failureReason) return "failed" // with a reason, AgentPage shows it in full, with Retry
         if (a.state === "preparing") return "preparing"
         if (a.state === "review" && a.prUrl) return "review"
         return ""
@@ -26,7 +27,7 @@ Rectangle {
     implicitHeight: visible ? Kirigami.Units.gridUnit * 2.6 : 0
     // Tinted background with a coloured accent bar. Orange is kept for the one primary button.
     readonly property color accent: kind === "approval" ? Brand.signalOrange
-         : kind === "failed" || kind === "credentials" ? Kirigami.Theme.negativeTextColor
+         : kind === "failed" || kind === "credentials" || kind === "consent" ? Kirigami.Theme.negativeTextColor
          : kind === "plan" || kind === "review" || kind === "preparing" ? Brand.infoBlue
          : Kirigami.Theme.neutralTextColor
     color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.rgba(accent.r, accent.g, accent.b, 0.16))
@@ -78,6 +79,7 @@ Rectangle {
                 case "plan": return "Plan ready for review"
                 case "credentials": return "Credentials unavailable: the agent is paused until credentials can be issued again"
                 case "question": return "The agent has a question. Answer it in the terminal."
+                case "consent": return "This repository has its own hooks. Decide before the agent starts."
                 case "failed": return "This agent failed. Retry it or check the terminal output."
                 case "preparing": return "Preparing the workspace..."
                 case "review": return "Draft pull request is open and waiting for review"
@@ -111,10 +113,22 @@ Rectangle {
             onClicked: app.call("sessions.approve_plan", { id: banner.agent.id }, function(ok, r, m) { if (!ok) errorText.text = m })
         }
         QQC2.Button { visible: banner.kind === "question"; text: "Open terminal"; onClicked: banner.showTab("terminal") }
+        QQC2.Button { visible: banner.kind === "consent"; text: "Review and decide..."; onClicked: consent.open() }
         QQC2.Button { visible: banner.kind === "failed"; text: "Retry"; onClicked: app.call("sessions.retry", { id: banner.agent.id }, function(ok, r, m) { if (!ok) errorText.text = m }) }
         QQC2.Button { visible: banner.kind === "review"; text: "Open PR"; onClicked: Qt.openUrlExternally(banner.agent.prUrl) }
     }
 
+    // Ask once per agent, as soon as it needs the decision; the banner button reopens it.
+    property string askedFor: ""
+    function askAboutProject() {
+        if (kind !== "consent" || askedFor === String(agent.id)) return
+        askedFor = String(agent.id)
+        consent.open()
+    }
+    onKindChanged: askAboutProject()
+    onAgentChanged: askAboutProject()
+    Component.onCompleted: askAboutProject()
+    ProjectConsentDialog { id: consent; agent: banner.agent }
     DenyDialog { id: deny; onDenied: (note) => banner.decide("deny", note) }
     RequestChangesDialog { id: changes; agent: banner.agent }
 }

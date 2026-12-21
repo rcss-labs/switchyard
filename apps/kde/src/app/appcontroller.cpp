@@ -463,6 +463,10 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["graduatedTo"] = s.graduatedTo;
     m["tmuxTarget"] = s.tmuxTarget;
     m["knownGaps"] = s.knownGaps;
+    m["outsidePolicy"] = s.outsidePolicy;
+    m["usesLfs"] = s.usesLfs;
+    m["failureReason"] = s.failureReason;
+    m["needsProjectConsent"] = s.needsProjectConsent;
     m["policy"] = s.policy;
     m["overrides"] = overridesToJson(s.overrides).toVariantMap();
     m["state"] = toWire(s.state);

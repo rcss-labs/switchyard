@@ -5,6 +5,14 @@
 namespace sy {
 
 namespace {
+/// A list of non-empty strings; a missing, null or malformed field and non-string entries are dropped.
+QStringList stringList(const QJsonObject &o, const char *key)
+{
+    QStringList out;
+    for (const auto &v : o.value(QLatin1String(key)).toArray())
+        if (v.isString() && !v.toString().trimmed().isEmpty()) out << v.toString();
+    return out;
+}
 QString str(const QJsonObject &o, const char *key) { return o.value(QLatin1String(key)).toString(); }
 bool flag(const QJsonObject &o, const char *key, bool fallback = false)
 {
@@ -144,7 +152,11 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.createdAt = parseTime(o.value("created_at"));
     s.endedAt = parseTime(o.value("ended_at"));
     s.usage = TokenUsage::fromJson(o.value("usage").toObject());
-    for (const auto &g : o.value("known_gaps").toArray()) if (g.isString() && !g.toString().trimmed().isEmpty()) s.knownGaps << g.toString();
+    s.knownGaps = stringList(o, "known_gaps");
+    s.outsidePolicy = stringList(o, "outside_policy");
+    s.usesLfs = flag(o, "uses_lfs", false);
+    s.failureReason = str(o, "failure_reason");
+    s.needsProjectConsent = flag(o, "needs_project_consent", false);
     return s;
 }
 QJsonObject Session::toJson() const
@@ -163,6 +175,10 @@ QJsonObject Session::toJson() const
     putTime(o, "created_at", createdAt);
     putTime(o, "ended_at", endedAt);
     if (!knownGaps.isEmpty()) o.insert("known_gaps", QJsonArray::fromStringList(knownGaps));
+    if (!outsidePolicy.isEmpty()) o.insert("outside_policy", QJsonArray::fromStringList(outsidePolicy));
+    if (usesLfs) o.insert("uses_lfs", true);
+    putIf(o, "failure_reason", failureReason);
+    if (needsProjectConsent) o.insert("needs_project_consent", true);
     return o;
 }
 

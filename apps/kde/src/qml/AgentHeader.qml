@@ -46,7 +46,7 @@ RowLayout {
         onClicked: Qt.openUrlExternally(header.agent.prUrl)
     }
     QQC2.ToolButton {
-        visible: header.agent.state === "failed"
+        visible: header.agent.state === "failed" && header.agent.needsProjectConsent !== true && !header.agent.failureReason
         text: "Retry"
         icon.name: "view-refresh"
         onClicked: app.call("sessions.retry", { id: header.agent.id })

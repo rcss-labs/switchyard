@@ -113,7 +113,11 @@ struct Session {
     QString prUrl;
     QDateTime createdAt, endedAt;
     TokenUsage usage;
-    QStringList knownGaps; // what the sandbox cannot cover, one short sentence each; not final field name yet
+    QStringList knownGaps;     // what the sandbox cannot cover, one short sentence each
+    QStringList outsidePolicy; // repository hooks and MCP servers that run outside the policy
+    bool usesLfs = false;      // large files are placeholders in this workspace
+    QString failureReason;     // why the session is failed
+    bool needsProjectConsent = false; // the owner must decide about outside_policy before the agent starts
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };

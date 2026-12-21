@@ -38,6 +38,16 @@ public:
     QMap<QString, QString> extensionMarkdown;
     QMap<QString, QStringList> extensionFiles;
 
+    // What `policies.known_gaps {agent, host?}` answers per agent; `knownGapsMethod` false makes it "method not found" (an older Core).
+    QMap<QString, QStringList> knownGapsByAgent{
+        {"claude", {"The sandbox cannot limit network access on this host."}},
+        {"codex", {"Codex's own sandbox is not used; only the policy gate applies."}}};
+    bool knownGapsMethod = true;
+    /// The params of the last `sessions.retry`, to check what the app asked for.
+    QJsonObject lastRetry;
+
+    void setDiff(const QString &sessionId, const QString &patch) { diffs[sessionId] = patch; }
+
     /// Change a session and push `session_changed`.
     void setState(const QString &id, sy::SessionState state, std::optional<sy::WaitingReason> reason = std::nullopt);
     void addApproval(const sy::Approval &approval); // pushes approval_requested, moves the agent to waiting

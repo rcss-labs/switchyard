@@ -25,6 +25,10 @@ RUN apt-get update \
       xvfb xauth dbus dbus-x11 tmux imagemagick desktop-file-utils appstream \
  && rm -rf /var/lib/apt/lists/*
 
+# git is only for scripts/e2e-core.sh, which runs the app against the real Core (it initialises scratch folders with git).
+# A separate layer, so the large layer above stays cached.
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+
 # The app is a normal desktop client: never run it, or the tests, as root.
 RUN useradd --create-home --shell /bin/bash builder
 USER builder

@@ -306,6 +306,142 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // The helpers below read QML items by objectName; text of a label, visibility of a block.
+    static QString textOf(QQuickItem *item) { return item ? item->property("text").toString() : QString(); }
+
+    void newAgentDialogShowsTheKnownGapsOfTheChosenAgentBeforeStart()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.showInbox();
+        s.newAgent();
+        auto *box = s.itemNamed("sheetKnownGaps");
+        QVERIFY(box);
+        QVERIFY(QTest::qWaitFor([&] { return box->isVisible(); }, 3000));
+        QVERIFY(s.itemNamed("sheetKnownGapsText0")->property("text").toString().contains("network access")); // Claude, the default
+        s.shot("09e-new-agent-known-gaps");
+        s.itemNamed("agentBox")->setProperty("currentIndex", 1); // Codex
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("sheetKnownGapsText0") && s.itemNamed("sheetKnownGapsText0")->property("text").toString().contains("Codex"); }, 3000));
+        s.closeSheets();
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anOlderCoreWithoutTheKnownGapsMethodShowsNothingInTheDialog()
+    {
+        Harness s;
+        s.daemon.knownGapsMethod = false;
+        QVERIFY(s.waitConnected());
+        s.controller.showInbox();
+        s.newAgent();
+        s.settle(600);
+        QVERIFY(!s.itemNamed("sheetKnownGaps")->isVisible());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void infoTabShowsOutsidePolicyAndLfsOnlyWhenTheyApply()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        s.daemon.sessions["s2"].outsidePolicy = {"Hook PreToolUse: ./scripts/lint.sh", "MCP server: internal-db"};
+        s.daemon.sessions["s2"].usesLfs = true;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s1", "info");
+        s.settle(500);
+        QVERIFY(!s.itemNamed("infoOutsidePolicy")->isVisible());
+        QVERIFY(!s.itemNamed("infoLfs")->isVisible());
+        s.controller.openAgent("s2", "info");
+        s.settle(500);
+        QVERIFY(s.itemNamed("infoOutsidePolicy")->isVisible());
+        QVERIFY(s.itemNamed("infoLfs")->isVisible());
+        QVERIFY(textOf(s.itemNamed("infoLfs")).contains("placeholder"));
+        s.shot("09f-agent-info-outside-policy");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void projectConsentShowsEveryHookAndOffersThreeChoicesWithoutADefault()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        auto &x = s.daemon.sessions["s7"];
+        x.needsProjectConsent = true;
+        x.failureReason.clear();
+        x.outsidePolicy = {"Hook PreToolUse: ./scripts/lint.sh --all", "Hook Stop: curl https://example.com/notify", "MCP server: internal-db (npx db-mcp)"};
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s7", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("consentHooks") && s.itemNamed("consentHooks")->isVisible(); }, 4000));
+        for (const auto &hook : x.outsidePolicy) { // in full, none cut off
+            bool found = false;
+            for (auto *item : visualItems(s.itemNamed("consentHooks"))) if (textOf(item) == hook) found = true;
+            QVERIFY2(found, qPrintable(hook));
+        }
+        auto *allow = s.itemNamed("consentAllow"), *isolate = s.itemNamed("consentIsolate"), *discard = s.itemNamed("consentDiscard");
+        QVERIFY(allow && isolate && discard);
+        QCOMPARE(textOf(allow), QString("Allow and start"));
+        QCOMPARE(textOf(isolate), QString("Start without the repository's Claude settings"));
+        QCOMPARE(textOf(discard), QString("Discard"));
+        QVERIFY(!allow->property("highlighted").toBool());
+        QVERIFY(!allow->property("activeFocus").toBool());
+        QVERIFY(!allow->property("checked").toBool());
+        QVERIFY(textOf(s.itemNamed("consentIsolateNote")).contains("CLAUDE.md"));
+        QVERIFY(textOf(s.itemNamed("consentIsolateNote")).contains("skills"));
+        s.settle(800); // the terminal attaches meanwhile; the dialog must stay above it
+        s.shot("09g-project-consent");
+        QMetaObject::invokeMethod(allow, "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return s.daemon.lastRetry.value("trust_project_hooks").toBool(); }, 3000));
+        QVERIFY(!s.daemon.lastRetry.contains("isolate_project"));
+        QVERIFY(QTest::qWaitFor([&] { return !s.itemNamed("consentHooks") || !s.itemNamed("consentHooks")->isVisible(); }, 3000));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void startingWithoutTheRepositorysClaudeSettingsIsolatesTheProject()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        s.daemon.sessions["s7"].needsProjectConsent = true;
+        s.daemon.sessions["s7"].outsidePolicy = {"Hook Stop: ./notify.sh"};
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s7", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("consentIsolate") && s.itemNamed("consentIsolate")->isVisible(); }, 4000));
+        QMetaObject::invokeMethod(s.itemNamed("consentIsolate"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return s.daemon.lastRetry.value("isolate_project").toBool(); }, 3000));
+        QVERIFY(!s.daemon.lastRetry.contains("trust_project_hooks"));
+    }
+
+    void aFailedAgentShowsItsWholeReasonWithRetry()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s7", "terminal");
+        s.settle(600);
+        auto *reason = s.itemNamed("failureReason");
+        QVERIFY(reason && reason->isVisible());
+        QCOMPARE(textOf(reason), s.daemon.sessions["s7"].failureReason); // not cut off
+        QVERIFY(!reason->property("truncated").toBool());
+        s.shot("07b-agent-failed-reason");
+        QMetaObject::invokeMethod(s.itemNamed("failureRetry"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return s.daemon.lastRetry.value("id").toString() == "s7"; }, 3000));
+    }
+
+    void theDiffTabShowsChangesMadeWhileAnotherTabWasOpen()
+    {
+        // Found against the real Core: the tab fetched once and kept showing an empty diff while the agent kept editing.
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.setDiff("s3", "");
+        s.controller.openAgent("s3", "diff");
+        s.settle(600);
+        s.controller.openAgent("s3", "info");
+        s.settle(300);
+        s.daemon.setDiff("s3", "diff --git a/late.txt b/late.txt\n+written later\n");
+        s.controller.openAgent("s3", "diff");
+        auto shows = [&] {
+            for (auto *item : visualItems(s.window->quickWidget()->rootObject()))
+                if (item->isVisible() && item->property("text").toString().contains("written later")) return true;
+            return false;
+        };
+        QVERIFY2(QTest::qWaitFor(shows, 3000), "the Diff tab did not refresh when it was opened");
+    }
+
     void anOldCoreShowsThatSkillsAreNotSupported()
     {
         Harness s;

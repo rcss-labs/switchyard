@@ -6,7 +6,9 @@ import org.kde.kirigami as Kirigami
 Item {
     id: tab
     property var agent: ({})
+    property bool active: true
     RemoteText {
+        active: tab.active
         id: remote
         anchors.fill: parent
         method: "sessions.diff"

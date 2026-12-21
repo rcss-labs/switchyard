@@ -146,6 +146,22 @@ private slots:
         QCOMPARE(s->toJson().value("known_gaps").toArray().size(), 1); // kept when saving or echoing
     }
 
+    void projectFieldsAreReadLeniently()
+    {
+        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"worktree","path":"/p","tmux_target":"t",
+            "policy":"balanced","overrides":{},"state":"failed","usage":{})";
+        const auto bare = Session::fromJson(obj((base + "}").constData()));
+        QVERIFY(bare->outsidePolicy.isEmpty() && !bare->usesLfs && bare->failureReason.isEmpty() && !bare->needsProjectConsent);
+        const auto odd = Session::fromJson(obj((base + R"(,"outside_policy":null,"uses_lfs":null,"failure_reason":null,"needs_project_consent":"yes"})").constData()));
+        QVERIFY(odd->outsidePolicy.isEmpty() && !odd->usesLfs && odd->failureReason.isEmpty() && !odd->needsProjectConsent);
+        const auto s = Session::fromJson(obj((base + R"(,"outside_policy":["hook PreToolUse: ./scripts/lint.sh","MCP server: db"],
+            "uses_lfs":true,"failure_reason":"git worktree add failed","needs_project_consent":true})").constData()));
+        QCOMPARE(s->outsidePolicy, QStringList({"hook PreToolUse: ./scripts/lint.sh", "MCP server: db"}));
+        QVERIFY(s->usesLfs && s->needsProjectConsent);
+        QCOMPARE(s->failureReason, QString("git worktree add failed"));
+        QCOMPARE(Session::fromJson(s->toJson())->outsidePolicy, s->outsidePolicy); // echoed intact
+    }
+
     void aPolicyWithoutAnMcpAllowlistStillParses()
     {
         const auto p = PolicyProfile::fromJson(obj(R"({"name":"p","rules":{}})"));

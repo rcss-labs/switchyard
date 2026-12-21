@@ -7,9 +7,11 @@ import org.kde.kirigami as Kirigami
 Item {
     id: tab
     property var agent: ({})
+    property bool active: true
     readonly property string own: agent.agent === "codex" ? "codex" : "claude"
 
     RemoteText {
+        active: tab.active
         anchors.fill: parent
         method: "sessions.rules"
         agentId: tab.agent.id || ""
