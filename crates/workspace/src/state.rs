@@ -197,6 +197,32 @@ pub enum AnswerPlan {
     DetailMismatch,
 }
 
+/// True when the screen shows all of `detail`, or shows a prefix of it that the CLI
+/// visibly truncated (the prefix is followed by an ellipsis). A prefix with anything
+/// else after it is a different command, however long the shared start.
+fn detail_is_on_screen(detail: &str, screen: &str) -> bool {
+    const MIN_PREFIX_CHARS: usize = 20;
+    if detail.is_empty() {
+        return false;
+    }
+    if screen.contains(detail) {
+        return true;
+    }
+    let chars: Vec<char> = detail.chars().collect();
+    for len in (MIN_PREFIX_CHARS.min(chars.len())..chars.len()).rev() {
+        let prefix: String = chars[..len].iter().collect();
+        let mut from = 0;
+        while let Some(pos) = screen[from..].find(&prefix) {
+            let after = screen[from + pos + prefix.len()..].trim_start();
+            if after.starts_with('…') || after.starts_with("...") {
+                return true;
+            }
+            from += pos + prefix.len();
+        }
+    }
+    false
+}
+
 /// Decides which key (if any) answers the prompt currently on screen.
 ///
 /// `Once`, `Session` and `Always` all select the plain "Yes" option: remembering
@@ -214,9 +240,8 @@ pub fn plan_answer(
         return AnswerPlan::NoPrompt;
     };
     if let Some(detail) = expected_detail {
-        let needle: String = squash(detail).chars().take(60).collect();
         let haystack = squash(&format!("{} {}", prompt.question, prompt.body));
-        if needle.is_empty() || !haystack.contains(&needle) {
+        if !detail_is_on_screen(&squash(detail), &haystack) {
             return AnswerPlan::DetailMismatch;
         }
     }
@@ -418,5 +443,45 @@ mod tests {
         );
         assert_eq!(infer_state("> \n", None, false), None);
         assert_eq!(infer_state("> \n", Some("SessionStart"), false), None);
+    }
+
+    #[test]
+    fn commands_sharing_a_long_prefix_are_not_confused() {
+        let prefix = "aws s3 sync ./build s3://example-bucket/releases/2026/12/21/build-artifacts --exclude '*.map' ";
+        let on_screen = format!("{prefix}--delete");
+        let screen = format!(
+            "Bash command\n\n  {on_screen}\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n"
+        );
+        // Same first 60+ characters, different tail: must not match.
+        let other = format!("{prefix}--dryrun");
+        assert_eq!(
+            plan_answer(&screen, ApprovalDecision::Once, Some(&other)),
+            AnswerPlan::DetailMismatch
+        );
+        assert!(matches!(
+            plan_answer(&screen, ApprovalDecision::Once, Some(&on_screen)),
+            AnswerPlan::Send { .. }
+        ));
+    }
+
+    #[test]
+    fn a_detail_the_screen_truncates_matches_only_up_to_the_ellipsis() {
+        let long = format!("echo {}", "x".repeat(200));
+        let shown: String = long.chars().take(80).collect();
+        let screen = format!(
+            "Bash command\n\n  {shown}…\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n"
+        );
+        assert!(matches!(
+            plan_answer(&screen, ApprovalDecision::Once, Some(&long)),
+            AnswerPlan::Send { .. }
+        ));
+        let different = format!("echo {}y", "x".repeat(200));
+        let _ = different;
+        // A command that diverges inside the visible part is refused.
+        let diverging = format!("echo {}y{}", "x".repeat(30), "x".repeat(170));
+        assert_eq!(
+            plan_answer(&screen, ApprovalDecision::Once, Some(&diverging)),
+            AnswerPlan::DetailMismatch
+        );
     }
 }

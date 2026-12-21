@@ -31,6 +31,8 @@ const MIGRATIONS: &[&str] = &[
         cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
         estimated_cost_usd REAL NOT NULL,
         PRIMARY KEY (session_id, day));",
+    // 2: models whose usage could not be priced, as a JSON array of strings.
+    "ALTER TABLE usage ADD COLUMN unpriced_models TEXT NOT NULL DEFAULT '[]';",
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
