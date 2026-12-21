@@ -37,7 +37,7 @@ func makeStore(server: FakeCoreServer, auth: CountingAuthenticator = CountingAut
         #expect(await waitUntil { store.hasLoaded })
         #expect(store.connection == .connected)
         #expect(store.sessions.count == 7)
-        #expect(store.inbox.count == 5)  // dismissed item hidden
+        #expect(store.inbox.count == 8)  // dismissed item hidden
         #expect(store.policies.map(\.name) == ["balanced"])
         #expect(store.hosts.count == 3)
         #expect(store.settings.enabledSources.count == 3)

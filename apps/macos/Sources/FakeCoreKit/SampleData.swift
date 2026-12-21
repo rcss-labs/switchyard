@@ -17,7 +17,7 @@ public let balancedProfile: PolicyProfile = {
 
 extension FakeCoreState {
     /// Sample workspace used by the FakeCore executable, the screenshots and the tests.
-    public static func sample(now: Date = Date()) -> FakeCoreState {
+    public static func sample(now: Date = Date(), connectors: Bool = true) -> FakeCoreState {
         func ago(_ m: Double) -> Date { now.addingTimeInterval(-m * 60) }
         func usage(_ i: UInt64, _ o: UInt64, _ c: Double) -> TokenUsage {
             var u = TokenUsage(); u.inputTokens = i; u.outputTokens = o; u.cacheReadTokens = i * 4; u.estimatedCostUsd = c; return u
@@ -51,6 +51,9 @@ extension FakeCoreState {
         ]
         let inbox = [
             SourceItem(id: "i1", source: .jira, externalId: "DO-4631", url: "https://acme.atlassian.net/browse/DO-4631", title: "Move dev Mongo to DocumentDB", body: "Dev uses a self-hosted Mongo on EC2. Replace it with DocumentDB.\n\nAcceptance: dev reads from DocumentDB; prod untouched.", status: "In Progress", seen: true, sessionId: "s1", updatedAt: ago(90)),
+            SourceItem(id: "i2", source: .jira, externalId: "DO-4702", url: "https://acme.atlassian.net/browse/DO-4702", title: "Rotate Jenkins agent certificates", body: "Agent images embed the CA bundle. Rebuild with the new certificates.", status: "In Progress", seen: true, sessionId: "s2", updatedAt: ago(40)),
+            SourceItem(id: "i4", source: .jira, externalId: "DO-4580", url: "https://acme.atlassian.net/browse/DO-4580", title: "Tag untagged EBS volumes", body: "Cost allocation needs owner tags.", status: "In Review", seen: true, sessionId: "s5", updatedAt: ago(500)),
+            SourceItem(id: "i5", source: .jira, externalId: "DO-4501", url: "https://acme.atlassian.net/browse/DO-4501", title: "Upgrade EKS add-ons", body: "Bump CoreDNS and kube-proxy.", status: "Done", seen: true, sessionId: "s6", updatedAt: ago(1500)),
             SourceItem(id: "i6", source: .jira, externalId: "DO-4755", url: "https://acme.atlassian.net/browse/DO-4755", title: "Add alarm for NAT gateway port exhaustion", body: "We were surprised by port exhaustion last week. Add a CloudWatch alarm.", status: "To Do", changes: ["status: Backlog to To Do"], updatedAt: ago(15)),
             SourceItem(id: "i7", source: .github, externalId: "acme/infra#231", url: "https://github.com/acme/infra/pull/231", title: "Bump terraform-aws-eks to 20.x", body: "Review requested. Breaking change in the node group variables.", status: "Review requested", updatedAt: ago(45)),
             SourceItem(id: "i3", source: .github, externalId: "acme/infra#212", url: "https://github.com/acme/infra/pull/212", title: "Review retry logic", body: "Adds retries to the intake poller.", status: "Open", seen: true, sessionId: "s3", updatedAt: ago(20)),
@@ -71,7 +74,10 @@ extension FakeCoreState {
         settings.enabledSources = [.jira, .github, .slack]
         settings.jiraBaseUrl = "https://acme.atlassian.net"
         settings.jiraEmail = "me@acme.example"
-        return FakeCoreState(sessions: sessions, approvals: approvals, inbox: inbox, policies: [balancedProfile],
-                             credentials: creds, hosts: hosts, repos: repos, settings: settings)
+        let state = FakeCoreState(sessions: sessions, approvals: approvals, inbox: inbox, policies: [balancedProfile],
+                                  credentials: creds, hosts: hosts, repos: repos, settings: settings)
+        state.connectorsEnabled = connectors
+        state.unpricedModels = ["codex-next-preview"]
+        return state
     }
 }

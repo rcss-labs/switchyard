@@ -38,7 +38,17 @@ public enum Capability: String, Codable, Sendable, CaseIterable, Hashable, Compa
 public enum ApprovalDecision: String, Codable, Sendable, CaseIterable, Hashable { case once, session, always, deny }
 public enum AnsweredFrom: String, Codable, Sendable, CaseIterable, Hashable { case app, terminal }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
-    case awsRole = "aws_role", onePassword = "one_password", keychain, kwallet, env
+    case awsRole = "aws_role", onePassword = "one_password", keychain, kwallet
+    case secretService = "secret_service", env
+    /// A kind from a newer Core. Shown as is, never offered when creating a binding.
+    case unknown
+
+    public static var selectable: [CredentialKind] { allCases.filter { $0 != .unknown } }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = CredentialKind(rawValue: raw) ?? .unknown
+    }
 }
 public enum CredentialVisibility: String, Codable, Sendable, CaseIterable, Hashable {
     case helperOnly = "helper_only", envVisible = "env_visible"

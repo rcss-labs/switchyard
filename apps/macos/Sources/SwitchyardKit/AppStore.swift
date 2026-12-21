@@ -67,6 +67,9 @@ public final class AppStore {
     public private(set) var repos: [RepoConfig] = []
     public private(set) var settings = CoreSettings()
     public private(set) var usageToday = UsageSummary()
+    public private(set) var connectors: [ConnectorStatus] = []
+    /// nil until asked; false when Core answers method-not-found (an older Core).
+    public private(set) var connectorsSupported: Bool?
     public var toast: Toast?
 
     public var route: Route = .inbox
@@ -172,8 +175,19 @@ public final class AppStore {
         if let cv { credentials = cv }
         if let rv { repos = rv }
         if let stv { settings = stv }
+        await reloadConnectors()
         hasLoaded = true
         await refreshUsage()
+    }
+
+    public func reloadConnectors() async {
+        do {
+            connectors = try await client.listConnectors()
+            connectorsSupported = true
+        } catch let e as CoreError where e.isMethodNotFound {
+            connectors = []
+            connectorsSupported = false
+        } catch {}
     }
 
     public func refreshUsage() async {
@@ -347,6 +361,14 @@ public final class AppStore {
         let ok: Void? = await run { try await withAdmin(reason: "Remove host \(name)") { try await client.removeHost(name, adminToken: $0) } }
         if ok != nil { hosts.removeAll { $0.name == name } }
     }
+    /// Saves a connector token after Touch ID. The token is passed straight to Core and not stored.
+    public func setConnectorToken(_ name: String, token: String) async -> Bool {
+        let ok: Void? = await run { try await withAdmin(reason: "Set the \(name) token") { try await client.setConnectorToken(name, token: token, adminToken: $0) } }
+        if ok != nil { await reloadConnectors() }
+        return ok != nil
+    }
+    public func connector(_ name: String) -> ConnectorStatus? { connectors.first { $0.name == name } }
+
     public func saveRepo(_ repo: RepoConfig) async -> Bool {
         let saved = await run { try await client.saveRepo(repo) }
         guard let saved else { return false }

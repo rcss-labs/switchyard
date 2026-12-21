@@ -15,6 +15,7 @@ public enum CoreError: Error, Equatable, Sendable, LocalizedError {
     public static let conflictCode = -32005
 
     public var isAdminRequired: Bool { if case .rpc(let c, _) = self { return c == Self.adminRequiredCode }; return false }
+    public var isMethodNotFound: Bool { if case .rpc(let c, _) = self { return c == -32601 }; return false }
     public var isConflict: Bool { if case .rpc(let c, _) = self { return c == Self.conflictCode }; return false }
 
     public var errorDescription: String? {

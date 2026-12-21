@@ -17,6 +17,12 @@ public final class FakeCoreState: @unchecked Sendable {
     public private(set) var repos: [RepoConfig]
     public private(set) var settings: CoreSettings
     private var counter = 100
+    public var connectorsEnabled = true
+    public var unpricedModels: [String] = []
+    public private(set) var connectors: [ConnectorStatus] = [
+        ConnectorStatus(name: "jira", configured: true), ConnectorStatus(name: "github", configured: false),
+        ConnectorStatus(name: "slack", configured: false), ConnectorStatus(name: "op-service-account", configured: false),
+    ]
 
     public init(sessions: [Session], approvals: [Approval], inbox: [SourceItem], policies: [PolicyProfile],
                 credentials: [CredentialBinding], hosts: [AgentHost], repos: [RepoConfig], settings: CoreSettings) {
@@ -166,6 +172,17 @@ public final class FakeCoreState: @unchecked Sendable {
             try requireAdmin(); let n = try str("name")
             lock.withLock { hosts.removeAll { $0.name == n } }
             return [:]
+        case "connectors.list":
+            guard connectorsEnabled else { throw RPCFailure(-32601, "method not found: connectors.list") }
+            return try enc(lock.withLock { connectors })
+        case "connectors.set_token":
+            guard connectorsEnabled else { throw RPCFailure(-32601, "method not found: connectors.set_token") }
+            try requireAdmin()
+            let n = try str("name")
+            guard !(try str("token")).isEmpty else { throw RPCFailure(-32602, "empty token") }
+            guard lock.withLock({ connectors.contains { $0.name == n } }) else { throw RPCFailure(CoreError.notFoundCode, "no such connector") }
+            lock.withLock { if let i = connectors.firstIndex(where: { $0.name == n }) { connectors[i].configured = true } }
+            return [:]
         case "repos.list": return try enc(lock.withLock { repos })
         case "repos.save":
             let r = try dec("repo", RepoConfig.self)
@@ -183,7 +200,7 @@ public final class FakeCoreState: @unchecked Sendable {
             var total = TokenUsage()
             var by: [String: TokenUsage] = [:]
             for s in all { total.inputTokens += s.usage.inputTokens; total.outputTokens += s.usage.outputTokens; total.estimatedCostUsd += s.usage.estimatedCostUsd; by[s.id] = s.usage }
-            return try enc(UsageSummary(total: total, bySession: by))
+            return try enc(UsageSummary(total: total, bySession: by, unpricedModels: unpricedModels))
         default: throw RPCFailure(-32601, "method not found: \(method)")
         }
     }

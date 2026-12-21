@@ -16,8 +16,30 @@ public struct InboxRefreshResult: Codable, Sendable, Equatable { public var erro
 public struct UsageSummary: Codable, Sendable, Equatable {
     public var total: TokenUsage
     public var bySession: [String: TokenUsage]
-    enum CodingKeys: String, CodingKey { case total, bySession = "by_session" }
-    public init(total: TokenUsage = .init(), bySession: [String: TokenUsage] = [:]) { self.total = total; self.bySession = bySession }
+    /// Models seen in the logs that have no known price. Their cost counts as zero, so the UI says "unknown".
+    public var unpricedModels: [String]
+    enum CodingKeys: String, CodingKey { case total, bySession = "by_session", unpricedModels = "unpriced_models" }
+    public init(total: TokenUsage = .init(), bySession: [String: TokenUsage] = [:], unpricedModels: [String] = []) {
+        self.total = total; self.bySession = bySession; self.unpricedModels = unpricedModels
+    }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        total = try c.decodeIfPresent(TokenUsage.self, forKey: .total) ?? .init()
+        bySession = try c.decodeIfPresent([String: TokenUsage].self, forKey: .bySession) ?? [:]
+        unpricedModels = try c.decodeIfPresent([String].self, forKey: .unpricedModels) ?? []
+    }
+}
+public struct ConnectorStatus: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var name: String
+    public var configured: Bool
+    public var id: String { name }
+    public init(name: String, configured: Bool) { self.name = name; self.configured = configured }
+}
+
+/// Decodes to nil instead of throwing, so one unreadable element does not hide a whole list.
+struct Lossy<T: Decodable & Sendable>: Decodable, Sendable {
+    let value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
 }
 struct PathResult: Codable { var path: String }
 struct VersionResult: Codable { var version: String }
@@ -38,10 +60,21 @@ extension CoreClient {
         return .object(o)
     }
 
+    func lossyList<T: Decodable & Sendable>(_ method: String, params: JSONValue? = nil) async throws -> [T] {
+        let raw: [Lossy<T>] = try await call(method, params: params)
+        return raw.compactMap(\.value)
+    }
+
+    public func listConnectors() async throws -> [ConnectorStatus] { try await lossyList("connectors.list") }
+    /// The token is only ever sent, never logged or kept.
+    public func setConnectorToken(_ name: String, token: String, adminToken: String) async throws {
+        try await call("connectors.set_token", params: ["name": .string(name), "token": .string(token), "admin_token": .string(adminToken)])
+    }
+
     public func ping() async throws -> String { (try await call("system.ping") as VersionResult).version }
     public func adminUnlock() async throws -> AdminGrant { try await call("admin.unlock") }
 
-    public func listSessions() async throws -> [Session] { try await call("sessions.list") }
+    public func listSessions() async throws -> [Session] { try await lossyList("sessions.list") }
     public func getSession(_ id: String) async throws -> Session { try await call("sessions.get", params: idParams(id)) }
     public func createSession(_ request: CreateSession) async throws -> Session {
         try await call("sessions.create", params: try JSONValue(encoding: request))
@@ -75,25 +108,25 @@ extension CoreClient {
     public func brief(_ id: String) async throws -> String? { (try await call("sessions.brief", params: idParams(id)) as Markdown).markdown }
     public func plan(_ id: String) async throws -> String? { (try await call("sessions.plan", params: idParams(id)) as Markdown).markdown }
     public func diff(_ id: String) async throws -> DiffResult { try await call("sessions.diff", params: idParams(id)) }
-    public func rules(_ id: String) async throws -> [RuleFile] { try await call("sessions.rules", params: idParams(id)) }
+    public func rules(_ id: String) async throws -> [RuleFile] { try await lossyList("sessions.rules", params: idParams(id)) }
 
     public func listApprovals(sessionId: String? = nil, pendingOnly: Bool = false) async throws -> [Approval] {
         var o: [String: JSONValue] = ["pending_only": .bool(pendingOnly)]
         if let sessionId { o["session_id"] = .string(sessionId) }
-        return try await call("approvals.list", params: .object(o))
+        return try await lossyList("approvals.list", params: .object(o))
     }
     public func decide(_ request: DecideApproval) async throws -> Approval {
         try await call("approvals.decide", params: try JSONValue(encoding: request))
     }
 
     public func listInbox(includeDismissed: Bool = false) async throws -> [SourceItem] {
-        try await call("inbox.list", params: ["include_dismissed": .bool(includeDismissed)])
+        try await lossyList("inbox.list", params: ["include_dismissed": .bool(includeDismissed)])
     }
     public func refreshInbox() async throws -> [String] { (try await call("inbox.refresh") as InboxRefreshResult).errors }
     public func markSeen(_ id: String) async throws -> SourceItem { try await call("inbox.mark_seen", params: idParams(id)) }
     public func dismissItem(_ id: String) async throws -> SourceItem { try await call("inbox.dismiss", params: idParams(id)) }
 
-    public func listPolicies() async throws -> [PolicyProfile] { try await call("policies.list") }
+    public func listPolicies() async throws -> [PolicyProfile] { try await lossyList("policies.list") }
     public func savePolicy(_ profile: PolicyProfile, adminToken: String) async throws -> PolicyProfile {
         try await call("policies.save", params: ["profile": try JSONValue(encoding: profile), "admin_token": .string(adminToken)])
     }
@@ -106,7 +139,7 @@ extension CoreClient {
         try await call("settings.save", params: ["settings": try JSONValue(encoding: settings), "admin_token": .string(adminToken)])
     }
 
-    public func listCredentials() async throws -> [CredentialBinding] { try await call("credentials.list") }
+    public func listCredentials() async throws -> [CredentialBinding] { try await lossyList("credentials.list") }
     public func saveCredential(_ binding: CredentialBinding, adminToken: String) async throws -> CredentialBinding {
         try await call("credentials.save", params: ["binding": try JSONValue(encoding: binding), "admin_token": .string(adminToken)])
     }
@@ -114,7 +147,7 @@ extension CoreClient {
         try await call("credentials.delete", params: ["name": .string(name), "admin_token": .string(adminToken)])
     }
 
-    public func listHosts() async throws -> [AgentHost] { try await call("hosts.list") }
+    public func listHosts() async throws -> [AgentHost] { try await lossyList("hosts.list") }
     public func addHost(name: String, sshTarget: String, adminToken: String) async throws -> AgentHost {
         try await call("hosts.add", params: ["name": .string(name), "ssh_target": .string(sshTarget), "admin_token": .string(adminToken)])
     }
@@ -122,7 +155,7 @@ extension CoreClient {
         try await call("hosts.remove", params: ["name": .string(name), "admin_token": .string(adminToken)])
     }
 
-    public func listRepos() async throws -> [RepoConfig] { try await call("repos.list") }
+    public func listRepos() async throws -> [RepoConfig] { try await lossyList("repos.list") }
     public func saveRepo(_ repo: RepoConfig) async throws -> RepoConfig {
         try await call("repos.save", params: ["repo": try JSONValue(encoding: repo)])
     }

@@ -1,0 +1,35 @@
+import FakeCoreKit
+import Foundation
+import SwitchyardKit
+
+// Fake Switchyard Core for UI development. Usage: FakeCore [--socket PATH] [--empty]
+let usage = "usage: FakeCore [--socket PATH] [--empty]\n  Serves sample agents, inbox items, policies and hosts over the Core socket."
+var socketPath = CoreClient.defaultSocketPath()
+var empty = false
+var args = CommandLine.arguments.dropFirst()
+while let arg = args.popFirst() {
+    switch arg {
+    case "--socket":
+        guard let value = args.popFirst() else { FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2) }
+        socketPath = value
+    case "--empty": empty = true
+    case "-h", "--help": print(usage); exit(0)
+    default: FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2)
+    }
+}
+try FileManager.default.createDirectory(atPath: (socketPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+let server = FakeCoreServer(socketPath: socketPath, state: empty ? .empty() : .sample())
+do { try server.start() } catch {
+    FileHandle.standardError.write(Data("FakeCore: cannot listen on \(socketPath): \(error)\n".utf8))
+    exit(1)
+}
+print("FakeCore listening on \(socketPath)")
+signal(SIGTERM, SIG_IGN)
+let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+term.setEventHandler { server.stop(); exit(0) }
+term.resume()
+signal(SIGINT, SIG_IGN)
+let intr = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+intr.setEventHandler { server.stop(); exit(0) }
+intr.resume()
+dispatchMain()
