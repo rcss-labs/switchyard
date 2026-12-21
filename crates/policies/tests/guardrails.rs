@@ -1207,6 +1207,12 @@ fn sandbox_paths(platform: SandboxPlatform) -> SandboxPaths {
         PathBuf::from("/private/tmp/sw/agent-s1.sock"),
     )
     .with_git_common_dir(PathBuf::from("/Users/u/repo/.git"))
+    .with_runtime_dir(PathBuf::from("/run/user/1000"))
+    .with_ssh_auth_sock(PathBuf::from("/private/tmp/ssh-agent-bait/Listeners"))
+    .with_tmux_dirs(vec![
+        PathBuf::from("/tmp/tmux-1000"),
+        PathBuf::from("/var/tmp/tm/tmux-1000"),
+    ])
     .with_platform(platform)
 }
 
@@ -1280,6 +1286,124 @@ fn claude_sandbox_hides_credentials_core_and_container_sockets() {
             .iter()
             .any(|d| d == "/private/tmp/sw/agent-s1.sock"));
     }
+}
+
+#[test]
+fn claude_sandbox_denies_tools_and_agents_that_hand_out_secrets() {
+    let mac =
+        strings(&sandbox_of(SandboxPlatform::MacOs, &balanced_profile())["filesystem"]["denyRead"]);
+    for hidden in [
+        "/usr/bin/security",
+        "/usr/bin/pbpaste",
+        "/Library/Keychains",
+        "/private/tmp/ssh-agent-bait/Listeners",
+        "/opt/homebrew/bin/op",
+    ] {
+        assert!(
+            mac.iter().any(|d| d == hidden),
+            "mac: {hidden} not in {mac:?}"
+        );
+    }
+    let linux =
+        strings(&sandbox_of(SandboxPlatform::Linux, &balanced_profile())["filesystem"]["denyRead"]);
+    for hidden in [
+        // the session bus is how a script asks the keyring or KWallet for a secret
+        "/run/user/1000/bus",
+        "/run/user/1000/keyring",
+        "/run/user/1000/gnupg",
+        "/run/user/1000/ssh-agent.socket",
+        // when XDG_RUNTIME_DIR is unknown or differs
+        "/run/user/*/bus",
+        "/run/user/*/keyring",
+        "/run/user/*/gnupg",
+        "/private/tmp/ssh-agent-bait/Listeners",
+        "/usr/bin/secret-tool",
+        "/bin/secret-tool",
+        "/usr/bin/kwallet-query",
+        "/usr/bin/pass",
+    ] {
+        assert!(
+            linux.iter().any(|d| d == hidden),
+            "linux: {hidden} not in {linux:?}"
+        );
+    }
+    assert!(
+        !linux.iter().any(|d| d == "/usr/bin/security"),
+        "macOS tools are not Linux paths"
+    );
+}
+
+#[test]
+fn sandboxes_hide_tmux_servers_on_both_platforms() {
+    for platform in [SandboxPlatform::MacOs, SandboxPlatform::Linux] {
+        let deny = strings(&sandbox_of(platform, &balanced_profile())["filesystem"]["denyRead"]);
+        for hidden in [
+            "/tmp/tmux-1000",
+            "/var/tmp/tm/tmux-1000",
+            "/tmp/tmux-*",
+            "/private/tmp/tmux-*",
+        ] {
+            assert!(
+                deny.iter().any(|d| d == hidden),
+                "{platform:?}: {hidden} not in {deny:?}"
+            );
+        }
+        let toml = codex_config(
+            "/y",
+            "s1",
+            Path::new("/w/ws"),
+            &balanced_profile(),
+            Path::new("/Users/u"),
+            &sandbox_paths(platform),
+        )
+        .config_toml;
+        for hidden in ["/tmp/tmux-1000", "/var/tmp/tm/tmux-1000"] {
+            assert!(
+                toml.contains(&format!("\"{hidden}\" = \"deny\"")),
+                "{platform:?} codex: {hidden}\n{toml}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sandbox_paths_follow_the_real_environment() {
+    std::env::set_var("XDG_RUNTIME_DIR", "/run/user/4242");
+    std::env::set_var("SSH_AUTH_SOCK", "/tmp/ssh-XYZ/agent.1");
+    std::env::set_var("TMUX_TMPDIR", "/var/tmp/mine");
+    let paths = SandboxPaths::new(
+        PathBuf::from("/d"),
+        PathBuf::from("/d/c.sock"),
+        PathBuf::from("/a.sock"),
+    );
+    assert_eq!(paths.runtime_dir, Some(PathBuf::from("/run/user/4242")));
+    assert_eq!(
+        paths.ssh_auth_sock,
+        Some(PathBuf::from("/tmp/ssh-XYZ/agent.1"))
+    );
+    assert!(
+        paths
+            .tmux_dirs
+            .iter()
+            .any(|d| d.starts_with("/var/tmp/mine")),
+        "{:?}",
+        paths.tmux_dirs
+    );
+    assert!(paths
+        .tmux_dirs
+        .iter()
+        .any(|d| d.to_string_lossy().starts_with("/tmp/tmux-")));
+    let linux = claude_settings(
+        "y",
+        "s",
+        Path::new("/w"),
+        &balanced_profile(),
+        &paths.with_platform(SandboxPlatform::Linux),
+        true,
+    );
+    let deny = strings(&linux["sandbox"]["filesystem"]["denyRead"]);
+    assert!(deny.iter().any(|d| d == "/run/user/4242/bus"));
+    assert!(deny.iter().any(|d| d == "/tmp/ssh-XYZ/agent.1"));
 }
 
 #[test]
@@ -1410,6 +1534,30 @@ fn codex_config_reaches_the_same_bar() {
         "\"/private/tmp/sw/agent-s1.sock\" = \"write\"",
     ] {
         assert!(toml.contains(line), "missing {line}\n{toml}");
+    }
+    for line in [
+        "\"/usr/bin/security\" = \"deny\"",
+        "\"/Library/Keychains\" = \"deny\"",
+        "\"/private/tmp/ssh-agent-bait/Listeners\" = \"deny\"",
+    ] {
+        assert!(toml.contains(line), "missing {line}\n{toml}");
+    }
+    let linux = codex_config(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        Path::new("/home/u"),
+        &sandbox_paths(SandboxPlatform::Linux),
+    )
+    .config_toml;
+    for line in [
+        "\"/run/user/1000/bus\" = \"deny\"",
+        "\"/run/user/1000/keyring\" = \"deny\"",
+        "\"/run/user/1000/gnupg\" = \"deny\"",
+        "\"/usr/bin/secret-tool\" = \"deny\"",
+    ] {
+        assert!(linux.contains(line), "missing {line}\n{linux}");
     }
     // the agent socket entry must come after the deny of the directory it may live in
     let deny = toml.find("Switchyard\" = \"deny\"").unwrap();
