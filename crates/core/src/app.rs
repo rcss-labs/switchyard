@@ -54,11 +54,10 @@ pub async fn start(
         ..SshOptions::default()
     };
     engine.set_dispatcher(server.dispatcher());
-    engine.set_links(Arc::new(HostLinks::new(
-        server.dispatcher(),
-        LinkTimings::default(),
-        ssh,
-    )));
+    engine.set_links(Arc::new(
+        HostLinks::new(server.dispatcher(), LinkTimings::default(), ssh)
+            .with_key_dir(config.data_dir.join("hosts")),
+    ));
     engine.start().await.map_err(|e| e.message)?;
     let shutdown = server.shutdown_handle();
     let task = tokio::spawn(server.run());

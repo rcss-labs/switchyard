@@ -6,6 +6,7 @@
 pub mod agents;
 pub mod bridge;
 pub mod link;
+pub use switchyard_proto::linkkey;
 pub mod ops;
 pub mod peer;
 pub mod secure_socket;

@@ -542,16 +542,28 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
             ssh_target,
             no_install,
         } => {
-            if !no_install {
+            // Core presents this key to the host's Runner; the host keeps only its hash.
+            let link_key = if no_install {
+                None
+            } else {
+                let key = switchyard_proto::linkkey::generate()
+                    .map_err(|e| Failure::new(format!("no random numbers: {e}")))?;
                 let env = install::InstallEnv::from_env().map_err(Failure::new)?;
-                install::install_runner(&env, &ssh_target, &mut |m| eprintln!("yard: {m}"))
-                    .map_err(Failure::new)?;
-            }
+                install::install_runner(
+                    &env,
+                    &ssh_target,
+                    &switchyard_proto::linkkey::sha256_hex(key.as_bytes()),
+                    &mut |m| eprintln!("yard: {m}"),
+                )
+                .map_err(Failure::new)?;
+                Some(key)
+            };
             let token = ctx.admin_token()?;
-            let host = ctx.call(
-                method::HOSTS_ADD,
-                json!({"name": name, "ssh_target": ssh_target, "admin_token": token}),
-            )?;
+            let mut params = json!({"name": name, "ssh_target": ssh_target, "admin_token": token});
+            if let Some(key) = link_key {
+                params["link_key"] = json!(key);
+            }
+            let host = ctx.call(method::HOSTS_ADD, params)?;
             writeln!(
                 out,
                 "added {}",

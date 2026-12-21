@@ -378,7 +378,7 @@ impl Api for Engine {
             Call::CredentialsSave(p) => self.credentials_save(p.binding),
             Call::CredentialsDelete(p) => self.credentials_delete(&p.name),
             Call::HostsList => self.hosts_list(),
-            Call::HostsAdd(p) => self.hosts_add(&p.name, &p.ssh_target),
+            Call::HostsAdd(p) => self.hosts_add(&p.name, &p.ssh_target, p.link_key.as_deref()),
             Call::HostsRemove(p) => self.hosts_remove(&p.name),
             Call::ReposList => to_value(&self.store.list_repos().map_err(store_err)?),
             Call::ReposSave(p) => self.repos_save(p.repo),

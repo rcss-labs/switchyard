@@ -8,7 +8,7 @@ use crate::{AGENT_METHODS, LINK_PROTOCOL};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use switchyard_proto::{error_code, RpcError};
 use tokio::net::UnixListener;
@@ -33,7 +33,19 @@ impl Executor for NotIntegrated {
     }
 }
 
+/// Who may use the control socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkAuth {
+    /// Any process of this user (tests only).
+    Open,
+    /// Only a connection that presents the key whose SHA-256 this is.
+    KeyHash(String),
+    /// No key is installed: nobody may. `yard host add` installs one.
+    Refuse,
+}
+
 pub struct RunnerConfig {
+    pub auth: LinkAuth,
     pub agent_socket: PathBuf,
     pub control_socket: PathBuf,
     pub version: String,
@@ -45,6 +57,7 @@ pub struct RunnerConfig {
 impl RunnerConfig {
     pub fn in_dir(dir: &std::path::Path) -> Self {
         Self {
+            auth: LinkAuth::Open,
             agent_socket: dir.join("agent.sock"),
             control_socket: dir.join("control.sock"),
             version: env!("CARGO_PKG_VERSION").into(),
@@ -184,9 +197,12 @@ impl Runner {
                 accepted = self.control.accept() => {
                     let Ok((stream, _)) = accepted else { continue };
                     if !peer_uid_matches(&stream, uid) { continue }
+                    let Some(stream) = authenticate(stream, &self.config.auth).await else { continue };
                     let (r, w) = stream.into_split();
-                    // The newest controller wins: after a network drop the old connection can
-                    // look alive for minutes, and Core must be able to reconnect at once.
+                    // The newest authenticated controller wins: after a network drop the old
+                    // connection can look alive for minutes, and Core must be able to reconnect at
+                    // once. Only a connection that proved it is Core gets this far, so no other
+                    // process of this user can displace a live link.
                     let peer = Peer::start(r, w, control_handler.clone(), None);
                     *self.controller.lock().unwrap() = Some(peer);
                 }
@@ -202,5 +218,44 @@ impl Runner {
             }
         }
         self.controller.lock().unwrap().take();
+    }
+}
+
+/// Reads the `AUTH <key>` line the bridge sends first and checks it. The key is read one byte at
+/// a time so nothing after the line is consumed, and never logged.
+async fn authenticate(
+    mut stream: tokio::net::UnixStream,
+    auth: &LinkAuth,
+) -> Option<tokio::net::UnixStream> {
+    use tokio::io::AsyncReadExt;
+    let hash = match auth {
+        LinkAuth::Open => return Some(stream),
+        LinkAuth::Refuse => {
+            tracing::warn!("control connection refused: no link key is installed on this host");
+            return None;
+        }
+        LinkAuth::KeyHash(hash) => hash,
+    };
+    let read = async {
+        let mut line = Vec::new();
+        let mut byte = [0u8; 1];
+        while line.len() < 128 {
+            stream.read_exact(&mut byte).await.ok()?;
+            if byte[0] == b'\n' {
+                return String::from_utf8(line).ok();
+            }
+            line.push(byte[0]);
+        }
+        None
+    };
+    let line = tokio::time::timeout(Duration::from_secs(5), read)
+        .await
+        .ok()??;
+    let key = line.strip_prefix("AUTH ")?;
+    if crate::linkkey::matches(key, hash) {
+        Some(stream)
+    } else {
+        tracing::warn!("control connection refused: wrong link key");
+        None
     }
 }

@@ -132,6 +132,7 @@ fn ssh(
 pub fn install_runner(
     env: &InstallEnv,
     target: &str,
+    link_key_hash: &str,
     say: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
     if !valid_target(target) {
@@ -178,6 +179,15 @@ pub fn install_runner(
         "installing the runner",
     )?;
 
+    say("installing the link key");
+    // Only the key's hash goes on the host: reading it there does not let anyone connect.
+    ssh(
+        env,
+        target,
+        "umask 077 && mkdir -p .local/share/switchyard && chmod 700 .local/share/switchyard && cat > .local/share/switchyard/runner-link.hash",
+        Some(link_key_hash),
+        "installing the link key",
+    )?;
     say("starting the service");
     ssh(
         env,

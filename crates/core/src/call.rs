@@ -85,10 +85,23 @@ pub struct SaveSettingsParams {
 pub struct SaveBindingParams {
     pub binding: CredentialBinding,
 }
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct HostsAddParams {
     pub name: String,
     pub ssh_target: String,
+    /// The key Core presents to the host's Runner (64 hex digits), made by `yard host add`.
+    #[serde(default)]
+    pub link_key: Option<String>,
+}
+
+impl std::fmt::Debug for HostsAddParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostsAddParams")
+            .field("name", &self.name)
+            .field("ssh_target", &self.ssh_target)
+            .field("link_key", &self.link_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct SaveRepoParams {

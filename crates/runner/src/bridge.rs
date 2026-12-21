@@ -2,13 +2,23 @@
 //! `ssh host switchyard-runner bridge` channel becomes the Core link.
 
 use std::path::Path;
-use tokio::io::{self, AsyncWriteExt};
+use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
 pub async fn run(control_socket: &Path) -> std::io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    // The first line on stdin is Core's link key (or empty): it travels over the ssh channel,
+    // never in an argument. It is passed to the Runner before anything else.
+    let mut stdin = BufReader::new(io::stdin());
+    let mut key = String::new();
+    let mut limited = (&mut stdin).take(200);
+    limited.read_line(&mut key).await?;
+    let key = key.trim();
     let stream = UnixStream::connect(control_socket).await?;
     let (mut sock_r, mut sock_w) = stream.into_split();
-    let mut stdin = io::stdin();
+    if !key.is_empty() {
+        sock_w.write_all(format!("AUTH {key}\n").as_bytes()).await?;
+    }
     let mut stdout = io::stdout();
     let up = async {
         let r = io::copy(&mut stdin, &mut sock_w).await;
