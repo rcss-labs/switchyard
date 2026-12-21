@@ -44,6 +44,7 @@ pub fn balanced_profile() -> PolicyProfile {
         (WriteBackComments, Allow),
         (NetworkOutsideAllowlist, Ask),
         (InstallSystemPackages, Ask),
+        (TamperWithGuardrails, Block),
     ];
     let rules: BTreeMap<_, _> = table
         .into_iter()
@@ -84,15 +85,22 @@ pub fn balanced_profile() -> PolicyProfile {
     }
 }
 
-/// The rule for a capability. A row missing from the profile is treated as an approvable ask.
+/// The rule for a capability. A row missing from the profile is an approvable ask, except
+/// tampering with the guardrails, which stays blocked so older saved profiles are not weakened.
 pub fn rule_for(profile: &PolicyProfile, capability: Capability) -> CapabilityRule {
     profile
         .rules
         .get(&capability)
         .cloned()
-        .unwrap_or(CapabilityRule {
-            mode: RuleMode::Ask,
-            approvable: true,
+        .unwrap_or(match capability {
+            Capability::TamperWithGuardrails => CapabilityRule {
+                mode: RuleMode::Block,
+                approvable: false,
+            },
+            _ => CapabilityRule {
+                mode: RuleMode::Ask,
+                approvable: true,
+            },
         })
 }
 

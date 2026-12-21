@@ -217,6 +217,24 @@ pub fn guardrail_location(path: &Path) -> Option<&'static str> {
             return Some("Switchyard data");
         }
     }
+    // the app bundle and the service definitions that start Core and Runner
+    if segs.iter().any(|s| {
+        let l = s.to_ascii_lowercase();
+        l.starts_with("switchyard") && l.ends_with(".app")
+    }) {
+        return Some("Switchyard application");
+    }
+    if last.contains("switchyard")
+        && segs.iter().any(|s| {
+            matches!(
+                s.as_str(),
+                "LaunchAgents" | "LaunchDaemons" | "systemd" | "user" | "system"
+            )
+        })
+        && (last.ends_with(".plist") || last.ends_with(".service") || last.contains(".service"))
+    {
+        return Some("Switchyard service definition");
+    }
     None
 }
 
