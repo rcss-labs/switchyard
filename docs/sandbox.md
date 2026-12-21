@@ -95,6 +95,9 @@ outside the data directory.
 
 ## Known gaps
 
+- Claude on macOS: Apple's `curl` rejects some sites with "unable to get local issuer certificate"
+  (seen with `example.com`; `github.com` and `gnu.org` work). Reproduced with Claude 2.1.354 and a
+  bare sandbox without any Switchyard setting, so approving the site does not help.
 - Hooks, local MCP servers and Claude's file tools run outside the sandbox; the hook and the deny
   rules cover them.
 - A command that writes a script inside the workspace and the agent later asks to run it is

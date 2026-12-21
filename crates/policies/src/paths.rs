@@ -165,7 +165,7 @@ pub fn secret_location(path: &Path) -> Option<&'static str> {
     ) {
         return Some("credential file");
     }
-    if last.ends_with(".pem")
+    if (last.ends_with(".pem") && !is_public_certificate_list(path))
         || last.ends_with(".p12")
         || last.ends_with(".pfx")
         || last.ends_with(".keychain-db")
@@ -180,6 +180,15 @@ pub fn secret_location(path: &Path) -> Option<&'static str> {
         return Some("process environment");
     }
     None
+}
+
+/// The system's list of trusted root certificates: public, and tools read it to check TLS.
+/// Exact absolute locations only; keys live elsewhere (`/etc/ssl/private`).
+fn is_public_certificate_list(path: &Path) -> bool {
+    let path = path
+        .strip_prefix("/private")
+        .map_or_else(|_| path.to_path_buf(), |rest| Path::new("/").join(rest));
+    path == Path::new("/etc/ssl/cert.pem") || path.parent() == Some(Path::new("/etc/ssl/certs"))
 }
 
 fn is_env_template(name: &str) -> bool {

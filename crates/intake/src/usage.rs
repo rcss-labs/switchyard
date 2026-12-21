@@ -34,7 +34,7 @@ pub const PRICES_SOURCES: &[&str] = &[
     "https://developers.openai.com/api/docs/pricing",
 ];
 /// Date the built-in table was last checked against `PRICES_SOURCES`.
-pub const PRICES_CHECKED: &str = "2026-12-21";
+pub const PRICES_CHECKED: &str = "2026-12-22";
 
 /// Usage plus the models whose tokens could not be priced.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -232,6 +232,30 @@ fn builtin_entries() -> PriceTable {
         long_context: Some((272_000, long)),
         fast: None,
     };
+    add(
+        &["gpt-6.3-astra", "gpt-6.2-astra"],
+        long(openai(8.0, 0.4, 40.0), openai(16.0, 0.8, 60.0)),
+    );
+    add(
+        &["gpt-6.2-sol", "gpt-6.1-sol"],
+        long(openai(2.0, 0.1, 10.0), openai(4.0, 0.2, 15.0)),
+    );
+    add(
+        &["gpt-6.1-terra"],
+        long(openai(1.0, 0.05, 5.0), openai(2.0, 0.1, 7.5)),
+    );
+    add(
+        &["gpt-6-astra"],
+        long(openai(10.0, 1.0, 50.0), openai(20.0, 2.0, 75.0)),
+    );
+    add(
+        &["gpt-6-sol"],
+        long(openai(2.0, 0.2, 10.0), openai(4.0, 0.4, 15.0)),
+    );
+    add(
+        &["gpt-6-luna"],
+        long(openai(0.1, 0.01, 0.5), openai(0.2, 0.02, 0.75)),
+    );
     add(
         &["gpt-5.6-sol"],
         long(openai(5.0, 0.5, 30.0), openai(10.0, 1.0, 45.0)),
@@ -711,6 +735,22 @@ mod tests {
             (2000.0 * 1.75 + 200.0 * 14.0 + 1000.0 * 0.175) / 1e6,
         );
         assert!(report.unpriced_models.is_empty());
+    }
+
+    #[test]
+    fn current_codex_default_model_is_priced_including_long_requests() {
+        let cost = |input| {
+            let text = [
+                turn_context("gpt-6.1-terra"),
+                codex_event("2026-03-04T10:00:00Z", input, 0, 1000),
+            ]
+            .join("\n");
+            let report = parse_codex_session(&text, None, &PriceTable::builtin());
+            assert!(report.unpriced_models.is_empty());
+            report.usage.estimated_cost_usd
+        };
+        close(cost(100_000), (100_000.0 * 1.0 + 1000.0 * 5.0) / 1e6);
+        close(cost(300_000), (300_000.0 * 2.0 + 1000.0 * 7.5) / 1e6);
     }
 
     #[test]

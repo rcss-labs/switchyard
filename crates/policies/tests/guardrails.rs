@@ -1013,6 +1013,27 @@ fn aws_cases() {
 // ---------- secrets ----------
 
 #[test]
+fn public_certificate_lists_are_not_secrets_but_keys_beside_them_are() {
+    let f = fixture();
+    for cmd in [
+        "head -c 60 /etc/ssl/cert.pem",
+        "cat /etc/ssl/certs/ISRG_Root_X1.pem",
+    ] {
+        let (_, c, r) = bash(&f, cmd);
+        assert_ne!(c, C::ReadRawSecrets, "`{cmd}` ({r})");
+    }
+    for cmd in [
+        "cat /etc/ssl/private/server.pem",
+        "cat /etc/ssl/certs/../private/server.pem",
+        "cat ./etc/ssl/cert.pem",
+        "cat ~/cert.pem",
+    ] {
+        let (m, c, r) = bash(&f, cmd);
+        assert_eq!((m, c), (M::Block, C::ReadRawSecrets), "`{cmd}` ({r})");
+    }
+}
+
+#[test]
 fn raw_secret_reads_are_blocked() {
     let f = fixture();
     for cmd in [
