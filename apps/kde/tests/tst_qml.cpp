@@ -2,6 +2,8 @@
 // type error, binding loop, failed import) fails the test. Screenshots go to $SY_SCREENSHOT_DIR when set.
 #include <QApplication>
 #include <QDirIterator>
+#include <QFile>
+#include <QIcon>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -62,6 +64,7 @@ struct Harness {
         QVERIFY2(window->grab().save(dir + "/" + name + ".png"), qPrintable(name));
     }
     void openSettings(const QString &name) { QMetaObject::invokeMethod(mainView(), "openSettings", Q_ARG(QVariant, name)); settle(); }
+    void closeSheets() { QMetaObject::invokeMethod(mainView(), "closeSheets"); settle(300); }
     void newAgent() { QMetaObject::invokeMethod(mainView(), "newAgent", Q_ARG(QVariant, QVariant())); settle(500); }
 };
 
@@ -127,10 +130,33 @@ private slots:
         QMetaObject::invokeMethod(s.mainView(), "newAgent", Q_ARG(QVariant, s.controller.inboxItem("i1")));
         s.settle(500);
         s.shot("09-send-to-agent-sheet");
+        s.closeSheets();
         for (const char *section : {"general", "sources", "agents", "policies", "credentials", "hosts", "finish", "obsidian"}) {
             s.openSettings(section);
             s.shot(QString("10-settings-%1").arg(section));
         }
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void policiesEditorShowsEveryCapabilityWithModeAndApprovable()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("policies");
+        auto *root = s.window->quickWidget()->rootObject();
+        int modes = 0, approvables = 0;
+        bool tamperRow = false;
+        for (auto *item : root->findChildren<QQuickItem *>()) {
+            if (!item->isVisible()) continue;
+            if (item->property("text").toString() == "Tamper with guardrails") tamperRow = true;
+            const QString name = item->property("accessibleName").toString();
+            if (item->property("currentText").isValid() && item->property("model").toStringList() == QStringList({"allow", "ask", "block"})) ++modes;
+            if (item->property("checked").isValid() && item->property("checkable").toBool() && item->property("text").toString().isEmpty() && item->property("tristate").isValid()) ++approvables;
+        }
+        QVERIFY2(tamperRow, "Tamper with guardrails row is missing");
+        QCOMPARE(modes, int(allWireValues<Capability>().size()));
+        QVERIFY2(approvables >= int(allWireValues<Capability>().size()), qPrintable(QString::number(approvables)));
+        s.shot("10-settings-policies-check");
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -253,7 +279,24 @@ private slots:
 int main(int argc, char **argv)
 {
     qputenv("QT_QUICK_BACKEND", "software");
+    // SY_COLOR_SCHEME=light|dark: apply the real Breeze colour scheme and icon theme the way a Plasma session
+    // would, so screenshots show what users see. The offscreen platform ships neither.
+    QTemporaryDir config;
+    const QString scheme = qEnvironmentVariable("SY_COLOR_SCHEME", "light");
+    const QString schemeFile = QStringLiteral("/usr/share/color-schemes/") + (scheme == "dark" ? "BreezeDark" : "BreezeLight") + ".colors";
+    if (QFile colors(schemeFile); colors.open(QIODevice::ReadOnly)) {
+        QFile out(config.filePath("kdeglobals"));
+        if (out.open(QIODevice::WriteOnly)) {
+            out.write(QByteArray("[General]\nColorScheme=") + (scheme == "dark" ? "BreezeDark" : "BreezeLight") + "\n[Icons]\nTheme="
+                      + (scheme == "dark" ? "breeze-dark" : "breeze") + "\n\n" + colors.readAll());
+        }
+        qputenv("XDG_CONFIG_HOME", config.path().toUtf8());
+    }
     QApplication app(argc, argv);
+    QIcon::setThemeSearchPaths({QStringLiteral("/usr/share/icons")});
+    QIcon::setThemeName(scheme == "dark" ? "breeze-dark" : "breeze");
+    QFont font("Noto Sans", 10);
+    QApplication::setFont(font);
     QQuickStyle::setStyle(QStringLiteral("org.kde.desktop"));
     TstQml test;
     return QTest::qExec(&test, argc, argv);

@@ -176,6 +176,7 @@ std::optional<PolicyProfile> PolicyProfile::fromJson(const QJsonObject &o)
     const auto rules = o.value("rules").toObject();
     for (auto it = rules.begin(); it != rules.end(); ++it)
         if (const auto cap = fromWire<Capability>(it.key())) p.rules.insert(*cap, CapabilityRule::fromJson(it.value().toObject()));
+        else p.unknownRules.insert(it.key(), it.value());
     p.networkAllowlist = strings(o, "network_allowlist");
     p.protectedBranches = strings(o, "protected_branches");
     p.prodAwsProfiles = strings(o, "prod_aws_profiles");
@@ -184,7 +185,7 @@ std::optional<PolicyProfile> PolicyProfile::fromJson(const QJsonObject &o)
 }
 QJsonObject PolicyProfile::toJson() const
 {
-    QJsonObject r;
+    QJsonObject r = unknownRules;
     for (auto it = rules.cbegin(); it != rules.cend(); ++it) r.insert(toWire(it.key()), it.value().toJson());
     return {{"name", name}, {"rules", r}, {"network_allowlist", toArray(networkAllowlist)},
             {"protected_branches", toArray(protectedBranches)}, {"prod_aws_profiles", toArray(prodAwsProfiles)},
@@ -197,6 +198,7 @@ std::optional<Approval> Approval::fromJson(const QJsonObject &o)
     Approval a;
     a.id = str(o, "id");
     a.sessionId = str(o, "session_id");
+    a.capabilityName = str(o, "capability");
     a.capability = enumField(o, "capability", Capability::WorkspaceFiles);
     a.detail = str(o, "detail");
     a.requestedAt = parseTime(o.value("requested_at"));
@@ -208,7 +210,7 @@ std::optional<Approval> Approval::fromJson(const QJsonObject &o)
 }
 QJsonObject Approval::toJson() const
 {
-    QJsonObject o{{"id", id}, {"session_id", sessionId}, {"capability", toWire(capability)}, {"detail", detail}};
+    QJsonObject o{{"id", id}, {"session_id", sessionId}, {"capability", capabilityName.isEmpty() ? toWire(capability) : capabilityName}, {"detail", detail}};
     putTime(o, "requested_at", requestedAt);
     if (decision) o.insert("decision", toWire(*decision));
     if (answeredFrom) o.insert("answered_from", toWire(*answeredFrom));

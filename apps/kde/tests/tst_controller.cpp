@@ -236,6 +236,19 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return env.controller.connectionState() == "connected" && env.controller.agentCount() == 6; }, 4000));
     }
 
+    void localIsTheFirstHostAndCapabilityNamesAreReadable()
+    {
+        Env f;
+        QVERIFY(f.connected());
+        QCOMPARE(f.controller.hostNames().value(0), QString("local"));
+        QVERIFY(f.controller.hostNames().size() > 1);
+        QCOMPARE(f.controller.capabilityLabel("tamper_with_guardrails"), QString("Tamper with guardrails"));
+        QCOMPARE(f.controller.capabilityLabel("future_capability"), QString("Future capability"));
+        bool listed = false;
+        for (const auto &c : f.controller.capabilities()) listed |= c.toMap().value("id") == "tamper_with_guardrails";
+        QVERIFY(listed);
+    }
+
     void aFailedListShowsALoadErrorForThatArea()
     {
         Env env;

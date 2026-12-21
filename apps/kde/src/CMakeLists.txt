@@ -43,10 +43,13 @@ endforeach()
 qt_add_qml_module(switchyard_ui
     STATIC
     URI Switchyard
+    NO_CACHEGEN # AOT-compiled QML links Qt private symbols and pins the package to one exact Qt build
     VERSION 1.0
     RESOURCE_PREFIX /qt/qml
     QML_FILES
         qml/AgentBanner.qml
+        qml/Badge.qml
+        qml/TextBlock.qml
         qml/AgentHeader.qml
         qml/AgentPage.qml
         qml/AgentSheet.qml

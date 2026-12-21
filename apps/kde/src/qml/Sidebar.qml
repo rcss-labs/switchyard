@@ -44,14 +44,7 @@ Rectangle {
             contentItem: RowLayout {
                 Kirigami.Icon { source: "mail-folder-inbox"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
                 QQC2.Label { text: "Inbox"; Layout.fillWidth: true; font.bold: app.inboxUnseen > 0 }
-                Rectangle {
-                    visible: app.inboxUnseen > 0
-                    implicitWidth: Math.max(implicitHeight, badge.implicitWidth + Kirigami.Units.smallSpacing * 2)
-                    implicitHeight: Kirigami.Units.gridUnit * 1.2
-                    radius: height / 2
-                    color: Brand.signalOrange
-                    QQC2.Label { id: badge; anchors.centerIn: parent; text: app.inboxUnseen; color: Brand.carbon; font.bold: true; font.pixelSize: Kirigami.Theme.smallFont.pixelSize }
-                }
+                Badge { visible: app.inboxUnseen > 0; text: app.inboxUnseen }
             }
         }
 
@@ -79,8 +72,9 @@ Rectangle {
                     Layout.leftMargin: Kirigami.Units.smallSpacing
                     text: section + " (" + (app.groupCounts[section] || 0) + ")"
                     font.bold: true
-                    font.pixelSize: Kirigami.Theme.smallFont.pixelSize
-                    color: section === "Waiting on me" ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    color: section === "Waiting on me" ? (Kirigami.Theme.backgroundColor.hslLightness < 0.5 ? Brand.signalOrange : Brand.orangeText)
+                         : section === "Failed" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
                 }
             }
             delegate: QQC2.ItemDelegate {
@@ -116,7 +110,7 @@ Rectangle {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             opacity: 0.7
-                            font.pixelSize: Kirigami.Theme.smallFont.pixelSize
+                            font.pointSize: Kirigami.Theme.smallFont.pointSize
                             text: (row.agent === "codex" ? "Codex" : "Claude")
                                 + (row.host !== "local" ? " @ " + row.host : "")
                                 + (row.state === "failed" ? " - failed" : row.state === "preparing" ? " - preparing" : row.state === "planning" ? " - planning" : "")
@@ -164,7 +158,7 @@ Rectangle {
             QQC2.Label {
                 Layout.fillWidth: true
                 elide: Text.ElideRight
-                font.pixelSize: Kirigami.Theme.smallFont.pixelSize
+                font.pointSize: Kirigami.Theme.smallFont.pointSize
                 opacity: 0.7
                 text: app.connectionState === "connected" ? "Core " + app.coreVersion : app.connectionState === "connecting" ? "Connecting to Core..." : "Core not connected"
             }

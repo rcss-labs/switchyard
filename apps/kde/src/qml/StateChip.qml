@@ -8,7 +8,7 @@ Rectangle {
     property string state
     property string label
     readonly property bool waiting: state === "waiting_on_me"
-    implicitHeight: Kirigami.Units.gridUnit * 1.3
+    implicitHeight: text.implicitHeight + Kirigami.Units.smallSpacing
     implicitWidth: text.implicitWidth + Kirigami.Units.largeSpacing * 1.6
     radius: height / 2
     color: waiting ? Brand.signalOrange
@@ -20,7 +20,7 @@ Rectangle {
         id: text
         anchors.centerIn: parent
         text: chip.label
-        font.pixelSize: Kirigami.Theme.smallFont.pixelSize
+        font.pointSize: Kirigami.Theme.smallFont.pointSize
         font.bold: true
         color: chip.waiting ? Brand.carbon : Kirigami.Theme.textColor
     }

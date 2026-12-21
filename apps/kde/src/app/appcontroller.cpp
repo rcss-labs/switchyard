@@ -200,7 +200,7 @@ void AppController::onEvent(const Event &event)
         const auto agent = m_agents.find(event.approval.sessionId);
         Q_EMIT notify(QStringLiteral("approval_needed"),
                       (agent ? agent->name : QStringLiteral("An agent")) + QStringLiteral(" needs approval"),
-                      sy::capabilityLabel(event.approval.capability) + QStringLiteral(": ") + event.approval.detail,
+                      sy::approvalCapabilityLabel(event.approval) + QStringLiteral(": ") + event.approval.detail,
                       event.approval.sessionId, event.approval.id);
         break;
     }
@@ -467,7 +467,7 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["pendingApprovalCount"] = int(pending.size());
     if (!pending.isEmpty()) {
         m["firstApprovalId"] = pending.first().id;
-        m["firstApprovalLabel"] = sy::capabilityLabel(pending.first().capability);
+        m["firstApprovalLabel"] = sy::approvalCapabilityLabel(pending.first());
         m["firstApprovalDetail"] = pending.first().detail;
     } else {
         m["firstApprovalId"] = QString();
@@ -519,7 +519,7 @@ QVariantList AppController::capabilities() const
 QString AppController::capabilityLabel(const QString &wire) const
 {
     const auto c = fromWire<Capability>(wire);
-    return c ? sy::capabilityLabel(*c) : wire;
+    return c ? sy::capabilityLabel(*c) : humanizedCapability(wire);
 }
 
 QVariantMap AppController::inboxItem(const QString &id) const

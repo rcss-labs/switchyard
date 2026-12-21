@@ -14,7 +14,7 @@ private slots:
     void everyEnumRoundTripsItsWireNames()
     {
         for (const auto &name : allWireValues<Capability>()) QCOMPARE(toWire(*fromWire<Capability>(name)), name);
-        QCOMPARE(allWireValues<Capability>().size(), 17);
+        QCOMPARE(allWireValues<Capability>().size(), 18);
         QCOMPARE(toWire(CredentialKind::OnePassword), QString("one_password"));
         QCOMPARE(toWire(SessionState::WaitingOnMe), QString("waiting_on_me"));
         QVERIFY(!fromWire<SessionState>("paused"));
@@ -106,6 +106,19 @@ private slots:
         const auto in = obj(R"({"name":"balanced","rules":{"terraform_apply":{"mode":"block","approvable":false}},
             "network_allowlist":["github.com"],"protected_branches":["main"],"prod_aws_profiles":["prod"],"credential_bindings":[]})");
         QCOMPARE(PolicyProfile::fromJson(in)->toJson(), in);
+    }
+
+    void tamperCapabilityAndUnknownCapabilitiesSurviveAPolicyRoundTrip()
+    {
+        QCOMPARE(toWire(Capability::TamperWithGuardrails), QString("tamper_with_guardrails"));
+        const auto in = obj(R"({"name":"p","rules":{"tamper_with_guardrails":{"mode":"block","approvable":false},
+            "future_capability":{"mode":"ask","approvable":true}},
+            "network_allowlist":[],"protected_branches":[],"prod_aws_profiles":[],"credential_bindings":[]})");
+        QCOMPARE(PolicyProfile::fromJson(in)->toJson(), in); // saving must not drop what this client does not know
+        const auto approval = Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"future_capability","detail":"d",
+            "requested_at":"2026-05-01T10:00:00Z"})"));
+        QVERIFY(approval);
+        QCOMPARE(approval->capabilityName, QString("future_capability"));
     }
 
     void secretServiceCredentialKindParsesAndUnknownKindsDoNotBreakBindings()

@@ -24,11 +24,15 @@ Rectangle {
     visible: kind !== ""
     Layout.preferredHeight: visible ? Kirigami.Units.gridUnit * 2.6 : 0
     implicitHeight: visible ? Kirigami.Units.gridUnit * 2.6 : 0
-    color: kind === "approval" ? Brand.signalOrange
-         : kind === "failed" || kind === "credentials" ? Kirigami.Theme.negativeBackgroundColor
-         : kind === "plan" || kind === "review" || kind === "preparing" ? Qt.rgba(Brand.infoBlue.r, Brand.infoBlue.g, Brand.infoBlue.b, 0.20)
-         : Kirigami.Theme.neutralBackgroundColor
-    readonly property color ink: kind === "approval" ? Brand.carbon : Kirigami.Theme.textColor
+    // Tinted background with a coloured accent bar. Orange is kept for the one primary button.
+    readonly property color accent: kind === "approval" ? Brand.signalOrange
+         : kind === "failed" || kind === "credentials" ? Kirigami.Theme.negativeTextColor
+         : kind === "plan" || kind === "review" || kind === "preparing" ? Brand.infoBlue
+         : Kirigami.Theme.neutralTextColor
+    color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.rgba(accent.r, accent.g, accent.b, 0.16))
+    readonly property color ink: Kirigami.Theme.textColor
+    Rectangle { anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: Kirigami.Units.smallSpacing; color: banner.accent }
+    Kirigami.Separator { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } }
 
     function decide(decision, note) {
         app.decideApproval(agent.firstApprovalId, decision, note || "", function(ok, res, message) {
@@ -44,13 +48,20 @@ Rectangle {
 
         QQC2.BusyIndicator { visible: banner.kind === "preparing"; running: visible; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
         QQC2.Label {
+            visible: banner.kind === "approval"
+            font.bold: true
+            text: "Approval needed: " + banner.agent.firstApprovalLabel
+        }
+        QQC2.Label {
+            id: message
             Layout.fillWidth: true
             elide: Text.ElideRight
             color: banner.ink
-            font.bold: true
+            font.bold: banner.kind !== "approval"
+            font.family: banner.kind === "approval" ? "monospace" : Kirigami.Theme.defaultFont.family
             text: {
                 switch (banner.kind) {
-                case "approval": return "Approval needed: " + banner.agent.firstApprovalLabel + " - " + banner.agent.firstApprovalDetail
+                case "approval": return banner.agent.firstApprovalDetail
                     + (banner.agent.pendingApprovalCount > 1 ? "  (+" + (banner.agent.pendingApprovalCount - 1) + " more)" : "")
                 case "plan": return "Plan ready for review"
                 case "credentials": return "Credentials unavailable: the agent is paused until credentials can be issued again"
@@ -61,22 +72,21 @@ Rectangle {
                 }
                 return ""
             }
+            HoverHandler { id: messageHover }
+            QQC2.ToolTip.visible: messageHover.hovered && message.truncated
+            QQC2.ToolTip.delay: 400
+            QQC2.ToolTip.text: message.text
         }
         QQC2.Label { id: errorText; color: Kirigami.Theme.negativeTextColor; visible: text !== ""; elide: Text.ElideRight; Layout.maximumWidth: Kirigami.Units.gridUnit * 14 }
 
-        // approval actions: once / this agent / always / deny
-        Repeater {
-            model: banner.kind === "approval" ? [
-                { text: "Allow once", decision: "once" },
-                { text: "Allow for this agent", decision: "session" },
-                { text: "Always", decision: "always" }
-            ] : []
-            QQC2.Button {
-                required property var modelData
-                text: modelData.text
-                onClicked: banner.decide(modelData.decision)
-                Accessible.description: modelData.decision === "always" ? "Adds an allow rule to the policy; needs admin unlock" : ""
-            }
+        // approval actions: once (primary) / this agent / always / deny
+        PrimaryButton { visible: banner.kind === "approval"; text: "Allow once"; onClicked: banner.decide("once") }
+        QQC2.Button { visible: banner.kind === "approval"; text: "Allow for this agent"; onClicked: banner.decide("session") }
+        QQC2.Button {
+            visible: banner.kind === "approval"
+            text: "Always"
+            onClicked: banner.decide("always")
+            Accessible.description: "Adds an allow rule to the policy; needs admin unlock"
         }
         QQC2.Button { visible: banner.kind === "approval"; text: "Deny..."; onClicked: deny.open() }
 

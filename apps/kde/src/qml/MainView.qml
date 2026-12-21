@@ -15,6 +15,7 @@ Item {
 
     function openSettings(name) { settingsSection = name || settingsSection; app.selectAgent(""); section = "settings" }
     function openInbox() { app.selectAgent(""); section = "inbox" }
+    function closeSheets() { agentSheet.close() }
     function newAgent(item) { agentSheet.sourceItem = item || null; agentSheet.open() }
 
     Shortcut { sequence: "Ctrl+N"; onActivated: view.newAgent(null) }

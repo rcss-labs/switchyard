@@ -16,19 +16,20 @@ QString stateLabel(SessionState state)
     return {};
 }
 
-// design 12.1 sidebar groups. Failed agents stay in "Running": they need a look and can be retried.
+// Sidebar groups. Failed agents get their own group (shown only when non-empty), like the Mac app.
 QString stateGroup(SessionState state)
 {
     switch (state) {
     case SessionState::WaitingOnMe: return QStringLiteral("Waiting on me");
     case SessionState::Review: return QStringLiteral("Review");
     case SessionState::Done: return QStringLiteral("Done");
+    case SessionState::Failed: return QStringLiteral("Failed");
     default: return QStringLiteral("Running");
     }
 }
 int groupOrder(const QString &group)
 {
-    static const QStringList order{"Waiting on me", "Running", "Review", "Done"};
+    static const QStringList order{"Waiting on me", "Running", "Review", "Done", "Failed"};
     return order.indexOf(group);
 }
 
@@ -52,8 +53,21 @@ QString capabilityLabel(Capability c)
     case Capability::WriteBackComments: return QStringLiteral("Write back comments to Jira / GitHub / Slack");
     case Capability::NetworkOutsideAllowlist: return QStringLiteral("Network to hosts outside the allowlist");
     case Capability::InstallSystemPackages: return QStringLiteral("Install system packages");
+    case Capability::TamperWithGuardrails: return QStringLiteral("Tamper with guardrails");
     }
     return {};
+}
+// A capability this client has no label for: "future_capability" -> "Future capability".
+QString humanizedCapability(const QString &wire)
+{
+    QString text = wire;
+    text.replace(QLatin1Char('_'), QLatin1Char(' '));
+    return text.isEmpty() ? text : text.at(0).toUpper() + text.mid(1);
+}
+QString approvalCapabilityLabel(const Approval &a)
+{
+    const QString wire = a.capabilityName.isEmpty() ? toWire(a.capability) : a.capabilityName;
+    return fromWire<Capability>(wire) ? capabilityLabel(a.capability) : humanizedCapability(wire);
 }
 QString ruleModeLabel(RuleMode m)
 {
@@ -166,8 +180,9 @@ QVariant ApprovalTraits::data(const Approval &a, int role)
     switch (role) {
     case ApprovalRole::Id: return a.id;
     case ApprovalRole::SessionId: return a.sessionId;
-    case ApprovalRole::Capability: return toWire(a.capability);
-    case ApprovalRole::CapabilityLabel: return capabilityLabel(a.capability);
+    case ApprovalRole::Capability: return a.capabilityName.isEmpty() ? toWire(a.capability) : a.capabilityName;
+    case ApprovalRole::CapabilityLabel:
+        return approvalCapabilityLabel(a);
     case ApprovalRole::Detail: return a.detail;
     case ApprovalRole::RequestedAt: return a.requestedAt;
     case ApprovalRole::Decision: return a.decision ? toWire(*a.decision) : QString();
