@@ -11,9 +11,13 @@ set -euo pipefail
 
 settings=""
 prompt=""
+conv=""
+resumed=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --settings) settings="$2"; shift 2 ;;
+    --session-id) conv="$2"; shift 2 ;;
+    --resume) conv="$2"; resumed=1; shift 2 ;;
     --) prompt="${2:-}"; shift 2 || shift ;;
     *) shift ;;
   esac
@@ -33,7 +37,11 @@ h = json.load(open(sys.argv[1]))["hooks"]["Stop"][0]["hooks"][0]
 print(shlex.join([h["command"]] + h.get("args", [])))
 ' "$settings")"
 
-echo "fake agent ready"
+# Like Claude, leave a transcript once there is a conversation.
+if [[ -n "$conv" ]]; then
+  mkdir -p "$HOME/.claude/projects/fake" && echo '{}' > "$HOME/.claude/projects/fake/$conv.jsonl"
+fi
+echo "fake agent ready${resumed:+ (resumed $conv)}"
 
 if [[ "$prompt" == *"Plan first"* ]]; then
   payload="$(python3 -c 'import json; print(json.dumps({"hook_event_name": "Stop", "last_assistant_message": "# Plan\n1. do the thing"}))')"
