@@ -263,26 +263,38 @@ fn file_tools_inside_and_outside_the_workspace() {
         json!({"file_path": "src/a.rs", "old_string": "a", "new_string": "b"}),
     );
     assert_eq!(v.0, M::Allow);
-    let v = verdict(
-        &f,
-        "Write",
-        json!({"file_path": "/etc/hosts", "content": "x"}),
+    // Claude refuses these tools outside the workspace whatever is answered
+    // (blockWritesOutsideWorkingDirectories), so the hook says no at once and says why
+    for (tool, input) in [
+        ("Write", json!({"file_path": "/etc/hosts", "content": "x"})),
+        (
+            "Write",
+            json!({"file_path": "../outside/x", "content": "x"}),
+        ),
+        ("NotebookEdit", json!({"notebook_path": "/tmp/n.ipynb"})),
+        (
+            "MultiEdit",
+            json!({"file_path": "/usr/local/x", "edits": []}),
+        ),
+        (
+            "Edit",
+            json!({"file_path": "../outside/y", "old_string": "a", "new_string": "b"}),
+        ),
+    ] {
+        let (m, c, r) = verdict(&f, tool, input.clone());
+        assert_eq!(
+            (m, c),
+            (M::Block, C::FilesOutsideWorkspace),
+            "{tool} {input} ({r})"
+        );
+        assert!(r.contains("inside the workspace"), "{r}");
+    }
+    // reading outside stays a question, and so does a shell write (the sandbox bounds it)
+    assert_eq!(
+        verdict(&f, "Read", json!({"file_path": "/etc/hosts"})).0,
+        M::Ask
     );
-    assert_eq!((v.0, v.1), (M::Ask, C::FilesOutsideWorkspace));
-    let v = verdict(
-        &f,
-        "Write",
-        json!({"file_path": "../outside/x", "content": "x"}),
-    );
-    assert_eq!(v.0, M::Ask);
-    let v = verdict(&f, "NotebookEdit", json!({"notebook_path": "/tmp/n.ipynb"}));
-    assert_eq!(v.0, M::Ask);
-    let v = verdict(
-        &f,
-        "MultiEdit",
-        json!({"file_path": "/usr/local/x", "edits": []}),
-    );
-    assert_eq!(v.0, M::Ask);
+    assert_eq!(bash(&f, "echo x > ../outside/z").0, M::Ask);
 }
 
 #[test]
@@ -293,20 +305,20 @@ fn symlink_escapes_are_outside() {
         "Write",
         json!({"file_path": f.ws.join("link/new.txt"), "content": "x"}),
     );
-    assert_eq!(v.0, M::Ask, "write through a directory symlink");
+    assert_eq!(v.0, M::Block, "write through a directory symlink");
     let v = verdict(
         &f,
         "Edit",
         json!({"file_path": "filelink", "old_string": "a", "new_string": "b"}),
     );
-    assert_eq!(v.0, M::Ask, "write through a file symlink");
+    assert_eq!(v.0, M::Block, "write through a file symlink");
     // `..` after a symlink walks the real parent, not the lexical one
     let v = verdict(
         &f,
         "Write",
         json!({"file_path": f.ws.join("link/../x"), "content": "x"}),
     );
-    assert_eq!(v.0, M::Ask);
+    assert_eq!(v.0, M::Block);
     expect(&f, "cat link/secret.txt", M::Ask);
     expect(&f, "echo hi > link/x", M::Ask);
 }
@@ -3167,4 +3179,70 @@ fn an_approval_part_carries_the_host_of_each_gated_part() {
     );
     assert_eq!(v.also.len(), 1, "{v:?}");
     assert_eq!(v.also[0].host.as_deref(), Some("two.example"));
+}
+
+// ---------- the owner's extra directories ----------
+
+#[test]
+fn directories_the_owner_added_to_claude_are_not_writable_by_the_session() {
+    let paths = sandbox_paths(SandboxPlatform::MacOs).with_extra_dirs(vec![
+        PathBuf::from("/Users/u/notes"),
+        // the workspace lives in here: denying it would deny the workspace
+        PathBuf::from("/w"),
+    ]);
+    let s = claude_settings(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        &paths,
+        true,
+    );
+    let deny_write: Vec<&str> = s["sandbox"]["filesystem"]["denyWrite"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(deny_write.contains(&"/Users/u/notes"), "{deny_write:?}");
+    assert!(!deny_write.contains(&"/w"));
+    let deny: Vec<&str> = s["permissions"]["deny"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(deny.contains(&"Edit(//Users/u/notes/**)"), "{deny:?}");
+    assert!(!deny.iter().any(|r| r.starts_with("Edit(//w/")));
+    // a profile that lets sessions write outside the workspace leaves them alone
+    let mut open = balanced_profile();
+    open.rules.insert(
+        C::FilesOutsideWorkspace,
+        switchyard_proto::model::CapabilityRule {
+            mode: M::Allow,
+            approvable: true,
+        },
+    );
+    let s = claude_settings(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &open,
+        &paths,
+        true,
+    );
+    let deny_write = s["sandbox"]["filesystem"]["denyWrite"].to_string();
+    assert!(!deny_write.contains("/Users/u/notes"), "{deny_write}");
+    // sandbox off: the permission rules still hold
+    let s = claude_settings(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        &paths,
+        false,
+    );
+    assert!(s["permissions"]["deny"]
+        .to_string()
+        .contains("Edit(//Users/u/notes/**)"));
 }

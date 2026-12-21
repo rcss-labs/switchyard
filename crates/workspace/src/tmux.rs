@@ -744,7 +744,7 @@ mod tests {
             &[],
         );
         spec.argv.push(format!(
-            "Bash command\n  Show status\n╌╌╌╌╌╌╌╌\n  git status\n╌╌╌╌╌╌╌╌\n{DIALOG}"
+            "──────────\nBash command\n  Show status\n╌╌╌╌╌╌╌╌\n  git status\n╌╌╌╌╌╌╌╌\n{DIALOG}"
         ));
         f.tmux.new_session(&spec).unwrap();
         f.wait_for("ask", "Esc to cancel");

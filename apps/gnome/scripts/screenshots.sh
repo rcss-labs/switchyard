@@ -58,6 +58,7 @@ for scheme in ${SCHEMES:-light dark}; do
     shot agent-brief "$scheme" "agent:ag-docdb:brief"
     shot agent-diff "$scheme" "agent:ag-docdb:diff"
     shot agent-approvals "$scheme" "agent:ag-docdb:approvals"
+    shot agent-approval-warning "$scheme" "agent:ag-certs:approvals"
     shot agent-rules "$scheme" "agent:ag-docdb:rules"
     shot agent-info "$scheme" "agent:ag-docdb:info" --unpriced gpt-9-codex
     shot agent-info-bottom "$scheme" "agent:ag-docdb:info:bottom"

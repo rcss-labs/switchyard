@@ -472,6 +472,7 @@ impl AgentView {
                 detail,
                 more,
                 also,
+                warning,
             } => {
                 self.banner.add_css_class("approval");
                 let extra = if more > 0 {
@@ -485,6 +486,10 @@ impl AgentView {
                     for line in also_lines(&also) {
                         full.push_str(&format!("\n  {line}"));
                     }
+                }
+                if let Some(warning) = &warning {
+                    // What approving really opens, in full, beside the buttons.
+                    full.push_str(&format!("\nWarning: {warning}"));
                 }
                 text.set_text(&full);
                 text.set_tooltip_text(Some(&detail));
@@ -637,6 +642,9 @@ impl AgentView {
             let mut subtitle = approval.detail.clone();
             for line in also_lines(&approval.also) {
                 subtitle.push_str(&format!("\nAlso: {line}"));
+            }
+            if let Some(warning) = &approval.warning {
+                subtitle.push_str(&format!("\nWarning: {warning}"));
             }
             row.set_subtitle(&app_core::markdown::escape(&subtitle));
             row.set_subtitle_lines(0);

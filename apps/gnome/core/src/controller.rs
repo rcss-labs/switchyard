@@ -148,15 +148,6 @@ impl Controller {
             ClientEvent::Disconnected { error } => {
                 self.update(|s| s.connection = Connection::Disconnected { error });
             }
-            ClientEvent::SessionConsent { id, needed } => {
-                self.update(|s| {
-                    if needed {
-                        s.consent_needed.insert(id);
-                    } else {
-                        s.consent_needed.remove(&id);
-                    }
-                });
-            }
             ClientEvent::Event(event) => {
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
                 let reload_extensions = matches!(event, Event::ExtensionsChanged {});
@@ -283,19 +274,8 @@ impl Controller {
             method::SESSIONS_LIST,
             json!({}),
             Area::Agents,
-            move |s, v: Vec<Value>| {
-                s.consent_needed = v
-                    .iter()
-                    .filter(|x| {
-                        x.get("needs_project_consent").and_then(Value::as_bool) == Some(true)
-                    })
-                    .filter_map(|x| x.get("id").and_then(Value::as_str).map(str::to_string))
-                    .collect();
-                s.set_agents(
-                    v.into_iter()
-                        .filter_map(|x| serde_json::from_value(x).ok())
-                        .collect(),
-                );
+            move |s, v: Vec<Session>| {
+                s.set_agents(v);
                 s.loaded_once = true;
             },
         );

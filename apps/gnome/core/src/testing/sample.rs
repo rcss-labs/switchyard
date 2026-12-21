@@ -82,6 +82,9 @@ fn session(
         pr_url: None,
         failure_reason: None,
         conversation_id: None,
+        needs_project_consent: false,
+        agent_started: true,
+        consented_hooks: None,
         known_gaps: vec![],
         outside_policy: vec![],
         uses_lfs: false,
@@ -227,7 +230,7 @@ pub fn sample_data() -> FakeData {
         "Hook PreToolUse (Bash): ./scripts/pre-tool-check.sh --strict".into(),
         "MCP server internal-db: npx -y @example/internal-db-mcp".into(),
     ];
-    data.consent.insert(consent.id.clone());
+    consent.needs_project_consent = true;
     docdb.known_gaps = vec![
         "Outbound network traffic is not filtered on this platform.".into(),
         "Files outside the workspace can be read.".into(),
@@ -260,6 +263,7 @@ pub fn sample_data() -> FakeData {
             note: None,
             decided_at: None,
             also: vec![],
+            warning: None,
         },
         Approval {
             id: "appr-0".into(),
@@ -272,8 +276,26 @@ pub fn sample_data() -> FakeData {
             note: None,
             decided_at: Some(Utc::now() - Duration::minutes(29)),
             also: vec![],
+            warning: None,
         },
     ];
+
+    data.approvals.push(Approval {
+        id: "appr-2".into(),
+        session_id: "ag-certs".into(),
+        capability: Capability::NetworkOutsideAllowlist,
+        detail: "curl https://updates.example.test/agent.tar.gz".into(),
+        requested_at: Utc::now() - Duration::minutes(1),
+        decision: None,
+        answered_from: None,
+        note: None,
+        decided_at: None,
+        also: vec![],
+        warning: Some(
+            "Approving opens updates.example.test to everything this agent runs, scripts included, until the agent ends. The agent restarts with its conversation."
+                .into(),
+        ),
+    });
 
     data.inbox = vec![
         item(

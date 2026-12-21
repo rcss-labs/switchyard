@@ -1,0 +1,25 @@
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · Claude Max
+ ▝▝   ▝▝   /private/tmp/sylv/scratch/d28fda6d-9856-4644-9c4e-64deb4a74da0
+  ✉ You've got mail · a letter from the Claude Code team · /letter to open
+❯ Use the WebFetch tool to fetch https://www.gnu.org and tell me the page title.
+⏺ I don't have WebFetch directly in this session, so I'm using the web-fetch agent, which wraps it. I'm running it on Haiku because this is a trivial lookup.
+⏺ Fetch(https://www.gnu.org) Haiku 5.5
+  ⎿  Fetching…
+     (ctrl+b to run in background)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Fetch · from the web-fetch agent                                                                                                                                    ctrl+x r to report unwanted prompt
+ Claude wants to fetch content from www.gnu.org
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ url: https://www.gnu.org/
+ │ prompt: What is the exact text of the HTML <title> element of this page? If the title is not visible in the content, say so and instead give the main heading (h1) text verbatim.
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ Hook PreToolUse:WebFetch requires confirmation for this tool:
+ │ Switchyard: Network outside allowlist: web fetch to www.gnu.org [settings]
+ settings.json to update hooks
+ Do you want to allow Claude to fetch this content?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for www.gnu.org
+   3. No, and tell Claude what to do differently
+ enter to confirm · esc to cancel
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── live-webfetch ─

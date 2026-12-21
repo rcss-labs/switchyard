@@ -119,7 +119,7 @@ while next_line; do
     # A second PreToolUse hook of the owner can delay the dialog: "prompt-slow" waits 1 s.
     [[ "$line" == "prompt-slow "* ]] && sleep 1
     cmd="${line#prompt }"; cmd="${cmd#prompt-slow }"
-    printf '\n%s\n Bash command\n\n%s\n   %s\n%s\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel\n' "$(rule ─)" "$(rule ╌)" "$cmd" "$(rule ╌)"
+    printf '\n%s\n Bash command\n Run it\n\n%s\n %s\n%s\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel\n' "$(rule ─)" "$(rule ╌)" "$cmd" "$(rule ╌)"
     border
     # Typing while asked queues the text (and fires UserPromptSubmit); only 1 or 2 answers.
     stty -echo 2>/dev/null

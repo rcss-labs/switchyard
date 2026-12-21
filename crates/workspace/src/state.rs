@@ -92,9 +92,15 @@ fn parse_option(line: &str) -> Option<(u32, String)> {
 fn classify(label: &str) -> Option<PromptRole> {
     let lower = label.to_lowercase().replace('\u{2019}', "'");
     if lower.starts_with("yes") {
-        let remember = ["don't ask again", "allow all", "for this session", "always"]
-            .iter()
-            .any(|m| lower.contains(m));
+        let remember = [
+            "don't ask again",
+            "allow all",
+            "for this session",
+            "during this session",
+            "always",
+        ]
+        .iter()
+        .any(|m| lower.contains(m));
         Some(if remember {
             PromptRole::YesRemember
         } else {
@@ -419,33 +425,39 @@ pub enum AnswerPlan {
     DetailMismatch,
 }
 
-/// True when the screen shows `detail` as its own line (or consecutive wrapped lines), or shows
-/// a prefix of it that the CLI visibly cut off with an ellipsis. Matching whole lines matters:
-/// a shorter command that is merely contained in a longer one on screen is a different command.
-fn detail_is_on_screen(detail: &str, lines: &[String]) -> bool {
+/// True when the dialog's block is `detail` and nothing else, or a prefix of it that the CLI
+/// visibly cut off with an ellipsis. The whole block has to match: one harmless line of a longer
+/// command is a different command.
+fn block_is_detail(detail: &str, block: &[String]) -> bool {
     const MIN_PREFIX_CHARS: usize = 20;
-    const MAX_WRAPPED_LINES: usize = 12;
     if detail.is_empty() {
         return false;
     }
-    for start in 0..lines.len() {
-        for end in start + 1..=lines.len().min(start + MAX_WRAPPED_LINES) {
-            let joined = squash(&lines[start..end].join(" "));
-            if joined == detail {
-                return true;
-            }
-            if let Some(shown) = joined
-                .strip_suffix('…')
-                .or_else(|| joined.strip_suffix("..."))
-            {
-                let shown = shown.trim_end();
-                if shown.chars().count() >= MIN_PREFIX_CHARS && detail.starts_with(shown) {
-                    return true;
-                }
-            }
-        }
+    let shown = squash(&block.join(" "));
+    if shown == detail {
+        return true;
     }
-    false
+    shown
+        .strip_suffix('…')
+        .or_else(|| shown.strip_suffix("..."))
+        .map(str::trim_end)
+        .is_some_and(|cut| cut.chars().count() >= MIN_PREFIX_CHARS && detail.starts_with(cut))
+}
+
+/// What Claude's dialog is about, reduced to the text the hook saw. The dialog's title is drawn by
+/// Claude, not by the agent: a file read shows `Read(<path>)`, a fetch shows `url: <url>` followed
+/// by the agent's question about the page.
+fn target_of(title: &str, block: Vec<String>) -> Option<Vec<String>> {
+    if title == "Read file" {
+        let call = block.concat();
+        let path = call.strip_prefix("Read(")?.strip_suffix(')')?;
+        return Some(vec![path.to_string()]);
+    }
+    if title == "Fetch" || title.starts_with("Fetch ·") {
+        let url = block.first()?.strip_prefix("url: ")?;
+        return Some(vec![url.trim_end_matches('/').to_string()]);
+    }
+    Some(block)
 }
 
 /// A line of three or more dashes (`╌╌╌`): the rule Claude draws above and below the command.
@@ -478,15 +490,37 @@ fn command_block(screen: &str, prompt: &ApprovalPrompt) -> Option<Vec<String>> {
     let question = raw
         .iter()
         .rposition(|l| strip_frame(l) == prompt.question)?;
-    let bottom = raw[..question].iter().rposition(|l| is_dashed_rule(l));
-    if let Some(bottom) = bottom {
-        let top = raw[..bottom].iter().rposition(|l| is_dashed_rule(l))?;
+    if raw[..question].iter().any(|l| is_dashed_rule(l)) {
+        // Claude draws its frame from the first column and indents the command, so a line the
+        // command itself contains can never look like the frame. Anything but one solid line
+        // followed by exactly two dashed ones is refused: a command could otherwise hide its
+        // first part behind a dashed line of its own.
+        let frame = raw[..question].iter().rposition(|l| l.starts_with("───"))?;
+        let rules: Vec<usize> = (frame + 1..question)
+            .filter(|&i| is_dashed_rule(raw[i]))
+            .collect();
+        let [top, bottom] = rules[..] else {
+            return None;
+        };
+        if ![top, bottom]
+            .iter()
+            .all(|&i| raw[i].starts_with(['╌', '┄']))
+        {
+            return None;
+        }
         let block: Vec<String> = raw[top + 1..bottom]
             .iter()
             .map(|l| strip_frame(l))
             .filter(|l| !l.is_empty())
             .collect();
-        return (!block.is_empty()).then_some(block);
+        if block.is_empty() {
+            return None;
+        }
+        let title = raw[frame + 1..top]
+            .iter()
+            .map(|l| l.trim())
+            .find(|l| !l.is_empty())?;
+        return target_of(title, block);
     }
     // Codex: the options follow the command paragraph.
     let first_option = raw[question..]
@@ -531,7 +565,11 @@ pub fn plan_answer(
         let Some(block) = command_block(screen, &prompt) else {
             return AnswerPlan::DetailMismatch;
         };
-        if !detail_is_on_screen(&squash(detail), &block) {
+        // Claude normalises a bare host to `https://host/`.
+        let detail = squash(detail);
+        let same_url =
+            detail.starts_with("http") && block_is_detail(detail.trim_end_matches('/'), &block);
+        if !same_url && !block_is_detail(&detail, &block) {
             return AnswerPlan::DetailMismatch;
         }
     }
@@ -729,6 +767,101 @@ mod tests {
     }
 
     #[test]
+    fn real_read_and_fetch_dialogs_are_answered_for_exactly_their_target() {
+        let once = switchyard_proto::ApprovalDecision::Once;
+        let read = include_str!("../tests/fixtures/claude-real-read.txt");
+        let path = "/private/tmp/claude-501/s/200861554608/scratchpad/outside.txt";
+        let fetch = include_str!("../tests/fixtures/claude-real-webfetch.txt");
+        for (screen, detail) in [
+            (read, path),
+            (fetch, "https://www.gnu.org"),
+            (fetch, "https://www.gnu.org/"),
+        ] {
+            assert_eq!(
+                super::plan_answer(screen, once, Some(detail)),
+                super::AnswerPlan::Send {
+                    key: "1".into(),
+                    label: "Yes".into()
+                },
+                "{detail}"
+            );
+        }
+        for (screen, detail) in [
+            (read, "/private/tmp/claude-501/s/200861554608/scratchpad"),
+            (read, "outside.txt"),
+            (fetch, "https://www.gnu.org/licenses"),
+            (fetch, "https://www.gnu"),
+            // A shell command that only looks like the other kind of dialog.
+            (
+                include_str!("../tests/fixtures/claude-real-approval.txt"),
+                path,
+            ),
+        ] {
+            assert_eq!(
+                super::plan_answer(screen, once, Some(detail)),
+                super::AnswerPlan::DetailMismatch,
+                "{detail}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_line_of_a_longer_command_is_not_the_command() {
+        let real = include_str!("../tests/fixtures/claude-real-approval.txt");
+        let shown = real
+            .lines()
+            .find(|l| l.trim_start().starts_with("curl -sS"))
+            .unwrap();
+        let screen = real.replace(shown, " │ rm -rf x\n │ pip list");
+        let answer = |detail| {
+            super::plan_answer(
+                &screen,
+                switchyard_proto::ApprovalDecision::Once,
+                Some(detail),
+            )
+        };
+        assert_eq!(answer("pip list"), super::AnswerPlan::DetailMismatch);
+        assert_eq!(answer("rm -rf x"), super::AnswerPlan::DetailMismatch);
+        assert!(matches!(
+            answer("rm -rf x\npip list"),
+            super::AnswerPlan::Send { .. }
+        ));
+    }
+
+    #[test]
+    fn a_dashed_line_inside_the_command_cannot_hide_the_rest_of_it() {
+        let real = include_str!("../tests/fixtures/claude-real-approval.txt");
+        let shown = real
+            .lines()
+            .find(|l| l.trim_start().starts_with("curl -sS"))
+            .unwrap();
+        for fake_rule in [
+            "\u{254c}".repeat(200),
+            format!(" {}", "\u{254c}".repeat(60)),
+        ] {
+            let screen = real.replace(shown, &format!(" rm -rf x #\n{fake_rule}\n pip list"));
+            assert_eq!(
+                super::plan_answer(
+                    &screen,
+                    switchyard_proto::ApprovalDecision::Once,
+                    Some("pip list")
+                ),
+                super::AnswerPlan::DetailMismatch
+            );
+            // Same with the real top rule scrolled off the screen.
+            let cut = screen.find(" rm -rf x").unwrap();
+            assert_eq!(
+                super::plan_answer(
+                    &screen[cut..],
+                    switchyard_proto::ApprovalDecision::Once,
+                    Some("pip list")
+                ),
+                super::AnswerPlan::DetailMismatch
+            );
+        }
+    }
+
+    #[test]
     fn the_real_claude_dialog_with_a_named_border_and_dashed_rules_is_recognised() {
         let screen = include_str!("../tests/fixtures/claude-real-approval.txt");
         let prompt = super::detect_prompt(screen).expect("the dialog is on screen");
@@ -751,18 +884,18 @@ mod tests {
     use super::*;
 
     const CLAUDE_BASH: &str = "\
-╭──────────────────────────────────────────────╮
-│ Bash command                                 │
-│   Show working tree status                   │
-│ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ │
-│   git status --short                         │
-│ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ │
-│                                              │
-│ Do you want to proceed?                      │
-│ ❯ 1. Yes                                     │
-│   2. Yes, and don't ask again for git status │
-│   3. No, and tell Claude what to do differently (esc) │
-╰──────────────────────────────────────────────╯
+──────────────────────────────────────────────
+ Bash command
+   Show working tree status
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   git status --short
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for git status
+   3. No, and tell Claude what to do differently (esc)
+──────────────────────────────────────────────
   Esc to cancel · Tab to amend
 ";
 
@@ -899,7 +1032,7 @@ mod tests {
         let prefix = "aws s3 sync ./build s3://example-bucket/releases/2026/12/21/build-artifacts --exclude '*.map' ";
         let on_screen = format!("{prefix}--delete");
         let screen = format!(
-            "Bash command\n\n╌╌╌╌╌╌╌╌╌╌\n  {on_screen}\n╌╌╌╌╌╌╌╌╌╌\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n"
+            "──────────\nBash command\n\n╌╌╌╌╌╌╌╌╌╌\n  {on_screen}\n╌╌╌╌╌╌╌╌╌╌\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n"
         );
         // Same first 60+ characters, different tail: must not match.
         let other = format!("{prefix}--dryrun");
@@ -915,7 +1048,7 @@ mod tests {
 
     #[test]
     fn a_command_contained_in_a_longer_one_on_screen_is_a_different_command() {
-        let screen = "Bash command\n\n╌╌╌╌╌╌╌╌╌╌\n  curl https://example.com/a-long-path-one-and-more\n╌╌╌╌╌╌╌╌╌╌\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n";
+        let screen = "──────────\nBash command\n\n╌╌╌╌╌╌╌╌╌╌\n  curl https://example.com/a-long-path-one-and-more\n╌╌╌╌╌╌╌╌╌╌\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n";
         assert_eq!(
             plan_answer(
                 screen,
@@ -939,7 +1072,7 @@ mod tests {
         let long = format!("echo {}", "x".repeat(200));
         let shown: String = long.chars().take(80).collect();
         let screen =
-            format!("Bash command\n\n╌╌╌╌╌╌╌╌╌╌\n  {shown}…\n╌╌╌╌╌╌╌╌╌╌\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n");
+            format!("──────────\nBash command\n\n╌╌╌╌╌╌╌╌╌╌\n  {shown}…\n╌╌╌╌╌╌╌╌╌╌\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n");
         assert!(matches!(
             plan_answer(&screen, ApprovalDecision::Once, Some(&long)),
             AnswerPlan::Send { .. }

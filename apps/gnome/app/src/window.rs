@@ -19,6 +19,7 @@ use app_core::viewstate::{self, SavedSelection, ViewState};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use switchyard_proto::ApprovalDecision;
 
 pub struct MainWindow {
     pub window: adw::ApplicationWindow,
@@ -499,6 +500,7 @@ impl MainWindow {
                         approval_id: a.id.clone(),
                         session_id: a.session_id.clone(),
                         text: format!("{}: {}", agent.name, capability_label(a.capability)),
+                        needs_reading: a.warning.is_some(),
                     })
                 })
                 .collect();
@@ -512,13 +514,26 @@ impl MainWindow {
             TrayCommand::OpenAgent(id) => {
                 self.handle(UiCommand::OpenAgent(id, Some(Tab::Approvals)))
             }
-            TrayCommand::Decide(id, decision) => dialogs::decide(&self.ctx, &id, decision, None),
+            TrayCommand::Decide(id, decision) => self.decide_from_outside(&id, decision),
             TrayCommand::Quit => self.app.quit(),
         }
     }
 
-    pub fn ctx(&self) -> &Rc<Ctx> {
-        &self.ctx
+    /// An answer from a notification or the tray, where the owner may not have read the whole request.
+    /// Allowing something that carries a warning opens the app on that agent's approvals instead.
+    pub fn decide_from_outside(self: &Rc<Self>, approval_id: &str, decision: ApprovalDecision) {
+        let state = self.ctx.controller.snapshot();
+        if decision != ApprovalDecision::Deny && !state.answerable_without_reading(approval_id) {
+            if let Some(approval) = state.approvals.iter().find(|a| a.id == approval_id) {
+                self.handle(UiCommand::OpenAgent(
+                    approval.session_id.clone(),
+                    Some(Tab::Approvals),
+                ));
+                self.window.present();
+            }
+            return;
+        }
+        dialogs::decide(&self.ctx, approval_id, decision, None);
     }
 
     pub fn command(&self, command: UiCommand) {

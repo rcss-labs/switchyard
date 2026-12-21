@@ -41,9 +41,6 @@ pub struct AppState {
     pub connection: Connection,
     pub agents: BTreeMap<String, Session>,
     pub approvals: Vec<Approval>,
-    /// Agents that stopped because the repository's hooks need the owner's consent. Core is adding
-    /// `Session.needs_project_consent`; until proto has it this is read from the raw JSON.
-    pub consent_needed: std::collections::BTreeSet<String>,
     pub inbox: Vec<SourceItem>,
     pub hosts: Vec<Host>,
     pub settings: Option<Settings>,
@@ -78,7 +75,6 @@ impl Default for AppState {
             connection: Connection::Connecting,
             agents: BTreeMap::new(),
             approvals: vec![],
-            consent_needed: Default::default(),
             inbox: vec![],
             hosts: vec![],
             settings: None,
@@ -97,8 +93,19 @@ impl Default for AppState {
 }
 
 impl AppState {
+    /// False when the approval carries a warning: it must be read in the app, so a notification or
+    /// tray menu may not allow it.
+    pub fn answerable_without_reading(&self, approval_id: &str) -> bool {
+        self.approvals
+            .iter()
+            .find(|a| a.id == approval_id)
+            .is_some_and(|a| a.warning.is_none())
+    }
+
     pub fn needs_consent(&self, session_id: &str) -> bool {
-        self.consent_needed.contains(session_id)
+        self.agents
+            .get(session_id)
+            .is_some_and(|s| s.needs_project_consent)
     }
 
     pub fn is_connected(&self) -> bool {
@@ -160,16 +167,22 @@ impl AppState {
                 None
             }
             Event::ApprovalRequested(approval) => {
+                // A notification can offer Allow once only when there is nothing the owner has to read first.
+                // With a warning it shows the text and opens the app instead.
+                let mut body = format!(
+                    "{}: {}",
+                    crate::viewmodel::capability_label(approval.capability),
+                    approval.detail
+                );
+                if let Some(warning) = &approval.warning {
+                    body.push_str(&format!("\n{warning}\nOpen Switchyard to decide."));
+                }
                 let notice = Notice {
                     kind: NoticeKind::ApprovalNeeded,
                     title: "Approval needed".into(),
-                    body: format!(
-                        "{}: {}",
-                        crate::viewmodel::capability_label(approval.capability),
-                        approval.detail
-                    ),
+                    body,
                     session_id: Some(approval.session_id.clone()),
-                    approval_id: Some(approval.id.clone()),
+                    approval_id: approval.warning.is_none().then(|| approval.id.clone()),
                 };
                 self.upsert_approval(approval);
                 Some(notice)
@@ -223,7 +236,27 @@ mod tests {
             note: None,
             decided_at: None,
             also: vec![],
+            warning: None,
         }
+    }
+
+    #[test]
+    fn an_approval_with_a_warning_shows_it_in_the_notice_and_offers_no_allow_button() {
+        let mut state = AppState::default();
+        let mut plain = approval("a1", "s1");
+        let notice = state
+            .apply_event(Event::ApprovalRequested(plain.clone()))
+            .unwrap();
+        assert_eq!(notice.approval_id.as_deref(), Some("a1"));
+        assert!(state.answerable_without_reading("a1"));
+        plain.id = "a2".into();
+        plain.warning = Some("Opens the host to everything the agent runs.".into());
+        let notice = state.apply_event(Event::ApprovalRequested(plain)).unwrap();
+        assert_eq!(notice.approval_id, None);
+        assert!(notice.body.contains("Opens the host to everything"));
+        assert!(notice.body.contains("Open Switchyard"));
+        assert!(!state.answerable_without_reading("a2"));
+        assert!(!state.answerable_without_reading("missing"));
     }
 
     #[test]

@@ -249,6 +249,8 @@ pub enum Banner {
         detail: String,
         more: usize,
         also: Vec<GatedPart>,
+        /// What approving really opens, as Core words it. Shown in full beside the buttons.
+        warning: Option<String>,
     },
     PlanReady,
     /// The repository has hooks or MCP servers that run outside the policy; the owner must choose.
@@ -283,6 +285,20 @@ pub fn known_gaps_lines(gaps: &[String]) -> Vec<String> {
     lines
 }
 
+/// How long to wait before attaching a terminal again after its attach command ended, or None to
+/// stop and offer a button. Approving a network call restarts the agent, so its tmux session is
+/// replaced and the old attach ends; the view follows by itself while the agent is still alive.
+pub fn reattach_delay(
+    state: SessionState,
+    quick_exits_in_a_row: u32,
+) -> Option<std::time::Duration> {
+    let alive = matches!(
+        state,
+        SessionState::Running | SessionState::WaitingOnMe | SessionState::Preparing
+    );
+    (alive && quick_exits_in_a_row <= 8).then(|| std::time::Duration::from_millis(1200))
+}
+
 pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
     let mut pending = state.pending_for(&session.id);
     if let Some(first) = pending.next() {
@@ -292,6 +308,7 @@ pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
             detail: first.detail.clone(),
             more: pending.count(),
             also: first.also.clone(),
+            warning: first.warning.clone(),
         });
     }
     match session.waiting_reason {
@@ -486,13 +503,50 @@ mod tests {
             "Hook PreToolUse: ./scripts/lint.sh".into(),
             "MCP server: internal-db".into(),
         ];
-        state.consent_needed.insert(s.id.clone());
+        s.needs_project_consent = true;
+        state.agents.insert(s.id.clone(), s.clone());
         match banner_for(&s, &state) {
             Some(Banner::NeedsConsent { hooks }) => assert_eq!(hooks.len(), 2),
             other => panic!("{other:?}"),
         }
-        state.consent_needed.clear();
+        s.needs_project_consent = false;
+        state.agents.insert(s.id.clone(), s.clone());
         assert_eq!(banner_for(&s, &state), Some(Banner::Failed));
+    }
+
+    #[test]
+    fn the_approval_banner_carries_the_warning() {
+        let mut data = sample_data();
+        let approval = data
+            .approvals
+            .iter()
+            .find(|a| a.id == "appr-2")
+            .unwrap()
+            .clone();
+        let session = data
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == approval.session_id)
+            .unwrap()
+            .clone();
+        let state = AppState {
+            approvals: vec![approval.clone()],
+            ..AppState::default()
+        };
+        match banner_for(&session, &state).unwrap() {
+            Banner::Approval { warning, .. } => assert_eq!(warning, approval.warning),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_terminal_follows_a_restarted_agent_but_not_an_ended_one() {
+        assert!(reattach_delay(SessionState::Running, 1).is_some());
+        assert!(reattach_delay(SessionState::WaitingOnMe, 3).is_some());
+        assert!(reattach_delay(SessionState::Done, 1).is_none());
+        assert!(reattach_delay(SessionState::Failed, 1).is_none());
+        // A tmux session that never comes back stops being retried.
+        assert!(reattach_delay(SessionState::Running, 20).is_none());
     }
 
     #[test]

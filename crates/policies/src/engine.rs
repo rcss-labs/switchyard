@@ -303,6 +303,24 @@ impl<'a> Engine<'a> {
         let before = self.items.len();
         let word = Word::literal(path);
         self.check_path(&word, write, true);
+        if write {
+            // Claude refuses its own write tools outside the workspace whatever is answered
+            // (blockWritesOutsideWorkingDirectories), so asking would be a pointless question
+            for item in &mut self.items[before..] {
+                if item.capability == Capability::FilesOutsideWorkspace
+                    && item.floor == Floor::Ask
+                    && (item.detail.starts_with("write outside workspace")
+                        || item.detail.starts_with("path cannot be resolved")
+                        || item.detail.starts_with("path not statically known"))
+                {
+                    item.floor = Floor::Block;
+                    item.detail = format!(
+                        "this tool cannot change files outside the workspace; write inside the workspace instead ({})",
+                        item.detail
+                    );
+                }
+            }
+        }
         if self.items.len() == before && record_inside {
             let verb = if write { "write" } else { "read" };
             self.allow(
