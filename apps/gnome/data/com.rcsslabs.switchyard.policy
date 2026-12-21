@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<policyconfig>
+  <vendor>RCSS Labs</vendor>
+  <vendor_url>https://github.com/rcss-labs/switchyard</vendor_url>
+  <icon_name>com.rcsslabs.switchyard</icon_name>
+
+  <!-- The app checks this action before it calls admin.unlock on Switchyard Core. auth_self means the
+       person confirms with their own password, which guards against accidental changes. It is not a
+       boundary against other code running as the same user (docs/api.md). -->
+  <action id="com.rcsslabs.switchyard.admin-unlock">
+    <description>Unlock Switchyard admin settings</description>
+    <message>Authentication is required to change Switchyard policies, credentials and settings</message>
+    <defaults>
+      <allow_any>auth_self</allow_any>
+      <allow_inactive>auth_self</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

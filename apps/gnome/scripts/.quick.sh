@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Takes Xvfb screenshots of every screen, in light and dark, against the fake Core.
+# Runs inside the toolchain image after `cargo build`:
+#   scripts/dev-run.sh ./scripts/screenshots.sh OUTDIR
+set -euo pipefail
+
+usage() { echo "usage: $0 OUTDIR   (inside the build image; binaries from \$CARGO_TARGET_DIR/debug)"; }
+case "${1:-}" in -h | --help | "") usage; exit 2 ;; esac
+
+out=$(realpath -m "$1")
+mkdir -p "$out"
+here="$(cd "$(dirname "$0")/.." && pwd)"
+target="${CARGO_TARGET_DIR:-$here/target}/debug"
+work="$(mktemp -d)"
+trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$work"' EXIT
+
+# Icon lookup for the app id, as an installed package would provide it.
+mkdir -p "$work/share/icons/hicolor/scalable/apps"
+cp "$here/../../branding/switchyard-icon.svg" "$work/share/icons/hicolor/scalable/apps/com.rcsslabs.switchyard.svg"
+export XDG_DATA_DIRS="$work/share:/usr/share"
+export XDG_RUNTIME_DIR="$work/run"
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+export GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1
+export HOME="$work/home"
+mkdir -p "$HOME"
+
+Xvfb :77 -screen 0 1440x900x24 -nolisten tcp &
+export DISPLAY=:77
+sleep 1
+
+shot() { # name scheme screen [core flags...]
+    local name=$1 scheme=$2 screen=$3
+    shift 3
+    export SWITCHYARD_SOCKET="$work/core-$name-$scheme.sock"
+    local core_pid=""
+    if [[ ${NO_CORE:-} != 1 ]]; then
+        "$target/switchyard-fake-core" "$SWITCHYARD_SOCKET" "$@" 2>/dev/null &
+        core_pid=$!
+        sleep 0.5
+    fi
+    ADW_DEBUG_COLOR_SCHEME="prefer-$scheme" dbus-run-session -- "$target/switchyard" --screen "$screen" >"$work/app.log" 2>&1 &
+    local app_pid=$!
+    sleep "${WAIT:-5}"
+    import -window root "$out/$name-$scheme.png"
+    kill "$app_pid" 2>/dev/null || true
+    [[ -n $core_pid ]] && kill "$core_pid" 2>/dev/null || true
+    wait "$app_pid" 2>/dev/null || true
+    [[ -n $core_pid ]] && { wait "$core_pid" 2>/dev/null || true; }
+}
+
+shift
+shot "$@"

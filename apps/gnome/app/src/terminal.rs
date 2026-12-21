@@ -1,0 +1,295 @@
+//! One live terminal per agent. Terminals are created the first time an agent is shown and kept alive
+//! while the app runs, so switching agents never kills or restarts a terminal. The terminal runs the
+//! argv Core gives for `sessions.attach_command` (`yard attach <id>`). There is no input field of our
+//! own: all typing goes straight to the agent's own CLI.
+
+use crate::ctx::Ctx;
+use crate::theme::{CARBON_BLACK, OFF_WHITE, SIGNAL_ORANGE};
+use crate::util::*;
+use adw::prelude::*;
+use app_core::api_types::AttachCommand;
+use gtk::{gdk, gio, glib};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use switchyard_proto::{method, Session, SessionState};
+use vte::prelude::*;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Phase {
+    Idle,
+    Starting,
+    Running,
+    Exited,
+    Failed(String),
+}
+
+struct TermPage {
+    stack: gtk::Stack,
+    status: adw::StatusPage,
+    retry: gtk::Button,
+    phase: RefCell<Phase>,
+    terminal: RefCell<Option<vte::Terminal>>,
+    generation: Cell<u64>,
+}
+
+pub struct Terminals {
+    pub root: gtk::Stack,
+    pages: RefCell<HashMap<String, Rc<TermPage>>>,
+    ctx: Rc<Ctx>,
+}
+
+fn rgba(hex: &str) -> gdk::RGBA {
+    gdk::RGBA::parse(hex).unwrap_or(gdk::RGBA::BLACK)
+}
+
+fn style(terminal: &vte::Terminal) {
+    let palette: Vec<gdk::RGBA> = [
+        "#1a1a1a", "#e5484d", "#46a758", "#f5a524", "#3584e4", "#a26bd1", "#2ab4c0", "#d8d6d1",
+        "#5c5c5c", "#ff6369", "#6cc17d", "#ffc53d", "#62a0ea", "#c093e8", "#5ed1d9", OFF_WHITE,
+    ]
+    .iter()
+    .map(|c| rgba(c))
+    .collect();
+    let refs: Vec<&gdk::RGBA> = palette.iter().collect();
+    terminal.set_colors(Some(&rgba(OFF_WHITE)), Some(&rgba(CARBON_BLACK)), &refs);
+    terminal.set_color_cursor(Some(&rgba(SIGNAL_ORANGE)));
+    terminal.set_color_cursor_foreground(Some(&rgba(CARBON_BLACK)));
+    terminal.set_color_highlight(Some(&rgba(SIGNAL_ORANGE)));
+    terminal.set_color_highlight_foreground(Some(&rgba(CARBON_BLACK)));
+    terminal.set_scrollback_lines(20_000);
+    terminal.set_allow_hyperlink(true);
+    terminal.set_cursor_blink_mode(vte::CursorBlinkMode::On);
+    terminal.set_hexpand(true);
+    terminal.set_vexpand(true);
+    terminal.set_audible_bell(false);
+}
+
+/// Ctrl+Shift+C and Ctrl+Shift+V, as in every GNOME terminal. Plain Ctrl+C goes to the agent.
+fn clipboard_keys(terminal: &vte::Terminal) {
+    let keys = gtk::EventControllerKey::new();
+    let target = terminal.clone();
+    keys.connect_key_pressed(move |_, key, _, modifiers| {
+        let wanted = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
+        if !modifiers.contains(wanted) {
+            return glib::Propagation::Proceed;
+        }
+        if key == gdk::Key::C || key == gdk::Key::c {
+            target.copy_clipboard_format(vte::Format::Text);
+            return glib::Propagation::Stop;
+        }
+        if key == gdk::Key::V || key == gdk::Key::v {
+            target.paste_clipboard();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    terminal.add_controller(keys);
+}
+
+fn environment() -> Vec<String> {
+    let mut env: Vec<String> = std::env::vars()
+        .filter(|(k, _)| k != "TERM" && k != "COLORTERM")
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    env.push("TERM=xterm-256color".into());
+    env.push("COLORTERM=truecolor".into());
+    env
+}
+
+impl Terminals {
+    pub fn new(ctx: Rc<Ctx>) -> Rc<Terminals> {
+        let root = gtk::Stack::new();
+        root.set_vexpand(true);
+        root.set_hexpand(true);
+        root.add_css_class("sy-terminal-frame");
+        let none = adw::StatusPage::new();
+        none.set_icon_name(Some("utilities-terminal-symbolic"));
+        none.set_title("No agent selected");
+        root.add_named(&none, Some("none"));
+        Rc::new(Terminals { root, pages: RefCell::new(HashMap::new()), ctx })
+    }
+
+    fn page_for(self: &Rc<Self>, id: &str) -> Rc<TermPage> {
+        if let Some(page) = self.pages.borrow().get(id) {
+            return page.clone();
+        }
+        let stack = gtk::Stack::new();
+        let status = adw::StatusPage::new();
+        status.add_css_class("compact");
+        let retry = pill_button("Reattach", true);
+        retry.set_halign(gtk::Align::Center);
+        status.set_child(Some(&retry));
+        stack.add_named(&status, Some("status"));
+        let page = Rc::new(TermPage {
+            stack,
+            status,
+            retry,
+            phase: RefCell::new(Phase::Idle),
+            terminal: RefCell::new(None),
+            generation: Cell::new(0),
+        });
+        self.root.add_named(&page.stack, Some(id));
+        self.pages.borrow_mut().insert(id.to_string(), page.clone());
+        // The button re-runs the attach with the latest record of the agent.
+        let (this, agent_id, retry_page) = (Rc::downgrade(self), id.to_string(), page.clone());
+        page.retry.connect_clicked(move |_| {
+            let Some(this) = this.upgrade() else { return };
+            if let Some(session) = this.ctx.controller.snapshot().agents.get(&agent_id).cloned() {
+                this.reattach(&session, &retry_page);
+            }
+        });
+        page
+    }
+
+    /// Brings the terminal of `session` to the front, attaching on first use.
+    pub fn show(self: &Rc<Self>, session: &Session, focus: bool) {
+        let page = self.page_for(&session.id);
+        self.root.set_visible_child_name(&session.id);
+        let phase = page.phase.borrow().clone();
+        match phase {
+            Phase::Idle => {
+                if session.state == SessionState::Preparing {
+                    // The workspace and the tmux session do not exist yet.
+                    page.status.set_icon_name(None);
+                    page.status.set_title("Preparing the workspace");
+                    page.status.set_description(Some("The terminal opens when Core has created the workspace."));
+                    page.retry.set_visible(false);
+                    page.stack.set_visible_child_name("status");
+                } else {
+                    self.attach(session, &page);
+                }
+            }
+            Phase::Running => {
+                if focus {
+                    if let Some(t) = page.terminal.borrow().as_ref() {
+                        t.grab_focus();
+                    }
+                }
+            }
+            Phase::Starting | Phase::Exited | Phase::Failed(_) => {}
+        }
+    }
+
+    fn show_status(&self, page: &Rc<TermPage>, icon: &str, title: &str, description: &str, button: Option<&str>) {
+        page.status.set_icon_name(Some(icon));
+        page.status.set_title(title);
+        page.status.set_description(Some(description));
+        match button {
+            Some(text) => {
+                page.retry.set_label(text);
+                page.retry.set_visible(true);
+            }
+            None => page.retry.set_visible(false),
+        }
+        page.stack.set_visible_child_name("status");
+    }
+
+    fn attach(self: &Rc<Self>, session: &Session, page: &Rc<TermPage>) {
+        *page.phase.borrow_mut() = Phase::Starting;
+        page.generation.set(page.generation.get() + 1);
+        let generation = page.generation.get();
+        page.status.set_icon_name(None);
+        page.status.set_title("Connecting to the agent");
+        page.status.set_description(None);
+        page.retry.set_visible(false);
+        page.stack.set_visible_child_name("status");
+
+        let (this, page, id) = (self.clone(), page.clone(), session.id.clone());
+        self.ctx.call::<AttachCommand>(method::SESSIONS_ATTACH_COMMAND, serde_json::json!({"id": session.id}), move |result| {
+            if page.generation.get() != generation {
+                return;
+            }
+            match result {
+                Err(e) => this.fail(&page, &e.user_message()),
+                Ok(command) => this.spawn(&id, &page, command.argv),
+            }
+        });
+    }
+
+    fn reattach(self: &Rc<Self>, session: &Session, page: &Rc<TermPage>) {
+        if let Some(old) = page.terminal.borrow_mut().take() {
+            if let Some(parent) = old.parent().and_then(|p| p.parent()) {
+                page.stack.remove(&parent);
+            }
+        }
+        *page.phase.borrow_mut() = Phase::Idle;
+        self.show(session, true);
+    }
+
+    fn fail(&self, page: &Rc<TermPage>, message: &str) {
+        *page.phase.borrow_mut() = Phase::Failed(message.to_string());
+        self.show_status(page, "dialog-warning-symbolic", "Could not open the terminal", message, Some("Try again"));
+    }
+
+    fn spawn(self: &Rc<Self>, id: &str, page: &Rc<TermPage>, argv: Vec<String>) {
+        if argv.is_empty() {
+            return self.fail(page, "Core returned an empty attach command.");
+        }
+        let terminal = vte::Terminal::new();
+        style(&terminal);
+        clipboard_keys(&terminal);
+        let holder = gtk::ScrolledWindow::new();
+        holder.set_child(Some(&terminal));
+        holder.set_hscrollbar_policy(gtk::PolicyType::Never);
+        page.stack.add_named(&holder, Some("terminal"));
+
+        let exit_page = page.clone();
+        let exit_this = self.clone();
+        terminal.connect_child_exited(move |_, status| {
+            *exit_page.phase.borrow_mut() = Phase::Exited;
+            exit_this.show_status(
+                &exit_page,
+                "utilities-terminal-symbolic",
+                "The terminal closed",
+                &format!("The attach command ended (status {status}). The agent itself keeps running in its tmux session."),
+                Some("Reattach"),
+            );
+        });
+
+        let env = environment();
+        let env_refs: Vec<&str> = env.iter().map(String::as_str).collect();
+        let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let home = glib::home_dir();
+        let (ok_page, ok_this, ok_id) = (page.clone(), self.clone(), id.to_string());
+        terminal.spawn_async(
+            vte::PtyFlags::DEFAULT,
+            home.to_str(),
+            &argv_refs,
+            &env_refs,
+            glib::SpawnFlags::SEARCH_PATH,
+            || {},
+            -1,
+            gio::Cancellable::NONE,
+            move |result| match result {
+                Ok(_) => {
+                    *ok_page.phase.borrow_mut() = Phase::Running;
+                    ok_page.stack.set_visible_child_name("terminal");
+                    if ok_this.root.visible_child_name().as_deref() == Some(ok_id.as_str()) {
+                        if let Some(t) = ok_page.terminal.borrow().as_ref() {
+                            t.grab_focus();
+                        }
+                    }
+                }
+                Err(e) => ok_this.fail(&ok_page, &e.message()),
+            },
+        );
+        *page.terminal.borrow_mut() = Some(terminal);
+    }
+
+    /// Drops terminals of agents that no longer exist.
+    pub fn prune(&self, live: &[&String]) {
+        let gone: Vec<String> = self
+            .pages
+            .borrow()
+            .keys()
+            .filter(|id| !live.iter().any(|l| l.as_str() == id.as_str()))
+            .cloned()
+            .collect();
+        for id in gone {
+            if let Some(page) = self.pages.borrow_mut().remove(&id) {
+                self.root.remove(&page.stack);
+            }
+        }
+    }
+}

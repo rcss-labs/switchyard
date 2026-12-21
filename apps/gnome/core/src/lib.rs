@@ -6,6 +6,7 @@ pub mod client;
 pub mod controller;
 pub mod error;
 pub mod forms;
+pub mod markdown;
 pub mod secret;
 pub mod state;
 pub mod testing;

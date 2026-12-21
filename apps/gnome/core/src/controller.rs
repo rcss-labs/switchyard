@@ -176,7 +176,7 @@ impl Controller {
         });
     }
 
-    fn load_inbox(&self) {
+    pub fn load_inbox(&self) {
         self.load(method::INBOX_LIST, json!({"include_dismissed": true}), Area::Inbox, |s, v: Vec<SourceItem>| {
             s.inbox = v
         });

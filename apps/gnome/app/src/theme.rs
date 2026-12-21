@@ -1,0 +1,98 @@
+//! Brand colors on top of libadwaita (design 21). Text on Signal Orange is always Carbon Black.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+pub const GRAPHITE: &str = "#242424";
+pub const SIGNAL_ORANGE: &str = "#F57400";
+pub const OFF_WHITE: &str = "#FAF9F6";
+pub const CARBON_BLACK: &str = "#111111";
+/// Orange text on a light background needs the darker shade for 4.5:1 contrast.
+pub const ORANGE_TEXT_ON_LIGHT: &str = "#A84F00";
+const INFO_BLUE: &str = "#3584e4";
+
+fn stylesheet(dark: bool) -> String {
+    let accent_text = if dark { SIGNAL_ORANGE } else { ORANGE_TEXT_ON_LIGHT };
+    format!(
+        r#"
+@define-color accent_bg_color {SIGNAL_ORANGE};
+@define-color accent_fg_color {CARBON_BLACK};
+@define-color accent_color {accent_text};
+
+.sy-chip {{
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.85em;
+  font-weight: 600;
+  background: alpha(currentColor, 0.10);
+}}
+.sy-chip.state-waiting {{ background: {SIGNAL_ORANGE}; color: {CARBON_BLACK}; }}
+.sy-chip.state-running, .sy-chip.state-planning, .sy-chip.state-preparing {{ background: alpha({INFO_BLUE}, 0.25); }}
+.sy-chip.state-review {{ background: alpha(@success_bg_color, 0.30); }}
+.sy-chip.state-done {{ opacity: 0.7; }}
+.sy-chip.state-failed {{ background: @error_bg_color; color: @error_fg_color; }}
+.sy-chip.agent {{ background: {GRAPHITE}; color: {OFF_WHITE}; }}
+
+.sy-count {{
+  background: {SIGNAL_ORANGE};
+  color: {CARBON_BLACK};
+  border-radius: 999px;
+  padding: 0 7px;
+  font-weight: 700;
+  font-size: 0.85em;
+}}
+.sy-dot {{ min-width: 9px; min-height: 9px; border-radius: 999px; background: alpha(currentColor, 0.35); }}
+.sy-dot.state-waiting {{ background: {SIGNAL_ORANGE}; }}
+.sy-dot.state-running, .sy-dot.state-planning, .sy-dot.state-preparing {{ background: {INFO_BLUE}; }}
+.sy-dot.state-review {{ background: @success_color; }}
+.sy-dot.state-failed {{ background: @error_color; }}
+
+.sy-group-header {{ font-weight: 700; font-size: 0.85em; opacity: 0.8; padding: 10px 12px 2px 12px; }}
+.sy-group-header.waiting {{ color: {accent_text}; opacity: 1; }}
+
+.sy-banner {{ padding: 4px 12px; min-height: 40px; }}
+.sy-banner.approval {{ background: {SIGNAL_ORANGE}; color: {CARBON_BLACK}; }}
+.sy-banner.approval label {{ color: {CARBON_BLACK}; }}
+.sy-banner.approval button {{ background: alpha({CARBON_BLACK}, 0.14); color: {CARBON_BLACK}; box-shadow: none; }}
+.sy-banner.approval button:hover {{ background: alpha({CARBON_BLACK}, 0.24); }}
+.sy-banner.approval button.sy-primary {{ background: {CARBON_BLACK}; color: {OFF_WHITE}; }}
+.sy-banner.info {{ background: alpha({INFO_BLUE}, 0.18); }}
+.sy-banner.error {{ background: alpha(@error_bg_color, 0.30); }}
+
+.sy-key {{ font-family: monospace; opacity: 0.7; }}
+.sy-title {{ font-weight: 700; }}
+.sy-terminal-frame {{ background: {CARBON_BLACK}; }}
+.sy-mono {{ font-family: monospace; }}
+.sy-tabbar {{ padding: 2px 8px; }}
+.sy-hint {{ font-size: 0.9em; opacity: 0.75; }}
+"#
+    )
+}
+
+/// Installs the stylesheet and swaps it when the system switches between light and dark.
+pub fn install() {
+    let Some(display) = gtk::gdk::Display::default() else {
+        return;
+    };
+    let provider = gtk::CssProvider::new();
+    let manager = adw::StyleManager::default();
+    provider.load_from_string(&stylesheet(manager.is_dark()));
+    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    let provider = Rc::new(RefCell::new(provider));
+    manager.connect_dark_notify(move |m| {
+        provider.borrow().load_from_string(&stylesheet(m.is_dark()));
+    });
+}
+
+pub fn state_css(state: switchyard_proto::SessionState) -> &'static str {
+    use switchyard_proto::SessionState::*;
+    match state {
+        Preparing => "state-preparing",
+        Planning => "state-planning",
+        WaitingOnMe => "state-waiting",
+        Running => "state-running",
+        Review => "state-review",
+        Done => "state-done",
+        Failed => "state-failed",
+    }
+}

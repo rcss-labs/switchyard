@@ -213,6 +213,19 @@ fn serve_connection(
 
 type Outcome = Result<Value, (i64, String)>;
 
+/// What the fake "agent" terminal prints, so screenshots show a believable session.
+const DEMO_TERMINAL: &str = r#"
+printf '\033[38;5;208m*\033[0m \033[1mClaude Code\033[0m  \033[2m%s\033[0m\n\n' "$1"
+printf '\033[2m> \033[0mMove the dev Mongo cluster to DocumentDB and keep the connection string in Secrets Manager.\n\n'
+printf '\033[32m*\033[0m Read(dev/mongo.tf)\n'
+printf '\033[32m*\033[0m Read(dev/variables.tf)\n'
+printf '\033[32m*\033[0m Write(dev/docdb.tf)  \033[32m+24\033[0m \033[31m-0\033[0m\n\n'
+printf 'The cluster definition is in place. Next I will check the subnet group with a read-only call.\n\n'
+printf '\033[33m*\033[0m Bash(aws docdb describe-db-subnet-groups --profile dev --region eu-west-1)\n\n'
+printf '\033[1m> \033[0m'
+exec cat
+"#;
+
 fn not_found(what: &str) -> (i64, String) {
     (error_code::NOT_FOUND, format!("{what} not found"))
 }
@@ -309,7 +322,8 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         SESSIONS_ATTACH_COMMAND => {
             let id = str_param(params, "id")?;
             session_mut(data, id)?;
-            ok(json!({"argv": ["bash", "-lc", "echo attached; exec bash"]}))
+            let name = data.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+            ok(json!({"argv": ["bash", "-c", DEMO_TERMINAL, "demo", name]}))
         }
         SESSIONS_APPROVE_PLAN | SESSIONS_RETRY | SESSIONS_REQUEST_PLAN_CHANGES => {
             let id = str_param(params, "id")?.to_string();

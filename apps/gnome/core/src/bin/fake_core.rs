@@ -7,7 +7,7 @@ use std::path::PathBuf;
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--fail METHOD]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();
@@ -24,6 +24,11 @@ fn main() {
     if let Some(pos) = flags.iter().position(|f| f == "--unpriced") {
         if let Some(model) = flags.get(pos + 1) {
             data.unpriced_models = Some(vec![model.clone()]);
+        }
+    }
+    if let Some(pos) = flags.iter().position(|f| f == "--fail") {
+        if let Some(method) = flags.get(pos + 1) {
+            data.failing_methods.push(method.clone());
         }
     }
     let core = FakeCore::start(&PathBuf::from(&path), data);

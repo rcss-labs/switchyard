@@ -1,7 +1,7 @@
 # Own workspace so macOS builds of the main workspace never need GTK.
 [workspace]
 resolver = "2"
-members = ["core"]
+members = ["core", "app"]
 
 [workspace.package]
 version = "0.1.0"
