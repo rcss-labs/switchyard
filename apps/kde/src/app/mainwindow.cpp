@@ -1,0 +1,156 @@
+#include "mainwindow.h"
+
+#include <KNotification>
+#include <KNotification>
+#include "terminalslot.h"
+#include <QAction>
+#include <QCloseEvent>
+#include <QMenu>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QTimer>
+#include <QApplication>
+
+MainWindow::MainWindow(AppController *controller, AdminAuthenticator *authenticator, QWidget *parent)
+    : QMainWindow(parent), m_controller(controller)
+{
+    setWindowTitle(QStringLiteral("Switchyard"));
+    setWindowIcon(QIcon::fromTheme(QStringLiteral("com.rcsslabs.switchyard"), QIcon(QStringLiteral(":/icons/switchyard.svg"))));
+    resize(1360, 860);
+
+    if (auto *kwallet = qobject_cast<KWalletAuthenticator *>(authenticator)) {
+        // Parent the wallet prompt to this window once it has a native handle.
+        QTimer::singleShot(0, this, [this, kwallet] { kwallet->setWindowId(winId()); });
+    }
+
+    m_central = new QWidget(this);
+    setCentralWidget(m_central);
+    m_quick = new QQuickWidget(m_central);
+    m_quick->setResizeMode(QQuickWidget::SizeRootObjectToView);
+    m_host = new TerminalHost(m_central);
+    m_host->hide();
+    m_bridge = new TerminalBridge(controller, m_host, this);
+    TerminalSlot::setBridge(m_bridge);
+
+    m_quick->rootContext()->setContextProperty(QStringLiteral("app"), controller);
+    m_quick->rootContext()->setContextProperty(QStringLiteral("terminals"), m_bridge);
+    m_quick->setSource(QUrl(QStringLiteral("qrc:/qt/qml/Switchyard/Main.qml")));
+    m_quick->setClearColor(palette().window().color());
+
+    connect(m_bridge, &TerminalBridge::slotChanged, this, [this](const QRect &rect, bool visible) {
+        m_slotRect = rect;
+        m_slotVisible = visible;
+        placeTerminal();
+    });
+
+    m_tray = new KStatusNotifierItem(QStringLiteral("switchyard"), this);
+    m_tray->setCategory(KStatusNotifierItem::ApplicationStatus);
+    m_tray->setIconByName(QStringLiteral("com.rcsslabs.switchyard"));
+    m_tray->setTitle(QStringLiteral("Switchyard"));
+    m_trayMenu = new QMenu(this);
+    m_tray->setContextMenu(m_trayMenu);
+    connect(controller, &AppController::countsChanged, this, &MainWindow::updateTray);
+    connect(controller, &AppController::connectionStateChanged, this, &MainWindow::updateTray);
+    connect(controller, &AppController::notify, this, &MainWindow::showNotification);
+    updateTray();
+}
+
+void MainWindow::resizeEvent(QResizeEvent *event)
+{
+    QMainWindow::resizeEvent(event);
+    m_quick->setGeometry(m_central->rect());
+    placeTerminal();
+}
+
+void MainWindow::placeTerminal()
+{
+    m_quick->setGeometry(m_central->rect());
+    m_host->setGeometry(m_slotRect);
+    if (m_slotVisible && m_host->hasTerminal(m_host->currentAgent())) {
+        m_host->show();
+        m_host->raise();
+    } else if (!m_slotVisible) {
+        m_host->hide();
+    }
+}
+
+void MainWindow::showAgent(const QString &id, const QString &tab)
+{
+    show();
+    raise();
+    activateWindow();
+    m_controller->openAgent(id, tab);
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    // Closing the window keeps the app (and every agent terminal) alive in the tray.
+    if (m_tray && !m_quitting && QApplication::instance()->property("switchyardQuitOnClose").toBool() == false) {
+        hide();
+        event->ignore();
+        return;
+    }
+    QMainWindow::closeEvent(event);
+}
+
+void MainWindow::updateTray()
+{
+    const int waiting = m_controller->waitingCount();
+    const bool connected = m_controller->connectionState() == QLatin1String("connected");
+    m_tray->setStatus(waiting > 0 ? KStatusNotifierItem::NeedsAttention : KStatusNotifierItem::Active);
+    m_tray->setAttentionIconByName(QStringLiteral("com.rcsslabs.switchyard"));
+    m_tray->setToolTip(QStringLiteral("com.rcsslabs.switchyard"), QStringLiteral("Switchyard"),
+                       !connected ? QStringLiteral("Core not connected")
+                                  : waiting == 0 ? QStringLiteral("No agents waiting on me")
+                                                 : QStringLiteral("%1 agent(s) waiting on me").arg(waiting));
+    rebuildTrayMenu();
+}
+
+void MainWindow::rebuildTrayMenu()
+{
+    m_trayMenu->clear();
+    const int waiting = m_controller->waitingCount();
+    auto *title = m_trayMenu->addAction(QStringLiteral("Waiting on me: %1").arg(waiting));
+    title->setEnabled(false);
+    const auto pending = m_controller->approvalModel()->pending();
+    for (const auto &approval : pending) {
+        const auto agent = m_controller->agentModel()->find(approval.sessionId);
+        const QString label = (agent ? agent->name : approval.sessionId) + QStringLiteral(": ") + sy::capabilityLabel(approval.capability);
+        auto *sub = m_trayMenu->addMenu(label.left(60));
+        const QString id = approval.id;
+        sub->addAction(QStringLiteral("Allow once"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("once"), {}); });
+        sub->addAction(QStringLiteral("Deny"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("deny"), {}); });
+        const QString sessionId = approval.sessionId;
+        sub->addAction(QStringLiteral("Open agent"), this, [this, sessionId] { showAgent(sessionId, QStringLiteral("approvals")); });
+    }
+    m_trayMenu->addSeparator();
+    m_trayMenu->addAction(QStringLiteral("Show Switchyard"), this, [this] { show(); raise(); activateWindow(); });
+    m_trayMenu->addAction(QStringLiteral("Quit"), this, [this] { m_quitting = true; QApplication::quit(); });
+}
+
+void MainWindow::showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &approvalId)
+{
+    ++m_shownNotifications;
+    auto *n = new KNotification(QStringLiteral("agent-event"), KNotification::CloseOnTimeout);
+    n->setComponentName(QStringLiteral("switchyard"));
+    n->setTitle(title);
+    n->setText(body);
+    n->setIconName(QStringLiteral("com.rcsslabs.switchyard"));
+    n->setUrgency(kind == QLatin1String("approval_needed") ? KNotification::HighUrgency : KNotification::DefaultUrgency);
+    const bool approval = !approvalId.isEmpty();
+    const QString tab = kind == QLatin1String("plan_ready") ? QStringLiteral("plan")
+                      : (approval || kind == QLatin1String("approval_needed")) ? QStringLiteral("approvals") : QStringLiteral("terminal");
+    if (!sessionId.isEmpty()) {
+        auto *open = n->addDefaultAction(QStringLiteral("Open"));
+        connect(open, &KNotificationAction::activated, this, [this, sessionId, tab] { showAgent(sessionId, tab); });
+    }
+    if (approval) {
+        auto *allow = n->addAction(QStringLiteral("Allow once"));
+        connect(allow, &KNotificationAction::activated, this, [this, approvalId] { m_controller->decideApproval(approvalId, QStringLiteral("once"), {}); });
+        auto *deny = n->addAction(QStringLiteral("Deny"));
+        connect(deny, &KNotificationAction::activated, this, [this, approvalId] { m_controller->decideApproval(approvalId, QStringLiteral("deny"), {}); });
+    }
+    // Design 13: notifications never sit on top of the controls for long.
+    QTimer::singleShot(5000, n, &KNotification::close);
+    n->sendEvent();
+}

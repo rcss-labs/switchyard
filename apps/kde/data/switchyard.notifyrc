@@ -1,0 +1,11 @@
+[Global]
+IconName=com.rcsslabs.switchyard
+Comment=Switchyard
+Name=Switchyard
+DesktopEntry=com.rcsslabs.switchyard
+
+[Event/agent-event]
+Name=Agent needs attention
+Comment=A plan is ready, an approval is needed, or an agent finished or failed
+Action=Popup
+Urgency=Normal

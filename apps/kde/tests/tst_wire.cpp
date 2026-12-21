@@ -1,0 +1,131 @@
+// The JSON below is written to match what serde produces for crates/proto (see rpc.rs and model.rs).
+#include <QJsonDocument>
+#include <QtTest>
+
+#include "client/wire.h"
+
+using namespace sy;
+
+static QJsonObject obj(const char *json) { return QJsonDocument::fromJson(json).object(); }
+
+class TstWire : public QObject {
+    Q_OBJECT
+private slots:
+    void everyEnumRoundTripsItsWireNames()
+    {
+        for (const auto &name : allWireValues<Capability>()) QCOMPARE(toWire(*fromWire<Capability>(name)), name);
+        QCOMPARE(allWireValues<Capability>().size(), 17);
+        QCOMPARE(toWire(CredentialKind::OnePassword), QString("one_password"));
+        QCOMPARE(toWire(SessionState::WaitingOnMe), QString("waiting_on_me"));
+        QVERIFY(!fromWire<SessionState>("paused"));
+    }
+
+    void sessionParsesWithOptionalFieldsAbsentOrNull()
+    {
+        const auto s = Session::fromJson(obj(R"({"id":"s1","name":"Fix DocDB","agent":"codex","host":"local",
+            "workspace_kind":"worktree","path":"/w","repo_path":null,"branch":"DO-1","tmux_target":"sy:s1",
+            "policy":"balanced","overrides":{"aws_write_nonprod":"allow"},"state":"waiting_on_me",
+            "waiting_reason":"plan_ready","created_at":"2026-05-01T10:00:00Z",
+            "usage":{"input_tokens":10,"output_tokens":5,"cache_read_tokens":0,"cache_write_tokens":0,"estimated_cost_usd":0.25}})"));
+        QVERIFY(s);
+        QCOMPARE(s->agent, AgentKind::Codex);
+        QCOMPARE(s->state, SessionState::WaitingOnMe);
+        QCOMPARE(*s->waitingReason, WaitingReason::PlanReady);
+        QVERIFY(s->repoPath.isEmpty());
+        QCOMPARE(s->overrides.value(Capability::AwsWriteNonprod), RuleMode::Allow);
+        QCOMPARE(s->usage.inputTokens, quint64(10));
+        QCOMPARE(s->createdAt, QDateTime(QDate(2026, 5, 1), QTime(10, 0), QTimeZone::UTC));
+    }
+
+    void sessionWithoutIdIsRejected() { QVERIFY(!Session::fromJson(obj(R"({"name":"x"})"))); }
+
+    void unknownStateFromANewerDaemonDoesNotCrash()
+    {
+        const auto s = Session::fromJson(obj(R"({"id":"s","state":"hibernating"})"));
+        QVERIFY(s);
+    }
+
+    void sessionSerialisesBackToTheSameFields()
+    {
+        const auto in = obj(R"({"id":"s1","name":"n","agent":"claude","host":"local","workspace_kind":"scratch",
+            "path":"/p","tmux_target":"t","policy":"balanced","overrides":{},"state":"running",
+            "created_at":"2026-05-01T10:00:00.000Z","usage":{"input_tokens":1,"output_tokens":2,
+            "cache_read_tokens":3,"cache_write_tokens":4,"estimated_cost_usd":0.5}})");
+        QCOMPARE(Session::fromJson(in)->toJson(), in);
+    }
+
+    void eventsAreTaggedWithTypeAndData()
+    {
+        const auto inbox = Event::fromJson(obj(R"({"type":"inbox_changed","data":{"unseen":3}})"));
+        QCOMPARE(inbox->type, Event::Type::InboxChanged);
+        QCOMPARE(inbox->unseen, 3u);
+        const auto removed = Event::fromJson(obj(R"({"type":"session_removed","data":{"id":"s9"}})"));
+        QCOMPARE(removed->id, QString("s9"));
+        const auto notice = Event::fromJson(obj(R"({"type":"notice","data":{"kind":"approval_needed","title":"T","body":"B","session_id":null}})"));
+        QCOMPARE(notice->noticeKind, NoticeKind::ApprovalNeeded);
+        QVERIFY(notice->sessionId.isEmpty());
+        QVERIFY(!Event::fromJson(obj(R"({"type":"from_the_future","data":{}})")));
+    }
+
+    void createSessionOmitsEmptyOptionalFields()
+    {
+        CreateSessionRequest r;
+        r.workspace = WorkspaceKind::Scratch;
+        QCOMPARE(r.toJson(), obj(R"({"workspace":{"kind":"scratch"}})"));
+        r.workspace = WorkspaceKind::Worktree;
+        r.repoPath = "/repo";
+        r.name = "Fix";
+        r.planFirst = false;
+        r.overrides.insert(Capability::AwsWriteNonprod, RuleMode::Allow);
+        QCOMPARE(r.toJson(), obj(R"({"name":"Fix","workspace":{"kind":"worktree","repo_path":"/repo"},
+            "plan_first":false,"overrides":{"aws_write_nonprod":"allow"}})"));
+    }
+
+    void decideApprovalCarriesTheAdminTokenOnlyWhenSet()
+    {
+        DecideApproval d;
+        d.id = "a1";
+        d.decision = ApprovalDecision::Session;
+        QCOMPARE(d.toJson(), obj(R"({"id":"a1","decision":"session","answered_from":"app"})"));
+        d.adminToken = "tok";
+        QCOMPARE(d.toJson().value("admin_token").toString(), QString("tok"));
+    }
+
+    void settingsFillDefaultsLikeSerde()
+    {
+        const auto s = Settings::fromJson(obj(R"({"poll_interval_seconds":60})"));
+        QCOMPARE(s.pollIntervalSeconds, quint64(60));
+        QCOMPARE(s.defaultPolicy, QString("balanced"));
+        QVERIFY(s.finishDefaults.openDraftPr);
+        QVERIFY(!s.finishDefaults.exportToObsidian);
+        QCOMPARE(Settings::fromJson(s.toJson()).toJson(), s.toJson());
+    }
+
+    void policyProfileRoundTrips()
+    {
+        const auto in = obj(R"({"name":"balanced","rules":{"terraform_apply":{"mode":"block","approvable":false}},
+            "network_allowlist":["github.com"],"protected_branches":["main"],"prod_aws_profiles":["prod"],"credential_bindings":[]})");
+        QCOMPARE(PolicyProfile::fromJson(in)->toJson(), in);
+    }
+
+    void secretServiceCredentialKindParsesAndUnknownKindsDoNotBreakBindings()
+    {
+        const auto known = CredentialBinding::fromJson(obj(R"({"name":"gh","kind":"secret_service","reference":"item","ttl_seconds":60,"visibility":"helper_only"})"));
+        QCOMPARE(known->kind, CredentialKind::SecretService);
+        const auto future = CredentialBinding::fromJson(obj(R"({"name":"x","kind":"hardware_key","reference":"r","ttl_seconds":60,"visibility":"helper_only"})"));
+        QVERIFY(future); // still listed; falls back to a default kind instead of dropping the row
+    }
+
+    void adminMethodsMatchTheApiTable()
+    {
+        for (const char *m : {"policies.save", "policies.delete", "settings.save", "credentials.save",
+                              "credentials.delete", "hosts.add", "hosts.remove", "connectors.set_token"})
+            QVERIFY2(isAdminMethod(m), m);
+        QVERIFY(!isAdminMethod("repos.save"));
+        QVERIFY(!isAdminMethod("connectors.list"));
+        QVERIFY(!isAdminMethod("approvals.decide"));
+    }
+};
+
+QTEST_APPLESS_MAIN(TstWire)
+#include "tst_wire.moc"

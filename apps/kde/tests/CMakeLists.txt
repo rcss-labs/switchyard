@@ -1,0 +1,17 @@
+function(sy_test name)
+    add_executable(${name} ${name}.cpp)
+    target_link_libraries(${name} PRIVATE ${ARGN} Qt6::Test)
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+endfunction()
+
+sy_test(tst_wire switchyard_client)
+sy_test(tst_client switchyard_client switchyard_testing)
+sy_test(tst_models switchyard_client)
+sy_test(tst_terminal switchyard_kde)
+sy_test(tst_controller switchyard_kde switchyard_testing)
+
+add_executable(tst_qml tst_qml.cpp)
+target_link_libraries(tst_qml PRIVATE switchyard_kde switchyard_testing switchyard_ui switchyard_uiplugin Qt6::Test Qt6::QuickWidgets Qt6::QuickControls2 Qt6::Widgets)
+add_test(NAME tst_qml COMMAND tst_qml)
+set_tests_properties(tst_qml PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 300)

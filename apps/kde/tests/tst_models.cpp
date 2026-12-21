@@ -1,0 +1,158 @@
+#include <QAbstractItemModelTester>
+#include <QSignalSpy>
+#include <QtTest>
+
+#include "models/listmodels.h"
+
+using namespace sy;
+
+static Session agent(const QString &id, SessionState state, int minute, const QString &name = {})
+{
+    Session s;
+    s.id = id;
+    s.name = name.isEmpty() ? id : name;
+    s.state = state;
+    s.host = "local";
+    s.createdAt = QDateTime(QDate(2026, 5, 1), QTime(10, minute), QTimeZone::UTC);
+    return s;
+}
+static QStringList ids(QAbstractItemModel *m, const QByteArray &role = "agentId")
+{
+    QStringList out;
+    const int r = m->roleNames().key(role);
+    for (int i = 0; i < m->rowCount(); ++i) out << m->index(i, 0).data(r).toString();
+    return out;
+}
+
+class TstModels : public QObject {
+    Q_OBJECT
+private slots:
+    void agentsAreGroupedWaitingRunningReviewDoneAndNewestFirst()
+    {
+        AgentModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setAll({agent("d", SessionState::Done, 1), agent("r1", SessionState::Running, 2),
+                      agent("w", SessionState::WaitingOnMe, 3), agent("rv", SessionState::Review, 4),
+                      agent("r2", SessionState::Running, 5)});
+        QCOMPARE(ids(&model), QStringList({"w", "r2", "r1", "rv", "d"}));
+        const int group = model.roleNames().key("group");
+        QCOMPARE(model.index(0, 0).data(group).toString(), QString("Waiting on me"));
+        QCOMPARE(model.index(4, 0).data(group).toString(), QString("Done"));
+    }
+
+    void preparingPlanningAndFailedCountAsRunning()
+    {
+        AgentModel model;
+        model.setAll({agent("a", SessionState::Preparing, 1), agent("b", SessionState::Planning, 2), agent("c", SessionState::Failed, 3)});
+        const int group = model.roleNames().key("group");
+        for (int i = 0; i < 3; ++i) QCOMPARE(model.index(i, 0).data(group).toString(), QString("Running"));
+    }
+
+    void upsertMovesAnAgentBetweenGroupsWithoutDuplicating()
+    {
+        AgentModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setAll({agent("a", SessionState::Running, 1), agent("b", SessionState::Running, 2)});
+        model.upsert(agent("a", SessionState::WaitingOnMe, 1));
+        QCOMPARE(ids(&model), QStringList({"a", "b"}));
+        QCOMPARE(model.waitingCount(), 1);
+        model.upsert(agent("b", SessionState::Running, 2, "renamed"));
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.find("b")->name, QString("renamed"));
+    }
+
+    void upsertReportsDataChangedWhenTheRowStaysPut()
+    {
+        AgentModel model;
+        model.setAll({agent("a", SessionState::Running, 1)});
+        QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
+        QSignalSpy moved(&model, &QAbstractItemModel::rowsMoved);
+        model.upsert(agent("a", SessionState::Running, 1, "x"));
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(moved.count(), 0);
+    }
+
+    void removeDropsTheAgentAndIgnoresUnknownIds()
+    {
+        AgentModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setAll({agent("a", SessionState::Running, 1)});
+        QVERIFY(!model.remove("nope"));
+        QVERIFY(model.remove("a"));
+        QCOMPARE(model.rowCount(), 0);
+    }
+
+    void searchFiltersByNameBranchAndHost()
+    {
+        AgentModel model;
+        auto a = agent("a", SessionState::Running, 1, "Migrate DocDB");
+        a.branch = "DO-4631-dev-mongo";
+        auto b = agent("b", SessionState::Running, 2, "Scratch idea");
+        b.host = "debian-box";
+        model.setAll({a, b});
+        ListFilterModel filter;
+        filter.setSourceModel(&model);
+        filter.setSearchRoles({"name", "branch", "host"});
+        filter.setSearchText("docdb");
+        QCOMPARE(ids(&filter), QStringList({"a"}));
+        filter.setSearchText("debian");
+        QCOMPARE(ids(&filter), QStringList({"b"}));
+        filter.setSearchText("");
+        QCOMPARE(filter.rowCount(), 2);
+    }
+
+    void inboxFiltersBySourceAndHidesDismissed()
+    {
+        InboxModel inbox;
+        QAbstractItemModelTester tester(&inbox);
+        SourceItem j; j.id = "j"; j.source = SourceKind::Jira; j.title = "Jira one"; j.updatedAt = QDateTime::currentDateTimeUtc();
+        SourceItem g; g.id = "g"; g.source = SourceKind::Github; g.title = "PR review"; g.updatedAt = j.updatedAt.addSecs(-5);
+        SourceItem d = g; d.id = "d"; d.dismissed = true; d.updatedAt = j.updatedAt.addSecs(-9);
+        inbox.setAll({d, g, j});
+        QCOMPARE(inbox.unseenCount(), 2); // dismissed items do not count
+        ListFilterModel filter;
+        filter.setSourceModel(&inbox);
+        filter.setFilters({{"dismissed", false}});
+        QCOMPARE(ids(&filter, "itemId"), QStringList({"j", "g"}));
+        filter.setFilters({{"dismissed", false}, {"source", "github"}});
+        QCOMPARE(ids(&filter, "itemId"), QStringList({"g"}));
+        inbox.upsert([&] { auto s = g; s.seen = true; return s; }());
+        QCOMPARE(inbox.unseenCount(), 1);
+    }
+
+    void approvalsKeepPendingFirstAndFilterBySession()
+    {
+        ApprovalModel model;
+        QAbstractItemModelTester tester(&model);
+        Approval a1; a1.id = "a1"; a1.sessionId = "s1"; a1.requestedAt = QDateTime(QDate(2026, 5, 1), QTime(10, 0), QTimeZone::UTC);
+        Approval a2 = a1; a2.id = "a2"; a2.sessionId = "s2"; a2.requestedAt = a1.requestedAt.addSecs(60);
+        Approval a3 = a1; a3.id = "a3"; a3.decision = ApprovalDecision::Once; a3.requestedAt = a1.requestedAt.addSecs(120);
+        model.setAll({a1, a2, a3});
+        QCOMPARE(model.pendingCount(), 2);
+        QCOMPARE(ids(&model, "approvalId"), QStringList({"a2", "a1", "a3"}));
+        ListFilterModel filter;
+        filter.setSourceModel(&model);
+        filter.setFilters({{"sessionId", "s1"}});
+        QCOMPARE(ids(&filter, "approvalId"), QStringList({"a1", "a3"}));
+        a2.decision = ApprovalDecision::Deny;
+        model.upsert(a2);
+        QCOMPARE(model.pendingCount(), 1);
+        QCOMPARE(model.pendingFor("s2").size(), 0);
+        QCOMPARE(model.pendingFor("s1").size(), 1);
+    }
+
+    void hostsAreKeyedByName()
+    {
+        HostModel model;
+        QAbstractItemModelTester tester(&model);
+        Host h; h.name = "debian"; h.status = HostStatus::Connecting;
+        model.setAll({h});
+        h.status = HostStatus::Connected;
+        model.upsert(h);
+        QCOMPARE(model.rowCount(), 1);
+        QCOMPARE(model.index(0, 0).data(model.roleNames().key("status")).toString(), QString("connected"));
+    }
+};
+
+QTEST_MAIN(TstModels)
+#include "tst_models.moc"
