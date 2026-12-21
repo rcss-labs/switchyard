@@ -1,0 +1,651 @@
+//! Command definitions and their implementations.
+
+use crate::client::{self, CallError};
+use crate::{hook, paths};
+use clap::{Args, Parser, Subcommand};
+use serde_json::{json, Value};
+use std::io::{IsTerminal, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::time::Duration;
+use switchyard_proto::{
+    method, AgentKind, AnsweredFrom, ApprovalDecision, CreateSession, DecideApproval, Session,
+    WorkspaceRequest,
+};
+
+pub const EXIT_FAILURE: i32 = 1;
+pub const EXIT_UNREACHABLE: i32 = 3;
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_RESPONSE: usize = 32 << 20;
+
+#[derive(Parser)]
+#[command(
+    name = "yard",
+    version,
+    about = "Command line for Switchyard Core",
+    long_about = "Command line for Switchyard Core.\n\nTalks to Core over its Unix socket: $SWITCHYARD_SOCKET, else the platform default.\nExit codes: 0 success, 1 failure, 2 usage error, 3 Core unreachable."
+)]
+pub struct Cli {
+    /// Core socket path (default: $SWITCHYARD_SOCKET or the platform default)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub socket: Option<PathBuf>,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// Attach this terminal to an agent's tmux session (locally or through the SSH link)
+    Attach {
+        /// Session id
+        session: String,
+    },
+    /// Start a new agent session
+    New(NewArgs),
+    /// List sessions
+    List {
+        /// Print the raw JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Approve a pending action
+    Approve(ApproveArgs),
+    /// Deny a pending action
+    Deny {
+        /// Approval id
+        approval: String,
+        /// Note sent back to the agent
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Manage remote hosts
+    #[command(subcommand)]
+    Host(HostCommand),
+    /// Entry points called by agent CLIs
+    #[command(subcommand)]
+    Hook(HookCommand),
+    /// Credential helpers called by tools in an agent's environment
+    #[command(subcommand)]
+    Creds(CredsCommand),
+}
+
+#[derive(Args)]
+pub struct NewArgs {
+    /// Session name
+    #[arg(long)]
+    pub name: Option<String>,
+    /// New git worktree of this repository
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["folder", "scratch"])]
+    pub repo: Option<String>,
+    /// Branch for the worktree (default: derived from the name)
+    #[arg(long, requires = "repo")]
+    pub branch: Option<String>,
+    /// Base branch for the worktree
+    #[arg(long, requires = "repo")]
+    pub base: Option<String>,
+    /// Run in an existing folder as it is, with no worktree
+    #[arg(long, value_name = "PATH", conflicts_with = "scratch")]
+    pub folder: Option<String>,
+    /// Empty scratch folder (the default when no workspace is given)
+    #[arg(long)]
+    pub scratch: bool,
+    /// Agent: claude or codex
+    #[arg(long, value_parser = parse_agent)]
+    pub agent: Option<AgentKind>,
+    /// Policy profile name
+    #[arg(long)]
+    pub policy: Option<String>,
+    /// Remote host name (default: local)
+    #[arg(long)]
+    pub host: Option<String>,
+    /// First prompt for the agent
+    #[arg(long)]
+    pub prompt: Option<String>,
+    /// Ask the agent for a plan first
+    #[arg(long, conflicts_with = "no_plan_first")]
+    pub plan_first: bool,
+    /// Skip the plan step
+    #[arg(long)]
+    pub no_plan_first: bool,
+    /// Work on this inbox item
+    #[arg(long, value_name = "ID")]
+    pub source_item: Option<String>,
+    /// Print the raw JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+fn parse_agent(s: &str) -> Result<AgentKind, String> {
+    match s {
+        "claude" => Ok(AgentKind::Claude),
+        "codex" => Ok(AgentKind::Codex),
+        _ => Err("expected claude or codex".into()),
+    }
+}
+
+#[derive(Args)]
+pub struct ApproveArgs {
+    /// Approval id
+    pub approval: String,
+    /// Allow for the rest of this agent's session
+    #[arg(long, conflicts_with = "always")]
+    pub for_session: bool,
+    /// Add an allow rule to the policy profile (asks for confirmation and admin unlock)
+    #[arg(long)]
+    pub always: bool,
+    /// Note recorded with the decision
+    #[arg(long)]
+    pub note: Option<String>,
+}
+
+#[derive(Subcommand)]
+pub enum HostCommand {
+    /// Register a remote host (needs admin unlock)
+    Add {
+        /// Short name: lowercase letters, digits, hyphens
+        name: String,
+        /// ssh destination, for example user@host
+        ssh_target: String,
+    },
+    /// List remote hosts
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a remote host (needs admin unlock)
+    Remove { name: String },
+}
+
+#[derive(Subcommand)]
+pub enum HookCommand {
+    /// PreToolUse hook: reads the CLI's hook JSON on stdin, prints its decision.
+    /// Denies if Core is unreachable, slow or returns garbage.
+    Check {
+        /// Switchyard session id (default: $SWITCHYARD_SESSION_ID)
+        #[arg(long)]
+        session: Option<String>,
+        /// Seconds to wait for Core before denying (1 to 60)
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=60))]
+        timeout_secs: u64,
+    },
+    /// Report an agent event (Stop, PostToolUse, ...) with the CLI's JSON on stdin. Never fails the agent.
+    Event {
+        /// Event name; default: hook_event_name from stdin
+        event: Option<String>,
+        #[arg(long)]
+        session: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum CredsCommand {
+    /// AWS credential_process: prints only the credentials JSON on stdout
+    Aws {
+        /// Switchyard session id (default: $SWITCHYARD_SESSION_ID)
+        #[arg(long)]
+        session: Option<String>,
+        /// Credential binding name
+        #[arg(long)]
+        binding: String,
+    },
+    /// git credential helper: reads key=value lines on stdin
+    Git {
+        /// get, store or erase
+        operation: String,
+        #[arg(long)]
+        session: Option<String>,
+    },
+}
+
+/// A failed command: message for stderr plus exit code.
+#[derive(Debug)]
+pub struct Failure {
+    pub message: String,
+    pub code: i32,
+}
+
+impl Failure {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            code: EXIT_FAILURE,
+        }
+    }
+}
+
+impl From<CallError> for Failure {
+    fn from(e: CallError) -> Self {
+        let code = if matches!(e, CallError::Unreachable(_) | CallError::Timeout) {
+            EXIT_UNREACHABLE
+        } else {
+            EXIT_FAILURE
+        };
+        Failure {
+            message: e.to_string(),
+            code,
+        }
+    }
+}
+
+struct Ctx {
+    socket: PathBuf,
+}
+
+impl Ctx {
+    fn call(&self, method: &str, params: Value) -> Result<Value, Failure> {
+        Ok(client::call(
+            &self.socket,
+            method,
+            params,
+            DEFAULT_TIMEOUT,
+            MAX_RESPONSE,
+        )?)
+    }
+
+    fn admin_token(&self) -> Result<String, Failure> {
+        let result = self.call(method::ADMIN_UNLOCK, Value::Null)?;
+        result
+            .get("admin_token")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| Failure::new("Core returned no admin token"))
+    }
+}
+
+fn require_session(flag: Option<String>) -> Result<String, Failure> {
+    paths::session_id(flag)
+        .ok_or_else(|| Failure::new("no session id: pass --session or set SWITCHYARD_SESSION_ID"))
+}
+
+/// Runs one command, writing normal output to `out`. `Hook check` handles its own failures.
+pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
+    let Some(socket) = paths::socket_path(cli.socket.clone()) else {
+        // Hook check must still produce a decision.
+        if let Command::Hook(HookCommand::Check {
+            session,
+            timeout_secs,
+        }) = cli.command
+        {
+            return hook_check(None, session, timeout_secs, out);
+        }
+        return Err(Failure::new(
+            "cannot locate the Core socket: set SWITCHYARD_SOCKET",
+        ));
+    };
+    let ctx = Ctx { socket };
+    match cli.command {
+        Command::Attach { session } => attach(&ctx, &session),
+        Command::New(args) => new_session(&ctx, args, out),
+        Command::List { json } => list(&ctx, json, out),
+        Command::Approve(args) => approve(&ctx, args, out),
+        Command::Deny { approval, note } => {
+            decide(&ctx, &approval, ApprovalDecision::Deny, note, None, out)
+        }
+        Command::Host(h) => host(&ctx, h, out),
+        Command::Hook(HookCommand::Check {
+            session,
+            timeout_secs,
+        }) => hook_check(Some(ctx.socket), session, timeout_secs, out),
+        Command::Hook(HookCommand::Event { event, session }) => hook_event(&ctx, event, session),
+        Command::Creds(CredsCommand::Aws { session, binding }) => {
+            creds_aws(&ctx, session, binding, out)
+        }
+        Command::Creds(CredsCommand::Git { operation, session }) => {
+            creds_git(&ctx, operation, session, out)
+        }
+    }
+}
+
+fn io_failure(e: std::io::Error) -> Failure {
+    Failure::new(format!("write failed: {e}"))
+}
+
+/// Extracts and validates the argv from `sessions.attach_command`.
+pub fn attach_argv(result: &Value) -> Result<Vec<String>, Failure> {
+    let argv: Vec<String> = result
+        .get("argv")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let declared = result
+        .get("argv")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    if argv.is_empty()
+        || argv.len() != declared
+        || argv[0].is_empty()
+        || argv.iter().any(|a| a.contains('\0'))
+    {
+        return Err(Failure::new("Core returned an invalid attach command"));
+    }
+    Ok(argv)
+}
+
+fn attach(ctx: &Ctx, session: &str) -> Result<(), Failure> {
+    let result = ctx.call(method::SESSIONS_ATTACH_COMMAND, json!({"id": session}))?;
+    let argv = attach_argv(&result)?;
+    // exec replaces this process; it only returns on failure.
+    let err = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
+    Err(Failure::new(format!("could not run {}: {err}", argv[0])))
+}
+
+fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Failure> {
+    let workspace = match (args.repo, args.folder) {
+        (Some(repo_path), _) => WorkspaceRequest::Worktree {
+            repo_path,
+            branch: args.branch,
+            base_branch: args.base,
+        },
+        (None, Some(path)) => WorkspaceRequest::Folder { path },
+        (None, None) => WorkspaceRequest::Scratch,
+    };
+    let request = CreateSession {
+        name: args.name,
+        workspace,
+        source_item_id: args.source_item,
+        agent: args.agent,
+        policy: args.policy,
+        host: args.host,
+        first_prompt: args.prompt,
+        plan_first: match (args.plan_first, args.no_plan_first) {
+            (true, _) => Some(true),
+            (_, true) => Some(false),
+            _ => None,
+        },
+        overrides: Default::default(),
+    };
+    let result = ctx.call(
+        method::SESSIONS_CREATE,
+        serde_json::to_value(&request).unwrap_or(Value::Null),
+    )?;
+    if args.json {
+        return writeln!(out, "{result}").map_err(io_failure);
+    }
+    let session: Session = serde_json::from_value(result)
+        .map_err(|e| Failure::new(format!("unexpected session: {e}")))?;
+    writeln!(
+        out,
+        "{}  {}  {}",
+        session.id,
+        state_name(&session),
+        session.name
+    )
+    .map_err(io_failure)
+}
+
+fn state_name(s: &Session) -> String {
+    serde_json::to_value(s.state)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn list(ctx: &Ctx, as_json: bool, out: &mut dyn Write) -> Result<(), Failure> {
+    let result = ctx.call(method::SESSIONS_LIST, Value::Null)?;
+    if as_json {
+        return writeln!(out, "{result}").map_err(io_failure);
+    }
+    let sessions: Vec<Session> = serde_json::from_value(result)
+        .map_err(|e| Failure::new(format!("unexpected session list: {e}")))?;
+    writeln!(
+        out,
+        "{:<38} {:<22} {:<13} {:<10} NAME",
+        "ID", "STATE", "HOST", "AGENT"
+    )
+    .map_err(io_failure)?;
+    for s in sessions {
+        let agent = serde_json::to_value(s.agent)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        writeln!(
+            out,
+            "{:<38} {:<22} {:<13} {:<10} {}",
+            s.id,
+            state_name(&s),
+            s.host,
+            agent,
+            s.name
+        )
+        .map_err(io_failure)?;
+    }
+    Ok(())
+}
+
+fn approve(ctx: &Ctx, args: ApproveArgs, out: &mut dyn Write) -> Result<(), Failure> {
+    let (decision, token) = if args.always {
+        confirm_always()?;
+        (ApprovalDecision::Always, Some(ctx.admin_token()?))
+    } else if args.for_session {
+        (ApprovalDecision::Session, None)
+    } else {
+        (ApprovalDecision::Once, None)
+    };
+    decide(ctx, &args.approval, decision, args.note, token, out)
+}
+
+/// `--always` changes a policy, so a person must confirm at a terminal.
+fn confirm_always() -> Result<(), Failure> {
+    if !std::io::stdin().is_terminal() {
+        return Err(Failure::new(
+            "--always needs an interactive terminal for confirmation",
+        ));
+    }
+    eprint!("This adds a permanent allow rule to the policy profile. Type 'always' to confirm: ");
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .map_err(|e| Failure::new(e.to_string()))?;
+    if answer.trim() != "always" {
+        return Err(Failure::new("not confirmed"));
+    }
+    Ok(())
+}
+
+fn decide(
+    ctx: &Ctx,
+    approval: &str,
+    decision: ApprovalDecision,
+    note: Option<String>,
+    admin_token: Option<String>,
+    out: &mut dyn Write,
+) -> Result<(), Failure> {
+    let request = DecideApproval {
+        id: approval.to_string(),
+        decision,
+        answered_from: AnsweredFrom::Terminal,
+        note,
+        admin_token,
+    };
+    ctx.call(
+        method::APPROVALS_DECIDE,
+        serde_json::to_value(&request).unwrap_or(Value::Null),
+    )?;
+    let word = serde_json::to_value(decision)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    writeln!(out, "{approval}: {word}").map_err(io_failure)
+}
+
+fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Failure> {
+    match command {
+        HostCommand::Add { name, ssh_target } => {
+            let token = ctx.admin_token()?;
+            let host = ctx.call(
+                method::HOSTS_ADD,
+                json!({"name": name, "ssh_target": ssh_target, "admin_token": token}),
+            )?;
+            writeln!(
+                out,
+                "added {}",
+                host.get("name").and_then(Value::as_str).unwrap_or(&name)
+            )
+            .map_err(io_failure)
+        }
+        HostCommand::List { json } => {
+            let hosts = ctx.call(method::HOSTS_LIST, Value::Null)?;
+            if json {
+                return writeln!(out, "{hosts}").map_err(io_failure);
+            }
+            writeln!(out, "{:<20} {:<14} TARGET", "NAME", "STATUS").map_err(io_failure)?;
+            for h in hosts.as_array().into_iter().flatten() {
+                let field = |k: &str| h.get(k).and_then(Value::as_str).unwrap_or("-").to_string();
+                writeln!(
+                    out,
+                    "{:<20} {:<14} {}",
+                    field("name"),
+                    field("status"),
+                    field("ssh_target")
+                )
+                .map_err(io_failure)?;
+            }
+            Ok(())
+        }
+        HostCommand::Remove { name } => {
+            let token = ctx.admin_token()?;
+            ctx.call(
+                method::HOSTS_REMOVE,
+                json!({"name": name, "admin_token": token}),
+            )?;
+            writeln!(out, "removed {name}").map_err(io_failure)
+        }
+    }
+}
+
+fn hook_check(
+    socket: Option<PathBuf>,
+    session: Option<String>,
+    timeout_secs: u64,
+    out: &mut dyn Write,
+) -> Result<(), Failure> {
+    let timeout = Duration::from_secs(timeout_secs);
+    let session = paths::session_id(session);
+    // The whole decision runs against one deadline, stdin included.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let stdin = hook::read_stdin_capped(std::io::stdin());
+        let _ = tx.send(hook::check(stdin, session, socket.as_deref(), timeout));
+    });
+    let decision = match rx.recv_timeout(timeout + Duration::from_secs(1)) {
+        Ok(v) => v,
+        Err(_) => hook::deny_output("hook check did not finish in time"),
+    };
+    // Exit 0 with the decision on stdout; Claude Code applies it. If stdout is gone there is no
+    // way to answer, so exit 2, which Claude Code treats as a block.
+    if let Err(e) = writeln!(out, "{decision}").and_then(|_| out.flush()) {
+        eprintln!("yard: cannot write the hook decision: {e}");
+        std::process::exit(2);
+    }
+    Ok(())
+}
+
+fn hook_event(ctx: &Ctx, event: Option<String>, session: Option<String>) -> Result<(), Failure> {
+    // Event reporting is best effort and must never fail or slow the agent.
+    let report = || -> Result<(), String> {
+        let session_id = paths::session_id(session).ok_or("no session id")?;
+        let bytes = hook::read_stdin_capped(std::io::stdin())?;
+        let payload: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        let event = event
+            .or_else(|| {
+                payload
+                    .get("hook_event_name")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .filter(|e| !e.is_empty())
+            .ok_or("no event name")?;
+        let params = json!({"session_id": session_id, "event": event, "payload": payload});
+        client::call(
+            &ctx.socket,
+            method::HOOK_EVENT,
+            params,
+            Duration::from_secs(5),
+            1 << 20,
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    };
+    if let Err(e) = report() {
+        eprintln!("yard: hook event not delivered: {e}");
+    }
+    Ok(())
+}
+
+const AWS_FIELDS: [&str; 5] = [
+    "Version",
+    "AccessKeyId",
+    "SecretAccessKey",
+    "SessionToken",
+    "Expiration",
+];
+
+/// Keeps only the fields `credential_process` defines and checks the required ones are there.
+pub fn aws_credential_output(result: &Value) -> Result<Value, Failure> {
+    let obj = result
+        .as_object()
+        .ok_or_else(|| Failure::new("Core returned no credentials"))?;
+    let text = |k: &str| {
+        obj.get(k)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    };
+    if obj.get("Version").and_then(Value::as_u64) != Some(1)
+        || !text("AccessKeyId")
+        || !text("SecretAccessKey")
+    {
+        return Err(Failure::new("Core returned malformed credentials"));
+    }
+    let filtered: serde_json::Map<String, Value> = obj
+        .iter()
+        .filter(|(k, _)| AWS_FIELDS.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    Ok(Value::Object(filtered))
+}
+
+fn creds_aws(
+    ctx: &Ctx,
+    session: Option<String>,
+    binding: String,
+    out: &mut dyn Write,
+) -> Result<(), Failure> {
+    let session_id = require_session(session)?;
+    let result = ctx.call(
+        method::CREDS_AWS,
+        json!({"session_id": session_id, "binding": binding}),
+    )?;
+    let credentials = aws_credential_output(&result)?;
+    // Nothing but the JSON on stdout.
+    writeln!(out, "{credentials}").map_err(io_failure)
+}
+
+fn creds_git(
+    ctx: &Ctx,
+    operation: String,
+    session: Option<String>,
+    out: &mut dyn Write,
+) -> Result<(), Failure> {
+    if !matches!(operation.as_str(), "get" | "store" | "erase") {
+        return Err(Failure::new("operation must be get, store or erase"));
+    }
+    let session_id = require_session(session)?;
+    let mut input = Vec::new();
+    std::io::stdin()
+        .take(64 << 10)
+        .read_to_end(&mut input)
+        .map_err(|e| Failure::new(format!("could not read stdin: {e}")))?;
+    let input =
+        String::from_utf8(input).map_err(|_| Failure::new("credential input is not UTF-8"))?;
+    let result = ctx.call(
+        method::CREDS_GIT,
+        json!({"session_id": session_id, "operation": operation, "input": input}),
+    )?;
+    let output = result.get("output").and_then(Value::as_str).unwrap_or("");
+    write!(out, "{output}").map_err(io_failure)
+}
