@@ -1200,6 +1200,266 @@ fn strictest_result_wins() {
 
 // ---------- generated configuration ----------
 
+fn sandbox_paths(platform: SandboxPlatform) -> SandboxPaths {
+    SandboxPaths::new(
+        PathBuf::from("/Users/u/Library/Application Support/Switchyard"),
+        PathBuf::from("/Users/u/Library/Application Support/Switchyard/core.sock"),
+        PathBuf::from("/private/tmp/sw/agent-s1.sock"),
+    )
+    .with_git_common_dir(PathBuf::from("/Users/u/repo/.git"))
+    .with_platform(platform)
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap_or_else(|| panic!("not an array: {v}"))
+        .iter()
+        .map(|x| x.as_str().unwrap().to_string())
+        .collect()
+}
+
+fn sandbox_of(
+    platform: SandboxPlatform,
+    profile: &switchyard_proto::model::PolicyProfile,
+) -> Value {
+    claude_settings(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        profile,
+        &sandbox_paths(platform),
+        true,
+    )["sandbox"]
+        .clone()
+}
+
+#[test]
+fn claude_sandbox_is_on_and_leaves_the_hook_in_charge() {
+    let sb = sandbox_of(SandboxPlatform::MacOs, &balanced_profile());
+    assert_eq!(sb["enabled"], true);
+    assert_eq!(sb["failIfUnavailable"], true);
+    assert_eq!(sb["allowUnsandboxedCommands"], false);
+    assert_eq!(sb["autoAllowBashIfSandboxed"], false);
+    assert_eq!(
+        sb["excludedCommands"],
+        json!([]),
+        "nothing may run unsandboxed"
+    );
+}
+
+#[test]
+fn claude_sandbox_hides_credentials_core_and_container_sockets() {
+    for platform in [SandboxPlatform::MacOs, SandboxPlatform::Linux] {
+        let sb = sandbox_of(platform, &balanced_profile());
+        let deny_read = strings(&sb["filesystem"]["denyRead"]);
+        for hidden in [
+            "~/.aws",
+            "~/.ssh",
+            "~/.config/op",
+            "~/.config/gh",
+            "~/.netrc",
+            "~/.git-credentials",
+            "~/.codex/auth.json",
+            "~/.claude/.credentials.json",
+            "~/Library/Keychains",
+            "/Users/u/Library/Application Support/Switchyard",
+            "/Users/u/Library/Application Support/Switchyard/core.sock",
+            "/var/run/docker.sock",
+            "/run/docker.sock",
+            "/w/ws/.env",
+        ] {
+            assert!(
+                deny_read.iter().any(|d| d == hidden),
+                "{platform:?}: {hidden} not in {deny_read:?}"
+            );
+        }
+        // the session's own socket stays reachable even if it lives under a denied directory
+        let allow_read = strings(&sb["filesystem"]["allowRead"]);
+        assert_eq!(allow_read, vec!["/private/tmp/sw/agent-s1.sock"]);
+        assert!(!deny_read
+            .iter()
+            .any(|d| d == "/private/tmp/sw/agent-s1.sock"));
+    }
+}
+
+#[test]
+fn claude_sandbox_protects_guardrail_files_and_git_hooks() {
+    let sb = sandbox_of(SandboxPlatform::MacOs, &balanced_profile());
+    let deny_write = strings(&sb["filesystem"]["denyWrite"]);
+    for guarded in [
+        "/w/ws/.claude",
+        "/w/ws/.codex",
+        "/w/ws/.switchyard",
+        "~/.claude",
+        "~/.codex",
+        "/Users/u/repo/.git/hooks",
+        "/Users/u/repo/.git/config",
+        "/Users/u/repo/.git/config.worktree",
+        "/w/ws/.git",
+    ] {
+        assert!(
+            deny_write.iter().any(|d| d == guarded),
+            "{guarded} not in {deny_write:?}"
+        );
+    }
+    // a worktree commits into the main repository: objects, refs, logs and its own admin dir
+    let allow_write = strings(&sb["filesystem"]["allowWrite"]);
+    for needed in ["objects", "refs", "logs", "worktrees"] {
+        let path = format!("/Users/u/repo/.git/{needed}");
+        assert!(allow_write.contains(&path), "{path} not in {allow_write:?}");
+    }
+    for forbidden in [
+        "/Users/u/repo/.git",
+        "/Users/u/repo/.git/hooks",
+        "/Users/u/repo/.git/config",
+        "~",
+        "/",
+    ] {
+        assert!(
+            !allow_write.iter().any(|a| a == forbidden),
+            "{forbidden} must not be writable"
+        );
+    }
+}
+
+#[test]
+fn claude_sandbox_unix_sockets_differ_by_platform() {
+    let mac = sandbox_of(SandboxPlatform::MacOs, &balanced_profile());
+    assert_eq!(
+        mac["network"]["allowUnixSockets"],
+        json!(["/private/tmp/sw/agent-s1.sock"])
+    );
+    assert!(mac["network"].get("allowAllUnixSockets").is_none());
+    let linux = sandbox_of(SandboxPlatform::Linux, &balanced_profile());
+    assert_eq!(linux["network"]["allowAllUnixSockets"], true);
+    assert!(linux["network"].get("allowUnixSockets").is_none());
+}
+
+#[test]
+fn claude_sandbox_network_follows_the_profile() {
+    let mut profile = balanced_profile();
+    let sb = sandbox_of(SandboxPlatform::MacOs, &profile);
+    let domains = strings(&sb["network"]["allowedDomains"]);
+    for d in &profile.network_allowlist {
+        assert!(domains.contains(d), "{d}");
+    }
+    // unknown hosts prompt rather than fail unless the profile blocks the capability
+    assert!(sb["network"].get("strictAllowlist").is_none());
+    profile.rules.insert(
+        C::NetworkOutsideAllowlist,
+        switchyard_proto::model::CapabilityRule {
+            mode: M::Block,
+            approvable: false,
+        },
+    );
+    let sb = sandbox_of(SandboxPlatform::MacOs, &profile);
+    assert_eq!(sb["network"]["strictAllowlist"], true);
+}
+
+#[test]
+fn claude_sandbox_tls_workaround_is_macos_only_and_never_excludes_commands() {
+    let mac = sandbox_of(SandboxPlatform::MacOs, &balanced_profile());
+    assert_eq!(mac["enableWeakerNetworkIsolation"], true);
+    assert_eq!(mac["excludedCommands"], json!([]));
+    let linux = sandbox_of(SandboxPlatform::Linux, &balanced_profile());
+    assert!(linux.get("enableWeakerNetworkIsolation").is_none());
+}
+
+#[test]
+fn claude_sandbox_can_be_switched_off_with_one_parameter() {
+    let s = claude_settings(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        &sandbox_paths(SandboxPlatform::MacOs),
+        false,
+    );
+    assert!(s.get("sandbox").is_none());
+    assert_eq!(
+        s["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"],
+        "block"
+    );
+    // the permission rules protecting the same paths remain
+    let deny = strings(&s["permissions"]["deny"]);
+    assert!(deny
+        .iter()
+        .any(|d| d == "Read(//Users/u/Library/Application Support/Switchyard/**)"));
+}
+
+#[test]
+fn codex_config_reaches_the_same_bar() {
+    let launch = codex_config(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        Path::new("/Users/u"),
+        &sandbox_paths(SandboxPlatform::MacOs),
+    );
+    let toml = &launch.config_toml;
+    for line in [
+        "\"/Users/u/Library/Application Support/Switchyard\" = \"deny\"",
+        "\"/Users/u/Library/Application Support/Switchyard/core.sock\" = \"deny\"",
+        "\"/var/run/docker.sock\" = \"deny\"",
+        "\"/Users/u/repo/.git/objects\" = \"write\"",
+        "\"/Users/u/repo/.git/refs\" = \"write\"",
+        "\"/Users/u/repo/.git/worktrees\" = \"write\"",
+        "\"/Users/u/repo/.git/hooks\" = \"read\"",
+        "\"/Users/u/repo/.git/config\" = \"read\"",
+        "\"/private/tmp/sw/agent-s1.sock\" = \"write\"",
+    ] {
+        assert!(toml.contains(line), "missing {line}\n{toml}");
+    }
+    // the agent socket entry must come after the deny of the directory it may live in
+    let deny = toml.find("Switchyard\" = \"deny\"").unwrap();
+    let allow = toml.find("agent-s1.sock\" = \"write\"").unwrap();
+    assert!(deny < allow);
+}
+
+#[test]
+fn git_common_dir_finds_the_main_repository_of_a_worktree() {
+    let f = fixture();
+    let main = git_common_dir(&f.ws).expect("a git workspace");
+    assert_eq!(
+        main.canonicalize().unwrap(),
+        f.ws.join(".git").canonicalize().unwrap()
+    );
+    assert!(git_common_dir(&f.outside).is_none());
+}
+
+#[test]
+fn rm_of_the_git_directory_asks_and_loops_over_workspace_globs_are_fine() {
+    let f = fixture();
+    for cmd in [
+        "rm -rf .git",
+        "rm -r .git",
+        "rm -rf ./.git",
+        "mv .git /tmp/x",
+        "rm -rf .git/objects",
+    ] {
+        let (m, _, r) = bash(&f, cmd);
+        assert!(m != M::Allow, "`{cmd}` must not be allowed ({r})");
+    }
+    expect(&f, "rm -rf .git", M::Ask);
+    for cmd in [
+        "for f in *.md; do echo $f; done",
+        "for f in *.md; do wc -l \"$f\"; done",
+        "for f in docs/*.md; do cat \"$f\" | head -1; done",
+        "for f in *.rs; do rustfmt --check \"$f\"; done",
+        "while read -r l; do echo \"$l\"; done < README.md",
+    ] {
+        expect(&f, cmd, M::Allow);
+    }
+    // still caught when the loop variable reaches outside
+    expect(&f, "for f in /etc/*; do cat \"$f\"; done", M::Ask);
+    expect(
+        &f,
+        "for f in *.md; do cat ~/.aws/credentials; done",
+        M::Block,
+    );
+}
+
 #[test]
 fn claude_settings_cover_all_tools_and_fail_closed() {
     let s = claude_settings(
@@ -1207,6 +1467,8 @@ fn claude_settings_cover_all_tools_and_fail_closed() {
         "s1",
         Path::new("/w/ws"),
         &balanced_profile(),
+        &sandbox_paths(SandboxPlatform::MacOs),
+        true,
     );
     let pre = &s["hooks"]["PreToolUse"];
     assert_eq!(pre.as_array().unwrap().len(), 1);
@@ -1327,6 +1589,7 @@ fn codex_config_confines_the_agent() {
         Path::new("/w/ws"),
         &balanced_profile(),
         Path::new("/Users/u"),
+        &sandbox_paths(SandboxPlatform::MacOs),
     );
     let toml = &launch.config_toml;
     assert_eq!(launch.profile_name, "switchyard-s1");

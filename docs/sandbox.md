@@ -1,0 +1,103 @@
+# Agent sandbox
+
+Switchyard layers three controls around an agent. The PreToolUse hook (`yard hook check`) decides
+what may run. The OS sandbox bounds what an allowed command can reach, which covers scripts the
+agent writes and then runs. Permission deny rules cover the file tools, which run outside the
+sandbox.
+
+`claude_settings(.., paths, sandbox)` emits a `sandbox` block unless `sandbox` is false. That
+parameter is the single escape hatch and is independent of the policy profile. Keys are checked
+against the Claude Code sandbox docs (sandbox-setup, sandbox-reference, sandbox-troubleshooting,
+settings-reference).
+
+## What the generated settings do
+
+| Key | Value | Why |
+| --- | --- | --- |
+| `enabled`, `failIfUnavailable` | true | A session never silently runs unsandboxed. |
+| `allowUnsandboxedCommands` | false | No "retry outside the sandbox" escape. |
+| `autoAllowBashIfSandboxed` | false | The hook stays in charge of approval. |
+| `excludedCommands` | `[]` | Excluded commands run with no limits. Never list `gh`, `terraform`, `git`, `docker` or any other command that can run arbitrary code. |
+| `filesystem.denyRead` | credential paths, Core data dir, Core main socket, `.env` files, container sockets | Hidden from sandboxed commands. |
+| `filesystem.allowRead` | this session's agent socket | Re-opens it if it lives under the hidden data dir. |
+| `filesystem.allowWrite` | the shared `.git`'s `objects`, `refs`, `logs`, `worktrees` | A worktree commits into the main repository. |
+| `filesystem.denyWrite` | `.claude`, `.codex`, `.switchyard`, `~/.claude`, `~/.codex`, shared `.git`'s `hooks`, `config`, `config.worktree`, `modules`, and a worktree's `.git` file | Hooks and configuration run code outside the sandbox later. |
+| `network.allowedDomains` | the profile allowlist plus `*.amazonaws.com` | Unknown hosts prompt by default. |
+| `network.strictAllowlist` | true only when the profile blocks `network_outside_allowlist` | Otherwise unknown hosts ask rather than fail. |
+
+Not covered by `allowWrite`: `packed-refs` (written by `git gc`, `git branch -d`). Those commands
+fail in the sandbox; run them yourself.
+
+`permissions.deny` repeats the Read rules for the credential paths and Core's data directory and
+socket, because Read, Edit and Write run outside the sandbox.
+
+## Unix sockets
+
+Core gets a separate restricted socket per session (credentials and hook methods only). Its path is
+passed in as `SandboxPaths::agent_socket`; keep it outside the data directory if you can.
+
+- **macOS:** `network.allowUnixSockets` lists exactly that path.
+- **Linux and WSL2:** the seccomp filter blocks `socket(AF_UNIX)`, and `allowUnixSockets` is
+  macOS-only. The block therefore sets `allowAllUnixSockets: true`, and the sockets that matter are
+  hidden with `denyRead`: Core's main socket and data dir, `/var/run/docker.sock`,
+  `/run/docker.sock`, `~/.docker/run/docker.sock`, `/run/podman/podman.sock`, Colima and Rancher
+  Desktop sockets. Not hidden: `SSH_AUTH_SOCK` and other sockets at paths Switchyard cannot know.
+  Hiding relies on bubblewrap masking denied paths; this has not been confirmed on a Linux host
+  and needs a live check (connect to the main socket from a sandboxed command, expect failure).
+
+## TLS for Go tools on macOS (`gh`, `terraform`)
+
+Go programs verify certificates through macOS's `trustd`, which the sandbox blocks by default.
+Two fixes exist; the choice is `enableWeakerNetworkIsolation: true` on macOS only.
+
+- `excludedCommands: ["gh *", "terraform *"]` removes the sandbox for those commands. Both can run
+  arbitrary code (`gh alias set --shell`, extensions, terraform `local-exec` and external
+  providers), so this would hand the agent an unsandboxed shell. Rejected.
+- `enableWeakerNetworkIsolation` keeps the sandbox but opens the `trustd` service. The cost is a
+  possible side channel for data leaving through that service. Accepted.
+
+## Linux prerequisites (packages)
+
+```bash
+sudo apt-get install bubblewrap socat
+```
+
+Ubuntu 24.04 and later restrict unprivileged user namespaces with AppArmor
+(`sysctl kernel.apparmor_restrict_unprivileged_userns` returns 1), which stops bubblewrap
+(`setting up uid map: Permission denied`). With `failIfUnavailable` the session then refuses to
+start, so the package should ship this profile:
+
+```bash
+sudo tee /etc/apparmor.d/bwrap > /dev/null <<'EOT'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+EOT
+sudo systemctl reload apparmor
+```
+
+The fallback is `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, which lifts the
+restriction for every program until reboot. Debian does not restrict user namespaces by default.
+Check with `/sandbox` in Claude Code, or `/status` ("Sandbox not running").
+
+## Codex
+
+The generated profile reaches the same bar with Codex's own filesystem table: credential paths,
+Core's data dir and main socket, and container sockets are `deny`. The agent socket is `write`
+and is listed after the data directory entry. The shared `.git`'s `objects`, `refs`, `logs` and
+`worktrees` are `write`; `hooks`, `config`, `config.worktree` and `modules` are `read`. Open point:
+if Codex lets a `deny` on a directory win over a `write` on a path inside it, keep the agent socket
+outside the data directory.
+
+## Known gaps
+
+- Hooks, local MCP servers and Claude's file tools run outside the sandbox; the hook and the deny
+  rules cover them.
+- A command that writes a script inside the workspace and the agent later asks to run it is
+  sandboxed when it runs, but code in the workspace that the user runs themselves is not.
+- Git writes in a worktree can move local refs (for example `refs/heads/main`); pushes are still
+  decided by the hook.
