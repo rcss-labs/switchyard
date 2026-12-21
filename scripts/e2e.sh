@@ -45,6 +45,7 @@ chmod 700 "$work/run"
 for var in $(env | sed -n 's/^\(AWS_[A-Za-z_]*\)=.*/\1/p'); do unset "$var"; done
 unset GITHUB_TOKEN GH_TOKEN JIRA_API_TOKEN SLACK_TOKEN
 export HOME="$work/home"
+export SWITCHYARD_SECRET_STORE=none
 export SWITCHYARD_SOCKET="$work/run/core.sock"
 export SWITCHYARD_DATA_DIR="$work/data"
 export SWITCHYARD_TMUX_SERVER="$tmux_server"
