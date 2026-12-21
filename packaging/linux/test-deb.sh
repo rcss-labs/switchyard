@@ -16,6 +16,7 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 package="$(realpath "$1")"
+name="$(dpkg-deb --field "$package" Package)"
 apt-get update -q
 apt-get install -y -q --no-install-recommends systemd "$package"
 
@@ -29,10 +30,12 @@ done
 test -f /usr/share/applications/com.rcsslabs.switchyard.desktop
 XDG_RUNTIME_DIR="$(mktemp -d)"
 export XDG_RUNTIME_DIR
+test -x /usr/lib/switchyard/runner/switchyard-runner-linux-amd64
+test -x /usr/lib/switchyard/runner/switchyard-runner-linux-arm64
 systemd-analyze --user verify /usr/lib/systemd/user/switchyard-core.service
 
-apt-get remove -y -q switchyard
-if [[ -e /usr/bin/switchyard-core || -e /usr/lib/systemd/user/switchyard-core.service ]]; then
+apt-get remove -y -q "$name"
+if [[ -e /usr/bin/switchyard-core || -e /usr/lib/systemd/user/switchyard-core.service || -e /usr/lib/switchyard ]]; then
     echo "test-deb.sh: files left behind after removal" >&2
     exit 1
 fi

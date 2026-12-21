@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Assembles switchyard_<version>_<arch>.deb from already built parts.
+# Assembles switchyard-<desktop>_<version>_<arch>.deb from already built parts.
 # To build everything from source, use build-deb-container.sh.
 
 set -euo pipefail
@@ -11,29 +11,34 @@ readonly script_dir repo_root
 
 usage() {
     cat <<'USAGE'
-Usage: build-deb.sh --bin-dir DIR --kde-root DIR --out-dir DIR [--version X.Y.Z]
+Usage: build-deb.sh --desktop gnome|kde --bin-dir DIR --runner-dir DIR --app-root DIR
+                    --out-dir DIR [--version X.Y.Z]
 
+  --desktop NAME   Which app the package contains
   --bin-dir DIR    Release binaries: switchyard-core and yard
-  --kde-root DIR   DESTDIR that the KDE app was installed into with cmake
+  --runner-dir DIR Output of packaging/build-runner.sh
+  --app-root DIR   DESTDIR that the app was installed into
   --out-dir DIR    Where to write the .deb
   --version X.Y.Z  Default: the workspace version in Cargo.toml
 
 Needs dpkg-dev on Debian or Ubuntu. Extra runtime dependencies come from
-apps/kde/runtime-depends.txt; library dependencies are computed.
+apps/<desktop>/runtime-depends.txt; library dependencies are computed.
 
 Exit codes: 0 success, 1 failure, 2 usage error, 3 missing input
 USAGE
 }
 
-bin_dir='' kde_root='' out_dir='' version=''
+desktop='' bin_dir='' runner_dir='' app_root='' out_dir='' version=''
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --help | -h) usage; exit 0 ;;
-        --bin-dir | --kde-root | --out-dir | --version)
+        --desktop | --bin-dir | --runner-dir | --app-root | --out-dir | --version)
             if [[ $# -lt 2 ]]; then usage >&2; exit 2; fi
             case "$1" in
+                --desktop) desktop=$2 ;;
                 --bin-dir) bin_dir=$2 ;;
-                --kde-root) kde_root=$2 ;;
+                --runner-dir) runner_dir=$2 ;;
+                --app-root) app_root=$2 ;;
                 --out-dir) out_dir=$2 ;;
                 --version) version=$2 ;;
             esac
@@ -42,11 +47,17 @@ while [[ $# -gt 0 ]]; do
         *) usage >&2; exit 2 ;;
     esac
 done
-if [[ -z $bin_dir || -z $kde_root || -z $out_dir ]]; then usage >&2; exit 2; fi
+case "$desktop" in
+    gnome) other=kde summary="GNOME" ;;
+    kde) other=gnome summary="KDE" ;;
+    *) usage >&2; exit 2 ;;
+esac
+if [[ -z $bin_dir || -z $runner_dir || -z $app_root || -z $out_dir ]]; then usage >&2; exit 2; fi
 version="${version:-$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$repo_root/Cargo.toml")}"
 
-depends_file="$repo_root/apps/kde/runtime-depends.txt"
-for input in "$bin_dir/switchyard-core" "$bin_dir/yard" "$kde_root/usr/bin/switchyard" "$depends_file"; do
+depends_file="$repo_root/apps/$desktop/runtime-depends.txt"
+for input in "$bin_dir/switchyard-core" "$bin_dir/yard" "$app_root/usr/bin/switchyard" "$depends_file" \
+    "$runner_dir/switchyard-runner-linux-amd64" "$runner_dir/switchyard-runner-linux-arm64"; do
     if [[ ! -f $input ]]; then
         echo "build-deb.sh: missing $input" >&2
         exit 3
@@ -58,10 +69,11 @@ trap 'rm -rf "$work_dir"' EXIT
 root="$work_dir/root"
 mkdir -p "$root/DEBIAN" "$work_dir/debian"
 chmod 0755 "$root"
-cp -a "$kde_root/." "$root/"
+cp -a "$app_root/." "$root/"
 install -D -m 0755 -t "$root/usr/bin" "$bin_dir/switchyard-core" "$bin_dir/yard"
+install -D -m 0755 -t "$root/usr/lib/switchyard/runner" "$runner_dir"/switchyard-runner-linux-{amd64,arm64}
 strip --strip-unneeded "$root/usr/bin/switchyard-core" "$root/usr/bin/yard" "$root/usr/bin/switchyard"
-install -D -m 0644 "$repo_root/LICENSE" "$root/usr/share/doc/switchyard/copyright"
+install -D -m 0644 "$repo_root/LICENSE" "$root/usr/share/doc/switchyard-$desktop/copyright"
 mkdir -p "$root/usr/lib/systemd/user"
 # The source unit points at install.sh's ~/.local/bin.
 sed 's|^ExecStart=%h/\.local/bin|ExecStart=/usr/bin|' "$script_dir/switchyard-core.service" \
@@ -70,28 +82,31 @@ chmod 0644 "$root/usr/lib/systemd/user/switchyard-core.service"
 install -m 0755 "$script_dir/deb/postinst" "$script_dir/deb/prerm" "$script_dir/deb/postrm" "$root/DEBIAN/"
 
 # dpkg-shlibdeps insists on a debian/control in the working directory.
-printf 'Source: switchyard\n\nPackage: switchyard\nArchitecture: any\n' >"$work_dir/debian/control"
+printf 'Source: switchyard\n\nPackage: switchyard-app\nArchitecture: any\n' >"$work_dir/debian/control"
 libraries="$(cd "$work_dir" && dpkg-shlibdeps -O root/usr/bin/switchyard root/usr/bin/switchyard-core root/usr/bin/yard | sed -n 's/^shlibs:Depends=//p')"
 modules="$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$depends_file" | paste -sd, - | sed 's/,/, /g')"
 
 arch="$(dpkg --print-architecture)"
 cat >"$root/DEBIAN/control" <<CONTROL
-Package: switchyard
+Package: switchyard-$desktop
 Version: $version
 Architecture: $arch
 Maintainer: RCSS Labs <rcss-labs@users.noreply.github.com>
 Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
-Depends: tmux, git, openssh-client, $libraries, $modules
+Depends: tmux, git, openssh-client, $libraries${modules:+, $modules}
+Provides: switchyard
+Conflicts: switchyard-$other
+Replaces: switchyard-$other
 Section: devel
 Priority: optional
 Homepage: https://github.com/rcss-labs/switchyard
-Description: control room for AI coding agents
+Description: control room for AI coding agents ($summary)
  Runs Claude Code and Codex agents side by side, each in its own workspace and
  terminal, within configurable guardrails and with short-lived credentials.
  .
- Includes the KDE desktop app, the Switchyard Core background service and the
+ Includes the $summary desktop app, the Switchyard Core background service and the
  yard command-line tool.
 CONTROL
 
 mkdir -p "$out_dir"
-dpkg-deb --root-owner-group --build "$root" "$out_dir/switchyard_${version}_${arch}.deb"
+dpkg-deb --root-owner-group --build "$root" "$out_dir/switchyard-${desktop}_${version}_${arch}.deb"

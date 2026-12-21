@@ -1,34 +1,65 @@
-# Builds the .deb and proves that it installs on a clean system.
+# Builds the .deb for one desktop and proves that it installs on clean systems.
 # Use packaging/linux/build-deb-container.sh; the build context is the repo root.
-# The base matches apps/kde/Dockerfile.build (Ubuntu and Kubuntu 26.04).
-ARG KDE_TOOLCHAIN=switchyard-kde-toolchain
-ARG BASE=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+ARG TOOLCHAIN=switchyard-gnome-toolchain
+ARG UBUNTU_24=ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+ARG UBUNTU_26=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+ARG DEBIAN_13=debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
 
-FROM ${BASE} AS rust
-RUN apt-get update && apt-get install -y --no-install-recommends cargo rustc gcc libc6-dev ca-certificates
+# Debian 12 has an older glibc than every supported release, so these run on all of them.
+FROM rust:1.94.1-bookworm@sha256:6ae102bdbf528294bc79ad6e1fae682f6f7c2a6e6621506ba959f9685b308a55 AS rust
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
+COPY packaging/build-runner.sh packaging/
 RUN cargo build --release --locked -p switchyard-core -p yard
+RUN packaging/build-runner.sh /runner
 
-FROM ${KDE_TOOLCHAIN} AS deb
+FROM ${TOOLCHAIN} AS app
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends dpkg-dev desktop-file-utils
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends dpkg-dev desktop-file-utils binutils
 COPY . /src
 COPY --from=rust /src/target/release/switchyard-core /src/target/release/yard /bins/
+COPY --from=rust /runner /runner
 WORKDIR /src
-RUN cmake -S apps/kde -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF \
- && cmake --build /build && DESTDIR=/kde cmake --install /build \
- && desktop-file-validate /kde/usr/share/applications/*.desktop
 ARG VERSION=
-RUN packaging/linux/build-deb.sh --bin-dir /bins --kde-root /kde --out-dir /out ${VERSION:+--version "$VERSION"}
 
-FROM ${BASE} AS install-test
-COPY --from=deb /out /out
-COPY packaging/linux/test-deb.sh /test-deb.sh
+FROM app AS deb-kde
+RUN cmake -S apps/kde -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF \
+ && cmake --build /build && DESTDIR=/app cmake --install /build \
+ && desktop-file-validate /app/usr/share/applications/*.desktop
+RUN packaging/linux/build-deb.sh --desktop kde --bin-dir /bins --runner-dir /runner --app-root /app --out-dir /out ${VERSION:+--version "$VERSION"}
+
+FROM app AS deb-gnome
+RUN cargo build --release --locked --manifest-path apps/gnome/Cargo.toml && apps/gnome/install.sh /app \
+ && desktop-file-validate /app/usr/share/applications/*.desktop
+RUN packaging/linux/build-deb.sh --desktop gnome --bin-dir /bins --runner-dir /runner --app-root /app --out-dir /out ${VERSION:+--version "$VERSION"}
+
+FROM ${UBUNTU_26} AS test-kde-ubuntu26
+COPY --from=deb-kde /out /out
+COPY packaging/linux/test-deb.sh /
 RUN SWITCHYARD_DEB_TEST=container /test-deb.sh /out/*.deb
-HEALTHCHECK NONE
 
-# Copying from the test stage means no .deb comes out unless the test passed.
-FROM scratch AS artifact
-COPY --from=install-test /out/ /
+FROM ${UBUNTU_24} AS test-gnome-ubuntu24
+COPY --from=deb-gnome /out /out
+COPY packaging/linux/test-deb.sh /
+RUN SWITCHYARD_DEB_TEST=container /test-deb.sh /out/*.deb
+
+FROM ${UBUNTU_26} AS test-gnome-ubuntu26
+COPY --from=deb-gnome /out /out
+COPY packaging/linux/test-deb.sh /
+RUN SWITCHYARD_DEB_TEST=container /test-deb.sh /out/*.deb
+
+FROM ${DEBIAN_13} AS test-gnome-debian13
+COPY --from=deb-gnome /out /out
+COPY packaging/linux/test-deb.sh /
+RUN SWITCHYARD_DEB_TEST=container /test-deb.sh /out/*.deb
+
+# Copying from the test stages means no .deb comes out unless every test passed.
+FROM scratch AS artifact-kde
+COPY --from=test-kde-ubuntu26 /out/ /
+
+FROM scratch AS artifact-gnome
+COPY --from=test-gnome-ubuntu24 /out/ /
+COPY --from=test-gnome-ubuntu26 /out/ /
+COPY --from=test-gnome-debian13 /out/ /
