@@ -6,6 +6,7 @@
 
 pub mod git;
 pub mod launch;
+pub mod project;
 pub mod refs;
 pub mod rules;
 pub mod safegit;

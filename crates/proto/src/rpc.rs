@@ -211,6 +211,14 @@ pub struct CreateSession {
     pub plan_first: Option<bool>,
     #[serde(default)]
     pub overrides: BTreeMap<Capability, RuleMode>,
+    /// Claude only: load no project settings, CLAUDE.md or skills, so repository hooks cannot
+    /// run. Off by default.
+    #[serde(default)]
+    pub isolate_project: Option<bool>,
+    /// The owner accepts that the repository's own Claude hooks and MCP servers run outside the
+    /// policy. Required when the repository has any.
+    #[serde(default)]
+    pub trust_project_hooks: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -26,6 +26,8 @@ pub struct LaunchSpec {
     pub claude_settings_path: Option<PathBuf>,
     /// Codex only: `CodexLaunch.args` from the policies crate (`-s`, `-a`, `-c ...`).
     pub codex_args: Vec<String>,
+    /// Claude only: arguments from `claude_launch_args` (permission mode, MCP strictness, ...).
+    pub extra_args: Vec<String>,
     /// Extra environment, e.g. `AWS_CONFIG_FILE` or env-visible bindings. May hold secrets.
     pub env: BTreeMap<String, String>,
     /// Resume this conversation instead of starting one (`claude --resume`, `codex resume`).
@@ -45,6 +47,7 @@ impl LaunchSpec {
             plan_first: false,
             first_prompt: None,
             claude_settings_path: None,
+            extra_args: Vec::new(),
             codex_args: Vec::new(),
             env: BTreeMap::new(),
             resume: None,
@@ -87,6 +90,7 @@ pub fn build(spec: &LaunchSpec) -> Result<Launch> {
             if let Some(model) = &spec.model {
                 argv.extend(["--model".into(), model.clone()]);
             }
+            argv.extend(spec.extra_args.iter().cloned());
             if spec.plan_first {
                 argv.extend(["--permission-mode".into(), "plan".into()]);
             }

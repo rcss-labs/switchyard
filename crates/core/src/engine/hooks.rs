@@ -67,6 +67,18 @@ impl Engine {
         let grants = crate::policy::grants_from(&mine);
         let profile_for_retry = profile.clone();
         let workspace = std::path::Path::new(&session.path);
+        // The push URL recorded at creation, never what the agent may have written to `.git`.
+        let origin_url = if session.host == switchyard_proto::LOCAL_HOST {
+            let (dir, id) = (self.cfg.data_dir.clone(), session.id.clone());
+            tokio::task::spawn_blocking(move || {
+                super::gitrec::GitRecord::load(&dir, &id).and_then(|r| r.push_url)
+            })
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
         let evaluate = |grants: &[switchyard_policies::Grant]| {
             crate::policy::evaluate(
                 &check,
@@ -75,6 +87,7 @@ impl Engine {
                 profile_for_retry.clone(),
                 &session.overrides,
                 grants,
+                origin_url.clone(),
             )
         };
         // Approved-once calls (Codex) are checked and used up under one lock, so two parallel
@@ -95,13 +108,19 @@ impl Engine {
             if eval.verdict.mode == RuleMode::Allow
                 && evaluate(&grants).verdict.mode != RuleMode::Allow
             {
-                if let Some(pos) = armed.iter().position(|a| {
-                    a.session_id == session.id
-                        && a.capability == eval.verdict.capability
-                        && a.detail == eval.detail
-                }) {
-                    armed.remove(pos);
-                }
+                // Use up the grant of every part this call needed, not just the deciding one.
+                let parts = crate::policy::parts_of(
+                    &check,
+                    workspace,
+                    session.branch.clone(),
+                    profile_for_retry.clone(),
+                );
+                armed.retain(|a| {
+                    !(a.session_id == session.id
+                        && parts
+                            .iter()
+                            .any(|(c, d)| *c == a.capability && *d == a.detail))
+                });
             }
             eval
         };

@@ -121,12 +121,22 @@ impl Engine {
             )
         } else {
             if d.decision == Once {
-                self.armed.lock().unwrap().push(super::Armed {
-                    session_id: session.id.clone(),
-                    capability: approval.capability,
-                    detail: approval.detail.clone(),
-                    expires: std::time::Instant::now() + self.cfg.once_retry_ttl,
-                });
+                // One entry per part: a compound command is retried as a whole.
+                let parts = std::iter::once((approval.capability, approval.detail.clone())).chain(
+                    approval
+                        .also
+                        .iter()
+                        .map(|g| (g.capability, g.detail.clone())),
+                );
+                let mut armed = self.armed.lock().unwrap();
+                for (capability, detail) in parts {
+                    armed.push(super::Armed {
+                        session_id: session.id.clone(),
+                        capability,
+                        detail,
+                        expires: std::time::Instant::now() + self.cfg.once_retry_ttl,
+                    });
+                }
             }
             "The approval was granted. Retry the same call now.".to_string()
         };

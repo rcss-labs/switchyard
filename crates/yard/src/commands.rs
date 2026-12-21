@@ -117,6 +117,12 @@ pub struct NewArgs {
     /// Skip the plan step
     #[arg(long)]
     pub no_plan_first: bool,
+    /// Claude: ignore the repository's own settings, CLAUDE.md and skills (so its hooks cannot run)
+    #[arg(long)]
+    pub isolate_project: bool,
+    /// Accept that the repository's own Claude hooks and MCP servers run outside the policy
+    #[arg(long)]
+    pub trust_project_hooks: bool,
     /// Work on this inbox item
     #[arg(long, value_name = "ID")]
     pub source_item: Option<String>,
@@ -412,6 +418,8 @@ fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Fail
             _ => None,
         },
         overrides: Default::default(),
+        isolate_project: args.isolate_project.then_some(true),
+        trust_project_hooks: args.trust_project_hooks.then_some(true),
     };
     let result = ctx.call(
         method::SESSIONS_CREATE,

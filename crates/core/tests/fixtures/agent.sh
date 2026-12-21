@@ -13,8 +13,11 @@ for ((i = 0; i < ${#args[@]}; i++)); do
   [[ "${args[i]}" == "--resume" ]] && { conv="${args[i+1]}"; resumed=1; }
 done
 if [[ -n "$conv" ]]; then
-  base="$HOME"; [[ "$PWD" == */switchyard/scratch/* ]] && base="${PWD%%/switchyard/scratch/*}"
-  mkdir -p "$base/.claude/projects/fake" && echo '{}' > "$base/.claude/projects/fake/$conv.jsonl"
+  # Only inside a test's own home (scratch and worktree paths live under <home>/switchyard).
+  if [[ "$PWD" == */switchyard/* ]]; then
+    base="${PWD%%/switchyard/*}"
+    mkdir -p "$base/.claude/projects/fake" && echo '{}' > "$base/.claude/projects/fake/$conv.jsonl"
+  fi
 fi
 echo "agent ready${resumed:+ (resumed $conv)}"
 while IFS= read -r line; do

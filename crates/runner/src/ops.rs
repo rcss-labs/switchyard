@@ -125,6 +125,10 @@ pub enum Op {
     IsDir {
         path: String,
     },
+    /// Hooks, MCP servers and LFS use of a repository.
+    ProjectScan {
+        path: String,
+    },
     /// Does Claude have a transcript for this conversation under `~/.claude/projects`?
     HasTranscript {
         id: String,
@@ -363,6 +367,7 @@ impl LocalBackend {
                 }
                 json!(linked)
             }
+            Op::ProjectScan { path } => json!(switchyard_workspace::project::scan(&p(&path))),
             Op::HasTranscript { id } => {
                 let projects = self.home.join(".claude/projects");
                 let name = format!("{id}.jsonl");
@@ -603,6 +608,12 @@ impl Workspace {
             link: link.into(),
         })
         .await
+    }
+    pub async fn project_scan(
+        &self,
+        path: &str,
+    ) -> OpResult<switchyard_workspace::project::ProjectScan> {
+        self.typed(Op::ProjectScan { path: path.into() }).await
     }
     pub async fn has_transcript(&self, id: &str) -> OpResult<bool> {
         self.typed(Op::HasTranscript { id: id.into() }).await

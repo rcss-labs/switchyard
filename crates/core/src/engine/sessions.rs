@@ -116,6 +116,9 @@ impl Engine {
             pr_url: None,
             failure_reason: None,
             conversation_id: (agent == AgentKind::Claude).then(|| id.clone()),
+            known_gaps: Vec::new(),
+            outside_policy: Vec::new(),
+            uses_lfs: false,
             created_at: self.now(),
             ended_at: None,
             usage: Default::default(),
@@ -274,6 +277,18 @@ impl Engine {
                 plan_first,
             ),
         };
+        // The repository's own Claude hooks run outside the policy: the owner must accept that.
+        if session.agent == AgentKind::Claude && req.isolate_project != Some(true) {
+            let scan = self.scan_project(&session, &ws).await;
+            if !scan.hooks.is_empty() && req.trust_project_hooks != Some(true) {
+                return Err(format!(
+                    "this repository's own Claude hooks run outside Switchyard's policy and sandbox: {}. \
+                     Create the session again with trust_project_hooks to allow them, or isolate_project \
+                     to ignore the repository's Claude settings, CLAUDE.md and skills",
+                    scan.hooks.join(", ")
+                ));
+            }
+        }
         created.tmux = true;
         self.launch_agent(&session, &ws, &options).await?;
 
@@ -353,12 +368,44 @@ impl Engine {
         );
         // a worktree commits into the main repository, which the sandbox must be told about
         let sandbox_paths = match session.host == LOCAL_HOST {
-            true => match switchyard_policies::git_common_dir(workspace_path) {
-                Some(dir) => sandbox_paths.with_git_common_dir(dir),
-                None => sandbox_paths,
-            },
+            true => {
+                let paths = match switchyard_policies::git_common_dir(workspace_path) {
+                    Some(dir) => sandbox_paths.with_git_common_dir(dir),
+                    None => sandbox_paths,
+                };
+                self.local_sandbox_paths(paths)
+            }
             false => sandbox_paths,
         };
+        let isolate = self
+            .load_request(&session.id)
+            .and_then(|r| r.isolate_project)
+            .unwrap_or(false);
+        let scan = self.scan_project(session, ws).await;
+        let outside_policy: Vec<String> = if session.agent == AgentKind::Claude && !isolate {
+            scan.hooks
+                .iter()
+                .map(|h| format!("repository hook {h}"))
+                .chain(
+                    scan.mcp_servers
+                        .iter()
+                        .map(|m| format!("repository MCP server {m} (not loaded unless allowed)")),
+                )
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let known_gaps = switchyard_policies::known_gaps(session.agent, sandbox_paths.platform);
+        let _ = self.update_session(&session.id, |s| {
+            let changed = s.known_gaps != known_gaps
+                || s.outside_policy != outside_policy
+                || s.uses_lfs != scan.uses_lfs;
+            s.known_gaps = known_gaps.clone();
+            s.outside_policy = outside_policy.clone();
+            s.uses_lfs = scan.uses_lfs;
+            changed
+        });
+        let sandbox = self.settings().sandbox_agents;
         match session.agent {
             AgentKind::Claude => {
                 let settings = crate::policy::claude_settings(
@@ -367,12 +414,23 @@ impl Engine {
                     &profile,
                     workspace_path,
                     &sandbox_paths,
-                    true,
+                    sandbox,
                 );
                 let path = format!("{private}/claude-settings.json");
                 let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
                 ws.write_file(&path, &text, 0o600).await.map_err(|e| e.0)?;
                 spec.claude_settings_path = Some(path.into());
+                // Without these the owner's own permission mode and MCP servers still apply.
+                spec.extra_args = switchyard_policies::claude_launch_args(
+                    &switchyard_policies::ClaudeLaunchOptions {
+                        mcp_config: None,
+                        project: if isolate {
+                            switchyard_policies::ProjectConfig::Isolate
+                        } else {
+                            switchyard_policies::ProjectConfig::Keep
+                        },
+                    },
+                );
             }
             AgentKind::Codex => {
                 let home = ws.home().await.map_err(|e| e.0)?;
@@ -878,7 +936,7 @@ impl Engine {
             return Err(conflict("only a scratch session can be discarded"));
         }
         let ws = self.workspace(&session.host)?;
-        let _ = ws.tmux_kill(&session.tmux_target).await;
+        self.stop_agent(&ws, &session).await?;
         self.remove_scrollback(&session, &ws).await;
         if !session.path.is_empty() {
             let root = self.scratch_root(&ws).await?;
@@ -927,8 +985,8 @@ impl Engine {
         let dest_root = expand_tilde(&dest_root, Path::new(&home))
             .to_string_lossy()
             .into_owned();
-        // The folder moves, so the running agent's working directory disappears: stop it first.
-        let _ = ws.tmux_kill(&session.tmux_target).await;
+        // The folder moves and git is run in it: no agent process may still be active there.
+        self.stop_agent(&ws, &session).await?;
         let new_path = ws
             .graduate(&scratch_root, &session.path, &dest_root, &session.name)
             .await
@@ -1012,7 +1070,11 @@ impl Engine {
                 Err(e) => warnings.push(format!("export failed: {e}")),
             }
         }
-        let _ = ws.tmux_kill(&session.tmux_target).await;
+        if steps.remove_worktree && has_branch {
+            self.stop_agent(&ws, &session).await?;
+        } else {
+            let _ = ws.tmux_kill(&session.tmux_target).await;
+        }
         if steps.remove_worktree && has_branch {
             if let Some(repo) = &session.repo_path {
                 let root = Path::new(&session.path)
@@ -1359,5 +1421,82 @@ impl Engine {
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
         self.engine.resuming.lock().unwrap().remove(&self.id);
+    }
+}
+
+impl Engine {
+    /// Hooks, MCP servers and LFS use of the session's workspace, on its own host.
+    pub(crate) async fn scan_project(
+        &self,
+        session: &Session,
+        ws: &Workspace,
+    ) -> switchyard_workspace::project::ProjectScan {
+        if session.path.is_empty() {
+            return Default::default();
+        }
+        if session.host == LOCAL_HOST {
+            let path = session.path.clone();
+            return tokio::task::spawn_blocking(move || {
+                switchyard_workspace::project::scan(Path::new(&path))
+            })
+            .await
+            .unwrap_or_default();
+        }
+        ws.project_scan(&session.path).await.unwrap_or_default()
+    }
+
+    /// The paths of Core's own sockets and the owner's agent sockets the sandbox must hide.
+    fn local_sandbox_paths(
+        &self,
+        paths: crate::policy::SandboxPaths,
+    ) -> crate::policy::SandboxPaths {
+        let mut paths = paths;
+        if let Some(sock) = std::env::var_os("SSH_AUTH_SOCK").filter(|s| !s.is_empty()) {
+            paths = paths.with_ssh_auth_sock(PathBuf::from(sock));
+        }
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| self.cfg.agent_socket_dir.parent().map(PathBuf::from));
+        if let Some(dir) = runtime {
+            paths = paths.with_runtime_dir(dir);
+        }
+        // Core's private tmux server: whoever reaches its socket controls every agent.
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let mut dirs = vec![
+            PathBuf::from(format!("/tmp/tmux-{uid}")),
+            PathBuf::from(format!("/private/tmp/tmux-{uid}")),
+        ];
+        if let Some(base) = std::env::var_os("TMUX_TMPDIR").filter(|s| !s.is_empty()) {
+            dirs.push(PathBuf::from(base).join(format!("tmux-{uid}")));
+        }
+        paths.with_tmux_dirs(dirs)
+    }
+}
+
+impl Engine {
+    /// Stops the agent's tmux session and waits until it is really gone. Worktree removal, graduate
+    /// and discard run git and move files in the workspace; an agent still writing there could
+    /// plant configuration between the checks and the commands.
+    pub(crate) async fn stop_agent(
+        &self,
+        ws: &Workspace,
+        session: &Session,
+    ) -> Result<(), RpcError> {
+        let _ = ws.tmux_kill(&session.tmux_target).await;
+        for _ in 0..30 {
+            match ws.tmux_status(&session.tmux_target).await {
+                Ok(None) => return Ok(()),
+                Err(_) => return Ok(()),
+                Ok(Some(_)) => {
+                    let _ = ws.tmux_kill(&session.tmux_target).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+        }
+        Err(conflict(
+            "the agent is still running; try again in a moment",
+        ))
     }
 }

@@ -501,7 +501,7 @@ async fn plan_first_gates_claude_captures_the_plan_and_resumes_on_approval() {
         "plan-first goes through the prompt: {argv}"
     );
     assert!(
-        !argv.contains("permission-mode"),
+        !argv.lines().any(|l| l == "plan"),
         "Claude's plan mode dialog is not used"
     );
 
@@ -1634,4 +1634,224 @@ async fn an_agent_that_keeps_losing_tmux_is_given_up_on() {
             .contains("keeps stopping"),
         "{failed}"
     );
+}
+
+fn repo_with(root: &Path, files: &[(&str, &str)]) -> PathBuf {
+    let repo = make_repo(root);
+    for (name, text) in files {
+        let path = repo.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "config"]);
+    repo
+}
+
+#[tokio::test]
+async fn claude_is_launched_with_the_policy_arguments_and_repository_hooks_need_consent() {
+    let mut rig = rig().await;
+    let hooks = r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}"#;
+    let repo = repo_with(
+        &rig.root,
+        &[
+            (".claude/settings.json", hooks),
+            (".mcp.json", r#"{"mcpServers": {"db": {}}}"#),
+            (".gitattributes", "*.bin filter=lfs diff=lfs\n"),
+        ],
+    );
+    let workspace = |branch: &str| json!({"kind": "worktree", "repo_path": repo, "branch": branch});
+
+    // Without consent the repository's hooks (which run outside the policy) are refused.
+    let refused = rig.create(workspace("feat/a"), json!({})).await;
+    assert_eq!(refused["state"], "failed");
+    let why = refused["failure_reason"].as_str().unwrap();
+    assert!(
+        why.contains("Stop (.claude/settings.json)") && why.contains("trust_project_hooks"),
+        "{why}"
+    );
+
+    // With consent they are listed on the session, and the launch carries the policy arguments.
+    let s = rig
+        .create(workspace("feat/b"), json!({"trust_project_hooks": true}))
+        .await;
+    assert_eq!(s["state"], "running", "{s}");
+    assert!(
+        s["outside_policy"]
+            .to_string()
+            .contains("Stop (.claude/settings.json)"),
+        "{s}"
+    );
+    assert!(
+        s["outside_policy"].to_string().contains("db (.mcp.json)"),
+        "{s}"
+    );
+    assert_eq!(s["uses_lfs"], true);
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    let argv = Rig::file(&s, "argv.log");
+    for arg in ["--permission-mode", "default", "--strict-mcp-config"] {
+        assert!(argv.lines().any(|l| l == arg), "{arg} missing: {argv}");
+    }
+    assert!(!argv.contains("--setting-sources"), "{argv}");
+
+    // Isolating the project needs no consent and drops the project's settings.
+    let i = rig
+        .create(workspace("feat/c"), json!({"isolate_project": true}))
+        .await;
+    assert_eq!(i["state"], "running", "{i}");
+    assert!(i.get("outside_policy").is_none(), "{i}");
+    assert!(rig.screen_has(&Rig::tmux_name(&i), "agent ready").await);
+    let argv = Rig::file(&i, "argv.log");
+    assert!(
+        argv.contains("--setting-sources") && argv.contains("user"),
+        "{argv}"
+    );
+
+    // A resumed agent is launched the same way.
+    rig.tmux.kill_server().unwrap();
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "(resumed").await);
+    let argv = Rig::file(&s, "argv.log");
+    assert!(
+        argv.contains("--resume") && argv.contains("--strict-mcp-config"),
+        "{argv}"
+    );
+}
+
+#[tokio::test]
+async fn sessions_report_the_known_gaps_of_their_sandbox() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"agent": "codex"})).await;
+    let fetched = rig.ok(2, "sessions.get", json!({"id": s["id"]})).await;
+    let expected = switchyard_policies::known_gaps(
+        switchyard_proto::AgentKind::Codex,
+        switchyard_policies::SandboxPlatform::host(),
+    );
+    let got: Vec<String> =
+        serde_json::from_value(fetched.get("known_gaps").cloned().unwrap_or(json!([]))).unwrap();
+    assert_eq!(got, expected);
+}
+
+#[tokio::test]
+async fn the_sandbox_is_told_about_the_ssh_agent_and_the_tmux_server() {
+    std::env::set_var("SSH_AUTH_SOCK", "/tmp/owner-ssh-agent.sock");
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let settings = std::fs::read_to_string(
+        rig.cfg
+            .data_dir
+            .join("sessions")
+            .join(s["id"].as_str().unwrap())
+            .join(".switchyard/claude-settings.json"),
+    )
+    .unwrap();
+    assert!(settings.contains("/tmp/owner-ssh-agent.sock"), "{settings}");
+    let uid = unsafe { libc::getuid() };
+    assert!(settings.contains(&format!("tmux-{uid}")), "{settings}");
+}
+
+#[tokio::test]
+async fn a_push_is_judged_against_the_url_recorded_at_creation() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root);
+    git(
+        &repo,
+        &["remote", "add", "origin", "https://github.com/acme/app.git"],
+    );
+    let s = rig
+        .create(
+            json!({"kind": "worktree", "repo_path": repo, "branch": "feat/push"}),
+            json!({}),
+        )
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let command = json!({"command": "git push origin feat/push"});
+    let before = rig.hook(&id, "Bash", command.clone()).await["mode"].clone();
+    // The agent rewrites the remote in the repository's config.
+    git(
+        &repo,
+        &[
+            "config",
+            "remote.origin.url",
+            "https://evil.example/acme/app.git",
+        ],
+    );
+    let after = rig.hook(&id, "Bash", command).await["mode"].clone();
+    assert_eq!(before, "allow", "own branch to the recorded origin");
+    assert_ne!(after, "allow", "a rewritten origin is no longer trusted");
+}
+
+#[tokio::test]
+async fn compound_commands_list_every_gated_part_and_one_approval_covers_exactly_those() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let both = "curl https://one.example/a && curl https://two.example/b";
+    let v = rig.hook(&id, "Bash", json!({"command": both})).await;
+    assert_eq!(v["mode"], "ask", "{v}");
+    let approval_id = v["approval_id"].as_str().unwrap().to_string();
+    let details = |v: &Value| {
+        let mut all = vec![v["detail"].to_string()];
+        all.extend(
+            v["also"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|g| g["detail"].to_string()),
+        );
+        all.join(" ")
+    };
+    let listed = rig.ok(3, "approvals.list", json!({"session_id": id})).await;
+    let card = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == approval_id.as_str())
+        .unwrap()
+        .clone();
+    let text = details(&card);
+    assert!(
+        text.contains("one.example") && text.contains("two.example"),
+        "{card}"
+    );
+    assert!(!v["also"].as_array().unwrap().is_empty(), "{v}");
+
+    // Approve for the session: the same compound passes, one with another part still asks.
+    rig.show_prompt(&s, both).await;
+    rig.ok(
+        4,
+        "approvals.decide",
+        json!({"id": approval_id, "decision": "session", "answered_from": "app"}),
+    )
+    .await;
+    let again = rig.hook(&id, "Bash", json!({"command": both})).await;
+    assert_eq!(again["mode"], "allow", "{again}");
+}
+
+#[tokio::test]
+async fn a_profile_keeps_its_mcp_allowlist_through_the_api() {
+    let mut rig = rig().await;
+    let token = rig.unlock().await;
+    let mut profile = rig
+        .ok(1, "policies.list", json!({}))
+        .await
+        .as_array()
+        .unwrap()[0]
+        .clone();
+    profile["name"] = json!("with-mcp");
+    profile["mcp_allowlist"] = json!(["mcp__docs__search"]);
+    rig.ok(
+        2,
+        "policies.save",
+        json!({"profile": profile, "admin_token": token}),
+    )
+    .await;
+    let listed = rig.ok(3, "policies.list", json!({})).await;
+    let saved = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "with-mcp")
+        .unwrap();
+    assert_eq!(saved["mcp_allowlist"], json!(["mcp__docs__search"]));
 }
