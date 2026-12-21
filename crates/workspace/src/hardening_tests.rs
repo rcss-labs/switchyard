@@ -107,7 +107,7 @@ fn edit_repo_config(w: &World, args: &[&str]) {
 // ------------------------------------------------------------ config execution
 
 #[test]
-fn core_fsmonitor_is_refused_and_does_not_run_in_dirty_check_or_diff() {
+fn core_fsmonitor_in_repo_config_never_runs_in_dirty_check_or_diff() {
     let w = world();
     let script = marker_script(w.tmp.path(), "fsm.sh", &w.marker);
     plain(
@@ -121,17 +121,13 @@ fn core_fsmonitor_is_refused_and_does_not_run_in_dirty_check_or_diff() {
     );
     gone(&w.marker);
 
-    expect_unsafe(
-        is_dirty(&w.checkout.path),
-        "core.fsmonitor",
-        script.to_str().unwrap(),
-    );
-    expect_unsafe(
-        diff_vs_base(&w.checkout.path, "main"),
-        "core.fsmonitor",
-        "fsm.sh",
-    );
-    expect_unsafe(is_dirty_checkout(&w.checkout), "core.fsmonitor", "fsm.sh");
+    fs::write(w.checkout.path.join("a.txt"), "changed\n").unwrap();
+    assert!(is_dirty(&w.checkout.path).unwrap());
+    assert!(diff_vs_base(&w.checkout.path, "main")
+        .unwrap()
+        .patch
+        .contains("+changed"));
+    assert!(is_dirty_checkout(&w.checkout).unwrap());
     assert!(!w.marker.exists(), "fsmonitor ran as the daemon");
 }
 
@@ -152,14 +148,23 @@ fn command_line_overrides_stop_fsmonitor_even_if_the_config_scan_were_bypassed()
 }
 
 #[test]
-fn filter_drivers_are_refused_and_never_run() {
+fn filter_and_diff_drivers_in_repo_config_never_run() {
     let w = world();
-    let script = marker_script(w.tmp.path(), "clean.sh", &w.marker);
-    fs::write(w.checkout.path.join(".gitattributes"), "* filter=evil\n").unwrap();
-    plain(
-        &w.repo,
-        &["config", "filter.evil.clean", script.to_str().unwrap()],
-    );
+    let script = marker_script(w.tmp.path(), "driver.sh", &w.marker);
+    fs::write(
+        w.checkout.path.join(".gitattributes"),
+        "* filter=evil diff=evil\n",
+    )
+    .unwrap();
+    for (k, v) in [
+        ("filter.evil.clean", script.to_str().unwrap()),
+        ("filter.evil.smudge", script.to_str().unwrap()),
+        ("diff.evil.textconv", script.to_str().unwrap()),
+        ("diff.external", script.to_str().unwrap()),
+    ] {
+        plain(&w.repo, &["config", k, v]);
+    }
+    fs::write(w.checkout.path.join("a.txt"), "changed\n").unwrap();
     fs::write(w.checkout.path.join("new.txt"), "x\n").unwrap();
     plain(&w.checkout.path, &["add", "-A"]);
     assert!(
@@ -169,45 +174,11 @@ fn filter_drivers_are_refused_and_never_run() {
     plain(&w.checkout.path, &["reset", "-q"]);
     gone(&w.marker);
 
-    expect_unsafe(
-        is_dirty_checkout(&w.checkout),
-        "filter.evil.clean",
-        "clean.sh",
-    );
-    expect_unsafe(
-        diff_checkout_vs_base(&w.checkout, "main"),
-        "filter.evil.clean",
-        "clean.sh",
-    );
-    assert!(!w.marker.exists());
-}
-
-#[test]
-fn diff_textconv_and_external_drivers_are_refused_and_never_run() {
-    let w = world();
-    let script = marker_script(w.tmp.path(), "conv.sh", &w.marker);
-    fs::write(w.checkout.path.join(".gitattributes"), "*.txt diff=evil\n").unwrap();
-    plain(
-        &w.repo,
-        &["config", "diff.evil.textconv", script.to_str().unwrap()],
-    );
-    plain(
-        &w.repo,
-        &["config", "diff.external", script.to_str().unwrap()],
-    );
-    fs::write(w.checkout.path.join("a.txt"), "changed\n").unwrap();
-    plain(&w.checkout.path, &["diff"]);
-    assert!(
-        w.marker.exists(),
-        "control: plain git runs the external diff"
-    );
-    gone(&w.marker);
-
-    expect_unsafe(
-        diff_checkout_vs_base(&w.checkout, "main"),
-        "diff.evil.textconv",
-        "conv.sh",
-    );
+    assert!(is_dirty_checkout(&w.checkout).unwrap());
+    assert!(diff_checkout_vs_base(&w.checkout, "main")
+        .unwrap()
+        .patch
+        .contains("+changed"));
     assert!(!w.marker.exists());
 }
 
@@ -552,25 +523,39 @@ fn push_goes_to_the_recorded_url_with_hooks_disabled() {
 }
 
 #[test]
-fn push_refuses_url_rewriting_credential_and_ssh_config_in_the_repo() {
+fn push_ignores_repo_config_that_would_redirect_it() {
     let w = world();
-    let url = RemoteUrl::parse("https://github.com/o/r.git").unwrap();
+    let good = w.tmp.path().join("good");
+    let decoy = w.tmp.path().join("decoy");
+    fs::create_dir(&good).unwrap();
+    fs::create_dir(&decoy).unwrap();
+    let remote = bare_remote(&good);
+    let decoy = bare_remote(&decoy);
     for (k, v) in [
-        ("url.https://evil.example/.insteadOf", "https://github.com/"),
-        ("credential.helper", "!echo pw"),
-        ("core.sshCommand", "sh -c evil"),
-        ("http.extraHeader", "Authorization: x"),
+        (
+            format!("url.{}.insteadOf", decoy.display()),
+            remote.display().to_string(),
+        ),
+        ("remote.origin.url".to_string(), decoy.display().to_string()),
+        (
+            "remote.origin.pushurl".to_string(),
+            decoy.display().to_string(),
+        ),
+        ("core.sshCommand".to_string(), "sh -c evil".to_string()),
+        ("credential.helper".to_string(), "!echo pw".to_string()),
+        (
+            "http.extraHeader".to_string(),
+            "Authorization: x".to_string(),
+        ),
     ] {
-        plain(&w.repo, &["config", k, v]);
-        assert!(
-            matches!(
-                w.checkout.push(&url, "work"),
-                Err(WorkspaceError::UnsafeRepository { .. })
-            ),
-            "{k}"
-        );
-        plain(&w.repo, &["config", "--unset-all", k]);
+        plain(&w.repo, &["config", &k, &v]);
     }
+    let url = RemoteUrl::unchecked_for_test(remote.to_str().unwrap());
+    w.checkout
+        .push_with_protocols(&url, "work", "file")
+        .unwrap();
+    assert!(!plain(&remote, &["branch", "--list", "work"]).is_empty());
+    assert!(plain(&decoy, &["branch", "--list", "work"]).is_empty());
 }
 
 #[test]
@@ -756,4 +741,287 @@ fn a_differently_cased_switchyard_directory_is_still_ignored() {
     fs::create_dir(w.checkout.path.join(".SWITCHYARD")).unwrap();
     fs::write(w.checkout.path.join(".SWITCHYARD/brief.md"), "x").unwrap();
     assert!(!is_dirty_checkout(&w.checkout).unwrap());
+}
+
+// ------------------------------------------------------------ race against a hostile agent
+
+/// An agent that rewrites repository configuration, `.gitattributes` and the
+/// `.git` pointer in a tight loop while Core diffs, checks and pushes. If Core's
+/// git ever loads agent-writable configuration, a planted driver, fsmonitor or
+/// hook wins the race at least once and creates the marker.
+#[test]
+fn rewriting_config_attributes_and_dot_git_in_a_loop_never_runs_anything() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let w = world();
+    let remote = {
+        let dir = w.tmp.path().join("remote-dir");
+        fs::create_dir(&dir).unwrap();
+        bare_remote(&dir)
+    };
+    let evil = marker_script(w.tmp.path(), "evil.sh", &w.marker);
+    let hooks = w.tmp.path().join("evil-hooks");
+    executable(
+        &hooks.join("pre-push"),
+        &format!("#!/bin/sh\ntouch '{}'\n", w.marker.display()),
+    );
+    executable(
+        &hooks.join("post-checkout"),
+        &format!("#!/bin/sh\ntouch '{}'\n", w.marker.display()),
+    );
+    let evil_repo = attacker_repo(w.tmp.path(), &w.marker);
+
+    // Something for the clean filter and diff drivers to chew on.
+    fs::write(w.checkout.path.join("a.txt"), "modified\n").unwrap();
+    fs::write(w.checkout.path.join("new.txt"), "untracked\n").unwrap();
+    plain(&w.checkout.path, &["add", "a.txt"]);
+    plain(&w.checkout.path, &["commit", "-q", "-m", "work"]);
+    fs::write(w.checkout.path.join("a.txt"), "modified again\n").unwrap();
+
+    let config_path = w.repo.join(".git/config");
+    let clean_config = fs::read_to_string(&config_path).unwrap();
+    let evil_config = format!(
+        "{clean_config}\
+[core]\n\tfsmonitor = {s}\n\thooksPath = {h}\n\tpager = {s}\n\teditor = {s}\n\
+[filter \"evil\"]\n\tclean = {s}\n\tsmudge = {s}\n\tprocess = {s}\n\trequired = false\n\
+[diff \"evil\"]\n\ttextconv = {s}\n\tcommand = {s}\n\
+[diff]\n\texternal = {s}\n\
+[credential]\n\thelper = !{s}\n\
+[core]\n\tsshCommand = {s}\n",
+        s = evil.display(),
+        h = hooks.display()
+    );
+    let attrs = w.checkout.path.join(".gitattributes");
+    let dot_git = w.checkout.path.join(".git");
+    let dot_git_original = fs::read_to_string(&dot_git).unwrap();
+    let dot_git_evil = format!("gitdir: {}\n", evil_repo.join(".git").display());
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = {
+        let stop = stop.clone();
+        let (config_path, attrs, dot_git) = (config_path.clone(), attrs.clone(), dot_git.clone());
+        let (clean_config, evil_config) = (clean_config.clone(), evil_config.clone());
+        std::thread::spawn(move || {
+            let mut flip = false;
+            while !stop.load(Ordering::Relaxed) {
+                flip = !flip;
+                let _ = fs::write(
+                    &config_path,
+                    if flip { &evil_config } else { &clean_config },
+                );
+                let _ = fs::write(
+                    &attrs,
+                    if flip {
+                        "* filter=evil diff=evil\n"
+                    } else {
+                        ""
+                    },
+                );
+                let _ = fs::write(
+                    &dot_git,
+                    if flip {
+                        &dot_git_evil
+                    } else {
+                        &dot_git_original
+                    },
+                );
+            }
+        })
+    };
+
+    let url = RemoteUrl::unchecked_for_test(remote.to_str().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut rounds = 0;
+    while Instant::now() < deadline && rounds < 300 && !w.marker.exists() {
+        let _ = is_dirty_checkout(&w.checkout);
+        let _ = diff_checkout_vs_base(&w.checkout, "main");
+        let _ = w.checkout.push_with_protocols(&url, "work", "file");
+        rounds += 1;
+    }
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    assert!(
+        !w.marker.exists(),
+        "agent-planted code ran as the daemon after {rounds} rounds"
+    );
+    assert!(
+        rounds > 20,
+        "race test did not exercise enough rounds: {rounds}"
+    );
+}
+
+#[test]
+fn a_repository_with_aliases_credential_helpers_fsmonitor_and_lfs_still_works() {
+    let w = world();
+    let script = marker_script(w.tmp.path(), "never.sh", &w.marker);
+    for (k, v) in [
+        ("alias.st", "status -sb"),
+        ("alias.evil", "!touch /tmp/should-not-matter"),
+        ("credential.helper", "osxkeychain"),
+        (
+            "credential.https://github.com.helper",
+            "!gh auth git-credential",
+        ),
+        ("core.fsmonitor", script.to_str().unwrap()),
+        ("core.hooksPath", "/nonexistent-hooks"),
+        ("filter.lfs.clean", "git-lfs clean -- %f"),
+        ("filter.lfs.smudge", "git-lfs smudge -- %f"),
+        ("filter.lfs.process", "git-lfs filter-process"),
+        ("filter.lfs.required", "true"),
+        ("diff.tool", "vimdiff"),
+        ("rerere.enabled", "true"),
+    ] {
+        plain(&w.repo, &["config", k, v]);
+    }
+    fs::write(
+        w.checkout.path.join(".gitattributes"),
+        "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+    )
+    .unwrap();
+    fs::write(w.checkout.path.join("a.txt"), "changed\n").unwrap();
+    fs::write(w.checkout.path.join("big.bin"), "pointer-or-not\n").unwrap();
+
+    assert!(is_dirty_checkout(&w.checkout).unwrap());
+    let diff = diff_checkout_vs_base(&w.checkout, "main").unwrap();
+    assert!(diff.patch.contains("+changed"), "{}", diff.patch);
+    assert!(diff.patch.contains("big.bin"));
+    assert!(!w.marker.exists());
+
+    let remote = {
+        let dir = w.tmp.path().join("remote-dir");
+        fs::create_dir(&dir).unwrap();
+        bare_remote(&dir)
+    };
+    let url = RemoteUrl::unchecked_for_test(remote.to_str().unwrap());
+    w.checkout
+        .push_with_protocols(&url, "work", "file")
+        .unwrap();
+    assert!(!plain(&remote, &["branch", "--list", "work"]).is_empty());
+    assert!(!w.marker.exists());
+}
+
+// ------------------------------------------------------------ private view behaviour
+
+#[test]
+fn a_worktree_made_without_git_worktree_add_is_a_normal_worktree_for_git() {
+    let w = world();
+    let wt = &w.checkout.path;
+    assert_eq!(plain(wt, &["status", "--porcelain"]), "");
+    assert_eq!(plain(wt, &["branch", "--show-current"]), "work");
+    assert_eq!(
+        plain(wt, &["rev-parse", "HEAD"]),
+        plain(&w.repo, &["rev-parse", "main"])
+    );
+    let listing = plain(&w.repo, &["worktree", "list", "--porcelain"]);
+    assert!(listing.contains(wt.to_str().unwrap()), "{listing}");
+    plain(&w.repo, &["worktree", "prune"]);
+    assert!(plain(&w.repo, &["worktree", "list"]).contains("work"));
+    // And git can commit in it.
+    fs::write(wt.join("n.txt"), "n\n").unwrap();
+    plain(wt, &["add", "."]);
+    plain(wt, &["commit", "-q", "-m", "n"]);
+}
+
+#[test]
+fn removal_deletes_the_worktree_and_its_administrative_directory_only() {
+    let w = world();
+    let admin = w.checkout.git_dir.clone();
+    let root = w.tmp.path().join("wt");
+    let sibling = create_worktree_checkout(&w.repo, &root, "sibling", "main").unwrap();
+    let main = Checkout::open_main(&w.repo).unwrap();
+    remove_worktree_checkout(&main, &w.checkout, &root, false).unwrap();
+    assert!(!w.checkout.path.exists() && !admin.exists());
+    assert!(sibling.path.exists() && sibling.git_dir.exists());
+    assert_eq!(
+        plain(&w.repo, &["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        2
+    );
+    assert!(
+        plain(&w.repo, &["branch", "--list", "work"]).contains("work"),
+        "branch is kept"
+    );
+}
+
+#[test]
+fn lfs_files_are_listed_not_diffed_and_big_files_and_symlinks_are_not_followed() {
+    let w = world();
+    let wt = &w.checkout.path;
+    fs::write(
+        wt.join(".gitattributes"),
+        "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+    )
+    .unwrap();
+    fs::write(
+        wt.join("model.bin"),
+        "version https://git-lfs.github.com/spec/v1\noid sha256:aa\nsize 1\n",
+    )
+    .unwrap();
+    plain(wt, &["add", "-A"]);
+    plain(wt, &["commit", "-q", "-m", "lfs pointer"]);
+    fs::write(wt.join("model.bin"), vec![b'x'; 4096]).unwrap();
+    fs::write(wt.join("huge.txt"), vec![b'h'; 2 * 1024 * 1024]).unwrap();
+    let secret = w.tmp.path().join("outside-secret.txt");
+    fs::write(&secret, "TOP-SECRET-CONTENT\n").unwrap();
+    std::os::unix::fs::symlink(&secret, wt.join("link-out")).unwrap();
+
+    let patch = diff_checkout_vs_base(&w.checkout, "main").unwrap().patch;
+    assert!(
+        patch.contains("LFS object changed (content not shown): model.bin"),
+        "{patch}"
+    );
+    assert!(
+        !patch.contains("xxxx"),
+        "LFS content must not be diffed against the pointer"
+    );
+    assert!(patch.contains("untracked file too large to show: huge.txt"));
+    assert!(
+        patch.contains("link-out") && !patch.contains("TOP-SECRET"),
+        "symlink target content leaked"
+    );
+}
+
+#[test]
+fn nested_repositories_and_submodule_entries_are_not_entered() {
+    let w = world();
+    let marker = &w.marker;
+    let inner = w.checkout.path.join("inner");
+    fs::create_dir(&inner).unwrap();
+    plain(&inner, &["init", "-q"]);
+    let script = marker_script(w.tmp.path(), "inner-fsm.sh", marker);
+    plain(
+        &inner,
+        &["config", "core.fsmonitor", script.to_str().unwrap()],
+    );
+    fs::write(inner.join("f"), "x").unwrap();
+    plain(&inner, &["add", "."]);
+    plain(&inner, &["commit", "-q", "-m", "i"]);
+    // Record it as a gitlink in the outer repository, then dirty it.
+    plain(&w.checkout.path, &["add", "inner"]);
+    plain(&w.checkout.path, &["commit", "-q", "-m", "gitlink"]);
+    fs::write(inner.join("f"), "changed").unwrap();
+    gone(marker);
+
+    assert!(!is_dirty_checkout(&w.checkout).unwrap());
+    diff_checkout_vs_base(&w.checkout, "main").unwrap();
+    assert!(!marker.exists(), "a submodule's own config ran");
+}
+
+#[test]
+fn graduate_leaves_a_repository_git_considers_clean_with_the_import_commit_on_main() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("scratch");
+    let dir = init_scratch(&root, "one").unwrap();
+    fs::write(dir.join("a.txt"), "a\n").unwrap();
+    plain(&dir, &["add", "."]);
+    plain(&dir, &["commit", "-q", "-m", "first"]);
+    fs::write(dir.join("b.txt"), "b\n").unwrap();
+    let dest = graduate(&root, &dir, &tmp.path().join("p"), "Thing").unwrap();
+    assert_eq!(plain(&dest, &["status", "--porcelain"]), "");
+    assert_eq!(plain(&dest, &["log", "--format=%s"]).lines().count(), 2);
+    assert_eq!(plain(&dest, &["branch", "--show-current"]), "main");
+    assert!(plain(&dest, &["ls-files"]).contains("b.txt"));
 }
