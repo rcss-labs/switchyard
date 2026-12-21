@@ -12,27 +12,94 @@ public enum WaitingReason: String, Codable, Sendable, CaseIterable, Hashable {
     case planReady = "plan_ready", approval, question, credentialsUnavailable = "credentials_unavailable"
 }
 public enum RuleMode: String, Codable, Sendable, CaseIterable, Hashable { case allow, ask, block }
-public enum Capability: String, Codable, Sendable, CaseIterable, Hashable, Comparable {
-    case workspaceFiles = "workspace_files"
-    case localCommands = "local_commands"
-    case filesOutsideWorkspace = "files_outside_workspace"
-    case gitPushOwnBranch = "git_push_own_branch"
-    case openDraftPr = "open_draft_pr"
-    case markPrReady = "mark_pr_ready"
-    case pushProtectedOrMerge = "push_protected_or_merge"
-    case awsRead = "aws_read"
-    case awsWriteNonprod = "aws_write_nonprod"
-    case awsWriteProd = "aws_write_prod"
-    case terraformPlan = "terraform_plan"
-    case terraformApply = "terraform_apply"
-    case useCredentialHelpers = "use_credential_helpers"
-    case readRawSecrets = "read_raw_secrets"
-    case writeBackComments = "write_back_comments"
-    case networkOutsideAllowlist = "network_outside_allowlist"
-    case installSystemPackages = "install_system_packages"
+public enum Capability: Codable, Sendable, Hashable, Comparable, CaseIterable, RawRepresentable {
+    case workspaceFiles, localCommands, filesOutsideWorkspace, gitPushOwnBranch, openDraftPr, markPrReady
+    case pushProtectedOrMerge, awsRead, awsWriteNonprod, awsWriteProd, terraformPlan, terraformApply
+    case useCredentialHelpers, readRawSecrets, writeBackComments, networkOutsideAllowlist, installSystemPackages
+    case tamperWithGuardrails
+    /// A capability from a newer Core, kept by its wire name so it can still be shown and saved back.
+    case other(String)
+
+    /// The capabilities this app knows, in table order.
+    public static let allCases: [Capability] = [
+        .workspaceFiles, .localCommands, .filesOutsideWorkspace, .gitPushOwnBranch, .openDraftPr, .markPrReady,
+        .pushProtectedOrMerge, .awsRead, .awsWriteNonprod, .awsWriteProd, .terraformPlan, .terraformApply,
+        .useCredentialHelpers, .readRawSecrets, .writeBackComments, .networkOutsideAllowlist,
+        .installSystemPackages, .tamperWithGuardrails,
+    ]
+
+    public init(rawValue: String) {
+        self = Self.allCases.first { $0.rawValue == rawValue } ?? .other(rawValue)
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .workspaceFiles: return "workspace_files"
+        case .localCommands: return "local_commands"
+        case .filesOutsideWorkspace: return "files_outside_workspace"
+        case .gitPushOwnBranch: return "git_push_own_branch"
+        case .openDraftPr: return "open_draft_pr"
+        case .markPrReady: return "mark_pr_ready"
+        case .pushProtectedOrMerge: return "push_protected_or_merge"
+        case .awsRead: return "aws_read"
+        case .awsWriteNonprod: return "aws_write_nonprod"
+        case .awsWriteProd: return "aws_write_prod"
+        case .terraformPlan: return "terraform_plan"
+        case .terraformApply: return "terraform_apply"
+        case .useCredentialHelpers: return "use_credential_helpers"
+        case .readRawSecrets: return "read_raw_secrets"
+        case .writeBackComments: return "write_back_comments"
+        case .networkOutsideAllowlist: return "network_outside_allowlist"
+        case .installSystemPackages: return "install_system_packages"
+        case .tamperWithGuardrails: return "tamper_with_guardrails"
+        case .other(let name): return name
+        }
+    }
+
+    // Explicit, because the RawRepresentable defaults would call rawValue and the wire-name lookup compares cases.
+    public static func == (a: Capability, b: Capability) -> Bool { a.rawValue == b.rawValue }
+    public func hash(into hasher: inout Hasher) { hasher.combine(rawValue) }
+
+    /// "Tamper with guardrails" style name; unknown wire names are made readable.
+    public var displayName: String {
+        switch self {
+        case .tamperWithGuardrails: return "Tamper with guardrails"
+        case .other(let name):
+            let words = name.replacingOccurrences(of: "_", with: " ")
+            return words.prefix(1).uppercased() + words.dropFirst()
+        default: return knownLabel
+        }
+    }
+
+    public init(from decoder: Decoder) throws { self.init(rawValue: try decoder.singleValueContainer().decode(String.self)) }
+    public func encode(to encoder: Encoder) throws { var c = encoder.singleValueContainer(); try c.encode(rawValue) }
 
     public static func < (a: Capability, b: Capability) -> Bool {
-        (allCases.firstIndex(of: a) ?? 0) < (allCases.firstIndex(of: b) ?? 0)
+        let ia = allCases.firstIndex(of: a) ?? Int.max, ib = allCases.firstIndex(of: b) ?? Int.max
+        return ia == ib ? a.rawValue < b.rawValue : ia < ib
+    }
+
+    private var knownLabel: String {
+        switch self {
+        case .workspaceFiles: return "Workspace files"
+        case .localCommands: return "Local commands"
+        case .filesOutsideWorkspace: return "Files outside workspace"
+        case .gitPushOwnBranch: return "Git push, own branch"
+        case .openDraftPr: return "Open draft PR"
+        case .markPrReady: return "Mark PR ready"
+        case .pushProtectedOrMerge: return "Push protected branch / merge"
+        case .awsRead: return "AWS read"
+        case .awsWriteNonprod: return "AWS write, non-prod"
+        case .awsWriteProd: return "AWS write, prod"
+        case .terraformPlan: return "Terraform plan"
+        case .terraformApply: return "Terraform apply"
+        case .useCredentialHelpers: return "Use credential helpers"
+        case .readRawSecrets: return "Read raw secrets"
+        case .writeBackComments: return "Write back comments"
+        case .networkOutsideAllowlist: return "Network outside allowlist"
+        case .installSystemPackages: return "Install system packages"
+        case .tamperWithGuardrails, .other: return rawValue
+        }
     }
 }
 public enum ApprovalDecision: String, Codable, Sendable, CaseIterable, Hashable { case once, session, always, deny }
@@ -65,7 +132,7 @@ public let localHostName = "local"
 
 /// A `BTreeMap<Capability, V>`: a JSON object keyed by capability name. Swift would encode a
 /// plain `[Capability: V]` as an array, so this wrapper writes the object form. Unknown keys
-/// (from a newer Core) are dropped on read.
+/// (from a newer Core) are kept as `Capability.other`.
 public struct CapabilityMap<V: Codable & Sendable & Equatable & Hashable>: Codable, Sendable, Equatable, Hashable {
     public var values: [Capability: V]
     public init(_ values: [Capability: V] = [:]) { self.values = values }
@@ -78,7 +145,7 @@ public struct CapabilityMap<V: Codable & Sendable & Equatable & Hashable>: Codab
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode([String: V].self)
         var out: [Capability: V] = [:]
-        for (k, v) in raw { if let c = Capability(rawValue: k) { out[c] = v } }
+        for (k, v) in raw { out[Capability(rawValue: k)] = v }
         values = out
     }
 
@@ -439,6 +506,8 @@ public enum Event: Codable, Sendable, Equatable {
     case approvalDecided(Approval)
     case inboxChanged(unseen: UInt32)
     case hostChanged(AgentHost)
+    /// Skills, plugins or marketplaces changed; clients re-list.
+    case extensionsChanged
     case notice(kind: NoticeKind, title: String, body: String, sessionId: String?)
 
     enum TypeKey: String, CodingKey { case type, data }
@@ -459,6 +528,7 @@ public enum Event: Codable, Sendable, Equatable {
         case "approval_decided": self = .approvalDecided(try c.decode(Approval.self, forKey: .data))
         case "inbox_changed": self = .inboxChanged(unseen: try c.decode(InboxData.self, forKey: .data).unseen)
         case "host_changed": self = .hostChanged(try c.decode(AgentHost.self, forKey: .data))
+        case "extensions_changed": self = .extensionsChanged
         case "notice":
             let n = try c.decode(NoticeData.self, forKey: .data)
             self = .notice(kind: n.kind, title: n.title, body: n.body, sessionId: n.sessionId)
@@ -476,6 +546,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .approvalDecided(let a): try c.encode("approval_decided", forKey: .type); try c.encode(a, forKey: .data)
         case .inboxChanged(let n): try c.encode("inbox_changed", forKey: .type); try c.encode(InboxData(unseen: n), forKey: .data)
         case .hostChanged(let h): try c.encode("host_changed", forKey: .type); try c.encode(h, forKey: .data)
+        case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .notice(let kind, let title, let body, let sid):
             try c.encode("notice", forKey: .type)
             try c.encode(NoticeData(kind: kind, title: title, body: body, sessionId: sid), forKey: .data)
@@ -554,4 +625,117 @@ public struct DecideApproval: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case id, decision, answeredFrom = "answered_from", note, adminToken = "admin_token"
     }
+}
+
+/// Agent names often start with the ticket key that the UI already shows next to them.
+public enum AgentTitle {
+    public static func display(name: String, key: String) -> String {
+        guard !key.isEmpty, name.lowercased().hasPrefix(key.lowercased()) else { return name }
+        let rest = name.dropFirst(key.count)
+        // The key must end at a word boundary, so "DO-46310" is not "DO-4631" plus "0".
+        guard let first = rest.first, !(first.isLetter || first.isNumber) else { return name }
+        let trimmed = rest.drop { $0.isWhitespace || ":-–—".contains($0) }
+        return trimmed.isEmpty ? name : String(trimmed)
+    }
+}
+
+extension CapabilityMap {
+    /// Known capabilities in table order, then any unknown ones this map carries.
+    public var capabilitiesToShow: [Capability] {
+        Capability.allCases + values.keys.filter { !Capability.allCases.contains($0) }.sorted()
+    }
+}
+
+// MARK: - Skills and plugins (crates/proto/src/model.rs)
+
+public enum ExtensionKind: String, Codable, Sendable, CaseIterable, Hashable { case plugin, skill }
+public enum ExtensionScope: String, Codable, Sendable, CaseIterable, Hashable { case user, project, local, plugin, builtin }
+
+/// A skill or plugin installed for one of the agent CLIs.
+public struct Extension: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String
+    public var kind: ExtensionKind
+    public var agent: AgentKind
+    public var scope: ExtensionScope
+    public var name: String
+    public var description: String
+    public var version: String?
+    public var source: String?
+    public var path: String
+    public var enabled: Bool
+    public var canToggle: Bool
+    public var canRemove: Bool
+    public var pluginId: String?
+    /// Parts that run code outside the agent's sandbox: `hooks`, `mcp_servers`, ...
+    public var runsCode: [String] = []
+
+    public init(id: String, kind: ExtensionKind, agent: AgentKind, scope: ExtensionScope, name: String, description: String,
+                version: String? = nil, source: String? = nil, path: String = "", enabled: Bool = true,
+                canToggle: Bool = true, canRemove: Bool = true, pluginId: String? = nil, runsCode: [String] = []) {
+        self.id = id; self.kind = kind; self.agent = agent; self.scope = scope; self.name = name; self.description = description
+        self.version = version; self.source = source; self.path = path; self.enabled = enabled; self.canToggle = canToggle
+        self.canRemove = canRemove; self.pluginId = pluginId; self.runsCode = runsCode
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, agent, scope, name, description, version, source, path, enabled
+        case canToggle = "can_toggle", canRemove = "can_remove", pluginId = "plugin_id", runsCode = "runs_code"
+    }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(ExtensionKind.self, forKey: .kind)
+        agent = try c.decode(AgentKind.self, forKey: .agent)
+        scope = try c.decode(ExtensionScope.self, forKey: .scope)
+        name = try c.decode(String.self, forKey: .name)
+        description = try c.decode(String.self, forKey: .description)
+        version = try c.decodeIfPresent(String.self, forKey: .version)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        path = try c.decode(String.self, forKey: .path)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        canToggle = try c.decode(Bool.self, forKey: .canToggle)
+        canRemove = try c.decode(Bool.self, forKey: .canRemove)
+        pluginId = try c.decodeIfPresent(String.self, forKey: .pluginId)
+        runsCode = try c.decodeIfPresent([String].self, forKey: .runsCode) ?? []
+    }
+}
+
+public struct ExtensionDetail: Codable, Sendable, Equatable {
+    public var `extension`: Extension
+    public var markdown: String
+    public var files: [String]
+    public var skills: [Extension]
+    public init(extension e: Extension, markdown: String, files: [String] = [], skills: [Extension] = []) {
+        self.extension = e; self.markdown = markdown; self.files = files; self.skills = skills
+    }
+    enum CodingKeys: String, CodingKey { case `extension`, markdown, files, skills }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        `extension` = try c.decode(Extension.self, forKey: .extension)
+        markdown = try c.decode(String.self, forKey: .markdown)
+        files = try c.decodeIfPresent([String].self, forKey: .files) ?? []
+        skills = try c.decodeIfPresent([Extension].self, forKey: .skills) ?? []
+    }
+}
+
+public struct AvailablePlugin: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var agent: AgentKind
+    public var name: String
+    public var marketplace: String
+    public var description: String
+    public var version: String?
+    public var installed: Bool
+    public var id: String { "\(agent.rawValue):\(marketplace):\(name)" }
+    public init(agent: AgentKind, name: String, marketplace: String, description: String, version: String? = nil, installed: Bool = false) {
+        self.agent = agent; self.name = name; self.marketplace = marketplace; self.description = description
+        self.version = version; self.installed = installed
+    }
+}
+
+public struct Marketplace: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var agent: AgentKind
+    public var name: String
+    public var source: String
+    public var id: String { "\(agent.rawValue):\(name)" }
+    public init(agent: AgentKind, name: String, source: String) { self.agent = agent; self.name = name; self.source = source }
 }

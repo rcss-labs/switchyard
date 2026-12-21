@@ -3,17 +3,14 @@ import SwitchyardKit
 
 struct InboxView: View {
     @Environment(AppStore.self) private var store
-    @State private var sourceFilter: SourceKind?
-    @State private var unseenOnly = false
     @State private var selection: String?
     @State private var refreshing = false
     @State private var refreshErrors: [String] = []
-    @State private var sendItem: SourceItem?
 
     private var items: [SourceItem] {
         store.inbox.filter { item in
-            (sourceFilter == nil || item.source == sourceFilter)
-                && (!unseenOnly || !item.seen)
+            (store.inboxSource == nil || item.source == store.inboxSource)
+                && (!store.inboxUnseenOnly || !item.seen)
                 && store.matchesSearch(item)
         }
     }
@@ -22,12 +19,12 @@ struct InboxView: View {
         @Bindable var store = store
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Picker("Source", selection: $sourceFilter) {
+                Picker("Source", selection: $store.inboxSource) {
                     Text("All").tag(SourceKind?.none)
                     ForEach(store.settings.enabledSources, id: \.self) { Text($0.label).tag(SourceKind?.some($0)) }
                 }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
-                Toggle("Unseen only", isOn: $unseenOnly).toggleStyle(.checkbox)
+                Toggle("Unseen only", isOn: $store.inboxUnseenOnly).toggleStyle(.checkbox)
                 Toggle("Show dismissed", isOn: $store.includeDismissed).toggleStyle(.checkbox)
                     .onChange(of: store.includeDismissed) { _, _ in Task { await store.reloadInbox() } }
                 Spacer()
@@ -65,7 +62,7 @@ struct InboxView: View {
                     Divider()
                     Group {
                         if let item = items.first(where: { $0.id == selection }) {
-                            InboxDetail(item: item) { sendItem = item }
+                            InboxDetail(item: item) { store.sendItemId = item.id }
                         } else {
                             EmptyState(title: "Select an item", symbol: "text.page")
                         }
@@ -76,7 +73,7 @@ struct InboxView: View {
             }
         }
         .navigationTitle("Inbox")
-        .sheet(item: $sendItem) { SendToAgentSheet(item: $0) }
+        .sheet(item: Binding(get: { store.sendItemId.flatMap { id in store.inbox.first { $0.id == id } } }, set: { store.sendItemId = $0?.id })) { SendToAgentSheet(item: $0) }
         .onChange(of: selection) { _, id in
             if let item = store.inbox.first(where: { $0.id == id }) { Task { await store.markSeen(item) } }
         }
