@@ -1,0 +1,267 @@
+#include "listmodels.h"
+
+namespace sy {
+
+QString stateLabel(SessionState state)
+{
+    switch (state) {
+    case SessionState::Preparing: return QStringLiteral("Preparing");
+    case SessionState::Planning: return QStringLiteral("Planning");
+    case SessionState::WaitingOnMe: return QStringLiteral("Waiting on me");
+    case SessionState::Running: return QStringLiteral("Running");
+    case SessionState::Review: return QStringLiteral("Review");
+    case SessionState::Done: return QStringLiteral("Done");
+    case SessionState::Failed: return QStringLiteral("Failed");
+    }
+    return {};
+}
+
+// design 12.1 sidebar groups. Failed agents stay in "Running": they need a look and can be retried.
+QString stateGroup(SessionState state)
+{
+    switch (state) {
+    case SessionState::WaitingOnMe: return QStringLiteral("Waiting on me");
+    case SessionState::Review: return QStringLiteral("Review");
+    case SessionState::Done: return QStringLiteral("Done");
+    default: return QStringLiteral("Running");
+    }
+}
+int groupOrder(const QString &group)
+{
+    static const QStringList order{"Waiting on me", "Running", "Review", "Done"};
+    return order.indexOf(group);
+}
+
+QString capabilityLabel(Capability c)
+{
+    switch (c) {
+    case Capability::WorkspaceFiles: return QStringLiteral("Read and edit files in the workspace");
+    case Capability::LocalCommands: return QStringLiteral("Run local commands in the workspace");
+    case Capability::FilesOutsideWorkspace: return QStringLiteral("Edit files outside the workspace");
+    case Capability::GitPushOwnBranch: return QStringLiteral("Commit and push to the agent's own branch");
+    case Capability::OpenDraftPr: return QStringLiteral("Open draft pull requests");
+    case Capability::MarkPrReady: return QStringLiteral("Mark PR ready, request reviewers");
+    case Capability::PushProtectedOrMerge: return QStringLiteral("Push to protected branches, merge PRs");
+    case Capability::AwsRead: return QStringLiteral("AWS read-only");
+    case Capability::AwsWriteNonprod: return QStringLiteral("AWS writes, non-prod");
+    case Capability::AwsWriteProd: return QStringLiteral("AWS writes, prod");
+    case Capability::TerraformPlan: return QStringLiteral("Terraform / Packer plan and validate");
+    case Capability::TerraformApply: return QStringLiteral("Terraform apply");
+    case Capability::UseCredentialHelpers: return QStringLiteral("Use credentials via helpers");
+    case Capability::ReadRawSecrets: return QStringLiteral("Read raw secret values");
+    case Capability::WriteBackComments: return QStringLiteral("Write back comments to Jira / GitHub / Slack");
+    case Capability::NetworkOutsideAllowlist: return QStringLiteral("Network to hosts outside the allowlist");
+    case Capability::InstallSystemPackages: return QStringLiteral("Install system packages");
+    }
+    return {};
+}
+QString ruleModeLabel(RuleMode m)
+{
+    return m == RuleMode::Allow ? QStringLiteral("Allow") : m == RuleMode::Ask ? QStringLiteral("Ask") : QStringLiteral("Block");
+}
+
+// ---- agents ------------------------------------------------------------------------------------------
+
+namespace AgentRole {
+enum { Id = Qt::UserRole + 1, Name, Agent, Host, WorkspaceKind, Branch, State, StateLabel, Group, WaitingReason, Policy,
+       SourceItemId, PrUrl, IsScratch, Path };
+}
+
+bool AgentTraits::before(const Session &a, const Session &b)
+{
+    const int ga = groupOrder(stateGroup(a.state)), gb = groupOrder(stateGroup(b.state));
+    if (ga != gb) return ga < gb;
+    return a.createdAt > b.createdAt;
+}
+QHash<int, QByteArray> AgentTraits::roles()
+{
+    return {{AgentRole::Id, "agentId"}, {AgentRole::Name, "name"}, {AgentRole::Agent, "agent"}, {AgentRole::Host, "host"},
+            {AgentRole::WorkspaceKind, "workspaceKind"}, {AgentRole::Branch, "branch"}, {AgentRole::State, "state"},
+            {AgentRole::StateLabel, "stateLabel"}, {AgentRole::Group, "group"}, {AgentRole::WaitingReason, "waitingReason"},
+            {AgentRole::Policy, "policy"}, {AgentRole::SourceItemId, "sourceItemId"}, {AgentRole::PrUrl, "prUrl"},
+            {AgentRole::IsScratch, "isScratch"}, {AgentRole::Path, "path"}};
+}
+QVariant AgentTraits::data(const Session &s, int role)
+{
+    switch (role) {
+    case AgentRole::Id: return s.id;
+    case AgentRole::Name: return s.name;
+    case AgentRole::Agent: return toWire(s.agent);
+    case AgentRole::Host: return s.host;
+    case AgentRole::WorkspaceKind: return toWire(s.workspaceKind);
+    case AgentRole::Branch: return s.branch;
+    case AgentRole::State: return toWire(s.state);
+    case AgentRole::StateLabel: return stateLabel(s.state);
+    case AgentRole::Group: return stateGroup(s.state);
+    case AgentRole::WaitingReason: return s.waitingReason ? toWire(*s.waitingReason) : QString();
+    case AgentRole::Policy: return s.policy;
+    case AgentRole::SourceItemId: return s.sourceItemId;
+    case AgentRole::PrUrl: return s.prUrl;
+    case AgentRole::IsScratch: return s.workspaceKind == WorkspaceKind::Scratch;
+    case AgentRole::Path: return s.path;
+    case Qt::DisplayRole: return s.name;
+    }
+    return {};
+}
+int AgentModel::waitingCount() const
+{
+    return int(std::count_if(m_rows.begin(), m_rows.end(), [](const Session &s) { return s.state == SessionState::WaitingOnMe; }));
+}
+
+// ---- inbox -------------------------------------------------------------------------------------------
+
+namespace InboxRole {
+enum { Id = Qt::UserRole + 1, Source, ExternalId, Url, Title, Body, Status, Seen, Dismissed, Changes, SessionId, UpdatedAt };
+}
+QHash<int, QByteArray> InboxTraits::roles()
+{
+    return {{InboxRole::Id, "itemId"}, {InboxRole::Source, "source"}, {InboxRole::ExternalId, "externalId"},
+            {InboxRole::Url, "url"}, {InboxRole::Title, "title"}, {InboxRole::Body, "body"}, {InboxRole::Status, "status"},
+            {InboxRole::Seen, "seen"}, {InboxRole::Dismissed, "dismissed"}, {InboxRole::Changes, "changes"},
+            {InboxRole::SessionId, "sessionId"}, {InboxRole::UpdatedAt, "updatedAt"}};
+}
+QVariant InboxTraits::data(const SourceItem &s, int role)
+{
+    switch (role) {
+    case InboxRole::Id: return s.id;
+    case InboxRole::Source: return toWire(s.source);
+    case InboxRole::ExternalId: return s.externalId;
+    case InboxRole::Url: return s.url;
+    case InboxRole::Title: return s.title;
+    case InboxRole::Body: return s.body;
+    case InboxRole::Status: return s.status;
+    case InboxRole::Seen: return s.seen;
+    case InboxRole::Dismissed: return s.dismissed;
+    case InboxRole::Changes: return s.changes;
+    case InboxRole::SessionId: return s.sessionId;
+    case InboxRole::UpdatedAt: return s.updatedAt;
+    case Qt::DisplayRole: return s.title;
+    }
+    return {};
+}
+int InboxModel::unseenCount() const
+{
+    return int(std::count_if(m_rows.begin(), m_rows.end(), [](const SourceItem &s) { return !s.seen && !s.dismissed; }));
+}
+
+// ---- approvals ---------------------------------------------------------------------------------------
+
+namespace ApprovalRole {
+enum { Id = Qt::UserRole + 1, SessionId, Capability, CapabilityLabel, Detail, RequestedAt, Decision, AnsweredFrom, Note, Pending };
+}
+bool ApprovalTraits::before(const Approval &a, const Approval &b)
+{
+    if (a.pending() != b.pending()) return a.pending();
+    return a.pending() ? a.requestedAt > b.requestedAt : a.requestedAt > b.requestedAt;
+}
+QHash<int, QByteArray> ApprovalTraits::roles()
+{
+    return {{ApprovalRole::Id, "approvalId"}, {ApprovalRole::SessionId, "sessionId"}, {ApprovalRole::Capability, "capability"},
+            {ApprovalRole::CapabilityLabel, "capabilityLabel"}, {ApprovalRole::Detail, "detail"},
+            {ApprovalRole::RequestedAt, "requestedAt"}, {ApprovalRole::Decision, "decision"},
+            {ApprovalRole::AnsweredFrom, "answeredFrom"}, {ApprovalRole::Note, "note"}, {ApprovalRole::Pending, "pending"}};
+}
+QVariant ApprovalTraits::data(const Approval &a, int role)
+{
+    switch (role) {
+    case ApprovalRole::Id: return a.id;
+    case ApprovalRole::SessionId: return a.sessionId;
+    case ApprovalRole::Capability: return toWire(a.capability);
+    case ApprovalRole::CapabilityLabel: return capabilityLabel(a.capability);
+    case ApprovalRole::Detail: return a.detail;
+    case ApprovalRole::RequestedAt: return a.requestedAt;
+    case ApprovalRole::Decision: return a.decision ? toWire(*a.decision) : QString();
+    case ApprovalRole::AnsweredFrom: return a.answeredFrom ? toWire(*a.answeredFrom) : QString();
+    case ApprovalRole::Note: return a.note;
+    case ApprovalRole::Pending: return a.pending();
+    }
+    return {};
+}
+int ApprovalModel::pendingCount() const
+{
+    return int(std::count_if(m_rows.begin(), m_rows.end(), [](const Approval &a) { return a.pending(); }));
+}
+QList<Approval> ApprovalModel::pending() const
+{
+    QList<Approval> out;
+    for (const auto &a : m_rows) if (a.pending()) out << a;
+    return out;
+}
+QList<Approval> ApprovalModel::pendingFor(const QString &sessionId) const
+{
+    QList<Approval> out;
+    for (const auto &a : m_rows) if (a.pending() && a.sessionId == sessionId) out << a;
+    return out;
+}
+
+// ---- hosts -------------------------------------------------------------------------------------------
+
+namespace HostRole { enum { Name = Qt::UserRole + 1, SshTarget, DaemonVersion, Status }; }
+QHash<int, QByteArray> HostTraits::roles()
+{
+    return {{HostRole::Name, "name"}, {HostRole::SshTarget, "sshTarget"}, {HostRole::DaemonVersion, "daemonVersion"}, {HostRole::Status, "status"}};
+}
+QVariant HostTraits::data(const Host &h, int role)
+{
+    switch (role) {
+    case HostRole::Name: case Qt::DisplayRole: return h.name;
+    case HostRole::SshTarget: return h.sshTarget;
+    case HostRole::DaemonVersion: return h.daemonVersion;
+    case HostRole::Status: return toWire(h.status);
+    }
+    return {};
+}
+
+// ---- filter ------------------------------------------------------------------------------------------
+
+ListFilterModel::ListFilterModel(QObject *parent) : QSortFilterProxyModel(parent)
+{
+    connect(this, &QAbstractItemModel::rowsInserted, this, &ListFilterModel::countChanged);
+    connect(this, &QAbstractItemModel::rowsRemoved, this, &ListFilterModel::countChanged);
+    connect(this, &QAbstractItemModel::modelReset, this, &ListFilterModel::countChanged);
+    connect(this, &QAbstractItemModel::layoutChanged, this, &ListFilterModel::countChanged);
+    setDynamicSortFilter(true);
+}
+void ListFilterModel::setSearchText(const QString &text)
+{
+    if (m_search == text) return;
+    m_search = text;
+    invalidateFilter();
+    emit changed();
+}
+void ListFilterModel::setFilters(const QVariantMap &filters)
+{
+    m_filters = filters;
+    invalidateFilter();
+    emit changed();
+}
+void ListFilterModel::setSearchRoles(const QStringList &roleNames) { m_searchRoles = roleNames; invalidateFilter(); }
+
+bool ListFilterModel::filterAcceptsRow(int row, const QModelIndex &parent) const
+{
+    const auto *source = sourceModel();
+    if (!source) return false;
+    const QModelIndex index = source->index(row, 0, parent);
+    const auto roles = source->roleNames();
+    for (auto it = m_filters.cbegin(); it != m_filters.cend(); ++it) {
+        const int role = roles.key(it.key().toUtf8(), -1);
+        if (role < 0 || index.data(role).toString() != it.value().toString()) return false;
+    }
+    if (m_search.isEmpty()) return true;
+    for (const auto &name : m_searchRoles) {
+        const int role = roles.key(name.toUtf8(), -1);
+        if (role >= 0 && index.data(role).toString().contains(m_search, Qt::CaseInsensitive)) return true;
+    }
+    return false;
+}
+
+QVariantMap ListFilterModel::get(int row) const
+{
+    QVariantMap out;
+    const auto roles = roleNames();
+    const QModelIndex idx = index(row, 0);
+    for (auto it = roles.cbegin(); it != roles.cend(); ++it) out.insert(QString::fromUtf8(it.value()), idx.data(it.key()));
+    return out;
+}
+
+} // namespace sy

@@ -1,0 +1,10 @@
+function(sy_test name)
+    add_executable(${name} ${name}.cpp)
+    target_link_libraries(${name} PRIVATE ${ARGN} Qt6::Test)
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+endfunction()
+
+sy_test(tst_wire switchyard_client)
+sy_test(tst_client switchyard_client switchyard_testing)
+sy_test(tst_models switchyard_client)
