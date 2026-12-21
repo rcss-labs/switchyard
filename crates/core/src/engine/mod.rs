@@ -88,6 +88,10 @@ pub struct Engine {
     /// which differs from the classifier's `detail`. Lost on restart; the detail is the fallback.
     pub(crate) screen_text: Mutex<HashMap<String, String>>,
     pub(crate) armed: Mutex<Vec<Armed>>,
+    /// Sessions being resumed right now, and recent resume times (to stop a crash loop).
+    pub(crate) resuming: Mutex<std::collections::HashSet<String>>,
+    pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
+    pub(crate) scrollback_saved: Mutex<HashMap<String, std::time::Instant>>,
     pub(crate) dispatcher: OnceLock<Arc<crate::dispatch::Dispatcher>>,
     /// Per-session agent sockets of local sessions.
     pub(crate) agent_sockets: Mutex<HashMap<String, crate::server::AgentSocket>>,
@@ -122,6 +126,9 @@ impl Engine {
             links: OnceLock::new(),
             last_events: Mutex::new(HashMap::new()),
             armed: Mutex::new(Vec::new()),
+            resuming: Mutex::new(Default::default()),
+            resume_log: Mutex::new(HashMap::new()),
+            scrollback_saved: Mutex::new(HashMap::new()),
             dispatcher: OnceLock::new(),
             agent_sockets: Mutex::new(HashMap::new()),
             screen_text: Mutex::new(HashMap::new()),

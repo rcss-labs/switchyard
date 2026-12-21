@@ -26,6 +26,8 @@ struct Created {
 }
 
 pub(crate) struct LaunchOptions {
+    /// Resume this conversation instead of starting a new one.
+    pub resume: Option<String>,
     pub first_prompt: Option<String>,
 }
 
@@ -253,6 +255,7 @@ impl Engine {
                 .as_deref()
                 .is_some_and(|p| !p.trim().is_empty()));
         let options = LaunchOptions {
+            resume: None,
             first_prompt: self.compose_prompt(
                 source.as_ref(),
                 req.first_prompt.as_deref(),
@@ -323,6 +326,7 @@ impl Engine {
         let mut spec = LaunchSpec::new(session.agent, &session.path, &session.id);
         spec.name = session.name.clone();
         spec.first_prompt = options.first_prompt.clone();
+        spec.resume = options.resume.clone();
         spec.executable = match session.agent {
             AgentKind::Claude => self.cfg.claude_executable.clone(),
             AgentKind::Codex => self.cfg.codex_executable.clone(),
@@ -418,7 +422,18 @@ impl Engine {
     ) -> Result<BTreeMap<String, String>, String> {
         let mut env = BTreeMap::new();
         env.insert("SWITCHYARD_SOCKET".to_string(), socket.to_string());
+        // Whatever else is allowed, the agent never falls back to the owner's own git
+        // credentials: no inherited helper, no askpass, no ssh agent.
         env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
+        env.insert("GIT_ASKPASS".into(), "/usr/bin/false".into());
+        env.insert("SSH_ASKPASS".into(), "/usr/bin/false".into());
+        env.insert(
+            "GIT_SSH_COMMAND".into(),
+            "ssh -o IdentityAgent=none -o BatchMode=yes".into(),
+        );
+        env.insert("GIT_CONFIG_COUNT".into(), "1".into());
+        env.insert("GIT_CONFIG_KEY_0".into(), "credential.helper".into());
+        env.insert("GIT_CONFIG_VALUE_0".into(), String::new());
         if !self.helpers_allowed(session, profile) {
             return Ok(env);
         }
@@ -447,11 +462,9 @@ impl Engine {
         }
 
         if bindings.iter().any(|b| git_host_of(&b.name).is_some()) {
-            // An empty helper first resets any inherited list; then ours.
+            // The empty helper above resets any inherited list; then ours.
             let quoted = format!("'{}'", yard.replace('\'', "'\\''"));
             env.insert("GIT_CONFIG_COUNT".into(), "2".into());
-            env.insert("GIT_CONFIG_KEY_0".into(), "credential.helper".into());
-            env.insert("GIT_CONFIG_VALUE_0".into(), String::new());
             env.insert("GIT_CONFIG_KEY_1".into(), "credential.helper".into());
             env.insert("GIT_CONFIG_VALUE_1".into(), format!("!{quoted} creds git"));
         }
@@ -564,7 +577,23 @@ impl Engine {
         session: &Session,
         payload: Option<&serde_json::Value>,
     ) -> Option<String> {
-        if let Some(text) = payload.and_then(plan_from_payload) {
+        let roots = vec![
+            self.cfg.home.join(".claude/projects"),
+            self.cfg.home.join(".codex"),
+        ];
+        let local = session.host == LOCAL_HOST;
+        let payload_owned = payload.cloned();
+        let from_payload = match (local, payload_owned) {
+            (true, Some(p)) => tokio::task::spawn_blocking(move || plan_from_payload(&p, &roots))
+                .await
+                .ok()
+                .flatten(),
+            _ => payload
+                .and_then(|p| p.get("last_assistant_message"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+        };
+        if let Some(text) = from_payload {
             return Some(text);
         }
         let ws = self.workspace(&session.host).ok()?;
@@ -805,19 +834,8 @@ impl Engine {
             tokio::spawn(async move { engine.prepare(id, req).await });
             return to_value(&updated);
         }
-        let ws = self.workspace(&session.host)?;
-        let _ = ws.tmux_kill(&session.tmux_target).await;
-        let prompt =
-            Some("Continue the previous task. Check the state of the workspace first.".to_string());
-        self.launch_agent(
-            &session,
-            &ws,
-            &LaunchOptions {
-                first_prompt: prompt,
-            },
-        )
-        .await
-        .map_err(internal)?;
+        // Resumes the conversation when there is one, else starts again with the first prompt.
+        self.resume_session(id).await.map_err(internal)?;
         to_value(&self.update_session(id, |s| {
             s.state = SessionState::Running;
             s.failure_reason = None;
@@ -828,11 +846,17 @@ impl Engine {
 
     pub(crate) async fn sessions_discard(&self, id: &str) -> ApiResult {
         let session = self.session(id)?;
+        if session.state == SessionState::Preparing {
+            return Err(conflict(
+                "the session is still preparing; discard it once it has started or failed",
+            ));
+        }
         if session.workspace_kind != WorkspaceKind::Scratch || session.graduated_to.is_some() {
             return Err(conflict("only a scratch session can be discarded"));
         }
         let ws = self.workspace(&session.host)?;
         let _ = ws.tmux_kill(&session.tmux_target).await;
+        self.remove_scrollback(&session, &ws).await;
         if !session.path.is_empty() {
             let root = self.scratch_root(&ws).await?;
             ws.discard_scratch(&root, &session.path)
@@ -863,6 +887,7 @@ impl Engine {
         destination: Option<String>,
     ) -> ApiResult {
         let session = self.session(id)?;
+        let _busy = self.mark_busy(id)?;
         if session.workspace_kind != WorkspaceKind::Scratch || session.graduated_to.is_some() {
             return Err(conflict("only a scratch session can graduate"));
         }
@@ -900,6 +925,7 @@ impl Engine {
             &moved,
             &ws,
             &LaunchOptions {
+                resume: None,
                 first_prompt: prompt,
             },
         )
@@ -1091,10 +1117,7 @@ impl Engine {
                         continue;
                     };
                     if let Ok(None) = ws.tmux_status(&session.tmux_target).await {
-                        self.fail_session(
-                            &session.id,
-                            "the agent's tmux session no longer exists (restart or crash)",
-                        );
+                        self.resume_or_fail(&session.id).await;
                     } else if let Err(e) = self.open_agent_socket(&session.id) {
                         tracing::warn!(session = %session.id, "agent socket not recreated: {e}");
                     }
@@ -1126,9 +1149,17 @@ fn valid_env_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Largest transcript Core will read for a plan.
+const MAX_TRANSCRIPT_BYTES: u64 = 8 << 20;
+
 /// Claude and Codex Stop hooks carry the final message (`last_assistant_message`); older Claude
-/// versions only a `transcript_path` whose last assistant entry is the answer.
-fn plan_from_payload(payload: &serde_json::Value) -> Option<String> {
+/// versions only a `transcript_path` whose last assistant entry is the answer. The path comes
+/// from the agent, so it is only read when it is a regular file inside one of `roots` (the CLIs'
+/// own session directories), within a size bound. Blocking: call from `spawn_blocking`.
+pub(crate) fn plan_from_payload(
+    payload: &serde_json::Value,
+    roots: &[std::path::PathBuf],
+) -> Option<String> {
     if let Some(t) = payload
         .get("last_assistant_message")
         .and_then(|v| v.as_str())
@@ -1136,8 +1167,17 @@ fn plan_from_payload(payload: &serde_json::Value) -> Option<String> {
     {
         return Some(t.to_string());
     }
-    let path = payload.get("transcript_path").and_then(|v| v.as_str())?;
-    let text = std::fs::read_to_string(path).ok()?;
+    let path =
+        std::fs::canonicalize(payload.get("transcript_path").and_then(|v| v.as_str())?).ok()?;
+    let inside = roots
+        .iter()
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .any(|r| path.starts_with(r));
+    let meta = std::fs::metadata(&path).ok()?;
+    if !inside || !meta.is_file() || meta.len() > MAX_TRANSCRIPT_BYTES {
+        return None;
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
     text.lines().rev().find_map(|line| {
         let v: serde_json::Value = serde_json::from_str(line).ok()?;
         if v.get("type")?.as_str()? != "assistant" {
@@ -1150,4 +1190,148 @@ fn plan_from_payload(payload: &serde_json::Value) -> Option<String> {
             .collect();
         (!joined.is_empty()).then(|| joined.join("\n"))
     })
+}
+
+impl Engine {
+    /// The conversation to resume, if the agent CLI has one on that host: Claude once it has
+    /// written a transcript, Codex once its own session id was captured from a hook payload.
+    async fn resumable_conversation(&self, session: &Session, ws: &Workspace) -> Option<String> {
+        let id = session.conversation_id.clone()?;
+        match session.agent {
+            AgentKind::Claude => ws.has_transcript(&id).await.ok()?.then_some(id),
+            AgentKind::Codex => Some(id),
+        }
+    }
+
+    /// Brings an agent back after its tmux session was lost: same workspace, policy, overrides
+    /// and conversation, with settings regenerated. The agent waits for input.
+    pub(crate) async fn resume_session(&self, id: &str) -> Result<(), String> {
+        let session = self.session(id).map_err(|e| e.message)?;
+        let ws = self.workspace(&session.host).map_err(|e| e.message)?;
+        if session.path.is_empty() || !ws.is_dir(&session.path).await.map_err(|e| e.0)? {
+            return Err(format!("the workspace {} no longer exists", session.path));
+        }
+        let _ = ws.tmux_kill(&session.tmux_target).await;
+        // Their prompts died with the old terminal.
+        self.resolve_pending(id, switchyard_proto::ApprovalDecision::Deny);
+        let options = match self.resumable_conversation(&session, &ws).await {
+            Some(conversation) => LaunchOptions {
+                resume: Some(conversation),
+                first_prompt: None,
+            },
+            None => {
+                // No conversation yet: start fresh with the original first prompt.
+                let req = self.load_request(id);
+                let source = session
+                    .source_item_id
+                    .as_deref()
+                    .and_then(|s| self.store.get_source_item(s).ok().flatten());
+                let planning = session.state == SessionState::Planning
+                    || session.waiting_reason == Some(WaitingReason::PlanReady);
+                LaunchOptions {
+                    resume: None,
+                    first_prompt: self.compose_prompt(
+                        source.as_ref(),
+                        req.as_ref().and_then(|r| r.first_prompt.as_deref()),
+                        planning,
+                    ),
+                }
+            }
+        };
+        self.launch_agent(&session, &ws, &options).await?;
+        let _ = self.update_session(id, |s| {
+            if s.state == SessionState::Failed {
+                s.state = SessionState::Running;
+                s.failure_reason = None;
+                s.ended_at = None;
+                return true;
+            }
+            false
+        });
+        Ok(())
+    }
+
+    /// Resumes a session whose tmux session vanished, unless it keeps vanishing.
+    pub(crate) async fn resume_or_fail(&self, id: &str) {
+        if !self.resuming.lock().unwrap().insert(id.to_string()) {
+            return;
+        }
+        let outcome = if self.may_resume(id) {
+            self.resume_session(id).await
+        } else {
+            Err("the agent keeps stopping right after it is resumed".to_string())
+        };
+        self.resuming.lock().unwrap().remove(id);
+        match outcome {
+            Ok(()) => tracing::info!(session = id, "resumed an agent whose tmux session was lost"),
+            Err(reason) => self.fail_session(id, &reason),
+        }
+    }
+
+    /// At most three resumes within five minutes.
+    fn may_resume(&self, id: &str) -> bool {
+        let mut log = self.resume_log.lock().unwrap();
+        let attempts = log.entry(id.to_string()).or_default();
+        let now = std::time::Instant::now();
+        attempts.retain(|t| now.duration_since(*t) < std::time::Duration::from_secs(300));
+        if attempts.len() >= 3 {
+            return false;
+        }
+        attempts.push(now);
+        true
+    }
+
+    /// Saves the pane's recent text so it survives tmux. Private to the owner (0600).
+    pub(crate) async fn save_scrollback(&self, session: &Session, ws: &Workspace) {
+        {
+            let mut last = self.scrollback_saved.lock().unwrap();
+            let now = std::time::Instant::now();
+            if last
+                .get(&session.id)
+                .is_some_and(|t| now.duration_since(*t) < std::time::Duration::from_secs(10))
+            {
+                return;
+            }
+            last.insert(session.id.clone(), now);
+        }
+        let Ok(text) = ws.tmux_capture(&session.tmux_target, 2000).await else {
+            return;
+        };
+        if let Ok(dir) = self.private_dir(session, ws).await {
+            let _ = ws
+                .write_file(&format!("{dir}/scrollback.txt"), &text, 0o600)
+                .await;
+        }
+    }
+
+    pub(crate) async fn remove_scrollback(&self, session: &Session, ws: &Workspace) {
+        self.scrollback_saved.lock().unwrap().remove(&session.id);
+        if let Ok(dir) = self.private_dir(session, ws).await {
+            let _ = ws.remove_file(&format!("{dir}/scrollback.txt")).await;
+        }
+    }
+}
+
+/// Marks a session as being worked on, so the monitor does not try to resume it meanwhile.
+struct Busy<'a> {
+    engine: &'a Engine,
+    id: String,
+}
+
+impl Engine {
+    fn mark_busy(&self, id: &str) -> Result<Busy<'_>, RpcError> {
+        if !self.resuming.lock().unwrap().insert(id.to_string()) {
+            return Err(conflict("the session is busy; try again in a moment"));
+        }
+        Ok(Busy {
+            engine: self,
+            id: id.to_string(),
+        })
+    }
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.engine.resuming.lock().unwrap().remove(&self.id);
+    }
 }

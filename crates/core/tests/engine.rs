@@ -1077,7 +1077,7 @@ async fn usage_summary_reports_unpriced_models_per_session() {
 }
 
 #[tokio::test]
-async fn restart_recovers_live_sessions_and_fails_the_ones_that_lost_their_agent() {
+async fn restart_recovers_live_sessions_resumes_lost_agents_and_fails_interrupted_preparations() {
     let mut rig = rig().await;
     let keep = rig.scratch(json!({"name": "keep"})).await;
     let lose = rig.scratch(json!({"name": "lose"})).await;
@@ -1110,8 +1110,11 @@ async fn restart_recovers_live_sessions_and_fails_the_ones_that_lost_their_agent
         "the live agent is picked up again"
     );
     let lost = rig.session(&lose_id).await;
-    assert_eq!(lost["state"], "failed");
-    assert!(lost["failure_reason"].as_str().unwrap().contains("tmux"));
+    assert_eq!(
+        lost["state"], "running",
+        "an agent that lost its tmux session is resumed"
+    );
+    assert!(rig.screen_has(&Rig::tmux_name(&lose), "agent ready").await);
     let int = rig.session("interrupted").await;
     assert_eq!(int["state"], "failed");
     assert!(int["failure_reason"]
@@ -1381,5 +1384,264 @@ async fn an_approved_once_codex_call_is_bound_to_its_session_and_detail_expires_
         )
         .await["mode"],
         "ask"
+    );
+}
+
+#[tokio::test]
+async fn the_agent_never_inherits_the_owners_git_credentials() {
+    std::env::set_var("SSH_AUTH_SOCK", "/tmp/owner-agent.sock");
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    let env = Rig::file(&s, "env.log");
+    assert!(!env.contains("SSH_AUTH_SOCK"), "{env}");
+    assert!(
+        env.contains("GIT_ASKPASS=/usr/bin/false") && env.contains("SSH_ASKPASS=/usr/bin/false")
+    );
+    assert!(env.contains("IdentityAgent=none"));
+    assert!(
+        env.contains("GIT_CONFIG_KEY_0=credential.helper") && env.contains("GIT_CONFIG_VALUE_0=\n"),
+        "{env}"
+    );
+}
+
+#[tokio::test]
+async fn the_plan_gate_stays_closed_until_the_plan_is_approved() {
+    let mut rig = rig().await;
+    let s = rig
+        .scratch(json!({"first_prompt": "do it", "plan_first": true}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    rig.ok(
+        1,
+        "hook.event",
+        json!({"session_id": id, "event": "Stop", "payload": {"last_assistant_message": "# Plan"}}),
+    )
+    .await;
+    let waiting = rig.wait_state(&id, "waiting_on_me").await;
+    assert_eq!(waiting["waiting_reason"], "plan_ready");
+    assert_eq!(
+        rig.hook(&id, "Bash", json!({"command": "ls"})).await["mode"],
+        "block",
+        "closed while the plan waits"
+    );
+    // Typing into the terminal does not open it.
+    let name = Rig::tmux_name(&s);
+    rig.tmux.send_text(&name, "approved, go ahead").unwrap();
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        rig.hook(&id, "Bash", json!({"command": "ls"})).await["mode"],
+        "block"
+    );
+    rig.ok(2, "sessions.approve_plan", json!({"id": id})).await;
+    assert_eq!(
+        rig.hook(&id, "Bash", json!({"command": "ls"})).await["mode"],
+        "allow"
+    );
+}
+
+#[tokio::test]
+async fn a_transcript_path_that_is_not_a_regular_file_in_the_cli_directory_is_ignored() {
+    let mut rig = rig().await;
+    let fifo = rig.root.join("fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    for (n, path) in [
+        (0u64, "/dev/zero".to_string()),
+        (1, fifo.display().to_string()),
+        (2, "/etc/hosts".to_string()),
+    ] {
+        let s = rig
+            .scratch(json!({"first_prompt": "p", "plan_first": true}))
+            .await;
+        let id = s["id"].as_str().unwrap().to_string();
+        assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+        let started = std::time::Instant::now();
+        rig.ok(
+            10 + n,
+            "hook.event",
+            json!({"session_id": id, "event": "Stop", "payload": {"transcript_path": path}}),
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{path} must not hang Core"
+        );
+        rig.wait_state(&id, "waiting_on_me").await;
+        let plan = rig.ok(20 + n, "sessions.plan", json!({"id": id})).await;
+        assert!(
+            plan["markdown"]
+                .as_str()
+                .unwrap()
+                .starts_with("(captured from the terminal)"),
+            "{path}: {plan}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_agent_whose_tmux_server_dies_is_resumed_with_the_same_conversation() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    assert_eq!(
+        s["conversation_id"],
+        id.as_str(),
+        "Claude's conversation is the session id"
+    );
+    rig.tmux.kill_server().unwrap();
+    // The monitor notices and resumes it in the same workspace.
+    assert!(
+        rig.screen_has(&Rig::tmux_name(&s), &format!("(resumed {id})"))
+            .await,
+        "agent was not resumed"
+    );
+    let argv = Rig::file(&s, "argv.log");
+    assert!(
+        argv.contains("--resume") && argv.contains(&id) && !argv.contains("--session-id"),
+        "{argv}"
+    );
+    let after = rig.session(&id).await;
+    assert_eq!(after["state"], "running");
+    assert_eq!(after["conversation_id"], id.as_str());
+    assert_eq!(after["path"], s["path"]);
+    // Scrollback is saved privately and goes with the session.
+    let scrollback = rig
+        .cfg
+        .data_dir
+        .join("sessions")
+        .join(&id)
+        .join(".switchyard/scrollback.txt");
+    for _ in 0..40 {
+        if scrollback.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&scrollback).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    rig.ok(5, "sessions.discard", json!({"id": id})).await;
+    assert!(!scrollback.exists());
+}
+
+#[tokio::test]
+async fn a_plan_waiting_for_approval_survives_losing_tmux_and_a_restart() {
+    let mut rig = rig().await;
+    let s = rig
+        .scratch(json!({"first_prompt": "do it", "plan_first": true}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    rig.ok(
+        1,
+        "hook.event",
+        json!({"session_id": id, "event": "Stop", "payload": {"last_assistant_message": "# Plan"}}),
+    )
+    .await;
+    rig.wait_state(&id, "waiting_on_me").await;
+    // Core stops, tmux is lost, Core starts again.
+    rig.core.take().unwrap().stop().await;
+    rig.tmux.kill_server().unwrap();
+    let store = Arc::new(Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap());
+    rig.core = Some(start_core(&rig.cfg, store, rig.runner.clone()).await);
+    rig.client = Client::connect(&rig.cfg.socket_path).await;
+    assert!(
+        rig.screen_has(&Rig::tmux_name(&s), &format!("(resumed {id})"))
+            .await
+    );
+    let after = rig.session(&id).await;
+    assert_eq!(after["state"], "waiting_on_me", "{after}");
+    assert_eq!(after["waiting_reason"], "plan_ready");
+    assert_eq!(
+        rig.hook(&id, "Bash", json!({"command": "ls"})).await["mode"],
+        "block",
+        "the gate is still closed"
+    );
+    let pending = rig
+        .ok(
+            2,
+            "approvals.list",
+            json!({"session_id": id, "pending_only": true}),
+        )
+        .await;
+    assert!(
+        pending.as_array().unwrap().is_empty(),
+        "stale approvals are closed as denied"
+    );
+    let all = rig.ok(3, "approvals.list", json!({"session_id": id})).await;
+    assert!(all
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|a| a["decision"] == "deny"));
+}
+
+#[tokio::test]
+async fn resuming_without_a_conversation_starts_fresh_and_a_missing_workspace_fails_clearly() {
+    let mut rig = rig().await;
+    // No transcript was ever written: start fresh with the first prompt instead of --resume.
+    let s = rig.scratch(json!({"first_prompt": "hello there"})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    let transcripts = rig.cfg.home.join(".claude/projects/fake");
+    let _ = std::fs::remove_dir_all(&transcripts);
+    rig.tmux.kill_server().unwrap();
+    for _ in 0..60 {
+        if Rig::file(&s, "argv.log").contains("--session-id")
+            && Rig::file(&s, "argv.log").contains("hello there")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    let argv = Rig::file(&s, "argv.log");
+    assert!(
+        argv.contains("--session-id") && argv.contains("hello there") && !argv.contains("--resume"),
+        "{argv}"
+    );
+
+    // A workspace that vanished is a clear failure, not an agent in $HOME.
+    let b = rig.scratch(json!({})).await;
+    let bid = b["id"].as_str().unwrap().to_string();
+    std::fs::remove_dir_all(b["path"].as_str().unwrap()).unwrap();
+    rig.tmux.kill_server().unwrap();
+    let failed = rig.wait_state(&bid, "failed").await;
+    assert!(
+        failed["failure_reason"]
+            .as_str()
+            .unwrap()
+            .contains("no longer exists"),
+        "{failed}"
+    );
+    let _ = id;
+}
+
+#[tokio::test]
+async fn an_agent_that_keeps_losing_tmux_is_given_up_on() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    for _ in 0..6 {
+        let state = rig.session(&id).await["state"].clone();
+        if state == "failed" {
+            break;
+        }
+        let _ = rig.tmux.kill_server();
+        tokio::time::sleep(Duration::from_millis(900)).await;
+    }
+    let failed = rig.wait_state(&id, "failed").await;
+    assert!(
+        failed["failure_reason"]
+            .as_str()
+            .unwrap()
+            .contains("keeps stopping"),
+        "{failed}"
     );
 }

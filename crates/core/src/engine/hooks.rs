@@ -43,7 +43,10 @@ impl Engine {
         }
         // Core's own plan mode for Claude (its built-in one ends in a dialog with several "Yes"
         // options that cannot be answered reliably). Codex gets plan-first through its prompt.
-        if session.state == SessionState::Planning
+        let plan_unapproved = session.state == SessionState::Planning
+            || (session.state == SessionState::WaitingOnMe
+                && session.waiting_reason == Some(WaitingReason::PlanReady));
+        if plan_unapproved
             && session.agent == AgentKind::Claude
             && !READ_ONLY_TOOLS.contains(&check.tool_name.as_str())
         {
@@ -191,6 +194,19 @@ impl Engine {
             .insert(session.id.clone(), event.event.clone());
         // Codex cannot ask: it is denied and told to wait, so it stops with the approval still
         // pending. Only Claude's events say anything about its pending prompts.
+        if session.agent == AgentKind::Codex && session.conversation_id.is_none() {
+            if let Some(conversation) = event
+                .payload
+                .get("session_id")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty())
+            {
+                let _ = self.update_session(&session.id, |s| {
+                    s.conversation_id = Some(conversation.to_string());
+                    true
+                });
+            }
+        }
         let prompts_on_screen = session.agent == AgentKind::Claude;
         match event.event.as_str() {
             "PostToolUse" => self.resolve_after_tool(&session, &event.payload),
@@ -228,7 +244,7 @@ impl Engine {
         self.reset_state_if_idle(&session.id);
     }
 
-    fn resolve_pending(&self, session_id: &str, decision: ApprovalDecision) {
+    pub(crate) fn resolve_pending(&self, session_id: &str, decision: ApprovalDecision) {
         for approval in self.pending_for(session_id) {
             self.settle(&approval.id, decision);
         }
