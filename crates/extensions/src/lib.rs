@@ -12,7 +12,7 @@ mod util;
 pub use runner::{CommandOutput, CommandRunner, CommandSpec, RunError, SystemRunner};
 pub use util::{redact, validate_marketplace_source, validate_name};
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -921,7 +921,9 @@ impl Extensions {
                 Err(ExtensionsError::CliUnavailable(_)) if agent.is_none() => continue,
                 Err(e) => return Err(e),
             };
-            out.extend(self.available_from(a, &json));
+            // A failed marketplace listing only costs the pre-install warning (it becomes unknown).
+            let catalogs = self.load_catalogs(a).unwrap_or_default();
+            out.extend(self.available_from(a, &json, &catalogs));
         }
         if let Some(q) = query.map(str::to_lowercase).filter(|q| !q.is_empty()) {
             out.retain(|p| {
@@ -936,7 +938,12 @@ impl Extensions {
         Ok(out)
     }
 
-    fn available_from(&self, agent: AgentKind, json: &serde_json::Value) -> Vec<AvailablePlugin> {
+    fn available_from(
+        &self,
+        agent: AgentKind,
+        json: &serde_json::Value,
+        catalogs: &HashMap<String, Catalog>,
+    ) -> Vec<AvailablePlugin> {
         let list = |key: &str| -> Vec<serde_json::Value> {
             json.get(key)
                 .and_then(|v| v.as_array())
@@ -981,10 +988,39 @@ impl Extensions {
                     .and_then(|d| fsx::plugin_description(&d))
                 })
                 .unwrap_or_default();
+            // Installed: the files on disk are what counts.
+            let dir = e
+                .get("installPath")
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+                .or_else(|| {
+                    self.codex_plugin_dir(
+                        &name,
+                        &marketplace,
+                        e.get("version").and_then(|v| v.as_str()),
+                        &e,
+                    )
+                    .filter(|_| agent == AgentKind::Codex)
+                });
+            let runs_code = match dir {
+                Some(d) => {
+                    let mut flags = fsx::scan_runs_code(&d);
+                    if e.get("mcpServers")
+                        .and_then(|v| v.as_object())
+                        .is_some_and(|m| !m.is_empty())
+                    {
+                        flags = fsx::merge_flags(&[&flags, &["mcp_servers".to_string()]]);
+                    }
+                    Some(flags)
+                }
+                None => catalogs.get(&marketplace).and_then(|c| c.runs_code(&name)),
+            };
             out.push(AvailablePlugin {
                 agent,
                 name,
                 marketplace,
+                runs_code,
                 description,
                 version: e
                     .get("version")
@@ -1004,10 +1040,12 @@ impl Extensions {
             {
                 continue;
             }
+            let runs_code = catalogs.get(&marketplace).and_then(|c| c.runs_code(&name));
             out.push(AvailablePlugin {
                 agent,
                 name,
                 marketplace,
+                runs_code,
                 description: e
                     .get("description")
                     .and_then(|v| v.as_str())
@@ -1118,9 +1156,10 @@ impl Extensions {
         Ok(())
     }
 
-    /// What a plugin would run, judged from its marketplace entry before it is installed.
-    /// `None` means the marketplace data does not say (a plugin fetched from a remote
-    /// repository); `Some` lists at least the parts that are declared or present.
+    /// What a plugin would run, judged from its marketplace catalog before it is installed.
+    /// `None` means it can't be told (a plugin fetched from a remote repository, whose files
+    /// may hold undeclared hooks); `Some([])` only when its files are present locally and
+    /// were checked; otherwise the parts found or declared.
     pub fn runs_code_preview(
         &self,
         agent: AgentKind,
@@ -1129,45 +1168,61 @@ impl Extensions {
     ) -> Result<Option<Vec<String>>> {
         validate_name("plugin name", name)?;
         validate_name("marketplace", marketplace)?;
-        let entries = self.marketplace_entries(agent)?;
-        let Some(entry) = entries
-            .iter()
-            .find(|e| e.get("name").and_then(|v| v.as_str()) == Some(marketplace))
-        else {
+        let catalogs = self.load_catalogs(agent)?;
+        let Some(catalog) = catalogs.get(marketplace) else {
             return Err(ExtensionsError::NotFound(format!(
                 "marketplace {marketplace}"
             )));
         };
-        let root = ["installLocation", "path", "root"]
-            .iter()
-            .find_map(|k| entry.get(*k).and_then(|v| v.as_str()))
-            .map(PathBuf::from)
-            .ok_or_else(|| ExtensionsError::NotFound("marketplace folder".into()))?;
+        if !catalog.plugins.contains_key(name) {
+            return Err(ExtensionsError::NotFound(format!(
+                "plugin {name} in {marketplace}"
+            )));
+        }
+        Ok(catalog.runs_code(name))
+    }
+
+    /// One marketplace listing, then one catalog file read per marketplace.
+    fn load_catalogs(&self, agent: AgentKind) -> Result<HashMap<String, Catalog>> {
         let catalog_path = match agent {
             AgentKind::Claude => ".claude-plugin/marketplace.json",
             AgentKind::Codex => ".agents/plugins/marketplace.json",
         };
-        let Some(catalog_file) = fsx::contained(&root, catalog_path) else {
-            return Ok(None);
-        };
-        let Ok((text, _)) = fsx::read_capped(&catalog_file, fsx::MAX_MARKDOWN_BYTES * 16) else {
-            return Ok(None);
-        };
-        let Ok(catalog) = serde_json::from_str::<serde_json::Value>(&text) else {
-            return Ok(None);
-        };
-        let Some(plugin) = catalog
-            .get("plugins")
-            .and_then(|v| v.as_array())
-            .and_then(|a| {
-                a.iter()
-                    .find(|p| p.get("name").and_then(|n| n.as_str()) == Some(name))
-            })
-        else {
-            return Err(ExtensionsError::NotFound(format!(
-                "plugin {name} in {marketplace}"
-            )));
-        };
+        let mut out = HashMap::new();
+        for entry in self.marketplace_entries(agent)? {
+            let Some(name) = entry.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(root) = ["installLocation", "path", "root"]
+                .iter()
+                .find_map(|k| entry.get(*k).and_then(|v| v.as_str()))
+                .map(PathBuf::from)
+            else {
+                continue;
+            };
+            let plugins = fsx::contained(&root, catalog_path)
+                .and_then(|f| fsx::read_capped(&f, fsx::MAX_MARKDOWN_BYTES * 16).ok())
+                .and_then(|(text, _)| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|c| c.get("plugins").and_then(|p| p.as_array()).cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|p| Some((p.get("name")?.as_str()?.to_string(), p)))
+                .collect();
+            out.insert(name.to_string(), Catalog { root, plugins });
+        }
+        Ok(out)
+    }
+}
+
+/// A marketplace's catalog, read once.
+struct Catalog {
+    root: PathBuf,
+    plugins: HashMap<String, serde_json::Value>,
+}
+
+impl Catalog {
+    fn runs_code(&self, name: &str) -> Option<Vec<String>> {
+        let plugin = self.plugins.get(name)?;
         let mut inline = vec![];
         for (key, label) in [
             ("hooks", "hooks"),
@@ -1189,13 +1244,15 @@ impl Extensions {
                 })
             })
             .filter(|s| s.starts_with("./"));
+        // Only a folder that exists locally and was scanned can vouch for "nothing runs".
         let scanned = relative
-            .and_then(|rel| fsx::contained(&root, rel))
+            .and_then(|rel| fsx::contained(&self.root, rel))
+            .filter(|dir| dir.is_dir())
             .map(|dir| fsx::scan_runs_code(&dir));
         match scanned {
-            Some(found) => Ok(Some(fsx::merge_flags(&[&inline, &found]))),
-            None if !inline.is_empty() => Ok(Some(inline)),
-            None => Ok(None),
+            Some(found) => Some(fsx::merge_flags(&[&inline, &found])),
+            None if !inline.is_empty() => Some(inline),
+            None => None,
         }
     }
 }

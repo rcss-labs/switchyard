@@ -78,6 +78,11 @@ fn full_lifecycle_against_real_clis() {
             .find(|p| p.marketplace == "labmkt")
             .unwrap();
         assert!(!demo.installed);
+        let listed = demo.runs_code.clone().unwrap();
+        assert!(
+            listed.contains(&"hooks".to_string()) && listed.contains(&"mcp_servers".to_string()),
+            "{listed:?}"
+        );
         let preview = ext
             .runs_code_preview(agent, "demo", "labmkt")
             .unwrap()
