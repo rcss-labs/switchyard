@@ -6,6 +6,7 @@ import org.kde.kirigami as Kirigami
 Item {
     id: tab
     property var agent: ({})
+    property bool active: true
     readonly property bool reviewable: agent.waitingReason === "plan_ready"
 
     ColumnLayout {
@@ -30,6 +31,7 @@ Item {
         Kirigami.InlineMessage { id: err; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
         Kirigami.Separator { Layout.fillWidth: true }
         RemoteText {
+            active: tab.active
             Layout.fillWidth: true
             Layout.fillHeight: true
             method: "sessions.plan"

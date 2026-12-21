@@ -11,6 +11,8 @@ Item {
     property string agentId
     property var extraParams: ({})
     property var reloadKey
+    /// False while the tab is not the one on screen; becoming true fetches again, so it never shows what was true earlier.
+    property bool active: true
     property string emptyTitle: "Nothing here yet"
     property string emptyText: ""
     property bool loading: false
@@ -33,6 +35,7 @@ Item {
     }
     onAgentIdChanged: { result = null; error = ""; reload() }
     onReloadKeyChanged: reload()
+    onActiveChanged: if (active) reload()
     Component.onCompleted: reload()
 
     QQC2.BusyIndicator { anchors.centerIn: parent; running: root.loading && root.result === null; visible: running }

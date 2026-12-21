@@ -66,6 +66,18 @@ page, each agent's tab, filters, sidebar width and window geometry. A saved agen
 first agent waiting on you. Closing the window hides to the tray and quitting only detaches the terminals (the
 `yard attach` clients end); agents live in tmux, and `tst_restore` checks that no changing call is sent on quit.
 
+## Sandbox notes, project hooks and failures
+
+Sessions carry `known_gaps` (what the sandbox cannot cover), `outside_policy` (the repository's own hooks and MCP
+servers), `uses_lfs`, `failure_reason` and `needs_project_consent`, all optional and read leniently. The New agent
+and Send dialogs ask `policies.known_gaps {agent, host}` for the chosen agent and show the answer quietly before
+Start; "method not found" (an older Core) means no list. The Info tab shows known gaps, what runs outside the policy
+and an LFS note, each only when there is something to say. When `needs_project_consent` is true the app opens a
+dialog listing every hook in full with three choices: Allow and start (`sessions.retry` with `trust_project_hooks`),
+Start without the repository's Claude settings (`isolate_project`, which also ignores its CLAUDE.md and skills) and
+Discard (`sessions.discard`, which Core only accepts for scratch sessions). Nothing is the default button. A failed agent
+shows its whole `failure_reason` with Retry.
+
 ## Build and test (container only; the Mac has no Qt)
 
 ```sh
@@ -83,6 +95,10 @@ module directory `Switchyard` collides with the `switchyard` executable.
 Tests: `tst_wire` (serde-shaped JSON), `tst_client` (socket client vs a fake server), `tst_models`,
 `tst_controller` (controller vs a stateful fake Core, `src/testing/fakedaemon.*`), `tst_terminal`,
 `tst_markdown`, `tst_restore`, `tst_qml` (compiles every QML file, tours every screen and tab, and fails on any QML warning).
+`apps/kde/scripts/e2e-core.sh` runs the app (`tests/tst_e2e.cpp`) against the real `switchyard-core` built from this repo
+(Rust in a container), with a temporary HOME, data dir, socket and tmux server and `scripts/fake-agent.sh` as the agent: create
+a scratch agent, approve a command, open the diff, quit, reopen, land on the same agent. It found two bugs the fake
+could not: a tab switch saved the previous tab, and the Diff tab never refreshed.
 `build/bin/switchyard-fake-core <socket>` serves demo data so the app can be tried without the Rust daemon:
 `switchyard --socket <socket>`.
 

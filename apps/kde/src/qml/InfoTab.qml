@@ -82,6 +82,35 @@ QQC2.ScrollView {
             Layout.rightMargin: Kirigami.Units.largeSpacing
             gaps: tab.agent.knownGaps
         }
+        KnownGaps {
+            objectName: "infoOutsidePolicy"
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
+            iconName: "dialog-warning"
+            heading: "Runs outside the policy"
+            hint: "This repository's own hooks and MCP servers run with your access. The policy does not gate them."
+            mono: true
+            gaps: tab.agent.outsidePolicy
+        }
+        RowLayout {
+            objectName: "infoLfsRow"
+            visible: tab.agent.usesLfs === true
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
+            Layout.fillWidth: true
+            spacing: Kirigami.Units.smallSpacing
+            Kirigami.Icon { source: "dialog-information"; implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth; opacity: 0.7 }
+            QQC2.Label {
+                objectName: "infoLfs"
+                visible: tab.agent.usesLfs === true
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font: Kirigami.Theme.smallFont
+                opacity: 0.75
+                text: "This repository uses Git LFS. Large files are small placeholder files in this workspace, because no LFS filter runs."
+            }
+        }
 
         Kirigami.Heading { level: 4; text: "Skills and plugins this agent sees"; Layout.leftMargin: Kirigami.Units.largeSpacing }
         Kirigami.InlineMessage {

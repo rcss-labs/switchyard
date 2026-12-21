@@ -10,8 +10,17 @@ SyDialog {
     property var sourceItem: null
     readonly property bool sourced: sourceItem !== null && sourceItem !== undefined
     property bool busy: false
-    /// What the sandbox cannot cover for this agent (sentences). Hidden while empty. Core will supply it; see KnownGaps.qml.
+    /// What the sandbox cannot cover for the chosen agent and host (policies.known_gaps). Empty when Core cannot say.
     property var knownGaps: []
+    property int gapsRequest: 0
+    function refreshGaps() {
+        const request = ++gapsRequest
+        const params = { agent: agentBox.currentIndex === 1 ? "codex" : "claude" }
+        if (hostBox.currentText !== "") params.host = hostBox.currentText
+        app.call("policies.known_gaps", params, function(ok, result) {
+            if (request === sheet.gapsRequest) sheet.knownGaps = ok && result && result.length !== undefined ? result : []
+        })
+    }
     signal created(string id)
     title: sourced ? "Send to agent" : "New agent"
     preferredWidth: Kirigami.Units.gridUnit * 40
@@ -32,7 +41,7 @@ SyDialog {
         if (p >= 0) policyBox.currentIndex = p
     }
     onOpened: {
-        busy = false; error.text = ""
+        busy = false; error.text = ""; knownGaps = []
         name.text = sourced ? sourceItem.title : ""
         branch.text = ""
         base.text = ""
@@ -47,6 +56,7 @@ SyDialog {
         hostBox.currentIndex = 0
         planFirst.checked = sourced ? app.settings.plan_first_sourced !== false : app.settings.plan_first_blank === true
         applyRepoDefaults()
+        refreshGaps()
     }
 
     QtObject { id: workspace; property string current: "worktree" }
@@ -121,9 +131,9 @@ SyDialog {
                 text: (app.settings.scratch_root || "~/switchyard/scratch") + "/<id>, created with git init so the Diff tab works"
             }
 
-            QQC2.ComboBox { id: agentBox; Kirigami.FormData.label: "Agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code" }
+            QQC2.ComboBox { id: agentBox; objectName: "agentBox"; Kirigami.FormData.label: "Agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code"; onCurrentIndexChanged: if (sheet.opened) sheet.refreshGaps() }
             QQC2.ComboBox { id: policyBox; Kirigami.FormData.label: "Policy:"; model: app.policyNames }
-            QQC2.ComboBox { id: hostBox; Kirigami.FormData.label: "Host:"; model: app.hostNames }
+            QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: app.hostNames; onCurrentTextChanged: if (sheet.opened) sheet.refreshGaps() }
 
             TextBlock {
                 visible: sheet.sourced

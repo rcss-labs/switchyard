@@ -311,6 +311,34 @@ private slots:
         QVERIFY(found);
     }
 
+    void projectFieldsReachTheAgentMap()
+    {
+        Env env;
+        auto &s = env.daemon.sessions["s3"];
+        s.outsidePolicy = {"hook PreToolUse: ./scripts/lint.sh"};
+        s.usesLfs = true;
+        s.failureReason = "boom";
+        s.needsProjectConsent = true;
+        QVERIFY(env.connected());
+        env.controller.selectAgent("s3");
+        const auto m = env.controller.selectedAgent();
+        QCOMPARE(m.value("outsidePolicy").toStringList(), QStringList({"hook PreToolUse: ./scripts/lint.sh"}));
+        QVERIFY(m.value("usesLfs").toBool() && m.value("needsProjectConsent").toBool());
+        QCOMPARE(m.value("failureReason").toString(), QString("boom"));
+    }
+
+    void retryAsksForTheOwnersChoiceAboutProjectHooks()
+    {
+        Env env;
+        env.daemon.sessions["s3"].needsProjectConsent = true;
+        QVERIFY(env.connected());
+        auto bare = call(env.controller, "sessions.retry", {{"id", "s3"}});
+        QVERIFY(!bare.ok); // no choice, no start
+        QVERIFY(call(env.controller, "sessions.retry", {{"id", "s3"}, {"trust_project_hooks", true}}).ok);
+        QCOMPARE(env.daemon.lastRetry.value("trust_project_hooks").toBool(), true);
+        QVERIFY(QTest::qWaitFor([&] { return !env.controller.selectedAgent().value("needsProjectConsent").toBool(); }));
+    }
+
     void knownGapsReachTheAgentMapOnlyWhenPresent()
     {
         Env env;

@@ -157,6 +157,36 @@ private slots:
         QCOMPARE(window.size(), QSize(701, 555));
     }
 
+    void closingTheWindowKeepsTheOpenTab()
+    {
+        // Found against the real Core: switching tabs on an open page saved the previous tab, because the tab bar's change handler
+        // read a binding that had not updated yet.
+        FakeServer server(sock());
+        FakeDaemon daemon(server);
+        daemon.seedDemo();
+        QVERIFY(server.listen());
+        {
+            AllowAll auth;
+            ViewState view(ini());
+            AppController controller;
+            controller.setAuthenticator(&auth);
+            controller.setViewState(&view);
+            controller.client()->setReconnectDelays(20, 100);
+            MainWindow window(&controller, &auth);
+            window.resize(1200, 800);
+            window.show();
+            controller.connectToCore(sock());
+            QVERIFY(QTest::qWaitFor([&] { return controller.connectionState() == "connected" && controller.agentCount() > 0; }, 4000));
+            controller.openAgent("s3", "terminal");
+            QTest::qWait(500);
+            controller.openAgent("s3", "diff"); // switching tabs on an open page, as clicking "View plan" or a tab does
+            QTest::qWait(500);
+            QCOMPARE(controller.tabFor("s3"), QString("diff"));
+        } // the window and its pages are torn down here
+        ViewState view(ini());
+        QCOMPARE(view.tabFor("s3"), QString("diff"));
+    }
+
     void closingAndQuittingOnlyDetachTerminalsAndNeverEndAnAgent()
     {
         FakeServer server(sock());

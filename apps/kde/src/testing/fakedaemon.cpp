@@ -119,8 +119,24 @@ void FakeDaemon::install()
     s.setHandler("sessions.request_plan_changes", [this](const QJsonObject &p) {
         return withSession(p, [this](Session &x) { x.state = SessionState::Planning; x.waitingReason.reset(); pushSession(x); return sessionReply(x); });
     });
+    s.setHandler("policies.known_gaps", [this](const QJsonObject &p) {
+        if (!knownGapsMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        return FakeReply::ok(QJsonArray::fromStringList(knownGapsByAgent.value(p.value("agent").toString())));
+    });
     s.setHandler("sessions.retry", [this](const QJsonObject &p) {
-        return withSession(p, [this](Session &x) { x.state = SessionState::Running; pushSession(x); return sessionReply(x); });
+        lastRetry = p;
+        return withSession(p, [this, p](Session &x) {
+            // Like Core: a repository with its own hooks does not start until the owner has decided.
+            const bool trusted = p.value("trust_project_hooks").toBool(), isolated = p.value("isolate_project").toBool();
+            if (x.needsProjectConsent && !trusted && !isolated)
+                return FakeReply::error(error_code::Conflict, "this repository has its own hooks: allow them or start without its settings");
+            if (isolated) x.outsidePolicy.clear(); // nothing from the repository is loaded
+            x.needsProjectConsent = false;
+            x.failureReason.clear();
+            x.state = SessionState::Running;
+            pushSession(x);
+            return sessionReply(x);
+        });
     });
     s.setHandler("sessions.finish", [this](const QJsonObject &p) {
         return withSession(p, [this](Session &x) {
@@ -474,6 +490,8 @@ void FakeDaemon::seedDemo()
     c.prUrl = "https://github.com/example/infra/pull/812"; sessions[c.id] = c;
     make("s6", "Rotate Packer base AMI", SessionState::Done, AgentKind::Codex, WorkspaceKind::Worktree, "chore/ami", 900);
     make("s7", "Terraform state move", SessionState::Failed, AgentKind::Claude, WorkspaceKind::Worktree, "fix/state-move", 100);
+    sessions["s7"].failureReason = "git worktree add failed: fatal: 'fix/state-move' is already checked out at '/home/pavel/IdeaProjects/infra'. "
+                                   "Remove the other worktree or pick another branch name, then retry.";
 
     Approval ap;
     ap.id = "ap1"; ap.sessionId = "s2"; ap.capability = Capability::AwsWriteNonprod;

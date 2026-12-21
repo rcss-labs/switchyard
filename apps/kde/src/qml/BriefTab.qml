@@ -6,6 +6,7 @@ import org.kde.kirigami as Kirigami
 Item {
     id: tab
     property var agent: ({})
+    property bool active: true
     signal linkRequested()
 
     ColumnLayout {
@@ -35,6 +36,7 @@ Item {
         }
         Kirigami.Separator { Layout.fillWidth: true }
         RemoteText {
+            active: tab.active
             Layout.fillWidth: true
             Layout.fillHeight: true
             method: "sessions.brief"
