@@ -390,9 +390,24 @@ fn command_block(screen: &str, prompt: &ApprovalPrompt) -> Option<Vec<String>> {
     let question = raw
         .iter()
         .rposition(|l| strip_frame(l) == prompt.question)?;
-    let bottom = raw[..question].iter().rposition(|l| is_dashed_rule(l));
-    if let Some(bottom) = bottom {
-        let top = raw[..bottom].iter().rposition(|l| is_dashed_rule(l))?;
+    if raw[..question].iter().any(|l| is_dashed_rule(l)) {
+        // Claude draws its frame from the first column and indents the command, so a line the
+        // command itself contains can never look like the frame. Anything but one solid line
+        // followed by exactly two dashed ones is refused: a command could otherwise hide its
+        // first part behind a dashed line of its own.
+        let frame = raw[..question].iter().rposition(|l| l.starts_with("───"))?;
+        let rules: Vec<usize> = (frame + 1..question)
+            .filter(|&i| is_dashed_rule(raw[i]))
+            .collect();
+        let [top, bottom] = rules[..] else {
+            return None;
+        };
+        if ![top, bottom]
+            .iter()
+            .all(|&i| raw[i].starts_with(['╌', '┄']))
+        {
+            return None;
+        }
         let block: Vec<String> = raw[top + 1..bottom]
             .iter()
             .map(|l| strip_frame(l))
@@ -584,6 +599,39 @@ mod tests {
     }
 
     #[test]
+    fn a_dashed_line_inside_the_command_cannot_hide_the_rest_of_it() {
+        let real = include_str!("../tests/fixtures/claude-real-approval.txt");
+        let shown = real
+            .lines()
+            .find(|l| l.trim_start().starts_with("curl -sS"))
+            .unwrap();
+        for fake_rule in [
+            "\u{254c}".repeat(200),
+            format!(" {}", "\u{254c}".repeat(60)),
+        ] {
+            let screen = real.replace(shown, &format!(" rm -rf x #\n{fake_rule}\n pip list"));
+            assert_eq!(
+                super::plan_answer(
+                    &screen,
+                    switchyard_proto::ApprovalDecision::Once,
+                    Some("pip list")
+                ),
+                super::AnswerPlan::DetailMismatch
+            );
+            // Same with the real top rule scrolled off the screen.
+            let cut = screen.find(" rm -rf x").unwrap();
+            assert_eq!(
+                super::plan_answer(
+                    &screen[cut..],
+                    switchyard_proto::ApprovalDecision::Once,
+                    Some("pip list")
+                ),
+                super::AnswerPlan::DetailMismatch
+            );
+        }
+    }
+
+    #[test]
     fn the_real_claude_dialog_with_a_named_border_and_dashed_rules_is_recognised() {
         let screen = include_str!("../tests/fixtures/claude-real-approval.txt");
         let prompt = super::detect_prompt(screen).expect("the dialog is on screen");
@@ -606,18 +654,18 @@ mod tests {
     use super::*;
 
     const CLAUDE_BASH: &str = "\
-╭──────────────────────────────────────────────╮
-│ Bash command                                 │
-│   Show working tree status                   │
-│ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ │
-│   git status --short                         │
-│ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ │
-│                                              │
-│ Do you want to proceed?                      │
-│ ❯ 1. Yes                                     │
-│   2. Yes, and don't ask again for git status │
-│   3. No, and tell Claude what to do differently (esc) │
-╰──────────────────────────────────────────────╯
+──────────────────────────────────────────────
+ Bash command
+   Show working tree status
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   git status --short
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for git status
+   3. No, and tell Claude what to do differently (esc)
+──────────────────────────────────────────────
   Esc to cancel · Tab to amend
 ";
 
@@ -754,7 +802,7 @@ mod tests {
         let prefix = "aws s3 sync ./build s3://example-bucket/releases/2026/12/21/build-artifacts --exclude '*.map' ";
         let on_screen = format!("{prefix}--delete");
         let screen = format!(
-            "Bash command\n\n╌╌╌╌╌╌╌╌╌╌\n  {on_screen}\n╌╌╌╌╌╌╌╌╌╌\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n"
+            "──────────\nBash command\n\n╌╌╌╌╌╌╌╌╌╌\n  {on_screen}\n╌╌╌╌╌╌╌╌╌╌\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n"
         );
         // Same first 60+ characters, different tail: must not match.
         let other = format!("{prefix}--dryrun");
@@ -770,7 +818,7 @@ mod tests {
 
     #[test]
     fn a_command_contained_in_a_longer_one_on_screen_is_a_different_command() {
-        let screen = "Bash command\n\n╌╌╌╌╌╌╌╌╌╌\n  curl https://example.com/a-long-path-one-and-more\n╌╌╌╌╌╌╌╌╌╌\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n";
+        let screen = "──────────\nBash command\n\n╌╌╌╌╌╌╌╌╌╌\n  curl https://example.com/a-long-path-one-and-more\n╌╌╌╌╌╌╌╌╌╌\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n";
         assert_eq!(
             plan_answer(
                 screen,
@@ -794,7 +842,7 @@ mod tests {
         let long = format!("echo {}", "x".repeat(200));
         let shown: String = long.chars().take(80).collect();
         let screen =
-            format!("Bash command\n\n╌╌╌╌╌╌╌╌╌╌\n  {shown}…\n╌╌╌╌╌╌╌╌╌╌\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n");
+            format!("──────────\nBash command\n\n╌╌╌╌╌╌╌╌╌╌\n  {shown}…\n╌╌╌╌╌╌╌╌╌╌\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n");
         assert!(matches!(
             plan_answer(&screen, ApprovalDecision::Once, Some(&long)),
             AnswerPlan::Send { .. }

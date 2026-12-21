@@ -93,7 +93,7 @@ import json, sys
 print(json.load(sys.stdin)["hookSpecificOutput"]["permissionDecision"])')"
       if [[ "$decision" == "ask" ]]; then
         rule() { printf '%*s\n' 120 '' | tr ' ' "$1"; }
-        printf '\n%s\n Bash command\n\n   %s\n%s\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel\n%s %s ─\n' "$(rule ─)" "$command" "$(rule ╌)" "$(rule ─)" "$name"
+        printf '\n%s\n Bash command\n Run it\n\n%s\n %s\n%s\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel\n%s %s ─\n' "$(rule ─)" "$(rule ╌)" "$command" "$(rule ╌)" "$(rule ─)" "$name"
         IFS= read -r -n1 key
         if [[ "$key" == "1" ]]; then decision=allow; else decision=deny; fi
         echo "key: $key"
