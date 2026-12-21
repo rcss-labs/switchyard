@@ -43,7 +43,7 @@ pids=()
 cleanup() {
   local status=$?
   for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
-  tmux -L "$tmux_server" kill-server 2>/dev/null || true
+  tmux -S "$SWITCHYARD_DATA_DIR/tmux/server.sock" kill-server 2>/dev/null || true
   for p in "${pids[@]}"; do wait "$p" 2>/dev/null || true; done
   rm -rf "$work"
   if [[ $status -ne 0 ]]; then echo "e2e-real-core FAILED (exit $status)" >&2; fi
@@ -74,12 +74,12 @@ print(json.dumps(r["result"]))
 PY
 }
 field() { python3 -c 'import json,sys; x=json.loads(sys.argv[1]); print(eval(sys.argv[2]))' "$1" "$2"; }
-pane() { tmux -L "$tmux_server" capture-pane -p -t "=$1:"; }
+pane() { tmux -S "$SWITCHYARD_DATA_DIR/tmux/server.sock" capture-pane -p -t "=$1:"; }
 wait_pane() {
   for _ in $(seq 1 100); do pane "$1" | grep -qF -- "$2" && return 0; sleep 0.1; done
   pane "$1" >&2 || true; fail "pane $1 never showed: $2"
 }
-type_line() { tmux -L "$tmux_server" send-keys -t "=$1:" -l -- "$2"; tmux -L "$tmux_server" send-keys -t "=$1:" Enter; }
+type_line() { tmux -S "$SWITCHYARD_DATA_DIR/tmux/server.sock" send-keys -t "=$1:" -l -- "$2"; tmux -S "$SWITCHYARD_DATA_DIR/tmux/server.sock" send-keys -t "=$1:" Enter; }
 
 step "scratch agent"
 sid="$("$yard_bin" new --json --scratch --name gnome-e2e --no-plan-first | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
@@ -121,9 +121,12 @@ grep -q "$sid" "$view" || fail "the selected agent was not remembered"
 
 step "approve, then open the diff"
 "$yard_bin" approve "$aid" >/dev/null
-wait_pane "$tgt" "ran: curl https://e2e.example/x"
-sleep 2
-import -window root "$out/real-after-approve.png"
+wait_pane "$tgt" "fake agent ready (resumed"
+# Approving a network call restarts the agent; the terminal view must follow by itself.
+for n in 2 5 9 14; do sleep 3; import -window root "$out/real-after-approve-$n.png"; done
+cp "$out/real-after-approve-14.png" "$out/real-after-approve.png"
+cp "$work/app.log" "$out/app-after-approve.log"
+grep -v "accessibility bus" "$work/app.log" | grep -qi "critical\|warning\|panick" && { cat "$work/app.log" >&2; fail "the app logged a problem while following the restarted agent"; } || true
 xdotool key ctrl+shift+q || true
 sleep 2
 kill "$app_pid" 2>/dev/null || true

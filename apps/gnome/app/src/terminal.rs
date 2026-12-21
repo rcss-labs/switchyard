@@ -240,8 +240,9 @@ impl Terminals {
 
     fn reattach(self: &Rc<Self>, session: &Session, page: &Rc<TermPage>) {
         if let Some(old) = page.terminal.borrow_mut().take() {
-            if let Some(parent) = old.parent().and_then(|p| p.parent()) {
-                page.stack.remove(&parent);
+            // The terminal sits directly in its scrolled window, which is the stack's child.
+            if let Some(holder) = old.parent() {
+                page.stack.remove(&holder);
             }
         }
         *page.phase.borrow_mut() = Phase::Idle;
