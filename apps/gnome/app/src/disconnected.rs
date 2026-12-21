@@ -76,7 +76,8 @@ impl DisconnectedView {
                 Ok(()) => view.result.set_text("Core was started. Connecting..."),
                 Err(message) => {
                     view.result.add_css_class("error");
-                    view.result.set_text(&format!("Could not start Core: {message}"));
+                    view.result
+                        .set_text(&format!("Could not start Core: {message}"));
                 }
             }
         });
@@ -87,9 +88,15 @@ impl DisconnectedView {
             Connection::Disconnected { error } => error.clone(),
             _ => String::new(),
         };
+        let path = self.socket_path.display().to_string();
+        // The error often names the socket already; do not say it twice.
+        let socket_line = if reason.contains(&path) {
+            String::new()
+        } else {
+            format!("\nSocket: {path}")
+        };
         self.root.set_description(Some(&format!(
-            "Agents, the inbox and settings come from Core. {reason}\nSocket: {}",
-            self.socket_path.display()
+            "Agents, the inbox and settings come from Core. {reason}{socket_line}"
         )));
     }
 }

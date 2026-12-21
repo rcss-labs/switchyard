@@ -113,7 +113,9 @@ impl SendToAgentForm {
             name: item.title.clone(),
             repo_path: repo.map(|r| r.path.clone()).unwrap_or_default(),
             branch: String::new(),
-            agent: repo.map(|r| r.default_agent).unwrap_or(settings.default_agent),
+            agent: repo
+                .map(|r| r.default_agent)
+                .unwrap_or(settings.default_agent),
             policy: repo
                 .map(|r| r.default_policy.clone())
                 .unwrap_or_else(|| settings.default_policy.clone()),
@@ -211,9 +213,17 @@ pub fn validate_binding(binding: &CredentialBinding) -> Result<(), String> {
 
 fn looks_like_raw_secret(text: &str) -> bool {
     let t = text.trim();
-    ["ghp_", "github_pat_", "xoxb-", "xoxp-", "ops_", "AKIA", "sk-"]
-        .iter()
-        .any(|prefix| t.starts_with(prefix))
+    [
+        "ghp_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "ops_",
+        "AKIA",
+        "sk-",
+    ]
+    .iter()
+    .any(|prefix| t.starts_with(prefix))
 }
 
 fn strictness(mode: RuleMode) -> u8 {
@@ -238,7 +248,12 @@ pub fn override_choices(rule: &CapabilityRule) -> Vec<RuleMode> {
 
 /// Admin policy editor: a non-approvable rule may be tightened or loosened by an admin, but an approvable
 /// flag on a blocked row is meaningless, so it is cleared.
-pub fn set_policy_rule(profile: &mut PolicyProfile, capability: Capability, mode: RuleMode, approvable: bool) {
+pub fn set_policy_rule(
+    profile: &mut PolicyProfile,
+    capability: Capability,
+    mode: RuleMode,
+    approvable: bool,
+) {
     let approvable = approvable && mode != RuleMode::Block;
     profile
         .rules
@@ -314,7 +329,10 @@ mod tests {
             ..Settings::default()
         };
         let f = NewAgentForm::new(&settings);
-        assert_eq!((f.agent, f.policy.as_str(), f.plan_first), (AgentKind::Codex, "strict", true));
+        assert_eq!(
+            (f.agent, f.policy.as_str(), f.plan_first),
+            (AgentKind::Codex, "strict", true)
+        );
     }
 
     #[test]
@@ -370,18 +388,32 @@ mod tests {
 
     #[test]
     fn overrides_can_only_loosen_approvable_rules() {
-        let ask = CapabilityRule { mode: RuleMode::Ask, approvable: true };
+        let ask = CapabilityRule {
+            mode: RuleMode::Ask,
+            approvable: true,
+        };
         assert_eq!(override_choices(&ask), vec![RuleMode::Allow, RuleMode::Ask]);
-        let blocked = CapabilityRule { mode: RuleMode::Block, approvable: false };
+        let blocked = CapabilityRule {
+            mode: RuleMode::Block,
+            approvable: false,
+        };
         assert_eq!(override_choices(&blocked), vec![RuleMode::Block]);
-        let fixed_ask = CapabilityRule { mode: RuleMode::Ask, approvable: false };
+        let fixed_ask = CapabilityRule {
+            mode: RuleMode::Ask,
+            approvable: false,
+        };
         assert_eq!(override_choices(&fixed_ask), vec![RuleMode::Ask]);
     }
 
     #[test]
     fn a_blocked_rule_cannot_stay_approvable() {
         let mut profile = crate::testing::sample_data().policies.remove(0);
-        set_policy_rule(&mut profile, Capability::TerraformApply, RuleMode::Block, true);
+        set_policy_rule(
+            &mut profile,
+            Capability::TerraformApply,
+            RuleMode::Block,
+            true,
+        );
         let rule = &profile.rules[&Capability::TerraformApply];
         assert_eq!((rule.mode, rule.approvable), (RuleMode::Block, false));
     }

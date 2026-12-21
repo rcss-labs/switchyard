@@ -26,6 +26,9 @@ fn main() {
             data.unpriced_models = Some(vec![model.clone()]);
         }
     }
+    if flags.iter().any(|f| f == "--no-extensions") {
+        data.extensions_supported = false;
+    }
     if let Some(pos) = flags.iter().position(|f| f == "--fail") {
         if let Some(method) = flags.get(pos + 1) {
             data.failing_methods.push(method.clone());

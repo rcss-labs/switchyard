@@ -32,17 +32,30 @@ impl MarkdownPane {
         label.set_wrap(true);
         label.set_selectable(true);
         label.set_use_markup(true);
+        label.connect_activate_link(|_, uri| {
+            // Markdown comes from third parties: links open only after a click, and only web links.
+            open_uri(uri);
+            gtk::glib::Propagation::Stop
+        });
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         column.append(&label);
-        MarkdownPane { root: scrolled(&clamped(&column, 900)), label }
+        MarkdownPane {
+            root: scrolled(&clamped(&column, 900)),
+            label,
+        }
     }
     fn show(&self, markdown: Option<&str>, placeholder: &str) {
         match markdown.filter(|m| !m.trim().is_empty()) {
             Some(text) => self.label.set_markup(&to_pango(text)),
-            None => self.label.set_markup(&format!("<i>{}</i>", app_core::markdown::escape(placeholder))),
+            None => self.label.set_markup(&format!(
+                "<i>{}</i>",
+                app_core::markdown::escape(placeholder)
+            )),
         }
     }
 }
+
+type OverrideRows = Rc<RefCell<Vec<(Capability, RuleMode, Vec<RuleMode>, adw::ComboRow)>>>;
 
 pub struct AgentView {
     pub root: gtk::Box,
@@ -70,6 +83,8 @@ pub struct AgentView {
     info_sig: Cell<u64>,
     data_sig: Cell<u64>,
     notes: RefCell<Vec<Note>>,
+    seen_extensions: RefCell<Vec<Extension>>,
+    restoring: Cell<bool>,
 }
 
 fn tab_page(content: &impl IsA<gtk::Widget>) -> gtk::Widget {
@@ -128,7 +143,12 @@ impl AgentView {
         diff_view.set_top_margin(8);
         let buffer = diff_view.buffer();
         let table = buffer.tag_table();
-        for (name, color) in [("add", "#2ec27e"), ("remove", "#e5484d"), ("hunk", "#62a0ea"), ("header", "#9a9996")] {
+        for (name, color) in [
+            ("add", "#2ec27e"),
+            ("remove", "#e5484d"),
+            ("hunk", "#62a0ea"),
+            ("header", "#9a9996"),
+        ] {
             let tag = gtk::TextTag::builder().name(name).foreground(color).build();
             table.add(&tag);
         }
@@ -144,13 +164,33 @@ impl AgentView {
         let rules = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let info = gtk::Box::new(gtk::Orientation::Vertical, 18);
 
-        stack.add_titled(&terminals.root, Some(Tab::Terminal.name()), Tab::Terminal.label());
-        stack.add_titled(&tab_page(&brief.root), Some(Tab::Brief.name()), Tab::Brief.label());
+        stack.add_titled(
+            &terminals.root,
+            Some(Tab::Terminal.name()),
+            Tab::Terminal.label(),
+        );
+        stack.add_titled(
+            &tab_page(&brief.root),
+            Some(Tab::Brief.name()),
+            Tab::Brief.label(),
+        );
         stack.add_titled(&plan_column, Some(Tab::Plan.name()), Tab::Plan.label());
         stack.add_titled(&diff_column, Some(Tab::Diff.name()), Tab::Diff.label());
-        stack.add_titled(&scrolled(&clamped(&approvals, 900)), Some(Tab::Approvals.name()), Tab::Approvals.label());
-        stack.add_titled(&scrolled(&clamped(&rules, 900)), Some(Tab::Rules.name()), Tab::Rules.label());
-        stack.add_titled(&scrolled(&clamped(&info, 760)), Some(Tab::Info.name()), Tab::Info.label());
+        stack.add_titled(
+            &scrolled(&clamped(&approvals, 900)),
+            Some(Tab::Approvals.name()),
+            Tab::Approvals.label(),
+        );
+        stack.add_titled(
+            &scrolled(&clamped(&rules, 900)),
+            Some(Tab::Rules.name()),
+            Tab::Rules.label(),
+        );
+        stack.add_titled(
+            &scrolled(&clamped(&info, 760)),
+            Some(Tab::Info.name()),
+            Tab::Info.label(),
+        );
         root.append(&stack);
 
         let view = Rc::new(AgentView {
@@ -179,6 +219,8 @@ impl AgentView {
             info_sig: Cell::new(0),
             data_sig: Cell::new(0),
             notes: RefCell::new(vec![]),
+            seen_extensions: RefCell::new(vec![]),
+            restoring: Cell::new(false),
         });
         let weak = Rc::downgrade(&view);
         view.stack.connect_visible_child_name_notify(move |_| {
@@ -207,13 +249,22 @@ impl AgentView {
     /// Called when the selection moves to `id`. Terminals stay alive; only the shown page changes.
     pub fn select(self: &Rc<Self>, id: &str, tab: Option<Tab>, state: &AppState) {
         let changed = self.current.borrow().as_deref() != Some(id);
+        self.restoring.set(true);
+        let tab = tab.or_else(|| self.ctx.view.borrow().tab_for(id).and_then(Tab::from_name));
         if changed {
             *self.current.borrow_mut() = Some(id.to_string());
             self.generation.set(self.generation.get() + 1);
-            for sig in [&self.header_sig, &self.banner_sig, &self.approvals_sig, &self.info_sig, &self.data_sig] {
+            for sig in [
+                &self.header_sig,
+                &self.banner_sig,
+                &self.approvals_sig,
+                &self.info_sig,
+                &self.data_sig,
+            ] {
                 sig.set(0);
             }
             self.notes.borrow_mut().clear();
+            self.seen_extensions.borrow_mut().clear();
             self.brief.show(None, "Loading the brief...");
             self.plan.show(None, "Loading the plan...");
             self.stack.set_visible_child_name(Tab::Terminal.name());
@@ -222,6 +273,7 @@ impl AgentView {
             self.show_tab(tab);
         }
         self.refresh(state);
+        self.restoring.set(false);
         if changed {
             self.tab_changed();
         }
@@ -233,7 +285,9 @@ impl AgentView {
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
-        let Some(session) = self.session(state) else { return };
+        let Some(session) = self.session(state) else {
+            return;
+        };
         let live: Vec<&String> = state.agents.keys().collect();
         self.terminals.prune(&live);
         self.refresh_header(state, &session);
@@ -244,12 +298,26 @@ impl AgentView {
         let pending = state.pending_for(&session.id).count();
         if let Some(page) = self.stack.page(&self.approvals_widget()).into() {
             let page: gtk::StackPage = page;
-            page.set_title(&if pending > 0 { format!("Approvals ({pending})") } else { "Approvals".into() });
+            page.set_title(&if pending > 0 {
+                format!("Approvals ({pending})")
+            } else {
+                "Approvals".into()
+            });
             page.set_needs_attention(pending > 0);
         }
         // Reload the read-only tabs when the agent moved to another state: the plan appears, the diff grows.
-        let data_sig = signature(&(session.state, session.waiting_reason, &session.pr_url, &session.overrides));
-        let usage_sig = signature(&(&session.usage, state.usage.as_ref().map(|u| &u.unpriced_models), &state.policies, &state.credentials));
+        let data_sig = signature(&(
+            session.state,
+            session.waiting_reason,
+            &session.pr_url,
+            &session.overrides,
+        ));
+        let usage_sig = signature(&(
+            &session.usage,
+            state.usage.as_ref().map(|u| &u.unpriced_models),
+            &state.policies,
+            &state.credentials,
+        ));
         if data_sig != self.data_sig.get() {
             let first = self.data_sig.get() == 0;
             self.data_sig.set(data_sig);
@@ -274,6 +342,16 @@ impl AgentView {
 
     fn tab_changed(self: &Rc<Self>) {
         let tab = self.current_tab();
+        if !self.restoring.get() {
+            if let Some(id) = self.current_id() {
+                self.ctx
+                    .view
+                    .borrow_mut()
+                    .tabs
+                    .insert(id, tab.name().to_string());
+                self.ctx.save_view();
+            }
+        }
         if tab == Tab::Terminal {
             if let Some(session) = self.session(&self.ctx.controller.snapshot()) {
                 self.terminals.show(&session, true);
@@ -299,14 +377,18 @@ impl AgentView {
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.set_max_width_chars(60);
         self.header.append(&title);
-        self.header.append(&chip(agent_kind_label(session.agent), "agent"));
+        self.header
+            .append(&chip(agent_kind_label(session.agent), "agent"));
         self.header.append(&chip(&session.host, ""));
         self.header.append(&chip(&session.policy, ""));
         let state_text = match (session.state, session.waiting_reason) {
-            (SessionState::WaitingOnMe, Some(r)) => format!("Waiting on me: {}", waiting_reason_label(r)),
+            (SessionState::WaitingOnMe, Some(r)) => {
+                format!("Waiting on me: {}", waiting_reason_label(r))
+            }
             (s, _) => state_label(s).to_string(),
         };
-        self.header.append(&chip(&state_text, state_css(session.state)));
+        self.header
+            .append(&chip(&state_text, state_css(session.state)));
 
         clear_box(&self.actions);
         let finished = matches!(session.state, SessionState::Done);
@@ -393,20 +475,41 @@ impl AgentView {
         let id = session.id.clone();
         let this = Rc::downgrade(self);
         match banner {
-            Banner::Approval { approval_id, label: what, detail, more } => {
+            Banner::Approval {
+                approval_id,
+                label: what,
+                detail,
+                more,
+                also,
+            } => {
                 self.banner.add_css_class("approval");
-                let extra = if more > 0 { format!("  (+{more} more)") } else { String::new() };
-                text.set_text(&format!("Approval needed: {what} - {detail}{extra}"));
+                let extra = if more > 0 {
+                    format!("  (+{more} more)")
+                } else {
+                    String::new()
+                };
+                let mut full = format!("Approval needed: {what} - {detail}{extra}");
+                if !also.is_empty() {
+                    full.push_str("\nAllowing this also allows:");
+                    for line in also_lines(&also) {
+                        full.push_str(&format!("\n  {line}"));
+                    }
+                }
+                text.set_text(&full);
                 text.set_tooltip_text(Some(&detail));
                 self.banner.append(&text);
                 for (caption, decision, tip) in [
                     ("Allow once", ApprovalDecision::Once, ""),
                     ("Allow for this agent", ApprovalDecision::Session, ""),
-                    ("Always", ApprovalDecision::Always, "Adds an allow rule to the policy. Asks you to confirm it is you."),
+                    (
+                        "Always",
+                        ApprovalDecision::Always,
+                        "Adds an allow rule to the policy. Asks you to confirm it is you.",
+                    ),
                 ] {
                     let b = button(caption);
                     if decision == ApprovalDecision::Once {
-                        b.add_css_class("sy-primary");
+                        b.add_css_class("suggested-action");
                     }
                     if !tip.is_empty() {
                         b.set_tooltip_text(Some(tip));
@@ -462,7 +565,12 @@ impl AgentView {
             }
             Banner::Failed => {
                 self.banner.add_css_class("error");
-                text.set_text("This agent failed. Retry it, or check the terminal output.");
+                let reason = session
+                    .failure_reason
+                    .clone()
+                    .unwrap_or_else(|| "Check the terminal output.".into());
+                text.set_text(&format!("This agent failed: {reason}"));
+                text.set_tooltip_text(Some(&reason));
                 self.banner.append(&text);
                 let retry = button("Retry");
                 retry.connect_clicked(move |_| retry_agent(&ctx, &id));
@@ -490,9 +598,13 @@ impl AgentView {
     // ----- approvals tab -----
 
     fn refresh_approvals(self: &Rc<Self>, state: &AppState, session: &Session) {
-        let mut list: Vec<&Approval> = state.approvals.iter().filter(|a| a.session_id == session.id).collect();
+        let mut list: Vec<&Approval> = state
+            .approvals
+            .iter()
+            .filter(|a| a.session_id == session.id)
+            .collect();
         list.sort_by(|a, b| b.requested_at.cmp(&a.requested_at));
-        let sig = signature(&(&list, session.id.as_str()));
+        let sig = signature(&(&list, session.id.as_str(), &state.approval_also));
         if sig == self.approvals_sig.get() {
             return;
         }
@@ -502,7 +614,9 @@ impl AgentView {
             let page = adw::StatusPage::new();
             page.set_icon_name(Some("emblem-ok-symbolic"));
             page.set_title("No approval requests");
-            page.set_description(Some("When this agent needs something its policy gates, it shows up here."));
+            page.set_description(Some(
+                "When this agent needs something its policy gates, it shows up here.",
+            ));
             self.approvals.append(&page);
             return;
         }
@@ -512,9 +626,17 @@ impl AgentView {
         let now = chrono::Utc::now();
         for approval in list {
             let row = adw::ActionRow::new();
-            row.set_title(&app_core::markdown::escape(capability_label(approval.capability)));
-            row.set_subtitle(&app_core::markdown::escape(&approval.detail));
-            row.set_subtitle_lines(2);
+            row.set_title(&app_core::markdown::escape(capability_label(
+                approval.capability,
+            )));
+            let mut subtitle = approval.detail.clone();
+            if let Some(also) = state.approval_also.get(&approval.id) {
+                for line in also_lines(also) {
+                    subtitle.push_str(&format!("\nAlso: {line}"));
+                }
+            }
+            row.set_subtitle(&app_core::markdown::escape(&subtitle));
+            row.set_subtitle_lines(6);
             let when = relative_time(approval.requested_at, now);
             match approval.decision {
                 None => {
@@ -523,17 +645,26 @@ impl AgentView {
                     once.set_valign(gtk::Align::Center);
                     once.add_css_class("suggested-action");
                     let (ctx, id) = (self.ctx.clone(), approval.id.clone());
-                    once.connect_clicked(move |_| dialogs::decide(&ctx, &id, ApprovalDecision::Once, None));
+                    once.connect_clicked(move |_| {
+                        dialogs::decide(&ctx, &id, ApprovalDecision::Once, None)
+                    });
                     let deny = gtk::Button::with_label("Deny...");
                     deny.set_valign(gtk::Align::Center);
-                    let (ctx, id, root) = (self.ctx.clone(), approval.id.clone(), self.root.clone());
+                    let (ctx, id, root) =
+                        (self.ctx.clone(), approval.id.clone(), self.root.clone());
                     deny.connect_clicked(move |_| dialogs::deny(&ctx, &root, &id));
                     row.add_suffix(&once);
                     row.add_suffix(&deny);
                 }
                 Some(decision) => {
-                    let from = approval.answered_from.map(|f| format!(" {}", answered_from_label(f))).unwrap_or_default();
-                    row.add_suffix(&dim_label(&format!("{}{from}, {when}", decision_label(decision))));
+                    let from = approval
+                        .answered_from
+                        .map(|f| format!(" {}", answered_from_label(f)))
+                        .unwrap_or_default();
+                    row.add_suffix(&dim_label(&format!(
+                        "{}{from}, {when}",
+                        decision_label(decision)
+                    )));
                     if let Some(note) = &approval.note {
                         row.set_tooltip_text(Some(note));
                     }
@@ -555,49 +686,88 @@ impl AgentView {
             (v.generation.get() == generation).then_some(v)
         };
         match tab {
-            Tab::Brief => self.ctx.call::<MarkdownResult>(method::SESSIONS_BRIEF, json!({"id": id}), move |r| {
-                if let Some(v) = still_current(&this) {
-                    match r {
-                        Ok(m) => v.brief.show(m.markdown.as_deref(), "No brief yet. It is written when the workspace is ready."),
-                        Err(e) => v.brief.show(None, &e.user_message()),
-                    }
-                }
-            }),
-            Tab::Plan => self.ctx.call::<MarkdownResult>(method::SESSIONS_PLAN, json!({"id": id}), move |r| {
-                if let Some(v) = still_current(&this) {
-                    match r {
-                        Ok(m) => v.plan.show(m.markdown.as_deref(), "The agent has not written a plan yet."),
-                        Err(e) => v.plan.show(None, &e.user_message()),
-                    }
-                    v.refresh_plan_actions();
-                }
-            }),
-            Tab::Diff => self.ctx.call::<DiffResult>(method::SESSIONS_DIFF, json!({"id": id}), move |r| {
-                if let Some(v) = still_current(&this) {
-                    match r {
-                        Ok(d) => v.show_diff(&d),
-                        Err(e) => {
-                            v.diff_summary.set_text(&e.user_message());
-                            set_text(&v.diff_view, "");
+            Tab::Brief => self.ctx.call::<MarkdownResult>(
+                method::SESSIONS_BRIEF,
+                json!({"id": id}),
+                move |r| {
+                    if let Some(v) = still_current(&this) {
+                        match r {
+                            Ok(m) => v.brief.show(
+                                m.markdown.as_deref(),
+                                "No brief yet. It is written when the workspace is ready.",
+                            ),
+                            Err(e) => v.brief.show(None, &e.user_message()),
                         }
                     }
-                }
-            }),
-            Tab::Rules => self.ctx.call::<Vec<RuleFile>>(method::SESSIONS_RULES, json!({"id": id}), move |r| {
-                if let Some(v) = still_current(&this) {
-                    let agent = v.session(&v.ctx.controller.snapshot()).map(|s| s.agent);
-                    v.show_rules(r, agent);
-                }
-            }),
-            Tab::Info => self.ctx.call::<Vec<Note>>(method::NOTES_LIST, json!({"session_id": id}), move |r| {
-                if let Some(v) = still_current(&this) {
-                    if let Ok(notes) = r {
-                        *v.notes.borrow_mut() = notes;
+                },
+            ),
+            Tab::Plan => self.ctx.call::<MarkdownResult>(
+                method::SESSIONS_PLAN,
+                json!({"id": id}),
+                move |r| {
+                    if let Some(v) = still_current(&this) {
+                        match r {
+                            Ok(m) => v.plan.show(
+                                m.markdown.as_deref(),
+                                "The agent has not written a plan yet.",
+                            ),
+                            Err(e) => v.plan.show(None, &e.user_message()),
+                        }
+                        v.refresh_plan_actions();
                     }
-                    v.info_sig.set(0);
-                    v.refresh(&v.ctx.controller.snapshot());
-                }
-            }),
+                },
+            ),
+            Tab::Diff => {
+                self.ctx
+                    .call::<DiffResult>(method::SESSIONS_DIFF, json!({"id": id}), move |r| {
+                        if let Some(v) = still_current(&this) {
+                            match r {
+                                Ok(d) => v.show_diff(&d),
+                                Err(e) => {
+                                    v.diff_summary.set_text(&e.user_message());
+                                    set_text(&v.diff_view, "");
+                                }
+                            }
+                        }
+                    })
+            }
+            Tab::Rules => self.ctx.call::<Vec<RuleFile>>(
+                method::SESSIONS_RULES,
+                json!({"id": id}),
+                move |r| {
+                    if let Some(v) = still_current(&this) {
+                        let agent = v.session(&v.ctx.controller.snapshot()).map(|s| s.agent);
+                        v.show_rules(r, agent);
+                    }
+                },
+            ),
+            Tab::Info => {
+                let (this2, id2) = (this.clone(), id.clone());
+                self.ctx.call::<Vec<Extension>>(
+                    method::EXTENSIONS_LIST,
+                    json!({"session_id": id2}),
+                    move |r| {
+                        if let Some(v) = still_current(&this2) {
+                            *v.seen_extensions.borrow_mut() = r.unwrap_or_default();
+                            v.info_sig.set(0);
+                            v.refresh(&v.ctx.controller.snapshot());
+                        }
+                    },
+                );
+                self.ctx.call::<Vec<Note>>(
+                    method::NOTES_LIST,
+                    json!({"session_id": id}),
+                    move |r| {
+                        if let Some(v) = still_current(&this) {
+                            if let Ok(notes) = r {
+                                *v.notes.borrow_mut() = notes;
+                            }
+                            v.info_sig.set(0);
+                            v.refresh(&v.ctx.controller.snapshot());
+                        }
+                    },
+                )
+            }
             Tab::Terminal | Tab::Approvals => {}
         }
     }
@@ -605,8 +775,12 @@ impl AgentView {
     fn refresh_plan_actions(self: &Rc<Self>) {
         clear_box(&self.plan_actions);
         let state = self.ctx.controller.snapshot();
-        let Some(session) = self.session(&state) else { return };
-        if session.waiting_reason != Some(WaitingReason::PlanReady) || session.state != SessionState::WaitingOnMe {
+        let Some(session) = self.session(&state) else {
+            return;
+        };
+        if session.waiting_reason != Some(WaitingReason::PlanReady)
+            || session.state != SessionState::WaitingOnMe
+        {
             return;
         }
         let changes = gtk::Button::with_label("Request changes...");
@@ -624,10 +798,15 @@ impl AgentView {
         let buffer = self.diff_view.buffer();
         buffer.set_text("");
         if diff.patch.trim().is_empty() {
-            self.diff_summary.set_text(&format!("No changes against {}.", diff.base));
+            self.diff_summary
+                .set_text(&format!("No changes against {}.", diff.base));
             return;
         }
-        self.diff_summary.set_text(&format!("Against {}: {}", diff.base, diff_summary(&diff.patch)));
+        self.diff_summary.set_text(&format!(
+            "Against {}: {}",
+            diff.base,
+            diff_summary(&diff.patch)
+        ));
         for line in diff.patch.lines() {
             let tag = match classify_diff_line(line) {
                 DiffLine::Added => Some("add"),
@@ -638,7 +817,9 @@ impl AgentView {
             };
             let mut end = buffer.end_iter();
             match tag {
-                Some(tag) => buffer.insert_with_tags_by_name(&mut end, &format!("{line}\n"), &[tag]),
+                Some(tag) => {
+                    buffer.insert_with_tags_by_name(&mut end, &format!("{line}\n"), &[tag])
+                }
                 None => buffer.insert(&mut end, &format!("{line}\n")),
             }
         }
@@ -678,10 +859,17 @@ impl AgentView {
             for file in in_scope {
                 let row = adw::ExpanderRow::new();
                 row.set_title(&app_core::markdown::escape(&file.path));
-                let reads = if Some(file.agent) == agent { "read by this agent" } else { "read by the other tool" };
+                let reads = if Some(file.agent) == agent {
+                    "read by this agent"
+                } else {
+                    "read by the other tool"
+                };
                 row.set_subtitle(&format!("{} - {reads}", agent_kind_label(file.agent)));
                 let text = gtk::Label::new(None);
-                text.set_markup(&format!("<tt>{}</tt>", app_core::markdown::escape(&file.content)));
+                text.set_markup(&format!(
+                    "<tt>{}</tt>",
+                    app_core::markdown::escape(&file.content)
+                ));
                 text.set_xalign(0.0);
                 text.set_wrap(true);
                 text.set_selectable(true);
@@ -713,23 +901,43 @@ impl AgentView {
         };
         facts.add(&fact("Agent", agent_kind_label(session.agent)));
         facts.add(&fact("Host", &session.host));
-        facts.add(&fact("Workspace", &format!("{} ({})", session.path, workspace_kind_label(session.workspace_kind))));
+        facts.add(&fact(
+            "Workspace",
+            &format!(
+                "{} ({})",
+                session.path,
+                workspace_kind_label(session.workspace_kind)
+            ),
+        ));
         if let Some(branch) = &session.branch {
             let base = session.base_branch.clone().unwrap_or_default();
-            facts.add(&fact("Branch", &if base.is_empty() { branch.clone() } else { format!("{branch} from {base}") }));
+            facts.add(&fact(
+                "Branch",
+                &if base.is_empty() {
+                    branch.clone()
+                } else {
+                    format!("{branch} from {base}")
+                },
+            ));
         }
         if let Some(to) = &session.graduated_to {
             facts.add(&fact("Graduated to", to));
         }
         facts.add(&fact("Source", &source_label(session, state)));
         facts.add(&fact("Policy", &session.policy));
-        facts.add(&fact("Started", &relative_time(session.created_at, chrono::Utc::now())));
+        facts.add(&fact(
+            "Started",
+            &relative_time(session.created_at, chrono::Utc::now()),
+        ));
         self.info.append(&facts);
 
         self.info.append(&self.overrides_group(state, session));
 
         let profile = state.policies.iter().find(|p| p.name == session.policy);
-        let creds = group("Credentials in use", "Granted by the policy. Agents only ever hold what the policy binds.");
+        let creds = group(
+            "Credentials in use",
+            "Granted by the policy. Agents only ever hold what the policy binds.",
+        );
         match profile.map(|p| &p.credential_bindings) {
             Some(names) if !names.is_empty() => {
                 for name in names {
@@ -740,7 +948,11 @@ impl AgentView {
                             "{}, {} s, {}",
                             credential_kind_label(binding.kind),
                             binding.ttl_seconds,
-                            if binding.visibility == CredentialVisibility::HelperOnly { "helper only" } else { "visible as an environment variable" }
+                            if binding.visibility == CredentialVisibility::HelperOnly {
+                                "helper only"
+                            } else {
+                                "visible as an environment variable"
+                            }
                         ));
                     }
                     creds.add(&row);
@@ -755,7 +967,6 @@ impl AgentView {
         self.info.append(&creds);
 
         let usage = group("Tokens and cost", "");
-        let unpriced = state.usage.as_ref().map(|u| u.unpriced_models.clone()).unwrap_or_default();
         usage.add(&fact(
             "This agent",
             &format!(
@@ -763,16 +974,48 @@ impl AgentView {
                 format_tokens(session.usage.input_tokens),
                 format_tokens(session.usage.output_tokens),
                 format_tokens(session.usage.cache_read_tokens),
-                agent_cost_label(&session.usage, &unpriced)
+                agent_cost_label(&session.usage, &session.usage.unpriced_models)
             ),
         ));
         if let Some(summary) = &state.usage {
             usage.add(&fact(
                 "All agents today",
-                &format!("{} tokens - {}", format_tokens(total_tokens(&summary.total)), total_cost_label(&summary.total, &summary.unpriced_models)),
+                &format!(
+                    "{} tokens - {}",
+                    format_tokens(total_tokens(&summary.total)),
+                    total_cost_label(&summary.total, &summary.unpriced_models)
+                ),
             ));
         }
         self.info.append(&usage);
+
+        let skills = group(
+            "Skills and plugins this agent sees",
+            "Changes apply to a running agent after it restarts.",
+        );
+        let manage = gtk::Button::with_label("Manage...");
+        manage.set_valign(gtk::Align::Center);
+        let ctx = self.ctx.clone();
+        manage.connect_clicked(move |_| ctx.command(UiCommand::OpenExtensions));
+        skills.set_header_suffix(Some(&manage));
+        let seen = self.seen_extensions.borrow().clone();
+        if seen.is_empty() {
+            let row = adw::ActionRow::new();
+            row.set_title("None");
+            skills.add(&row);
+        }
+        for e in &seen {
+            let row = adw::ActionRow::new();
+            row.set_title(&app_core::markdown::escape(&e.name));
+            row.set_subtitle(&format!(
+                "{} - {}",
+                app_core::extensions::kind_label(e.kind),
+                app_core::extensions::scope_label(e.scope)
+            ));
+            row.add_suffix(&dim_label(if e.enabled { "on" } else { "off" }));
+            skills.add(&row);
+        }
+        self.info.append(&skills);
 
         let notes = group("Notes", "Plan, decisions and summary kept by Switchyard.");
         let saved = self.notes.borrow().clone();
@@ -788,7 +1031,9 @@ impl AgentView {
                 NoteKind::Decision => "Decision",
                 NoteKind::Summary => "Summary",
             });
-            row.set_subtitle(&app_core::markdown::escape(note.body.lines().next().unwrap_or("")));
+            row.set_subtitle(&app_core::markdown::escape(
+                note.body.lines().next().unwrap_or(""),
+            ));
             if note.exported {
                 row.add_suffix(&dim_label("exported"));
             }
@@ -807,7 +1052,11 @@ impl AgentView {
         self.info.append(&notes);
     }
 
-    fn overrides_group(self: &Rc<Self>, state: &AppState, session: &Session) -> adw::PreferencesGroup {
+    fn overrides_group(
+        self: &Rc<Self>,
+        state: &AppState,
+        session: &Session,
+    ) -> adw::PreferencesGroup {
         let group = group(
             "Overrides for this agent",
             "An override can only loosen what the policy marks as approvable. Everything else stays as the policy sets it.",
@@ -818,7 +1067,7 @@ impl AgentView {
             group.add(&row);
             return group;
         };
-        let rows: Rc<RefCell<Vec<(Capability, RuleMode, Vec<RuleMode>, adw::ComboRow)>>> = Rc::default();
+        let rows: OverrideRows = Rc::default();
         let mut any = false;
         for (capability, rule) in &profile.rules {
             if !rule.approvable {
@@ -827,11 +1076,19 @@ impl AgentView {
             any = true;
             let choices = override_choices(rule);
             let names: Vec<&str> = choices.iter().map(|m| rule_mode_label(*m)).collect();
-            let current = session.overrides.get(capability).copied().unwrap_or(rule.mode);
-            let selected = choices.iter().position(|m| *m == current).unwrap_or(choices.len() - 1) as u32;
+            let current = session
+                .overrides
+                .get(capability)
+                .copied()
+                .unwrap_or(rule.mode);
+            let selected = choices
+                .iter()
+                .position(|m| *m == current)
+                .unwrap_or(choices.len() - 1) as u32;
             let row = combo_row(capability_label(*capability), &names, selected);
             row.set_subtitle(&format!("Policy default: {}", rule_mode_label(rule.mode)));
-            rows.borrow_mut().push((*capability, rule.mode, choices, row.clone()));
+            rows.borrow_mut()
+                .push((*capability, rule.mode, choices, row.clone()));
             group.add(&row);
         }
         if !any {
@@ -842,7 +1099,7 @@ impl AgentView {
         }
         let ctx = self.ctx.clone();
         let id = session.id.clone();
-        let save = move |rows: &Rc<RefCell<Vec<(Capability, RuleMode, Vec<RuleMode>, adw::ComboRow)>>>| {
+        let save = move |rows: &OverrideRows| {
             let mut overrides: BTreeMap<Capability, RuleMode> = BTreeMap::new();
             for (capability, default, choices, row) in rows.borrow().iter() {
                 if let Some(mode) = choices.get(row.selected() as usize) {
@@ -852,9 +1109,11 @@ impl AgentView {
                 }
             }
             let ctx2 = ctx.clone();
-            ctx.call::<Session>(method::SESSIONS_SET_OVERRIDES, json!({"id": id, "overrides": overrides}), move |r| {
-                ctx2.handle(r, |_| ctx2.toast("Overrides saved"))
-            });
+            ctx.call::<Session>(
+                method::SESSIONS_SET_OVERRIDES,
+                json!({"id": id, "overrides": overrides}),
+                move |r| ctx2.handle(r, |_| ctx2.toast("Overrides saved")),
+            );
         };
         let save = Rc::new(save);
         let loaded = Rc::new(Cell::new(false));

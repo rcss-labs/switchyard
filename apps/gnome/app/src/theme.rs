@@ -12,7 +12,11 @@ pub const ORANGE_TEXT_ON_LIGHT: &str = "#A84F00";
 const INFO_BLUE: &str = "#3584e4";
 
 fn stylesheet(dark: bool) -> String {
-    let accent_text = if dark { SIGNAL_ORANGE } else { ORANGE_TEXT_ON_LIGHT };
+    let accent_text = if dark {
+        SIGNAL_ORANGE
+    } else {
+        ORANGE_TEXT_ON_LIGHT
+    };
     format!(
         r#"
 @define-color accent_bg_color {SIGNAL_ORANGE};
@@ -51,11 +55,7 @@ fn stylesheet(dark: bool) -> String {
 .sy-group-header.waiting {{ color: {accent_text}; opacity: 1; }}
 
 .sy-banner {{ padding: 4px 12px; min-height: 40px; }}
-.sy-banner.approval {{ background: {SIGNAL_ORANGE}; color: {CARBON_BLACK}; }}
-.sy-banner.approval label {{ color: {CARBON_BLACK}; }}
-.sy-banner.approval button {{ background: alpha({CARBON_BLACK}, 0.14); color: {CARBON_BLACK}; box-shadow: none; }}
-.sy-banner.approval button:hover {{ background: alpha({CARBON_BLACK}, 0.24); }}
-.sy-banner.approval button.sy-primary {{ background: {CARBON_BLACK}; color: {OFF_WHITE}; }}
+.sy-banner.approval {{ background: alpha({SIGNAL_ORANGE}, 0.20); border-bottom: 2px solid {SIGNAL_ORANGE}; }}
 .sy-banner.info {{ background: alpha({INFO_BLUE}, 0.18); }}
 .sy-banner.error {{ background: alpha(@error_bg_color, 0.30); }}
 
@@ -64,6 +64,8 @@ fn stylesheet(dark: bool) -> String {
 .sy-terminal-frame {{ background: {CARBON_BLACK}; }}
 .sy-mono {{ font-family: monospace; }}
 .sy-tabbar {{ padding: 2px 8px; }}
+.subtitle, .sy-secondary {{ font-size: 0.88em; }}
+.sy-group-header.failed {{ color: @error_color; opacity: 1; }}
 .sy-hint {{ font-size: 0.9em; opacity: 0.75; }}
 "#
     )
@@ -77,7 +79,11 @@ pub fn install() {
     let provider = gtk::CssProvider::new();
     let manager = adw::StyleManager::default();
     provider.load_from_string(&stylesheet(manager.is_dark()));
-    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
     let provider = Rc::new(RefCell::new(provider));
     manager.connect_dark_notify(move |m| {
         provider.borrow().load_from_string(&stylesheet(m.is_dark()));

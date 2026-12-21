@@ -87,6 +87,7 @@ pub fn credential_kind_label(kind: CredentialKind) -> &'static str {
         CredentialKind::OnePassword => "1Password",
         CredentialKind::Keychain => "Keychain",
         CredentialKind::Kwallet => "KWallet",
+        CredentialKind::SecretService => "Secret Service",
         CredentialKind::Env => "Environment",
     }
 }
@@ -118,6 +119,7 @@ pub fn capability_label(c: Capability) -> &'static str {
         Capability::WriteBackComments => "Write comments back to Jira, GitHub and Slack",
         Capability::NetworkOutsideAllowlist => "Network access outside the allowlist",
         Capability::InstallSystemPackages => "Install system packages",
+        Capability::TamperWithGuardrails => "Change or bypass the guardrails",
     }
 }
 
@@ -127,30 +129,37 @@ pub enum Group {
     WaitingOnMe,
     Running,
     Review,
+    Failed,
     Done,
 }
 
 impl Group {
-    pub const ALL: [Group; 4] = [Group::WaitingOnMe, Group::Running, Group::Review, Group::Done];
+    pub const ALL: [Group; 5] = [
+        Group::WaitingOnMe,
+        Group::Running,
+        Group::Review,
+        Group::Failed,
+        Group::Done,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Group::WaitingOnMe => "Waiting on me",
             Group::Running => "Running",
             Group::Review => "Review",
+            Group::Failed => "Failed",
             Group::Done => "Done",
         }
     }
 }
 
-/// Failed agents stay under Running: they need a look and can be retried from there.
+/// Failed agents get their own group, shown only while there is one.
 pub fn group_of(state: SessionState) -> Group {
     match state {
         SessionState::WaitingOnMe => Group::WaitingOnMe,
         SessionState::Review => Group::Review,
+        SessionState::Failed => Group::Failed,
         SessionState::Done => Group::Done,
-        SessionState::Preparing | SessionState::Planning | SessionState::Running | SessionState::Failed => {
-            Group::Running
-        }
+        SessionState::Preparing | SessionState::Planning | SessionState::Running => Group::Running,
     }
 }
 
@@ -182,7 +191,11 @@ pub fn source_label(session: &Session, state: &AppState) -> String {
 
 pub fn source_url(session: &Session, state: &AppState) -> Option<String> {
     let id = session.source_item_id.as_ref()?;
-    state.inbox.iter().find(|i| &i.id == id).map(|i| i.url.clone())
+    state
+        .inbox
+        .iter()
+        .find(|i| &i.id == id)
+        .map(|i| i.url.clone())
 }
 
 pub fn matches_search(session: &Session, query: &str) -> bool {
@@ -220,19 +233,38 @@ pub fn sidebar_groups<'a>(state: &'a AppState, search: &str) -> Vec<(Group, Vec<
 }
 
 pub fn group_count(state: &AppState, group: Group) -> usize {
-    state.agents.values().filter(|s| group_of(s.state) == group).count()
+    state
+        .agents
+        .values()
+        .filter(|s| group_of(s.state) == group)
+        .count()
 }
 
 /// The single banner row of an agent, only when it needs something (design 12.1).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Banner {
-    Approval { approval_id: String, label: String, detail: String, more: usize },
+    Approval {
+        approval_id: String,
+        label: String,
+        detail: String,
+        more: usize,
+        also: Vec<crate::api_types::AlsoPart>,
+    },
     PlanReady,
     Credentials,
     Question,
     Failed,
     Preparing,
-    Review { pr_url: String },
+    Review {
+        pr_url: String,
+    },
+}
+
+/// One line per gated part of the same command. Allow covers the whole command, so each is listed.
+pub fn also_lines(also: &[crate::api_types::AlsoPart]) -> Vec<String> {
+    also.iter()
+        .map(|part| format!("{}: {}", capability_label(part.capability), part.detail))
+        .collect()
 }
 
 pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
@@ -243,6 +275,11 @@ pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
             label: capability_label(first.capability).to_string(),
             detail: first.detail.clone(),
             more: pending.count(),
+            also: state
+                .approval_also
+                .get(&first.id)
+                .cloned()
+                .unwrap_or_default(),
         });
     }
     match session.waiting_reason {
@@ -256,7 +293,10 @@ pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
     match session.state {
         SessionState::Failed => Some(Banner::Failed),
         SessionState::Preparing => Some(Banner::Preparing),
-        SessionState::Review => session.pr_url.clone().map(|pr_url| Banner::Review { pr_url }),
+        SessionState::Review => session
+            .pr_url
+            .clone()
+            .map(|pr_url| Banner::Review { pr_url }),
         _ => None,
     }
 }
@@ -268,7 +308,11 @@ pub struct InboxFilter {
     pub show_dismissed: bool,
 }
 
-pub fn filter_inbox<'a>(items: &'a [SourceItem], filter: &InboxFilter, search: &str) -> Vec<&'a SourceItem> {
+pub fn filter_inbox<'a>(
+    items: &'a [SourceItem],
+    filter: &InboxFilter,
+    search: &str,
+) -> Vec<&'a SourceItem> {
     let query = search.trim().to_lowercase();
     let mut list: Vec<&SourceItem> = items
         .iter()
@@ -309,7 +353,10 @@ pub fn unpriced_note(unpriced: &[String]) -> Option<String> {
 /// Cost text for one agent. Zero tokens priced as $0.00 would be a lie when the model has no price,
 /// so a used-but-zero-cost agent shows the unpriced note instead.
 pub fn agent_cost_label(usage: &TokenUsage, unpriced: &[String]) -> String {
-    let used = usage.input_tokens + usage.output_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
+    let used = usage.input_tokens
+        + usage.output_tokens
+        + usage.cache_read_tokens
+        + usage.cache_write_tokens;
     match unpriced_note(unpriced) {
         Some(note) if used > 0 && usage.estimated_cost_usd == 0.0 => note,
         _ => format_cost(usage.estimated_cost_usd),
@@ -367,8 +414,8 @@ mod tests {
     use chrono::Duration;
 
     #[test]
-    fn failed_and_preparing_agents_sit_under_running() {
-        assert_eq!(group_of(SessionState::Failed), Group::Running);
+    fn failed_agents_have_their_own_group_and_preparing_ones_sit_under_running() {
+        assert_eq!(group_of(SessionState::Failed), Group::Failed);
         assert_eq!(group_of(SessionState::Preparing), Group::Running);
         assert_eq!(group_of(SessionState::Planning), Group::Running);
         assert_eq!(group_of(SessionState::WaitingOnMe), Group::WaitingOnMe);
@@ -413,6 +460,41 @@ mod tests {
     }
 
     #[test]
+    fn the_approval_banner_carries_every_other_gated_part() {
+        let data = sample_data();
+        let mut state = AppState {
+            approvals: data.approvals.clone(),
+            ..AppState::default()
+        };
+        state.approval_also = [(
+            "appr-1".to_string(),
+            vec![crate::api_types::AlsoPart {
+                capability: Capability::OpenDraftPr,
+                detail: "curl x".into(),
+            }],
+        )]
+        .into();
+        let session = data
+            .approvals
+            .iter()
+            .find(|a| a.id == "appr-1")
+            .map(|a| state_agent(&data, &a.session_id))
+            .unwrap();
+        match banner_for(&session, &state).unwrap() {
+            Banner::Approval { also, .. } => {
+                let lines = also_lines(&also);
+                assert_eq!(lines.len(), 1);
+                assert!(lines[0].ends_with("curl x"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn state_agent(data: &crate::testing::FakeData, id: &str) -> Session {
+        data.sessions.iter().find(|s| s.id == id).unwrap().clone()
+    }
+
+    #[test]
     fn plan_ready_failed_and_review_banners() {
         let mut state = AppState::default();
         let mut s = sample_data().sessions.remove(0);
@@ -426,7 +508,9 @@ mod tests {
         s.pr_url = Some("https://example.test/pr/1".into());
         assert_eq!(
             banner_for(&s, &state),
-            Some(Banner::Review { pr_url: "https://example.test/pr/1".into() })
+            Some(Banner::Review {
+                pr_url: "https://example.test/pr/1".into()
+            })
         );
         s.state = SessionState::Running;
         assert_eq!(banner_for(&s, &state), None);
@@ -440,17 +524,30 @@ mod tests {
         assert!(all.iter().all(|i| !i.dismissed));
         let jira = filter_inbox(
             &items,
-            &InboxFilter { source: Some(SourceKind::Jira), ..Default::default() },
+            &InboxFilter {
+                source: Some(SourceKind::Jira),
+                ..Default::default()
+            },
             "",
         );
         assert!(!jira.is_empty() && jira.iter().all(|i| i.source == SourceKind::Jira));
         let with_dismissed = filter_inbox(
             &items,
-            &InboxFilter { show_dismissed: true, ..Default::default() },
+            &InboxFilter {
+                show_dismissed: true,
+                ..Default::default()
+            },
             "",
         );
         assert!(with_dismissed.len() >= all.len());
-        let unseen = filter_inbox(&items, &InboxFilter { unseen_only: true, ..Default::default() }, "");
+        let unseen = filter_inbox(
+            &items,
+            &InboxFilter {
+                unseen_only: true,
+                ..Default::default()
+            },
+            "",
+        );
         assert!(unseen.iter().all(|i| !i.seen));
     }
 
@@ -463,20 +560,36 @@ mod tests {
 
     #[test]
     fn unpriced_models_read_as_unknown_cost_not_zero() {
-        let used = TokenUsage { input_tokens: 5_000, output_tokens: 900, ..Default::default() };
+        let used = TokenUsage {
+            input_tokens: 5_000,
+            output_tokens: 900,
+            ..Default::default()
+        };
         let unpriced = vec!["gpt-9".to_string()];
         assert_eq!(agent_cost_label(&used, &unpriced), "cost unknown for gpt-9");
         assert_eq!(agent_cost_label(&used, &[]), "$0.00");
-        let priced = TokenUsage { estimated_cost_usd: 1.234, ..used.clone() };
+        let priced = TokenUsage {
+            estimated_cost_usd: 1.234,
+            ..used.clone()
+        };
         assert_eq!(agent_cost_label(&priced, &unpriced), "$1.23");
-        assert_eq!(total_cost_label(&priced, &unpriced), "$1.23, cost unknown for gpt-9");
-        assert_eq!(total_cost_label(&TokenUsage::default(), &unpriced), "cost unknown for gpt-9");
+        assert_eq!(
+            total_cost_label(&priced, &unpriced),
+            "$1.23, cost unknown for gpt-9"
+        );
+        assert_eq!(
+            total_cost_label(&TokenUsage::default(), &unpriced),
+            "cost unknown for gpt-9"
+        );
     }
 
     #[test]
     fn unpriced_note_joins_several_models() {
         let models: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(unpriced_note(&models).unwrap(), "cost unknown for a, b and c");
+        assert_eq!(
+            unpriced_note(&models).unwrap(),
+            "cost unknown for a, b and c"
+        );
         assert!(unpriced_note(&[]).is_none());
     }
 
@@ -492,10 +605,20 @@ mod tests {
     #[test]
     fn blank_agents_say_manual_and_sourced_agents_name_their_item() {
         let data = sample_data();
-        let mut state = AppState::default();
-        state.inbox = data.inbox.clone();
-        let sourced = data.sessions.iter().find(|s| s.source_item_id.is_some()).unwrap();
-        let blank = data.sessions.iter().find(|s| s.source_item_id.is_none()).unwrap();
+        let state = AppState {
+            inbox: data.inbox.clone(),
+            ..AppState::default()
+        };
+        let sourced = data
+            .sessions
+            .iter()
+            .find(|s| s.source_item_id.is_some())
+            .unwrap();
+        let blank = data
+            .sessions
+            .iter()
+            .find(|s| s.source_item_id.is_none())
+            .unwrap();
         assert_eq!(source_label(blank, &state), "Manual");
         assert!(source_label(sourced, &state).contains("DO-"));
     }

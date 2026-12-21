@@ -1,4 +1,4 @@
-use crate::api_types::{ConnectorStatus, UsageSummary};
+use crate::api_types::AvailablePlugin;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -25,6 +25,17 @@ pub struct FakeData {
     pub diffs: HashMap<String, String>,
     /// `None` makes `connectors.*` answer method-not-found, like a Core that predates them.
     pub connectors: Option<Vec<ConnectorStatus>>,
+    pub extensions: Vec<Extension>,
+    /// Extra fields Core adds to every policy profile (for example `mcp_allowlist`).
+    pub policy_extras: serde_json::Map<String, Value>,
+    /// The `also` parts of an approval, by approval id.
+    pub approval_also: HashMap<String, Vec<Value>>,
+    pub available: Vec<AvailablePlugin>,
+    pub marketplaces: Vec<Marketplace>,
+    /// False makes `extensions.*` and `marketplaces.*` answer method-not-found.
+    pub extensions_supported: bool,
+    /// Extension ids visible to each agent, for `extensions.list` with `session_id`.
+    pub extensions_by_session: HashMap<String, Vec<String>>,
     pub unpriced_models: Option<Vec<String>>,
     pub usage_by_session: BTreeMap<String, TokenUsage>,
     pub admin_token: String,
@@ -58,6 +69,13 @@ impl Default for FakeData {
             plans: HashMap::new(),
             diffs: HashMap::new(),
             connectors: None,
+            extensions: vec![],
+            policy_extras: serde_json::Map::new(),
+            approval_also: HashMap::new(),
+            available: vec![],
+            marketplaces: vec![],
+            extensions_supported: true,
+            extensions_by_session: HashMap::new(),
             unpriced_models: None,
             usage_by_session: BTreeMap::new(),
             admin_token: "fake-admin-token".into(),
@@ -120,7 +138,11 @@ impl FakeCore {
 
     /// Methods called so far, in order.
     pub fn methods_called(&self) -> Vec<String> {
-        self.data().requests.iter().map(|(m, _)| m.clone()).collect()
+        self.data()
+            .requests
+            .iter()
+            .map(|(m, _)| m.clone())
+            .collect()
     }
 
     /// Parameters of the most recent call to `method`.
@@ -175,7 +197,9 @@ fn serve_connection(
     data: Arc<Mutex<FakeData>>,
     subscribers: Arc<Mutex<Vec<UnixStream>>>,
 ) {
-    let Ok(read_half) = stream.try_clone() else { return };
+    let Ok(read_half) = stream.try_clone() else {
+        return;
+    };
     let mut writer = stream;
     for line in BufReader::new(read_half).lines() {
         let Ok(line) = line else { break };
@@ -186,7 +210,9 @@ fn serve_connection(
         };
         let (outcome, events) = {
             let mut guard = data.lock().unwrap();
-            guard.requests.push((request.method.clone(), request.params.clone()));
+            guard
+                .requests
+                .push((request.method.clone(), request.params.clone()));
             handle(&mut guard, &request.method, &request.params)
         };
         let reply = match outcome {
@@ -246,7 +272,10 @@ fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, (i64, String)>
 
 fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, Vec<Event>) {
     if data.failing_methods.iter().any(|m| m == method_name) {
-        return (Err((error_code::INTERNAL, "injected failure".into())), vec![]);
+        return (
+            Err((error_code::INTERNAL, "injected failure".into())),
+            vec![],
+        );
     }
     let mut events = Vec::new();
     let outcome = dispatch(data, method_name, params, &mut events);
@@ -273,7 +302,11 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         SESSIONS_LIST => ok(json!(data.sessions)),
         SESSIONS_GET => {
             let id = str_param(params, "id")?;
-            let s = data.sessions.iter().find(|s| s.id == id).ok_or_else(|| not_found("agent"))?;
+            let s = data
+                .sessions
+                .iter()
+                .find(|s| s.id == id)
+                .ok_or_else(|| not_found("agent"))?;
             ok(json!(s))
         }
         SESSIONS_CREATE => {
@@ -282,16 +315,23 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             data.next_id += 1;
             let id = format!("new-{}", data.next_id);
             let (kind, path, repo_path, branch) = match &request.workspace {
-                WorkspaceRequest::Worktree { repo_path, branch, .. } => (
+                WorkspaceRequest::Worktree {
+                    repo_path, branch, ..
+                } => (
                     WorkspaceKind::Worktree,
                     format!("{repo_path}-wt"),
                     Some(repo_path.clone()),
                     branch.clone().or(Some("scratch/2026-12-21-1".into())),
                 ),
-                WorkspaceRequest::Folder { path } => (WorkspaceKind::Folder, path.clone(), None, None),
-                WorkspaceRequest::Scratch => {
-                    (WorkspaceKind::Scratch, format!("/home/u/switchyard/scratch/{id}"), None, None)
+                WorkspaceRequest::Folder { path } => {
+                    (WorkspaceKind::Folder, path.clone(), None, None)
                 }
+                WorkspaceRequest::Scratch => (
+                    WorkspaceKind::Scratch,
+                    format!("/home/u/switchyard/scratch/{id}"),
+                    None,
+                    None,
+                ),
             };
             let session = Session {
                 id: id.clone(),
@@ -311,6 +351,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 state: SessionState::Preparing,
                 waiting_reason: None,
                 pr_url: None,
+                failure_reason: None,
                 created_at: chrono::Utc::now(),
                 ended_at: None,
                 usage: TokenUsage::default(),
@@ -322,7 +363,12 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         SESSIONS_ATTACH_COMMAND => {
             let id = str_param(params, "id")?;
             session_mut(data, id)?;
-            let name = data.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+            let name = data
+                .sessions
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             ok(json!({"argv": ["bash", "-c", DEMO_TERMINAL, "demo", name]}))
         }
         SESSIONS_APPROVE_PLAN | SESSIONS_RETRY | SESSIONS_REQUEST_PLAN_CHANGES => {
@@ -344,7 +390,10 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         }
         SESSIONS_GRADUATE => {
             let id = str_param(params, "id")?.to_string();
-            let destination = params.get("destination").and_then(Value::as_str).map(str::to_string);
+            let destination = params
+                .get("destination")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             let s = session_mut(data, &id)?;
             s.workspace_kind = WorkspaceKind::Worktree;
             s.graduated_to = destination.or(Some("/home/u/IdeaProjects/graduated".into()));
@@ -370,8 +419,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         }
         SESSIONS_SET_OVERRIDES => {
             let id = str_param(params, "id")?.to_string();
-            let overrides = serde_json::from_value(params.get("overrides").cloned().unwrap_or(json!({})))
-                .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            let overrides =
+                serde_json::from_value(params.get("overrides").cloned().unwrap_or(json!({})))
+                    .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
             let s = session_mut(data, &id)?;
             s.overrides = overrides;
             let s = s.clone();
@@ -393,12 +443,25 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         SESSIONS_RULES => ok(json!(data.rules)),
         APPROVALS_LIST => {
             let session = params.get("session_id").and_then(Value::as_str);
-            let pending_only = params.get("pending_only").and_then(Value::as_bool).unwrap_or(false);
+            let pending_only = params
+                .get("pending_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let list: Vec<&Approval> = data
                 .approvals
                 .iter()
                 .filter(|a| session.is_none_or(|s| a.session_id == s))
                 .filter(|a| !pending_only || a.decision.is_none())
+                .collect();
+            let list: Vec<Value> = list
+                .into_iter()
+                .map(|a| {
+                    let mut v = json!(a);
+                    if let Some(also) = data.approval_also.get(&a.id) {
+                        v["also"] = json!(also);
+                    }
+                    v
+                })
                 .collect();
             ok(json!(list))
         }
@@ -437,14 +500,25 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             ok(json!(approval))
         }
         INBOX_LIST => {
-            let include = params.get("include_dismissed").and_then(Value::as_bool).unwrap_or(false);
-            let list: Vec<&SourceItem> = data.inbox.iter().filter(|i| include || !i.dismissed).collect();
+            let include = params
+                .get("include_dismissed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let list: Vec<&SourceItem> = data
+                .inbox
+                .iter()
+                .filter(|i| include || !i.dismissed)
+                .collect();
             ok(json!(list))
         }
         INBOX_REFRESH => ok(json!({"errors": data.inbox_refresh_errors})),
         INBOX_MARK_SEEN | INBOX_DISMISS => {
             let id = str_param(params, "id")?;
-            let item = data.inbox.iter_mut().find(|i| i.id == id).ok_or_else(|| not_found("item"))?;
+            let item = data
+                .inbox
+                .iter_mut()
+                .find(|i| i.id == id)
+                .ok_or_else(|| not_found("item"))?;
             if name == INBOX_MARK_SEEN {
                 item.seen = true;
                 item.changes.clear();
@@ -452,15 +526,33 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 item.dismissed = true;
             }
             let item = item.clone();
-            let unseen = data.inbox.iter().filter(|i| !i.seen && !i.dismissed).count() as u32;
+            let unseen = data
+                .inbox
+                .iter()
+                .filter(|i| !i.seen && !i.dismissed)
+                .count() as u32;
             events.push(Event::InboxChanged { unseen });
             ok(json!(item))
         }
-        POLICIES_LIST => ok(json!(data.policies)),
+        POLICIES_LIST => {
+            let list: Vec<Value> = data
+                .policies
+                .iter()
+                .map(|p| {
+                    let mut v = json!(p);
+                    for (k, extra) in &data.policy_extras {
+                        v[k] = extra.clone();
+                    }
+                    v
+                })
+                .collect();
+            ok(json!(list))
+        }
         POLICIES_SAVE => {
             admin_check(data, params)?;
-            let profile: PolicyProfile = serde_json::from_value(params.get("profile").cloned().unwrap_or(Value::Null))
-                .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            let profile: PolicyProfile =
+                serde_json::from_value(params.get("profile").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
             data.policies.retain(|p| p.name != profile.name);
             data.policies.push(profile.clone());
             ok(json!(profile))
@@ -474,15 +566,17 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         SETTINGS_GET => ok(json!(data.settings)),
         SETTINGS_SAVE => {
             admin_check(data, params)?;
-            data.settings = serde_json::from_value(params.get("settings").cloned().unwrap_or(Value::Null))
-                .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            data.settings =
+                serde_json::from_value(params.get("settings").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
             ok(json!(data.settings))
         }
         CREDENTIALS_LIST => ok(json!(data.credentials)),
         CREDENTIALS_SAVE => {
             admin_check(data, params)?;
-            let binding: CredentialBinding = serde_json::from_value(params.get("binding").cloned().unwrap_or(Value::Null))
-                .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            let binding: CredentialBinding =
+                serde_json::from_value(params.get("binding").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
             data.credentials.retain(|c| c.name != binding.name);
             data.credentials.push(binding.clone());
             ok(json!(binding))
@@ -514,8 +608,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         }
         REPOS_LIST => ok(json!(data.repos)),
         REPOS_SAVE => {
-            let repo: RepoConfig = serde_json::from_value(params.get("repo").cloned().unwrap_or(Value::Null))
-                .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            let repo: RepoConfig =
+                serde_json::from_value(params.get("repo").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
             data.repos.retain(|r| r.path != repo.path);
             data.repos.push(repo.clone());
             ok(json!(repo))
@@ -525,7 +620,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             let list: Vec<&Note> = data.notes.iter().filter(|n| n.session_id == id).collect();
             ok(json!(list))
         }
-        NOTES_EXPORT => ok(json!({"path": "/home/u/Second Brain/Switchyard Logs/2026-12-21 agent.md"})),
+        NOTES_EXPORT => {
+            ok(json!({"path": "/home/u/Second Brain/Switchyard Logs/2026-12-21 agent.md"}))
+        }
         USAGE_SUMMARY => {
             let mut total = TokenUsage::default();
             for u in data.usage_by_session.values() {
@@ -548,6 +645,151 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }
             ok(value)
         }
+        n if (n.starts_with("extensions.") || n.starts_with("marketplaces."))
+            && !data.extensions_supported =>
+        {
+            Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
+        }
+        EXTENSIONS_LIST => {
+            let agent: Option<AgentKind> = params
+                .get("agent")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let visible = params.get("session_id").and_then(Value::as_str).map(|id| {
+                data.extensions_by_session
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_default()
+            });
+            let list: Vec<&Extension> = data
+                .extensions
+                .iter()
+                .filter(|e| agent.is_none_or(|a| e.agent == a))
+                .filter(|e| visible.as_ref().is_none_or(|ids| ids.contains(&e.id)))
+                .collect();
+            ok(json!(list))
+        }
+        EXTENSIONS_GET => {
+            let id = str_param(params, "id")?;
+            let extension = data
+                .extensions
+                .iter()
+                .find(|e| e.id == id)
+                .ok_or_else(|| not_found("extension"))?
+                .clone();
+            let skills: Vec<Extension> = data
+                .extensions
+                .iter()
+                .filter(|e| e.plugin_id.as_deref() == Some(id))
+                .cloned()
+                .collect();
+            ok(json!(ExtensionDetail {
+                markdown: format!(
+                    "# {}\n\n{}\n\n- one **bold** idea\n- `code` span\n",
+                    extension.name, extension.description
+                ),
+                files: vec!["SKILL.md".into(), "scripts/run.sh".into()],
+                skills,
+                extension,
+            }))
+        }
+        EXTENSIONS_SET_ENABLED => {
+            admin_check(data, params)?;
+            let id = str_param(params, "id")?.to_string();
+            let enabled = params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let e = data
+                .extensions
+                .iter_mut()
+                .find(|e| e.id == id)
+                .ok_or_else(|| not_found("extension"))?;
+            if !e.can_toggle {
+                return Err((error_code::POLICY_DENIED, "cannot be toggled".into()));
+            }
+            e.enabled = enabled;
+            let e = e.clone();
+            events.push(Event::ExtensionsChanged {});
+            ok(json!(e))
+        }
+        EXTENSIONS_AVAILABLE => ok(json!(data.available)),
+        EXTENSIONS_INSTALL => {
+            admin_check(data, params)?;
+            let name = str_param(params, "name")?.to_string();
+            let a = data
+                .available
+                .iter_mut()
+                .find(|a| a.name == name)
+                .ok_or_else(|| not_found("plugin"))?;
+            a.installed = true;
+            let ext = Extension {
+                id: format!("plugin:{name}"),
+                kind: ExtensionKind::Plugin,
+                agent: a.agent,
+                scope: ExtensionScope::User,
+                name: name.clone(),
+                description: a.description.clone(),
+                version: a.version.clone(),
+                source: Some(a.marketplace.clone()),
+                path: format!("/home/u/.claude/plugins/{name}"),
+                enabled: true,
+                can_toggle: true,
+                can_remove: true,
+                plugin_id: None,
+                runs_code: vec!["hooks".into()],
+            };
+            data.extensions.push(ext.clone());
+            events.push(Event::ExtensionsChanged {});
+            ok(json!(ext))
+        }
+        EXTENSIONS_UPDATE => {
+            admin_check(data, params)?;
+            let id = str_param(params, "id")?;
+            let e = data
+                .extensions
+                .iter()
+                .find(|e| e.id == id)
+                .ok_or_else(|| not_found("extension"))?;
+            ok(json!(e))
+        }
+        EXTENSIONS_REMOVE => {
+            admin_check(data, params)?;
+            let id = str_param(params, "id")?.to_string();
+            let e = data
+                .extensions
+                .iter()
+                .find(|e| e.id == id)
+                .ok_or_else(|| not_found("extension"))?;
+            if !e.can_remove {
+                return Err((error_code::POLICY_DENIED, "cannot be removed".into()));
+            }
+            data.extensions.retain(|e| e.id != id);
+            events.push(Event::ExtensionsChanged {});
+            ok(json!({}))
+        }
+        MARKETPLACES_LIST => ok(json!(data.marketplaces)),
+        MARKETPLACES_ADD => {
+            admin_check(data, params)?;
+            let agent: AgentKind =
+                serde_json::from_value(params.get("agent").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            let source = str_param(params, "source")?.to_string();
+            let m = Marketplace {
+                agent,
+                name: source.rsplit('/').next().unwrap_or("market").to_string(),
+                source,
+            };
+            data.marketplaces.push(m.clone());
+            events.push(Event::ExtensionsChanged {});
+            ok(json!(m))
+        }
+        MARKETPLACES_REMOVE => {
+            admin_check(data, params)?;
+            let name = str_param(params, "name")?.to_string();
+            data.marketplaces.retain(|m| m.name != name);
+            events.push(Event::ExtensionsChanged {});
+            ok(json!({}))
+        }
         "connectors.list" => match &data.connectors {
             Some(list) => ok(json!(list)),
             None => Err((error_code::METHOD_NOT_FOUND, "method not found".into())),
@@ -564,10 +806,13 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 .as_mut()
                 .and_then(|l| l.iter_mut().find(|c| c.name == n))
             {
-                entry.configured = true;
+                entry.is_set = true;
             }
             ok(json!({}))
         }
-        _ => Err((error_code::METHOD_NOT_FOUND, format!("method not found: {name}"))),
+        _ => Err((
+            error_code::METHOD_NOT_FOUND,
+            format!("method not found: {name}"),
+        )),
     }
 }

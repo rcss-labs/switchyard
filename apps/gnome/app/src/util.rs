@@ -69,7 +69,9 @@ pub fn open_uri(uri: &str) {
 /// Reads the text of a TextView.
 pub fn text_of(view: &gtk::TextView) -> String {
     let buffer = view.buffer();
-    buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string()
+    buffer
+        .text(&buffer.start_iter(), &buffer.end_iter(), false)
+        .to_string()
 }
 
 pub fn set_text(view: &gtk::TextView, text: &str) {
@@ -97,7 +99,10 @@ pub fn selected_string(row: &adw::ComboRow) -> Option<String> {
 pub fn select_by_string(row: &adw::ComboRow, wanted: &str) {
     if let Some(model) = row.model() {
         for i in 0..model.n_items() {
-            if let Some(item) = model.item(i).and_then(|o| o.downcast::<gtk::StringObject>().ok()) {
+            if let Some(item) = model
+                .item(i)
+                .and_then(|o| o.downcast::<gtk::StringObject>().ok())
+            {
                 if item.string() == wanted {
                     row.set_selected(i);
                     return;
@@ -127,13 +132,17 @@ pub fn add_folder_button(row: &adw::EntryRow, parent: &impl IsA<gtk::Widget>) {
         dialog.set_title("Choose a folder");
         let entry = entry.clone();
         let window = parent.root().and_then(|r| r.downcast::<gtk::Window>().ok());
-        dialog.select_folder(window.as_ref(), gtk::gio::Cancellable::NONE, move |result| {
-            if let Ok(file) = result {
-                if let Some(path) = file.path() {
-                    entry.set_text(&path.to_string_lossy());
+        dialog.select_folder(
+            window.as_ref(),
+            gtk::gio::Cancellable::NONE,
+            move |result| {
+                if let Ok(file) = result {
+                    if let Some(path) = file.path() {
+                        entry.set_text(&path.to_string_lossy());
+                    }
                 }
-            }
-        });
+            },
+        );
     });
     row.add_suffix(&button);
 }
@@ -165,7 +174,13 @@ pub struct FormDialog {
     pub error: gtk::Label,
 }
 
-pub fn form_dialog(title: &str, primary_label: &str, content: &impl IsA<gtk::Widget>, width: i32, height: i32) -> FormDialog {
+pub fn form_dialog(
+    title: &str,
+    primary_label: &str,
+    content: &impl IsA<gtk::Widget>,
+    width: i32,
+    height: i32,
+) -> FormDialog {
     let dialog = adw::Dialog::new();
     dialog.set_title(title);
     dialog.set_content_width(width);
@@ -197,7 +212,11 @@ pub fn form_dialog(title: &str, primary_label: &str, content: &impl IsA<gtk::Wid
     toolbar.set_content(Some(&scrolled(&body)));
     dialog.set_child(Some(&toolbar));
     dialog.set_default_widget(Some(&primary));
-    FormDialog { dialog, primary, error }
+    FormDialog {
+        dialog,
+        primary,
+        error,
+    }
 }
 
 pub fn pref_page_box() -> gtk::Box {

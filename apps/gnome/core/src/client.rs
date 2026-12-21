@@ -19,13 +19,24 @@ use std::time::Duration;
 use switchyard_proto::{method, Event, Request};
 
 /// What the connection reports to the application.
+// Events are short-lived and few, so boxing the large variant would only burden callers.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientEvent {
     Connecting,
     /// Handshake finished (ping and events.subscribe). Sent again after every reconnect: re-list everything.
-    Ready { version: String },
-    Disconnected { error: String },
+    Ready {
+        version: String,
+    },
+    Disconnected {
+        error: String,
+    },
     Event(Event),
+    /// `also` of an approval, read from the raw event because proto does not carry it yet.
+    ApprovalAlso {
+        id: String,
+        also: Vec<crate::api_types::AlsoPart>,
+    },
 }
 
 pub type Handler = Arc<dyn Fn(ClientEvent) + Send + Sync>;
@@ -46,14 +57,19 @@ pub fn default_socket_path() -> PathBuf {
 fn current_uid() -> u32 {
     // Reading /proc avoids an unsafe libc call; the owner of our own /proc entry is our uid.
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(1000)
+    std::fs::metadata("/proc/self")
+        .map(|m| m.uid())
+        .unwrap_or(1000)
 }
 
 /// A sentence for the disconnected screen.
 pub fn describe_connect_error(error: &std::io::Error, path: &Path) -> String {
     use std::io::ErrorKind::*;
     match error.kind() {
-        NotFound => format!("Switchyard Core is not running (no socket at {}).", path.display()),
+        NotFound => format!(
+            "Switchyard Core is not running (no socket at {}).",
+            path.display()
+        ),
         ConnectionRefused => format!(
             "Switchyard Core is not accepting connections (stale socket at {}).",
             path.display()
@@ -154,7 +170,11 @@ impl Client {
             Err(e) => return callback(Err(RpcError::Decode(e.to_string()))),
         };
         // Register before writing so a fast answer cannot arrive unmatched.
-        self.shared.pending.lock().unwrap().insert(id, Box::new(callback));
+        self.shared
+            .pending
+            .lock()
+            .unwrap()
+            .insert(id, Box::new(callback));
         let written = {
             let mut guard = self.shared.writer.lock().unwrap();
             match guard.as_mut() {
@@ -241,7 +261,13 @@ fn sleep_while_running(shared: &Shared, total: Duration) {
 }
 
 fn fail_all_pending(shared: &Shared) {
-    let drained: Vec<Callback> = shared.pending.lock().unwrap().drain().map(|(_, cb)| cb).collect();
+    let drained: Vec<Callback> = shared
+        .pending
+        .lock()
+        .unwrap()
+        .drain()
+        .map(|(_, cb)| cb)
+        .collect();
     for callback in drained {
         callback(Err(RpcError::Disconnected));
     }
@@ -250,21 +276,30 @@ fn fail_all_pending(shared: &Shared) {
 /// Returns Ok(true) when the connection reached `Ready` before it ended.
 fn run_connection(shared: &Arc<Shared>) -> Result<bool, String> {
     let path = &shared.config.socket_path;
-    let stream =
-        UnixStream::connect(path).map_err(|e| describe_connect_error(&e, path))?;
+    let stream = UnixStream::connect(path).map_err(|e| describe_connect_error(&e, path))?;
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let mut handshake_writer = stream.try_clone().map_err(|e| e.to_string())?;
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
 
-    let ping = handshake_request(shared, &mut handshake_writer, &mut reader, method::SYSTEM_PING)?;
+    let ping = handshake_request(
+        shared,
+        &mut handshake_writer,
+        &mut reader,
+        method::SYSTEM_PING,
+    )?;
     let version = ping
         .get("version")
         .and_then(Value::as_str)
         .unwrap_or("unknown")
         .to_string();
-    handshake_request(shared, &mut handshake_writer, &mut reader, method::EVENTS_SUBSCRIBE)?;
+    handshake_request(
+        shared,
+        &mut handshake_writer,
+        &mut reader,
+        method::EVENTS_SUBSCRIBE,
+    )?;
 
     stream.set_read_timeout(None).map_err(|e| e.to_string())?;
     *shared.writer.lock().unwrap() = Some(handshake_writer);
@@ -292,7 +327,8 @@ fn handshake_request(
     method: &str,
 ) -> Result<Value, String> {
     let id = shared.next_id.fetch_add(1, Ordering::SeqCst);
-    let request = serde_json::to_string(&Request::new(id, method, json!({}))).map_err(|e| e.to_string())?;
+    let request =
+        serde_json::to_string(&Request::new(id, method, json!({}))).map_err(|e| e.to_string())?;
     writer
         .write_all(format!("{request}\n").as_bytes())
         .map_err(|e| format!("Could not talk to Switchyard Core: {e}"))?;
@@ -312,7 +348,10 @@ fn handshake_request(
             continue;
         }
         if let Some(error) = value.get("error") {
-            let message = error.get("message").and_then(Value::as_str).unwrap_or("unknown error");
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error");
             return Err(format!("Switchyard Core refused {method}: {message}"));
         }
         return Ok(value.get("result").cloned().unwrap_or(Value::Null));
@@ -329,6 +368,21 @@ fn handle_line(shared: &Shared, line: &str) {
     if value.get("method").and_then(Value::as_str) == Some("event") {
         if let Some(params) = value.get("params") {
             // An event type this version does not know is skipped, not fatal.
+            if let Some(data) = params.get("data") {
+                let is_approval = matches!(
+                    params.get("type").and_then(Value::as_str),
+                    Some("approval_requested" | "approval_decided")
+                );
+                if let (true, Some(id)) = (is_approval, data.get("id").and_then(Value::as_str)) {
+                    emit(
+                        shared,
+                        ClientEvent::ApprovalAlso {
+                            id: id.to_string(),
+                            also: crate::api_types::also_of(data),
+                        },
+                    );
+                }
+            }
             if let Ok(event) = serde_json::from_value::<Event>(params.clone()) {
                 emit(shared, ClientEvent::Event(event));
             }

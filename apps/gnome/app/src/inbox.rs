@@ -29,6 +29,16 @@ impl InboxView {
     pub fn new(ctx: Rc<Ctx>) -> Rc<InboxView> {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
 
+        let saved_filter = {
+            let v = ctx.view.borrow();
+            InboxFilter {
+                source: [SourceKind::Jira, SourceKind::Github, SourceKind::Slack]
+                    .into_iter()
+                    .find(|k| Some(format!("{k:?}").to_lowercase()) == v.inbox_source),
+                unseen_only: v.inbox_unseen_only,
+                show_dismissed: v.inbox_show_dismissed,
+            }
+        };
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         bar.set_margin_start(12);
         bar.set_margin_end(12);
@@ -48,15 +58,17 @@ impl InboxView {
             if let Some(first) = &group {
                 button.set_group(Some(first));
             } else {
-                button.set_active(true);
                 group = Some(button.clone());
             }
+            button.set_active(kind == saved_filter.source);
             sources.append(&button);
             buttons.push((kind, button));
         }
         bar.append(&sources);
         let unseen = gtk::CheckButton::with_label("Unseen only");
+        unseen.set_active(saved_filter.unseen_only);
         let dismissed = gtk::CheckButton::with_label("Show dismissed");
+        dismissed.set_active(saved_filter.show_dismissed);
         bar.append(&unseen);
         bar.append(&dismissed);
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -88,7 +100,7 @@ impl InboxView {
             list_holder,
             empty,
             refresh_button,
-            filter: RefCell::new(InboxFilter::default()),
+            filter: RefCell::new(saved_filter),
             refresh_errors: RefCell::new(vec![]),
             last_signature: Cell::new(0),
         });
@@ -135,6 +147,14 @@ impl InboxView {
     }
 
     fn redraw(self: &Rc<Self>) {
+        {
+            let filter = self.filter.borrow();
+            let mut v = self.ctx.view.borrow_mut();
+            v.inbox_source = filter.source.map(|k| format!("{k:?}").to_lowercase());
+            v.inbox_unseen_only = filter.unseen_only;
+            v.inbox_show_dismissed = filter.show_dismissed;
+        }
+        self.ctx.save_view();
         self.last_signature.set(0);
         self.refresh(&self.ctx.controller.snapshot());
     }
@@ -142,25 +162,37 @@ impl InboxView {
     fn check_sources(self: &Rc<Self>) {
         self.refresh_button.set_sensitive(false);
         let view = self.clone();
-        self.ctx.call::<RefreshResult>(method::INBOX_REFRESH, json!({}), move |result| {
-            view.refresh_button.set_sensitive(true);
-            match result {
-                Ok(r) => {
-                    *view.refresh_errors.borrow_mut() = r.errors;
-                    view.ctx.controller.load_inbox();
-                    view.redraw();
+        self.ctx
+            .call::<RefreshResult>(method::INBOX_REFRESH, json!({}), move |result| {
+                view.refresh_button.set_sensitive(true);
+                match result {
+                    Ok(r) => {
+                        *view.refresh_errors.borrow_mut() = r.errors;
+                        view.ctx.controller.load_inbox();
+                        view.redraw();
+                    }
+                    Err(e) => view.ctx.report(&e),
                 }
-                Err(e) => view.ctx.report(&e),
-            }
-        });
+            });
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
         let filter = self.filter.borrow().clone();
         let errors = self.refresh_errors.borrow().clone();
         let load_error = state.load_errors.get(&Area::Inbox).cloned();
-        let sources_enabled = state.settings.as_ref().map(|s| s.enabled_sources.len()).unwrap_or(0);
-        let sig = signature(&(&state.inbox, &filter, &errors, &load_error, sources_enabled, state.loaded_once));
+        let sources_enabled = state
+            .settings
+            .as_ref()
+            .map(|s| s.enabled_sources.len())
+            .unwrap_or(0);
+        let sig = signature(&(
+            &state.inbox,
+            &filter,
+            &errors,
+            &load_error,
+            sources_enabled,
+            state.loaded_once,
+        ));
         if sig == self.last_signature.get() {
             return;
         }
@@ -168,7 +200,9 @@ impl InboxView {
 
         let message = load_error
             .map(|e| format!("The inbox could not be loaded: {e}"))
-            .or_else(|| (!errors.is_empty()).then(|| format!("Some sources failed: {}", errors.join("; "))));
+            .or_else(|| {
+                (!errors.is_empty()).then(|| format!("Some sources failed: {}", errors.join("; ")))
+            });
         self.banner.set_title(message.as_deref().unwrap_or(""));
         self.banner.set_revealed(message.is_some());
 
@@ -198,7 +232,9 @@ impl InboxView {
         if !state.inbox.is_empty() {
             self.empty.set_icon_name(Some("system-search-symbolic"));
             self.empty.set_title("Nothing matches these filters");
-            self.empty.set_description(Some("Try another source, or show seen and dismissed items."));
+            self.empty.set_description(Some(
+                "Try another source, or show seen and dismissed items.",
+            ));
             let _ = filter;
             return;
         }
@@ -209,7 +245,9 @@ impl InboxView {
             let button = pill_button("Open source settings", true);
             button.set_halign(gtk::Align::Center);
             let ctx = self.ctx.clone();
-            button.connect_clicked(move |_| ctx.command(UiCommand::OpenSettings(SettingsPage::Sources)));
+            button.connect_clicked(move |_| {
+                ctx.command(UiCommand::OpenSettings(SettingsPage::Sources))
+            });
             self.empty.set_child(Some(&button));
         } else {
             self.empty.set_title("The inbox is empty");
@@ -217,7 +255,11 @@ impl InboxView {
         }
     }
 
-    fn item_row(self: &Rc<Self>, item: &SourceItem, now: chrono::DateTime<chrono::Utc>) -> adw::ActionRow {
+    fn item_row(
+        self: &Rc<Self>,
+        item: &SourceItem,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> adw::ActionRow {
         let row = adw::ActionRow::new();
         row.set_title(&escape(&item.title));
         row.set_title_lines(2);
@@ -262,7 +304,9 @@ impl InboxView {
             let (ctx, id) = (self.ctx.clone(), item.id.clone());
             seen.connect_clicked(move |_| {
                 let ctx2 = ctx.clone();
-                ctx.call::<SourceItem>(method::INBOX_MARK_SEEN, json!({"id": id}), move |r| ctx2.handle(r, |_| {}));
+                ctx.call::<SourceItem>(method::INBOX_MARK_SEEN, json!({"id": id}), move |r| {
+                    ctx2.handle(r, |_| {})
+                });
             });
             row.add_suffix(&seen);
         }
@@ -274,7 +318,9 @@ impl InboxView {
             let (ctx, id) = (self.ctx.clone(), item.id.clone());
             dismiss.connect_clicked(move |_| {
                 let ctx2 = ctx.clone();
-                ctx.call::<SourceItem>(method::INBOX_DISMISS, json!({"id": id}), move |r| ctx2.handle(r, |_| {}));
+                ctx.call::<SourceItem>(method::INBOX_DISMISS, json!({"id": id}), move |r| {
+                    ctx2.handle(r, |_| {})
+                });
             });
             row.add_suffix(&dismiss);
         }
@@ -284,7 +330,9 @@ impl InboxView {
                 let open_agent = gtk::Button::with_label("Open agent");
                 open_agent.set_valign(gtk::Align::Center);
                 let (ctx, session) = (self.ctx.clone(), session.clone());
-                open_agent.connect_clicked(move |_| ctx.command(UiCommand::OpenAgent(session.clone(), None)));
+                open_agent.connect_clicked(move |_| {
+                    ctx.command(UiCommand::OpenAgent(session.clone(), None))
+                });
                 row.add_suffix(&open_agent);
             }
             None => {

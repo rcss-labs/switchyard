@@ -75,26 +75,42 @@ impl Tray for SwitchyardTray {
         }
         .into()];
         for approval in self.approvals.iter().take(6) {
-            let (open, once, deny) = (approval.session_id.clone(), approval.approval_id.clone(), approval.approval_id.clone());
+            let (open, once, deny) = (
+                approval.session_id.clone(),
+                approval.approval_id.clone(),
+                approval.approval_id.clone(),
+            );
             items.push(
                 SubMenu {
                     label: approval.text.clone(),
                     submenu: vec![
                         StandardItem {
                             label: "Allow once".into(),
-                            activate: Box::new(move |t: &mut Self| send(&t.commands, TrayCommand::Decide(once.clone(), ApprovalDecision::Once))),
+                            activate: Box::new(move |t: &mut Self| {
+                                send(
+                                    &t.commands,
+                                    TrayCommand::Decide(once.clone(), ApprovalDecision::Once),
+                                )
+                            }),
                             ..Default::default()
                         }
                         .into(),
                         StandardItem {
                             label: "Deny".into(),
-                            activate: Box::new(move |t: &mut Self| send(&t.commands, TrayCommand::Decide(deny.clone(), ApprovalDecision::Deny))),
+                            activate: Box::new(move |t: &mut Self| {
+                                send(
+                                    &t.commands,
+                                    TrayCommand::Decide(deny.clone(), ApprovalDecision::Deny),
+                                )
+                            }),
                             ..Default::default()
                         }
                         .into(),
                         StandardItem {
                             label: "Open agent".into(),
-                            activate: Box::new(move |t: &mut Self| send(&t.commands, TrayCommand::OpenAgent(open.clone()))),
+                            activate: Box::new(move |t: &mut Self| {
+                                send(&t.commands, TrayCommand::OpenAgent(open.clone()))
+                            }),
                             ..Default::default()
                         }
                         .into(),
@@ -139,11 +155,20 @@ impl TrayHandle {
 
 /// Starts the tray on a helper thread and sends the handle back once a host accepted it.
 /// Nothing is reported when there is no host: that is a normal desktop configuration.
-pub fn start(commands: async_channel::Sender<TrayCommand>, ready: async_channel::Sender<TrayHandle>) {
-    let _ = std::thread::Builder::new().name("tray".into()).spawn(move || {
-        let tray = SwitchyardTray { waiting: 0, approvals: vec![], commands };
-        if let Ok(handle) = tray.spawn() {
-            let _ = ready.send_blocking(TrayHandle(handle));
-        }
-    });
+pub fn start(
+    commands: async_channel::Sender<TrayCommand>,
+    ready: async_channel::Sender<TrayHandle>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("tray".into())
+        .spawn(move || {
+            let tray = SwitchyardTray {
+                waiting: 0,
+                approvals: vec![],
+                commands,
+            };
+            if let Ok(handle) = tray.spawn() {
+                let _ = ready.send_blocking(TrayHandle(handle));
+            }
+        });
 }

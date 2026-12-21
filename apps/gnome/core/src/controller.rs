@@ -138,8 +138,14 @@ impl Controller {
             ClientEvent::Disconnected { error } => {
                 self.update(|s| s.connection = Connection::Disconnected { error });
             }
+            ClientEvent::ApprovalAlso { id, also } => {
+                self.update(|s| {
+                    s.approval_also.insert(id, also);
+                });
+            }
             ClientEvent::Event(event) => {
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
+                let reload_extensions = matches!(event, Event::ExtensionsChanged {});
                 let notice = self.inner.state.lock().unwrap().apply_event(event);
                 self.emit(Change::State);
                 if let Some(notice) = notice {
@@ -147,6 +153,9 @@ impl Controller {
                 }
                 if reload_inbox {
                     self.load_inbox();
+                }
+                if reload_extensions {
+                    self.load_extensions();
                 }
             }
         }
@@ -162,35 +171,79 @@ impl Controller {
         apply: impl FnOnce(&mut AppState, T) + Send + 'static,
     ) {
         let this = self.clone();
-        self.inner.client.call_typed(method, params, move |result: RpcResult<T>| {
-            this.update(|s| match result {
-                Ok(value) => {
-                    s.load_errors.remove(&area);
-                    apply(s, value);
-                }
-                Err(RpcError::Disconnected) => {}
-                Err(e) => {
-                    s.load_errors.insert(area, e.user_message());
-                }
+        self.inner
+            .client
+            .call_typed(method, params, move |result: RpcResult<T>| {
+                this.update(|s| match result {
+                    Ok(value) => {
+                        s.load_errors.remove(&area);
+                        apply(s, value);
+                    }
+                    Err(RpcError::Disconnected) => {}
+                    Err(e) => {
+                        s.load_errors.insert(area, e.user_message());
+                    }
+                });
             });
-        });
     }
 
     pub fn load_inbox(&self) {
-        self.load(method::INBOX_LIST, json!({"include_dismissed": true}), Area::Inbox, |s, v: Vec<SourceItem>| {
-            s.inbox = v
-        });
+        self.load(
+            method::INBOX_LIST,
+            json!({"include_dismissed": true}),
+            Area::Inbox,
+            |s, v: Vec<SourceItem>| s.inbox = v,
+        );
     }
 
     pub fn load_usage(&self) {
-        self.load(method::USAGE_SUMMARY, json!({}), Area::Usage, |s, v: UsageSummary| s.usage = Some(v));
+        self.load(
+            method::USAGE_SUMMARY,
+            json!({}),
+            Area::Usage,
+            |s, v: UsageSummary| s.usage = Some(v),
+        );
+    }
+
+    pub fn load_extensions(&self) {
+        let this = self.clone();
+        self.inner.client.call_typed(
+            method::EXTENSIONS_LIST,
+            json!({}),
+            move |result: RpcResult<Vec<Extension>>| {
+                this.update(|s| match result {
+                    Ok(list) => {
+                        s.load_errors.remove(&Area::Extensions);
+                        s.extensions_unsupported = false;
+                        s.extensions = list;
+                    }
+                    Err(e) if e.is_method_not_found() => s.extensions_unsupported = true,
+                    Err(RpcError::Disconnected) => {}
+                    Err(e) => {
+                        s.load_errors.insert(Area::Extensions, e.user_message());
+                    }
+                });
+            },
+        );
+        let this = self.clone();
+        self.inner.client.call_typed(
+            method::MARKETPLACES_LIST,
+            json!({}),
+            move |result: RpcResult<Vec<Marketplace>>| {
+                // A Core without marketplaces is covered by the extensions list above.
+                if let Ok(list) = result {
+                    this.update(|s| s.marketplaces = list);
+                }
+            },
+        );
     }
 
     pub fn load_connectors(&self) {
         let this = self.clone();
-        self.inner
-            .client
-            .call_typed("connectors.list", json!({}), move |result: RpcResult<Vec<ConnectorStatus>>| {
+        self.inner.client.call_typed(
+            "connectors.list",
+            json!({}),
+            move |result: RpcResult<Vec<ConnectorStatus>>| {
                 this.update(|s| match result {
                     Ok(list) => {
                         s.load_errors.remove(&Area::Connectors);
@@ -206,26 +259,89 @@ impl Controller {
                         s.load_errors.insert(Area::Connectors, e.user_message());
                     }
                 });
-            });
+            },
+        );
     }
 
     /// Re-lists everything. Called on every (re)connect, since missed events are not replayed.
     pub fn load_all(&self) {
-        self.load(method::SESSIONS_LIST, json!({}), Area::Agents, move |s, v: Vec<Session>| {
-            s.set_agents(v);
-            s.loaded_once = true;
-        });
-        self.load(method::APPROVALS_LIST, json!({}), Area::Approvals, |s, v: Vec<Approval>| s.approvals = v);
+        self.load(
+            method::SESSIONS_LIST,
+            json!({}),
+            Area::Agents,
+            move |s, v: Vec<Session>| {
+                s.set_agents(v);
+                s.loaded_once = true;
+            },
+        );
+        self.load(
+            method::APPROVALS_LIST,
+            json!({}),
+            Area::Approvals,
+            |s, v: Vec<Value>| {
+                s.approval_also = v
+                    .iter()
+                    .filter_map(|a| {
+                        Some((
+                            a.get("id")?.as_str()?.to_string(),
+                            crate::api_types::also_of(a),
+                        ))
+                    })
+                    .collect();
+                s.approvals = v
+                    .into_iter()
+                    .filter_map(|a| serde_json::from_value(a).ok())
+                    .collect();
+            },
+        );
         self.load_inbox();
-        self.load(method::HOSTS_LIST, json!({}), Area::Hosts, |s, v: Vec<Host>| s.hosts = v);
-        self.load(method::SETTINGS_GET, json!({}), Area::Settings, |s, v: Settings| s.settings = Some(v));
-        self.load(method::POLICIES_LIST, json!({}), Area::Policies, |s, v: Vec<PolicyProfile>| s.policies = v);
-        self.load(method::REPOS_LIST, json!({}), Area::Repos, |s, v: Vec<RepoConfig>| s.repos = v);
-        self.load(method::CREDENTIALS_LIST, json!({}), Area::Credentials, |s, v: Vec<CredentialBinding>| {
-            s.credentials = v
-        });
+        self.load(
+            method::HOSTS_LIST,
+            json!({}),
+            Area::Hosts,
+            |s, v: Vec<Host>| s.hosts = v,
+        );
+        self.load(
+            method::SETTINGS_GET,
+            json!({}),
+            Area::Settings,
+            |s, v: Settings| s.settings = Some(v),
+        );
+        self.load(
+            method::POLICIES_LIST,
+            json!({}),
+            Area::Policies,
+            |s, v: Vec<Value>| {
+                s.policy_extras = v
+                    .iter()
+                    .filter_map(|p| {
+                        Some((
+                            p.get("name")?.as_str()?.to_string(),
+                            crate::api_types::policy_extras(p),
+                        ))
+                    })
+                    .collect();
+                s.policies = v
+                    .into_iter()
+                    .filter_map(|p| serde_json::from_value(p).ok())
+                    .collect();
+            },
+        );
+        self.load(
+            method::REPOS_LIST,
+            json!({}),
+            Area::Repos,
+            |s, v: Vec<RepoConfig>| s.repos = v,
+        );
+        self.load(
+            method::CREDENTIALS_LIST,
+            json!({}),
+            Area::Credentials,
+            |s, v: Vec<CredentialBinding>| s.credentials = v,
+        );
         self.load_connectors();
         self.load_usage();
+        self.load_extensions();
     }
 
     // ----- calls -----
@@ -248,7 +364,9 @@ impl Controller {
             if let Ok(value) = &result {
                 this.apply_result(&method_name, key.as_deref(), value);
             }
-            done(result.and_then(|v| serde_json::from_value(v).map_err(|e| RpcError::Decode(e.to_string()))));
+            done(result.and_then(|v| {
+                serde_json::from_value(v).map_err(|e| RpcError::Decode(e.to_string()))
+            }));
         });
     }
 
@@ -313,9 +431,13 @@ impl Controller {
             Err(message) => this.finish_unlock(Err(RpcError::Local(message))),
             Ok(()) => {
                 let finisher = this.clone();
-                this.inner.client.call_typed(method::ADMIN_UNLOCK, json!({}), move |r: RpcResult<AdminUnlock>| {
-                    finisher.finish_unlock(r.map(|u| (u.admin_token, u.expires_at)));
-                });
+                this.inner.client.call_typed(
+                    method::ADMIN_UNLOCK,
+                    json!({}),
+                    move |r: RpcResult<AdminUnlock>| {
+                        finisher.finish_unlock(r.map(|u| (u.admin_token, u.expires_at)));
+                    },
+                );
             }
         };
         match gate {
@@ -344,8 +466,13 @@ impl Controller {
         use method::*;
         let decode = |v: &Value| v.clone();
         self.update(|s| match method_name {
-            SESSIONS_APPROVE_PLAN | SESSIONS_REQUEST_PLAN_CHANGES | SESSIONS_RETRY | SESSIONS_GRADUATE
-            | SESSIONS_LINK_SOURCE | SESSIONS_SET_OVERRIDES | SESSIONS_CREATE => {
+            SESSIONS_APPROVE_PLAN
+            | SESSIONS_REQUEST_PLAN_CHANGES
+            | SESSIONS_RETRY
+            | SESSIONS_GRADUATE
+            | SESSIONS_LINK_SOURCE
+            | SESSIONS_SET_OVERRIDES
+            | SESSIONS_CREATE => {
                 if let Ok(session) = serde_json::from_value::<Session>(decode(value)) {
                     s.agents.insert(session.id.clone(), session);
                 }
@@ -380,6 +507,8 @@ impl Controller {
             }
             POLICIES_SAVE => {
                 if let Ok(p) = serde_json::from_value::<PolicyProfile>(decode(value)) {
+                    s.policy_extras
+                        .insert(p.name.clone(), crate::api_types::policy_extras(value));
                     s.policies.retain(|x| x.name != p.name);
                     s.policies.push(p);
                     s.policies.sort_by(|a, b| a.name.cmp(&b.name));
@@ -388,6 +517,7 @@ impl Controller {
             POLICIES_DELETE => {
                 if let Some(name) = key {
                     s.policies.retain(|p| p.name != name);
+                    s.policy_extras.remove(name);
                 }
             }
             CREDENTIALS_SAVE => {
@@ -410,6 +540,24 @@ impl Controller {
             HOSTS_REMOVE => {
                 if let Some(name) = key {
                     s.hosts.retain(|h| h.name != name);
+                }
+            }
+            EXTENSIONS_SET_ENABLED | EXTENSIONS_INSTALL | EXTENSIONS_UPDATE => {
+                if let Ok(e) = serde_json::from_value::<Extension>(decode(value)) {
+                    s.extensions.retain(|x| x.id != e.id);
+                    s.extensions.push(e);
+                }
+            }
+            EXTENSIONS_REMOVE => {
+                if let Some(id) = key {
+                    s.extensions.retain(|e| e.id != id);
+                }
+            }
+            MARKETPLACES_ADD => {
+                if let Ok(m) = serde_json::from_value::<Marketplace>(decode(value)) {
+                    s.marketplaces
+                        .retain(|x| !(x.agent == m.agent && x.name == m.name));
+                    s.marketplaces.push(m);
                 }
             }
             REPOS_SAVE => {
@@ -448,7 +596,12 @@ impl Controller {
 
     /// Stores a connector token in Core. The token goes into the request body only; it is not kept,
     /// logged or echoed anywhere.
-    pub fn set_connector_token(&self, name: &str, token: Secret, done: impl FnOnce(RpcResult<()>) + Send + 'static) {
+    pub fn set_connector_token(
+        &self,
+        name: &str,
+        token: Secret,
+        done: impl FnOnce(RpcResult<()>) + Send + 'static,
+    ) {
         if !CONNECTOR_NAMES.contains(&name) {
             return done(Err(RpcError::Local(format!("Unknown connector {name}"))));
         }

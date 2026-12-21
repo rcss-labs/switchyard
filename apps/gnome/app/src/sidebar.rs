@@ -14,6 +14,7 @@ use std::rc::Rc;
 pub enum Selection {
     Inbox,
     Agent(String),
+    Extensions,
     Settings(SettingsPage),
 }
 
@@ -31,6 +32,7 @@ fn row_name(selection: &Selection) -> String {
     match selection {
         Selection::Inbox => "inbox".into(),
         Selection::Agent(id) => format!("agent:{id}"),
+        Selection::Extensions => "extensions".into(),
         Selection::Settings(SettingsPage::Hosts) => "hosts".into(),
         Selection::Settings(_) => "settings".into(),
     }
@@ -82,8 +84,19 @@ impl Sidebar {
         let footer = gtk::ListBox::new();
         footer.add_css_class("navigation-sidebar");
         footer.set_selection_mode(gtk::SelectionMode::Single);
+        footer.append(&nav_row(
+            "extensions",
+            "application-x-addon-symbolic",
+            "Skills & Plugins",
+            0,
+        ));
         footer.append(&nav_row("hosts", "network-server-symbolic", "Hosts", 0));
-        footer.append(&nav_row("settings", "emblem-system-symbolic", "Settings", 0));
+        footer.append(&nav_row(
+            "settings",
+            "emblem-system-symbolic",
+            "Settings",
+            0,
+        ));
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&footer);
 
@@ -122,6 +135,7 @@ impl Sidebar {
     fn activated(&self, name: &str) {
         let command = match name {
             "inbox" => UiCommand::OpenInbox,
+            "extensions" => UiCommand::OpenExtensions,
             "hosts" => UiCommand::OpenSettings(SettingsPage::Hosts),
             "settings" => UiCommand::OpenSettings(SettingsPage::General),
             other => match other.strip_prefix("agent:") {
@@ -181,14 +195,24 @@ impl Sidebar {
             .keys()
             .map(|id| (id.clone(), state.pending_for(id).count()))
             .collect();
-        let sig = signature(&(&groups, state.inbox_unseen(), &pending, &search, state.loaded_once));
+        let sig = signature(&(
+            &groups,
+            state.inbox_unseen(),
+            &pending,
+            &search,
+            state.loaded_once,
+        ));
         if sig == self.last_signature.get() {
             return;
         }
         self.last_signature.set(sig);
         clear_list(&self.list);
-        self.list
-            .append(&nav_row("inbox", "mail-unread-symbolic", "Inbox", state.inbox_unseen()));
+        self.list.append(&nav_row(
+            "inbox",
+            "mail-unread-symbolic",
+            "Inbox",
+            state.inbox_unseen(),
+        ));
 
         let heading = label("AI agents");
         heading.add_css_class("sy-group-header");
@@ -199,7 +223,11 @@ impl Sidebar {
         self.list.append(&heading_row);
 
         if groups.is_empty() {
-            let text = if search.is_empty() { "No agents yet" } else { "No agents match" };
+            let text = if search.is_empty() {
+                "No agents yet"
+            } else {
+                "No agents match"
+            };
             let empty = dim_label(text);
             empty.set_margin_start(12);
             empty.set_margin_top(4);
@@ -211,10 +239,17 @@ impl Sidebar {
         }
         for (group, agents) in &groups {
             let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let text = label(&format!("{} ({})", group.label(), group_count(state, *group)));
+            let text = label(&format!(
+                "{} ({})",
+                group.label(),
+                group_count(state, *group)
+            ));
             text.add_css_class("sy-group-header");
             if *group == Group::WaitingOnMe {
                 text.add_css_class("waiting");
+            }
+            if *group == Group::Failed {
+                text.add_css_class("failed");
             }
             header.append(&text);
             let header_row = gtk::ListBoxRow::new();
@@ -249,12 +284,21 @@ fn agent_row(state: &AppState, agent: &switchyard_proto::Session) -> gtk::ListBo
     text.append(&title);
     let detail = match agent.waiting_reason {
         Some(reason) if agent.state == switchyard_proto::SessionState::WaitingOnMe => {
-            format!("{} · {}", agent_kind_label(agent.agent), waiting_reason_label(reason))
+            format!(
+                "{} · {}",
+                agent_kind_label(agent.agent),
+                waiting_reason_label(reason)
+            )
         }
-        _ => format!("{} · {}", agent_kind_label(agent.agent), state_label(agent.state)),
+        _ => format!(
+            "{} · {}",
+            agent_kind_label(agent.agent),
+            state_label(agent.state)
+        ),
     };
     let sub = dim_label(&detail);
     sub.add_css_class("caption");
+    sub.add_css_class("sy-secondary");
     sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
     text.append(&sub);
     line.append(&text);

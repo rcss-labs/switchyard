@@ -4,6 +4,7 @@ mod agent;
 mod ctx;
 mod dialogs;
 mod disconnected;
+mod extensions;
 mod inbox;
 mod notify;
 mod polkit;
@@ -105,46 +106,71 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
         }
     };
     let w = Rc::downgrade(win);
-    add("new-agent", Some("<Control><Shift>n"), Box::new({
-        let w = w.clone();
-        move || {
-            if let Some(win) = w.upgrade() {
-                win.command(UiCommand::NewAgent);
+    add(
+        "new-agent",
+        Some("<Control><Shift>n"),
+        Box::new({
+            let w = w.clone();
+            move || {
+                if let Some(win) = w.upgrade() {
+                    win.command(UiCommand::NewAgent);
+                }
             }
-        }
-    }));
-    add("search", Some("<Control><Shift>f"), Box::new({
-        let w = w.clone();
-        move || {
-            if let Some(win) = w.upgrade() {
-                win.command(UiCommand::FocusSearch);
+        }),
+    );
+    add(
+        "search",
+        Some("<Control><Shift>f"),
+        Box::new({
+            let w = w.clone();
+            move || {
+                if let Some(win) = w.upgrade() {
+                    win.command(UiCommand::FocusSearch);
+                }
             }
-        }
-    }));
-    add("settings", Some("<Control><Shift>comma"), Box::new({
-        let w = w.clone();
-        move || {
-            if let Some(win) = w.upgrade() {
-                win.command(UiCommand::OpenSettings(SettingsPage::General));
+        }),
+    );
+    add(
+        "settings",
+        Some("<Control><Shift>comma"),
+        Box::new({
+            let w = w.clone();
+            move || {
+                if let Some(win) = w.upgrade() {
+                    win.command(UiCommand::OpenSettings(SettingsPage::General));
+                }
             }
-        }
-    }));
-    add("about", None, Box::new({
-        let w = w.clone();
-        move || {
-            if let Some(win) = w.upgrade() {
-                show_about(&win.window);
+        }),
+    );
+    add(
+        "about",
+        None,
+        Box::new({
+            let w = w.clone();
+            move || {
+                if let Some(win) = w.upgrade() {
+                    show_about(&win.window);
+                }
             }
-        }
-    }));
+        }),
+    );
     let quit_app = app.clone();
-    add("quit", Some("<Control><Shift>q"), Box::new(move || quit_app.quit()));
+    add(
+        "quit",
+        Some("<Control><Shift>q"),
+        Box::new(move || quit_app.quit()),
+    );
 
     // Notification buttons and clicks.
-    let decide = gio::SimpleAction::new("decide-approval", Some(glib::VariantTy::new("(ss)").expect("variant type")));
+    let decide = gio::SimpleAction::new(
+        "decide-approval",
+        Some(glib::VariantTy::new("(ss)").expect("variant type")),
+    );
     let w2 = w.clone();
     decide.connect_activate(move |_, parameter| {
-        let Some((id, decision)) = parameter.and_then(|p| p.get::<(String, String)>()) else { return };
+        let Some((id, decision)) = parameter.and_then(|p| p.get::<(String, String)>()) else {
+            return;
+        };
         let decision = match decision.as_str() {
             "once" => switchyard_proto::ApprovalDecision::Once,
             _ => switchyard_proto::ApprovalDecision::Deny,
@@ -154,9 +180,14 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
         }
     });
     app.add_action(&decide);
-    let open = gio::SimpleAction::new("open-agent", Some(glib::VariantTy::new("(ss)").expect("variant type")));
+    let open = gio::SimpleAction::new(
+        "open-agent",
+        Some(glib::VariantTy::new("(ss)").expect("variant type")),
+    );
     open.connect_activate(move |_, parameter| {
-        let Some((id, tab)) = parameter.and_then(|p| p.get::<(String, String)>()) else { return };
+        let Some((id, tab)) = parameter.and_then(|p| p.get::<(String, String)>()) else {
+            return;
+        };
         if let Some(win) = w.upgrade() {
             win.command(UiCommand::OpenAgent(id, Tab::from_name(&tab)));
             win.window.present();

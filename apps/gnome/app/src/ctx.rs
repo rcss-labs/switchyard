@@ -2,12 +2,15 @@
 //! GTK main loop, toasts for errors, and a command channel to the main window.
 
 use app_core::controller::Controller;
+use app_core::viewstate::ViewState;
 use app_core::{RpcError, RpcResult};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tab {
@@ -115,6 +118,7 @@ pub enum UiCommand {
     OpenInbox,
     OpenAgent(String, Option<Tab>),
     OpenSettings(SettingsPage),
+    OpenExtensions,
     NewAgent,
     SendToAgent(String),
     FocusSearch,
@@ -125,11 +129,30 @@ pub struct Ctx {
     pub controller: Controller,
     commands: async_channel::Sender<UiCommand>,
     pub toasts: adw::ToastOverlay,
+    /// What is remembered between runs (selection, tab per agent, filters, sizes).
+    pub view: RefCell<ViewState>,
+    view_path: PathBuf,
 }
 
 impl Ctx {
-    pub fn new(controller: Controller, commands: async_channel::Sender<UiCommand>, toasts: adw::ToastOverlay) -> Self {
-        Ctx { controller, commands, toasts }
+    pub fn new(
+        controller: Controller,
+        commands: async_channel::Sender<UiCommand>,
+        toasts: adw::ToastOverlay,
+        view: ViewState,
+        view_path: PathBuf,
+    ) -> Self {
+        Ctx {
+            controller,
+            commands,
+            toasts,
+            view: RefCell::new(view),
+            view_path,
+        }
+    }
+
+    pub fn save_view(&self) {
+        let _ = self.view.borrow().save(&self.view_path);
     }
 
     pub fn command(&self, command: UiCommand) {
@@ -157,7 +180,10 @@ impl Ctx {
     ) {
         let controller = self.controller.clone();
         let method = method.to_string();
-        on_main(move |done| controller.request_admin(&method, params, done), then);
+        on_main(
+            move |done| controller.request_admin(&method, params, done),
+            then,
+        );
     }
 
     pub fn toast(&self, text: &str) {

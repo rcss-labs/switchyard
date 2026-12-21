@@ -107,7 +107,11 @@ impl Terminals {
         none.set_icon_name(Some("utilities-terminal-symbolic"));
         none.set_title("No agent selected");
         root.add_named(&none, Some("none"));
-        Rc::new(Terminals { root, pages: RefCell::new(HashMap::new()), ctx })
+        Rc::new(Terminals {
+            root,
+            pages: RefCell::new(HashMap::new()),
+            ctx,
+        })
     }
 
     fn page_for(self: &Rc<Self>, id: &str) -> Rc<TermPage> {
@@ -135,7 +139,14 @@ impl Terminals {
         let (this, agent_id, retry_page) = (Rc::downgrade(self), id.to_string(), page.clone());
         page.retry.connect_clicked(move |_| {
             let Some(this) = this.upgrade() else { return };
-            if let Some(session) = this.ctx.controller.snapshot().agents.get(&agent_id).cloned() {
+            if let Some(session) = this
+                .ctx
+                .controller
+                .snapshot()
+                .agents
+                .get(&agent_id)
+                .cloned()
+            {
                 this.reattach(&session, &retry_page);
             }
         });
@@ -153,7 +164,9 @@ impl Terminals {
                     // The workspace and the tmux session do not exist yet.
                     page.status.set_icon_name(None);
                     page.status.set_title("Preparing the workspace");
-                    page.status.set_description(Some("The terminal opens when Core has created the workspace."));
+                    page.status.set_description(Some(
+                        "The terminal opens when Core has created the workspace.",
+                    ));
                     page.retry.set_visible(false);
                     page.stack.set_visible_child_name("status");
                 } else {
@@ -171,7 +184,14 @@ impl Terminals {
         }
     }
 
-    fn show_status(&self, page: &Rc<TermPage>, icon: &str, title: &str, description: &str, button: Option<&str>) {
+    fn show_status(
+        &self,
+        page: &Rc<TermPage>,
+        icon: &str,
+        title: &str,
+        description: &str,
+        button: Option<&str>,
+    ) {
         page.status.set_icon_name(Some(icon));
         page.status.set_title(title);
         page.status.set_description(Some(description));
@@ -196,15 +216,19 @@ impl Terminals {
         page.stack.set_visible_child_name("status");
 
         let (this, page, id) = (self.clone(), page.clone(), session.id.clone());
-        self.ctx.call::<AttachCommand>(method::SESSIONS_ATTACH_COMMAND, serde_json::json!({"id": session.id}), move |result| {
-            if page.generation.get() != generation {
-                return;
-            }
-            match result {
-                Err(e) => this.fail(&page, &e.user_message()),
-                Ok(command) => this.spawn(&id, &page, command.argv),
-            }
-        });
+        self.ctx.call::<AttachCommand>(
+            method::SESSIONS_ATTACH_COMMAND,
+            serde_json::json!({"id": session.id}),
+            move |result| {
+                if page.generation.get() != generation {
+                    return;
+                }
+                match result {
+                    Err(e) => this.fail(&page, &e.user_message()),
+                    Ok(command) => this.spawn(&id, &page, command.argv),
+                }
+            },
+        );
     }
 
     fn reattach(self: &Rc<Self>, session: &Session, page: &Rc<TermPage>) {
@@ -219,7 +243,13 @@ impl Terminals {
 
     fn fail(&self, page: &Rc<TermPage>, message: &str) {
         *page.phase.borrow_mut() = Phase::Failed(message.to_string());
-        self.show_status(page, "dialog-warning-symbolic", "Could not open the terminal", message, Some("Try again"));
+        self.show_status(
+            page,
+            "dialog-warning-symbolic",
+            "Could not open the terminal",
+            message,
+            Some("Try again"),
+        );
     }
 
     fn spawn(self: &Rc<Self>, id: &str, page: &Rc<TermPage>, argv: Vec<String>) {
@@ -271,7 +301,7 @@ impl Terminals {
                         }
                     }
                 }
-                Err(e) => ok_this.fail(&ok_page, &e.message()),
+                Err(e) => ok_this.fail(&ok_page, e.message()),
             },
         );
         *page.terminal.borrow_mut() = Some(terminal);

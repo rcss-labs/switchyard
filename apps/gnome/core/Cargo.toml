@@ -9,6 +9,10 @@ rust-version.workspace = true
 [lib]
 name = "app_core"
 
+[[bin]]
+name = "switchyard-fake-core"
+path = "src/bin/fake_core.rs"
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true

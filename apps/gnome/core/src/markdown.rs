@@ -36,6 +36,11 @@ fn inline(text: &str) -> String {
                 continue;
             }
         }
+        if let Some((replacement, consumed)) = link_or_image(rest) {
+            out.push_str(&replacement);
+            rest = &rest[consumed..];
+            continue;
+        }
         let mut chars = rest.chars();
         if let Some(c) = chars.next() {
             out.push(c);
@@ -43,6 +48,37 @@ fn inline(text: &str) -> String {
         rest = chars.as_str();
     }
     out
+}
+
+/// `[text](https://...)` becomes a link, shown as text until it is clicked. Only http and https are
+/// linked. Images are never fetched: `![alt](url)` shows as `[image: alt]`. Works on escaped text.
+fn link_or_image(rest: &str) -> Option<(String, usize)> {
+    let (is_image, body) = match rest.strip_prefix("![") {
+        Some(b) => (true, b),
+        None => (false, rest.strip_prefix('[')?),
+    };
+    let close = body.find("](")?;
+    let text = &body[..close];
+    let after = &body[close + 2..];
+    let end = after.find(')')?;
+    let url = &after[..end];
+    let consumed = rest.len() - after.len() + end + 1;
+    if text.contains('[') || text.contains('\n') {
+        return None;
+    }
+    if is_image {
+        return Some((format!("[image: {text}]"), consumed));
+    }
+    let linkable = (url.starts_with("https://") || url.starts_with("http://"))
+        && !url.contains(['"', '\'', ' ', '<', '>']);
+    Some((
+        if linkable {
+            format!("<a href=\"{url}\">{text}</a>")
+        } else {
+            format!("{text} ({url})")
+        },
+        consumed,
+    ))
 }
 
 pub fn to_pango(markdown: &str) -> String {
@@ -62,10 +98,19 @@ pub fn to_pango(markdown: &str) -> String {
         if let Some(h) = trimmed.strip_prefix("### ") {
             out.push(format!("<b>{}</b>", inline(h)));
         } else if let Some(h) = trimmed.strip_prefix("## ") {
-            out.push(format!("<span size=\"large\" weight=\"bold\">{}</span>", inline(h)));
+            out.push(format!(
+                "<span size=\"large\" weight=\"bold\">{}</span>",
+                inline(h)
+            ));
         } else if let Some(h) = trimmed.strip_prefix("# ") {
-            out.push(format!("<span size=\"x-large\" weight=\"bold\">{}</span>", inline(h)));
-        } else if let Some(item) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+            out.push(format!(
+                "<span size=\"x-large\" weight=\"bold\">{}</span>",
+                inline(h)
+            ));
+        } else if let Some(item) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
             out.push(format!("{indent}\u{2022} {}", inline(item)));
         } else {
             out.push(format!("{indent}{}", inline(trimmed)));
@@ -84,7 +129,11 @@ pub enum DiffLine {
 }
 
 pub fn classify_diff_line(line: &str) -> DiffLine {
-    if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("index ") {
+    if line.starts_with("+++")
+        || line.starts_with("---")
+        || line.starts_with("diff ")
+        || line.starts_with("index ")
+    {
         DiffLine::Header
     } else if line.starts_with("@@") {
         DiffLine::Hunk
@@ -99,7 +148,10 @@ pub fn classify_diff_line(line: &str) -> DiffLine {
 
 /// "3 files changed, +12 -4" from a unified diff.
 pub fn diff_summary(patch: &str) -> String {
-    let files = patch.lines().filter(|l| l.starts_with("diff --git ")).count();
+    let files = patch
+        .lines()
+        .filter(|l| l.starts_with("diff --git "))
+        .count();
     let mut added = 0;
     let mut removed = 0;
     for line in patch.lines() {
@@ -155,6 +207,24 @@ mod tests {
     }
 
     #[test]
+    fn links_are_http_only_and_images_are_never_loaded() {
+        assert_eq!(
+            to_pango("[docs](https://example.test/a?b=1&c=2)"),
+            "<a href=\"https://example.test/a?b=1&amp;c=2\">docs</a>"
+        );
+        assert!(!to_pango("[x](javascript:alert(1))").contains("<a "));
+        assert_eq!(
+            to_pango("![logo](https://tracker.test/p.png)"),
+            "[image: logo]"
+        );
+        assert!(
+            !to_pango("<img src=\"https://tracker.test/p.png\"> <script>x</script>")
+                .contains("<img")
+        );
+        assert!(!to_pango("[a](https://x.test/\"onclick=\"y)").contains("<a "));
+    }
+
+    #[test]
     fn unbalanced_markers_are_left_alone() {
         assert_eq!(to_pango("a ** b ` c"), "a ** b ` c");
     }
@@ -177,7 +247,10 @@ mod tests {
 
     #[test]
     fn graduate_destination_slugs_the_name() {
-        assert_eq!(graduate_destination("/home/u/code/", "My Cool Idea!"), "/home/u/code/my-cool-idea");
+        assert_eq!(
+            graduate_destination("/home/u/code/", "My Cool Idea!"),
+            "/home/u/code/my-cool-idea"
+        );
         assert_eq!(graduate_destination("/r", "???"), "/r/new-repo");
     }
 }

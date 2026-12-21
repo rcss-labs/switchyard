@@ -44,12 +44,12 @@ shot() { # name scheme screen [core flags...]
     sleep "${WAIT:-5}"
     import -window root "$out/$name-$scheme.png"
     kill "$app_pid" 2>/dev/null || true
-    [[ -n $core_pid ]] && kill "$core_pid" 2>/dev/null || true
+    if [[ -n $core_pid ]]; then kill "$core_pid" 2>/dev/null || true; fi
     wait "$app_pid" 2>/dev/null || true
-    [[ -n $core_pid ]] && { wait "$core_pid" 2>/dev/null || true; }
+    if [[ -n $core_pid ]]; then wait "$core_pid" 2>/dev/null || true; fi
 }
 
-for scheme in light dark; do
+for scheme in ${SCHEMES:-light dark}; do
     shot agent-terminal "$scheme" "agent:ag-docdb:terminal"
     shot agent-plan "$scheme" "agent:ag-flaky:plan"
     shot agent-brief "$scheme" "agent:ag-docdb:brief"
@@ -58,6 +58,10 @@ for scheme in light dark; do
     shot agent-rules "$scheme" "agent:ag-docdb:rules"
     shot agent-info "$scheme" "agent:ag-docdb:info" --unpriced gpt-9-codex
     shot agent-scratch "$scheme" "agent:ag-scratch:terminal"
+    shot extensions "$scheme" "extensions:plugin:github-tools"
+    shot extensions-skill "$scheme" "extensions:skill:code-review:review"
+    shot extensions-install "$scheme" install
+    shot extensions-old-core "$scheme" extensions --no-extensions
     shot inbox "$scheme" inbox
     shot inbox-empty "$scheme" inbox --empty
     shot inbox-error "$scheme" inbox --fail inbox.list

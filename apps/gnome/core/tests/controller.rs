@@ -49,7 +49,9 @@ fn relists_everything_after_a_reconnect() {
     start_and_load(&r);
     r.core.data().sessions.clear();
     r.core.kick_clients();
-    wait_for_state(&r.controller, "agents cleared by re-list", |s| s.is_connected() && s.agents.is_empty());
+    wait_for_state(&r.controller, "agents cleared by re-list", |s| {
+        s.is_connected() && s.agents.is_empty()
+    });
 }
 
 #[test]
@@ -59,11 +61,16 @@ fn pushed_session_events_reach_the_state_and_approvals_make_notices() {
     start_and_load(&r);
     let session = sample_data().sessions.remove(0);
     r.core.push_event(&Event::SessionChanged(session.clone()));
-    wait_for_state(&r.controller, "session pushed", |s| s.agents.contains_key(&session.id));
+    wait_for_state(&r.controller, "session pushed", |s| {
+        s.agents.contains_key(&session.id)
+    });
     let approval = sample_data().approvals.remove(0);
     r.core.push_event(&Event::ApprovalRequested(approval));
     let notice = loop {
-        match changes.recv_timeout(std::time::Duration::from_secs(5)).expect("a change") {
+        match changes
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("a change")
+        {
             Change::Notice(n) => break n,
             Change::State => continue,
         }
@@ -76,14 +83,22 @@ fn deciding_an_approval_updates_state_and_sends_the_answer_source() {
     let r = rig(sample_data());
     start_and_load(&r);
     let result = blocking(|done| {
-        r.controller
-            .decide_approval("appr-1", ApprovalDecision::Once, AnsweredFrom::App, None, done)
+        r.controller.decide_approval(
+            "appr-1",
+            ApprovalDecision::Once,
+            AnsweredFrom::App,
+            None,
+            done,
+        )
     })
     .expect("decided");
     assert_eq!(result.decision, Some(ApprovalDecision::Once));
     let sent = r.core.last_params("approvals.decide").unwrap();
     assert_eq!(sent["answered_from"], "app");
-    assert!(sent.get("admin_token").is_none(), "allow once must not need admin");
+    assert!(
+        sent.get("admin_token").is_none(),
+        "allow once must not need admin"
+    );
     assert_eq!(r.gate.calls.load(Ordering::SeqCst), 0);
     assert_eq!(r.controller.snapshot().pending_approvals().count(), 0);
 }
@@ -93,12 +108,20 @@ fn always_needs_the_admin_token_and_asks_the_gate_once() {
     let r = rig(sample_data());
     start_and_load(&r);
     blocking(|done| {
-        r.controller
-            .decide_approval("appr-1", ApprovalDecision::Always, AnsweredFrom::App, None, done)
+        r.controller.decide_approval(
+            "appr-1",
+            ApprovalDecision::Always,
+            AnsweredFrom::App,
+            None,
+            done,
+        )
     })
     .expect("decided");
     assert_eq!(r.gate.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(r.core.last_params("approvals.decide").unwrap()["admin_token"], "fake-admin-token");
+    assert_eq!(
+        r.core.last_params("approvals.decide").unwrap()["admin_token"],
+        "fake-admin-token"
+    );
     assert!(r.controller.admin_unlocked());
 }
 
@@ -107,8 +130,13 @@ fn an_already_decided_approval_reports_a_conflict() {
     let r = rig(sample_data());
     start_and_load(&r);
     let err = blocking::<Approval>(|done| {
-        r.controller
-            .decide_approval("appr-0", ApprovalDecision::Once, AnsweredFrom::App, None, done)
+        r.controller.decide_approval(
+            "appr-0",
+            ApprovalDecision::Once,
+            AnsweredFrom::App,
+            None,
+            done,
+        )
     })
     .unwrap_err();
     assert!(err.is_conflict());
@@ -119,11 +147,24 @@ fn admin_calls_unlock_once_and_reuse_the_token() {
     let r = rig(sample_data());
     start_and_load(&r);
     for name in ["a", "b"] {
-        blocking::<Value>(|done| r.controller.request_admin(method::HOSTS_ADD, json!({"name": name, "ssh_target": "me@x"}), done))
-            .expect("added");
+        blocking::<Value>(|done| {
+            r.controller.request_admin(
+                method::HOSTS_ADD,
+                json!({"name": name, "ssh_target": "me@x"}),
+                done,
+            )
+        })
+        .expect("added");
     }
     assert_eq!(r.gate.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(r.core.methods_called().iter().filter(|m| *m == "admin.unlock").count(), 1);
+    assert_eq!(
+        r.core
+            .methods_called()
+            .iter()
+            .filter(|m| *m == "admin.unlock")
+            .count(),
+        1
+    );
     assert!(r.controller.snapshot().hosts.iter().any(|h| h.name == "b"));
 }
 
@@ -132,21 +173,44 @@ fn cancelling_the_unlock_fails_the_call_without_touching_core() {
     let r = rig(sample_data());
     start_and_load(&r);
     r.gate.allow.store(false, Ordering::SeqCst);
-    let err = blocking::<Value>(|done| r.controller.request_admin(method::SETTINGS_SAVE, json!({"settings": Settings::default()}), done))
-        .unwrap_err();
+    let err = blocking::<Value>(|done| {
+        r.controller.request_admin(
+            method::SETTINGS_SAVE,
+            json!({"settings": Settings::default()}),
+            done,
+        )
+    })
+    .unwrap_err();
     assert!(matches!(err, RpcError::Local(_)));
-    assert!(!r.core.methods_called().contains(&"admin.unlock".to_string()));
-    assert!(!r.core.methods_called().contains(&"settings.save".to_string()));
+    assert!(!r
+        .core
+        .methods_called()
+        .contains(&"admin.unlock".to_string()));
+    assert!(!r
+        .core
+        .methods_called()
+        .contains(&"settings.save".to_string()));
 }
 
 #[test]
 fn a_stale_admin_token_is_replaced_and_the_call_retried_once() {
     let r = rig(sample_data());
     start_and_load(&r);
-    blocking::<Value>(|done| r.controller.request_admin(method::HOSTS_ADD, json!({"name": "a", "ssh_target": "me@x"}), done)).unwrap();
+    blocking::<Value>(|done| {
+        r.controller.request_admin(
+            method::HOSTS_ADD,
+            json!({"name": "a", "ssh_target": "me@x"}),
+            done,
+        )
+    })
+    .unwrap();
     // Core restarts with a new token while the client still holds the old one.
     r.core.data().admin_token = "second-token".into();
-    blocking::<Value>(|done| r.controller.request_admin(method::HOSTS_REMOVE, json!({"name": "a"}), done)).expect("retried");
+    blocking::<Value>(|done| {
+        r.controller
+            .request_admin(method::HOSTS_REMOVE, json!({"name": "a"}), done)
+    })
+    .expect("retried");
     assert_eq!(r.gate.calls.load(Ordering::SeqCst), 2);
     assert!(!r.controller.snapshot().hosts.iter().any(|h| h.name == "a"));
 }
@@ -157,10 +221,25 @@ fn settings_and_policy_saves_update_local_state() {
     start_and_load(&r);
     let mut settings = r.controller.snapshot().settings.unwrap();
     settings.poll_interval_seconds = 300;
-    blocking::<Value>(|done| r.controller.request_admin(method::SETTINGS_SAVE, json!({"settings": settings}), done)).unwrap();
-    assert_eq!(r.controller.snapshot().settings.unwrap().poll_interval_seconds, 300);
+    blocking::<Value>(|done| {
+        r.controller
+            .request_admin(method::SETTINGS_SAVE, json!({"settings": settings}), done)
+    })
+    .unwrap();
+    assert_eq!(
+        r.controller
+            .snapshot()
+            .settings
+            .unwrap()
+            .poll_interval_seconds,
+        300
+    );
 
-    blocking::<Value>(|done| r.controller.request_admin(method::POLICIES_DELETE, json!({"name": "balanced"}), done)).unwrap();
+    blocking::<Value>(|done| {
+        r.controller
+            .request_admin(method::POLICIES_DELETE, json!({"name": "balanced"}), done)
+    })
+    .unwrap();
     assert!(r.controller.snapshot().policies.is_empty());
 }
 
@@ -169,14 +248,20 @@ fn connector_tokens_go_to_core_with_the_admin_token_and_never_into_state() {
     let r = rig(sample_data());
     start_and_load(&r);
     let secret = "tok-1234567890-do-not-print";
-    blocking::<()>(|done| r.controller.set_connector_token("github", Secret::new(secret), done)).expect("stored");
+    blocking::<()>(|done| {
+        r.controller
+            .set_connector_token("github", Secret::new(secret), done)
+    })
+    .expect("stored");
     let sent = r.core.last_params("connectors.set_token").unwrap();
     assert_eq!(sent["name"], "github");
     assert_eq!(sent["token"], secret);
     assert_eq!(sent["admin_token"], "fake-admin-token");
-    wait_for_state(&r.controller, "connectors reloaded", |s| {
-        matches!(&s.connectors, Connectors::Loaded(l) if l.iter().any(|c| c.name == "github" && c.configured))
-    });
+    wait_for_state(
+        &r.controller,
+        "connectors reloaded",
+        |s| matches!(&s.connectors, Connectors::Loaded(l) if l.iter().any(|c| c.name == "github" && c.is_set)),
+    );
     // The state, which is what the UI renders and what debug output prints, holds no trace of it.
     assert!(!format!("{:?}", r.controller.snapshot()).contains(secret));
 }
@@ -185,10 +270,19 @@ fn connector_tokens_go_to_core_with_the_admin_token_and_never_into_state() {
 fn connector_token_input_is_checked_before_any_request() {
     let r = rig(sample_data());
     start_and_load(&r);
-    assert!(blocking::<()>(|d| r.controller.set_connector_token("github", Secret::new(""), d)).is_err());
-    assert!(blocking::<()>(|d| r.controller.set_connector_token("mystery", Secret::new("x"), d)).is_err());
-    assert!(!r.core.methods_called().contains(&"connectors.set_token".to_string()));
-    assert!(CONNECTOR_NAMES.contains(&"op-service-account"));
+    assert!(blocking::<()>(|d| r
+        .controller
+        .set_connector_token("github", Secret::new(""), d))
+    .is_err());
+    assert!(blocking::<()>(|d| r
+        .controller
+        .set_connector_token("mystery", Secret::new("x"), d))
+    .is_err());
+    assert!(!r
+        .core
+        .methods_called()
+        .contains(&"connectors.set_token".to_string()));
+    assert!(CONNECTOR_NAMES.contains(&"onepassword"));
 }
 
 #[test]
@@ -200,7 +294,11 @@ fn a_core_without_connectors_is_handled_as_unsupported_not_an_error() {
     let s = r.controller.snapshot();
     assert_eq!(s.connectors, Connectors::Unsupported);
     assert!(s.load_errors.is_empty());
-    let err = blocking::<()>(|d| r.controller.set_connector_token("jira", Secret::new("x"), d)).unwrap_err();
+    let err = blocking::<()>(|d| {
+        r.controller
+            .set_connector_token("jira", Secret::new("x"), d)
+    })
+    .unwrap_err();
     assert!(err.is_method_not_found());
 }
 
@@ -208,17 +306,31 @@ fn a_core_without_connectors_is_handled_as_unsupported_not_an_error() {
 fn usage_without_unpriced_models_still_parses_and_with_them_exposes_the_list() {
     let r = rig(sample_data());
     start_and_load(&r);
-    assert!(r.controller.snapshot().usage.unwrap().unpriced_models.is_empty());
+    assert!(r
+        .controller
+        .snapshot()
+        .usage
+        .unwrap()
+        .unpriced_models
+        .is_empty());
     r.core.data().unpriced_models = Some(vec!["gpt-9-codex".into()]);
     r.controller.load_usage();
     wait_for_state(&r.controller, "unpriced", |s| {
-        s.usage.as_ref().is_some_and(|u| u.unpriced_models == vec!["gpt-9-codex".to_string()])
+        s.usage
+            .as_ref()
+            .is_some_and(|u| u.unpriced_models == vec!["gpt-9-codex".to_string()])
     });
     let mut data = sample_data();
     data.unpriced_models = None; // an older Core omits the field
     let old = rig(data);
     start_and_load(&old);
-    assert!(old.controller.snapshot().usage.unwrap().unpriced_models.is_empty());
+    assert!(old
+        .controller
+        .snapshot()
+        .usage
+        .unwrap()
+        .unpriced_models
+        .is_empty());
 }
 
 #[test]
@@ -230,8 +342,11 @@ fn creating_an_agent_adds_it_before_the_event_arrives() {
         ..app_core::forms::NewAgentForm::new(&Settings::default())
     };
     let created = blocking::<Session>(|done| {
-        r.controller
-            .request(method::SESSIONS_CREATE, serde_json::to_value(form.to_request().unwrap()).unwrap(), done)
+        r.controller.request(
+            method::SESSIONS_CREATE,
+            serde_json::to_value(form.to_request().unwrap()).unwrap(),
+            done,
+        )
     })
     .unwrap();
     assert_eq!(created.state, SessionState::Preparing);
@@ -242,7 +357,11 @@ fn creating_an_agent_adds_it_before_the_event_arrives() {
 fn discarding_removes_the_agent_and_its_approvals() {
     let r = rig(sample_data());
     start_and_load(&r);
-    blocking::<Value>(|d| r.controller.request(method::SESSIONS_DISCARD, json!({"id": "ag-docdb"}), d)).unwrap();
+    blocking::<Value>(|d| {
+        r.controller
+            .request(method::SESSIONS_DISCARD, json!({"id": "ag-docdb"}), d)
+    })
+    .unwrap();
     let s = r.controller.snapshot();
     assert!(!s.agents.contains_key("ag-docdb"));
     assert!(s.approvals.iter().all(|a| a.session_id != "ag-docdb"));
@@ -253,6 +372,143 @@ fn marking_an_item_seen_updates_the_unseen_count() {
     let r = rig(sample_data());
     start_and_load(&r);
     let before = r.controller.snapshot().inbox_unseen();
-    blocking::<Value>(|d| r.controller.request(method::INBOX_MARK_SEEN, json!({"id": "item-do-4710"}), d)).unwrap();
+    blocking::<Value>(|d| {
+        r.controller
+            .request(method::INBOX_MARK_SEEN, json!({"id": "item-do-4710"}), d)
+    })
+    .unwrap();
     assert_eq!(r.controller.snapshot().inbox_unseen(), before - 1);
+}
+
+#[test]
+fn closing_the_app_only_reads_and_never_ends_an_agent() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    r.controller.stop();
+    let called = r.core.methods_called();
+    let ending = [
+        "sessions.finish",
+        "sessions.discard",
+        "sessions.retry",
+        "sessions.graduate",
+    ];
+    assert!(
+        called.iter().all(|m| !ending.contains(&m.as_str())),
+        "{called:?}"
+    );
+    assert!(
+        called.iter().all(|m| m.ends_with(".list")
+            || m.ends_with(".get")
+            || m == "system.ping"
+            || m == "events.subscribe"
+            || m == "usage.summary"),
+        "{called:?}"
+    );
+    // Agents are still there for the next run.
+    assert_eq!(r.core.data().sessions.len(), sample_data().sessions.len());
+}
+
+#[test]
+fn skills_and_plugins_load_change_and_report_unsupported_cores() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    wait_for_state(&r.controller, "extensions", |s| {
+        !s.extensions.is_empty() && !s.marketplaces.is_empty()
+    });
+    let id = "skill:terraform-style";
+    blocking::<Extension>(|d| {
+        r.controller.request_admin(
+            method::EXTENSIONS_SET_ENABLED,
+            json!({"id": id, "enabled": false}),
+            d,
+        )
+    })
+    .unwrap();
+    assert!(
+        !r.controller
+            .snapshot()
+            .extensions
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .enabled
+    );
+    // A skill the CLI cannot toggle is refused by Core and the error is surfaced.
+    let err = blocking::<Extension>(|d| {
+        r.controller.request_admin(
+            method::EXTENSIONS_SET_ENABLED,
+            json!({"id": "skill:builtin-plan", "enabled": false}),
+            d,
+        )
+    })
+    .unwrap_err();
+    assert!(matches!(err, RpcError::Rpc { .. }));
+    blocking::<Value>(|d| {
+        r.controller
+            .request_admin(method::EXTENSIONS_REMOVE, json!({"id": id}), d)
+    })
+    .unwrap();
+    assert!(!r
+        .controller
+        .snapshot()
+        .extensions
+        .iter()
+        .any(|e| e.id == id));
+
+    let mut data = sample_data();
+    data.extensions_supported = false;
+    let old = rig(data);
+    start_and_load(&old);
+    wait_for_state(&old.controller, "unsupported", |s| s.extensions_unsupported);
+    assert!(old.controller.snapshot().load_errors.is_empty());
+}
+
+#[test]
+fn an_agents_info_lists_only_what_it_sees() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    let seen = blocking::<Vec<Extension>>(|d| {
+        r.controller.request(
+            method::EXTENSIONS_LIST,
+            json!({"session_id": "ag-docdb"}),
+            d,
+        )
+    })
+    .unwrap();
+    assert_eq!(seen.len(), 4);
+    let other = blocking::<Vec<Extension>>(|d| {
+        r.controller.request(
+            method::EXTENSIONS_LIST,
+            json!({"session_id": "ag-certs"}),
+            d,
+        )
+    })
+    .unwrap();
+    assert!(other.is_empty());
+}
+
+#[test]
+fn approvals_keep_the_other_gated_parts_and_policies_keep_the_mcp_allowlist() {
+    let mut data = sample_data();
+    data.approval_also.insert(
+        "appr-1".into(),
+        vec![json!({"capability": "open_draft_pr", "detail": "curl https://example.test"})],
+    );
+    data.policy_extras
+        .insert("mcp_allowlist".into(), json!(["github__*"]));
+    let r = rig(data);
+    start_and_load(&r);
+    wait_for_state(&r.controller, "extras", |s| {
+        s.approval_also.get("appr-1").is_some_and(|a| a.len() == 1) && !s.policy_extras.is_empty()
+    });
+    let state = r.controller.snapshot();
+    let name = state.policies[0].name.clone();
+    let extras = &state.policy_extras[&name];
+    assert_eq!(
+        app_core::api_types::mcp_allowlist(extras),
+        vec!["github__*".to_string()]
+    );
+    // What is sent on save still has the list, even though proto's profile type has no such field.
+    let body = app_core::api_types::profile_for_save(&state.policies[0], extras);
+    assert_eq!(body["mcp_allowlist"], json!(["github__*"]));
 }

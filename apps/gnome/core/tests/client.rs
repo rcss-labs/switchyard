@@ -35,7 +35,10 @@ fn handshake_pings_and_subscribes_before_ready() {
     let (client, events) = client_for(&core);
     client.start();
     wait_until("ready", || has_ready(&events, 1));
-    assert_eq!(core.methods_called(), vec!["system.ping", "events.subscribe"]);
+    assert_eq!(
+        core.methods_called(),
+        vec!["system.ping", "events.subscribe"]
+    );
     let ready = events.lock().unwrap().iter().find_map(|e| match e {
         ClientEvent::Ready { version } => Some(version.clone()),
         _ => None,
@@ -57,7 +60,11 @@ fn answers_are_matched_by_id_and_errors_keep_their_code() {
     assert_eq!(list.as_array().unwrap().len(), sample_data().sessions.len());
 
     let err = client
-        .call_sync("sessions.get", json!({"id": "missing"}), Duration::from_secs(2))
+        .call_sync(
+            "sessions.get",
+            json!({"id": "missing"}),
+            Duration::from_secs(2),
+        )
         .unwrap_err();
     assert!(matches!(&err, RpcError::Rpc { code, .. } if *code == error_code::NOT_FOUND));
 
@@ -87,7 +94,10 @@ fn pushed_events_arrive_after_subscribe() {
 #[test]
 fn calling_while_disconnected_fails_at_once() {
     let dir = tempfile::tempdir().unwrap();
-    let client = Client::new(ClientConfig::new(dir.path().join("none.sock")), Arc::new(|_| {}));
+    let client = Client::new(
+        ClientConfig::new(dir.path().join("none.sock")),
+        Arc::new(|_| {}),
+    );
     let err = client
         .call_sync("system.ping", json!({}), Duration::from_secs(1))
         .unwrap_err();

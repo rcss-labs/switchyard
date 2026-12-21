@@ -5,12 +5,14 @@ pub mod api_types;
 pub mod client;
 pub mod controller;
 pub mod error;
+pub mod extensions;
 pub mod forms;
 pub mod markdown;
 pub mod secret;
 pub mod state;
 pub mod testing;
 pub mod viewmodel;
+pub mod viewstate;
 
 pub use error::{RpcError, RpcResult};
 pub use secret::Secret;

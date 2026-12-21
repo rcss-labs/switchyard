@@ -52,7 +52,14 @@ fn switch_row(title: &str, subtitle: &str, active: bool) -> adw::SwitchRow {
     row
 }
 
-fn spin_row(title: &str, subtitle: &str, min: f64, max: f64, step: f64, value: f64) -> adw::SpinRow {
+fn spin_row(
+    title: &str,
+    subtitle: &str,
+    min: f64,
+    max: f64,
+    step: f64,
+    value: f64,
+) -> adw::SpinRow {
     let row = adw::SpinRow::with_range(min, max, step);
     row.set_title(title);
     if !subtitle.is_empty() {
@@ -179,7 +186,9 @@ impl SettingsView {
             SettingsPage::Hosts => signature(&state.hosts),
             SettingsPage::Agents => signature(&(&state.repos, &state.policies)),
             SettingsPage::Credentials => signature(&(&state.credentials, &state.connectors)),
-            SettingsPage::Sources => signature(&(&state.connectors, &state.load_errors.get(&Area::Connectors))),
+            SettingsPage::Sources => {
+                signature(&(&state.connectors, &state.load_errors.get(&Area::Connectors)))
+            }
             _ => 0,
         }
     }
@@ -218,13 +227,17 @@ impl SettingsView {
             button.set_sensitive(false);
             status.set_text("");
             let (button, status) = (button.clone(), status.clone());
-            ctx.call_admin::<Settings>(method::SETTINGS_SAVE, json!({"settings": settings}), move |result| {
-                button.set_sensitive(true);
-                match result {
-                    Ok(_) => status.set_text("Saved"),
-                    Err(e) => status.set_text(&e.user_message()),
-                }
-            });
+            ctx.call_admin::<Settings>(
+                method::SETTINGS_SAVE,
+                json!({"settings": settings}),
+                move |result| {
+                    button.set_sensitive(true);
+                    match result {
+                        Ok(_) => status.set_text("Saved"),
+                        Err(e) => status.set_text(&e.user_message()),
+                    }
+                },
+            );
         });
     }
 
@@ -245,7 +258,11 @@ impl SettingsView {
             .get(&Area::Settings)
             .cloned()
             .unwrap_or_else(|| "Settings are still loading.".into());
-        column.append(&status_page("dialog-warning-symbolic", "Settings are not available", &message));
+        column.append(&status_page(
+            "dialog-warning-symbolic",
+            "Settings are not available",
+            &message,
+        ));
         true
     }
 
@@ -258,19 +275,44 @@ impl SettingsView {
         }
         let s = state.settings.clone().unwrap_or_default();
         let policies = policy_choices(state);
-        let defaults = group("Defaults", "Used for new agents unless the repository says otherwise.");
-        let agent = combo_row("Agent", &AGENTS.map(agent_kind_label), agent_index(s.default_agent));
+        let defaults = group(
+            "Defaults",
+            "Used for new agents unless the repository says otherwise.",
+        );
+        let agent = combo_row(
+            "Agent",
+            &AGENTS.map(agent_kind_label),
+            agent_index(s.default_agent),
+        );
         let policy = combo_row("Policy", &refs(&policies), 0);
         select_by_string(&policy, &s.default_policy);
-        let poll = spin_row("Check sources every", "Seconds between polls of Jira, GitHub and Slack", 30.0, 3600.0, 30.0, s.poll_interval_seconds as f64);
+        let poll = spin_row(
+            "Check sources every",
+            "Seconds between polls of Jira, GitHub and Slack",
+            30.0,
+            3600.0,
+            30.0,
+            s.poll_interval_seconds as f64,
+        );
         defaults.add(&agent);
         defaults.add(&policy);
         defaults.add(&poll);
         column.append(&defaults);
 
-        let plan = group("Plan first", "The agent writes a plan and waits for approval before changing anything.");
-        let sourced = switch_row("For agents started from an inbox item", "", s.plan_first_sourced);
-        let blank = switch_row("For blank agents with a first prompt", "", s.plan_first_blank);
+        let plan = group(
+            "Plan first",
+            "The agent writes a plan and waits for approval before changing anything.",
+        );
+        let sourced = switch_row(
+            "For agents started from an inbox item",
+            "",
+            s.plan_first_sourced,
+        );
+        let blank = switch_row(
+            "For blank agents with a first prompt",
+            "",
+            s.plan_first_blank,
+        );
         plan.add(&sourced);
         plan.add(&blank);
         column.append(&plan);
@@ -305,14 +347,19 @@ impl SettingsView {
         }
         let s = state.settings.clone().unwrap_or_default();
         let enabled = group("Sources", "Where Switchyard looks for work.");
-        let switches: Vec<(SourceKind, adw::SwitchRow)> = [SourceKind::Jira, SourceKind::Github, SourceKind::Slack]
-            .into_iter()
-            .map(|kind| {
-                let row = switch_row(source_kind_label(kind), "", s.enabled_sources.contains(&kind));
-                enabled.add(&row);
-                (kind, row)
-            })
-            .collect();
+        let switches: Vec<(SourceKind, adw::SwitchRow)> =
+            [SourceKind::Jira, SourceKind::Github, SourceKind::Slack]
+                .into_iter()
+                .map(|kind| {
+                    let row = switch_row(
+                        source_kind_label(kind),
+                        "",
+                        s.enabled_sources.contains(&kind),
+                    );
+                    enabled.add(&row);
+                    (kind, row)
+                })
+                .collect();
         column.append(&enabled);
 
         let jira = group("Jira", "");
@@ -330,7 +377,11 @@ impl SettingsView {
         column.append(&slack);
 
         self.save_settings_bar(&column, move |s| {
-            s.enabled_sources = switches.iter().filter(|(_, r)| r.is_active()).map(|(k, _)| *k).collect();
+            s.enabled_sources = switches
+                .iter()
+                .filter(|(_, r)| r.is_active())
+                .map(|(k, _)| *k)
+                .collect();
             s.jira_base_url = url.text().trim().to_string();
             s.jira_email = email.text().trim().to_string();
             s.jira_jql = jql.text().trim().to_string();
@@ -341,8 +392,16 @@ impl SettingsView {
     }
 
     /// Token entry for the connectors Core stores. Values are never echoed, shown or logged.
-    fn connector_group(self: &Rc<Self>, state: &AppState, which: &[&str], title: &str) -> adw::PreferencesGroup {
-        let group = group(title, "Core stores these. This app only sends them and never keeps or shows them.");
+    fn connector_group(
+        self: &Rc<Self>,
+        state: &AppState,
+        which: &[&str],
+        title: &str,
+    ) -> adw::PreferencesGroup {
+        let group = group(
+            title,
+            "Core stores these. This app only sends them and never keeps or shows them.",
+        );
         match &state.connectors {
             Connectors::Unsupported => {
                 group.set_description(Some("This version of Switchyard Core cannot store connector tokens yet. Update Core to enter them here."));
@@ -354,11 +413,17 @@ impl SettingsView {
             }
             Connectors::Loaded(list) => {
                 for name in which {
-                    let configured = list.iter().find(|c| c.name == *name).is_some_and(|c| c.configured);
+                    let configured = list
+                        .iter()
+                        .find(|c| c.name == *name)
+                        .is_some_and(|c| c.is_set);
                     let row = adw::PasswordEntryRow::new();
                     row.set_title(connector_label(name));
                     row.set_show_apply_button(true);
-                    row.add_suffix(&chip(if configured { "Configured" } else { "Not set" }, if configured { "state-review" } else { "" }));
+                    row.add_suffix(&chip(
+                        if configured { "Configured" } else { "Not set" },
+                        if configured { "state-review" } else { "" },
+                    ));
                     let (ctx, connector) = (self.ctx.clone(), name.to_string());
                     row.connect_apply(move |row| {
                         let token = Secret::new(row.text().to_string());
@@ -388,7 +453,10 @@ impl SettingsView {
 
     fn agents(self: &Rc<Self>, state: &AppState) -> gtk::Box {
         let column = self.page_column("Agents");
-        let repos = group("Repositories", "Defaults for agents started in each repository.");
+        let repos = group(
+            "Repositories",
+            "Defaults for agents started in each repository.",
+        );
         let add = gtk::Button::with_label("Add repository...");
         add.set_valign(gtk::Align::Center);
         let (ctx, root) = (self.ctx.clone(), self.root.clone());
@@ -430,11 +498,20 @@ impl SettingsView {
                 .get(&Area::Policies)
                 .cloned()
                 .unwrap_or_else(|| "Core has no policy profiles yet.".into());
-            column.append(&status_page("security-high-symbolic", "No policies", &message));
+            column.append(&status_page(
+                "security-high-symbolic",
+                "No policies",
+                &message,
+            ));
             return column;
         }
         let names: Vec<String> = state.policies.iter().map(|p| p.name.clone()).collect();
-        let wanted = self.selected_policy.borrow().clone().filter(|n| names.contains(n)).unwrap_or_else(|| names[0].clone());
+        let wanted = self
+            .selected_policy
+            .borrow()
+            .clone()
+            .filter(|n| names.contains(n))
+            .unwrap_or_else(|| names[0].clone());
         let picker_group = group("", "A policy decides what an agent may do. Rules marked approvable can be loosened for one agent.");
         let picker = combo_row("Profile", &refs(&names), 0);
         select_by_string(&picker, &wanted);
@@ -444,11 +521,23 @@ impl SettingsView {
         picker_group.set_header_suffix(Some(&new));
         column.append(&picker_group);
 
-        let profile = state.policies.iter().find(|p| p.name == wanted).cloned().expect("selected policy exists");
+        let profile = state
+            .policies
+            .iter()
+            .find(|p| p.name == wanted)
+            .cloned()
+            .expect("selected policy exists");
         let editor = Rc::new(RefCell::new(profile.clone()));
         let rules = group("Capabilities", "");
         for capability in Capability::ALL {
-            let rule = profile.rules.get(capability).cloned().unwrap_or(CapabilityRule { mode: RuleMode::Ask, approvable: true });
+            let rule = profile
+                .rules
+                .get(capability)
+                .cloned()
+                .unwrap_or(CapabilityRule {
+                    mode: RuleMode::Ask,
+                    approvable: true,
+                });
             let row = combo_row(
                 capability_label(*capability),
                 &MODES.map(rule_mode_label),
@@ -458,7 +547,9 @@ impl SettingsView {
             approvable.set_valign(gtk::Align::Center);
             approvable.set_active(rule.approvable && rule.mode != RuleMode::Block);
             approvable.set_sensitive(rule.mode != RuleMode::Block);
-            approvable.set_tooltip_text(Some("Approvable: an approval or an agent override may loosen this rule"));
+            approvable.set_tooltip_text(Some(
+                "Approvable: an approval or an agent override may loosen this rule",
+            ));
             let tag = dim_label("Approvable");
             tag.add_css_class("caption");
             tag.set_valign(gtk::Align::Center);
@@ -473,7 +564,12 @@ impl SettingsView {
                         approvable.set_active(false);
                     }
                     approvable.set_sensitive(mode != RuleMode::Block);
-                    set_policy_rule(&mut editor.borrow_mut(), capability, mode, approvable.is_active());
+                    set_policy_rule(
+                        &mut editor.borrow_mut(),
+                        capability,
+                        mode,
+                        approvable.is_active(),
+                    );
                 })
             };
             let a1 = apply.clone();
@@ -491,10 +587,23 @@ impl SettingsView {
             lists.add(&row);
             row
         };
-        let allowlist = mk("Network allowlist (comma separated)", &profile.network_allowlist);
+        let allowlist = mk(
+            "Network allowlist (comma separated)",
+            &profile.network_allowlist,
+        );
         let protected = mk("Protected branches", &profile.protected_branches);
         let prod = mk("Production AWS profiles", &profile.prod_aws_profiles);
         let bindings = mk("Credential bindings granted", &profile.credential_bindings);
+        // Exact MCP tool names, or a server prefix ending in *. Kept as Core sent it; see api_types.
+        let extras = state
+            .policy_extras
+            .get(&profile.name)
+            .cloned()
+            .unwrap_or_default();
+        let mcp = mk(
+            "MCP tools allowed (names, or a prefix ending in *)",
+            &app_core::api_types::mcp_allowlist(&extras),
+        );
         column.append(&lists);
 
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -519,31 +628,47 @@ impl SettingsView {
         });
         let (ctx, status2) = (self.ctx.clone(), status.clone());
         let editor2 = editor.clone();
+        let extras_for_save = extras.clone();
         save.connect_clicked(move |button| {
             let mut profile = editor2.borrow().clone();
             let split = |entry: &adw::EntryRow| -> Vec<String> {
-                entry.text().split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
+                entry
+                    .text()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
             };
             profile.network_allowlist = split(&allowlist);
             profile.protected_branches = split(&protected);
             profile.prod_aws_profiles = split(&prod);
             profile.credential_bindings = split(&bindings);
+            let mut extras = extras_for_save.clone();
+            extras.insert("mcp_allowlist".into(), json!(split(&mcp)));
+            let body = app_core::api_types::profile_for_save(&profile, &extras);
             button.set_sensitive(false);
             let (button, status) = (button.clone(), status2.clone());
-            ctx.call_admin::<PolicyProfile>(method::POLICIES_SAVE, json!({"profile": profile}), move |r| {
-                button.set_sensitive(true);
-                match r {
-                    Ok(_) => status.set_text("Saved"),
-                    Err(e) => status.set_text(&e.user_message()),
-                }
-            });
+            ctx.call_admin::<PolicyProfile>(
+                method::POLICIES_SAVE,
+                json!({"profile": body}),
+                move |r| {
+                    button.set_sensitive(true);
+                    match r {
+                        Ok(_) => status.set_text("Saved"),
+                        Err(e) => status.set_text(&e.user_message()),
+                    }
+                },
+            );
         });
         let (ctx, root, name) = (self.ctx.clone(), self.root.clone(), wanted.clone());
         let this = Rc::downgrade(self);
         delete.connect_clicked(move |_| {
             let dialog = adw::AlertDialog::new(
                 Some("Delete this policy?"),
-                Some(&format!("Agents already using {name} keep running, but no new agent can pick it.")),
+                Some(&format!(
+                    "Agents already using {name} keep running, but no new agent can pick it."
+                )),
             );
             dialog.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
             dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
@@ -562,9 +687,18 @@ impl SettingsView {
                 });
             });
         });
-        let (ctx, root, this, base) = (self.ctx.clone(), self.root.clone(), Rc::downgrade(self), profile.clone());
+        let (ctx, root, this, base) = (
+            self.ctx.clone(),
+            self.root.clone(),
+            Rc::downgrade(self),
+            profile.clone(),
+        );
+        let extras_for_copy = extras.clone();
         new.connect_clicked(move |_| {
-            let dialog = adw::AlertDialog::new(Some("New policy profile"), Some("The new profile starts as a copy of the one you are editing."));
+            let dialog = adw::AlertDialog::new(
+                Some("New policy profile"),
+                Some("The new profile starts as a copy of the one you are editing."),
+            );
             dialog.add_responses(&[("cancel", "Cancel"), ("create", "Create")]);
             dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
             dialog.set_close_response("cancel");
@@ -572,6 +706,7 @@ impl SettingsView {
             name.set_placeholder_text(Some("name-with-hyphens"));
             dialog.set_extra_child(Some(&name));
             let (ctx, this, base) = (ctx.clone(), this.clone(), base.clone());
+            let extras = extras_for_copy.clone();
             dialog.choose(&root, gtk::gio::Cancellable::NONE, move |response| {
                 let new_name = name.text().trim().to_lowercase().replace(' ', "-");
                 if response != "create" || new_name.is_empty() {
@@ -581,14 +716,18 @@ impl SettingsView {
                 copy.name = new_name.clone();
                 let ctx2 = ctx.clone();
                 let this = this.clone();
-                ctx.call_admin::<PolicyProfile>(method::POLICIES_SAVE, json!({"profile": copy}), move |r| {
-                    if let Some(v) = this.upgrade() {
-                        ctx2.handle(r, |_| {
-                            *v.selected_policy.borrow_mut() = Some(new_name);
-                            v.rebuild();
-                        });
-                    }
-                });
+                ctx.call_admin::<PolicyProfile>(
+                    method::POLICIES_SAVE,
+                    json!({"profile": app_core::api_types::profile_for_save(&copy, &extras)}),
+                    move |r| {
+                        if let Some(v) = this.upgrade() {
+                            ctx2.handle(r, |_| {
+                                *v.selected_policy.borrow_mut() = Some(new_name);
+                                v.rebuild();
+                            });
+                        }
+                    },
+                );
             });
         });
         column
@@ -609,7 +748,9 @@ impl SettingsView {
         if state.credentials.is_empty() {
             let row = adw::ActionRow::new();
             row.set_title("No credential bindings");
-            row.set_subtitle("Agents run without credentials until a binding is added and granted by a policy.");
+            row.set_subtitle(
+                "Agents run without credentials until a binding is added and granted by a policy.",
+            );
             list.add(&row);
         }
         for binding in &state.credentials {
@@ -620,7 +761,11 @@ impl SettingsView {
                 credential_kind_label(binding.kind),
                 binding.reference,
                 binding.ttl_seconds,
-                if binding.visibility == CredentialVisibility::HelperOnly { "helper only" } else { "environment variable" }
+                if binding.visibility == CredentialVisibility::HelperOnly {
+                    "helper only"
+                } else {
+                    "environment variable"
+                }
             )));
             let edit = gtk::Button::with_label("Edit...");
             edit.set_valign(gtk::Align::Center);
@@ -633,21 +778,28 @@ impl SettingsView {
             let (ctx, name) = (self.ctx.clone(), binding.name.clone());
             remove.connect_clicked(move |_| {
                 let ctx2 = ctx.clone();
-                ctx.call_admin::<Value>(method::CREDENTIALS_DELETE, json!({"name": name}), move |r| ctx2.handle(r, |_| ctx2.toast("Binding deleted")));
+                ctx.call_admin::<Value>(
+                    method::CREDENTIALS_DELETE,
+                    json!({"name": name}),
+                    move |r| ctx2.handle(r, |_| ctx2.toast("Binding deleted")),
+                );
             });
             row.add_suffix(&edit);
             row.add_suffix(&remove);
             list.add(&row);
         }
         column.append(&list);
-        column.append(&self.connector_group(state, &["op-service-account"], "1Password service account"));
+        column.append(&self.connector_group(state, &["onepassword"], "1Password service account"));
         column
     }
 
     fn hosts(self: &Rc<Self>, state: &AppState) -> gtk::Box {
         let column = self.page_column("Hosts");
         column.append(&admin_note(&self.ctx));
-        let list = group("Hosts", "Agents run on the local machine or on a host reached over SSH.");
+        let list = group(
+            "Hosts",
+            "Agents run on the local machine or on a host reached over SSH.",
+        );
         let add = gtk::Button::with_label("Add host...");
         add.set_valign(gtk::Align::Center);
         let (ctx, root) = (self.ctx.clone(), self.root.clone());
@@ -664,8 +816,16 @@ impl SettingsView {
         for host in &state.hosts {
             let row = adw::ActionRow::new();
             row.set_title(&escape(&host.name));
-            let target = if host.name == LOCAL_HOST { "This machine".to_string() } else { host.ssh_target.clone() };
-            let version = host.daemon_version.as_ref().map(|v| format!(" - Core {v}")).unwrap_or_default();
+            let target = if host.name == LOCAL_HOST {
+                "This machine".to_string()
+            } else {
+                host.ssh_target.clone()
+            };
+            let version = host
+                .daemon_version
+                .as_ref()
+                .map(|v| format!(" - Core {v}"))
+                .unwrap_or_default();
             row.set_subtitle(&escape(&format!("{target}{version}")));
             let css = match host.status {
                 HostStatus::Connected => "state-review",
@@ -681,7 +841,11 @@ impl SettingsView {
                 let (ctx, name) = (self.ctx.clone(), host.name.clone());
                 remove.connect_clicked(move |_| {
                     let ctx2 = ctx.clone();
-                    ctx.call_admin::<Value>(method::HOSTS_REMOVE, json!({"name": name}), move |r| ctx2.handle(r, |_| ctx2.toast("Host removed")));
+                    ctx.call_admin::<Value>(
+                        method::HOSTS_REMOVE,
+                        json!({"name": name}),
+                        move |r| ctx2.handle(r, |_| ctx2.toast("Host removed")),
+                    );
                 });
                 row.add_suffix(&remove);
             }
@@ -697,11 +861,30 @@ impl SettingsView {
             return column;
         }
         let f = state.settings.clone().unwrap_or_default().finish_defaults;
-        let steps = group("When an agent finishes", "Each step can still be changed when you finish an agent.");
-        let pr = switch_row("Open a draft pull request", "Linked to the source item", f.open_draft_pr);
-        let comment = switch_row("Comment back on the source", "Summary and PR link, tagged as via Switchyard", f.comment_back);
-        let remove = switch_row("Remove the worktree", "Once the work is pushed", f.remove_worktree);
-        let obsidian = switch_row("Export to Obsidian", "Plan, decisions and summary", f.export_to_obsidian);
+        let steps = group(
+            "When an agent finishes",
+            "Each step can still be changed when you finish an agent.",
+        );
+        let pr = switch_row(
+            "Open a draft pull request",
+            "Linked to the source item",
+            f.open_draft_pr,
+        );
+        let comment = switch_row(
+            "Comment back on the source",
+            "Summary and PR link, tagged as via Switchyard",
+            f.comment_back,
+        );
+        let remove = switch_row(
+            "Remove the worktree",
+            "Once the work is pushed",
+            f.remove_worktree,
+        );
+        let obsidian = switch_row(
+            "Export to Obsidian",
+            "Plan, decisions and summary",
+            f.export_to_obsidian,
+        );
         for row in [&pr, &comment, &remove, &obsidian] {
             steps.add(row);
         }
@@ -731,7 +914,9 @@ impl SettingsView {
         add_folder_button(&dir, &self.root);
         export.add(&dir);
         column.append(&export);
-        self.save_settings_bar(&column, move |s| s.obsidian_export_dir = dir.text().trim().to_string());
+        self.save_settings_bar(&column, move |s| {
+            s.obsidian_export_dir = dir.text().trim().to_string()
+        });
         column
     }
 }
@@ -749,15 +934,32 @@ fn repo_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, existing: Option<&RepoConfig>) 
     let policies = policy_choices(&state);
     let content = pref_page_box();
     let g = group("", "");
-    let path = entry_row("Repository path", existing.map(|r| r.path.as_str()).unwrap_or(""));
+    let path = entry_row(
+        "Repository path",
+        existing.map(|r| r.path.as_str()).unwrap_or(""),
+    );
     add_folder_button(&path, parent);
-    let base = entry_row("Default base branch", existing.map(|r| r.default_base_branch.as_str()).unwrap_or("main"));
-    let agent = combo_row("Default agent", &AGENTS.map(agent_kind_label), existing.map(|r| agent_index(r.default_agent)).unwrap_or(0));
+    let base = entry_row(
+        "Default base branch",
+        existing
+            .map(|r| r.default_base_branch.as_str())
+            .unwrap_or("main"),
+    );
+    let agent = combo_row(
+        "Default agent",
+        &AGENTS.map(agent_kind_label),
+        existing.map(|r| agent_index(r.default_agent)).unwrap_or(0),
+    );
     let policy = combo_row("Default policy", &refs(&policies), 0);
     if let Some(r) = existing {
         select_by_string(&policy, &r.default_policy);
     }
-    let root = entry_row("Worktree folder", existing.map(|r| r.worktree_root.as_str()).unwrap_or("~/switchyard/worktrees"));
+    let root = entry_row(
+        "Worktree folder",
+        existing
+            .map(|r| r.worktree_root.as_str())
+            .unwrap_or("~/switchyard/worktrees"),
+    );
     add_folder_button(&root, parent);
     for row in [&path as &dyn AsRef<gtk::Widget>, &base, &root] {
         g.add(row.as_ref());
@@ -798,31 +1000,72 @@ fn repo_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, existing: Option<&RepoConfig>) 
     dialog.dialog.present(Some(parent));
 }
 
-const KINDS: [CredentialKind; 5] = [
+const KINDS: [CredentialKind; 6] = [
     CredentialKind::AwsRole,
     CredentialKind::OnePassword,
     CredentialKind::Keychain,
     CredentialKind::Kwallet,
+    CredentialKind::SecretService,
     CredentialKind::Env,
 ];
 
 fn binding_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, existing: Option<&CredentialBinding>) {
     let content = pref_page_box();
-    let g = group("", "A reference such as a role ARN or an op:// path. Never paste a secret here.");
+    let g = group(
+        "",
+        "A reference such as a role ARN or an op:// path. Never paste a secret here.",
+    );
     let name = entry_row("Name", existing.map(|b| b.name.as_str()).unwrap_or(""));
     let kind_names = KINDS.map(credential_kind_label);
-    let kind = combo_row("Kind", &kind_names, existing.and_then(|b| KINDS.iter().position(|k| *k == b.kind)).unwrap_or(0) as u32);
-    let reference = entry_row("Reference", existing.map(|b| b.reference.as_str()).unwrap_or(""));
-    let ttl = spin_row("Lifetime", "Seconds", 60.0, 43_200.0, 60.0, existing.map(|b| b.ttl_seconds as f64).unwrap_or(900.0));
+    let kind = combo_row(
+        "Kind",
+        &kind_names,
+        existing
+            .and_then(|b| KINDS.iter().position(|k| *k == b.kind))
+            .unwrap_or(0) as u32,
+    );
+    let reference = entry_row(
+        "Reference",
+        existing.map(|b| b.reference.as_str()).unwrap_or(""),
+    );
+    let ttl = spin_row(
+        "Lifetime",
+        "Seconds",
+        60.0,
+        43_200.0,
+        60.0,
+        existing.map(|b| b.ttl_seconds as f64).unwrap_or(900.0),
+    );
     let visibility = combo_row(
         "Visible to the agent as",
         &["Helper only", "Environment variable"],
-        existing.map(|b| (b.visibility == CredentialVisibility::EnvVisible) as u32).unwrap_or(0),
+        existing
+            .map(|b| (b.visibility == CredentialVisibility::EnvVisible) as u32)
+            .unwrap_or(0),
     );
-    let env_var = entry_row("Environment variable name", existing.and_then(|b| b.env_var.as_deref()).unwrap_or(""));
-    let source_profile = entry_row("AWS source profile (AWS roles)", existing.and_then(|b| b.aws_source_profile.as_deref()).unwrap_or(""));
-    let region = entry_row("AWS region (AWS roles)", existing.and_then(|b| b.aws_region.as_deref()).unwrap_or(""));
-    for row in [&name as &dyn AsRef<gtk::Widget>, &kind, &reference, &visibility, &env_var, &source_profile, &region] {
+    let env_var = entry_row(
+        "Environment variable name",
+        existing.and_then(|b| b.env_var.as_deref()).unwrap_or(""),
+    );
+    let source_profile = entry_row(
+        "AWS source profile (AWS roles)",
+        existing
+            .and_then(|b| b.aws_source_profile.as_deref())
+            .unwrap_or(""),
+    );
+    let region = entry_row(
+        "AWS region (AWS roles)",
+        existing.and_then(|b| b.aws_region.as_deref()).unwrap_or(""),
+    );
+    for row in [
+        &name as &dyn AsRef<gtk::Widget>,
+        &kind,
+        &reference,
+        &visibility,
+        &env_var,
+        &source_profile,
+        &region,
+    ] {
         g.add(row.as_ref());
     }
     g.add(&ttl);
@@ -842,10 +1085,14 @@ fn binding_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, existing: Option<&Credential
         };
         let binding = CredentialBinding {
             name: name.text().trim().to_string(),
-            kind: KINDS[kind.selected() as usize % 5],
+            kind: KINDS[kind.selected() as usize % 6],
             reference: reference.text().trim().to_string(),
             ttl_seconds: ttl.value() as u32,
-            visibility: if visibility.selected() == 1 { CredentialVisibility::EnvVisible } else { CredentialVisibility::HelperOnly },
+            visibility: if visibility.selected() == 1 {
+                CredentialVisibility::EnvVisible
+            } else {
+                CredentialVisibility::HelperOnly
+            },
             env_var: optional(&env_var),
             aws_source_profile: optional(&source_profile),
             aws_region: optional(&region),
@@ -857,18 +1104,22 @@ fn binding_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, existing: Option<&Credential
         }
         button.set_sensitive(false);
         let (dlg, error, button) = (dlg.clone(), error.clone(), button.clone());
-        ctx.call_admin::<CredentialBinding>(method::CREDENTIALS_SAVE, json!({"binding": binding}), move |r| {
-            button.set_sensitive(true);
-            match r {
-                Ok(_) => {
-                    dlg.close();
+        ctx.call_admin::<CredentialBinding>(
+            method::CREDENTIALS_SAVE,
+            json!({"binding": binding}),
+            move |r| {
+                button.set_sensitive(true);
+                match r {
+                    Ok(_) => {
+                        dlg.close();
+                    }
+                    Err(e) => {
+                        error.set_text(&e.user_message());
+                        error.set_visible(true);
+                    }
                 }
-                Err(e) => {
-                    error.set_text(&e.user_message());
-                    error.set_visible(true);
-                }
-            }
-        });
+            },
+        );
     });
     dialog.dialog.present(Some(parent));
 }
@@ -884,7 +1135,10 @@ fn host_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
     let dialog = form_dialog("Add host", "Add host", &content, 460, 360);
     let (dlg, error, ctx) = (dialog.dialog.clone(), dialog.error.clone(), ctx.clone());
     dialog.primary.connect_clicked(move |button| {
-        let (n, t) = (name.text().trim().to_string(), target.text().trim().to_string());
+        let (n, t) = (
+            name.text().trim().to_string(),
+            target.text().trim().to_string(),
+        );
         if let Err(message) = validate_host(&n, &t) {
             error.set_text(&message);
             error.set_visible(true);
@@ -892,18 +1146,22 @@ fn host_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
         }
         button.set_sensitive(false);
         let (dlg, error, button) = (dlg.clone(), error.clone(), button.clone());
-        ctx.call_admin::<Host>(method::HOSTS_ADD, json!({"name": n, "ssh_target": t}), move |r| {
-            button.set_sensitive(true);
-            match r {
-                Ok(_) => {
-                    dlg.close();
+        ctx.call_admin::<Host>(
+            method::HOSTS_ADD,
+            json!({"name": n, "ssh_target": t}),
+            move |r| {
+                button.set_sensitive(true);
+                match r {
+                    Ok(_) => {
+                        dlg.close();
+                    }
+                    Err(e) => {
+                        error.set_text(&e.user_message());
+                        error.set_visible(true);
+                    }
                 }
-                Err(e) => {
-                    error.set_text(&e.user_message());
-                    error.set_visible(true);
-                }
-            }
-        });
+            },
+        );
     });
     dialog.dialog.present(Some(parent));
 }

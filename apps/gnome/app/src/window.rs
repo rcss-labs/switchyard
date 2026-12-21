@@ -4,6 +4,7 @@ use crate::agent::AgentView;
 use crate::ctx::*;
 use crate::dialogs;
 use crate::disconnected::DisconnectedView;
+use crate::extensions::ExtensionsView;
 use crate::inbox::InboxView;
 use crate::settings::SettingsView;
 use crate::sidebar::{Selection, Sidebar};
@@ -14,6 +15,7 @@ use adw::prelude::*;
 use app_core::controller::{Change, Controller};
 use app_core::state::{AppState, Connection};
 use app_core::viewmodel::*;
+use app_core::viewstate::{self, SavedSelection, ViewState};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -30,6 +32,8 @@ pub struct MainWindow {
     window_title: adw::WindowTitle,
     actions_slot: gtk::Box,
     inbox: Rc<InboxView>,
+    extensions: Rc<ExtensionsView>,
+    sidebar_page: adw::NavigationPage,
     agent: Rc<AgentView>,
     settings: Rc<SettingsView>,
     disconnected: Rc<DisconnectedView>,
@@ -43,13 +47,22 @@ impl MainWindow {
     pub fn new(app: &adw::Application, controller: Controller) -> Rc<MainWindow> {
         let (command_tx, command_rx) = async_channel::unbounded::<UiCommand>();
         let toasts = adw::ToastOverlay::new();
-        let ctx = Rc::new(Ctx::new(controller.clone(), command_tx, toasts.clone()));
+        let view_path = viewstate::default_path();
+        let saved = ViewState::load(&view_path);
+        let ctx = Rc::new(Ctx::new(
+            controller.clone(),
+            command_tx,
+            toasts.clone(),
+            saved.clone(),
+            view_path,
+        ));
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Switchyard")
-            .default_width(1360)
-            .default_height(860)
+            .default_width(saved.window_width.unwrap_or(1360).max(360))
+            .default_height(saved.window_height.unwrap_or(860).max(400))
+            .maximized(saved.window_maximized)
             .build();
         window.set_size_request(360, 400);
 
@@ -64,7 +77,9 @@ impl MainWindow {
         new_agent.set_child(Some(&new_content));
         new_agent.add_css_class("suggested-action");
         new_agent.set_action_name(Some("app.new-agent"));
-        new_agent.set_tooltip_text(Some("Start an agent with no ticket behind it (Ctrl+Shift+N)"));
+        new_agent.set_tooltip_text(Some(
+            "Start an agent with no ticket behind it (Ctrl+Shift+N)",
+        ));
         sidebar_header.pack_start(&new_agent);
         let primary_menu = gtk::MenuButton::new();
         primary_menu.set_icon_name("open-menu-symbolic");
@@ -84,16 +99,21 @@ impl MainWindow {
         // Content
         let terminals = Terminals::new(ctx.clone());
         let inbox = InboxView::new(ctx.clone());
+        let extensions = ExtensionsView::new(ctx.clone());
         let agent = AgentView::new(ctx.clone(), terminals);
         let settings = SettingsView::new(ctx.clone());
         let disconnected = DisconnectedView::new(controller.socket_path());
 
         let stack = gtk::Stack::new();
         stack.add_named(&disconnected.root, Some("disconnected"));
-        stack.add_named(&spinner_page("Connecting to Switchyard Core"), Some("loading"));
+        stack.add_named(
+            &spinner_page("Connecting to Switchyard Core"),
+            Some("loading"),
+        );
         stack.add_named(&inbox.root, Some("inbox"));
         stack.add_named(&agent.root, Some("agent"));
         stack.add_named(&settings.root, Some("settings"));
+        stack.add_named(&extensions.root, Some("extensions"));
 
         let window_title = adw::WindowTitle::new("Inbox", "");
         let title_stack = gtk::Stack::new();
@@ -114,7 +134,12 @@ impl MainWindow {
         split.set_content(Some(&content_page));
         split.set_min_sidebar_width(250.0);
         split.set_max_sidebar_width(340.0);
-        split.set_sidebar_width_fraction(0.2);
+        let default_width = saved.window_width.unwrap_or(1360).max(360) as f64;
+        let fraction = saved
+            .sidebar_width
+            .map(|w| (w as f64 / default_width).clamp(0.15, 0.4))
+            .unwrap_or(0.2);
+        split.set_sidebar_width_fraction(fraction);
         toasts.set_child(Some(&split));
         window.set_content(Some(&toasts));
 
@@ -138,6 +163,8 @@ impl MainWindow {
             window_title,
             actions_slot,
             inbox,
+            extensions,
+            sidebar_page,
             agent,
             settings,
             disconnected,
@@ -145,6 +172,16 @@ impl MainWindow {
             tray: RefCell::new(None),
             notice_counter: Cell::new(0),
             hold: RefCell::new(None),
+        });
+
+        // Remember the window and sidebar size. Closing the window only detaches the terminals: the agents run
+        // in tmux under Core and are never touched from here.
+        let weak = Rc::downgrade(&win);
+        win.window.connect_close_request(move |window| {
+            if let Some(win) = weak.upgrade() {
+                win.remember_window(window);
+            }
+            gtk::glib::Propagation::Proceed
         });
 
         // Commands from widgets.
@@ -207,6 +244,7 @@ impl MainWindow {
                 self.select(Selection::Settings(page), None);
                 self.settings.show_page(page);
             }
+            UiCommand::OpenExtensions => self.select(Selection::Extensions, None),
             UiCommand::NewAgent => dialogs::new_agent(&self.ctx, &self.window),
             UiCommand::SendToAgent(item) => dialogs::send_to_agent(&self.ctx, &self.window, &item),
             UiCommand::FocusSearch => {
@@ -217,8 +255,37 @@ impl MainWindow {
         }
     }
 
+    fn remember_window(&self, window: &adw::ApplicationWindow) {
+        let mut view = self.ctx.view.borrow_mut();
+        view.window_maximized = window.is_maximized();
+        if !window.is_maximized() {
+            view.window_width = Some(window.width());
+            view.window_height = Some(window.height());
+        }
+        let width = self.sidebar_page.width();
+        if width > 0 {
+            view.sidebar_width = Some(width);
+        }
+        drop(view);
+        self.ctx.save_view();
+    }
+
+    fn remember_selection(&self, selection: &Selection) {
+        let saved = match selection {
+            Selection::Inbox => SavedSelection::Inbox,
+            Selection::Agent(id) => SavedSelection::Agent { id: id.clone() },
+            Selection::Extensions => SavedSelection::Extensions,
+            Selection::Settings(page) => SavedSelection::Settings {
+                page: page.name().to_string(),
+            },
+        };
+        self.ctx.view.borrow_mut().selection = Some(saved);
+        self.ctx.save_view();
+    }
+
     pub fn select(self: &Rc<Self>, selection: Selection, tab: Option<Tab>) {
         *self.selection.borrow_mut() = selection.clone();
+        self.remember_selection(&selection);
         self.sidebar.set_selection(&selection);
         if let Selection::Agent(id) = &selection {
             let state = self.ctx.controller.snapshot();
@@ -228,12 +295,16 @@ impl MainWindow {
         self.refresh();
     }
 
-    /// Chooses the first screen once the agents are known: an agent waiting on me, else the newest one.
+    /// Where to land after the agents are known: where the person was, or the first agent waiting on me.
     fn initial_selection(&self, state: &AppState) -> Selection {
-        let groups = sidebar_groups(state, "");
-        match groups.first().and_then(|(_, agents)| agents.first()) {
-            Some(agent) => Selection::Agent(agent.id.clone()),
-            None => Selection::Inbox,
+        let saved = self.ctx.view.borrow().selection.clone();
+        match viewstate::resolve_selection(saved.as_ref(), state) {
+            SavedSelection::Inbox => Selection::Inbox,
+            SavedSelection::Agent { id } => Selection::Agent(id),
+            SavedSelection::Extensions => Selection::Extensions,
+            SavedSelection::Settings { page } => {
+                Selection::Settings(SettingsPage::from_name(&page).unwrap_or(SettingsPage::General))
+            }
         }
     }
 
@@ -242,7 +313,9 @@ impl MainWindow {
         let screen = screen.map(str::to_string);
         // Wait for the first load so the default can look at the agents.
         glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
-            let Some(win) = weak.upgrade() else { return glib::ControlFlow::Break };
+            let Some(win) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
             let state = win.ctx.controller.snapshot();
             if !state.loaded_once && state.is_connected() {
                 return glib::ControlFlow::Continue;
@@ -251,6 +324,10 @@ impl MainWindow {
                 Some(spec) => win.apply_screen(spec),
                 None if state.is_connected() => {
                     let selection = win.initial_selection(&state);
+                    win.ctx.view.borrow_mut().prune_tabs(&state);
+                    if let Selection::Settings(page) = &selection {
+                        win.settings.show_page(*page);
+                    }
                     win.select(selection, None);
                 }
                 None => {}
@@ -269,8 +346,21 @@ impl MainWindow {
                 let tab = parts.next().and_then(Tab::from_name);
                 self.select(Selection::Agent(id), tab);
             }
+            Some("extensions") => {
+                self.select(Selection::Extensions, None);
+                if let Some(id) = parts.next() {
+                    self.extensions.select(id);
+                }
+            }
+            Some("install") => {
+                self.select(Selection::Extensions, None);
+                crate::extensions::install_dialog(&self.ctx, &self.extensions.root);
+            }
             Some("settings") => {
-                let page = parts.next().and_then(SettingsPage::from_name).unwrap_or(SettingsPage::General);
+                let page = parts
+                    .next()
+                    .and_then(SettingsPage::from_name)
+                    .unwrap_or(SettingsPage::General);
                 self.handle(UiCommand::OpenSettings(page));
             }
             Some("new-agent") => {
@@ -279,7 +369,9 @@ impl MainWindow {
             }
             Some("send") => {
                 self.select(Selection::Inbox, None);
-                self.handle(UiCommand::SendToAgent(parts.next().unwrap_or_default().to_string()));
+                self.handle(UiCommand::SendToAgent(
+                    parts.next().unwrap_or_default().to_string(),
+                ));
             }
             _ => {}
         }
@@ -314,7 +406,19 @@ impl MainWindow {
         match selection {
             Selection::Inbox => {
                 self.inbox.refresh(&state);
-                self.show_page("inbox", "Inbox", &format!("{} unseen", state.inbox_unseen()));
+                self.show_page(
+                    "inbox",
+                    "Inbox",
+                    &format!("{} unseen", state.inbox_unseen()),
+                );
+            }
+            Selection::Extensions => {
+                self.extensions.refresh(&state);
+                self.show_page(
+                    "extensions",
+                    "Skills & Plugins",
+                    &format!("{} installed", state.extensions.len()),
+                );
             }
             Selection::Settings(page) => {
                 self.settings.refresh(&state);
@@ -342,7 +446,11 @@ impl MainWindow {
             self.window_title.set_title(title);
             self.window_title.set_subtitle(subtitle);
             self.actions_slot.set_visible(false);
-            self.content_page.set_title(if title.is_empty() { "Switchyard" } else { title });
+            self.content_page.set_title(if title.is_empty() {
+                "Switchyard"
+            } else {
+                title
+            });
         }
     }
 
@@ -386,7 +494,9 @@ impl MainWindow {
     pub fn handle_tray(self: &Rc<Self>, command: TrayCommand) {
         match command {
             TrayCommand::ShowWindow => self.window.present(),
-            TrayCommand::OpenAgent(id) => self.handle(UiCommand::OpenAgent(id, Some(Tab::Approvals))),
+            TrayCommand::OpenAgent(id) => {
+                self.handle(UiCommand::OpenAgent(id, Some(Tab::Approvals)))
+            }
             TrayCommand::Decide(id, decision) => dialogs::decide(&self.ctx, &id, decision, None),
             TrayCommand::Quit => self.app.quit(),
         }

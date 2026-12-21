@@ -42,7 +42,12 @@ pub fn rig(data: FakeData) -> Rig {
         allow: std::sync::atomic::AtomicBool::new(true),
     });
     controller.set_admin_gate(gate.clone());
-    Rig { dir, core, controller, gate }
+    Rig {
+        dir,
+        core,
+        controller,
+        gate,
+    }
 }
 
 pub fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
@@ -68,7 +73,11 @@ pub fn connected(c: &Controller) -> bool {
 pub fn start_and_load(rig: &Rig) {
     rig.controller.start();
     wait_for_state(&rig.controller, "initial load", |s| {
-        s.is_connected() && s.loaded_once && s.settings.is_some() && s.usage.is_some() && s.hosts.len() > 0
+        s.is_connected()
+            && s.loaded_once
+            && s.settings.is_some()
+            && s.usage.is_some()
+            && !s.hosts.is_empty()
     });
 }
 
@@ -88,5 +97,6 @@ pub fn blocking<T: Send + 'static>(
     start(Box::new(move |r| {
         let _ = tx.send(r);
     }));
-    rx.recv_timeout(Duration::from_secs(5)).expect("call finished")
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("call finished")
 }

@@ -28,7 +28,9 @@ impl AdminGate for PolkitGate {
 async fn check_authorization() -> Result<(), String> {
     let connection = gio::bus_get_future(gio::BusType::System)
         .await
-        .map_err(|_| "Admin unlock needs polkit, and the system bus is not reachable.".to_string())?;
+        .map_err(|_| {
+            "Admin unlock needs polkit, and the system bus is not reachable.".to_string()
+        })?;
     let name = connection
         .unique_name()
         .ok_or_else(|| "No D-Bus name for this application.".to_string())?
@@ -65,7 +67,10 @@ async fn check_authorization() -> Result<(), String> {
     if authorized {
         Ok(())
     } else {
-        let dismissed = result.child_value(2).get::<HashMap<String, String>>().and_then(|m| m.get("polkit.dismissed").cloned());
+        let dismissed = result
+            .child_value(2)
+            .get::<HashMap<String, String>>()
+            .and_then(|m| m.get("polkit.dismissed").cloned());
         Err(if dismissed.is_some() {
             "Admin unlock was cancelled.".to_string()
         } else {

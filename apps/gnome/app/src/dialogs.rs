@@ -77,17 +77,27 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     let hosts = host_names(&state);
 
     let content = pref_page_box();
-    let basics = group("", "A blank agent starts at a terminal with no ticket behind it.");
+    let basics = group(
+        "",
+        "A blank agent starts at a terminal with no ticket behind it.",
+    );
     let name = entry_row("Name (default: Untitled agent)", "");
     basics.add(&name);
     let workspace = combo_row(
         "Workspace",
-        &["Repo and worktree", "Existing folder", "Empty scratch folder"],
+        &[
+            "Repo and worktree",
+            "Existing folder",
+            "Empty scratch folder",
+        ],
         0,
     );
     basics.add(&workspace);
 
-    let repo = entry_row("Repository path", state.repos.first().map(|r| r.path.as_str()).unwrap_or(""));
+    let repo = entry_row(
+        "Repository path",
+        state.repos.first().map(|r| r.path.as_str()).unwrap_or(""),
+    );
     add_folder_button(&repo, parent);
     let picker = repo_picker(&state, &repo);
     let branch = entry_row("Branch (default: scratch/<date>-<n>)", "");
@@ -98,7 +108,9 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     warning.add_css_class("warning");
     warning.set_margin_start(12);
     warning.set_margin_end(12);
-    let scratch_hint = dim_label("A new folder under the scratch root, with git initialised so the Diff tab works.");
+    let scratch_hint = dim_label(
+        "A new folder under the scratch root, with git initialised so the Diff tab works.",
+    );
     scratch_hint.set_wrap(true);
     scratch_hint.set_margin_start(12);
     scratch_hint.set_margin_end(12);
@@ -113,7 +125,14 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     content.append(&scratch_hint);
 
     let setup = group("Agent", "");
-    let agent = combo_row("Agent", &agent_names(), AGENT_CHOICES.iter().position(|a| *a == defaults.agent).unwrap_or(0) as u32);
+    let agent = combo_row(
+        "Agent",
+        &agent_names(),
+        AGENT_CHOICES
+            .iter()
+            .position(|a| *a == defaults.agent)
+            .unwrap_or(0) as u32,
+    );
     let policy = combo_row("Policy", &refs(&policies), 0);
     select_by_string(&policy, &defaults.policy);
     let host = combo_row("Host", &refs(&hosts), 0);
@@ -122,12 +141,16 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     setup.add(&host);
     content.append(&setup);
 
-    let prompt_group = group("First prompt", "Optional. Empty means the agent starts at a blank terminal.");
+    let prompt_group = group(
+        "First prompt",
+        "Optional. Empty means the agent starts at a blank terminal.",
+    );
     let (prompt, prompt_frame) = text_view(80);
     prompt_group.add(&prompt_frame);
     let plan_first = adw::SwitchRow::new();
     plan_first.set_title("Plan first");
-    plan_first.set_subtitle("Ask for a plan and wait for approval. Skipped without a first prompt.");
+    plan_first
+        .set_subtitle("Ask for a plan and wait for approval. Skipped without a first prompt.");
     plan_first.set_active(defaults.plan_first);
     prompt_group.add(&plan_first);
     content.append(&prompt_group);
@@ -179,8 +202,14 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
                 base_branch: String::new(),
                 folder_path: folder.text().to_string(),
                 agent: AGENT_CHOICES[agent.selected() as usize % 2],
-                policy: policies.get(policy.selected() as usize).cloned().unwrap_or_default(),
-                host: hosts.get(host.selected() as usize).cloned().unwrap_or_else(|| LOCAL_HOST.into()),
+                policy: policies
+                    .get(policy.selected() as usize)
+                    .cloned()
+                    .unwrap_or_default(),
+                host: hosts
+                    .get(host.selected() as usize)
+                    .cloned()
+                    .unwrap_or_else(|| LOCAL_HOST.into()),
                 first_prompt: text_of(&prompt),
                 plan_first: plan_first.is_active(),
             };
@@ -194,7 +223,8 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
             };
             error.set_visible(false);
             button.set_sensitive(false);
-            let (dlg, error, button, ctx2) = (dlg.clone(), error.clone(), button.clone(), ctx.clone());
+            let (dlg, error, button, ctx2) =
+                (dlg.clone(), error.clone(), button.clone(), ctx.clone());
             ctx.call::<Session>(
                 method::SESSIONS_CREATE,
                 serde_json::to_value(&request).unwrap_or(Value::Null),
@@ -229,7 +259,15 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     let hosts = host_names(&state);
 
     let content = pref_page_box();
-    let target = group("", &format!("{} {}: {}", source_kind_label(item.source), item.external_id, item.title));
+    let target = group(
+        "",
+        &format!(
+            "{} {}: {}",
+            source_kind_label(item.source),
+            item.external_id,
+            item.title
+        ),
+    );
     let name = entry_row("Agent name", &form0.name);
     let repo = entry_row("Repository path", &form0.repo_path);
     add_folder_button(&repo, parent);
@@ -244,7 +282,14 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     content.append(&target);
 
     let setup = group("Agent", "");
-    let agent = combo_row("Agent", &agent_names(), AGENT_CHOICES.iter().position(|a| *a == form0.agent).unwrap_or(0) as u32);
+    let agent = combo_row(
+        "Agent",
+        &agent_names(),
+        AGENT_CHOICES
+            .iter()
+            .position(|a| *a == form0.agent)
+            .unwrap_or(0) as u32,
+    );
     let policy = combo_row("Policy", &refs(&policies), 0);
     select_by_string(&policy, &form0.policy);
     let host = combo_row("Host", &refs(&hosts), 0);
@@ -253,7 +298,10 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     setup.add(&host);
     content.append(&setup);
 
-    let preview_group = group("Brief preview", "Core writes the full brief into the worktree.");
+    let preview_group = group(
+        "Brief preview",
+        "Core writes the full brief into the worktree.",
+    );
     let preview = gtk::TextView::new();
     preview.set_editable(false);
     preview.set_cursor_visible(false);
@@ -283,8 +331,14 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
             repo_path: repo.text().to_string(),
             branch: branch.text().to_string(),
             agent: AGENT_CHOICES[agent.selected() as usize % 2],
-            policy: policies.get(policy.selected() as usize).cloned().unwrap_or_default(),
-            host: hosts.get(host.selected() as usize).cloned().unwrap_or_else(|| LOCAL_HOST.into()),
+            policy: policies
+                .get(policy.selected() as usize)
+                .cloned()
+                .unwrap_or_default(),
+            host: hosts
+                .get(host.selected() as usize)
+                .cloned()
+                .unwrap_or_else(|| LOCAL_HOST.into()),
         };
         let request = match form.to_request() {
             Ok(r) => r,
@@ -338,7 +392,12 @@ fn alert(heading: &str, body: &str, confirm: &str, destructive: bool) -> adw::Al
 pub fn finish(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
     let state = ctx.controller.snapshot();
     let defaults = state.settings.clone().unwrap_or_default().finish_defaults;
-    let dialog = alert("Finish this agent?", "Choose what happens to the work. Each step is optional.", "Finish", false);
+    let dialog = alert(
+        "Finish this agent?",
+        "Choose what happens to the work. Each step is optional.",
+        "Finish",
+        false,
+    );
     let list = gtk::ListBox::new();
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
@@ -352,17 +411,40 @@ pub fn finish(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
         list.append(&row);
         row
     };
-    let pr = make("Open a draft pull request", "Linked to the source item", defaults.open_draft_pr, true);
+    let pr = make(
+        "Open a draft pull request",
+        "Linked to the source item",
+        defaults.open_draft_pr,
+        true,
+    );
     let comment = make(
         "Comment back on the source",
-        if has_source { "Summary and PR link, tagged as via Switchyard" } else { "Link a ticket first to enable this" },
+        if has_source {
+            "Summary and PR link, tagged as via Switchyard"
+        } else {
+            "Link a ticket first to enable this"
+        },
         defaults.comment_back,
         has_source,
     );
-    let remove = make("Remove the worktree", "After the work is pushed", defaults.remove_worktree, true);
-    let obsidian = make("Export to Obsidian", "Plan, decisions and summary", defaults.export_to_obsidian, true);
+    let remove = make(
+        "Remove the worktree",
+        "After the work is pushed",
+        defaults.remove_worktree,
+        true,
+    );
+    let obsidian = make(
+        "Export to Obsidian",
+        "Plan, decisions and summary",
+        defaults.export_to_obsidian,
+        true,
+    );
     dialog.set_extra_child(Some(&list));
-    let (ctx, id, parent) = (ctx.clone(), agent.id.clone(), parent.clone().upcast::<gtk::Widget>());
+    let (ctx, id, parent) = (
+        ctx.clone(),
+        agent.id.clone(),
+        parent.clone().upcast::<gtk::Widget>(),
+    );
     let parent2 = parent.clone();
     dialog.choose(&parent, gtk::gio::Cancellable::NONE, move |response| {
         if response != "confirm" {
@@ -384,7 +466,10 @@ pub fn finish(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
                     if r.warnings.is_empty() {
                         ctx2.toast("Agent finished");
                     } else {
-                        ctx2.toast(&format!("Agent finished with warnings: {}", r.warnings.join("; ")));
+                        ctx2.toast(&format!(
+                            "Agent finished with warnings: {}",
+                            r.warnings.join("; ")
+                        ));
                     }
                 });
             },
@@ -407,7 +492,11 @@ pub fn graduate(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) 
     let destination = entry_row("Destination", &graduate_destination(&root, &agent.name));
     list.append(&destination);
     dialog.set_extra_child(Some(&list));
-    let (ctx, id, parent) = (ctx.clone(), agent.id.clone(), parent.clone().upcast::<gtk::Widget>());
+    let (ctx, id, parent) = (
+        ctx.clone(),
+        agent.id.clone(),
+        parent.clone().upcast::<gtk::Widget>(),
+    );
     dialog.choose(&parent, gtk::gio::Cancellable::NONE, move |response| {
         if response != "confirm" {
             return;
@@ -417,7 +506,14 @@ pub fn graduate(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) 
         ctx.call::<Session>(
             method::SESSIONS_GRADUATE,
             json!({"id": id, "destination": (!destination.is_empty()).then_some(destination)}),
-            move |result| ctx2.handle(result, |s| ctx2.toast(&format!("Graduated to {}", s.graduated_to.unwrap_or_default()))),
+            move |result| {
+                ctx2.handle(result, |s| {
+                    ctx2.toast(&format!(
+                        "Graduated to {}",
+                        s.graduated_to.unwrap_or_default()
+                    ))
+                })
+            },
         );
     });
 }
@@ -447,16 +543,33 @@ pub fn discard(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
 /// Attach a ticket to a manual agent, which enables the comment-back step.
 pub fn link_ticket(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
     let state = ctx.controller.snapshot();
-    let items: Vec<_> = state.inbox.iter().filter(|i| !i.dismissed).cloned().collect();
+    let items: Vec<_> = state
+        .inbox
+        .iter()
+        .filter(|i| !i.dismissed)
+        .cloned()
+        .collect();
     if items.is_empty() {
         ctx.toast("The inbox has no items to link yet.");
         return;
     }
     let names: Vec<String> = items
         .iter()
-        .map(|i| format!("{} {}: {}", source_kind_label(i.source), i.external_id, i.title))
+        .map(|i| {
+            format!(
+                "{} {}: {}",
+                source_kind_label(i.source),
+                i.external_id,
+                i.title
+            )
+        })
         .collect();
-    let dialog = alert("Link to ticket", "Choose the inbox item this agent is working on.", "Link", false);
+    let dialog = alert(
+        "Link to ticket",
+        "Choose the inbox item this agent is working on.",
+        "Link",
+        false,
+    );
     let drop = gtk::DropDown::from_strings(&refs(&names));
     drop.set_hexpand(true);
     dialog.set_extra_child(Some(&drop));
@@ -465,7 +578,9 @@ pub fn link_ticket(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Sessio
         if response != "confirm" {
             return;
         }
-        let Some(item) = items.get(drop.selected() as usize) else { return };
+        let Some(item) = items.get(drop.selected() as usize) else {
+            return;
+        };
         let ctx2 = ctx.clone();
         ctx.call::<Session>(
             method::SESSIONS_LINK_SOURCE,
@@ -476,7 +591,12 @@ pub fn link_ticket(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Sessio
 }
 
 pub fn request_changes(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent_id: &str) {
-    let dialog = alert("Request changes to the plan", "Your note goes to the agent, which revises the plan.", "Send", false);
+    let dialog = alert(
+        "Request changes to the plan",
+        "Your note goes to the agent, which revises the plan.",
+        "Send",
+        false,
+    );
     let (view, frame) = text_view(90);
     dialog.set_extra_child(Some(&frame));
     let (ctx, id) = (ctx.clone(), agent_id.to_string());
@@ -499,7 +619,12 @@ pub fn request_changes(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent_id: 
 }
 
 pub fn deny(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, approval_id: &str) {
-    let dialog = alert("Deny this action?", "An optional note is sent back to the agent.", "Deny", true);
+    let dialog = alert(
+        "Deny this action?",
+        "An optional note is sent back to the agent.",
+        "Deny",
+        true,
+    );
     let note = gtk::Entry::new();
     note.set_placeholder_text(Some("Note for the agent (optional)"));
     note.set_activates_default(true);
@@ -510,7 +635,12 @@ pub fn deny(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, approval_id: &str) {
             return;
         }
         let text = note.text().trim().to_string();
-        decide(&ctx, &id, ApprovalDecision::Deny, (!text.is_empty()).then_some(text));
+        decide(
+            &ctx,
+            &id,
+            ApprovalDecision::Deny,
+            (!text.is_empty()).then_some(text),
+        );
     });
 }
 
