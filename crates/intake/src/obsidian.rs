@@ -4,13 +4,18 @@ use crate::error::IntakeError;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use switchyard_proto::model::{AgentKind, Note, NoteKind, Session};
+use switchyard_proto::model::{AgentKind, Note, NoteKind, Session, SourceItem};
 
 const MAX_NAME_CHARS: usize = 80;
 
 /// Writes `<dir>/<YYYY-MM-DD> <name>.md` and returns the path. An existing file
 /// is never overwritten; a numeric suffix is added instead.
-pub fn export(dir: &Path, session: &Session, notes: &[Note]) -> Result<PathBuf, IntakeError> {
+pub fn export(
+    dir: &Path,
+    session: &Session,
+    notes: &[Note],
+    source: Option<&SourceItem>,
+) -> Result<PathBuf, IntakeError> {
     if dir.as_os_str().is_empty() {
         return Err(IntakeError::Config(
             "obsidian export directory is not set".into(),
@@ -22,7 +27,7 @@ pub fn export(dir: &Path, session: &Session, notes: &[Note]) -> Result<PathBuf, 
         session.created_at.format("%Y-%m-%d"),
         sanitize_file_name(&session.name)
     );
-    let content = render(session, notes);
+    let content = render(session, notes, source);
     for n in 1..1000 {
         let file_name = if n == 1 {
             format!("{stem}.md")
@@ -74,7 +79,7 @@ fn yaml(value: &str) -> String {
     serde_json::Value::String(value.to_string()).to_string()
 }
 
-fn render(session: &Session, notes: &[Note]) -> String {
+fn render(session: &Session, notes: &[Note], source: Option<&SourceItem>) -> String {
     let agent = match session.agent {
         AgentKind::Claude => "claude",
         AgentKind::Codex => "codex",
@@ -85,7 +90,13 @@ fn render(session: &Session, notes: &[Note]) -> String {
             out.push_str(&format!("{key}: {}\n", yaml(value)));
         }
     };
-    field("source", session.source_item_id.as_deref());
+    field(
+        "source",
+        source
+            .map(|s| s.url.as_str())
+            .filter(|url| !url.is_empty())
+            .or(session.source_item_id.as_deref()),
+    );
     field("repo", session.repo_path.as_deref());
     field("branch", session.branch.as_deref());
     field("pr", session.pr_url.as_deref());
@@ -96,6 +107,13 @@ fn render(session: &Session, notes: &[Note]) -> String {
         session.created_at.to_rfc3339()
     ));
     out.push_str(&format!("# {}\n", sanitize_heading(&session.name)));
+    if let Some(item) = source.filter(|s| !s.url.is_empty()) {
+        out.push_str(&format!(
+            "\nSource: [{}]({})\n",
+            link_text(&item.title),
+            item.url.replace([' ', ')', '(', '\n', '\r'], "")
+        ));
+    }
 
     for (kind, heading) in [
         (NoteKind::Plan, "Plan"),
@@ -112,6 +130,20 @@ fn render(session: &Session, notes: &[Note]) -> String {
         }
     }
     out
+}
+
+/// Link text on one line with markdown brackets neutralised.
+fn link_text(title: &str) -> String {
+    let line = title
+        .split(['\r', '\n'])
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(['[', ']'], "");
+    if line.trim().is_empty() {
+        "source".into()
+    } else {
+        line.trim().to_string()
+    }
 }
 
 fn sanitize_heading(name: &str) -> String {
@@ -176,6 +208,7 @@ mod tests {
                 note(NoteKind::Summary, "all done"),
                 note(NoteKind::Plan, "step 1"),
             ],
+            None,
         )
         .unwrap();
         assert_eq!(path.file_name().unwrap(), "2026-03-04 Migrate DB.md");
@@ -186,9 +219,41 @@ mod tests {
     }
 
     #[test]
+    fn source_item_url_goes_in_frontmatter_and_body_links_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let item = SourceItem {
+            id: "jira:DO-4631".into(),
+            source: switchyard_proto::model::SourceKind::Jira,
+            external_id: "DO-4631".into(),
+            url: "https://example.atlassian.net/browse/DO-4631".into(),
+            title: "Move [dev] Mongo\nto DocDB".into(),
+            body: String::new(),
+            status: "To Do".into(),
+            seen: true,
+            dismissed: false,
+            changes: vec![],
+            session_id: None,
+            updated_at: Utc::now(),
+        };
+        let path = export(dir.path(), &session("x"), &[], Some(&item)).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains("source: \"https://example.atlassian.net/browse/DO-4631\"\n"));
+        let (_, body) = text.split_once("\n---\n\n").unwrap();
+        assert!(
+            body.contains("](https://example.atlassian.net/browse/DO-4631)"),
+            "{body}"
+        );
+        let link_line = body.lines().find(|l| l.contains("](https://")).unwrap();
+        assert!(
+            !link_line.contains("[dev]"),
+            "title brackets must be neutralised"
+        );
+    }
+
+    #[test]
     fn hostile_name_cannot_escape_the_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let path = export(dir.path(), &session("../../etc/passwd\n[[x]]"), &[]).unwrap();
+        let path = export(dir.path(), &session("../../etc/passwd\n[[x]]"), &[], None).unwrap();
         assert_eq!(path.parent().unwrap(), dir.path());
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         assert!(
@@ -200,8 +265,20 @@ mod tests {
     #[test]
     fn never_overwrites_an_existing_export() {
         let dir = tempfile::tempdir().unwrap();
-        let first = export(dir.path(), &session("Same"), &[note(NoteKind::Plan, "one")]).unwrap();
-        let second = export(dir.path(), &session("Same"), &[note(NoteKind::Plan, "two")]).unwrap();
+        let first = export(
+            dir.path(),
+            &session("Same"),
+            &[note(NoteKind::Plan, "one")],
+            None,
+        )
+        .unwrap();
+        let second = export(
+            dir.path(),
+            &session("Same"),
+            &[note(NoteKind::Plan, "two")],
+            None,
+        )
+        .unwrap();
         assert_ne!(first, second);
         assert!(second
             .file_name()
@@ -216,7 +293,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut s = session("x");
         s.branch = Some("a\"\n---\nevil: true".into());
-        let path = export(dir.path(), &s, &[]).unwrap();
+        let path = export(dir.path(), &s, &[], None).unwrap();
         let text = std::fs::read_to_string(path).unwrap();
         let front = text.split("\n---\n").next().unwrap();
         assert!(!front.contains("\nevil: true"));

@@ -115,6 +115,17 @@ impl GithubSource {
                 .into_iter()
                 .flatten()
                 .any(|run| matches!(run["conclusion"].as_str(), Some("failure" | "timed_out")));
+            if !failing {
+                // Legacy commit statuses (external CI) are not check runs.
+                let combined = self
+                    .get(&format!(
+                        "{}/repos/{repo}/commits/{sha}/status",
+                        self.api_base
+                    ))
+                    .await?
+                    .parse_json(SERVICE)?;
+                failing = matches!(combined["state"].as_str(), Some("failure" | "error"));
+            }
         }
         if !failing && review_comments == 0 {
             return Ok(None);
@@ -323,6 +334,7 @@ mod tests {
                 &json!({"items": [
                     issue("o/r", 10, "failing", json!({})),
                     issue("o/r", 11, "green", json!({})),
+                    issue("o/r", 12, "legacy status only", json!({})),
                 ]}),
             )
         } else if url.ends_with("/pulls/10") {
@@ -334,6 +346,17 @@ mod tests {
             HttpResponse::json(
                 200,
                 &json!({"review_comments": 0, "head": {"sha": "def456"}}),
+            )
+        } else if url.contains("/commits/abc123/status") || url.contains("/commits/def456/status") {
+            HttpResponse::json(200, &json!({"state": "success"}))
+        } else if url.contains("/commits/feed01/status") {
+            HttpResponse::json(200, &json!({"state": "failure"}))
+        } else if url.contains("/commits/feed01/check-runs") {
+            HttpResponse::json(200, &json!({"check_runs": [{"conclusion": "success"}]}))
+        } else if url.ends_with("/pulls/12") {
+            HttpResponse::json(
+                200,
+                &json!({"review_comments": 0, "head": {"sha": "feed01"}}),
             )
         } else if url.contains("/commits/abc123/check-runs") {
             HttpResponse::json(
@@ -364,11 +387,12 @@ mod tests {
         let fake = Arc::new(FakeHttp::new(router));
         let items = source(fake.clone()).poll().await.unwrap();
         let ids: Vec<_> = items.iter().map(|i| i.external_id.as_str()).collect();
-        assert_eq!(ids, ["o/r#1", "o/r#2", "o/r#10", "o/r#20"]);
+        assert_eq!(ids, ["o/r#1", "o/r#2", "o/r#10", "o/r#12", "o/r#20"]);
         assert_eq!(items[0].status, "review requested");
         assert_eq!(items[2].status, "checks failing, 2 review comments");
-        assert_eq!(items[3].status, "assigned");
-        assert_eq!(items[3].id, "github:o/r#20");
+        assert_eq!(items[3].status, "checks failing");
+        assert_eq!(items[4].status, "assigned");
+        assert_eq!(items[4].id, "github:o/r#20");
     }
 
     #[tokio::test]
