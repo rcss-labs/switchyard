@@ -77,7 +77,8 @@ impl CoreConfig {
             user,
             agent_socket_dir: agent_socket_dir(),
             secret_timeout: std::time::Duration::from_secs(20),
-            prompt_wait: Duration::from_secs(5),
+            // Another PreToolUse hook of the owner can delay the dialog by 15 s or more.
+            prompt_wait: Duration::from_secs(45),
             once_retry_ttl: Duration::from_secs(600),
             monitor_interval: Duration::from_secs(2),
             usage_interval: Duration::from_secs(60),

@@ -229,8 +229,15 @@ impl Engine {
         let prompts_on_screen = session.agent == AgentKind::Claude;
         match event.event.as_str() {
             "PostToolUse" => self.resolve_after_tool(&session, &event.payload),
-            "Stop" | "UserPromptSubmit" if prompts_on_screen => {
+            "Stop" if prompts_on_screen => {
                 self.resolve_pending(&session.id, ApprovalDecision::Deny)
+            }
+            // Typing while a question is open queues the message and fires this event with the
+            // dialog still up: only when the dialog is gone from the screen was it dismissed.
+            "UserPromptSubmit" if prompts_on_screen => {
+                if !self.dialog_on_screen(&session).await {
+                    self.resolve_pending(&session.id, ApprovalDecision::Deny)
+                }
             }
             _ => {}
         }
@@ -240,6 +247,20 @@ impl Engine {
             self.refresh_session(&session.id).await;
         }
         empty()
+    }
+
+    /// Is a permission dialog still showing? Unknown (the screen cannot be read) counts as yes.
+    async fn dialog_on_screen(&self, session: &Session) -> bool {
+        let Ok(ws) = self.workspace(&session.host) else {
+            return true;
+        };
+        match ws
+            .tmux_check_prompt(&session.tmux_target, ApprovalDecision::Deny, None)
+            .await
+        {
+            Ok(switchyard_runner::ops::Answered::NoPrompt) => false,
+            _ => true,
+        }
     }
 
     fn resolve_after_tool(&self, session: &Session, payload: &serde_json::Value) {

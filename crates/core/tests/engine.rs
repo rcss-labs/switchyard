@@ -288,6 +288,8 @@ impl Rig {
 
     async fn show_prompt(&self, s: &Value, command: &str) {
         let name = Rig::tmux_name(s);
+        // Like a person: wait until the agent (past its trust dialog) is ready for input.
+        assert!(self.screen_has(&name, "agent ready").await);
         self.tmux
             .send_text(&name, &format!("prompt {command}"))
             .unwrap();
@@ -1127,6 +1129,7 @@ async fn an_agent_that_exits_cleanly_is_done_and_one_that_crashes_is_failed() {
     let s = rig.scratch(json!({})).await;
     let id = s["id"].as_str().unwrap().to_string();
     let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
     rig.tmux.send_text(&name, "exit").unwrap();
     rig.tmux.send_key(&name, Key::Enter).unwrap();
     rig.wait_state(&id, "done").await;
@@ -1423,6 +1426,7 @@ async fn the_plan_gate_stays_closed_until_the_plan_is_approved() {
     );
     // Typing into the terminal does not open it.
     let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
     rig.tmux.send_text(&name, "approved, go ahead").unwrap();
     rig.tmux.send_key(&name, Key::Enter).unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -2143,4 +2147,102 @@ async fn a_worktree_agent_that_ran_must_be_finished_not_discarded() {
             .contains("finish"),
         "{reply}"
     );
+}
+
+#[tokio::test]
+async fn a_new_agent_gets_its_trust_dialog_answered_for_exactly_its_own_folder() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    assert_eq!(Rig::file(&s, "trust-keys.log").trim(), "2");
+    assert!(Rig::file(&s, "trust-asked")
+        .trim()
+        .ends_with(s["path"].as_str().unwrap().trim_start_matches("/private")));
+}
+
+#[tokio::test]
+async fn a_repository_needing_consent_never_reaches_the_trust_dialog() {
+    let mut rig = rig().await;
+    let hooks = r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}"#;
+    let repo = repo_with(&rig.root, &[(".claude/settings.json", hooks)]);
+    let refused = rig
+        .create(
+            json!({"kind": "worktree", "repo_path": repo, "branch": "feat/t"}),
+            json!({}),
+        )
+        .await;
+    assert_eq!(refused["needs_project_consent"], true);
+    assert!(rig.tmux.list_sessions().unwrap_or_default().is_empty());
+}
+
+#[tokio::test]
+async fn an_approval_is_answered_even_when_the_dialog_is_drawn_late() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let approval = rig.ask_bash(&id, "curl https://slow.example/x").await;
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    rig.tmux
+        .send_text(&name, "prompt-slow curl https://slow.example/x")
+        .unwrap();
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    // Decided before the owner's slow second hook lets the dialog appear.
+    rig.ok(
+        30,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    assert!(Rig::file_has(&s, "keys.log", "1").await);
+}
+
+#[tokio::test]
+async fn typing_while_asked_does_not_settle_the_approval_until_the_dialog_is_gone() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let approval = rig.ask_bash(&id, "curl https://typed.example/x").await;
+    rig.show_prompt(&s, "curl https://typed.example/x").await;
+    let name = Rig::tmux_name(&s);
+    rig.tmux.send_text(&name, "hello").unwrap();
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    assert!(Rig::file_has(&s, "typed.log", "h").await);
+    rig.ok(
+        31,
+        "hook.event",
+        json!({"session_id": id, "event": "UserPromptSubmit", "payload": {}}),
+    )
+    .await;
+    assert_eq!(
+        rig.session(&id).await["waiting_reason"],
+        "approval",
+        "the dialog is still on screen"
+    );
+    rig.ok(
+        32,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    assert!(Rig::file_has(&s, "keys.log", "1").await);
+
+    // With the dialog gone from the screen the same event does settle (as a denial).
+    let second = rig.ask_bash(&id, "curl https://typed2.example/x").await;
+    rig.ok(
+        33,
+        "hook.event",
+        json!({"session_id": id, "event": "UserPromptSubmit", "payload": {}}),
+    )
+    .await;
+    let all = rig
+        .ok(34, "approvals.list", json!({"session_id": id}))
+        .await;
+    let decided = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == second)
+        .unwrap();
+    assert_eq!(decided["decision"], "deny", "{decided}");
 }

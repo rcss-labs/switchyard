@@ -493,7 +493,30 @@ impl Engine {
             argv: launch.argv,
         })
         .await
-        .map_err(|e| e.0)
+        .map_err(|e| e.0)?;
+        if session.agent == AgentKind::Claude {
+            self.answer_trust_dialog(session, ws.clone());
+        }
+        Ok(())
+    }
+
+    /// Claude asks "Do you trust this folder?" in every folder it has not met, with No
+    /// preselected, so a new agent would wait for ever while Core says it is running. A session
+    /// only gets here after the owner chose the folder and, for a repository with hooks, accepted
+    /// them (`needs_project_consent` stops it earlier). The dialog is answered only when it is
+    /// exactly the trust dialog and names exactly this session's folder. `~/.claude.json` is
+    /// never edited.
+    fn answer_trust_dialog(&self, session: &Session, ws: Workspace) {
+        let (target, path) = (session.tmux_target.clone(), session.path.clone());
+        tokio::spawn(async move {
+            for _ in 0..200 {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                match ws.tmux_trust_folder(&target, &path).await {
+                    Ok(true) | Err(_) => return,
+                    Ok(false) => {}
+                }
+            }
+        });
     }
 
     /// Environment for the agent: where Core is, plus credential helpers. Nothing from Core's own
