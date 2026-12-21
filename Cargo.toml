@@ -7,6 +7,7 @@ members = [
     "crates/workspace",
     "crates/secrets",
     "crates/intake",
+    "crates/extensions",
     "crates/core",
     "crates/yard",
     "crates/runner",
@@ -37,6 +38,7 @@ switchyard-store = { path = "crates/store" }
 switchyard-workspace = { path = "crates/workspace" }
 switchyard-secrets = { path = "crates/secrets" }
 switchyard-intake = { path = "crates/intake" }
+switchyard-extensions = { path = "crates/extensions" }
 
 # Stripping corrupts proc-macro dylibs on macOS 27 when MACOSX_DEPLOYMENT_TARGET
 # is older ("mis-aligned LINKEDIT string pool"), which breaks the pkg build.

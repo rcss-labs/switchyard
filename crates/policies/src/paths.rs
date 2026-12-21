@@ -240,11 +240,8 @@ pub fn guardrail_location(path: &Path) -> Option<&'static str> {
 
 /// `.git` internals (hooks, config) run code or change where pushes go.
 pub fn git_internals(path: &Path) -> bool {
-    let segs = segments(path);
-    segs.iter().any(|s| s == ".git")
-        && segs
-            .windows(2)
-            .any(|w| w[0] == ".git" && (w[1] == "hooks" || w[1] == "config"))
+    // the directory itself, its hooks and configuration, and anything else inside it
+    segments(path).iter().any(|s| s == ".git")
 }
 
 /// True for the pseudo-files that are always fine to read or write.

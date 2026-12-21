@@ -15,7 +15,8 @@ mod shell;
 
 pub use agents::{
     claude_hook_output, claude_settings, claude_unavailable_output, codex_config,
-    codex_hook_output, codex_unavailable_output, CodexLaunch, HookOutput,
+    codex_hook_output, codex_unavailable_output, git_common_dir, CodexLaunch, HookOutput,
+    SandboxPaths, SandboxPlatform,
 };
 pub use classify::{classify, Classified, Context, Floor};
 pub use evaluate::{evaluate, Grant};

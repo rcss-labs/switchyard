@@ -44,6 +44,7 @@ fn session(id: &str, state: SessionState) -> Session {
         state,
         waiting_reason: Some(WaitingReason::PlanReady),
         pr_url: None,
+        failure_reason: None,
         created_at: ts(),
         ended_at: None,
         usage: TokenUsage::default(),
@@ -71,6 +72,7 @@ fn usage(input: u64) -> TokenUsage {
         cache_read_tokens: 3,
         cache_write_tokens: 4,
         estimated_cost_usd: 0.5,
+        unpriced_models: vec![],
     }
 }
 
@@ -416,4 +418,34 @@ fn reopening_applies_no_migration_twice_and_rejects_newer_schema() {
 fn rusqlite_set_version(path: &std::path::Path, version: i64) {
     let conn = rusqlite::Connection::open(path).unwrap();
     conn.pragma_update(None, "user_version", version).unwrap();
+}
+
+#[test]
+fn usage_by_session_for_a_day_keeps_unpriced_models() {
+    let store = Store::open_in_memory().unwrap();
+    let mut a = usage(10);
+    a.unpriced_models = vec!["mystery-1".into()];
+    let mut b = usage(5);
+    b.unpriced_models = vec!["mystery-1".into(), "other".into()];
+    store.set_usage_total("s1", day(1), &a).unwrap();
+    store.set_usage_total("s2", day(1), &b).unwrap();
+    store.set_usage_total("s1", day(2), &usage(99)).unwrap();
+
+    let by_session = store.usage_by_session_for_day(day(1)).unwrap();
+    assert_eq!(by_session.len(), 2);
+    assert_eq!(by_session["s1"].input_tokens, 10);
+    assert_eq!(by_session["s1"].unpriced_models, vec!["mystery-1"]);
+    assert_eq!(by_session["s2"].unpriced_models, vec!["mystery-1", "other"]);
+
+    // Totals carry the union, sorted and deduplicated.
+    assert_eq!(
+        store.usage_for_day(day(1)).unwrap().unpriced_models,
+        vec!["mystery-1", "other"]
+    );
+    assert!(store
+        .usage_for_day(day(2))
+        .unwrap()
+        .unpriced_models
+        .is_empty());
+    assert!(store.usage_by_session_for_day(day(9)).unwrap().is_empty());
 }

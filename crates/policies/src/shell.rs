@@ -127,6 +127,10 @@ struct Parser {
     discard_words: bool,
     in_dbl_bracket: bool,
     nesting: u32,
+    /// `for NAME in WORDS`: the name, the words seen so far, and whether `in` was seen.
+    for_capture: Option<(String, Vec<Word>, bool)>,
+    /// Loop variables whose values are the (statically known) words of their list.
+    loop_vars: std::collections::HashSet<String>,
 }
 
 const MAX_NESTING: u32 = 24;
@@ -154,6 +158,8 @@ impl Parser {
             discard_words: false,
             in_dbl_bracket: false,
             nesting: 0,
+            for_capture: None,
+            loop_vars: Default::default(),
         }
     }
 
@@ -191,6 +197,7 @@ impl Parser {
     fn finish_cmd(&mut self) {
         let cmd = std::mem::take(&mut self.cur);
         self.discard_words = false;
+        self.finish_for_list();
         if cmd.words.is_empty() && cmd.assigns.is_empty() && cmd.redirects.is_empty() {
             return;
         }
@@ -396,8 +403,40 @@ impl Parser {
         }
     }
 
+    /// The list of a `for` loop is over: bind the loop variable to its words when they are all
+    /// known, and have every path-like word checked as if it were an argument to `ls`.
+    fn finish_for_list(&mut self) {
+        let Some((name, list, _)) = self.for_capture.take() else {
+            return;
+        };
+        let known = !list.is_empty()
+            && list
+                .iter()
+                .all(|w| !w.unresolved && !w.text.contains(char::is_whitespace));
+        if !known {
+            return;
+        }
+        for word in &list {
+            if word.text.contains('/') || word.text.starts_with('~') || word.text.starts_with('.') {
+                self.out.push(Cmd {
+                    words: vec![Word::literal("ls"), word.clone()],
+                    ..Cmd::default()
+                });
+            }
+        }
+        self.env.insert(name.clone(), list[0].text.clone());
+        self.loop_vars.insert(name);
+    }
+
     fn push_word(&mut self, word: Word) {
         if self.discard_words {
+            if let Some((_, list, seen_in)) = self.for_capture.as_mut() {
+                if !*seen_in {
+                    *seen_in = true;
+                } else {
+                    list.push(word);
+                }
+            }
             return;
         }
         self.cur.words.push(word);
@@ -432,6 +471,7 @@ impl Parser {
                     let name = self.read_word();
                     if is_name(&name.text) {
                         self.env.remove(&name.text);
+                        self.for_capture = Some((name.text.clone(), Vec::new(), false));
                     } else {
                         self.i = save;
                     }
@@ -858,6 +898,13 @@ impl Parser {
 
     fn lookup(&mut self, name: &str, in_dquote: bool) -> Word {
         self.vars.push(name.to_string());
+        if self.loop_vars.contains(name) {
+            if let Some(v) = self.env.get(name) {
+                let mut word = Word::literal(v);
+                word.glob = !in_dquote && v.contains(|c: char| "*?[".contains(c));
+                return word;
+            }
+        }
         match self.env.get(name) {
             Some(v)
                 if in_dquote || !v.contains(|c: char| c.is_whitespace() || "*?[".contains(c)) =>
