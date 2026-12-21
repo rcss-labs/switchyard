@@ -567,13 +567,15 @@ impl Store {
     ) -> Result<()> {
         self.conn().execute(
             "INSERT INTO usage (session_id, day, input_tokens, output_tokens,
-                                cache_read_tokens, cache_write_tokens, estimated_cost_usd)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                                cache_read_tokens, cache_write_tokens, estimated_cost_usd,
+                                unpriced_models)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(session_id, day) DO UPDATE SET
                input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
                cache_read_tokens = excluded.cache_read_tokens,
                cache_write_tokens = excluded.cache_write_tokens,
-               estimated_cost_usd = excluded.estimated_cost_usd",
+               estimated_cost_usd = excluded.estimated_cost_usd,
+               unpriced_models = excluded.unpriced_models",
             params![
                 session_id,
                 day.to_string(),
@@ -581,7 +583,8 @@ impl Store {
                 to_i64(usage.output_tokens),
                 to_i64(usage.cache_read_tokens),
                 to_i64(usage.cache_write_tokens),
-                usage.estimated_cost_usd
+                usage.estimated_cost_usd,
+                serde_json::to_string(&usage.unpriced_models)?
             ],
         )?;
         Ok(())
@@ -597,8 +600,36 @@ impl Store {
         self.sum_usage("WHERE session_id = ?1", session_id)
     }
 
+    /// Per-session totals for one day. Sessions without usage that day are absent.
+    pub fn usage_by_session_for_day(
+        &self,
+        day: NaiveDate,
+    ) -> Result<std::collections::BTreeMap<String, TokenUsage>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT session_id, input_tokens, output_tokens, cache_read_tokens,
+                    cache_write_tokens, estimated_cost_usd, unpriced_models
+             FROM usage WHERE day = ?1",
+        )?;
+        let rows = stmt.query_map([day.to_string()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                TokenUsage {
+                    input_tokens: r.get::<_, i64>(1)? as u64,
+                    output_tokens: r.get::<_, i64>(2)? as u64,
+                    cache_read_tokens: r.get::<_, i64>(3)? as u64,
+                    cache_write_tokens: r.get::<_, i64>(4)? as u64,
+                    estimated_cost_usd: r.get(5)?,
+                    unpriced_models: parse_models(&r.get::<_, String>(6)?),
+                },
+            ))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     fn sum_usage(&self, filter: &str, arg: &str) -> Result<TokenUsage> {
-        Ok(self.conn().query_row(
+        let conn = self.conn();
+        let mut total = conn.query_row(
             &format!(
                 "SELECT COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
                         COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0),
@@ -612,10 +643,23 @@ impl Store {
                     cache_read_tokens: r.get::<_, i64>(2)? as u64,
                     cache_write_tokens: r.get::<_, i64>(3)? as u64,
                     estimated_cost_usd: r.get(4)?,
+                    unpriced_models: Vec::new(),
                 })
             },
-        )?)
+        )?;
+        let mut stmt = conn.prepare(&format!("SELECT unpriced_models FROM usage {filter}"))?;
+        let lists = stmt.query_map([arg], |r| r.get::<_, String>(0))?;
+        let mut models = std::collections::BTreeSet::new();
+        for list in lists {
+            models.extend(parse_models(&list?));
+        }
+        total.unpriced_models = models.into_iter().collect();
+        Ok(total)
     }
+}
+
+fn parse_models(json: &str) -> Vec<String> {
+    serde_json::from_str(json).unwrap_or_default()
 }
 
 fn write_source_item(tx: &Transaction<'_>, item: &SourceItem) -> Result<()> {

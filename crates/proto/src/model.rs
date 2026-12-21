@@ -133,6 +133,10 @@ pub struct TokenUsage {
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
     pub estimated_cost_usd: f64,
+    /// Models whose tokens could not be priced (their cost counts as zero).
+    /// Sorted and deduplicated; `<unknown>` means the log named no model.
+    #[serde(default)]
+    pub unpriced_models: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -162,6 +166,9 @@ pub struct Session {
     pub waiting_reason: Option<WaitingReason>,
     #[serde(default)]
     pub pr_url: Option<String>,
+    /// Why the session is `failed`; absent otherwise.
+    #[serde(default)]
+    pub failure_reason: Option<String>,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub ended_at: Option<DateTime<Utc>>,
@@ -322,4 +329,22 @@ impl Default for Settings {
             obsidian_export_dir: String::new(),
         }
     }
+}
+
+/// One connector credential slot. The value is never returned.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectorStatus {
+    /// `jira`, `github`, `slack` or `onepassword`.
+    pub name: String,
+    pub is_set: bool,
+}
+
+/// Result of `usage.summary`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UsageSummary {
+    pub total: TokenUsage,
+    pub by_session: BTreeMap<String, TokenUsage>,
+    /// Union of the unpriced models of all sessions in the summary.
+    #[serde(default)]
+    pub unpriced_models: Vec<String>,
 }

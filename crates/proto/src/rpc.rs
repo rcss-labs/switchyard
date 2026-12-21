@@ -160,6 +160,8 @@ pub mod method {
     pub const NOTES_LIST: &str = "notes.list";
     pub const NOTES_EXPORT: &str = "notes.export";
     pub const USAGE_SUMMARY: &str = "usage.summary";
+    pub const CONNECTORS_LIST: &str = "connectors.list";
+    pub const CONNECTORS_SET_TOKEN: &str = "connectors.set_token";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -243,6 +245,19 @@ pub struct HookEvent {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn older_payloads_without_the_new_fields_still_parse() {
+        let usage: TokenUsage = serde_json::from_value(json!({
+            "input_tokens": 1, "output_tokens": 2, "cache_read_tokens": 3,
+            "cache_write_tokens": 4, "estimated_cost_usd": 0.5
+        }))
+        .unwrap();
+        assert!(usage.unpriced_models.is_empty());
+        let summary: UsageSummary =
+            serde_json::from_value(json!({"total": usage, "by_session": {}})).unwrap();
+        assert!(summary.unpriced_models.is_empty());
+    }
 
     #[test]
     fn create_session_accepts_the_minimal_scratch_request() {

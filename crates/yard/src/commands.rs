@@ -1,7 +1,7 @@
 //! Command definitions and their implementations.
 
 use crate::client::{self, CallError};
-use crate::{hook, paths};
+use crate::{hook, install, paths, secret_input};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{json, Value};
 use std::io::{IsTerminal, Read, Write};
@@ -62,6 +62,9 @@ pub enum Command {
     /// Manage remote hosts
     #[command(subcommand)]
     Host(HostCommand),
+    /// Store the tokens Core uses to reach Jira, GitHub, Slack and 1Password
+    #[command(subcommand)]
+    Connector(ConnectorCommand),
     /// Entry points called by agent CLIs
     #[command(subcommand)]
     Hook(HookCommand),
@@ -140,13 +143,28 @@ pub struct ApproveArgs {
 }
 
 #[derive(Subcommand)]
+pub enum ConnectorCommand {
+    /// Set a connector's token: read from a no-echo prompt on a terminal, else one line from
+    /// stdin. The token is never taken from the command line. Needs admin unlock.
+    Set {
+        /// jira, github, slack or onepassword (the 1Password service account token)
+        name: String,
+    },
+    /// Show which connectors have a token (never the values)
+    List,
+}
+
+#[derive(Subcommand)]
 pub enum HostCommand {
-    /// Register a remote host (needs admin unlock)
+    /// Install the Runner on a remote Linux host over ssh, then register it (needs admin unlock)
     Add {
         /// Short name: lowercase letters, digits, hyphens
         name: String,
         /// ssh destination, for example user@host
         ssh_target: String,
+        /// Only register the host; the Runner is already installed
+        #[arg(long)]
+        no_install: bool,
     },
     /// List remote hosts
     List {
@@ -168,6 +186,9 @@ pub enum HookCommand {
         /// Seconds to wait for Core before denying (1 to 60)
         #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=60))]
         timeout_secs: u64,
+        /// Calling agent: claude (default) or codex. Codex cannot ask, and every error exits 2.
+        #[arg(long, value_parser = parse_agent)]
+        agent: Option<AgentKind>,
     },
     /// Report an agent event (Stop, PostToolUse, ...) with the CLI's JSON on stdin. Never fails the agent.
     Event {
@@ -175,6 +196,9 @@ pub enum HookCommand {
         event: Option<String>,
         #[arg(long)]
         session: Option<String>,
+        /// Calling agent (accepted for symmetry with `check`)
+        #[arg(long, value_parser = parse_agent)]
+        agent: Option<AgentKind>,
     },
 }
 
@@ -265,9 +289,10 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         if let Command::Hook(HookCommand::Check {
             session,
             timeout_secs,
+            agent,
         }) = cli.command
         {
-            return hook_check(None, session, timeout_secs, out);
+            return hook_check(None, session, timeout_secs, agent, out);
         }
         return Err(Failure::new(
             "cannot locate the Core socket: set SWITCHYARD_SOCKET",
@@ -283,11 +308,15 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
             decide(&ctx, &approval, ApprovalDecision::Deny, note, None, out)
         }
         Command::Host(h) => host(&ctx, h, out),
+        Command::Connector(c) => connector(&ctx, c, out),
         Command::Hook(HookCommand::Check {
             session,
             timeout_secs,
-        }) => hook_check(Some(ctx.socket), session, timeout_secs, out),
-        Command::Hook(HookCommand::Event { event, session }) => hook_event(&ctx, event, session),
+            agent,
+        }) => hook_check(Some(ctx.socket), session, timeout_secs, agent, out),
+        Command::Hook(HookCommand::Event { event, session, .. }) => {
+            hook_event(&ctx, event, session)
+        }
         Command::Creds(CredsCommand::Aws { session, binding }) => {
             creds_aws(&ctx, session, binding, out)
         }
@@ -475,7 +504,16 @@ fn decide(
 
 fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Failure> {
     match command {
-        HostCommand::Add { name, ssh_target } => {
+        HostCommand::Add {
+            name,
+            ssh_target,
+            no_install,
+        } => {
+            if !no_install {
+                let env = install::InstallEnv::from_env().map_err(Failure::new)?;
+                install::install_runner(&env, &ssh_target, &mut |m| eprintln!("yard: {m}"))
+                    .map_err(Failure::new)?;
+            }
             let token = ctx.admin_token()?;
             let host = ctx.call(
                 method::HOSTS_ADD,
@@ -518,10 +556,36 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
     }
 }
 
+fn connector(ctx: &Ctx, command: ConnectorCommand, out: &mut dyn Write) -> Result<(), Failure> {
+    match command {
+        ConnectorCommand::List => {
+            let list = ctx.call(method::CONNECTORS_LIST, Value::Null)?;
+            for c in list.as_array().into_iter().flatten() {
+                let name = c.get("name").and_then(Value::as_str).unwrap_or("?");
+                let set = c.get("is_set").and_then(Value::as_bool).unwrap_or(false);
+                writeln!(out, "{:<14} {}", name, if set { "set" } else { "not set" })
+                    .map_err(io_failure)?;
+            }
+            Ok(())
+        }
+        ConnectorCommand::Set { name } => {
+            let token =
+                secret_input::read_secret(&format!("Token for {name}: ")).map_err(Failure::new)?;
+            let admin = ctx.admin_token()?;
+            ctx.call(
+                method::CONNECTORS_SET_TOKEN,
+                json!({"name": name, "token": token, "admin_token": admin}),
+            )?;
+            writeln!(out, "{name} token stored").map_err(io_failure)
+        }
+    }
+}
+
 fn hook_check(
     socket: Option<PathBuf>,
     session: Option<String>,
     timeout_secs: u64,
+    agent: Option<AgentKind>,
     out: &mut dyn Write,
 ) -> Result<(), Failure> {
     let timeout = Duration::from_secs(timeout_secs);
@@ -530,11 +594,26 @@ fn hook_check(
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let stdin = hook::read_stdin_capped(std::io::stdin());
-        let _ = tx.send(hook::check(stdin, session, socket.as_deref(), timeout));
+        let _ = tx.send(hook::decide(stdin, session, socket.as_deref(), timeout));
     });
-    let decision = match rx.recv_timeout(timeout + Duration::from_secs(1)) {
-        Ok(v) => v,
-        Err(_) => hook::deny_output("hook check did not finish in time"),
+    let decision = rx
+        .recv_timeout(timeout + Duration::from_secs(1))
+        .unwrap_or_else(|_| Err("hook check did not finish in time".to_string()));
+    if agent == Some(AgentKind::Codex) {
+        let outcome = hook::codex_outcome(decision);
+        if let Some(value) = &outcome.stdout {
+            if writeln!(out, "{value}").and_then(|_| out.flush()).is_err() {
+                std::process::exit(2);
+            }
+        }
+        if outcome.exit_code != 0 {
+            std::process::exit(outcome.exit_code);
+        }
+        return Ok(());
+    }
+    let decision = match decision {
+        Ok(v) => hook::verdict_output(&v),
+        Err(e) => hook::deny_output(&e),
     };
     // Exit 0 with the decision on stdout; Claude Code applies it. If stdout is gone there is no
     // way to answer, so exit 2, which Claude Code treats as a block.
