@@ -9,7 +9,47 @@ const SECRET_KEY: &str = "SUPERSECRETKEY123";
 const SECRET_TOKEN: &str = "SUPERSECRETTOKEN456";
 
 #[derive(Default)]
+struct FakeKeychain {
+    items: Mutex<std::collections::HashMap<(String, String), String>>,
+    fail: Mutex<Option<String>>,
+}
+impl FakeKeychain {
+    fn put(&self, service: &str, account: &str, value: &str) {
+        self.items
+            .lock()
+            .unwrap()
+            .insert((service.into(), account.into()), value.into());
+    }
+    fn stored(&self, service: &str, account: &str) -> Option<String> {
+        self.items
+            .lock()
+            .unwrap()
+            .get(&(service.into(), account.into()))
+            .cloned()
+    }
+    fn fail_with(&self, message: &str) {
+        *self.fail.lock().unwrap() = Some(message.into());
+    }
+}
+impl KeychainBackend for FakeKeychain {
+    fn get(&self, service: &str, account: &str) -> Result<Option<Secret>, KeychainError> {
+        if let Some(m) = self.fail.lock().unwrap().clone() {
+            return Err(KeychainError(m));
+        }
+        Ok(self.stored(service, account).map(Secret::new))
+    }
+    fn set(&self, service: &str, account: &str, value: &Secret) -> Result<(), KeychainError> {
+        if let Some(m) = self.fail.lock().unwrap().clone() {
+            return Err(KeychainError(m));
+        }
+        self.put(service, account, value.expose());
+        Ok(())
+    }
+}
+
+#[derive(Default)]
 struct Fake {
+    keychain: Arc<FakeKeychain>,
     calls: Mutex<Vec<CommandSpec>>,
     replies: Mutex<VecDeque<CommandOutput>>,
 }
@@ -54,6 +94,7 @@ fn setup() -> (Arc<Fake>, Broker, Clock) {
     let clock = Clock(Arc::new(Mutex::new(now0())));
     let c2 = clock.clone();
     let broker = Broker::new(fake.clone())
+        .with_keychain(fake.keychain.clone())
         .with_clock(Arc::new(move || *c2.0.lock().unwrap()))
         .with_platform(Platform::MacOs);
     (fake, broker, clock)
@@ -322,7 +363,8 @@ fn git_broker() -> (Arc<Fake>, Broker) {
 #[test]
 fn git_get_answers_for_exact_https_host() {
     let (fake, broker) = git_broker();
-    fake.reply(0, &format!("{SECRET_TOKEN}\n"), "");
+    fake.keychain
+        .put("switchyard", "github-token", SECRET_TOKEN);
     let out = broker
         .git_credential("get", "protocol=https\nhost=github.com\npath=a/b\n\n")
         .unwrap();
@@ -375,7 +417,7 @@ fn git_unknown_operation_is_error() {
 #[test]
 fn git_host_match_is_case_insensitive() {
     let (fake, broker) = git_broker();
-    fake.reply(0, "tok\n", "");
+    fake.keychain.put("switchyard", "github-token", "tok");
     let out = broker
         .git_credential("get", "protocol=https\nhost=GitHub.com\n\n")
         .unwrap();
@@ -389,7 +431,8 @@ const OP_TOKEN: &str = "ops_SERVICEACCOUNTTOKEN789";
 #[test]
 fn resolve_one_password_uses_service_account_token_in_env_only() {
     let (fake, broker, _) = setup();
-    fake.reply(0, &format!("{OP_TOKEN}\n"), ""); // token lookup in Keychain
+    fake.keychain
+        .put("switchyard-connector", "op-service-account", OP_TOKEN);
     fake.reply(0, SECRET_TOKEN, "");
     let s = broker
         .resolve(&binding(
@@ -399,18 +442,8 @@ fn resolve_one_password_uses_service_account_token_in_env_only() {
         .unwrap();
     assert_eq!(s.expose(), SECRET_TOKEN);
     let calls = fake.calls();
-    assert_eq!(
-        calls[0].args,
-        [
-            "find-generic-password",
-            "-s",
-            "switchyard-connector",
-            "-a",
-            "op-service-account",
-            "-w"
-        ]
-    );
-    let c = &calls[1];
+    assert_eq!(calls.len(), 1, "only `op` is spawned");
+    let c = &calls[0];
     assert_eq!(c.program, "op");
     assert_eq!(
         c.args,
@@ -435,7 +468,6 @@ fn resolve_one_password_uses_service_account_token_in_env_only() {
 #[test]
 fn resolve_one_password_without_token_never_runs_op() {
     let (fake, broker, _) = setup();
-    fake.reply(44, "", "not found");
     let err = broker
         .resolve(&binding(
             CredentialKind::OnePassword,
@@ -458,19 +490,15 @@ fn resolve_one_password_rejects_non_op_reference() {
 #[test]
 fn op_service_account_token_get_and_set_use_connector_store() {
     let (fake, broker, _) = setup();
-    fake.reply(0, "", "");
     broker
         .set_op_service_account_token(Secret::new(OP_TOKEN.into()))
         .unwrap();
-    let c = &fake.calls()[0];
-    assert_eq!(c.args, ["-i"]);
-    assert!(c
-        .stdin
-        .as_ref()
-        .unwrap()
-        .expose()
-        .contains("-a op-service-account -X "));
-    fake.reply(0, &format!("{OP_TOKEN}\n"), "");
+    assert_eq!(
+        fake.keychain
+            .stored("switchyard-connector", "op-service-account")
+            .as_deref(),
+        Some(OP_TOKEN)
+    );
     assert_eq!(
         broker.op_service_account_token().unwrap().unwrap().expose(),
         OP_TOKEN
@@ -478,26 +506,18 @@ fn op_service_account_token_get_and_set_use_connector_store() {
 }
 
 #[test]
-fn resolve_keychain_uses_security_find() {
+fn resolve_keychain_reads_in_process_without_spawning() {
     let (fake, broker, _) = setup();
-    fake.reply(0, &format!("{SECRET_TOKEN}\n"), "");
+    fake.keychain.put("switchyard", "my-item", SECRET_TOKEN);
     let s = broker
         .resolve(&binding(CredentialKind::Keychain, "my-item"))
         .unwrap();
     assert_eq!(s.expose(), SECRET_TOKEN);
-    let c = &fake.calls()[0];
-    assert_eq!(c.program, "security");
-    assert_eq!(
-        c.args,
-        [
-            "find-generic-password",
-            "-s",
-            "switchyard",
-            "-a",
-            "my-item",
-            "-w"
-        ]
-    );
+    assert!(fake.calls().is_empty(), "no `security` CLI");
+    assert!(matches!(
+        broker.resolve(&binding(CredentialKind::Keychain, "absent")),
+        Err(SecretsError::NotFound)
+    ));
 }
 
 #[test]
@@ -516,7 +536,8 @@ fn resolve_kwallet_uses_kwallet_query() {
 #[test]
 fn resolve_failure_error_has_no_output() {
     let (fake, broker, _) = setup();
-    fake.reply(0, OP_TOKEN, "");
+    fake.keychain
+        .put("switchyard-connector", "op-service-account", OP_TOKEN);
     fake.reply(1, SECRET_TOKEN, "boom");
     let err = broker
         .resolve(&binding(
@@ -546,67 +567,46 @@ fn resolve_env_and_aws_role() {
 // ---- connector tokens ----
 
 #[test]
-fn connector_token_macos_get_and_not_found() {
+fn connector_token_macos_get_set_and_not_found() {
     let (fake, broker, _) = setup();
-    fake.reply(0, &format!("{SECRET_TOKEN}\n"), "");
+    assert!(broker.connector_token(SourceKind::Jira).unwrap().is_none());
+    broker
+        .set_connector_token(SourceKind::Jira, Secret::new("p\u{e4}ss\nw\u{2713}".into()))
+        .unwrap();
+    assert_eq!(
+        fake.keychain
+            .stored("switchyard-connector", "jira")
+            .as_deref(),
+        Some("p\u{e4}ss\nw\u{2713}")
+    );
     let t = broker.connector_token(SourceKind::Jira).unwrap().unwrap();
-    assert_eq!(t.expose(), SECRET_TOKEN);
-    assert_eq!(
-        fake.calls()[0].args,
-        [
-            "find-generic-password",
-            "-s",
-            "switchyard-connector",
-            "-a",
-            "jira",
-            "-w"
-        ]
-    );
-    fake.reply(44, "", "could not be found");
-    assert!(broker.connector_token(SourceKind::Slack).unwrap().is_none());
-}
-
-#[test]
-fn set_connector_token_macos_keeps_secret_out_of_argv() {
-    let (fake, broker, _) = setup();
-    fake.reply(0, "", "");
-    broker
-        .set_connector_token(SourceKind::Github, Secret::new(SECRET_TOKEN.into()))
-        .unwrap();
-    let c = &fake.calls()[0];
-    assert_eq!(c.program, "security");
-    assert_eq!(c.args, ["-i"]);
-    for arg in &c.args {
-        assert!(!arg.contains(SECRET_TOKEN));
-    }
-    let stdin = c.stdin.as_ref().unwrap().expose();
-    assert!(stdin.starts_with("add-generic-password -U -s switchyard-connector -a github -X "));
-    assert!(stdin.ends_with('\n'));
-    assert!(!stdin.contains(SECRET_TOKEN), "hex encoded, not raw");
+    assert_eq!(t.expose(), "p\u{e4}ss\nw\u{2713}");
     assert!(
-        !format!("{c:?}").contains(&stdin[stdin.len() - 20..]),
-        "Debug redacts stdin"
+        fake.calls().is_empty(),
+        "no `security` CLI, so no value in argv"
     );
 }
 
 #[test]
-fn set_connector_token_hex_encoding_handles_newlines() {
-    // hex encoding means any bytes, including newlines, are safe.
+fn keychain_denied_or_cancelled_is_unavailable_not_not_found() {
     let (fake, broker, _) = setup();
-    fake.reply(0, "", "");
-    broker
-        .set_connector_token(SourceKind::Jira, Secret::new("a\nb".into()))
-        .unwrap();
-    assert_eq!(
-        fake.calls()[0]
-            .stdin
-            .as_ref()
-            .unwrap()
-            .expose()
-            .matches('\n')
-            .count(),
-        1
-    );
+    fake.keychain
+        .fail_with("user cancelled the keychain prompt");
+    match broker.connector_token(SourceKind::Jira).unwrap_err() {
+        SecretsError::StoreUnavailable { store, detail } => {
+            assert_eq!(store, "keychain");
+            assert!(detail.contains("cancelled"), "{detail}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        broker.set_connector_token(SourceKind::Jira, Secret::new("x".into())),
+        Err(SecretsError::StoreUnavailable { .. })
+    ));
+    assert!(matches!(
+        broker.resolve(&binding(CredentialKind::Keychain, "i")),
+        Err(SecretsError::StoreUnavailable { .. })
+    ));
 }
 
 #[test]
@@ -875,5 +875,21 @@ fn kwallet_missing_wallet_is_unavailable_with_hint() {
             );
         }
         other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_new_broker_has_no_keychain_until_one_is_chosen() {
+    let broker = Broker::new(Arc::new(NoCommands)).with_platform(Platform::MacOs);
+    assert!(matches!(
+        broker.op_service_account_token(),
+        Err(SecretsError::StoreUnavailable { .. })
+    ));
+}
+
+struct NoCommands;
+impl CommandRunner for NoCommands {
+    fn run(&self, spec: &CommandSpec) -> std::io::Result<CommandOutput> {
+        panic!("no command expected: {}", spec.program)
     }
 }

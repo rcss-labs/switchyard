@@ -18,6 +18,21 @@ public final class FakeCoreState: @unchecked Sendable {
     public private(set) var settings: CoreSettings
     private var counter = 100
     public var connectorsEnabled = true
+    public var extensionsEnabled = true
+    public private(set) var extensions: [Extension] = []
+    public private(set) var marketplaces: [Marketplace] = [
+        Marketplace(agent: .claude, name: "claude-plugins-official", source: "anthropics/claude-plugins-official"),
+        Marketplace(agent: .codex, name: "codex-community", source: "acme/codex-community"),
+    ]
+    public private(set) var availablePlugins: [AvailablePlugin] = [
+        AvailablePlugin(agent: .claude, name: "superpowers", marketplace: "claude-plugins-official", description: "Planning, TDD and review workflows", version: "0.5.7", installed: true),
+        AvailablePlugin(agent: .claude, name: "frontend-design", marketplace: "claude-plugins-official", description: "Guidance for distinctive UI", version: "1.2.0"),
+        AvailablePlugin(agent: .claude, name: "code-review", marketplace: "claude-plugins-official", description: "Review a pull request", version: "0.9.1"),
+        AvailablePlugin(agent: .codex, name: "terraform-tools", marketplace: "codex-community", description: "Terraform helpers", version: "0.3.0"),
+    ]
+
+    public func addExtension(_ e: Extension) { lock.withLock { extensions.append(e) } }
+    public func setExtensions(_ list: [Extension]) { lock.withLock { extensions = list } }
     public var unpricedModels: [String] = []
     public private(set) var connectors: [ConnectorStatus] = [
         ConnectorStatus(name: "jira", configured: true), ConnectorStatus(name: "github", configured: false),
@@ -183,6 +198,10 @@ public final class FakeCoreState: @unchecked Sendable {
             guard lock.withLock({ connectors.contains { $0.name == n } }) else { throw RPCFailure(CoreError.notFoundCode, "no such connector") }
             lock.withLock { if let i = connectors.firstIndex(where: { $0.name == n }) { connectors[i].configured = true } }
             return [:]
+        case "extensions.list", "extensions.get", "extensions.set_enabled", "extensions.available", "extensions.install",
+             "extensions.update", "extensions.remove", "marketplaces.list", "marketplaces.add", "marketplaces.remove":
+            guard extensionsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
+            return try handleExtensions(method: method, params: params, requireAdmin: requireAdmin)
         case "repos.list": return try enc(lock.withLock { repos })
         case "repos.save":
             let r = try dec("repo", RepoConfig.self)
@@ -202,6 +221,81 @@ public final class FakeCoreState: @unchecked Sendable {
             for s in all { total.inputTokens += s.usage.inputTokens; total.outputTokens += s.usage.outputTokens; total.estimatedCostUsd += s.usage.estimatedCostUsd; by[s.id] = s.usage }
             return try enc(UsageSummary(total: total, bySession: by, unpricedModels: unpricedModels))
         default: throw RPCFailure(-32601, "method not found: \(method)")
+        }
+    }
+
+    private func handleExtensions(method: String, params: JSONValue, requireAdmin: () throws -> Void) throws -> JSONValue {
+        func str(_ k: String) throws -> String {
+            guard let v = params[k]?.stringValue else { throw RPCFailure(-32602, "missing \(k)") }
+            return v
+        }
+        func agent() -> AgentKind? { params["agent"]?.stringValue.flatMap(AgentKind.init(rawValue:)) }
+        func mutate(_ id: String, _ change: (inout Extension) -> Void) throws -> Extension {
+            let updated: Extension = try lock.withLock {
+                guard let i = extensions.firstIndex(where: { $0.id == id }) else { throw RPCFailure(CoreError.notFoundCode, "no such extension") }
+                change(&extensions[i]); return extensions[i]
+            }
+            emit?(.extensionsChanged)
+            return updated
+        }
+        switch method {
+        case "extensions.list":
+            var wanted = agent()
+            if let sid = params["session_id"]?.stringValue { wanted = try find(sid).agent }
+            return try JSONValue(encoding: lock.withLock { extensions }.filter { wanted == nil || $0.agent == wanted })
+        case "extensions.get":
+            let id = try str("id")
+            guard let e = lock.withLock({ extensions.first { $0.id == id } }) else { throw RPCFailure(CoreError.notFoundCode, "no such extension") }
+            let skills = lock.withLock { extensions }.filter { $0.pluginId == e.id }
+            let md = e.kind == .plugin ? "# \(e.name)\n\n\(e.description)\n\n## Provides\n\n" + skills.map { "- `\($0.name)`" }.joined(separator: "\n")
+                                       : "---\nname: \(e.name)\n---\n\n# \(e.name)\n\n\(e.description)\n\n## When to use\n\n- When the task matches the description.\n\n```sh\necho hello\n```"
+            let files = e.kind == .plugin ? ["README.md", "plugin.json", "hooks/hooks.json"] : ["SKILL.md", "scripts/run.sh"]
+            return try JSONValue(encoding: ExtensionDetail(extension: e, markdown: md, files: files, skills: skills))
+        case "extensions.set_enabled":
+            try requireAdmin()
+            var on = false
+            if case .bool(let b)? = params["enabled"] { on = b }
+            let id = try str("id")
+            guard lock.withLock({ extensions.first { $0.id == id }?.canToggle }) == true else { throw RPCFailure(CoreError.policyDeniedCode, "this cannot be switched on or off") }
+            return try JSONValue(encoding: try mutate(id) { $0.enabled = on })
+        case "extensions.update":
+            try requireAdmin()
+            return try JSONValue(encoding: try mutate(try str("id")) { $0.version = ($0.version ?? "0.0.0") + "+1" })
+        case "extensions.remove":
+            try requireAdmin()
+            let id = try str("id")
+            guard lock.withLock({ extensions.first { $0.id == id }?.canRemove }) == true else { throw RPCFailure(CoreError.policyDeniedCode, "this cannot be removed") }
+            lock.withLock { extensions.removeAll { $0.id == id || $0.pluginId == id } }
+            emit?(.extensionsChanged)
+            return [:]
+        case "extensions.available":
+            let a = agent(); let q = params["query"]?.stringValue?.lowercased()
+            let installedNames = Set(lock.withLock { extensions }.map(\.name))
+            return try JSONValue(encoding: lock.withLock { availablePlugins }.filter { (a == nil || $0.agent == a) && (q == nil || $0.name.lowercased().contains(q!) || $0.description.lowercased().contains(q!)) }
+                .map { var p = $0; p.installed = installedNames.contains(p.name); return p })
+        case "extensions.install":
+            try requireAdmin()
+            let name = try str("name"); let mp = try str("marketplace")
+            guard let a = agent(), lock.withLock({ availablePlugins.contains { $0.name == name && $0.marketplace == mp } }) else { throw RPCFailure(CoreError.notFoundCode, "no such plugin") }
+            let e = Extension(id: "\(a.rawValue)-plugin-\(name)", kind: .plugin, agent: a, scope: .user, name: name, description: "Installed from \(mp)",
+                              version: "1.0.0", source: mp, path: "~/.\(a.rawValue)/plugins/\(name)", runsCode: ["hooks"])
+            lock.withLock { extensions.append(e) }
+            emit?(.extensionsChanged)
+            return try JSONValue(encoding: e)
+        case "marketplaces.list": return try JSONValue(encoding: lock.withLock { marketplaces })
+        case "marketplaces.add":
+            try requireAdmin()
+            let src = try str("source")
+            let m = Marketplace(agent: agent() ?? .claude, name: (src as NSString).lastPathComponent, source: src)
+            lock.withLock { marketplaces.append(m) }
+            emit?(.extensionsChanged)
+            return try JSONValue(encoding: m)
+        default: // marketplaces.remove
+            try requireAdmin()
+            let name = try str("name"); let a = agent()
+            lock.withLock { marketplaces.removeAll { $0.name == name && $0.agent == a } }
+            emit?(.extensionsChanged)
+            return [:]
         }
     }
 

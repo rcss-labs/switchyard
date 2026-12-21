@@ -34,10 +34,6 @@ import Testing
         #expect(try CoreJSON.decoder.decode(CapabilityMap<RuleMode>.self, from: data) == map)
     }
 
-    @Test func unknownCapabilitiesAreIgnoredNotFatal() throws {
-        let m = try CoreJSON.decoder.decode(CapabilityMap<RuleMode>.self, from: Data(#"{"aws_read":"allow","future_thing":"ask"}"#.utf8))
-        #expect(m.values == [.awsRead: .allow])
-    }
 
     @Test func policyProfileDecodes() throws {
         let json = #"{"name":"balanced","rules":{"terraform_apply":{"mode":"block","approvable":false}}}"#

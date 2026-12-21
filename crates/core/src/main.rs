@@ -32,7 +32,12 @@ async fn main() {
         .create(&config.data_dir)
         .unwrap_or_else(|e| fatal(format!("cannot create {}: {e}", config.data_dir.display())));
     let store = Arc::new(Store::open(config.db_path()).unwrap_or_else(|e| fatal(e)));
-    let broker = Arc::new(Broker::new(Arc::new(SystemRunner)));
+    let mut broker = Broker::new(Arc::new(SystemRunner));
+    // `none` keeps test runs of the real binary away from the owner's keychain.
+    if std::env::var("SWITCHYARD_SECRET_STORE").as_deref() != Ok("none") {
+        broker = broker.with_system_keychain();
+    }
+    let broker = Arc::new(broker);
     let http = Arc::new(ReqwestClient::new().unwrap_or_else(|e| fatal(e)));
     let handle = switchyard_core::app::start(config.clone(), store, broker, http)
         .await
