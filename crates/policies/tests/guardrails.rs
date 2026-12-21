@@ -3028,7 +3028,6 @@ fn aws_hosts_are_opened_only_for_profiles_with_aws_bindings_and_only_for_their_r
     assert!(!codex_domains(&none).contains("amazonaws"));
 
     let mut with = balanced_profile();
-    with.credential_bindings = vec!["dev".into()];
     with.aws_regions = vec!["eu-west-1".into(), "us-east-1".into()];
     let domains = claude_domains(&with);
     assert!(
@@ -3042,17 +3041,15 @@ fn aws_hosts_are_opened_only_for_profiles_with_aws_bindings_and_only_for_their_r
     let toml = codex_domains(&with);
     assert!(toml.contains("*.eu-west-1.amazonaws.com") && !toml.contains("\"*.amazonaws.com\""));
 
-    // bindings but no region: only the global endpoints, never the wildcard
-    let mut no_region = balanced_profile();
-    no_region.credential_bindings = vec!["dev".into()];
-    let domains = claude_domains(&no_region);
-    assert!(domains.contains(&"sts.amazonaws.com".to_string()));
-    assert!(
-        !domains
-            .iter()
-            .any(|d| d == "*.amazonaws.com" || d.starts_with("*.") && d.contains("amazonaws")),
-        "{domains:?}"
-    );
+    // The policies crate cannot tell an AWS binding from a GitHub one by name: Core puts the
+    // regions of the AWS bindings into `aws_regions`, and only then are AWS hosts opened. Bindings
+    // alone (a git or keychain credential) open nothing.
+    let mut bindings_only = balanced_profile();
+    bindings_only.credential_bindings = vec!["git:github.com".into(), "dev".into()];
+    assert!(!claude_domains(&bindings_only)
+        .iter()
+        .any(|d| d.contains("amazonaws")));
+    assert!(!codex_domains(&bindings_only).contains("amazonaws"));
 }
 
 #[test]
@@ -3118,4 +3115,56 @@ fn claude_settings_pin_every_scalar_a_repository_could_flip() {
     }
     let gaps = known_gaps(AgentKind::Claude, SandboxPlatform::MacOs).join(" ");
     assert!(gaps.contains("project's own Claude settings"), "{gaps}");
+}
+
+#[test]
+fn a_network_item_carries_the_host_it_would_open_and_only_real_hosts() {
+    let f = fixture();
+    let hosts = |command: &str| -> Vec<Option<String>> {
+        classify(&hook(&f, "Bash", json!({ "command": command })), &f.ctx)
+            .into_iter()
+            .filter(|c| c.capability == C::NetworkOutsideAllowlist)
+            .map(|c| c.host)
+            .collect()
+    };
+    assert_eq!(
+        hosts("curl https://Plain.Example/x"),
+        vec![Some("plain.example".to_string())]
+    );
+    // text that merely contains " to <host>" is not a host
+    for command in [
+        "ssh build.internal echo copy to evil.example",
+        "nc build.internal 22 # to evil.example",
+        "npm publish --tag to-evil.example",
+    ] {
+        assert!(
+            hosts(command).iter().all(|h| h.is_none()),
+            "`{command}` -> {:?}",
+            hosts(command)
+        );
+    }
+    let web = classify(
+        &hook(&f, "WebFetch", json!({"url": "https://web.example/p"})),
+        &f.ctx,
+    );
+    // WebFetch is outside the Bash sandbox: nothing to open
+    assert_eq!(web[0].capability, C::NetworkOutsideAllowlist);
+    assert_eq!(web[0].host, None);
+}
+
+#[test]
+fn an_approval_part_carries_the_host_of_each_gated_part() {
+    let f = fixture();
+    let v = evaluate(
+        &hook(
+            &f,
+            "Bash",
+            json!({"command": "curl https://one.example/a && curl https://two.example/b"}),
+        ),
+        &f.ctx,
+        &BTreeMap::new(),
+        &[],
+    );
+    assert_eq!(v.also.len(), 1, "{v:?}");
+    assert_eq!(v.also[0].host.as_deref(), Some("two.example"));
 }

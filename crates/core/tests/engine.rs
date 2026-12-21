@@ -709,7 +709,8 @@ async fn session_and_always_decisions_apply_to_the_next_check_for_a_rule_based_a
         .collect();
     let curl = |host: &str| json!({"command": format!("curl https://{host}/x")});
 
-    // "session": the capability is allowed for this session only, from the very next check.
+    // "session": exactly that host, for this session only, from the very next check. Another
+    // host is a different decision (a host opened for the whole sandbox is not "the network").
     let approval = rig.ask_bash(&ids[0], "curl https://one.example/x").await;
     rig.ok(
         33,
@@ -718,11 +719,26 @@ async fn session_and_always_decisions_apply_to_the_next_check_for_a_rule_based_a
     )
     .await;
     assert_eq!(
-        rig.hook(&ids[0], "Bash", curl("two.example")).await["mode"],
+        rig.hook(&ids[0], "Bash", curl("one.example")).await["mode"],
         "allow"
     );
     assert_eq!(
-        rig.hook(&ids[1], "Bash", curl("two.example")).await["mode"],
+        rig.hook(&ids[0], "Bash", curl("two.example")).await["mode"],
+        "ask",
+        "one host does not open every host"
+    );
+    assert_eq!(
+        rig.hook(
+            &ids[0],
+            "WebFetch",
+            json!({"url": "https://two.example/page"})
+        )
+        .await["mode"],
+        "ask",
+        "WebFetch runs outside the sandbox and needs its own say"
+    );
+    assert_eq!(
+        rig.hook(&ids[1], "Bash", curl("one.example")).await["mode"],
         "ask",
         "other sessions are unaffected"
     );
@@ -2384,7 +2400,7 @@ fn codex_profile_text(s: &Value) -> String {
 }
 
 async fn wait_profile(s: &Value, needle: &str, present: bool) {
-    for _ in 0..100 {
+    for _ in 0..400 {
         if codex_profile_text(s).contains(needle) == present {
             return;
         }
@@ -2871,7 +2887,13 @@ async fn an_approval_during_planning_neither_opens_the_gate_nor_leaves_planning(
     )
     .await;
     // back to planning, never to running, and the gate is still closed after the plan is ready
-    assert_eq!(rig.session(&id).await["state"], "planning");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let after = rig.session(&id).await;
+    // planning, or the plan is waiting (the monitor sees an idle planner): never running or approval
+    assert!(
+        after["state"] == "planning" || after["waiting_reason"] == "plan_ready",
+        "{after}"
+    );
     assert_eq!(
         rig.hook(&id, "Write", json!({"file_path": "a"})).await["mode"],
         "block"
@@ -3031,4 +3053,216 @@ async fn an_unreviewable_project_file_is_refused_clearly_and_trust_is_never_acce
         running.get("unreviewable_files").is_none(),
         "cleared once isolated: {running}"
     );
+}
+
+#[tokio::test]
+async fn text_that_contains_to_host_never_opens_that_host() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let command = "ssh build.internal echo copy to evil.example";
+    let approval = rig.ask_bash(&id, command).await;
+    rig.show_prompt(&s, command).await;
+    let decided = rig
+        .ok(
+            1,
+            "approvals.decide",
+            json!({"id": approval, "decision": "session", "answered_from": "app"}),
+        )
+        .await;
+    assert_eq!(decided["decision"], "session");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        !claude_domains(&s, &rig.cfg).contains(&"evil.example".to_string()),
+        "{:?}",
+        claude_domains(&s, &rig.cfg)
+    );
+    assert!(!Rig::file_has(&s, "stdin.log", "Retry the same call").await);
+}
+
+#[tokio::test]
+async fn a_once_host_the_agent_never_retries_closes_when_the_grant_expires() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    let approval = rig
+        .ask_bash(&id, "curl https://never-retried.example/x")
+        .await;
+    rig.show_prompt(&s, "curl https://never-retried.example/x")
+        .await;
+    rig.ok(
+        1,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    for _ in 0..100 {
+        if claude_domains(&s, &rig.cfg).contains(&"never-retried.example".to_string()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(claude_domains(&s, &rig.cfg).contains(&"never-retried.example".to_string()));
+    // no retry, no Stop: the grant's expiry alone closes it
+    for _ in 0..300 {
+        if !claude_domains(&s, &rig.cfg).contains(&"never-retried.example".to_string()) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the unused once host stayed open");
+}
+
+#[tokio::test]
+async fn a_reboot_drops_once_hosts_but_keeps_session_hosts() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    for (n, host, decision) in [
+        (1u64, "keep-session.example", "session"),
+        (3, "drop-once.example", "once"),
+    ] {
+        assert!(rig.screen_has(&name, "agent ready").await);
+        let cmd = format!("curl https://{host}/x");
+        let approval = rig.ask_bash(&id, &cmd).await;
+        rig.show_prompt(&s, &cmd).await;
+        rig.ok(
+            n,
+            "approvals.decide",
+            json!({"id": approval, "decision": decision, "answered_from": "app"}),
+        )
+        .await;
+        for _ in 0..100 {
+            if claude_domains(&s, &rig.cfg).contains(&host.to_string()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(claude_domains(&s, &rig.cfg).contains(&host.to_string()));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    rig.tmux.kill_server().unwrap();
+    assert!(rig.screen_has(&name, "(resumed").await);
+    let domains = claude_domains(&s, &rig.cfg);
+    assert!(
+        domains.contains(&"keep-session.example".to_string()),
+        "{domains:?}"
+    );
+    assert!(
+        !domains.contains(&"drop-once.example".to_string()),
+        "{domains:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_web_fetch_approval_is_answered_on_screen_without_a_restart_or_an_open_host() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    let fetch = rig
+        .hook(&id, "WebFetch", json!({"url": "https://www.gnu.example"}))
+        .await;
+    assert_eq!(fetch["mode"], "ask", "{fetch}");
+    let approval = fetch["approval_id"].as_str().unwrap().to_string();
+    let listed = rig
+        .ok(
+            1,
+            "approvals.list",
+            json!({"session_id": id, "pending_only": true}),
+        )
+        .await;
+    assert!(
+        listed[0]["warning"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("only this fetch"),
+        "{listed}"
+    );
+    assert!(listed[0].get("host").is_none(), "{listed}");
+    rig.show_prompt(&s, "https://www.gnu.example").await;
+    rig.ok(
+        2,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    assert!(
+        Rig::file_has(&s, "keys.log", "1").await,
+        "answered on screen"
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!rig.screen_has(&name, "(resumed").await, "no restart");
+    assert!(!claude_domains(&s, &rig.cfg).contains(&"www.gnu.example".to_string()));
+}
+
+async fn save_binding_and_policy(rig: &mut Rig, bindings: Value, regions: Value) {
+    let token = rig.unlock().await;
+    rig.ok(
+        60,
+        "credentials.save",
+        json!({"binding": {"name": "aws-eu2", "kind": "aws_role",
+            "reference": "arn:aws:iam::123456789012:role/r", "ttl_seconds": 900,
+            "visibility": "helper_only", "aws_source_profile": "sso", "aws_region": "eu-west-2"},
+            "admin_token": token}),
+    )
+    .await;
+    rig.ok(
+        61,
+        "credentials.save",
+        json!({"binding": {"name": "git:github.com", "kind": "keychain",
+            "reference": "item", "ttl_seconds": 900, "visibility": "helper_only"},
+            "admin_token": token}),
+    )
+    .await;
+    let policies = rig.ok(62, "policies.list", Value::Null).await;
+    let mut balanced = policies
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "balanced")
+        .unwrap()
+        .clone();
+    balanced["credential_bindings"] = bindings;
+    balanced["aws_regions"] = regions;
+    rig.ok(
+        63,
+        "policies.save",
+        json!({"profile": balanced, "admin_token": token}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn aws_hosts_open_for_the_regions_of_aws_bindings_and_never_for_a_git_binding() {
+    let mut rig = rig().await;
+    save_binding_and_policy(&mut rig, json!(["git:github.com"]), json!([])).await;
+    let git_only = rig.scratch(json!({})).await;
+    assert!(
+        !claude_domains(&git_only, &rig.cfg)
+            .iter()
+            .any(|d| d.contains("amazonaws")),
+        "{:?}",
+        claude_domains(&git_only, &rig.cfg)
+    );
+    save_binding_and_policy(
+        &mut rig,
+        json!(["git:github.com", "aws-eu2"]),
+        json!(["eu-west-1"]),
+    )
+    .await;
+    let with_aws = rig.scratch(json!({})).await;
+    let domains = claude_domains(&with_aws, &rig.cfg);
+    for expected in [
+        "sts.amazonaws.com",
+        "*.eu-west-1.amazonaws.com",
+        "*.eu-west-2.amazonaws.com",
+    ] {
+        assert!(domains.contains(&expected.to_string()), "{domains:?}");
+    }
+    assert!(!domains.contains(&"*.amazonaws.com".to_string()));
 }

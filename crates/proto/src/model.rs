@@ -282,6 +282,9 @@ pub struct PolicyProfile {
 pub struct GatedPart {
     pub capability: Capability,
     pub detail: String,
+    /// The host this part would open (network parts), as data from the policy decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -302,6 +305,9 @@ pub struct Approval {
     /// Other gated parts of the same compound command, so the card can list all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<GatedPart>,
+    /// The host approving this would open in the agent's sandbox, from the policy decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     /// What approving really opens, in words for the owner (network approvals).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,

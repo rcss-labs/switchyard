@@ -157,6 +157,17 @@ impl<'a> Engine<'a> {
             capability,
             detail: detail.to_string(),
             floor,
+            host: None,
+        });
+    }
+
+    /// Like `push` for a network request to a known host.
+    pub fn push_host(&mut self, capability: Capability, detail: &str, floor: Floor, host: &str) {
+        self.items.push(Classified {
+            capability,
+            detail: detail.to_string(),
+            floor,
+            host: plain_host(host),
         });
     }
     pub fn allow(&mut self, capability: Capability, detail: &str) {
@@ -352,7 +363,13 @@ impl<'a> Engine<'a> {
     pub fn web_fetch(&mut self, input: &Value) {
         match field_str(input, &["url"]) {
             Some(url) => {
+                let before = self.items.len();
                 self.check_url(&url, "web fetch");
+                // WebFetch runs in Claude itself, outside the Bash sandbox: opening a host in the
+                // sandbox would do nothing for it, so no host is carried.
+                for item in &mut self.items[before..] {
+                    item.host = None;
+                }
             }
             None => self.ask(
                 Capability::NetworkOutsideAllowlist,
@@ -387,10 +404,11 @@ impl<'a> Engine<'a> {
                 } else if self.host_allowed(&host) {
                     self.allow(Capability::LocalCommands, &format!("{what} {host}"));
                 } else {
-                    self.push(
+                    self.push_host(
                         Capability::NetworkOutsideAllowlist,
                         &format!("{what} to {host}"),
                         Floor::None,
+                        &host,
                     );
                 }
                 true
@@ -981,4 +999,19 @@ fn split_words(name: &str) -> Vec<String> {
         words.push(cur);
     }
     words
+}
+
+/// A host name that may be opened in a sandbox: dotted, letters, digits, `-` and `.` only, not an
+/// address.
+pub fn plain_host(host: &str) -> Option<String> {
+    let host = host.trim().to_ascii_lowercase();
+    let valid = !host.is_empty()
+        && host.len() <= 253
+        && host.contains('.')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && !host.starts_with(['.', '-'])
+        && host.parse::<std::net::IpAddr>().is_err();
+    valid.then_some(host)
 }

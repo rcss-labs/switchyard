@@ -17,40 +17,36 @@ pub(crate) struct NetHost {
     pub once: bool,
 }
 
-/// The host in an approval detail of the form `<what> to <host>`, if it is a plain host name.
-pub(crate) fn host_of_detail(detail: &str) -> Option<String> {
-    let host = detail.rsplit_once(" to ")?.1.trim().to_ascii_lowercase();
-    let valid = !host.is_empty()
-        && host.len() <= 253
-        && host.contains('.')
-        && host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-        && !host.starts_with(['.', '-'])
-        && host.parse::<std::net::IpAddr>().is_err();
-    valid.then_some(host)
-}
-
-/// Every host an approval would open: its own part and each `also` part.
+/// Every host an approval would open: the hosts the policy decision carried for its own part and
+/// each `also` part. Never parsed out of the text of a command.
 pub(crate) fn approved_hosts(approval: &Approval) -> Vec<String> {
-    std::iter::once((approval.capability, approval.detail.as_str()))
+    std::iter::once((approval.capability, approval.host.as_ref()))
         .chain(
             approval
                 .also
                 .iter()
-                .map(|g| (g.capability, g.detail.as_str())),
+                .map(|g| (g.capability, g.host.as_ref())),
         )
         .filter(|(c, _)| *c == Capability::NetworkOutsideAllowlist)
-        .filter_map(|(_, d)| host_of_detail(d))
+        .filter_map(|(_, h)| h.cloned())
         .collect()
 }
 
 /// What the owner is told an approval opens, for network approvals.
-pub(crate) fn warning_for(capability: Capability, detail: &str) -> Option<String> {
+pub(crate) fn warning_for(
+    capability: Capability,
+    host: Option<&str>,
+    detail: &str,
+) -> Option<String> {
     if capability != Capability::NetworkOutsideAllowlist {
         return None;
     }
-    let host = host_of_detail(detail)?;
+    let Some(host) = host else {
+        // A fetch made by the agent itself (WebFetch) is not in the sandbox: only this call.
+        return detail
+            .starts_with("web fetch")
+            .then(|| "Approving allows only this fetch. Nothing else is opened.".to_string());
+    };
     Some(format!(
         "Approving opens {host} in the agent's whole sandbox, not only for this command: any \
          command or script it runs can reach it (once: until its turn ends; session: until the \
@@ -130,6 +126,67 @@ impl Engine {
         let _ = self.restart_with_resume(&session.id).await;
     }
 
+    /// A `once` host lives for one approved call. Any resume that is not the deliberate restart of
+    /// an approval or of a closing (a reboot, a crash, a retry) drops them: the approval is gone
+    /// with the turn it was for.
+    pub(crate) async fn drop_once_hosts(&self, session: &Session) {
+        if self.keeping_once.lock().unwrap().contains(&session.id) {
+            return;
+        }
+        let Ok(ws) = self.workspace(&session.host) else {
+            return;
+        };
+        self.armed
+            .lock()
+            .unwrap()
+            .retain(|a| a.session_id != session.id);
+        let current = self.net_hosts(session, &ws).await;
+        let keep: Vec<NetHost> = current.iter().filter(|h| !h.once).cloned().collect();
+        if keep.len() != current.len() {
+            let _ = self.save_net_hosts(session, &ws, &keep).await;
+        }
+    }
+
+    /// Closes the session's once-hosts when the approved call has expired, even if the agent
+    /// never retries and no turn ends: waits for the expiry, then keeps trying (the agent may be
+    /// busy) until none is left open or the session is over.
+    pub(crate) fn watch_once_hosts(&self, session: &Session) {
+        let Some(engine) = self.me.upgrade() else {
+            return;
+        };
+        if !self.watching.lock().unwrap().insert(session.id.clone()) {
+            return;
+        }
+        let id = session.id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(engine.cfg.once_retry_ttl + std::time::Duration::from_millis(500))
+                .await;
+            loop {
+                let Ok(session) = engine.session(&id) else {
+                    break;
+                };
+                let Ok(ws) = engine.workspace(&session.host) else {
+                    break;
+                };
+                if !matches!(
+                    session.state,
+                    SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
+                ) {
+                    break;
+                }
+                let (current, keep) = engine.spent_hosts(&session, &ws).await;
+                if !current.iter().any(|h| h.once) {
+                    break;
+                }
+                if keep.len() != current.len() {
+                    engine.close_spent_hosts(&session).await;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+            engine.watching.lock().unwrap().remove(&id);
+        });
+    }
+
     /// Closes spent hosts in the background, so the Stop hook is answered first.
     pub(crate) fn close_spent_hosts_later(&self, session: &Session) {
         if let Some(engine) = self.me.upgrade() {
@@ -147,8 +204,8 @@ impl Engine {
             .lock()
             .unwrap()
             .iter()
-            .filter(|a| a.session_id == session.id)
-            .filter_map(|a| host_of_detail(&a.detail))
+            .filter(|a| a.session_id == session.id && a.expires > std::time::Instant::now())
+            .filter_map(|a| a.host.clone())
             .collect();
         let keep: Vec<NetHost> = current
             .iter()
@@ -273,7 +330,9 @@ impl Engine {
         if !self.resuming.lock().unwrap().insert(id.to_string()) {
             return false;
         }
+        self.keeping_once.lock().unwrap().insert(id.to_string());
         let outcome = self.resume_session(id, false).await;
+        self.keeping_once.lock().unwrap().remove(id);
         self.resuming.lock().unwrap().remove(id);
         if let Err(e) = outcome {
             if let Ok(s) = self.session(id) {

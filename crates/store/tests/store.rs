@@ -63,6 +63,7 @@ fn session(id: &str, state: SessionState) -> Session {
 
 fn approval(id: &str) -> Approval {
     Approval {
+        host: None,
         id: id.into(),
         session_id: "s1".into(),
         capability: Capability::TerraformApply,

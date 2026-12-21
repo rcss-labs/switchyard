@@ -54,6 +54,9 @@ pub struct Classified {
     pub capability: Capability,
     pub detail: String,
     pub floor: Floor,
+    /// The one host this item would open, when it is a network request to a plain host name.
+    /// Carried as data; approvals open exactly this and never parse it out of `detail`.
+    pub host: Option<String>,
 }
 
 pub fn classify(check: &HookCheck, ctx: &Context) -> Vec<Classified> {

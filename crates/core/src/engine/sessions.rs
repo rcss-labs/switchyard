@@ -369,7 +369,20 @@ impl Engine {
         ws: &Workspace,
         options: &LaunchOptions,
     ) -> Result<(), String> {
-        let profile = self.profile(&session.policy).map_err(|e| e.message)?;
+        let mut profile = self.profile(&session.policy).map_err(|e| e.message)?;
+        // AWS hosts open only for the regions of the profile and of the AWS bindings it uses: a
+        // git or keychain binding must not open them.
+        for name in profile.credential_bindings.clone() {
+            if let Ok(Some(b)) = self.store.get_credential(&name) {
+                if b.kind == CredentialKind::AwsRole {
+                    if let Some(region) = b.aws_region.filter(|r| !r.is_empty()) {
+                        if !profile.aws_regions.contains(&region) {
+                            profile.aws_regions.push(region);
+                        }
+                    }
+                }
+            }
+        }
         let yard = if session.host == LOCAL_HOST {
             self.cfg.yard_binary.to_string_lossy().into_owned()
         } else {
@@ -1456,8 +1469,12 @@ impl Engine {
                     };
                     if let Ok(None) = ws.tmux_status(&session.tmux_target).await {
                         self.resume_or_fail(&session.id).await;
-                    } else if let Err(e) = self.open_agent_socket(&session.id) {
-                        tracing::warn!(session = %session.id, "agent socket not recreated: {e}");
+                    } else {
+                        if let Err(e) = self.open_agent_socket(&session.id) {
+                            tracing::warn!(session = %session.id, "agent socket not recreated: {e}");
+                        }
+                        // Nothing is armed after Core restarted: a once host still open is spent.
+                        self.close_spent_hosts_later(&session);
                     }
                 }
                 _ => {}
@@ -1545,6 +1562,7 @@ impl Engine {
         use ResumeFailure::*;
         let session = self.session(id).map_err(|e| Keep(e.message))?;
         let ws = self.workspace(&session.host).map_err(|e| Keep(e.message))?;
+        self.drop_once_hosts(&session).await;
         match ws.is_dir(&session.path).await {
             Ok(true) if !session.path.is_empty() => {}
             Ok(_) => {

@@ -17,6 +17,8 @@ pub struct Evaluation {
     pub verdict: HookVerdict,
     /// What the approval card shows: the command, path or URL behind the verdict.
     pub detail: String,
+    /// The host the deciding item would open, from the classification.
+    pub host: Option<String>,
 }
 
 /// Session-wide grants come from stored approvals decided `session` or `always`, so they
@@ -24,6 +26,17 @@ pub struct Evaluation {
 /// that lifts an ask floor. A capability-wide grant is added for `session` only where one is
 /// safe: never for `local_commands`, where an approved unknown command must not open the door to
 /// every command.
+/// Does "allow for this session" cover the whole capability? Not for local commands (an approved
+/// unknown command must not open every command) and not for the network (a host approved for one
+/// call is that host: WebFetch runs outside the sandbox, and each other host is its own decision).
+/// Every other capability is the same kind of decision wherever it applies, so it stays wide.
+fn session_wide_capability(capability: Capability) -> bool {
+    !matches!(
+        capability,
+        Capability::LocalCommands | Capability::NetworkOutsideAllowlist
+    )
+}
+
 pub fn grants_from(approvals: &[Approval]) -> Vec<p::Grant> {
     let mut grants = Vec::new();
     for a in approvals {
@@ -37,7 +50,7 @@ pub fn grants_from(approvals: &[Approval]) -> Vec<p::Grant> {
                         capability,
                         detail: Some(detail.to_string()),
                     });
-                    if capability != Capability::LocalCommands {
+                    if session_wide_capability(capability) {
                         grants.push(p::Grant {
                             capability,
                             detail: None,
@@ -78,7 +91,7 @@ pub fn evaluate(
     let verdict = p::evaluate(check, &ctx, overrides, grants);
     // The verdict's reason names the item that decided it; its detail is what a grant must match.
     let items = p::classify(check, &ctx);
-    let detail = items
+    let chosen = items
         .iter()
         .find(|c| verdict.reason == format!("{}: {}", c.capability.label(), c.detail))
         .or_else(|| {
@@ -86,10 +99,16 @@ pub fn evaluate(
                 .iter()
                 .find(|c| c.capability == verdict.capability && !c.detail.is_empty())
         })
-        .cloned()
+        .cloned();
+    let host = chosen.as_ref().and_then(|c| c.host.clone());
+    let detail = chosen
         .map(|c| c.detail)
         .unwrap_or_else(|| fallback_detail(check));
-    Evaluation { verdict, detail }
+    Evaluation {
+        verdict,
+        detail,
+        host,
+    }
 }
 
 /// Every gated part of a check as (capability, exact detail), for using up approved-once grants.
@@ -174,6 +193,7 @@ mod tests {
     #[test]
     fn an_approval_grants_exactly_its_listed_parts() {
         let approval = Approval {
+            host: None,
             id: "a".into(),
             session_id: "s".into(),
             capability: Capability::LocalCommands,
@@ -186,6 +206,7 @@ mod tests {
             also: vec![GatedPart {
                 capability: Capability::LocalCommands,
                 detail: "make two".into(),
+                host: None,
             }],
             warning: None,
         };

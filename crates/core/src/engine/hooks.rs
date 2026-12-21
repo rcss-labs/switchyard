@@ -159,8 +159,10 @@ impl Engine {
                         note: None,
                         decided_at: None,
                         also: verdict.also.clone(),
+                        host: eval.host.clone(),
                         warning: crate::engine::nethosts::warning_for(
                             verdict.capability,
+                            eval.host.as_deref(),
                             &eval.detail,
                         ),
                     };

@@ -72,6 +72,7 @@ pub(crate) struct Armed {
     pub session_id: String,
     pub capability: switchyard_proto::Capability,
     pub detail: String,
+    pub host: Option<String>,
     pub expires: std::time::Instant,
 }
 
@@ -94,6 +95,11 @@ pub struct Engine {
     pub(crate) resuming: Mutex<std::collections::HashSet<String>>,
     /// Sessions whose spent once-hosts are being closed right now.
     pub(crate) closing: Mutex<std::collections::HashSet<String>>,
+    /// Sessions that restart on purpose with their once-hosts (an approval or the closing of a
+    /// spent host): any other resume drops them.
+    pub(crate) keeping_once: Mutex<std::collections::HashSet<String>>,
+    /// Sessions with a watcher that closes their once-hosts when the approved call expires.
+    pub(crate) watching: Mutex<std::collections::HashSet<String>>,
     /// Hosts a session may not call because a spent once-host is being closed before its turn.
     pub(crate) refusing: Mutex<std::collections::HashMap<String, Vec<String>>>,
     pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
@@ -135,6 +141,8 @@ impl Engine {
             armed: Mutex::new(Vec::new()),
             resuming: Mutex::new(Default::default()),
             closing: Mutex::new(Default::default()),
+            keeping_once: Mutex::new(Default::default()),
+            watching: Mutex::new(Default::default()),
             refusing: Mutex::new(Default::default()),
             resume_log: Mutex::new(HashMap::new()),
             resume_notes: Mutex::new(HashMap::new()),

@@ -891,10 +891,11 @@ fn scan_arguments(e: &mut Engine, name: &str, args: &[Word], via: &Via) {
                 if let Some((_, host)) = userhost.rsplit_once('@') {
                     let host = host.to_ascii_lowercase();
                     if !host.is_empty() && !e.host_allowed(&host) {
-                        e.push(
+                        e.push_host(
                             C::NetworkOutsideAllowlist,
                             &format!("{name} remote {host}"),
                             Floor::None,
+                            &host,
                         );
                     }
                 }

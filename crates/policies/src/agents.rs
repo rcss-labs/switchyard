@@ -378,14 +378,15 @@ fn hook_entry(yard: &str, session: &str, verb: &str, fail_closed: bool) -> Value
     hook
 }
 
-/// Hosts a sandboxed script may reach: the profile's allowlist, plus AWS only for a profile that
-/// has AWS credential bindings. Bindings carry no region, so regions come from the profile; with
-/// none, only the global endpoints a login needs are opened (the CLI then fails for regional
-/// services until the owner lists regions), never `*.amazonaws.com`, which includes every S3
-/// bucket, API Gateway endpoint and EC2 host of every account.
+/// Hosts a sandboxed script may reach: the profile's allowlist, plus AWS only when `aws_regions`
+/// is filled (Core fills it at launch with the profile's own regions and the region of each AWS
+/// binding it uses; a git or keychain binding opens nothing). STS and IAM and
+/// `*.<region>.amazonaws.com` per region, never `*.amazonaws.com`, which includes every S3 bucket,
+/// API Gateway endpoint and EC2 host of every account.
 fn network_domains(profile: &PolicyProfile) -> Vec<String> {
     let mut domains = profile.network_allowlist.clone();
-    if !profile.credential_bindings.is_empty() || !profile.prod_aws_profiles.is_empty() {
+    // Only AWS bindings open AWS, and Core tells that by putting their regions here.
+    if !profile.aws_regions.is_empty() || !profile.prod_aws_profiles.is_empty() {
         domains.push("sts.amazonaws.com".into());
         domains.push("iam.amazonaws.com".into());
         for region in &profile.aws_regions {

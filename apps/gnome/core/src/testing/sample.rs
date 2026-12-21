@@ -596,6 +596,7 @@ pub fn sample_data() -> FakeData {
         approval.also = vec![GatedPart {
             capability: Capability::OpenDraftPr,
             detail: "curl https://example.test/upload".into(),
+            host: None,
         }];
     }
     if let Some(policy) = data.policies.first_mut() {
