@@ -284,6 +284,9 @@ pub struct Approval {
     /// Other gated parts of the same compound command, so the card can list all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<GatedPart>,
+    /// What approving really opens, in words for the owner (network approvals).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

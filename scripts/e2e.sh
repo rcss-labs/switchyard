@@ -155,6 +155,11 @@ for _ in $(seq 1 50); do
 done
 [[ -n "$approval" ]] || fail "no pending approval was recorded"
 "$yard_bin" approve "$approval" >/dev/null
+# Approving a network host opens it through a restart with the conversation; the agent then
+# retries the call, as Switchyard's nudge tells it to.
+wait_pane "$tgt" "Retry the same call"
+sleep 2  # the nudge is submitted after a short pause
+type_line "$tgt" "run curl https://e2e.example/x"
 wait_pane "$tgt" "ran: curl https://e2e.example/x"
 all="$(rpc approvals.list "{\"session_id\":\"$sid\"}")"
 [[ "$(field "$all" 'x[0]["decision"]')" == "once" ]] || fail "approval was not recorded as once"

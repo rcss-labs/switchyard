@@ -41,11 +41,17 @@ impl Engine {
             }
         }
         let codex = session.agent == switchyard_proto::AgentKind::Codex;
+        // Approving a network host means opening it in the agent's own sandbox, which only a
+        // restart with the changed profile does (Claude and Codex alike). The pending dialog dies
+        // with the old terminal, so it is never answered on screen.
+        let opens_hosts = d.decision != ApprovalDecision::Deny
+            && !super::nethosts::approved_hosts(&approval).is_empty();
+        let restart_flow = codex || opens_hosts;
 
         // Only the newest pending approval can be the prompt on screen. Older ones are stale
         // (the agent has moved on) and are only recorded.
         let newest = self.pending_for(&session.id).last().map(|a| a.id.clone());
-        let answer_on_screen = !codex
+        let answer_on_screen = !restart_flow
             && newest.as_deref() == Some(approval.id.as_str())
             && matches!(
                 session.state,
@@ -68,9 +74,8 @@ impl Engine {
                 self.now(),
             )
             .map_err(store_err)?;
-        let codex_network =
-            codex && approval.capability == switchyard_proto::Capability::NetworkOutsideAllowlist;
-        if d.decision == ApprovalDecision::Always && !codex_network {
+        let hosts_open = !super::nethosts::approved_hosts(&approval).is_empty();
+        if d.decision == ApprovalDecision::Always && !hosts_open {
             // Takes effect on the next hook.check, which reads the profile fresh.
             let mut profile = self.profile(&session.policy)?;
             if let Some(rule) = profile.rules.get_mut(&approval.capability) {
@@ -83,9 +88,17 @@ impl Engine {
         self.bus.publish(&Event::ApprovalDecided(decided.clone()));
         self.reset_state_if_idle(&session.id);
 
-        if codex {
-            self.after_codex_decision(&ws, &session, &approval, &d)
-                .await;
+        if restart_flow {
+            // The restart and the retry nudge take a while; the owner's answer does not wait.
+            if let Some(engine) = self.me.upgrade() {
+                let (ws, session, approval, d) =
+                    (ws.clone(), session.clone(), approval.clone(), d.clone());
+                tokio::spawn(async move {
+                    engine
+                        .after_codex_decision(&ws, &session, &approval, &d)
+                        .await;
+                });
+            }
         }
         if answer_on_screen {
             // The check above passed moments ago; this re-checks and sends in one step.

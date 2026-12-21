@@ -151,6 +151,10 @@ impl Engine {
                         note: None,
                         decided_at: None,
                         also: verdict.also.clone(),
+                        warning: crate::engine::nethosts::warning_for(
+                            verdict.capability,
+                            &eval.detail,
+                        ),
                     };
                     self.store.upsert_approval(&approval).map_err(store_err)?;
                     self.screen_text
@@ -239,12 +243,11 @@ impl Engine {
         match event.event.as_str() {
             "PostToolUse" => self.resolve_after_tool(&session, &event.payload),
             "Stop" if prompts_on_screen => {
-                self.resolve_pending(&session.id, ApprovalDecision::Deny)
-            }
-            "Stop" if session.agent == AgentKind::Codex => {
+                self.resolve_pending(&session.id, ApprovalDecision::Deny);
                 // The turn is over: hosts opened for one call close again.
                 self.close_spent_hosts(&session).await;
             }
+            "Stop" => self.close_spent_hosts(&session).await,
             // Typing while a question is open queues the message and fires this event with the
             // dialog still up: only when the dialog is gone from the screen was it dismissed.
             "UserPromptSubmit" if prompts_on_screen => {

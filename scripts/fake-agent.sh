@@ -68,6 +68,7 @@ if [[ ! -f .switchyard/trusted ]]; then
   touch .switchyard/trusted
 fi
 echo "fake agent ready${resumed:+ (resumed $conv)}"
+printf '❯ \n'
 
 if [[ "$prompt" == *"Plan first"* ]]; then
   payload="$(python3 -c 'import json; print(json.dumps({"hook_event_name": "Stop", "last_assistant_message": "# Plan\n1. do the thing"}))')"

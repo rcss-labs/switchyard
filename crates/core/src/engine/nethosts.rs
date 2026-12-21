@@ -31,6 +31,33 @@ pub(crate) fn host_of_detail(detail: &str) -> Option<String> {
     valid.then_some(host)
 }
 
+/// Every host an approval would open: its own part and each `also` part.
+pub(crate) fn approved_hosts(approval: &Approval) -> Vec<String> {
+    std::iter::once((approval.capability, approval.detail.as_str()))
+        .chain(
+            approval
+                .also
+                .iter()
+                .map(|g| (g.capability, g.detail.as_str())),
+        )
+        .filter(|(c, _)| *c == Capability::NetworkOutsideAllowlist)
+        .filter_map(|(_, d)| host_of_detail(d))
+        .collect()
+}
+
+/// What the owner is told an approval opens, for network approvals.
+pub(crate) fn warning_for(capability: Capability, detail: &str) -> Option<String> {
+    if capability != Capability::NetworkOutsideAllowlist {
+        return None;
+    }
+    let host = host_of_detail(detail)?;
+    Some(format!(
+        "Approving opens {host} in the agent's whole sandbox, not only for this command: any \
+         command or script it runs can reach it (once: until its turn ends; session: until the \
+         session ends). The agent is restarted with its conversation."
+    ))
+}
+
 impl Engine {
     async fn net_hosts_file(&self, session: &Session, ws: &Workspace) -> Option<String> {
         let private = self.private_dir(session, ws).await.ok()?;
@@ -70,16 +97,7 @@ impl Engine {
         approval: &Approval,
         decision: ApprovalDecision,
     ) {
-        let hosts: Vec<String> = std::iter::once((approval.capability, approval.detail.as_str()))
-            .chain(
-                approval
-                    .also
-                    .iter()
-                    .map(|g| (g.capability, g.detail.as_str())),
-            )
-            .filter(|(c, _)| *c == Capability::NetworkOutsideAllowlist)
-            .filter_map(|(_, d)| host_of_detail(d))
-            .collect();
+        let hosts = approved_hosts(approval);
         if hosts.is_empty() || decision == ApprovalDecision::Deny {
             return;
         }
@@ -109,7 +127,7 @@ impl Engine {
                 return;
             }
         }
-        self.restart_with_resume(&session.id).await;
+        let _ = self.restart_with_resume(&session.id).await;
     }
 
     /// After a turn ends: close `once` hosts whose approved call is no longer armed.
@@ -132,15 +150,15 @@ impl Engine {
             .cloned()
             .collect();
         if keep.len() != current.len() && self.save_net_hosts(session, &ws, &keep).await.is_ok() {
-            self.restart_with_resume(&session.id).await;
+            let _ = self.restart_with_resume(&session.id).await;
         }
     }
 
     /// Restarts the agent with its conversation so a changed profile takes effect, then waits for
     /// its input box.
-    pub(crate) async fn restart_with_resume(&self, id: &str) {
+    pub(crate) async fn restart_with_resume(&self, id: &str) -> bool {
         if !self.resuming.lock().unwrap().insert(id.to_string()) {
-            return;
+            return false;
         }
         let outcome = self.resume_session(id, false).await;
         self.resuming.lock().unwrap().remove(id);
@@ -153,21 +171,22 @@ impl Engine {
                     e.reason(),
                 );
             }
-            return;
+            return false;
         }
         let Ok(session) = self.session(id) else {
-            return;
+            return false;
         };
         let Ok(ws) = self.workspace(&session.host) else {
-            return;
+            return false;
         };
         for _ in 0..80 {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             if let Ok(screen) = ws.tmux_capture(&session.tmux_target, 0).await {
                 if switchyard_workspace::state::input_box_ready(&screen) {
-                    return;
+                    return true;
                 }
             }
         }
+        true
     }
 }

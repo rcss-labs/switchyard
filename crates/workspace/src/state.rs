@@ -426,6 +426,10 @@ pub fn infer_state(
     if tail.contains("esc to interrupt") || tail.contains("ctrl+c to interrupt") {
         return Some((SessionState::Running, None));
     }
+    // Claude after an interrupt (a denied request, Esc): no Stop hook fires, it simply waits.
+    if tail.contains("what should claude do instead") {
+        return Some((SessionState::WaitingOnMe, Some(WaitingReason::Question)));
+    }
     match last_event? {
         "Stop" => Some((SessionState::WaitingOnMe, Some(WaitingReason::Question))),
         "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "SubagentStop" => {
@@ -437,6 +441,22 @@ pub fn infer_state(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_interrupted_claude_waits_for_the_owner() {
+        use switchyard_proto::{SessionState, WaitingReason};
+        let screen = "❯ Run this\n\n  ⎿  Interrupted · What should Claude do instead?\n\n────\n ❯ \n────\n  ? for shortcuts\n";
+        assert_eq!(
+            super::infer_state(screen, Some("PreToolUse"), false),
+            Some((SessionState::WaitingOnMe, Some(WaitingReason::Question)))
+        );
+        // Still working: the interrupt hint wins.
+        let busy = format!("{screen}\n✻ Working… (esc to interrupt)\n");
+        assert_eq!(
+            super::infer_state(&busy, Some("PreToolUse"), false),
+            Some((SessionState::Running, None))
+        );
+    }
+
     #[test]
     fn trust_dialogs_and_the_input_box_are_recognised() {
         let codex = " Do you trust the contents of this directory?\n\n ❯ 1. Trust and continue\n   2. Quit\n";
