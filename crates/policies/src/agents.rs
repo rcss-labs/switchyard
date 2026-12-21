@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use switchyard_proto::model::{AgentKind, PolicyProfile, RuleMode};
+use switchyard_proto::model::{AgentKind, Capability, PolicyProfile, RuleMode};
 
 use switchyard_proto::rpc::HookVerdict;
 
@@ -94,6 +94,13 @@ pub struct SandboxPaths {
     pub ssh_auth_sock: Option<PathBuf>,
     /// Directories that hold tmux server sockets (`$TMUX_TMPDIR/tmux-UID`, `/tmp/tmux-UID`, ...).
     pub tmux_dirs: Vec<PathBuf>,
+    /// Extra directories the owner's own Claude settings make working directories in every
+    /// session. Core reads them from `~/.claude/settings.json` and `~/.claude/settings.local.json`
+    /// (`permissions.additionalDirectories`), and from `<workspace>/.claude/settings*.json` when
+    /// trusting nothing else; `permissions.allow` entries of the form `Edit(<dir>/**)` and
+    /// `sandbox.filesystem.allowWrite` entries are the same kind of grant. Session writes there
+    /// are denied; reads stay possible.
+    pub extra_dirs: Vec<PathBuf>,
 }
 
 impl SandboxPaths {
@@ -132,6 +139,7 @@ impl SandboxPaths {
             runtime_dir: env_path("XDG_RUNTIME_DIR"),
             ssh_auth_sock: env_path("SSH_AUTH_SOCK"),
             tmux_dirs,
+            extra_dirs: Vec::new(),
         }
     }
     pub fn with_runtime_dir(mut self, dir: PathBuf) -> Self {
@@ -140,6 +148,10 @@ impl SandboxPaths {
     }
     pub fn with_ssh_auth_sock(mut self, socket: PathBuf) -> Self {
         self.ssh_auth_sock = Some(socket);
+        self
+    }
+    pub fn with_extra_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.extra_dirs = dirs;
         self
     }
     pub fn with_tmux_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
@@ -308,6 +320,9 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
             deny_write.push(text(&workspace.join(guarded)));
         }
     }
+    for dir in protected_extra_dirs(workspace, profile, paths) {
+        deny_write.push(text(&dir));
+    }
     deny_write.push("~/.claude".into());
     deny_write.push("~/.codex".into());
     if let Some(common) = &paths.git_common_dir {
@@ -376,6 +391,25 @@ fn hook_entry(yard: &str, session: &str, verb: &str, fail_closed: bool) -> Value
         hook["statusMessage"] = json!("Checking Switchyard policy");
     }
     hook
+}
+
+/// The owner's extra directories that a session must not write to: all of them unless the
+/// profile lets sessions write outside the workspace, and never one that holds the workspace.
+fn protected_extra_dirs(
+    workspace: &Path,
+    profile: &PolicyProfile,
+    paths: &SandboxPaths,
+) -> Vec<PathBuf> {
+    if crate::profile::rule_for(profile, Capability::FilesOutsideWorkspace).mode == RuleMode::Allow
+    {
+        return Vec::new();
+    }
+    paths
+        .extra_dirs
+        .iter()
+        .filter(|dir| !workspace.starts_with(dir))
+        .cloned()
+        .collect()
 }
 
 /// Hosts a sandboxed script may reach: the profile's allowlist, plus AWS only for a profile that
@@ -477,6 +511,10 @@ pub fn claude_settings(
         "~/.codex/**",
     ] {
         deny.push(format!("Edit({guarded})"));
+    }
+    for dir in protected_extra_dirs(workspace_root, profile, paths) {
+        // permission rules spell an absolute path with a leading `//`
+        deny.push(format!("Edit(/{}/**)", dir.to_string_lossy()));
     }
     for hidden in [&paths.data_dir, &paths.main_socket] {
         // permission rules spell an absolute path with a leading `//`

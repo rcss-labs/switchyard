@@ -223,3 +223,20 @@ from any file but a no-op would break the owner's login; `sandbox.network.strict
 from user or managed settings, so `--settings` may not set it. The docs say project `allow` rules wait
 for workspace trust while `deny` and `ask` apply at once; an untrusted folder in a test may therefore
 hide a weakness that a trusted one has (unproven for the sandbox keys).
+
+## Extra directories from the owner's own Claude settings
+
+`permissions.additionalDirectories` in `~/.claude/settings.json` (and `settings.local.json`, and the
+workspace's `.claude/settings*.json`) makes a folder a working directory in every session, which
+`blockWritesOutsideWorkingDirectories` then no longer covers, and it cannot be unset from `--settings`
+(it is a list). Core passes those folders in `SandboxPaths::with_extra_dirs`. Also read, because they
+grant the same thing: `permissions.allow` entries like `Edit(<dir>/**)` or `Write(<dir>/**)` and
+`sandbox.filesystem.allowWrite`. Each folder is added to `sandbox.filesystem.denyWrite` and to
+`permissions.deny` as `Edit(//<dir>/**)` (that rule covers Write and MultiEdit), unless it contains the
+workspace or the profile's `files_outside_workspace` mode is `allow`. Reading stays possible: only writes
+are denied. Codex does not read Claude's settings, so nothing is generated for it.
+
+Write, Edit, MultiEdit and NotebookEdit outside the workspace are a hard block from the hook, with a
+reason that tells the agent to write inside the workspace: Claude refuses them anyway
+(`blockWritesOutsideWorkingDirectories`), so an approval could never take effect. Shell commands that
+write outside still ask, because the sandbox bounds them.
