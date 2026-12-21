@@ -134,6 +134,18 @@ private slots:
         QVERIFY(Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"aws_read","detail":"d","also":"nope"})"))->also.isEmpty());
     }
 
+    void knownGapsAreReadLeniently()
+    {
+        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","tmux_target":"t",
+            "policy":"balanced","overrides":{},"state":"running","usage":{})";
+        QVERIFY(Session::fromJson(obj((base + "}").constData()))->knownGaps.isEmpty());                       // missing: none
+        QVERIFY(Session::fromJson(obj((base + R"(,"known_gaps":null})").constData()))->knownGaps.isEmpty());   // null: none
+        QVERIFY(Session::fromJson(obj((base + R"(,"known_gaps":"nope"})").constData()))->knownGaps.isEmpty()); // malformed: none
+        const auto s = Session::fromJson(obj((base + R"(,"known_gaps":["Network is not filtered on this host.","",7]})").constData()));
+        QCOMPARE(s->knownGaps, QStringList({"Network is not filtered on this host."}));
+        QCOMPARE(s->toJson().value("known_gaps").toArray().size(), 1); // kept when saving or echoing
+    }
+
     void aPolicyWithoutAnMcpAllowlistStillParses()
     {
         const auto p = PolicyProfile::fromJson(obj(R"({"name":"p","rules":{}})"));

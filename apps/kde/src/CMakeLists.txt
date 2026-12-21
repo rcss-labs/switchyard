@@ -50,6 +50,7 @@ qt_add_qml_module(switchyard_ui
     QML_FILES
         qml/AgentBanner.qml
         qml/Badge.qml
+        qml/KnownGaps.qml
         qml/TextBlock.qml
         qml/MarkdownView.qml
         qml/ExtensionDetail.qml

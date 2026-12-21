@@ -75,6 +75,14 @@ QQC2.ScrollView {
             }
         }
 
+        KnownGaps {
+            objectName: "infoKnownGaps"
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
+            gaps: tab.agent.knownGaps
+        }
+
         Kirigami.Heading { level: 4; text: "Skills and plugins this agent sees"; Layout.leftMargin: Kirigami.Units.largeSpacing }
         Kirigami.InlineMessage {
             Layout.fillWidth: true

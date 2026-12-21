@@ -462,6 +462,7 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["baseBranch"] = s.baseBranch;
     m["graduatedTo"] = s.graduatedTo;
     m["tmuxTarget"] = s.tmuxTarget;
+    m["knownGaps"] = s.knownGaps;
     m["policy"] = s.policy;
     m["overrides"] = overridesToJson(s.overrides).toVariantMap();
     m["state"] = toWire(s.state);

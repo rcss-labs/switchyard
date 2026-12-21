@@ -311,6 +311,17 @@ private slots:
         QVERIFY(found);
     }
 
+    void knownGapsReachTheAgentMapOnlyWhenPresent()
+    {
+        Env env;
+        env.daemon.sessions["s3"].knownGaps = {"The sandbox cannot limit network access on this host."};
+        QVERIFY(env.connected());
+        env.controller.selectAgent("s3");
+        QCOMPARE(env.controller.selectedAgent().value("knownGaps").toStringList(), QStringList({"The sandbox cannot limit network access on this host."}));
+        env.controller.selectAgent("s1");
+        QVERIFY(env.controller.selectedAgent().value("knownGaps").toStringList().isEmpty());
+    }
+
     void aFailedListShowsALoadErrorForThatArea()
     {
         Env env;
