@@ -36,7 +36,7 @@ func makeStore(server: FakeCoreServer, auth: CountingAuthenticator = CountingAut
 
         #expect(await waitUntil { store.hasLoaded })
         #expect(store.connection == .connected)
-        #expect(store.sessions.count == 7)
+        #expect(store.sessions.count == 8)
         #expect(store.inbox.count == 8)  // dismissed item hidden
         #expect(store.policies.map(\.name) == ["balanced"])
         #expect(store.hosts.count == 3)
@@ -55,7 +55,7 @@ func makeStore(server: FakeCoreServer, auth: CountingAuthenticator = CountingAut
         #expect(store.agents(in: .running).map(\.id) == ["s3", "s4"])
         #expect(store.agents(in: .review).map(\.id) == ["s5"])
         #expect(store.agents(in: .done).map(\.id) == ["s6"])
-        #expect(store.agents(in: .failed).map(\.id) == ["s7"])
+        #expect(store.agents(in: .failed).map(\.id).sorted() == ["s7", "s8"])
         #expect(store.waitingCount == 2)
         #expect(store.pendingApprovals.map(\.id) == ["a1"])
     }
@@ -73,7 +73,7 @@ func makeStore(server: FakeCoreServer, auth: CountingAuthenticator = CountingAut
         #expect(await waitUntil { store.waitingCount == 3 })
 
         server.broadcast(.sessionRemoved(id: "s4"))
-        #expect(await waitUntil { store.sessions.count == 6 })
+        #expect(await waitUntil { store.sessions.count == 7 })
     }
 
     @Test func decidingAnApprovalUpdatesStateAndUnblocksTheAgent() async throws {

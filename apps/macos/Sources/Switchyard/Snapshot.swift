@@ -10,6 +10,10 @@ enum Snapshotter {
 
     static func run(model: AppModel) async {
         guard let dir = directory else { return }
+        if let scenario = ProcessInfo.processInfo.environment["SWITCHYARD_SCENARIO"] {
+            await Scenario.run(scenario, model: model, dir: dir)
+            return
+        }
         let store = model.store
         if ProcessInfo.processInfo.environment["SWITCHYARD_SNAPSHOT_DARK"] == "1" { NSApp.appearance = NSAppearance(named: .darkAqua) }
         else { NSApp.appearance = NSAppearance(named: .aqua) }
@@ -33,6 +37,8 @@ enum Snapshotter {
                 Step(name: "agent-brief") { store.open(agent: "s1", tab: .brief) },
                 Step(name: "scratch-terminal") { store.open(agent: "s4") },
                 Step(name: "failed-agent") { store.open(agent: "s7") },
+                Step(name: "project-consent") { store.open(agent: "s8") },
+                Step(name: "agent-info-gaps") { store.open(agent: "s1", tab: .info) },
                 Step(name: "agent-terminal-revisit") { store.open(agent: "s1") },
                 Step(name: "skills-plugins") { store.route = .extensions },
                 Step(name: "skills-plugin-detail") { store.route = .extensions; store.showSkillsSelection = "claude-plugin-typesafe" },
@@ -65,7 +71,10 @@ enum Snapshotter {
         } else {
             steps = [Step(name: "disconnected") {}]
         }
-        if store.hasLoaded { await checkToolbar(store: store, into: dir) }
+        // SWITCHYARD_SNAPSHOT_ONLY=failed-agent,project-consent limits the tour to those steps.
+        if let only = ProcessInfo.processInfo.environment["SWITCHYARD_SNAPSHOT_ONLY"]?.split(separator: ",").map(String.init) {
+            steps = steps.filter { only.contains($0.name) }
+        } else if store.hasLoaded { await checkToolbar(store: store, into: dir) }
         for step in steps {
             step.apply()
             try? await Task.sleep(for: .milliseconds(1800))
@@ -170,7 +179,7 @@ enum Snapshotter {
         return nil
     }
 
-    private static func capture(name: String, into dir: String) {
+    static func capture(name: String, into dir: String) {
         guard let window = NSApp.windows.first(where: { $0.contentView != nil && $0.isVisible && !($0 is NSPanel) && $0.title != "" }) else { return }
         write(window.contentView!, to: "\(dir)/\(name).png")
         if let sheet = window.attachedSheet?.contentView { write(sheet, to: "\(dir)/\(name)-sheet.png") }

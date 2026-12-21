@@ -81,3 +81,40 @@ private let fakeYard: String = {
         #expect(px.redComponent < 0.2, "corner pixel is \(px)")
     }
 }
+
+/// Core creates an agent in `preparing` and only then starts its tmux session. A terminal opened in
+/// that window exits at once; it has to attach by itself when the agent is ready.
+@MainActor @Suite(.serialized) struct TerminalReattachTests {
+    @Test func aTerminalThatExitedWhileTheAgentWasPreparingAttachesWhenAskedAgain() async throws {
+        let failing = NSTemporaryDirectory() + "sy-failing-yard-\(getpid())"
+        try "#!/bin/sh\nexit 1\n".write(toFile: failing, atomically: true, encoding: .utf8)
+        chmod(failing, 0o755)
+        defer { try? FileManager.default.removeItem(atPath: failing) }
+        setenv("SWITCHYARD_YARD", failing, 1)
+        let terminal = AgentTerminal(agentId: "s1")
+        defer { terminal.terminate() }
+        for _ in 0..<100 where !terminal.exited { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(terminal.exited && terminal.exitCode == 1)
+
+        setenv("SWITCHYARD_YARD", fakeYard, 1)
+        terminal.relaunchIfDetached()
+        var text = ""
+        for _ in 0..<100 {
+            try await Task.sleep(for: .milliseconds(50))
+            terminal.view.selectAll()
+            text = terminal.view.getSelection() ?? ""
+            if text.contains("Switchyard fake agent") { break }
+        }
+        #expect(text.contains("Switchyard fake agent"))
+        #expect(!terminal.exited)
+    }
+
+    @Test func aRunningTerminalIsLeftAlone() async throws {
+        setenv("SWITCHYARD_YARD", fakeYard, 1)
+        let terminal = AgentTerminal(agentId: "s1")
+        defer { terminal.terminate() }
+        try await Task.sleep(for: .milliseconds(300))
+        terminal.relaunchIfDetached()
+        #expect(!terminal.exited)
+    }
+}

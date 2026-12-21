@@ -15,9 +15,12 @@ final class AppModel {
         }
         self.notifier = notifier
         let client = CoreClient(socketPath: CoreClient.defaultSocketPath())
-        let snapshotRun = Snapshotter.directory != nil
-        store = AppStore(client: client, authenticator: TouchIDAuthenticator(), notifier: notifier,
-                         viewState: snapshotRun ? nil : UserDefaultsViewStateStore())
+        // Snapshot tours must not touch the real saved view. A scenario run names its own throwaway
+        // defaults suite so quit-and-reopen can be checked without polluting it.
+        let suite = ProcessInfo.processInfo.environment["SWITCHYARD_DEFAULTS_SUITE"].flatMap { UserDefaults(suiteName: $0) }
+        let viewState: (any ViewStateStoring)? = suite.map { UserDefaultsViewStateStore(defaults: $0) }
+            ?? (Snapshotter.directory != nil ? nil : UserDefaultsViewStateStore())
+        store = AppStore(client: client, authenticator: TouchIDAuthenticator(), notifier: notifier, viewState: viewState)
         box.store = store
         store.start()
     }

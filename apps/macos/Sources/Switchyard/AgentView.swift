@@ -7,14 +7,16 @@ struct AgentView: View {
     @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model
     let session: Session
+    private var showsConsent: Bool { session.needsProjectConsent && session.state == .failed && store.tab != .info }
 
     var body: some View {
         VStack(spacing: 0) {
             HeaderRow(session: session)
-            BannerRow(session: session)
+            if !showsConsent { BannerRow(session: session) }
             TabRow(session: session)
             Divider()
             Group {
+                if showsConsent { ProjectConsentPane(session: session) } else {
                 switch store.tab {
                 case .terminal: TerminalPane(terminal: model.terminals.terminal(for: session.id), session: session)
                 case .brief: BriefTab(session: session)
@@ -24,11 +26,16 @@ struct AgentView: View {
                 case .rules: RulesTab(session: session)
                 case .info: InfoTab(session: session)
                 }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle(session.name)
         .task(id: session.id) { _ = model.terminals.terminal(for: session.id) }
+        // Preparing agents have no tmux session yet, and a failed one may have been resumed: attach again.
+        .onChange(of: session.state) { _, new in
+            if new == .running || new == .planning || new == .waitingOnMe { model.terminals.terminal(for: session.id).relaunchIfDetached() }
+        }
     }
 }
 
@@ -106,12 +113,22 @@ private struct BannerRow: View {
                 if store.tab != .terminal { Button("Open terminal") { store.tab = .terminal } }
             }
         } else if session.state == .failed {
-            row(tint: .red, icon: "xmark.octagon.fill") {
-                Text("Agent failed").fontWeight(.semibold)
-                Text("Look at the terminal for the cause, then retry.").foregroundStyle(.secondary)
-            } actions: {
-                Button("Retry") { Task { await store.retry(session.id) } }.buttonStyle(SignalButtonStyle(compact: true))
+            // The reason can be long; it gets its own wrapped block instead of a single-line row.
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Agent failed").fontWeight(.semibold)
+                    Text(session.failureReason ?? "Look at the terminal for the cause, then retry.").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(1)
+                Button("Retry") { Task { await store.retry(session.id) } }.buttonStyle(SignalButtonStyle(compact: true)).fixedSize()
             }
+            .font(.callout).controlSize(.small)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(Color.red.opacity(0.14))
+            .overlay(alignment: .leading) { Rectangle().fill(Color.red).frame(width: 3) }
         } else if session.state == .preparing {
             row(tint: .blue, icon: "hammer.fill") {
                 ProgressView().controlSize(.small)

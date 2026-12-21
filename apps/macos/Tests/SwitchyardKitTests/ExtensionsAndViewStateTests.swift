@@ -212,7 +212,7 @@ func freshDefaults() -> UserDefaults {
         try await Task.sleep(for: .milliseconds(300))
         let destructive = ["sessions.finish", "sessions.discard", "sessions.graduate", "sessions.retry"]
         #expect(!server.receivedMethods.contains { destructive.contains($0) })
-        #expect(server.state.sessions.count == 7)
+        #expect(server.state.sessions.count == 8)
         #expect(server.state.sessions.first { $0.id == "s1" }?.state == .waitingOnMe)
     }
 }

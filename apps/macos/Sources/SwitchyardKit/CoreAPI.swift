@@ -123,7 +123,19 @@ extension CoreClient {
     public func requestPlanChanges(_ id: String, note: String) async throws -> Session {
         try await call("sessions.request_plan_changes", params: idParams(id, ["note": .string(note)]))
     }
-    public func retrySession(_ id: String) async throws -> Session { try await call("sessions.retry", params: idParams(id)) }
+    public func retrySession(_ id: String, trustProjectHooks: Bool = false, isolateProject: Bool = false) async throws -> Session {
+        var extra: [String: JSONValue] = [:]
+        if trustProjectHooks { extra["trust_project_hooks"] = .bool(true) }
+        if isolateProject { extra["isolate_project"] = .bool(true) }
+        return try await call("sessions.retry", params: idParams(id, extra))
+    }
+    /// What the sandbox of this agent does not cover. A Core without the method has nothing to say.
+    public func knownGaps(agent: AgentKind, host: String? = nil) async throws -> [String] {
+        var o: [String: JSONValue] = ["agent": .string(agent.rawValue)]
+        if let host { o["host"] = .string(host) }
+        do { return try await call("policies.known_gaps", params: .object(o)) }
+        catch let e as CoreError where e.isMethodNotFound { return [] }
+    }
     public func finishSession(_ id: String, steps: FinishSteps?) async throws -> FinishResult {
         var extra: [String: JSONValue] = [:]
         if let steps { extra["steps"] = try JSONValue(encoding: steps) }
