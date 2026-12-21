@@ -1,0 +1,134 @@
+#![allow(dead_code)]
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use switchyard_core::api::{Api, Scope};
+use switchyard_core::bus::EventBus;
+use switchyard_core::call::Call;
+use switchyard_core::server::{Server, ServerConfig, ShutdownHandle};
+use switchyard_proto::RpcError;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+
+/// Records every call it receives and answers a few methods.
+#[derive(Default)]
+pub struct FakeApi {
+    pub calls: Mutex<Vec<(Scope, String)>>,
+    pub hosts: Mutex<HashMap<String, String>>,
+}
+
+#[async_trait]
+impl Api for FakeApi {
+    async fn call(&self, scope: &Scope, call: Call) -> Result<Value, RpcError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((scope.clone(), call.method().into()));
+        match call {
+            Call::SessionsList => Ok(json!([])),
+            Call::HookCheck(_) => {
+                Ok(json!({"mode": "allow", "capability": "workspace_files", "reason": "ok"}))
+            }
+            Call::SessionsGet(p) if p.id == "slow" => {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                Ok(json!({"slow": true}))
+            }
+            Call::SessionsGet(p) => Ok(json!({"id": p.id})),
+            Call::PoliciesDelete(_) => Ok(json!({})),
+            other => Err(RpcError {
+                code: switchyard_proto::error_code::INTERNAL,
+                message: format!("fake: {}", other.method()),
+            }),
+        }
+    }
+    async fn session_host(&self, id: &str) -> Option<String> {
+        self.hosts.lock().unwrap().get(id).cloned()
+    }
+}
+
+pub struct Harness {
+    pub dir: tempfile::TempDir,
+    pub socket: PathBuf,
+    pub api: Arc<FakeApi>,
+    pub bus: EventBus,
+    pub stop: ShutdownHandle,
+    pub task: tokio::task::JoinHandle<()>,
+}
+
+pub fn private_tempdir() -> tempfile::TempDir {
+    let dir = tempfile::Builder::new()
+        .prefix("sc")
+        .tempdir_in("/tmp")
+        .unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
+pub fn start() -> Harness {
+    start_with(|_| {})
+}
+
+pub fn start_with(tweak: impl FnOnce(&mut ServerConfig)) -> Harness {
+    let dir = private_tempdir();
+    let socket = dir.path().join("core.sock");
+    let api = Arc::new(FakeApi::default());
+    let bus = EventBus::new();
+    let mut config = ServerConfig::new(socket.clone());
+    tweak(&mut config);
+    let server = Server::bind(config, api.clone(), bus.clone()).unwrap();
+    let stop = server.shutdown_handle();
+    let task = tokio::spawn(server.run());
+    Harness {
+        dir,
+        socket,
+        api,
+        bus,
+        stop,
+        task,
+    }
+}
+
+pub struct Client {
+    reader: BufReader<tokio::net::unix::OwnedReadHalf>,
+    writer: tokio::net::unix::OwnedWriteHalf,
+}
+
+impl Client {
+    pub async fn connect(path: &std::path::Path) -> Client {
+        let (r, w) = UnixStream::connect(path).await.unwrap().into_split();
+        Client {
+            reader: BufReader::new(r),
+            writer: w,
+        }
+    }
+    pub async fn send_raw(&mut self, line: &str) {
+        self.writer.write_all(line.as_bytes()).await.unwrap();
+        self.writer.write_all(b"\n").await.unwrap();
+    }
+    pub async fn send(&mut self, id: u64, method: &str, params: Value) {
+        let line =
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
+        self.send_raw(&line).await;
+    }
+    pub async fn recv(&mut self) -> Option<Value> {
+        let mut line = String::new();
+        let n = tokio::time::timeout(Duration::from_secs(3), self.reader.read_line(&mut line))
+            .await
+            .expect("timed out waiting for a line")
+            .unwrap_or(0);
+        (n > 0).then(|| serde_json::from_str(&line).unwrap())
+    }
+    pub async fn call(&mut self, id: u64, method: &str, params: Value) -> Value {
+        self.send(id, method, params).await;
+        loop {
+            let v = self.recv().await.expect("connection closed");
+            if v.get("id") == Some(&json!(id)) {
+                return v;
+            }
+        }
+    }
+}

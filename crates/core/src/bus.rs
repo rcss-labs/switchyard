@@ -1,0 +1,60 @@
+//! Event fan-out. Publishing never waits: a subscriber whose queue is full is disconnected, so
+//! one slow client cannot delay the others. Clients re-list after reconnecting (docs/api.md).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use switchyard_proto::Event;
+use tokio::sync::{mpsc, watch};
+
+pub type Line = Arc<str>;
+
+struct Subscriber {
+    tx: mpsc::Sender<Line>,
+    kill: Arc<watch::Sender<bool>>,
+}
+
+#[derive(Clone, Default)]
+pub struct EventBus {
+    subs: Arc<Mutex<HashMap<u64, Subscriber>>>,
+}
+
+impl EventBus {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers a connection's outbound queue. `kill` is signalled if the queue overflows.
+    pub fn subscribe(&self, conn_id: u64, tx: mpsc::Sender<Line>, kill: Arc<watch::Sender<bool>>) {
+        self.subs
+            .lock()
+            .unwrap()
+            .insert(conn_id, Subscriber { tx, kill });
+    }
+
+    pub fn unsubscribe(&self, conn_id: u64) {
+        self.subs.lock().unwrap().remove(&conn_id);
+    }
+
+    pub fn subscriber_count(&self) -> usize {
+        self.subs.lock().unwrap().len()
+    }
+
+    pub fn publish(&self, event: &Event) {
+        let params = serde_json::to_value(event).unwrap_or(serde_json::Value::Null);
+        let line: Line = serde_json::json!({"jsonrpc": "2.0", "method": "event", "params": params})
+            .to_string()
+            .into();
+        self.subs
+            .lock()
+            .unwrap()
+            .retain(|id, sub| match sub.tx.try_send(line.clone()) {
+                Ok(()) => true,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    tracing::warn!(conn = id, "dropping slow event subscriber");
+                    sub.kill.send_replace(true);
+                    false
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+            });
+    }
+}

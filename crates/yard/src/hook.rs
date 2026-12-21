@@ -1,0 +1,199 @@
+//! `yard hook check`: Claude Code `PreToolUse` command hook.
+//!
+//! Input is the CLI's hook JSON on stdin; output is the `hookSpecificOutput` object documented
+//! at https://code.claude.com/docs/en/hooks (PreToolUse decision control, verified against the
+//! docs for Claude Code 2.1.x): `permissionDecision` is `allow`, `deny` or `ask`.
+//!
+//! Anything that goes wrong becomes `deny`. Claude Code treats a hook that crashes or times out
+//! as "no decision" and carries on, so this code must always print a decision itself.
+
+use crate::client::{self, CallError};
+use serde_json::{json, Value};
+use std::io::Read;
+use std::path::Path;
+use std::time::Duration;
+use switchyard_proto::{method, HookCheck, HookVerdict, RuleMode};
+
+pub const MAX_STDIN_BYTES: usize = 16 << 20;
+const MAX_VERDICT_BYTES: usize = 1 << 20;
+
+#[derive(Debug, PartialEq)]
+pub struct HookInput {
+    pub tool_name: String,
+    pub tool_input: Value,
+    pub cwd: Option<String>,
+}
+
+pub fn parse_input(bytes: &[u8]) -> Result<HookInput, String> {
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("hook input is not JSON: {e}"))?;
+    let obj = value.as_object().ok_or("hook input is not an object")?;
+    let tool_name = obj
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or("hook input has no tool_name")?
+        .to_string();
+    let tool_input = obj
+        .get("tool_input")
+        .cloned()
+        .ok_or("hook input has no tool_input")?;
+    let cwd = obj.get("cwd").and_then(Value::as_str).map(str::to_string);
+    Ok(HookInput {
+        tool_name,
+        tool_input,
+        cwd,
+    })
+}
+
+fn output(decision: &str, reason: &str) -> Value {
+    json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": decision,
+            "permissionDecisionReason": reason,
+        }
+    })
+}
+
+pub fn deny_output(reason: &str) -> Value {
+    output("deny", &format!("Switchyard: {reason}"))
+}
+
+pub fn verdict_output(verdict: &HookVerdict) -> Value {
+    let reason = format!("Switchyard: {}", verdict.reason);
+    match verdict.mode {
+        RuleMode::Allow => output("allow", &reason),
+        RuleMode::Ask => output("ask", &reason),
+        RuleMode::Block => output("deny", &reason),
+    }
+}
+
+/// Reads stdin with a size cap. Over the cap is an error, not a truncation.
+pub fn read_stdin_capped(mut input: impl Read) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    (&mut input)
+        .take(MAX_STDIN_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("could not read hook input: {e}"))?;
+    if buf.len() > MAX_STDIN_BYTES {
+        return Err("hook input is too large".into());
+    }
+    Ok(buf)
+}
+
+/// Decides one tool call. Never panics and never returns anything but a decision.
+pub fn check(
+    stdin: Result<Vec<u8>, String>,
+    session: Option<String>,
+    socket: Option<&Path>,
+    timeout: Duration,
+) -> Value {
+    let input = match stdin.and_then(|b| parse_input(&b)) {
+        Ok(i) => i,
+        Err(e) => return deny_output(&e),
+    };
+    let Some(session_id) = session else {
+        return deny_output("no session id; pass --session or set SWITCHYARD_SESSION_ID");
+    };
+    let Some(socket) = socket else {
+        return deny_output("cannot locate the Core socket");
+    };
+    let request = HookCheck {
+        session_id,
+        tool_name: input.tool_name,
+        tool_input: input.tool_input,
+        cwd: input.cwd,
+    };
+    let params = serde_json::to_value(&request).unwrap_or(Value::Null);
+    match client::call(
+        socket,
+        method::HOOK_CHECK,
+        params,
+        timeout,
+        MAX_VERDICT_BYTES,
+    ) {
+        Ok(result) => match serde_json::from_value::<HookVerdict>(result) {
+            Ok(verdict) => verdict_output(&verdict),
+            Err(_) => deny_output("Core returned an unreadable verdict"),
+        },
+        Err(CallError::Timeout) => deny_output("Core did not answer in time"),
+        Err(CallError::Unreachable(_)) => deny_output("Core is unreachable"),
+        Err(CallError::Protocol(_)) => deny_output("Core returned an invalid response"),
+        Err(CallError::Rpc(e)) => deny_output(&format!("Core refused the check: {}", e.message)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use switchyard_proto::Capability;
+
+    fn verdict(mode: RuleMode) -> HookVerdict {
+        HookVerdict {
+            mode,
+            capability: Capability::AwsRead,
+            reason: "because".into(),
+            approval_id: None,
+        }
+    }
+
+    #[test]
+    fn verdicts_map_to_claude_code_decisions() {
+        let cases = [
+            (RuleMode::Allow, "allow"),
+            (RuleMode::Ask, "ask"),
+            (RuleMode::Block, "deny"),
+        ];
+        for (mode, want) in cases {
+            let out = verdict_output(&verdict(mode));
+            assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+            assert_eq!(out["hookSpecificOutput"]["permissionDecision"], want);
+            assert_eq!(
+                out["hookSpecificOutput"]["permissionDecisionReason"],
+                "Switchyard: because"
+            );
+            assert_eq!(
+                out.as_object().unwrap().len(),
+                1,
+                "only hookSpecificOutput at top level"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_the_documented_stdin_shape() {
+        let stdin = br#"{"session_id":"abc123","hook_event_name":"PreToolUse","cwd":"/w","tool_name":"Bash",
+            "tool_input":{"command":"npm test"},"tool_use_id":"toolu_1","permission_mode":"default"}"#;
+        let i = parse_input(stdin).unwrap();
+        assert_eq!(i.tool_name, "Bash");
+        assert_eq!(i.tool_input, json!({"command": "npm test"}));
+        assert_eq!(i.cwd.as_deref(), Some("/w"));
+    }
+
+    #[test]
+    fn rejects_malformed_input() {
+        for bad in [
+            &b""[..],
+            b"null",
+            b"[]",
+            b"{}",
+            br#"{"tool_name":"Bash"}"#,
+            br#"{"tool_name":"","tool_input":{}}"#,
+            b"\xff",
+        ] {
+            assert!(
+                parse_input(bad).is_err(),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_stdin_is_an_error() {
+        let big = std::io::repeat(b'a').take(MAX_STDIN_BYTES as u64 + 10);
+        assert!(read_stdin_capped(big).is_err());
+        assert_eq!(read_stdin_capped(&b"abc"[..]).unwrap(), b"abc");
+    }
+}

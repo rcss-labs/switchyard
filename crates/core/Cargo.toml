@@ -4,11 +4,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "switchyard_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "switchyard-core"
+path = "src/main.rs"
+
 [dependencies]
 switchyard-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+thiserror.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 tokio.workspace = true
@@ -19,6 +28,9 @@ switchyard-store.workspace = true
 switchyard-workspace.workspace = true
 switchyard-secrets.workspace = true
 switchyard-intake.workspace = true
+switchyard-runner = { path = "../runner" }
+async-trait = "0.1"
+libc = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true
