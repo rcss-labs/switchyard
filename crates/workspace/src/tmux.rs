@@ -221,13 +221,22 @@ impl Tmux {
         if spec.argv.is_empty() {
             return Err(invalid("argv", "empty"));
         }
+        // tmux silently falls back to $HOME for a cwd it cannot enter, which would
+        // start an agent in the wrong place. A real, existing directory is required.
+        if !std::fs::metadata(&spec.cwd).is_ok_and(|m| m.is_dir()) {
+            return Err(invalid(
+                "cwd",
+                format!("{} is not an existing directory", spec.cwd.display()),
+            ));
+        }
         let mut script = String::from("set-option -g remain-on-exit on\n");
         script.push_str(&format!(
             "new-session -d -s {} -x {} -y {} -c {}",
             quote(&spec.name)?,
             spec.cols,
             spec.rows,
-            quote(&spec.cwd.to_string_lossy())?
+            // `-c` is expanded as a tmux format; `##` is a literal `#`.
+            quote(&spec.cwd.to_string_lossy().replace('#', "##"))?
         ));
         for (key, value) in &spec.env {
             let mut chars = key.chars();
