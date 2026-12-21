@@ -38,7 +38,8 @@ fn block(capability: Capability, reason: impl Into<String>) -> ApiResult {
 
 impl Engine {
     pub(crate) async fn hook_check(&self, check: HookCheck) -> ApiResult {
-        let session = self.session(&check.session_id)?;
+        let mut session = self.session(&check.session_id)?;
+        self.mark_started(&mut session);
         if !live(session.state) {
             return block(Capability::LocalCommands, "this session is not running");
         }
@@ -208,7 +209,8 @@ impl Engine {
     }
 
     pub(crate) async fn hook_event(&self, event: HookEvent) -> ApiResult {
-        let session = self.session(&event.session_id)?;
+        let mut session = self.session(&event.session_id)?;
+        self.mark_started(&mut session);
         self.last_events
             .lock()
             .unwrap()
@@ -298,6 +300,20 @@ impl Engine {
                     false
                 }
             });
+        }
+    }
+}
+
+impl Engine {
+    /// The agent has spoken: from now on its conversation must not be silently replaced.
+    fn mark_started(&self, session: &mut Session) {
+        if !session.agent_started {
+            if let Ok(updated) = self.update_session(&session.id, |s| {
+                s.agent_started = true;
+                true
+            }) {
+                *session = updated;
+            }
         }
     }
 }

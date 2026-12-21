@@ -181,6 +181,10 @@ pub struct Session {
     /// What the sandbox of this agent on this platform does not cover, in the owner's words.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub known_gaps: Vec<String>,
+    /// The agent has produced a hook event: there is a conversation that must not be silently
+    /// replaced by a fresh one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_started: bool,
     /// Things in the repository that run outside the policy: its Claude hooks and MCP servers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outside_policy: Vec<String>,

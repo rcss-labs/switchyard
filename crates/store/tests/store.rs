@@ -47,6 +47,7 @@ fn session(id: &str, state: SessionState) -> Session {
         failure_reason: None,
         conversation_id: None,
         known_gaps: Vec::new(),
+        agent_started: false,
         outside_policy: Vec::new(),
         uses_lfs: false,
         created_at: ts(),

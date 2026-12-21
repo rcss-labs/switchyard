@@ -92,6 +92,7 @@ pub struct Engine {
     /// Sessions being resumed right now, and recent resume times (to stop a crash loop).
     pub(crate) resuming: Mutex<std::collections::HashSet<String>>,
     pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
+    pub(crate) resume_notes: Mutex<HashMap<String, String>>,
     pub(crate) scrollback_saved: Mutex<HashMap<String, std::time::Instant>>,
     pub(crate) dispatcher: OnceLock<Arc<crate::dispatch::Dispatcher>>,
     /// Per-session agent sockets of local sessions.
@@ -129,6 +130,7 @@ impl Engine {
             armed: Mutex::new(Vec::new()),
             resuming: Mutex::new(Default::default()),
             resume_log: Mutex::new(HashMap::new()),
+            resume_notes: Mutex::new(HashMap::new()),
             scrollback_saved: Mutex::new(HashMap::new()),
             dispatcher: OnceLock::new(),
             agent_sockets: Mutex::new(HashMap::new()),
@@ -326,7 +328,7 @@ impl Api for Engine {
             Call::SessionsRequestPlanChanges(p) => {
                 self.sessions_request_plan_changes(&p.id, &p.note).await
             }
-            Call::SessionsRetry(p) => self.sessions_retry(&p.id).await,
+            Call::SessionsRetry(p) => self.sessions_retry(&p.id, p.start_over).await,
             Call::SessionsFinish(p) => self.sessions_finish(&p.id, p.steps).await,
             Call::SessionsGraduate(p) => self.sessions_graduate(&p.id, p.destination).await,
             Call::SessionsDiscard(p) => self.sessions_discard(&p.id).await,

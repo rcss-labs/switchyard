@@ -1858,3 +1858,77 @@ async fn a_profile_keeps_its_mcp_allowlist_through_the_api() {
         .unwrap();
     assert_eq!(saved["mcp_allowlist"], json!(["mcp__docs__search"]));
 }
+
+#[tokio::test]
+async fn a_lost_conversation_is_never_silently_replaced_by_a_fresh_agent() {
+    let mut rig = rig().await;
+    let s = rig
+        .scratch(json!({"first_prompt": "do the long task"}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    // The agent has been working: it produced a hook event.
+    rig.ok(
+        1,
+        "hook.event",
+        json!({"session_id": id, "event": "UserPromptSubmit"}),
+    )
+    .await;
+    let launches = Rig::file(&s, "argv.log");
+    // Its conversation file disappears, then tmux dies.
+    let _ = std::fs::remove_dir_all(rig.cfg.home.join(".claude/projects"));
+    rig.tmux.kill_server().unwrap();
+    let failed = rig.wait_state(&id, "failed").await;
+    let why = failed["failure_reason"].as_str().unwrap();
+    assert!(
+        why.contains("conversation is gone") && why.contains("start_over"),
+        "{why}"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        Rig::file(&s, "argv.log"),
+        launches,
+        "nothing was launched on its own"
+    );
+    assert!(rig.tmux.list_sessions().unwrap_or_default().is_empty());
+
+    // The owner decides: a plain retry still refuses, start_over runs the prompt again.
+    assert_eq!(
+        rig.err(2, "sessions.retry", json!({"id": id})).await,
+        error_code::CONFLICT
+    );
+    let again = rig
+        .ok(3, "sessions.retry", json!({"id": id, "start_over": true}))
+        .await;
+    assert_eq!(again["state"], "running", "{again}");
+    assert!(Rig::file_has(&s, "argv.log", "do the long task").await);
+    assert!(!Rig::file(&s, "argv.log").contains("--resume"));
+}
+
+#[tokio::test]
+async fn a_plan_waiting_for_approval_is_never_given_a_fresh_agent() {
+    let mut rig = rig().await;
+    let s = rig
+        .scratch(json!({"first_prompt": "do it", "plan_first": true}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    rig.ok(
+        1,
+        "hook.event",
+        json!({"session_id": id, "event": "Stop", "payload": {"last_assistant_message": "# Plan"}}),
+    )
+    .await;
+    rig.wait_state(&id, "waiting_on_me").await;
+    let _ = std::fs::remove_dir_all(rig.cfg.home.join(".claude/projects"));
+    rig.tmux.kill_server().unwrap();
+    let failed = rig.wait_state(&id, "failed").await;
+    assert!(
+        failed["failure_reason"]
+            .as_str()
+            .unwrap()
+            .contains("start_over"),
+        "{failed}"
+    );
+    assert!(rig.tmux.list_sessions().unwrap_or_default().is_empty());
+}

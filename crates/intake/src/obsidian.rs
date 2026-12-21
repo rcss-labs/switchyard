@@ -184,6 +184,7 @@ mod tests {
             failure_reason: None,
             conversation_id: None,
             known_gaps: Vec::new(),
+            agent_started: false,
             outside_policy: Vec::new(),
             uses_lfs: false,
             created_at: Utc.with_ymd_and_hms(2026, 3, 4, 10, 0, 0).unwrap(),

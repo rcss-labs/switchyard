@@ -110,6 +110,14 @@ impl std::fmt::Debug for SetTokenParams {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct RetryParams {
+    pub id: String,
+    /// Run the original first prompt again in a fresh agent, giving up the old conversation.
+    #[serde(default)]
+    pub start_over: bool,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ExtensionsListParams {
     #[serde(default)]
@@ -206,7 +214,7 @@ calls! {
         SessionsAttachCommand(IdParams) = "sessions.attach_command",
         SessionsApprovePlan(IdParams) = "sessions.approve_plan",
         SessionsRequestPlanChanges(PlanChangesParams) = "sessions.request_plan_changes",
-        SessionsRetry(IdParams) = "sessions.retry",
+        SessionsRetry(RetryParams) = "sessions.retry",
         SessionsFinish(FinishParams) = "sessions.finish",
         SessionsGraduate(GraduateParams) = "sessions.graduate",
         SessionsDiscard(IdParams) = "sessions.discard",
@@ -311,7 +319,6 @@ impl Call {
             Call::SessionsGet(p)
             | Call::SessionsAttachCommand(p)
             | Call::SessionsApprovePlan(p)
-            | Call::SessionsRetry(p)
             | Call::SessionsDiscard(p)
             | Call::SessionsBrief(p)
             | Call::SessionsPlan(p)
@@ -326,6 +333,7 @@ impl Call {
             {
                 bad("id must be 1 to 256 characters")
             }
+            Call::SessionsRetry(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
             Call::HookCheck(h) if !id_ok(&h.session_id) || h.tool_name.is_empty() => {
                 bad("session_id and tool_name are required")
             }

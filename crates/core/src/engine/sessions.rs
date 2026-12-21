@@ -117,6 +117,7 @@ impl Engine {
             failure_reason: None,
             conversation_id: (agent == AgentKind::Claude).then(|| id.clone()),
             known_gaps: Vec::new(),
+            agent_started: false,
             outside_policy: Vec::new(),
             uses_lfs: false,
             created_at: self.now(),
@@ -894,7 +895,7 @@ impl Engine {
 
     // ---- retry, discard, graduate, finish ----
 
-    pub(crate) async fn sessions_retry(&self, id: &str) -> ApiResult {
+    pub(crate) async fn sessions_retry(&self, id: &str, start_over: bool) -> ApiResult {
         let session = self.session(id)?;
         if session.state != SessionState::Failed {
             return Err(conflict("only a failed session can be retried"));
@@ -915,8 +916,14 @@ impl Engine {
             tokio::spawn(async move { engine.prepare(id, req).await });
             return to_value(&updated);
         }
-        // Resumes the conversation when there is one, else starts again with the first prompt.
-        self.resume_session(id).await.map_err(internal)?;
+        // Resumes the conversation. Only the owner may give it up and run the prompt again.
+        if let Err(e) = self.resume_session(id, start_over).await {
+            let reason = e.reason().to_string();
+            if matches!(e, ResumeFailure::Fail(_)) {
+                self.fail_session(id, &reason);
+            }
+            return Err(conflict(reason));
+        }
         to_value(&self.update_session(id, |s| {
             s.state = SessionState::Running;
             s.failure_reason = None;
@@ -1281,41 +1288,67 @@ pub(crate) fn plan_from_payload(
 }
 
 impl Engine {
-    /// The conversation to resume, if the agent CLI has one on that host: Claude once it has
-    /// written a transcript, Codex once its own session id was captured from a hook payload.
-    async fn resumable_conversation(&self, session: &Session, ws: &Workspace) -> Option<String> {
-        let id = session.conversation_id.clone()?;
-        match session.agent {
-            AgentKind::Claude => ws.has_transcript(&id).await.ok()?.then_some(id),
-            AgentKind::Codex => Some(id),
-        }
-    }
-
     /// Brings an agent back after its tmux session was lost: same workspace, policy, overrides
     /// and conversation, with settings regenerated. The agent waits for input.
-    pub(crate) async fn resume_session(&self, id: &str) -> Result<(), String> {
-        let session = self.session(id).map_err(|e| e.message)?;
-        let ws = self.workspace(&session.host).map_err(|e| e.message)?;
-        if session.path.is_empty() || !ws.is_dir(&session.path).await.map_err(|e| e.0)? {
-            return Err(format!("the workspace {} no longer exists", session.path));
+    ///
+    /// It never starts over by itself. A fresh agent with the original prompt is only started
+    /// when the agent never produced anything (no hook event, no transcript), or when the owner
+    /// asks for it with `start_over`.
+    pub(crate) async fn resume_session(
+        &self,
+        id: &str,
+        start_over: bool,
+    ) -> Result<(), ResumeFailure> {
+        use ResumeFailure::*;
+        let session = self.session(id).map_err(|e| Keep(e.message))?;
+        let ws = self.workspace(&session.host).map_err(|e| Keep(e.message))?;
+        match ws.is_dir(&session.path).await {
+            Ok(true) if !session.path.is_empty() => {}
+            Ok(_) => {
+                return Err(Fail(format!(
+                    "the workspace {} no longer exists",
+                    session.path
+                )))
+            }
+            Err(e) => return Err(Keep(format!("could not look at the workspace: {}", e.0))),
         }
-        let _ = ws.tmux_kill(&session.tmux_target).await;
-        // Their prompts died with the old terminal.
-        self.resolve_pending(id, switchyard_proto::ApprovalDecision::Deny);
-        let options = match self.resumable_conversation(&session, &ws).await {
-            Some(conversation) => LaunchOptions {
-                resume: Some(conversation),
+        // What the agent CLI has for this session. An error here stops the resume with the state
+        // kept: not knowing is not the same as having nothing.
+        let conversation = match (&session.conversation_id, session.agent) {
+            (Some(conv), AgentKind::Claude) => match ws.has_transcript(conv).await {
+                Ok(true) => Some(conv.clone()),
+                Ok(false) => None,
+                Err(e) => {
+                    return Err(Keep(format!(
+                        "could not look for the conversation: {}",
+                        e.0
+                    )))
+                }
+            },
+            (Some(conv), AgentKind::Codex) => Some(conv.clone()),
+            (None, _) => None,
+        };
+        let options = match conversation {
+            Some(conv) if !start_over => LaunchOptions {
+                resume: Some(conv),
                 first_prompt: None,
             },
-            None => {
-                // No conversation yet: start fresh with the original first prompt.
+            _ => {
+                let planned = session.waiting_reason == Some(WaitingReason::PlanReady);
+                if !start_over && (session.agent_started || planned) {
+                    return Err(Fail(
+                        "the agent's conversation is gone, so it cannot be resumed. Retry with \
+                         start_over to run the original prompt again in a fresh agent"
+                            .into(),
+                    ));
+                }
+                // The agent never produced anything (or the owner asked): start again.
                 let req = self.load_request(id);
                 let source = session
                     .source_item_id
                     .as_deref()
                     .and_then(|s| self.store.get_source_item(s).ok().flatten());
-                let planning = session.state == SessionState::Planning
-                    || session.waiting_reason == Some(WaitingReason::PlanReady);
+                let planning = session.state == SessionState::Planning;
                 LaunchOptions {
                     resume: None,
                     first_prompt: self.compose_prompt(
@@ -1326,7 +1359,21 @@ impl Engine {
                 }
             }
         };
-        self.launch_agent(&session, &ws, &options).await?;
+        let _ = ws.tmux_kill(&session.tmux_target).await;
+        // Their prompts died with the old terminal.
+        self.resolve_pending(id, switchyard_proto::ApprovalDecision::Deny);
+        if options.resume.is_none() {
+            // A fresh agent has no conversation behind the old one.
+            let _ = self.update_session(id, |s| {
+                s.agent_started = false;
+                s.waiting_reason = None;
+                true
+            });
+        }
+        let session = self.session(id).map_err(|e| Keep(e.message))?;
+        self.launch_agent(&session, &ws, &options)
+            .await
+            .map_err(Keep)?;
         let _ = self.update_session(id, |s| {
             if s.state == SessionState::Failed {
                 s.state = SessionState::Running;
@@ -1344,29 +1391,59 @@ impl Engine {
         if !self.resuming.lock().unwrap().insert(id.to_string()) {
             return;
         }
-        let outcome = if self.may_resume(id) {
-            self.resume_session(id).await
+        let outcome = if self.resume_allowed(id) {
+            self.resume_session(id, false).await
         } else {
-            Err("the agent keeps stopping right after it is resumed".to_string())
+            Err(ResumeFailure::Fail(
+                "the agent keeps stopping right after it is resumed".to_string(),
+            ))
         };
         self.resuming.lock().unwrap().remove(id);
         match outcome {
-            Ok(()) => tracing::info!(session = id, "resumed an agent whose tmux session was lost"),
-            Err(reason) => self.fail_session(id, &reason),
+            Ok(()) => {
+                self.note_resume(id);
+                self.resume_notes.lock().unwrap().remove(id);
+                tracing::info!(session = id, "resumed an agent whose tmux session was lost");
+            }
+            Err(ResumeFailure::Fail(reason)) => self.fail_session(id, &reason),
+            Err(ResumeFailure::Keep(reason)) => {
+                // The state is kept and the monitor tries again; say why once.
+                let first = self
+                    .resume_notes
+                    .lock()
+                    .unwrap()
+                    .insert(id.to_string(), reason.clone())
+                    .as_deref()
+                    != Some(reason.as_str());
+                tracing::warn!(session = id, "not resumed yet: {reason}");
+                if let (true, Ok(session)) = (first, self.session(id)) {
+                    self.notice(
+                        NoticeKind::AgentFailed,
+                        &session,
+                        "could not resume yet",
+                        &reason,
+                    );
+                }
+            }
         }
     }
 
     /// At most three resumes within five minutes.
-    fn may_resume(&self, id: &str) -> bool {
+    fn resume_allowed(&self, id: &str) -> bool {
         let mut log = self.resume_log.lock().unwrap();
         let attempts = log.entry(id.to_string()).or_default();
         let now = std::time::Instant::now();
         attempts.retain(|t| now.duration_since(*t) < std::time::Duration::from_secs(300));
-        if attempts.len() >= 3 {
-            return false;
-        }
-        attempts.push(now);
-        true
+        attempts.len() < 3
+    }
+
+    fn note_resume(&self, id: &str) {
+        self.resume_log
+            .lock()
+            .unwrap()
+            .entry(id.to_string())
+            .or_default()
+            .push(std::time::Instant::now());
     }
 
     /// Saves the pane's recent text so it survives tmux. Private to the owner (0600).
@@ -1498,5 +1575,23 @@ impl Engine {
         Err(conflict(
             "the agent is still running; try again in a moment",
         ))
+    }
+}
+
+/// Why an agent could not be resumed.
+#[derive(Debug)]
+pub(crate) enum ResumeFailure {
+    /// Not now: the session keeps its state and Core tries again (an unreachable host, an
+    /// unreadable directory).
+    Keep(String),
+    /// Not at all: the session becomes `failed` with this reason and the owner decides.
+    Fail(String),
+}
+
+impl ResumeFailure {
+    pub(crate) fn reason(&self) -> &str {
+        match self {
+            ResumeFailure::Keep(r) | ResumeFailure::Fail(r) => r,
+        }
     }
 }
