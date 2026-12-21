@@ -205,10 +205,20 @@ wait_pane "$rtgt" "ran: ls"
 argv="$("$yard_bin" attach --help >/dev/null; rpc sessions.attach_command "{\"id\":\"$rid\"}")"
 [[ "$(field "$argv" 'x["argv"][0].startswith("/")')" == "True" ]] || fail "attach command does not use an absolute tmux path"
 
-step "an agent that loses its tmux session is failed after a restart"
-tmux -L "$tmux_server" kill-session -t "=$rtgt"
+step "reboot: tmux and Core both die, every agent comes back with its conversation"
+pid="$(new_session --scratch --name e2e-reboot-plan --prompt "do it" --plan-first)"
+wait_state "$pid" waiting_on_me
 kill "$core_pid"; wait "$core_pid" 2>/dev/null || true
+tmux -L "$tmux_server" kill-server
 start_core
-wait_state "$rid" failed
+wait_pane "$(target_of "$rid")" "(resumed $rid)"
+wait_state "$rid" running
+wait_pane "$(target_of "$pid")" "(resumed $pid)"
+plan_session="$(rpc sessions.get "{\"id\":\"$pid\"}")"
+[[ "$(field "$plan_session" 'x["waiting_reason"]')" == "plan_ready" ]] || fail "the plan is no longer waiting after a reboot"
+if pane "$(target_of "$pid")" | grep -qF "plan sent"; then fail "a resumed agent repeated its first prompt"; fi
+[[ "$(field "$(rpc sessions.get "{\"id\":\"$sid\"}")" 'x["state"]')" == "done" ]] || fail "a finished agent came back"
+type_line "$(target_of "$rid")" "run ls"
+wait_pane "$(target_of "$rid")" "ran: ls"
 
 echo "e2e passed"
