@@ -82,6 +82,7 @@ pub fn balanced_profile() -> PolicyProfile {
             .to_vec(),
         prod_aws_profiles: Vec::new(),
         credential_bindings: Vec::new(),
+        mcp_allowlist: Vec::new(),
     }
 }
 

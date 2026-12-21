@@ -175,6 +175,7 @@ mod tests {
             capability: Capability::AwsRead,
             reason: "because".into(),
             approval_id: None,
+            also: Vec::new(),
         }
     }
 

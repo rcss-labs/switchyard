@@ -101,3 +101,37 @@ outside the data directory.
   sandboxed when it runs, but code in the workspace that the user runs themselves is not.
 - Git writes in a worktree can move local refs (for example `refs/heads/main`); pushes are still
   decided by the hook.
+- Case: guarded names (`.git`, `.claude`, `.aws`, ...) are compared lowercased and Unicode-aware
+  by the hook, and an existing ancestor is resolved to its real path first. The sandbox lists
+  hold real-case paths; Codex's seatbelt profile was checked live with `.AWS/CREDENTIALS` (denied).
+  Claude's `permissions.deny` rules were not checked for case.
+
+## Secret tools, sockets and tmux
+
+- `denyRead` / Codex `deny`: `security`, `pbpaste`, `op`, `pass`, `bw` and friends (macOS), and
+  `secret-tool`, `kwallet-query`, `xclip`, `wl-paste` and friends (Linux); the session bus,
+  keyring, gnupg and ssh-agent sockets under the real `XDG_RUNTIME_DIR`; `SSH_AUTH_SOCK`;
+  `/Library/Keychains`; the tmux socket directories (`/tmp/tmux-UID`, `/private/tmp/tmux-UID`,
+  `$TMUX_TMPDIR/tmux-UID`).
+- Verified: `srt` under bubblewrap in a container hides files and sockets (a denied socket is
+  "Connection refused", a denied directory looks empty) and `allowRead` re-opens the agent socket.
+  `codex sandbox` hides bait files and sockets; its `network.unix_sockets` table needs the agent
+  socket listed and `dangerously_allow_all_unix_sockets = false`, otherwise every socket is open.
+- Known gap (Codex, macOS): a `deny` on `/usr/bin/security` does not stop it executing, so only
+  the hook blocks its verbs. Scripts that call the Security framework directly are not covered.
+- Ignored integration tests: `cargo test -p switchyard-policies --test sandbox_live -- --ignored`
+  (Codex on macOS; `srt` through npx on macOS; Docker with bubblewrap for Linux). The last two were
+  written but not run here: the environment refused to let them start.
+
+## Claude launch hardening
+
+`claude_settings` forces `defaultMode: default`, disables bypass and auto mode (top level and under
+`permissions`) and sets `enableAllProjectMcpServers: false`, so the owner's daily auto mode does not
+answer this guardrail's `ask`. Pass `claude_launch_args(&ClaudeLaunchOptions)` too:
+`--permission-mode default --strict-mcp-config` (plus an approved `--mcp-config`).
+
+Unresolved trade-off: project hooks run from the `project` setting source, the same source that
+loads project CLAUDE.md, rules and skills. `ProjectConfig::Keep` (default) keeps all of them, so a
+repository's hooks can run code outside the sandbox. `ProjectConfig::Isolate` passes
+`--setting-sources user` and drops all of them. Not confirmed live: whether project hooks run
+before workspace trust, and whether auto mode could answer a hook `ask` if it were left on.

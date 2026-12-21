@@ -90,7 +90,9 @@ pub fn is_within(path: &Path, roots: &[PathBuf]) -> bool {
 fn segments(path: &Path) -> Vec<String> {
     path.components()
         .filter_map(|c| match c {
-            Component::Normal(s) => Some(s.to_string_lossy().to_string()),
+            // APFS and most Windows-style mounts ignore case, so every comparison is on the
+            // lowercased (Unicode-aware: the Kelvin sign is a `k`) name
+            Component::Normal(s) => Some(s.to_string_lossy().to_lowercase()),
             _ => None,
         })
         .collect()
@@ -98,16 +100,13 @@ fn segments(path: &Path) -> Vec<String> {
 
 fn has_sequence(segs: &[String], seq: &[&str]) -> bool {
     segs.windows(seq.len())
-        .any(|w| w.iter().zip(seq).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+        .any(|w| w.iter().zip(seq).all(|(a, b)| *a == b.to_lowercase()))
 }
 
 /// Why a path must never be read by an agent, if it must not.
 pub fn secret_location(path: &Path) -> Option<&'static str> {
     let segs = segments(path);
-    let last = segs
-        .last()
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
+    let last = segs.last().cloned().unwrap_or_default();
     let dir_rules: &[(&[&str], &str)] = &[
         (&[".aws"], "AWS credentials and SSO caches"),
         (&[".ssh"], "SSH keys"),
@@ -192,10 +191,7 @@ fn is_env_template(name: &str) -> bool {
 /// Locations the agent must not modify because they enforce its own policy.
 pub fn guardrail_location(path: &Path) -> Option<&'static str> {
     let segs = segments(path);
-    let last = segs
-        .last()
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
+    let last = segs.last().cloned().unwrap_or_default();
     // removing or renaming the directory itself removes the files inside it
     if matches!(last.as_str(), ".claude" | ".switchyard") {
         return Some("Claude Code or Switchyard directory");
@@ -228,7 +224,7 @@ pub fn guardrail_location(path: &Path) -> Option<&'static str> {
         && segs.iter().any(|s| {
             matches!(
                 s.as_str(),
-                "LaunchAgents" | "LaunchDaemons" | "systemd" | "user" | "system"
+                "launchagents" | "launchdaemons" | "systemd" | "user" | "system"
             )
         })
         && (last.ends_with(".plist") || last.ends_with(".service") || last.contains(".service"))
