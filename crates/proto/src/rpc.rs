@@ -81,6 +81,8 @@ pub mod error_code {
 /// Server push, sent as a JSON-RPC notification with method `event`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
+// Events are short-lived and few, so boxing `Session` would only burden callers.
+#[allow(clippy::large_enum_variant)]
 pub enum Event {
     SessionChanged(Session),
     SessionRemoved {
