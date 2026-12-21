@@ -1,0 +1,468 @@
+//! Owns the connection and the state. Loads everything when the connection is ready, applies pushed
+//! events, and wraps the admin unlock so a screen can just say "this call needs admin".
+//!
+//! Callbacks and the listener run on the connection thread. The GTK app hops them onto the main loop.
+
+use crate::api_types::*;
+use crate::client::{Client, ClientConfig, ClientEvent};
+use crate::error::{RpcError, RpcResult};
+use crate::secret::Secret;
+use crate::state::{AppState, Area, Connection, Connectors, Notice};
+use chrono::{DateTime, Duration, Utc};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex, Weak};
+use switchyard_proto::*;
+
+/// What changed, for whoever renders.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// Anything in `AppState` may have changed: re-read a snapshot.
+    State,
+    Notice(Notice),
+}
+
+pub type Listener = Arc<dyn Fn(Change) + Send + Sync>;
+
+/// Asks the person to confirm it is them before admin changes (polkit `auth_self` on GNOME).
+pub trait AdminGate: Send + Sync {
+    fn authenticate(&self, done: Box<dyn FnOnce(Result<(), String>) + Send>);
+}
+
+type TokenWaiter = Box<dyn FnOnce(RpcResult<String>) + Send>;
+
+#[derive(Default)]
+struct AdminCache {
+    token: Option<(String, DateTime<Utc>)>,
+    unlocking: bool,
+    waiters: Vec<TokenWaiter>,
+}
+
+impl AdminCache {
+    fn valid_token(&self) -> Option<String> {
+        self.token
+            .as_ref()
+            .filter(|(_, expires)| *expires > Utc::now() + Duration::seconds(10))
+            .map(|(t, _)| t.clone())
+    }
+}
+
+struct Inner {
+    client: Client,
+    state: Mutex<AppState>,
+    listener: Mutex<Option<Listener>>,
+    admin: Mutex<AdminCache>,
+    gate: Mutex<Option<Arc<dyn AdminGate>>>,
+}
+
+#[derive(Clone)]
+pub struct Controller {
+    inner: Arc<Inner>,
+}
+
+impl Controller {
+    pub fn new(config: ClientConfig) -> Controller {
+        let inner = Arc::new_cyclic(|weak: &Weak<Inner>| {
+            let weak = weak.clone();
+            let handler = Arc::new(move |event: ClientEvent| {
+                if let Some(inner) = weak.upgrade() {
+                    Controller { inner }.on_client_event(event);
+                }
+            });
+            Inner {
+                client: Client::new(config, handler),
+                state: Mutex::new(AppState::default()),
+                listener: Mutex::new(None),
+                admin: Mutex::new(AdminCache::default()),
+                gate: Mutex::new(None),
+            }
+        });
+        Controller { inner }
+    }
+
+    pub fn set_listener(&self, listener: Listener) {
+        *self.inner.listener.lock().unwrap() = Some(listener);
+    }
+
+    pub fn set_admin_gate(&self, gate: Arc<dyn AdminGate>) {
+        *self.inner.gate.lock().unwrap() = Some(gate);
+    }
+
+    pub fn start(&self) {
+        self.inner.client.start();
+    }
+
+    pub fn stop(&self) {
+        self.inner.client.stop();
+    }
+
+    pub fn socket_path(&self) -> std::path::PathBuf {
+        self.inner.client.socket_path().to_path_buf()
+    }
+
+    pub fn snapshot(&self) -> AppState {
+        self.inner.state.lock().unwrap().clone()
+    }
+
+    /// True while a fresh admin token is cached, so the UI can show "unlocked".
+    pub fn admin_unlocked(&self) -> bool {
+        self.inner.admin.lock().unwrap().valid_token().is_some()
+    }
+
+    fn emit(&self, change: Change) {
+        let listener = self.inner.listener.lock().unwrap().clone();
+        if let Some(listener) = listener {
+            listener(change);
+        }
+    }
+
+    fn update(&self, f: impl FnOnce(&mut AppState)) {
+        f(&mut self.inner.state.lock().unwrap());
+        self.emit(Change::State);
+    }
+
+    fn on_client_event(&self, event: ClientEvent) {
+        match event {
+            ClientEvent::Connecting => {
+                self.update(|s| {
+                    // Keep showing why the last attempt failed while retrying.
+                    if !matches!(s.connection, Connection::Disconnected { .. }) {
+                        s.connection = Connection::Connecting;
+                    }
+                });
+            }
+            ClientEvent::Ready { version } => {
+                self.update(|s| s.connection = Connection::Connected { version });
+                self.load_all();
+            }
+            ClientEvent::Disconnected { error } => {
+                self.update(|s| s.connection = Connection::Disconnected { error });
+            }
+            ClientEvent::Event(event) => {
+                let reload_inbox = matches!(event, Event::InboxChanged { .. });
+                let notice = self.inner.state.lock().unwrap().apply_event(event);
+                self.emit(Change::State);
+                if let Some(notice) = notice {
+                    self.emit(Change::Notice(notice));
+                }
+                if reload_inbox {
+                    self.load_inbox();
+                }
+            }
+        }
+    }
+
+    // ----- loading -----
+
+    fn load<T: DeserializeOwned + 'static>(
+        &self,
+        method: &'static str,
+        params: Value,
+        area: Area,
+        apply: impl FnOnce(&mut AppState, T) + Send + 'static,
+    ) {
+        let this = self.clone();
+        self.inner.client.call_typed(method, params, move |result: RpcResult<T>| {
+            this.update(|s| match result {
+                Ok(value) => {
+                    s.load_errors.remove(&area);
+                    apply(s, value);
+                }
+                Err(RpcError::Disconnected) => {}
+                Err(e) => {
+                    s.load_errors.insert(area, e.user_message());
+                }
+            });
+        });
+    }
+
+    fn load_inbox(&self) {
+        self.load(method::INBOX_LIST, json!({"include_dismissed": true}), Area::Inbox, |s, v: Vec<SourceItem>| {
+            s.inbox = v
+        });
+    }
+
+    pub fn load_usage(&self) {
+        self.load(method::USAGE_SUMMARY, json!({}), Area::Usage, |s, v: UsageSummary| s.usage = Some(v));
+    }
+
+    pub fn load_connectors(&self) {
+        let this = self.clone();
+        self.inner
+            .client
+            .call_typed("connectors.list", json!({}), move |result: RpcResult<Vec<ConnectorStatus>>| {
+                this.update(|s| match result {
+                    Ok(list) => {
+                        s.load_errors.remove(&Area::Connectors);
+                        s.connectors = Connectors::Loaded(list);
+                    }
+                    // A Core that predates the method is not an error, just a feature it lacks.
+                    Err(e) if e.is_method_not_found() => {
+                        s.load_errors.remove(&Area::Connectors);
+                        s.connectors = Connectors::Unsupported;
+                    }
+                    Err(RpcError::Disconnected) => {}
+                    Err(e) => {
+                        s.load_errors.insert(Area::Connectors, e.user_message());
+                    }
+                });
+            });
+    }
+
+    /// Re-lists everything. Called on every (re)connect, since missed events are not replayed.
+    pub fn load_all(&self) {
+        self.load(method::SESSIONS_LIST, json!({}), Area::Agents, move |s, v: Vec<Session>| {
+            s.set_agents(v);
+            s.loaded_once = true;
+        });
+        self.load(method::APPROVALS_LIST, json!({}), Area::Approvals, |s, v: Vec<Approval>| s.approvals = v);
+        self.load_inbox();
+        self.load(method::HOSTS_LIST, json!({}), Area::Hosts, |s, v: Vec<Host>| s.hosts = v);
+        self.load(method::SETTINGS_GET, json!({}), Area::Settings, |s, v: Settings| s.settings = Some(v));
+        self.load(method::POLICIES_LIST, json!({}), Area::Policies, |s, v: Vec<PolicyProfile>| s.policies = v);
+        self.load(method::REPOS_LIST, json!({}), Area::Repos, |s, v: Vec<RepoConfig>| s.repos = v);
+        self.load(method::CREDENTIALS_LIST, json!({}), Area::Credentials, |s, v: Vec<CredentialBinding>| {
+            s.credentials = v
+        });
+        self.load_connectors();
+        self.load_usage();
+    }
+
+    // ----- calls -----
+
+    /// A call that needs no admin token. On success the local state is updated before `done` runs.
+    pub fn request<T: DeserializeOwned + Send + 'static>(
+        &self,
+        method: &str,
+        params: Value,
+        done: impl FnOnce(RpcResult<T>) + Send + 'static,
+    ) {
+        let this = self.clone();
+        let method_name = method.to_string();
+        let key = params
+            .get("name")
+            .or_else(|| params.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        self.inner.client.call(method, params, move |result| {
+            if let Ok(value) = &result {
+                this.apply_result(&method_name, key.as_deref(), value);
+            }
+            done(result.and_then(|v| serde_json::from_value(v).map_err(|e| RpcError::Decode(e.to_string()))));
+        });
+    }
+
+    /// A call that needs an admin token: unlocks first if needed, retries once if Core says the token
+    /// went stale.
+    pub fn request_admin<T: DeserializeOwned + Send + 'static>(
+        &self,
+        method: &str,
+        params: Value,
+        done: impl FnOnce(RpcResult<T>) + Send + 'static,
+    ) {
+        self.admin_attempt(method.to_string(), params, true, Box::new(done));
+    }
+
+    fn admin_attempt<T: DeserializeOwned + Send + 'static>(
+        &self,
+        method: String,
+        params: Value,
+        may_retry: bool,
+        done: Box<dyn FnOnce(RpcResult<T>) + Send>,
+    ) {
+        let this = self.clone();
+        self.with_admin_token(move |token| {
+            let token = match token {
+                Ok(token) => token,
+                Err(e) => return done(Err(e)),
+            };
+            let mut with_token = params.clone();
+            if let Some(object) = with_token.as_object_mut() {
+                object.insert("admin_token".into(), Value::String(token));
+            }
+            let retry = this.clone();
+            this.request::<Value>(&method.clone(), with_token, move |result| match result {
+                Err(e) if e.is_admin_required() && may_retry => {
+                    retry.inner.admin.lock().unwrap().token = None;
+                    retry.admin_attempt(method, params, false, done);
+                }
+                other => done(other.and_then(|v| {
+                    serde_json::from_value(v).map_err(|e| RpcError::Decode(e.to_string()))
+                })),
+            });
+        });
+    }
+
+    /// Delivers a valid admin token, asking for confirmation first when none is cached.
+    pub fn with_admin_token(&self, done: impl FnOnce(RpcResult<String>) + Send + 'static) {
+        {
+            let mut cache = self.inner.admin.lock().unwrap();
+            if let Some(token) = cache.valid_token() {
+                drop(cache);
+                return done(Ok(token));
+            }
+            cache.waiters.push(Box::new(done));
+            if cache.unlocking {
+                return;
+            }
+            cache.unlocking = true;
+        }
+        let gate = self.inner.gate.lock().unwrap().clone();
+        let this = self.clone();
+        let after_auth = move |auth: Result<(), String>| match auth {
+            Err(message) => this.finish_unlock(Err(RpcError::Local(message))),
+            Ok(()) => {
+                let finisher = this.clone();
+                this.inner.client.call_typed(method::ADMIN_UNLOCK, json!({}), move |r: RpcResult<AdminUnlock>| {
+                    finisher.finish_unlock(r.map(|u| (u.admin_token, u.expires_at)));
+                });
+            }
+        };
+        match gate {
+            Some(gate) => gate.authenticate(Box::new(after_auth)),
+            None => after_auth(Ok(())),
+        }
+    }
+
+    fn finish_unlock(&self, result: RpcResult<(String, DateTime<Utc>)>) {
+        let waiters = {
+            let mut cache = self.inner.admin.lock().unwrap();
+            cache.unlocking = false;
+            if let Ok((token, expires)) = &result {
+                cache.token = Some((token.clone(), *expires));
+            }
+            std::mem::take(&mut cache.waiters)
+        };
+        self.emit(Change::State);
+        for waiter in waiters {
+            waiter(result.clone().map(|(token, _)| token));
+        }
+    }
+
+    /// Keeps the local lists in step with what Core just confirmed, without waiting for an event.
+    fn apply_result(&self, method_name: &str, key: Option<&str>, value: &Value) {
+        use method::*;
+        let decode = |v: &Value| v.clone();
+        self.update(|s| match method_name {
+            SESSIONS_APPROVE_PLAN | SESSIONS_REQUEST_PLAN_CHANGES | SESSIONS_RETRY | SESSIONS_GRADUATE
+            | SESSIONS_LINK_SOURCE | SESSIONS_SET_OVERRIDES | SESSIONS_CREATE => {
+                if let Ok(session) = serde_json::from_value::<Session>(decode(value)) {
+                    s.agents.insert(session.id.clone(), session);
+                }
+            }
+            SESSIONS_FINISH => {
+                if let Ok(result) = serde_json::from_value::<FinishResult>(decode(value)) {
+                    s.agents.insert(result.session.id.clone(), result.session);
+                }
+            }
+            SESSIONS_DISCARD => {
+                if let Some(id) = key {
+                    s.agents.remove(id);
+                    s.approvals.retain(|a| a.session_id != id);
+                }
+            }
+            APPROVALS_DECIDE => {
+                if let Ok(a) = serde_json::from_value::<Approval>(decode(value)) {
+                    s.upsert_approval(a);
+                }
+            }
+            INBOX_MARK_SEEN | INBOX_DISMISS => {
+                if let Ok(item) = serde_json::from_value::<SourceItem>(decode(value)) {
+                    if let Some(slot) = s.inbox.iter_mut().find(|i| i.id == item.id) {
+                        *slot = item;
+                    }
+                }
+            }
+            SETTINGS_SAVE => {
+                if let Ok(v) = serde_json::from_value::<Settings>(decode(value)) {
+                    s.settings = Some(v);
+                }
+            }
+            POLICIES_SAVE => {
+                if let Ok(p) = serde_json::from_value::<PolicyProfile>(decode(value)) {
+                    s.policies.retain(|x| x.name != p.name);
+                    s.policies.push(p);
+                    s.policies.sort_by(|a, b| a.name.cmp(&b.name));
+                }
+            }
+            POLICIES_DELETE => {
+                if let Some(name) = key {
+                    s.policies.retain(|p| p.name != name);
+                }
+            }
+            CREDENTIALS_SAVE => {
+                if let Ok(b) = serde_json::from_value::<CredentialBinding>(decode(value)) {
+                    s.credentials.retain(|x| x.name != b.name);
+                    s.credentials.push(b);
+                    s.credentials.sort_by(|a, b| a.name.cmp(&b.name));
+                }
+            }
+            CREDENTIALS_DELETE => {
+                if let Some(name) = key {
+                    s.credentials.retain(|c| c.name != name);
+                }
+            }
+            HOSTS_ADD => {
+                if let Ok(h) = serde_json::from_value::<Host>(decode(value)) {
+                    s.upsert_host(h);
+                }
+            }
+            HOSTS_REMOVE => {
+                if let Some(name) = key {
+                    s.hosts.retain(|h| h.name != name);
+                }
+            }
+            REPOS_SAVE => {
+                if let Ok(r) = serde_json::from_value::<RepoConfig>(decode(value)) {
+                    s.repos.retain(|x| x.path != r.path);
+                    s.repos.push(r);
+                }
+            }
+            _ => {}
+        });
+    }
+
+    // ----- typed helpers used by several screens -----
+
+    pub fn decide_approval(
+        &self,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        answered_from: AnsweredFrom,
+        note: Option<String>,
+        done: impl FnOnce(RpcResult<Approval>) + Send + 'static,
+    ) {
+        let params = json!({
+            "id": approval_id,
+            "decision": decision,
+            "answered_from": answered_from,
+            "note": note,
+        });
+        // "Always" changes the policy, so it needs the admin token (design 8.3).
+        if decision == ApprovalDecision::Always {
+            self.request_admin(method::APPROVALS_DECIDE, params, done);
+        } else {
+            self.request(method::APPROVALS_DECIDE, params, done);
+        }
+    }
+
+    /// Stores a connector token in Core. The token goes into the request body only; it is not kept,
+    /// logged or echoed anywhere.
+    pub fn set_connector_token(&self, name: &str, token: Secret, done: impl FnOnce(RpcResult<()>) + Send + 'static) {
+        if !CONNECTOR_NAMES.contains(&name) {
+            return done(Err(RpcError::Local(format!("Unknown connector {name}"))));
+        }
+        if token.is_empty() {
+            return done(Err(RpcError::Local("Enter a token first.".into())));
+        }
+        let this = self.clone();
+        let params = json!({"name": name, "token": token.expose()});
+        drop(token);
+        self.request_admin::<Value>("connectors.set_token", params, move |result| {
+            if result.is_ok() {
+                this.load_connectors();
+            }
+            done(result.map(|_| ()));
+        });
+    }
+}

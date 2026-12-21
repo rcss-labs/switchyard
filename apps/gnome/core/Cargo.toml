@@ -1,0 +1,20 @@
+[package]
+name = "switchyard-app-core"
+description = "GTK-free client, state and view models for the Switchyard GNOME app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "app_core"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+switchyard-proto.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

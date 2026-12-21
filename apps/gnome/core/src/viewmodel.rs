@@ -1,0 +1,512 @@
+//! Pure view logic: labels, grouping, banners, filters and number formatting.
+//! The UI says "agent", never "session" (design 0); every user-facing string lives here or in the views.
+
+use crate::state::AppState;
+use chrono::{DateTime, Utc};
+use switchyard_proto::*;
+
+pub fn state_label(state: SessionState) -> &'static str {
+    match state {
+        SessionState::Preparing => "Preparing",
+        SessionState::Planning => "Planning",
+        SessionState::WaitingOnMe => "Waiting on me",
+        SessionState::Running => "Running",
+        SessionState::Review => "Review",
+        SessionState::Done => "Done",
+        SessionState::Failed => "Failed",
+    }
+}
+
+pub fn waiting_reason_label(reason: WaitingReason) -> &'static str {
+    match reason {
+        WaitingReason::PlanReady => "plan ready",
+        WaitingReason::Approval => "approval needed",
+        WaitingReason::Question => "has a question",
+        WaitingReason::CredentialsUnavailable => "credentials unavailable",
+    }
+}
+
+pub fn agent_kind_label(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => "Claude Code",
+        AgentKind::Codex => "Codex",
+    }
+}
+
+pub fn source_kind_label(kind: SourceKind) -> &'static str {
+    match kind {
+        SourceKind::Jira => "Jira",
+        SourceKind::Github => "GitHub",
+        SourceKind::Slack => "Slack",
+    }
+}
+
+pub fn workspace_kind_label(kind: WorkspaceKind) -> &'static str {
+    match kind {
+        WorkspaceKind::Worktree => "Repo and worktree",
+        WorkspaceKind::Folder => "Existing folder",
+        WorkspaceKind::Scratch => "Scratch folder",
+    }
+}
+
+pub fn host_status_label(status: HostStatus) -> &'static str {
+    match status {
+        HostStatus::Connected => "Connected",
+        HostStatus::Connecting => "Connecting",
+        HostStatus::Disconnected => "Disconnected",
+    }
+}
+
+pub fn rule_mode_label(mode: RuleMode) -> &'static str {
+    match mode {
+        RuleMode::Allow => "Allow",
+        RuleMode::Ask => "Ask",
+        RuleMode::Block => "Block",
+    }
+}
+
+pub fn decision_label(decision: ApprovalDecision) -> &'static str {
+    match decision {
+        ApprovalDecision::Once => "Allowed once",
+        ApprovalDecision::Session => "Allowed for this agent",
+        ApprovalDecision::Always => "Always allowed",
+        ApprovalDecision::Deny => "Denied",
+    }
+}
+
+pub fn answered_from_label(from: AnsweredFrom) -> &'static str {
+    match from {
+        AnsweredFrom::App => "in the app",
+        AnsweredFrom::Terminal => "in the terminal",
+    }
+}
+
+pub fn credential_kind_label(kind: CredentialKind) -> &'static str {
+    match kind {
+        CredentialKind::AwsRole => "AWS role",
+        CredentialKind::OnePassword => "1Password",
+        CredentialKind::Keychain => "Keychain",
+        CredentialKind::Kwallet => "KWallet",
+        CredentialKind::Env => "Environment",
+    }
+}
+
+pub fn rule_scope_label(scope: RuleScope) -> &'static str {
+    match scope {
+        RuleScope::Global => "Global",
+        RuleScope::Repo => "Repository",
+        RuleScope::Folder => "Folder",
+    }
+}
+
+pub fn capability_label(c: Capability) -> &'static str {
+    match c {
+        Capability::WorkspaceFiles => "Read and edit files in the workspace",
+        Capability::LocalCommands => "Run local commands in the workspace",
+        Capability::FilesOutsideWorkspace => "Edit files outside the workspace",
+        Capability::GitPushOwnBranch => "Commit and push to the agent's own branch",
+        Capability::OpenDraftPr => "Open draft pull requests",
+        Capability::MarkPrReady => "Mark PR ready, request reviewers",
+        Capability::PushProtectedOrMerge => "Push to protected branches, merge PRs",
+        Capability::AwsRead => "AWS read-only",
+        Capability::AwsWriteNonprod => "AWS writes, non-prod",
+        Capability::AwsWriteProd => "AWS writes, prod",
+        Capability::TerraformPlan => "Terraform and Packer plan and validate",
+        Capability::TerraformApply => "Terraform apply",
+        Capability::UseCredentialHelpers => "Use credentials through helpers",
+        Capability::ReadRawSecrets => "Read raw secret values",
+        Capability::WriteBackComments => "Write comments back to Jira, GitHub and Slack",
+        Capability::NetworkOutsideAllowlist => "Network access outside the allowlist",
+        Capability::InstallSystemPackages => "Install system packages",
+    }
+}
+
+/// Sidebar groups, in display order (design 12.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Group {
+    WaitingOnMe,
+    Running,
+    Review,
+    Done,
+}
+
+impl Group {
+    pub const ALL: [Group; 4] = [Group::WaitingOnMe, Group::Running, Group::Review, Group::Done];
+    pub fn label(self) -> &'static str {
+        match self {
+            Group::WaitingOnMe => "Waiting on me",
+            Group::Running => "Running",
+            Group::Review => "Review",
+            Group::Done => "Done",
+        }
+    }
+}
+
+/// Failed agents stay under Running: they need a look and can be retried from there.
+pub fn group_of(state: SessionState) -> Group {
+    match state {
+        SessionState::WaitingOnMe => Group::WaitingOnMe,
+        SessionState::Review => Group::Review,
+        SessionState::Done => Group::Done,
+        SessionState::Preparing | SessionState::Planning | SessionState::Running | SessionState::Failed => {
+            Group::Running
+        }
+    }
+}
+
+/// The short key shown first in an agent's header: the ticket id when there is one.
+pub fn agent_key(session: &Session, state: &AppState) -> String {
+    session
+        .source_item_id
+        .as_ref()
+        .and_then(|id| state.inbox.iter().find(|i| &i.id == id))
+        .map(|item| item.external_id.clone())
+        .unwrap_or_else(|| {
+            let short: String = session.id.chars().take(8).collect();
+            short
+        })
+}
+
+/// "Manual" for a blank agent, else the linked item's title.
+pub fn source_label(session: &Session, state: &AppState) -> String {
+    match &session.source_item_id {
+        None => "Manual".into(),
+        Some(id) => state
+            .inbox
+            .iter()
+            .find(|i| &i.id == id)
+            .map(|i| format!("{} {}", source_kind_label(i.source), i.external_id))
+            .unwrap_or_else(|| "Linked item".into()),
+    }
+}
+
+pub fn source_url(session: &Session, state: &AppState) -> Option<String> {
+    let id = session.source_item_id.as_ref()?;
+    state.inbox.iter().find(|i| &i.id == id).map(|i| i.url.clone())
+}
+
+pub fn matches_search(session: &Session, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    [
+        Some(session.name.as_str()),
+        Some(session.id.as_str()),
+        session.branch.as_deref(),
+        session.source_item_id.as_deref(),
+        Some(agent_kind_label(session.agent)),
+        Some(session.host.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|field| field.to_lowercase().contains(&query))
+}
+
+/// The sidebar list: only groups that have agents, newest first inside a group.
+pub fn sidebar_groups<'a>(state: &'a AppState, search: &str) -> Vec<(Group, Vec<&'a Session>)> {
+    Group::ALL
+        .iter()
+        .filter_map(|&group| {
+            let mut agents: Vec<&Session> = state
+                .agents
+                .values()
+                .filter(|s| group_of(s.state) == group && matches_search(s, search))
+                .collect();
+            agents.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+            (!agents.is_empty()).then_some((group, agents))
+        })
+        .collect()
+}
+
+pub fn group_count(state: &AppState, group: Group) -> usize {
+    state.agents.values().filter(|s| group_of(s.state) == group).count()
+}
+
+/// The single banner row of an agent, only when it needs something (design 12.1).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Banner {
+    Approval { approval_id: String, label: String, detail: String, more: usize },
+    PlanReady,
+    Credentials,
+    Question,
+    Failed,
+    Preparing,
+    Review { pr_url: String },
+}
+
+pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
+    let mut pending = state.pending_for(&session.id);
+    if let Some(first) = pending.next() {
+        return Some(Banner::Approval {
+            approval_id: first.id.clone(),
+            label: capability_label(first.capability).to_string(),
+            detail: first.detail.clone(),
+            more: pending.count(),
+        });
+    }
+    match session.waiting_reason {
+        Some(WaitingReason::PlanReady) if session.state == SessionState::WaitingOnMe => {
+            return Some(Banner::PlanReady)
+        }
+        Some(WaitingReason::CredentialsUnavailable) => return Some(Banner::Credentials),
+        Some(WaitingReason::Question) => return Some(Banner::Question),
+        _ => {}
+    }
+    match session.state {
+        SessionState::Failed => Some(Banner::Failed),
+        SessionState::Preparing => Some(Banner::Preparing),
+        SessionState::Review => session.pr_url.clone().map(|pr_url| Banner::Review { pr_url }),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InboxFilter {
+    pub source: Option<SourceKind>,
+    pub unseen_only: bool,
+    pub show_dismissed: bool,
+}
+
+pub fn filter_inbox<'a>(items: &'a [SourceItem], filter: &InboxFilter, search: &str) -> Vec<&'a SourceItem> {
+    let query = search.trim().to_lowercase();
+    let mut list: Vec<&SourceItem> = items
+        .iter()
+        .filter(|i| filter.source.is_none_or(|s| i.source == s))
+        .filter(|i| !filter.unseen_only || !i.seen)
+        .filter(|i| filter.show_dismissed || !i.dismissed)
+        .filter(|i| {
+            query.is_empty()
+                || i.title.to_lowercase().contains(&query)
+                || i.external_id.to_lowercase().contains(&query)
+        })
+        .collect();
+    list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    list
+}
+
+pub fn format_tokens(count: u64) -> String {
+    match count {
+        0..=999 => count.to_string(),
+        1_000..=999_999 => format!("{:.1}k", count as f64 / 1_000.0),
+        _ => format!("{:.1}M", count as f64 / 1_000_000.0),
+    }
+}
+
+pub fn format_cost(usd: f64) -> String {
+    format!("${usd:.2}")
+}
+
+/// "cost unknown for a and b", or None when every model is priced.
+pub fn unpriced_note(unpriced: &[String]) -> Option<String> {
+    match unpriced {
+        [] => None,
+        [one] => Some(format!("cost unknown for {one}")),
+        [rest @ .., last] => Some(format!("cost unknown for {} and {last}", rest.join(", "))),
+    }
+}
+
+/// Cost text for one agent. Zero tokens priced as $0.00 would be a lie when the model has no price,
+/// so a used-but-zero-cost agent shows the unpriced note instead.
+pub fn agent_cost_label(usage: &TokenUsage, unpriced: &[String]) -> String {
+    let used = usage.input_tokens + usage.output_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
+    match unpriced_note(unpriced) {
+        Some(note) if used > 0 && usage.estimated_cost_usd == 0.0 => note,
+        _ => format_cost(usage.estimated_cost_usd),
+    }
+}
+
+/// Cost text for the day's total.
+pub fn total_cost_label(total: &TokenUsage, unpriced: &[String]) -> String {
+    match unpriced_note(unpriced) {
+        Some(note) if total.estimated_cost_usd == 0.0 => note,
+        Some(note) => format!("{}, {note}", format_cost(total.estimated_cost_usd)),
+        None => format_cost(total.estimated_cost_usd),
+    }
+}
+
+pub fn total_tokens(usage: &TokenUsage) -> u64 {
+    usage.input_tokens + usage.output_tokens
+}
+
+pub fn relative_time(then: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let seconds = (now - then).num_seconds();
+    if seconds < 45 {
+        "just now".into()
+    } else if seconds < 90 * 60 {
+        format!("{} min ago", ((seconds + 30) / 60).max(1))
+    } else if seconds < 36 * 3600 {
+        format!("{} h ago", (seconds + 1800) / 3600)
+    } else {
+        format!("{} d ago", (seconds + 43_200) / 86_400)
+    }
+}
+
+/// Preview of the task brief for the send-to-agent sheet, built from what the inbox already knows.
+pub fn brief_preview(item: &SourceItem) -> String {
+    let mut text = format!(
+        "# {}\n\n{} {} · {}\n{}\n",
+        item.title,
+        source_kind_label(item.source),
+        item.external_id,
+        item.status,
+        item.url
+    );
+    if !item.body.trim().is_empty() {
+        text.push('\n');
+        text.push_str(item.body.trim());
+        text.push('\n');
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::sample_data;
+    use chrono::Duration;
+
+    #[test]
+    fn failed_and_preparing_agents_sit_under_running() {
+        assert_eq!(group_of(SessionState::Failed), Group::Running);
+        assert_eq!(group_of(SessionState::Preparing), Group::Running);
+        assert_eq!(group_of(SessionState::Planning), Group::Running);
+        assert_eq!(group_of(SessionState::WaitingOnMe), Group::WaitingOnMe);
+    }
+
+    #[test]
+    fn sidebar_groups_follow_design_order_and_skip_empty_groups() {
+        let mut state = AppState::default();
+        state.set_agents(sample_data().sessions);
+        let groups = sidebar_groups(&state, "");
+        let order: Vec<Group> = groups.iter().map(|(g, _)| *g).collect();
+        let mut sorted = order.clone();
+        sorted.sort();
+        assert_eq!(order, sorted);
+        assert!(groups.iter().all(|(_, agents)| !agents.is_empty()));
+        assert_eq!(groups[0].0, Group::WaitingOnMe);
+    }
+
+    #[test]
+    fn search_matches_name_and_branch_ignoring_case() {
+        let mut state = AppState::default();
+        state.set_agents(sample_data().sessions);
+        let by_name = sidebar_groups(&state, "DOCDB");
+        assert_eq!(by_name.iter().map(|(_, a)| a.len()).sum::<usize>(), 1);
+        assert!(sidebar_groups(&state, "no-such-agent").is_empty());
+    }
+
+    #[test]
+    fn pending_approval_wins_over_every_other_banner() {
+        let data = sample_data();
+        let mut state = AppState::default();
+        state.set_agents(data.sessions.clone());
+        state.approvals = data.approvals.clone();
+        let waiting = data
+            .approvals
+            .iter()
+            .find(|a| a.decision.is_none())
+            .map(|a| a.session_id.clone())
+            .unwrap();
+        let banner = banner_for(&state.agents[&waiting], &state).unwrap();
+        assert!(matches!(banner, Banner::Approval { .. }));
+    }
+
+    #[test]
+    fn plan_ready_failed_and_review_banners() {
+        let mut state = AppState::default();
+        let mut s = sample_data().sessions.remove(0);
+        s.state = SessionState::WaitingOnMe;
+        s.waiting_reason = Some(WaitingReason::PlanReady);
+        assert_eq!(banner_for(&s, &state), Some(Banner::PlanReady));
+        s.state = SessionState::Failed;
+        s.waiting_reason = None;
+        assert_eq!(banner_for(&s, &state), Some(Banner::Failed));
+        s.state = SessionState::Review;
+        s.pr_url = Some("https://example.test/pr/1".into());
+        assert_eq!(
+            banner_for(&s, &state),
+            Some(Banner::Review { pr_url: "https://example.test/pr/1".into() })
+        );
+        s.state = SessionState::Running;
+        assert_eq!(banner_for(&s, &state), None);
+        state.agents.clear();
+    }
+
+    #[test]
+    fn inbox_filter_applies_source_unseen_and_dismissed() {
+        let items = sample_data().inbox;
+        let all = filter_inbox(&items, &InboxFilter::default(), "");
+        assert!(all.iter().all(|i| !i.dismissed));
+        let jira = filter_inbox(
+            &items,
+            &InboxFilter { source: Some(SourceKind::Jira), ..Default::default() },
+            "",
+        );
+        assert!(!jira.is_empty() && jira.iter().all(|i| i.source == SourceKind::Jira));
+        let with_dismissed = filter_inbox(
+            &items,
+            &InboxFilter { show_dismissed: true, ..Default::default() },
+            "",
+        );
+        assert!(with_dismissed.len() >= all.len());
+        let unseen = filter_inbox(&items, &InboxFilter { unseen_only: true, ..Default::default() }, "");
+        assert!(unseen.iter().all(|i| !i.seen));
+    }
+
+    #[test]
+    fn tokens_are_abbreviated() {
+        assert_eq!(format_tokens(950), "950");
+        assert_eq!(format_tokens(12_340), "12.3k");
+        assert_eq!(format_tokens(3_400_000), "3.4M");
+    }
+
+    #[test]
+    fn unpriced_models_read_as_unknown_cost_not_zero() {
+        let used = TokenUsage { input_tokens: 5_000, output_tokens: 900, ..Default::default() };
+        let unpriced = vec!["gpt-9".to_string()];
+        assert_eq!(agent_cost_label(&used, &unpriced), "cost unknown for gpt-9");
+        assert_eq!(agent_cost_label(&used, &[]), "$0.00");
+        let priced = TokenUsage { estimated_cost_usd: 1.234, ..used.clone() };
+        assert_eq!(agent_cost_label(&priced, &unpriced), "$1.23");
+        assert_eq!(total_cost_label(&priced, &unpriced), "$1.23, cost unknown for gpt-9");
+        assert_eq!(total_cost_label(&TokenUsage::default(), &unpriced), "cost unknown for gpt-9");
+    }
+
+    #[test]
+    fn unpriced_note_joins_several_models() {
+        let models: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(unpriced_note(&models).unwrap(), "cost unknown for a, b and c");
+        assert!(unpriced_note(&[]).is_none());
+    }
+
+    #[test]
+    fn relative_time_buckets() {
+        let now = Utc::now();
+        assert_eq!(relative_time(now - Duration::seconds(10), now), "just now");
+        assert_eq!(relative_time(now - Duration::minutes(5), now), "5 min ago");
+        assert_eq!(relative_time(now - Duration::hours(3), now), "3 h ago");
+        assert_eq!(relative_time(now - Duration::days(4), now), "4 d ago");
+    }
+
+    #[test]
+    fn blank_agents_say_manual_and_sourced_agents_name_their_item() {
+        let data = sample_data();
+        let mut state = AppState::default();
+        state.inbox = data.inbox.clone();
+        let sourced = data.sessions.iter().find(|s| s.source_item_id.is_some()).unwrap();
+        let blank = data.sessions.iter().find(|s| s.source_item_id.is_none()).unwrap();
+        assert_eq!(source_label(blank, &state), "Manual");
+        assert!(source_label(sourced, &state).contains("DO-"));
+    }
+
+    #[test]
+    fn ui_vocabulary_never_says_session() {
+        for state in SessionState::ALL {
+            assert!(!state_label(*state).to_lowercase().contains("session"));
+        }
+        for c in Capability::ALL {
+            assert!(!capability_label(*c).to_lowercase().contains("session"));
+        }
+    }
+}

@@ -1,0 +1,43 @@
+# Build and test environment for the Switchyard GNOME app (apps/gnome).
+# Pinned to Ubuntu 24.04, the oldest supported release: GTK 4.14, libadwaita 1.5 and VTE 0.76 come from its
+# archive, so anything that builds here only uses APIs those versions have.
+#
+#   docker build -f apps/gnome/Dockerfile.build -t switchyard-gnome-build --target toolchain .
+#   docker run --rm -v "$PWD":/src -w /src/apps/gnome switchyard-gnome-build ./scripts/container-test.sh
+#   docker build -f apps/gnome/Dockerfile.build --target verify .     # one-shot: fmt, clippy, tests
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS toolchain
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      build-essential pkg-config ca-certificates curl desktop-file-utils appstream \
+      libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev libglib2.0-dev \
+      gir1.2-adw-1 adwaita-icon-theme gnome-themes-extra fonts-noto-core fonts-hack fonts-cantarell \
+      xvfb xauth dbus dbus-x11 tmux imagemagick x11-utils librsvg2-bin \
+      libgl1-mesa-dri mesa-utils \
+ && rm -rf /var/lib/apt/lists/*
+
+# The app is a normal desktop client: never build, run or test it as root.
+RUN useradd --create-home --shell /bin/bash builder
+USER builder
+ENV RUSTUP_HOME=/home/builder/.rustup CARGO_HOME=/home/builder/.cargo PATH=/home/builder/.cargo/bin:$PATH
+ARG RUSTUP_VERSION=1.28.2
+ARG RUST_TOOLCHAIN=1.90.0
+RUN set -eux; \
+    triple="$(uname -m)-unknown-linux-gnu"; \
+    base="https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${triple}"; \
+    curl --proto '=https' --tlsv1.2 -fsSL "$base/rustup-init" -o /tmp/rustup-init; \
+    echo "$(curl --proto '=https' --tlsv1.2 -fsSL "$base/rustup-init.sha256" | cut -d' ' -f1)  /tmp/rustup-init" | sha256sum -c -; \
+    chmod +x /tmp/rustup-init; \
+    /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "$RUST_TOOLCHAIN" -c rustfmt -c clippy; \
+    rm /tmp/rustup-init
+WORKDIR /src
+# Cheap liveness probe so orchestrators can tell the toolchain image is usable.
+HEALTHCHECK --interval=60s --timeout=5s CMD cargo --version >/dev/null || exit 1
+
+FROM toolchain AS verify
+COPY --chown=builder:builder crates/proto /src/crates/proto
+COPY --chown=builder:builder branding /src/branding
+COPY --chown=builder:builder apps/gnome /src/apps/gnome
+WORKDIR /src/apps/gnome
+RUN ./scripts/container-test.sh

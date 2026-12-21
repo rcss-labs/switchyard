@@ -1,0 +1,559 @@
+use crate::api_types::{ConnectorStatus, UsageSummary};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use switchyard_proto::*;
+
+/// Everything the fake serves. Tests edit it through `FakeCore::data`.
+pub struct FakeData {
+    pub sessions: Vec<Session>,
+    pub approvals: Vec<Approval>,
+    pub inbox: Vec<SourceItem>,
+    pub hosts: Vec<Host>,
+    pub settings: Settings,
+    pub policies: Vec<PolicyProfile>,
+    pub repos: Vec<RepoConfig>,
+    pub credentials: Vec<CredentialBinding>,
+    pub notes: Vec<Note>,
+    pub rules: Vec<RuleFile>,
+    pub briefs: HashMap<String, String>,
+    pub plans: HashMap<String, String>,
+    pub diffs: HashMap<String, String>,
+    /// `None` makes `connectors.*` answer method-not-found, like a Core that predates them.
+    pub connectors: Option<Vec<ConnectorStatus>>,
+    pub unpriced_models: Option<Vec<String>>,
+    pub usage_by_session: BTreeMap<String, TokenUsage>,
+    pub admin_token: String,
+    pub inbox_refresh_errors: Vec<String>,
+    /// Every request seen, in order. Parameters are kept so tests can check what was sent.
+    pub requests: Vec<(String, Value)>,
+    /// Methods that answer with an internal error, to exercise error states.
+    pub failing_methods: Vec<String>,
+    next_id: u32,
+}
+
+impl Default for FakeData {
+    fn default() -> Self {
+        FakeData {
+            sessions: vec![],
+            approvals: vec![],
+            inbox: vec![],
+            hosts: vec![Host {
+                name: LOCAL_HOST.into(),
+                ssh_target: String::new(),
+                daemon_version: Some("0.1.0".into()),
+                status: HostStatus::Connected,
+            }],
+            settings: Settings::default(),
+            policies: vec![],
+            repos: vec![],
+            credentials: vec![],
+            notes: vec![],
+            rules: vec![],
+            briefs: HashMap::new(),
+            plans: HashMap::new(),
+            diffs: HashMap::new(),
+            connectors: None,
+            unpriced_models: None,
+            usage_by_session: BTreeMap::new(),
+            admin_token: "fake-admin-token".into(),
+            inbox_refresh_errors: vec![],
+            requests: vec![],
+            failing_methods: vec![],
+            next_id: 100,
+        }
+    }
+}
+
+pub struct FakeCore {
+    path: PathBuf,
+    data: Arc<Mutex<FakeData>>,
+    clients: Arc<Mutex<Vec<UnixStream>>>,
+    subscribers: Arc<Mutex<Vec<UnixStream>>>,
+    stopping: Arc<AtomicBool>,
+}
+
+impl FakeCore {
+    pub fn start(path: &Path, data: FakeData) -> FakeCore {
+        let _ = std::fs::remove_file(path);
+        let listener = UnixListener::bind(path).expect("bind fake core socket");
+        let core = FakeCore {
+            path: path.to_path_buf(),
+            data: Arc::new(Mutex::new(data)),
+            clients: Arc::new(Mutex::new(vec![])),
+            subscribers: Arc::new(Mutex::new(vec![])),
+            stopping: Arc::new(AtomicBool::new(false)),
+        };
+        let (data, clients, subscribers, stopping) = (
+            core.data.clone(),
+            core.clients.clone(),
+            core.subscribers.clone(),
+            core.stopping.clone(),
+        );
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stopping.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(stream) = stream else { continue };
+                if let Ok(clone) = stream.try_clone() {
+                    clients.lock().unwrap().push(clone);
+                }
+                let (data, subscribers) = (data.clone(), subscribers.clone());
+                std::thread::spawn(move || serve_connection(stream, data, subscribers));
+            }
+        });
+        core
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn data(&self) -> std::sync::MutexGuard<'_, FakeData> {
+        self.data.lock().unwrap()
+    }
+
+    /// Methods called so far, in order.
+    pub fn methods_called(&self) -> Vec<String> {
+        self.data().requests.iter().map(|(m, _)| m.clone()).collect()
+    }
+
+    /// Parameters of the most recent call to `method`.
+    pub fn last_params(&self, method: &str) -> Option<Value> {
+        self.data()
+            .requests
+            .iter()
+            .rev()
+            .find(|(m, _)| m == method)
+            .map(|(_, p)| p.clone())
+    }
+
+    pub fn push_event(&self, event: &Event) {
+        let line = notification_line(event);
+        self.subscribers
+            .lock()
+            .unwrap()
+            .retain_mut(|stream| stream.write_all(line.as_bytes()).is_ok());
+    }
+
+    /// Drops every client connection, as a crashing Core would.
+    pub fn kick_clients(&self) {
+        self.subscribers.lock().unwrap().clear();
+        for client in self.clients.lock().unwrap().drain(..) {
+            let _ = client.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.kick_clients();
+        let _ = UnixStream::connect(&self.path); // wake the accept loop
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl Drop for FakeCore {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn notification_line(event: &Event) -> String {
+    format!(
+        "{}\n",
+        json!({"jsonrpc": "2.0", "method": "event", "params": event})
+    )
+}
+
+fn serve_connection(
+    stream: UnixStream,
+    data: Arc<Mutex<FakeData>>,
+    subscribers: Arc<Mutex<Vec<UnixStream>>>,
+) {
+    let Ok(read_half) = stream.try_clone() else { return };
+    let mut writer = stream;
+    for line in BufReader::new(read_half).lines() {
+        let Ok(line) = line else { break };
+        let Ok(request) = serde_json::from_str::<Request>(&line) else {
+            let reply = Response::err(None, error_code::PARSE, "parse error");
+            let _ = writeln!(writer, "{}", serde_json::to_string(&reply).unwrap());
+            continue;
+        };
+        let (outcome, events) = {
+            let mut guard = data.lock().unwrap();
+            guard.requests.push((request.method.clone(), request.params.clone()));
+            handle(&mut guard, &request.method, &request.params)
+        };
+        let reply = match outcome {
+            Ok(value) => Response::ok(request.id, value),
+            Err((code, message)) => Response::err(Some(request.id), code, message),
+        };
+        if request.method == method::EVENTS_SUBSCRIBE && reply.error.is_none() {
+            if let Ok(clone) = writer.try_clone() {
+                subscribers.lock().unwrap().push(clone);
+            }
+        }
+        if writeln!(writer, "{}", serde_json::to_string(&reply).unwrap()).is_err() {
+            break;
+        }
+        for event in events {
+            let line = notification_line(&event);
+            subscribers
+                .lock()
+                .unwrap()
+                .retain_mut(|s| s.write_all(line.as_bytes()).is_ok());
+        }
+    }
+}
+
+type Outcome = Result<Value, (i64, String)>;
+
+fn not_found(what: &str) -> (i64, String) {
+    (error_code::NOT_FOUND, format!("{what} not found"))
+}
+
+fn admin_check(data: &FakeData, params: &Value) -> Result<(), (i64, String)> {
+    match params.get("admin_token").and_then(Value::as_str) {
+        Some(token) if token == data.admin_token => Ok(()),
+        _ => Err((error_code::ADMIN_REQUIRED, "admin unlock required".into())),
+    }
+}
+
+fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, (i64, String)> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or((error_code::INVALID_PARAMS, format!("missing {key}")))
+}
+
+fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, Vec<Event>) {
+    if data.failing_methods.iter().any(|m| m == method_name) {
+        return (Err((error_code::INTERNAL, "injected failure".into())), vec![]);
+    }
+    let mut events = Vec::new();
+    let outcome = dispatch(data, method_name, params, &mut events);
+    (outcome, events)
+}
+
+fn session_mut<'a>(data: &'a mut FakeData, id: &str) -> Result<&'a mut Session, (i64, String)> {
+    data.sessions
+        .iter_mut()
+        .find(|s| s.id == id)
+        .ok_or_else(|| not_found("agent"))
+}
+
+fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Event>) -> Outcome {
+    use method::*;
+    let ok = |v: Value| -> Outcome { Ok(v) };
+    match name {
+        SYSTEM_PING => ok(json!({"version": "0.1.0-fake"})),
+        EVENTS_SUBSCRIBE => ok(json!({})),
+        ADMIN_UNLOCK => ok(json!({
+            "admin_token": data.admin_token,
+            "expires_at": chrono::Utc::now() + chrono::Duration::minutes(5),
+        })),
+        SESSIONS_LIST => ok(json!(data.sessions)),
+        SESSIONS_GET => {
+            let id = str_param(params, "id")?;
+            let s = data.sessions.iter().find(|s| s.id == id).ok_or_else(|| not_found("agent"))?;
+            ok(json!(s))
+        }
+        SESSIONS_CREATE => {
+            let request: CreateSession = serde_json::from_value(params.clone())
+                .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            data.next_id += 1;
+            let id = format!("new-{}", data.next_id);
+            let (kind, path, repo_path, branch) = match &request.workspace {
+                WorkspaceRequest::Worktree { repo_path, branch, .. } => (
+                    WorkspaceKind::Worktree,
+                    format!("{repo_path}-wt"),
+                    Some(repo_path.clone()),
+                    branch.clone().or(Some("scratch/2026-12-21-1".into())),
+                ),
+                WorkspaceRequest::Folder { path } => (WorkspaceKind::Folder, path.clone(), None, None),
+                WorkspaceRequest::Scratch => {
+                    (WorkspaceKind::Scratch, format!("/home/u/switchyard/scratch/{id}"), None, None)
+                }
+            };
+            let session = Session {
+                id: id.clone(),
+                name: request.name.unwrap_or_else(|| "Untitled agent".into()),
+                source_item_id: request.source_item_id,
+                agent: request.agent.unwrap_or(AgentKind::Claude),
+                host: request.host.unwrap_or_else(|| LOCAL_HOST.into()),
+                workspace_kind: kind,
+                path,
+                repo_path,
+                branch,
+                base_branch: Some("main".into()),
+                graduated_to: None,
+                tmux_target: format!("sy-{id}"),
+                policy: request.policy.unwrap_or_else(|| "balanced".into()),
+                overrides: request.overrides,
+                state: SessionState::Preparing,
+                waiting_reason: None,
+                pr_url: None,
+                created_at: chrono::Utc::now(),
+                ended_at: None,
+                usage: TokenUsage::default(),
+            };
+            data.sessions.push(session.clone());
+            events.push(Event::SessionChanged(session.clone()));
+            ok(json!(session))
+        }
+        SESSIONS_ATTACH_COMMAND => {
+            let id = str_param(params, "id")?;
+            session_mut(data, id)?;
+            ok(json!({"argv": ["bash", "-lc", "echo attached; exec bash"]}))
+        }
+        SESSIONS_APPROVE_PLAN | SESSIONS_RETRY | SESSIONS_REQUEST_PLAN_CHANGES => {
+            let id = str_param(params, "id")?.to_string();
+            let s = session_mut(data, &id)?;
+            s.state = SessionState::Running;
+            s.waiting_reason = None;
+            let s = s.clone();
+            events.push(Event::SessionChanged(s.clone()));
+            ok(json!(s))
+        }
+        SESSIONS_FINISH => {
+            let id = str_param(params, "id")?.to_string();
+            let s = session_mut(data, &id)?;
+            s.state = SessionState::Review;
+            let s = s.clone();
+            events.push(Event::SessionChanged(s.clone()));
+            ok(json!({"session": s, "warnings": []}))
+        }
+        SESSIONS_GRADUATE => {
+            let id = str_param(params, "id")?.to_string();
+            let destination = params.get("destination").and_then(Value::as_str).map(str::to_string);
+            let s = session_mut(data, &id)?;
+            s.workspace_kind = WorkspaceKind::Worktree;
+            s.graduated_to = destination.or(Some("/home/u/IdeaProjects/graduated".into()));
+            let s = s.clone();
+            events.push(Event::SessionChanged(s.clone()));
+            ok(json!(s))
+        }
+        SESSIONS_DISCARD => {
+            let id = str_param(params, "id")?.to_string();
+            session_mut(data, &id)?;
+            data.sessions.retain(|s| s.id != id);
+            events.push(Event::SessionRemoved { id });
+            ok(json!({}))
+        }
+        SESSIONS_LINK_SOURCE => {
+            let id = str_param(params, "id")?.to_string();
+            let item = str_param(params, "source_item_id")?.to_string();
+            let s = session_mut(data, &id)?;
+            s.source_item_id = Some(item);
+            let s = s.clone();
+            events.push(Event::SessionChanged(s.clone()));
+            ok(json!(s))
+        }
+        SESSIONS_SET_OVERRIDES => {
+            let id = str_param(params, "id")?.to_string();
+            let overrides = serde_json::from_value(params.get("overrides").cloned().unwrap_or(json!({})))
+                .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            let s = session_mut(data, &id)?;
+            s.overrides = overrides;
+            let s = s.clone();
+            events.push(Event::SessionChanged(s.clone()));
+            ok(json!(s))
+        }
+        SESSIONS_BRIEF => {
+            let id = str_param(params, "id")?;
+            ok(json!({"markdown": data.briefs.get(id)}))
+        }
+        SESSIONS_PLAN => {
+            let id = str_param(params, "id")?;
+            ok(json!({"markdown": data.plans.get(id)}))
+        }
+        SESSIONS_DIFF => {
+            let id = str_param(params, "id")?;
+            ok(json!({"base": "main", "patch": data.diffs.get(id).cloned().unwrap_or_default()}))
+        }
+        SESSIONS_RULES => ok(json!(data.rules)),
+        APPROVALS_LIST => {
+            let session = params.get("session_id").and_then(Value::as_str);
+            let pending_only = params.get("pending_only").and_then(Value::as_bool).unwrap_or(false);
+            let list: Vec<&Approval> = data
+                .approvals
+                .iter()
+                .filter(|a| session.is_none_or(|s| a.session_id == s))
+                .filter(|a| !pending_only || a.decision.is_none())
+                .collect();
+            ok(json!(list))
+        }
+        APPROVALS_DECIDE => {
+            let decide: DecideApproval = serde_json::from_value(params.clone())
+                .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            if decide.decision == ApprovalDecision::Always {
+                admin_check(data, params)?;
+            }
+            let approval = data
+                .approvals
+                .iter_mut()
+                .find(|a| a.id == decide.id)
+                .ok_or_else(|| not_found("approval"))?;
+            if approval.decision.is_some() {
+                return Err((error_code::CONFLICT, "approval already decided".into()));
+            }
+            approval.decision = Some(decide.decision);
+            approval.answered_from = Some(decide.answered_from);
+            approval.note = decide.note;
+            approval.decided_at = Some(chrono::Utc::now());
+            let approval = approval.clone();
+            let session_id = approval.session_id.clone();
+            events.push(Event::ApprovalDecided(approval.clone()));
+            let still_pending = data
+                .approvals
+                .iter()
+                .any(|a| a.session_id == session_id && a.decision.is_none());
+            if !still_pending && approval.decision != Some(ApprovalDecision::Deny) {
+                if let Ok(s) = session_mut(data, &session_id) {
+                    s.state = SessionState::Running;
+                    s.waiting_reason = None;
+                    events.push(Event::SessionChanged(s.clone()));
+                }
+            }
+            ok(json!(approval))
+        }
+        INBOX_LIST => {
+            let include = params.get("include_dismissed").and_then(Value::as_bool).unwrap_or(false);
+            let list: Vec<&SourceItem> = data.inbox.iter().filter(|i| include || !i.dismissed).collect();
+            ok(json!(list))
+        }
+        INBOX_REFRESH => ok(json!({"errors": data.inbox_refresh_errors})),
+        INBOX_MARK_SEEN | INBOX_DISMISS => {
+            let id = str_param(params, "id")?;
+            let item = data.inbox.iter_mut().find(|i| i.id == id).ok_or_else(|| not_found("item"))?;
+            if name == INBOX_MARK_SEEN {
+                item.seen = true;
+                item.changes.clear();
+            } else {
+                item.dismissed = true;
+            }
+            let item = item.clone();
+            let unseen = data.inbox.iter().filter(|i| !i.seen && !i.dismissed).count() as u32;
+            events.push(Event::InboxChanged { unseen });
+            ok(json!(item))
+        }
+        POLICIES_LIST => ok(json!(data.policies)),
+        POLICIES_SAVE => {
+            admin_check(data, params)?;
+            let profile: PolicyProfile = serde_json::from_value(params.get("profile").cloned().unwrap_or(Value::Null))
+                .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            data.policies.retain(|p| p.name != profile.name);
+            data.policies.push(profile.clone());
+            ok(json!(profile))
+        }
+        POLICIES_DELETE => {
+            admin_check(data, params)?;
+            let n = str_param(params, "name")?.to_string();
+            data.policies.retain(|p| p.name != n);
+            ok(json!({}))
+        }
+        SETTINGS_GET => ok(json!(data.settings)),
+        SETTINGS_SAVE => {
+            admin_check(data, params)?;
+            data.settings = serde_json::from_value(params.get("settings").cloned().unwrap_or(Value::Null))
+                .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            ok(json!(data.settings))
+        }
+        CREDENTIALS_LIST => ok(json!(data.credentials)),
+        CREDENTIALS_SAVE => {
+            admin_check(data, params)?;
+            let binding: CredentialBinding = serde_json::from_value(params.get("binding").cloned().unwrap_or(Value::Null))
+                .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            data.credentials.retain(|c| c.name != binding.name);
+            data.credentials.push(binding.clone());
+            ok(json!(binding))
+        }
+        CREDENTIALS_DELETE => {
+            admin_check(data, params)?;
+            let n = str_param(params, "name")?.to_string();
+            data.credentials.retain(|c| c.name != n);
+            ok(json!({}))
+        }
+        HOSTS_LIST => ok(json!(data.hosts)),
+        HOSTS_ADD => {
+            admin_check(data, params)?;
+            let host = Host {
+                name: str_param(params, "name")?.into(),
+                ssh_target: str_param(params, "ssh_target")?.into(),
+                daemon_version: None,
+                status: HostStatus::Connecting,
+            };
+            data.hosts.push(host.clone());
+            events.push(Event::HostChanged(host.clone()));
+            ok(json!(host))
+        }
+        HOSTS_REMOVE => {
+            admin_check(data, params)?;
+            let n = str_param(params, "name")?.to_string();
+            data.hosts.retain(|h| h.name != n);
+            ok(json!({}))
+        }
+        REPOS_LIST => ok(json!(data.repos)),
+        REPOS_SAVE => {
+            let repo: RepoConfig = serde_json::from_value(params.get("repo").cloned().unwrap_or(Value::Null))
+                .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            data.repos.retain(|r| r.path != repo.path);
+            data.repos.push(repo.clone());
+            ok(json!(repo))
+        }
+        NOTES_LIST => {
+            let id = str_param(params, "session_id")?;
+            let list: Vec<&Note> = data.notes.iter().filter(|n| n.session_id == id).collect();
+            ok(json!(list))
+        }
+        NOTES_EXPORT => ok(json!({"path": "/home/u/Second Brain/Switchyard Logs/2026-12-21 agent.md"})),
+        USAGE_SUMMARY => {
+            let mut total = TokenUsage::default();
+            for u in data.usage_by_session.values() {
+                total.input_tokens += u.input_tokens;
+                total.output_tokens += u.output_tokens;
+                total.cache_read_tokens += u.cache_read_tokens;
+                total.cache_write_tokens += u.cache_write_tokens;
+                total.estimated_cost_usd += u.estimated_cost_usd;
+            }
+            let mut value = json!(UsageSummary {
+                total,
+                by_session: data.usage_by_session.clone(),
+                unpriced_models: vec![],
+            });
+            match &data.unpriced_models {
+                Some(models) => value["unpriced_models"] = json!(models),
+                None => {
+                    value.as_object_mut().unwrap().remove("unpriced_models");
+                }
+            }
+            ok(value)
+        }
+        "connectors.list" => match &data.connectors {
+            Some(list) => ok(json!(list)),
+            None => Err((error_code::METHOD_NOT_FOUND, "method not found".into())),
+        },
+        "connectors.set_token" => {
+            if data.connectors.is_none() {
+                return Err((error_code::METHOD_NOT_FOUND, "method not found".into()));
+            }
+            admin_check(data, params)?;
+            let n = str_param(params, "name")?.to_string();
+            str_param(params, "token")?;
+            if let Some(entry) = data
+                .connectors
+                .as_mut()
+                .and_then(|l| l.iter_mut().find(|c| c.name == n))
+            {
+                entry.configured = true;
+            }
+            ok(json!({}))
+        }
+        _ => Err((error_code::METHOD_NOT_FOUND, format!("method not found: {name}"))),
+    }
+}
