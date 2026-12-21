@@ -1,0 +1,18 @@
+#!/bin/bash
+# Stops a running Core before its files are replaced. Agents keep running in tmux.
+set -euo pipefail
+
+readonly LABEL=com.rcsslabs.switchyard.core
+console_user="$(stat -f %Su /dev/console)"
+if [[ $console_user == root || $console_user == loginwindow ]]; then exit 0; fi
+
+uid="$(id -u "$console_user")"
+if launchctl print "gui/$uid/$LABEL" >/dev/null 2>&1; then
+    launchctl bootout "gui/$uid/$LABEL" || echo "could not stop the running Core; continuing"
+fi
+
+# A developer install (packaging/install.sh) uses the same label and would clash.
+# Removed as the user, because root must not follow links in a home directory.
+user_home="$(dscl . -read "/Users/$console_user" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
+sudo -u "$console_user" rm -f "$user_home/Library/LaunchAgents/$LABEL.plist"
+exit 0

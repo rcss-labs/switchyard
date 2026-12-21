@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #
+# Developer install from a source build; users get Switchyard.pkg or the .deb.
 # Installs switchyard-core and yard for the current user and registers Core as
 # a user service: launchd on macOS, systemd --user on Linux.
 #
@@ -165,8 +166,8 @@ install_macos() {
     if launchctl print "gui/$uid/$LAUNCHD_LABEL" >/dev/null 2>&1; then
         do_run launchctl bootout "gui/$uid/$LAUNCHD_LABEL"
     fi
-    do_run launchctl bootstrap "gui/$uid" "$plist_dest"
     do_run launchctl enable "gui/$uid/$LAUNCHD_LABEL"
+    do_run launchctl bootstrap "gui/$uid" "$plist_dest"
 }
 
 install_linux() {

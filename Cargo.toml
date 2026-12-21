@@ -37,3 +37,11 @@ switchyard-store = { path = "crates/store" }
 switchyard-workspace = { path = "crates/workspace" }
 switchyard-secrets = { path = "crates/secrets" }
 switchyard-intake = { path = "crates/intake" }
+
+# Stripping corrupts proc-macro dylibs on macOS 27 when MACOSX_DEPLOYMENT_TARGET
+# is older ("mis-aligned LINKEDIT string pool"), which breaks the pkg build.
+[profile.release]
+strip = "none"
+
+[profile.release.build-override]
+strip = "none"
