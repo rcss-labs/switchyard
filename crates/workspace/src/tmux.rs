@@ -409,7 +409,7 @@ mod tests {
             let mut spec = NewSession::new(
                 name,
                 self.dir.path(),
-                vec!["sh".into(), "-c".into(), script.into(), "sh".into()],
+                vec!["bash".into(), "-c".into(), script.into(), "bash".into()],
             );
             for (k, v) in env {
                 spec.env.insert(k.to_string(), v.to_string());
