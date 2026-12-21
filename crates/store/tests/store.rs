@@ -207,6 +207,7 @@ fn other_entities_roundtrip() {
         prod_aws_profiles: vec![],
         credential_bindings: vec![],
         mcp_allowlist: vec![],
+        aws_regions: vec![],
     };
     store.upsert_policy_profile(&profile).unwrap();
     assert_eq!(store.get_policy_profile("custom").unwrap(), Some(profile));

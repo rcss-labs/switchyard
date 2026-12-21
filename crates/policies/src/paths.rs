@@ -245,8 +245,12 @@ pub fn guardrail_location(path: &Path) -> Option<&'static str> {
 
 /// `.git` internals (hooks, config) run code or change where pushes go.
 pub fn git_internals(path: &Path) -> bool {
-    // the directory itself, its hooks and configuration, and anything else inside it
+    // the directory itself, its hooks and configuration, and anything else inside it; also the
+    // inside of a bare repository, which has no `.git` in its path
     segments(path).iter().any(|s| s == ".git")
+        || path
+            .ancestors()
+            .any(|dir| dir.as_os_str().len() > 1 && crate::gitfiles::is_git_directory(dir))
 }
 
 /// True for the pseudo-files that are always fine to read or write.
