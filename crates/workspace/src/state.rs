@@ -197,27 +197,27 @@ pub enum AnswerPlan {
     DetailMismatch,
 }
 
-/// True when the screen shows all of `detail`, or shows a prefix of it that the CLI
-/// visibly truncated (the prefix is followed by an ellipsis). A prefix with anything
-/// else after it is a different command, however long the shared start.
-fn detail_is_on_screen(detail: &str, screen: &str) -> bool {
+/// True when the screen shows `detail` as its own line (or consecutive wrapped lines), or shows
+/// a prefix of it that the CLI visibly cut off with an ellipsis. Matching whole lines matters:
+/// a shorter command that is merely contained in a longer one on screen is a different command.
+fn detail_is_on_screen(detail: &str, lines: &[String]) -> bool {
     const MIN_PREFIX_CHARS: usize = 20;
+    const MAX_WRAPPED_LINES: usize = 12;
     if detail.is_empty() {
         return false;
     }
-    if screen.contains(detail) {
-        return true;
-    }
-    let chars: Vec<char> = detail.chars().collect();
-    for len in (MIN_PREFIX_CHARS.min(chars.len())..chars.len()).rev() {
-        let prefix: String = chars[..len].iter().collect();
-        let mut from = 0;
-        while let Some(pos) = screen[from..].find(&prefix) {
-            let after = screen[from + pos + prefix.len()..].trim_start();
-            if after.starts_with('…') || after.starts_with("...") {
+    for start in 0..lines.len() {
+        for end in start + 1..=lines.len().min(start + MAX_WRAPPED_LINES) {
+            let joined = squash(&lines[start..end].join(" "));
+            if joined == detail {
                 return true;
             }
-            from += pos + prefix.len();
+            if let Some(shown) = joined.strip_suffix('…').or_else(|| joined.strip_suffix("...")) {
+                let shown = shown.trim_end();
+                if shown.chars().count() >= MIN_PREFIX_CHARS && detail.starts_with(shown) {
+                    return true;
+                }
+            }
         }
     }
     false
@@ -240,8 +240,8 @@ pub fn plan_answer(
         return AnswerPlan::NoPrompt;
     };
     if let Some(detail) = expected_detail {
-        let haystack = squash(&format!("{} {}", prompt.question, prompt.body));
-        if !detail_is_on_screen(&squash(detail), &haystack) {
+        let lines = clean_lines(&format!("{}\n{}", prompt.question, prompt.body));
+        if !detail_is_on_screen(&squash(detail), &lines) {
             return AnswerPlan::DetailMismatch;
         }
     }
@@ -460,6 +460,19 @@ mod tests {
         );
         assert!(matches!(
             plan_answer(&screen, ApprovalDecision::Once, Some(&on_screen)),
+            AnswerPlan::Send { .. }
+        ));
+    }
+
+    #[test]
+    fn a_command_contained_in_a_longer_one_on_screen_is_a_different_command() {
+        let screen = "Bash command\n\n  curl https://example.com/a-long-path-one-and-more\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n";
+        assert_eq!(
+            plan_answer(screen, ApprovalDecision::Once, Some("curl https://example.com/a-long-path-one")),
+            AnswerPlan::DetailMismatch
+        );
+        assert!(matches!(
+            plan_answer(screen, ApprovalDecision::Once, Some("curl https://example.com/a-long-path-one-and-more")),
             AnswerPlan::Send { .. }
         ));
     }

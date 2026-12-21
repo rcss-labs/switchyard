@@ -70,6 +70,9 @@ pub struct Engine {
     /// Last hook event name per session, for state inference.
     pub(crate) last_events: Mutex<HashMap<String, String>>,
     /// Approved-once Codex calls waiting for their retry: (session id, capability, detail).
+    /// What the agent's own prompt shows for a pending approval (the raw command, path or URL),
+    /// which differs from the classifier's `detail`. Lost on restart; the detail is the fallback.
+    pub(crate) screen_text: Mutex<HashMap<String, String>>,
     pub(crate) armed: Mutex<Vec<(String, switchyard_proto::Capability, String)>>,
     /// Serialises read-modify-write of session rows.
     pub(crate) session_lock: Mutex<()>,
@@ -97,6 +100,7 @@ impl Engine {
             links: OnceLock::new(),
             last_events: Mutex::new(HashMap::new()),
             armed: Mutex::new(Vec::new()),
+            screen_text: Mutex::new(HashMap::new()),
             session_lock: Mutex::new(()),
             stop: watch::channel(false).0,
             tasks: Mutex::new(Vec::new()),

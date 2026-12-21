@@ -82,6 +82,7 @@ impl Engine {
                         decided_at: None,
                     };
                     self.store.upsert_approval(&approval).map_err(store_err)?;
+                    self.screen_text.lock().unwrap().insert(approval.id.clone(), crate::policy::fallback_detail(&check));
                     self.bus.publish(&Event::ApprovalRequested(approval.clone()));
                     if let Ok(s) = self.update_session(&session.id, |s| {
                         s.state = SessionState::WaitingOnMe;
@@ -105,6 +106,11 @@ impl Engine {
             });
         }
         to_value(&verdict)
+    }
+
+    /// What the agent's own prompt shows for this approval.
+    pub(crate) fn shown_text(&self, approval: &Approval) -> String {
+        self.screen_text.lock().unwrap().get(&approval.id).cloned().unwrap_or_else(|| approval.detail.clone())
     }
 
     pub(crate) fn pending_for(&self, session_id: &str) -> Vec<Approval> {
@@ -147,7 +153,7 @@ impl Engine {
         };
         let ran = crate::policy::fallback_detail(&check);
         for approval in self.pending_for(&session.id) {
-            if approval.detail == ran || ran.contains(&approval.detail) {
+            if self.shown_text(&approval) == ran {
                 self.settle(&approval.id, ApprovalDecision::Once);
                 break;
             }

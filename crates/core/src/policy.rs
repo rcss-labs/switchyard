@@ -55,9 +55,13 @@ pub fn evaluate(
 ) -> Evaluation {
     let ctx = p::Context::new(workspace.to_path_buf(), branch, profile);
     let verdict = p::evaluate(check, &ctx, overrides, grants);
-    let detail = p::classify(check, &ctx)
-        .into_iter()
-        .find(|c| c.capability == verdict.capability && !c.detail.is_empty())
+    // The verdict's reason names the item that decided it; its detail is what a grant must match.
+    let items = p::classify(check, &ctx);
+    let detail = items
+        .iter()
+        .find(|c| verdict.reason == format!("{:?}: {}", c.capability, c.detail))
+        .or_else(|| items.iter().find(|c| c.capability == verdict.capability && !c.detail.is_empty()))
+        .cloned()
         .map(|c| c.detail)
         .unwrap_or_else(|| fallback_detail(check));
     Evaluation { verdict, detail }

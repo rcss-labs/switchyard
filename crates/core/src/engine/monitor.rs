@@ -43,7 +43,8 @@ impl Engine {
         };
         if pane.dead {
             match pane.exit_code {
-                Some(0) | None => self.finish_quietly(id),
+                Some(0) => self.finish_quietly(id),
+                None => self.fail_session(id, "the agent was killed (no exit status)"),
                 Some(code) => self.fail_session(id, &format!("the agent exited with code {code}")),
             }
             return;

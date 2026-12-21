@@ -36,13 +36,16 @@ impl Engine {
         // Only the newest pending approval can be the prompt on screen. Older ones are stale
         // (the agent has moved on) and are only recorded.
         let newest = self.pending_for(&session.id).last().map(|a| a.id.clone());
+        // `terminal` means the user already answered in the agent's own prompt: only record it.
         let answer_on_screen = !codex
+            && d.answered_from != switchyard_proto::AnsweredFrom::Terminal
             && newest.as_deref() == Some(approval.id.as_str())
             && matches!(session.state, SessionState::WaitingOnMe | SessionState::Running);
         let ws = self.workspace(&session.host)?;
         if answer_on_screen {
             self.confirm_prompt(&ws, &session, &approval, d.decision).await?;
         }
+        let shown = self.shown_text(&approval);
 
         let decided = self
             .store
@@ -64,7 +67,7 @@ impl Engine {
         }
         if answer_on_screen {
             // The check above passed moments ago; this re-checks and sends in one step.
-            let outcome = ws.tmux_answer(&session.tmux_target, d.decision, Some(&approval.detail)).await.map_err(|e| internal(e.0))?;
+            let outcome = ws.tmux_answer(&session.tmux_target, d.decision, Some(&shown)).await.map_err(|e| internal(e.0))?;
             if let (Answered::Sent { .. }, ApprovalDecision::Deny, Some(note)) = (&outcome, d.decision, d.note.as_deref()) {
                 if !note.trim().is_empty() {
                     tokio::time::sleep(Duration::from_millis(700)).await;
@@ -101,8 +104,9 @@ impl Engine {
         decision: ApprovalDecision,
     ) -> Result<(), RpcError> {
         for attempt in 0..8 {
+            let shown = self.shown_text(&approval);
             let check = ws
-                .tmux_check_prompt(&session.tmux_target, decision, Some(&approval.detail))
+                .tmux_check_prompt(&session.tmux_target, decision, Some(&shown))
                 .await
                 .map_err(|e| internal(e.0))?;
             match check {
