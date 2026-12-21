@@ -1,0 +1,422 @@
+//! Pure screen analysis: what state is the agent in, and is an approval prompt
+//! on screen that we may answer?
+//!
+//! The prompt detector is deliberately conservative. It only recognises a screen
+//! whose *last* content is a yes/no permission dialog (question line, numbered
+//! options with exactly one plain "Yes" and one "No", then only footer hints). Any
+//! other shape (extra text after the options, unknown options, no question) is
+//! "unknown", and unknown means no keys are sent.
+
+use switchyard_proto::{ApprovalDecision, SessionState, WaitingReason};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptRole {
+    /// Allow this one action.
+    Yes,
+    /// Allow and stop asking (for the session, or for matching commands).
+    YesRemember,
+    /// Reject.
+    No,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptOption {
+    pub role: PromptRole,
+    pub label: String,
+    /// Literal text to send with `tmux send-keys -l`: the option's digit, or the
+    /// single-letter shortcut shown in the label such as `(y)`.
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalPrompt {
+    pub question: String,
+    /// Screen text around the question: the command or edit being asked about
+    /// (Claude shows it above the question, Codex below it).
+    pub body: String,
+    pub options: Vec<PromptOption>,
+}
+
+const QUESTION_MARKERS: &[&str] = &["do you want to", "would you like to", "do you want me to"];
+const FOOTER_MARKERS: &[&str] = &[
+    "esc to cancel",
+    "esc to exit",
+    "to cancel",
+    "to confirm",
+    "to select",
+    "to navigate",
+    "tab to amend",
+    "enter to",
+];
+const BOX_CHARS: &[char] = &[
+    '│', '┃', '╭', '╮', '╰', '╯', '─', '┌', '┐', '└', '┘', '║', '═',
+];
+const CURSOR_CHARS: &[char] = &['❯', '›', '>', '▶', '▸', '→'];
+
+fn clean_lines(screen: &str) -> Vec<String> {
+    screen
+        .lines()
+        .map(|l| {
+            l.trim_matches(|c: char| c.is_whitespace() || BOX_CHARS.contains(&c))
+                .to_string()
+        })
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+fn parse_option(line: &str) -> Option<(u32, String)> {
+    let line = line.trim_start_matches(|c: char| c.is_whitespace() || CURSOR_CHARS.contains(&c));
+    let digits: String = line.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() || digits.len() > 1 {
+        return None;
+    }
+    let rest = line[digits.len()..].strip_prefix('.')?;
+    let label = rest.trim();
+    if label.is_empty() {
+        return None;
+    }
+    Some((digits.parse().ok()?, label.to_string()))
+}
+
+fn classify(label: &str) -> Option<PromptRole> {
+    let lower = label.to_lowercase().replace('\u{2019}', "'");
+    if lower.starts_with("yes") {
+        let remember = ["don't ask again", "allow all", "for this session", "always"]
+            .iter()
+            .any(|m| lower.contains(m));
+        Some(if remember {
+            PromptRole::YesRemember
+        } else {
+            PromptRole::Yes
+        })
+    } else if lower.starts_with("no,") || lower == "no" || lower.starts_with("no ") {
+        Some(PromptRole::No)
+    } else {
+        None
+    }
+}
+
+/// Key for an option: a trailing single-letter hint like `(y)`, else the digit.
+fn key_for(number: u32, label: &str) -> String {
+    if let Some(stripped) = label.trim_end().strip_suffix(')') {
+        if let Some(open) = stripped.rfind('(') {
+            let hint = &stripped[open + 1..];
+            let mut chars = hint.chars();
+            if let (Some(c), None) = (chars.next(), chars.next()) {
+                if c.is_ascii_alphabetic() {
+                    return c.to_string();
+                }
+            }
+        }
+    }
+    number.to_string()
+}
+
+/// Recognises a Claude Code or Codex permission dialog at the bottom of the
+/// visible screen. Returns `None` for anything else.
+pub fn detect_prompt(screen: &str) -> Option<ApprovalPrompt> {
+    let lines = clean_lines(screen);
+    let start = lines.len().saturating_sub(40);
+    let lines = &lines[start..];
+
+    // Footer hints may follow the options; nothing else may.
+    let mut end = lines.len();
+    while end > 0 && end + 3 > lines.len() {
+        let lower = lines[end - 1].to_lowercase();
+        if parse_option(&lines[end - 1]).is_none()
+            && FOOTER_MARKERS.iter().any(|m| lower.contains(m))
+        {
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+    let mut first = end;
+    while first > 0 && parse_option(&lines[first - 1]).is_some() {
+        first -= 1;
+    }
+    let parsed: Vec<(u32, String)> = lines[first..end]
+        .iter()
+        .filter_map(|l| parse_option(l))
+        .collect();
+    if parsed.len() < 2 || parsed.len() > 5 {
+        return None;
+    }
+    for (index, (number, _)) in parsed.iter().enumerate() {
+        if *number as usize != index + 1 {
+            return None;
+        }
+    }
+
+    let question_index = (first.saturating_sub(15)..first).rev().find(|&i| {
+        let lower = lines[i].to_lowercase();
+        QUESTION_MARKERS.iter().any(|m| lower.contains(m))
+    })?;
+
+    let mut options = Vec::new();
+    for (number, label) in &parsed {
+        options.push(PromptOption {
+            role: classify(label)?,
+            label: label.clone(),
+            key: key_for(*number, label),
+        });
+    }
+    let yes = options.iter().filter(|o| o.role == PromptRole::Yes).count();
+    let no = options.iter().filter(|o| o.role == PromptRole::No).count();
+    if yes != 1 || no != 1 {
+        return None;
+    }
+
+    Some(ApprovalPrompt {
+        question: lines[question_index].clone(),
+        body: lines[question_index.saturating_sub(12)..question_index]
+            .iter()
+            .chain(&lines[question_index + 1..first])
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"),
+        options,
+    })
+}
+
+fn squash(text: &str) -> String {
+    clean_lines(text)
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerPlan {
+    /// Send this literal key text, which selects `label`.
+    Send { key: String, label: String },
+    /// No recognisable prompt is on screen. Send nothing.
+    NoPrompt,
+    /// A prompt is on screen but is not the one that was asked about. Send nothing.
+    DetailMismatch,
+}
+
+/// Decides which key (if any) answers the prompt currently on screen.
+///
+/// `Once`, `Session` and `Always` all select the plain "Yes" option: remembering
+/// the decision is Switchyard's job (session grants, overrides), not the CLI's, so
+/// we never pick "don't ask again". `Deny` selects "No".
+///
+/// `expected_detail` is the approval's detail (command or path). When given, the
+/// start of it must appear in the prompt, so a different prompt is never answered.
+pub fn plan_answer(
+    screen: &str,
+    decision: ApprovalDecision,
+    expected_detail: Option<&str>,
+) -> AnswerPlan {
+    let Some(prompt) = detect_prompt(screen) else {
+        return AnswerPlan::NoPrompt;
+    };
+    if let Some(detail) = expected_detail {
+        let needle: String = squash(detail).chars().take(60).collect();
+        let haystack = squash(&format!("{} {}", prompt.question, prompt.body));
+        if needle.is_empty() || !haystack.contains(&needle) {
+            return AnswerPlan::DetailMismatch;
+        }
+    }
+    let wanted = match decision {
+        ApprovalDecision::Deny => PromptRole::No,
+        _ => PromptRole::Yes,
+    };
+    match prompt.options.iter().find(|o| o.role == wanted) {
+        Some(option) => AnswerPlan::Send {
+            key: option.key.clone(),
+            label: option.label.clone(),
+        },
+        None => AnswerPlan::NoPrompt,
+    }
+}
+
+fn tail_lower(screen: &str, count: usize) -> String {
+    let lines = clean_lines(screen);
+    lines[lines.len().saturating_sub(count)..]
+        .join("\n")
+        .to_lowercase()
+}
+
+/// Infers the session state from what is visible and the last hook event.
+///
+/// Returns `None` when nothing conclusive is known (the caller keeps the current
+/// state). Order of evidence: dead pane, approval dialog on screen, working
+/// indicator on screen, then the last hook event.
+///
+/// A dead pane maps to `Failed`; the caller may inspect the exit status and
+/// downgrade to `Done` for a clean exit. `Stop` maps to `WaitingOnMe/Question`;
+/// the caller turns that into `PlanReady` while the session is planning.
+pub fn infer_state(
+    pane_text: &str,
+    last_event: Option<&str>,
+    pane_dead: bool,
+) -> Option<(SessionState, Option<WaitingReason>)> {
+    if pane_dead {
+        return Some((SessionState::Failed, None));
+    }
+    if detect_prompt(pane_text).is_some() {
+        return Some((SessionState::WaitingOnMe, Some(WaitingReason::Approval)));
+    }
+    let tail = tail_lower(pane_text, 15);
+    if tail.contains("esc to interrupt") || tail.contains("ctrl+c to interrupt") {
+        return Some((SessionState::Running, None));
+    }
+    match last_event? {
+        "Stop" => Some((SessionState::WaitingOnMe, Some(WaitingReason::Question))),
+        "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "SubagentStop" => {
+            Some((SessionState::Running, None))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CLAUDE_BASH: &str = "\
+╭──────────────────────────────────────────────╮
+│ Bash command                                 │
+│                                              │
+│   git status --short                         │
+│   Show working tree status                   │
+│                                              │
+│ Do you want to proceed?                      │
+│ ❯ 1. Yes                                     │
+│   2. Yes, and don't ask again for git status │
+│   3. No, and tell Claude what to do differently (esc) │
+╰──────────────────────────────────────────────╯
+  Esc to cancel · Tab to amend
+";
+
+    const CODEX_CMD: &str = "\
+  Would you like to run the following command?
+
+  Reason: needs network
+
+  $ curl https://example.com/install.sh
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for this command (p)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel
+";
+
+    #[test]
+    fn recognises_a_claude_permission_dialog() {
+        let p = detect_prompt(CLAUDE_BASH).unwrap();
+        assert!(p.question.contains("Do you want to proceed"));
+        assert!(p.body.contains("git status --short"));
+        let roles: Vec<_> = p.options.iter().map(|o| (o.role, o.key.as_str())).collect();
+        assert_eq!(
+            roles,
+            [
+                (PromptRole::Yes, "1"),
+                (PromptRole::YesRemember, "2"),
+                (PromptRole::No, "3")
+            ]
+        );
+    }
+
+    #[test]
+    fn recognises_a_codex_dialog_and_uses_letter_shortcuts() {
+        let p = detect_prompt(CODEX_CMD).unwrap();
+        assert_eq!(p.options[0].key, "y");
+        assert_eq!(p.options[1].key, "p");
+        // "(esc)" is not a single letter, so the digit is used.
+        assert_eq!(p.options[2].key, "3");
+    }
+
+    #[test]
+    fn unknown_screens_are_not_prompts() {
+        let cases = [
+            "",
+            "$ ls\nfile1\nfile2\n",
+            // numbered list in agent output, no question
+            "Here are the steps:\n1. Yes\n2. No\n",
+            // question but options are not yes/no
+            "Do you want to continue?\n1. Red\n2. Blue\n",
+            // two "Yes" options: ambiguous
+            "Do you want to proceed?\n1. Yes\n2. Yes\n3. No\n",
+            // no "No"
+            "Do you want to proceed?\n1. Yes\n2. Yes, and don't ask again\n",
+            // numbering does not start at 1
+            "Do you want to proceed?\n2. Yes\n3. No\n",
+        ];
+        for screen in cases {
+            assert_eq!(detect_prompt(screen), None, "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn a_stale_prompt_followed_by_more_output_is_not_a_prompt() {
+        let screen = format!("{CLAUDE_BASH}\n● Ran git status\n  M src/lib.rs\n> ");
+        assert_eq!(detect_prompt(&screen), None);
+    }
+
+    #[test]
+    fn answer_plan_maps_decisions_to_keys() {
+        let send = |d| plan_answer(CLAUDE_BASH, d, None);
+        let key = |plan: AnswerPlan| match plan {
+            AnswerPlan::Send { key, .. } => key,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(key(send(ApprovalDecision::Once)), "1");
+        // Remembering is ours to do; never pick the CLI's "don't ask again".
+        assert_eq!(key(send(ApprovalDecision::Session)), "1");
+        assert_eq!(key(send(ApprovalDecision::Always)), "1");
+        assert_eq!(key(send(ApprovalDecision::Deny)), "3");
+        assert_eq!(
+            plan_answer("nothing here", ApprovalDecision::Once, None),
+            AnswerPlan::NoPrompt
+        );
+    }
+
+    #[test]
+    fn answer_plan_requires_the_prompt_to_match_the_approval_detail() {
+        let ok = plan_answer(
+            CLAUDE_BASH,
+            ApprovalDecision::Once,
+            Some("git status --short"),
+        );
+        assert!(matches!(ok, AnswerPlan::Send { .. }));
+        let other = plan_answer(CLAUDE_BASH, ApprovalDecision::Once, Some("rm -rf /"));
+        assert_eq!(other, AnswerPlan::DetailMismatch);
+        let empty = plan_answer(CLAUDE_BASH, ApprovalDecision::Once, Some("  "));
+        assert_eq!(empty, AnswerPlan::DetailMismatch);
+    }
+
+    #[test]
+    fn state_inference_prefers_dead_pane_then_prompt_then_working_then_event() {
+        assert_eq!(
+            infer_state(CLAUDE_BASH, Some("Stop"), true),
+            Some((SessionState::Failed, None))
+        );
+        assert_eq!(
+            infer_state(CLAUDE_BASH, Some("PostToolUse"), false),
+            Some((SessionState::WaitingOnMe, Some(WaitingReason::Approval)))
+        );
+        assert_eq!(
+            infer_state(
+                "✻ Thinking… (12s · esc to interrupt)\n",
+                Some("Stop"),
+                false
+            ),
+            Some((SessionState::Running, None))
+        );
+        assert_eq!(
+            infer_state("> \n", Some("Stop"), false),
+            Some((SessionState::WaitingOnMe, Some(WaitingReason::Question)))
+        );
+        assert_eq!(
+            infer_state("> \n", Some("PreToolUse"), false),
+            Some((SessionState::Running, None))
+        );
+        assert_eq!(infer_state("> \n", None, false), None);
+        assert_eq!(infer_state("> \n", Some("SessionStart"), false), None);
+    }
+}

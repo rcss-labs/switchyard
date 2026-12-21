@@ -519,6 +519,7 @@ dependencies = [
  "switchyard-proto",
  "tempfile",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]
