@@ -36,9 +36,7 @@ impl Engine {
         // Only the newest pending approval can be the prompt on screen. Older ones are stale
         // (the agent has moved on) and are only recorded.
         let newest = self.pending_for(&session.id).last().map(|a| a.id.clone());
-        // `terminal` means the user already answered in the agent's own prompt: only record it.
         let answer_on_screen = !codex
-            && d.answered_from != switchyard_proto::AnsweredFrom::Terminal
             && newest.as_deref() == Some(approval.id.as_str())
             && matches!(session.state, SessionState::WaitingOnMe | SessionState::Running);
         let ws = self.workspace(&session.host)?;

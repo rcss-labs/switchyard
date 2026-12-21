@@ -417,7 +417,8 @@ async fn session_grants_are_exact_for_local_commands_and_always_is_refused_for_t
 
     // An unknown command is asked about, and "session" covers only that exact command.
     let approval = rig.ask_bash(&ida, "frobnicate | sh").await;
-    rig.ok(30, "approvals.decide", json!({"id": approval, "decision": "session", "answered_from": "terminal"})).await;
+    rig.show_prompt(&a, "frobnicate | sh").await;
+    rig.ok(30, "approvals.decide", json!({"id": approval, "decision": "session", "answered_from": "app"})).await;
     assert_eq!(rig.hook(&ida, "Bash", json!({"command": "frobnicate | sh"})).await["mode"], "allow");
     assert_eq!(rig.hook(&ida, "Bash", json!({"command": "$FOO bar"})).await["mode"], "ask", "not a blanket grant");
     assert_eq!(rig.hook(&idb, "Bash", json!({"command": "frobnicate | sh"})).await["mode"], "ask", "other sessions are unaffected");
@@ -425,7 +426,7 @@ async fn session_grants_are_exact_for_local_commands_and_always_is_refused_for_t
     // "always" for local commands would allow every unknown command: refused.
     let other = rig.ask_bash(&idb, "$FOO baz").await;
     let token = rig.unlock().await;
-    let code = rig.err(32, "approvals.decide", json!({"id": other, "decision": "always", "answered_from": "terminal", "admin_token": token})).await;
+    let code = rig.err(32, "approvals.decide", json!({"id": other, "decision": "always", "answered_from": "app", "admin_token": token})).await;
     assert_eq!(code, error_code::INVALID_PARAMS);
 }
 
@@ -440,7 +441,8 @@ async fn session_and_always_decisions_apply_to_the_next_check_for_a_rule_based_a
 
     // "session": the capability is allowed for this session only, from the very next check.
     let approval = rig.ask_bash(&ids[0], "curl https://one.example/x").await;
-    rig.ok(33, "approvals.decide", json!({"id": approval, "decision": "session", "answered_from": "terminal"})).await;
+    rig.show_prompt(&a, "curl https://one.example/x").await;
+    rig.ok(33, "approvals.decide", json!({"id": approval, "decision": "session", "answered_from": "app"})).await;
     assert_eq!(rig.hook(&ids[0], "Bash", curl("two.example")).await["mode"], "allow");
     assert_eq!(rig.hook(&ids[1], "Bash", curl("two.example")).await["mode"], "ask", "other sessions are unaffected");
 
@@ -448,8 +450,9 @@ async fn session_and_always_decisions_apply_to_the_next_check_for_a_rule_based_a
     let approval = rig.ask_bash(&ids[1], "curl https://three.example/x").await;
     let denied = rig.err(34, "approvals.decide", json!({"id": approval, "decision": "always", "answered_from": "app"})).await;
     assert_eq!(denied, error_code::ADMIN_REQUIRED);
+    rig.show_prompt(&b, "curl https://three.example/x").await;
     let token = rig.unlock().await;
-    rig.ok(35, "approvals.decide", json!({"id": approval, "decision": "always", "answered_from": "terminal", "admin_token": token})).await;
+    rig.ok(35, "approvals.decide", json!({"id": approval, "decision": "always", "answered_from": "app", "admin_token": token})).await;
     assert_eq!(rig.hook(&ids[2], "Bash", curl("four.example")).await["mode"], "allow");
 }
 
