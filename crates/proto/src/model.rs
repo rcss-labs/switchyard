@@ -321,6 +321,11 @@ pub struct AvailablePlugin {
     #[serde(default)]
     pub version: Option<String>,
     pub installed: bool,
+    /// Parts that run code outside the sandbox. `None` means it can't be told before install;
+    /// an empty list means the plugin's files were checked locally and nothing runs code;
+    /// otherwise the parts found or declared.
+    #[serde(default)]
+    pub runs_code: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

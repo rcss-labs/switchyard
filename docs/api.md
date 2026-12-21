@@ -117,6 +117,8 @@ Core and `yard` look for `tmux`, `yard` and `ssh` next to their own executable f
 
 Core uses each CLI's own plugin commands, so changes also apply outside Switchyard. Running agents pick them up after a restart. Hooks and MCP servers in a plugin run outside the agent's sandbox with the owner's access, so clients show `runs_code` before an install or enable is confirmed.
 
+`AvailablePlugin.runs_code` is the same warning before install: `null` means it can't be told (only a catalog entry exists, and a plugin can contain undeclared hooks), `[]` means the plugin's files are present locally and were checked and nothing runs code, otherwise the parts found or declared (`hooks`, `mcp_servers`, `lsp_servers`, `executables`, `apps`). Clients treat `null` as unknown, not as safe.
+
 ## Agents keep their state
 
 Agents run in tmux, so closing a client never affects them. When tmux itself is gone (reboot, crash, logout), Core resumes each unfinished agent in the same workspace, with the same policy and the same conversation. A resumed agent waits for input; it does not continue on its own. Pending approvals from before the interruption are closed as denied, because the prompt no longer exists. An agent becomes `failed` only if it can't be resumed, and `sessions.retry` tries again.

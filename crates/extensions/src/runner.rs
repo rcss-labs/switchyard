@@ -1,6 +1,7 @@
 //! Running the agent CLIs: an injectable runner and the real one with a timeout.
 
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -58,13 +59,16 @@ impl CommandRunner for SystemRunner {
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            // Own process group, so a timeout can stop the CLI's git or node children too.
+            .process_group(0);
         if let Some(cwd) = &spec.cwd {
             command.current_dir(cwd);
         }
         let mut child = command
             .spawn()
             .map_err(|_| RunError::Spawn(spec.program.clone()))?;
+        let pid = child.id() as i32;
         let stdout = drain(child.stdout.take().expect("piped"));
         let stderr = drain(child.stderr.take().expect("piped"));
         let deadline = Instant::now() + spec.timeout;
@@ -72,6 +76,7 @@ impl CommandRunner for SystemRunner {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
                 Ok(None) if Instant::now() >= deadline => {
+                    kill_group(pid);
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(RunError::Timeout);
@@ -80,10 +85,19 @@ impl CommandRunner for SystemRunner {
                 Err(_) => return Err(RunError::Spawn(spec.program.clone())),
             }
         };
+        // Anything the CLI left running would keep the pipes open.
+        kill_group(pid);
         Ok(CommandOutput {
             status: status.code().unwrap_or(-1),
             stdout: stdout.join().unwrap_or_default(),
             stderr: stderr.join().unwrap_or_default(),
         })
+    }
+}
+
+fn kill_group(pid: i32) {
+    // SAFETY: plain signal to the process group created for this child; errors (already gone) are fine.
+    unsafe {
+        libc::killpg(pid, libc::SIGKILL);
     }
 }
