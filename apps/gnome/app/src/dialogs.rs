@@ -100,7 +100,7 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     );
     add_folder_button(&repo, parent);
     let picker = repo_picker(&state, &repo);
-    let branch = entry_row("Branch (default: scratch/<date>-<n>)", "");
+    let branch = entry_row("Branch (default: scratch/date-number)", "");
     let folder = entry_row("Folder", "");
     add_folder_button(&folder, parent);
     let warning = label("The agent edits this folder directly. There is no worktree to discard.");

@@ -42,6 +42,7 @@ pub struct ExtensionsView {
     list_signature: Cell<u64>,
     detail_signature: Cell<u64>,
     generation: Cell<u64>,
+    left: gtk::Box,
     stack: gtk::Stack,
     empty: adw::StatusPage,
 }
@@ -137,6 +138,7 @@ impl ExtensionsView {
             list_signature: Cell::new(0),
             detail_signature: Cell::new(0),
             generation: Cell::new(0),
+            left: left.clone(),
             stack,
             empty,
         });
@@ -206,6 +208,7 @@ impl ExtensionsView {
             self.list_signature.set(sig);
             self.rebuild_list(state, &filter);
         }
+        self.left.set_visible(!state.extensions_unsupported);
         if state.extensions_unsupported {
             self.show_empty("application-x-addon-symbolic", "Skills and plugins are not available", "This version of Switchyard Core cannot manage skills and plugins yet. Update Core to use this page.");
             return;
@@ -607,7 +610,7 @@ pub fn install_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
     content.append(&controls);
     let results = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&results);
-    let dialog = form_dialog("Install a plugin", "Close", &content, 560, 560);
+    let dialog = form_dialog("Install a plugin", "Done", &content, 560, 560);
     dialog.primary.remove_css_class("suggested-action");
     let dlg = dialog.dialog.clone();
     dialog.primary.connect_clicked(move |_| {

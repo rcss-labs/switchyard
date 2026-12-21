@@ -64,6 +64,7 @@ fn stylesheet(dark: bool) -> String {
 .sy-terminal-frame {{ background: {CARBON_BLACK}; }}
 .sy-mono {{ font-family: monospace; }}
 .sy-tabbar {{ padding: 2px 8px; }}
+.sy-tabbar stackswitcher button {{ padding: 4px 14px; min-width: 0; }}
 .subtitle, .sy-secondary {{ font-size: 0.88em; }}
 .sy-group-header.failed {{ color: @error_color; opacity: 1; }}
 .sy-hint {{ font-size: 0.9em; opacity: 0.75; }}

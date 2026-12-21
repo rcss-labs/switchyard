@@ -348,7 +348,8 @@ impl MainWindow {
             }
             Some("extensions") => {
                 self.select(Selection::Extensions, None);
-                if let Some(id) = parts.next() {
+                // The id itself contains colons, so it is everything after "extensions:".
+                if let Some(id) = spec.strip_prefix("extensions:") {
                     self.extensions.select(id);
                 }
             }

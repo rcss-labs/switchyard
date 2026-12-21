@@ -107,6 +107,8 @@ impl AgentView {
         stack.set_vexpand(true);
         let switcher = gtk::StackSwitcher::new();
         switcher.set_stack(Some(&stack));
+        switcher.set_hexpand(false);
+        switcher.set_halign(gtk::Align::Start);
         let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         tabs.add_css_class("sy-tabbar");
         tabs.append(&switcher);
@@ -117,7 +119,7 @@ impl AgentView {
         branch.add_css_class("sy-mono");
         branch.add_css_class("caption");
         branch.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        branch.set_max_width_chars(48);
+        branch.set_max_width_chars(28);
         tabs.append(&branch);
         let source = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         tabs.append(&source);
@@ -375,7 +377,7 @@ impl AgentView {
         let title = label(&session.name);
         title.add_css_class("sy-title");
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        title.set_max_width_chars(60);
+        title.set_max_width_chars(30);
         self.header.append(&title);
         self.header
             .append(&chip(agent_kind_label(session.agent), "agent"));

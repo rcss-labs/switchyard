@@ -31,6 +31,8 @@ sleep 1
 
 shot() { # name scheme screen [core flags...]
     local name=$1 scheme=$2 screen=$3
+    # ONLY=regex limits a run to some screens while iterating.
+    if [[ -n ${ONLY:-} && ! $name =~ $ONLY ]]; then return 0; fi
     shift 3
     export SWITCHYARD_SOCKET="$work/core-$name-$scheme.sock"
     local core_pid=""
