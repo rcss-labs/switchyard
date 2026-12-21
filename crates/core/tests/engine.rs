@@ -2354,3 +2354,151 @@ async fn trusting_a_folder_for_codex_needs_consent_when_it_carries_codex_project
     );
     assert!(Rig::file(&running, "codex-trust-shown").is_empty());
 }
+
+fn codex_profile_text(s: &Value) -> String {
+    let env = Rig::file(s, "env.log");
+    let home = env
+        .lines()
+        .find_map(|l| l.strip_prefix("CODEX_HOME="))
+        .expect("CODEX_HOME")
+        .to_string();
+    std::fs::read_dir(home)
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().ends_with(".config.toml"))
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .unwrap_or_default()
+}
+
+async fn wait_profile(s: &Value, needle: &str, present: bool) {
+    for _ in 0..100 {
+        if codex_profile_text(s).contains(needle) == present {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!(
+        "profile never {} {needle}:\n{}",
+        if present { "got" } else { "lost" },
+        codex_profile_text(s)
+    );
+}
+
+#[tokio::test]
+async fn approving_a_host_for_codex_opens_that_host_in_its_proxy_for_as_long_as_approved() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"agent": "codex"})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    let host_line = |h: &str| format!("\"{h}\" = \"allow\"");
+    // Codex tells Core its conversation id with its first hook event.
+    rig.ok(
+        90,
+        "hook.event",
+        json!({"session_id": id, "event": "UserPromptSubmit", "payload": {"session_id": "codex-conv-1"}}),
+    )
+    .await;
+
+    // Once: the host is opened (Codex restarted with its conversation), the call is retried,
+    // and when the turn ends the host is closed again.
+    let once = rig.ask_bash(&id, "curl https://once-host.example/x").await;
+    rig.ok(
+        1,
+        "approvals.decide",
+        json!({"id": once, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    wait_profile(&s, &host_line("once-host.example"), true).await;
+    assert!(
+        rig.screen_has(&name, "(resumed").await,
+        "restarted with resume: argv {:?} screen {:?}",
+        Rig::file(&s, "argv.log"),
+        rig.tmux.capture_pane(&name, 0)
+    );
+    assert!(Rig::file_has(&s, "stdin.log", "Retry the same call").await);
+    let retry = rig
+        .hook(
+            &id,
+            "Bash",
+            json!({"command": "curl https://once-host.example/x"}),
+        )
+        .await;
+    assert_eq!(retry["mode"], "allow", "{retry}");
+    rig.ok(2, "hook.event", json!({"session_id": id, "event": "Stop"}))
+        .await;
+    wait_profile(&s, &host_line("once-host.example"), false).await;
+
+    // Session: stays open after the turn.
+    let session = rig
+        .ask_bash(&id, "curl https://session-host.example/x")
+        .await;
+    rig.ok(
+        3,
+        "approvals.decide",
+        json!({"id": session, "decision": "session", "answered_from": "app"}),
+    )
+    .await;
+    wait_profile(&s, &host_line("session-host.example"), true).await;
+    rig.ok(4, "hook.event", json!({"session_id": id, "event": "Stop"}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(codex_profile_text(&s).contains(&host_line("session-host.example")));
+    assert!(!codex_profile_text(&s).contains("once-host.example"));
+
+    // Always (another session, admin): that host joins the profile's own allowlist; the rule
+    // itself is not opened up.
+    let s2 = rig.scratch(json!({"agent": "codex"})).await;
+    let id2 = s2["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&Rig::tmux_name(&s2), "agent ready").await);
+    rig.ok(
+        91,
+        "hook.event",
+        json!({"session_id": id2, "event": "UserPromptSubmit", "payload": {"session_id": "codex-conv-2"}}),
+    )
+    .await;
+    let token = rig.unlock().await;
+    let always = rig
+        .ask_bash(&id2, "curl https://always-host.example/x")
+        .await;
+    rig.ok(
+        5,
+        "approvals.decide",
+        json!({"id": always, "decision": "always", "answered_from": "app", "admin_token": token}),
+    )
+    .await;
+    wait_profile(&s2, &host_line("always-host.example"), true).await;
+    let policies = rig.ok(6, "policies.list", Value::Null).await;
+    let balanced = policies
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "balanced")
+        .unwrap();
+    assert!(balanced["network_allowlist"]
+        .to_string()
+        .contains("always-host.example"));
+    assert_eq!(
+        balanced["rules"]["network_outside_allowlist"]["mode"],
+        "ask"
+    );
+}
+
+#[tokio::test]
+async fn running_outside_the_sandbox_is_never_allowed_for_codex() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"agent": "codex"})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let v = rig
+        .hook(
+            &id,
+            "Bash",
+            json!({"command": "curl https://x.example", "sandbox_permissions": "require_escalated"}),
+        )
+        .await;
+    assert_eq!(v["mode"], "block", "{v}");
+    assert!(v["reason"]
+        .as_str()
+        .unwrap()
+        .contains("outside the sandbox"));
+}

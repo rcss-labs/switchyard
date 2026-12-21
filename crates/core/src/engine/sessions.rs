@@ -459,6 +459,13 @@ impl Engine {
             }
             AgentKind::Codex => {
                 let home = ws.home().await.map_err(|e| e.0)?;
+                // Hosts the owner approved for this session are open in Codex's own proxy.
+                let mut profile = profile.clone();
+                for h in self.net_hosts(session, ws).await {
+                    if !profile.network_allowlist.contains(&h.host) {
+                        profile.network_allowlist.push(h.host);
+                    }
+                }
                 let files = crate::policy::codex_config(
                     &yard,
                     &session.id,

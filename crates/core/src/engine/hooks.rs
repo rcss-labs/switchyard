@@ -57,6 +57,15 @@ impl Engine {
                 "The plan is not approved yet. Reply with your plan as a message and stop to wait for approval.",
             );
         }
+        // Leaving the sandbox drops the file restrictions too; a network approval never means that.
+        if session.agent == AgentKind::Codex
+            && check.tool_input.to_string().contains("require_escalated")
+        {
+            return block(
+                Capability::TamperWithGuardrails,
+                "Running outside the sandbox (sandbox_permissions: require_escalated) is not allowed. If the owner approved a host, retry the same command without it.",
+            );
+        }
         let profile = self.profile(&session.policy)?;
         let mine: Vec<Approval> = self
             .store
@@ -231,6 +240,10 @@ impl Engine {
             "PostToolUse" => self.resolve_after_tool(&session, &event.payload),
             "Stop" if prompts_on_screen => {
                 self.resolve_pending(&session.id, ApprovalDecision::Deny)
+            }
+            "Stop" if session.agent == AgentKind::Codex => {
+                // The turn is over: hosts opened for one call close again.
+                self.close_spent_hosts(&session).await;
             }
             // Typing while a question is open queues the message and fires this event with the
             // dialog still up: only when the dialog is gone from the screen was it dismissed.

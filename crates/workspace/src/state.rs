@@ -288,6 +288,15 @@ pub fn input_box_holds(screen: &str, text: &str) -> bool {
         .is_some_and(|l| l.contains(probe.as_str()))
 }
 
+/// Is the agent's input box on screen (a line starting with a cursor mark) and no trust dialog?
+pub fn input_box_ready(screen: &str) -> bool {
+    !trust_dialog_on_screen(screen)
+        && screen
+            .lines()
+            .map(|l| l.trim_matches(|c: char| c.is_whitespace() || BOX_CHARS.contains(&c)))
+            .any(|l| l.starts_with(['›', '❯']) && parse_option(l).is_none())
+}
+
 fn squash(text: &str) -> String {
     clean_lines(text)
         .join(" ")

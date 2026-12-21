@@ -11,6 +11,7 @@ args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
   [[ "${args[i]}" == "--session-id" ]] && conv="${args[i+1]}"
   [[ "${args[i]}" == "--resume" ]] && { conv="${args[i+1]}"; resumed=1; }
+  [[ "${args[i]}" == "resume" ]] && { conv="${args[i+1]}"; resumed=1; }
 done
 if [[ -n "$conv" ]]; then
   # Only inside a test's own home (scratch and worktree paths live under <home>/switchyard).
@@ -59,17 +60,34 @@ echo "agent ready${resumed:+ (resumed $conv)}"
 # Codex treats text that arrives together with Enter as a paste: that Enter is a newline in the
 # input box, not a submit. The input line is drawn as "› <text>" like the real one.
 read_codex_line() {
-  buf=""; fast=0
-  printf '› '
-  IFS= read -r -n1 ch || return 1
-  while :; do
-    if [[ -z "$ch" ]]; then
-      if (( fast )); then buf+=" "; else line="$buf"; return 0; fi
-    else
-      buf+="$ch"
-    fi
-    if IFS= read -r -n1 -t 0.4 ch; then fast=1; else fast=0; IFS= read -r -n1 ch || return 1; fi
-  done
+  python3 -c '
+import os, sys, termios, time, tty
+fd = 0
+old = termios.tcgetattr(fd)
+tty.setcbreak(fd)
+buf, last = "", None
+sys.stdout.write("› "); sys.stdout.flush()
+try:
+    while True:
+        data = os.read(fd, 1)
+        if not data:
+            sys.exit(1)
+        ch, now = data.decode("utf-8", "replace"), time.time()
+        if ch in "\r\n":
+            if last is not None and now - last < 0.4:
+                buf += " "          # a pasted newline: the text stays in the input box
+            else:
+                sys.stdout.write("\n"); sys.stdout.flush()
+                break
+        else:
+            buf += ch
+            sys.stdout.write(ch); sys.stdout.flush()
+        last = now
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+open(".switchyard/line.tmp", "w").write(buf)
+' || return 1
+  line="$(cat .switchyard/line.tmp)"
 }
 next_line() {
   if [[ -n "$is_claude" ]]; then IFS= read -r line; else read_codex_line; fi

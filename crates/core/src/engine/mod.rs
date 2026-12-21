@@ -9,6 +9,7 @@ mod gitrec;
 mod hooks;
 mod inbox;
 mod monitor;
+mod nethosts;
 mod sessions;
 mod usage;
 
