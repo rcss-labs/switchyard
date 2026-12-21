@@ -119,6 +119,8 @@ impl Engine {
             known_gaps: Vec::new(),
             agent_started: false,
             needs_project_consent: false,
+            plan_first: false,
+            plan_approved: false,
             consented_hooks: None,
             outside_policy: Vec::new(),
             uses_lfs: false,
@@ -316,6 +318,12 @@ impl Engine {
             }
         }
         created.tmux = true;
+        let session = self
+            .update_session(id, |s| {
+                s.plan_first = plan_first;
+                true
+            })
+            .unwrap_or(session);
         self.launch_agent(&session, &ws, &options).await?;
 
         self.update_session(id, |s| {
@@ -475,7 +483,7 @@ impl Engine {
                 }
                 // Until the plan is approved Codex gets a read-only profile; approving writes the
                 // normal one and restarts it with its conversation.
-                let read_only = self.plan_unapproved(session);
+                let read_only = self.plan_gated(session);
                 let files = crate::policy::codex_config(
                     &yard,
                     &session.id,
@@ -784,16 +792,27 @@ impl Engine {
         }
     }
 
-    /// Is this session still under the plan gate (planning, or its plan waits for approval)?
-    pub(crate) fn plan_unapproved(&self, session: &Session) -> bool {
-        match session.state {
-            SessionState::Planning => true,
-            SessionState::WaitingOnMe => session.waiting_reason == Some(WaitingReason::PlanReady),
-            SessionState::Preparing | SessionState::Failed => {
-                !session.agent_started
-                    && self.load_request(&session.id).and_then(|r| r.plan_first) == Some(true)
-            }
-            _ => false,
+    /// Is this session under the plan gate? Only `sessions.approve_plan` opens it, and it stays
+    /// closed through approvals, questions, failures, retries, resumes, reboots and upgrades:
+    /// a session started plan-first, or one that is planning or has a plan waiting (stored before
+    /// the flags existed), counts as not approved until the flag says otherwise.
+    pub(crate) fn plan_gated(&self, session: &Session) -> bool {
+        if session.plan_approved {
+            return false;
+        }
+        session.plan_first
+            || session.state == SessionState::Planning
+            || (session.state == SessionState::WaitingOnMe
+                && session.waiting_reason == Some(WaitingReason::PlanReady))
+            || self.load_request(&session.id).and_then(|r| r.plan_first) == Some(true)
+    }
+
+    /// The state of a session that is working: planning under the gate, else running.
+    pub(crate) fn active_state(&self, session: &Session) -> SessionState {
+        if self.plan_gated(session) {
+            SessionState::Planning
+        } else {
+            SessionState::Running
         }
     }
 
@@ -809,12 +828,14 @@ impl Engine {
             // Codex was started with a read-only profile for planning: open the gate by writing
             // the normal profile and restarting it with its conversation.
             let opened = self.update_session(id, |s| {
+                s.plan_approved = true;
                 s.state = SessionState::Running;
                 s.waiting_reason = None;
                 true
             })?;
             if !self.restart_with_resume(id).await {
                 let _ = self.update_session(id, |s| {
+                    s.plan_approved = false;
                     s.state = SessionState::WaitingOnMe;
                     s.waiting_reason = Some(WaitingReason::PlanReady);
                     true
@@ -833,8 +854,21 @@ impl Engine {
             })?;
             return to_value(&updated);
         }
-        self.type_into_agent(&ws, &session, "The plan is approved. Implement it now.")
-            .await?;
+        // Open the gate first: the agent's first call after the approval line must be allowed.
+        let _ = self.update_session(id, |s| {
+            s.plan_approved = true;
+            true
+        });
+        if let Err(e) = self
+            .type_into_agent(&ws, &session, "The plan is approved. Implement it now.")
+            .await
+        {
+            let _ = self.update_session(id, |s| {
+                s.plan_approved = false;
+                true
+            });
+            return Err(e);
+        }
         let updated = self.update_session(id, |s| {
             s.state = SessionState::Running;
             s.waiting_reason = None;
@@ -1090,9 +1124,13 @@ impl Engine {
             }
             return Err(conflict(reason));
         }
+        let resumed = self
+            .session(id)
+            .map(|s| self.active_state(&s))
+            .unwrap_or(SessionState::Running);
         to_value(&self.update_session(id, |s| {
             if s.state == SessionState::Failed {
-                s.state = SessionState::Running;
+                s.state = resumed;
             }
             s.failure_reason = None;
             s.ended_at = None;
@@ -1535,7 +1573,8 @@ impl Engine {
                 return Err(Fail(self.consent_needed(id, &scan, claude)));
             }
         }
-        let mut plan_first_launch = false;
+        let gated = self.plan_gated(&session);
+        let mut plan_first_launch = gated;
         let options = match conversation {
             Some(conv) if !start_over => LaunchOptions {
                 resume: Some(conv),
@@ -1556,9 +1595,7 @@ impl Engine {
                     .source_item_id
                     .as_deref()
                     .and_then(|s| self.store.get_source_item(s).ok().flatten());
-                let planning = session.state == SessionState::Planning
-                    || (!session.agent_started
-                        && req.as_ref().and_then(|r| r.plan_first) == Some(true));
+                let planning = gated;
                 plan_first_launch = planning;
                 LaunchOptions {
                     resume: None,

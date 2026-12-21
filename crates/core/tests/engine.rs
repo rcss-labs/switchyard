@@ -2838,3 +2838,137 @@ async fn a_spent_once_host_closes_only_when_the_agent_is_idle_and_nothing_typed_
     }
     panic!("the once host was never closed");
 }
+
+#[tokio::test]
+async fn an_approval_during_planning_neither_opens_the_gate_nor_leaves_planning() {
+    let mut rig = rig().await;
+    let s = rig
+        .scratch(json!({"first_prompt": "do it", "plan_first": true}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    // a read-only tool that asks (an unlisted host) moves the session to "approval"
+    let fetch = rig
+        .hook(&id, "WebFetch", json!({"url": "https://plan-ask.example/x"}))
+        .await;
+    assert_eq!(fetch["mode"], "ask", "{fetch}");
+    assert_eq!(rig.session(&id).await["waiting_reason"], "approval");
+    for (tool, input) in [
+        ("Bash", json!({"command": "ls"})),
+        ("Write", json!({"file_path": "a"})),
+    ] {
+        assert_eq!(rig.hook(&id, tool, input).await["mode"], "block", "{tool}");
+    }
+    let approval = fetch["approval_id"].as_str().unwrap().to_string();
+    rig.show_prompt(&s, "https://plan-ask.example/x").await;
+    rig.ok(
+        2,
+        "approvals.decide",
+        json!({"id": approval, "decision": "deny", "answered_from": "app"}),
+    )
+    .await;
+    // back to planning, never to running, and the gate is still closed after the plan is ready
+    assert_eq!(rig.session(&id).await["state"], "planning");
+    assert_eq!(
+        rig.hook(&id, "Write", json!({"file_path": "a"})).await["mode"],
+        "block"
+    );
+    rig.ok(
+        3,
+        "hook.event",
+        json!({"session_id": id, "event": "Stop", "payload": {"last_assistant_message": "# Plan"}}),
+    )
+    .await;
+    rig.wait_state(&id, "waiting_on_me").await;
+    assert_eq!(
+        rig.hook(&id, "Write", json!({"file_path": "a"})).await["mode"],
+        "block"
+    );
+    rig.ok(4, "sessions.approve_plan", json!({"id": id})).await;
+    assert_eq!(
+        rig.hook(&id, "Write", json!({"file_path": "a"})).await["mode"],
+        "allow"
+    );
+}
+
+#[tokio::test]
+async fn the_plan_gate_survives_a_reboot_a_failure_and_a_retry() {
+    let mut rig = rig().await;
+    let s = rig
+        .scratch(json!({"first_prompt": "do it", "plan_first": true}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    rig.tmux.kill_server().unwrap();
+    assert!(rig.screen_has(&name, "agent ready").await);
+    assert_eq!(
+        rig.hook(&id, "Bash", json!({"command": "ls"})).await["mode"],
+        "block",
+        "after a reboot"
+    );
+    // the agent crashes, the owner retries (with and without starting over)
+    rig.tmux.send_text(&name, "crash").unwrap();
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    rig.wait_state(&id, "failed").await;
+    rig.ok(5, "sessions.retry", json!({"id": id})).await;
+    assert!(rig.screen_has(&name, "(resumed").await);
+    assert_eq!(rig.session(&id).await["state"], "planning");
+    assert_eq!(
+        rig.hook(&id, "Write", json!({"file_path": "a"})).await["mode"],
+        "block",
+        "after retry"
+    );
+    rig.tmux.send_text(&name, "crash").unwrap();
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    rig.wait_state(&id, "failed").await;
+    rig.ok(6, "sessions.retry", json!({"id": id, "start_over": true}))
+        .await;
+    assert_eq!(rig.session(&id).await["state"], "planning");
+    for _ in 0..50 {
+        if Rig::file(&s, "argv.log").contains("Plan first") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let argv = Rig::file(&s, "argv.log");
+    assert!(argv.contains("Plan first"), "{argv}");
+    assert_eq!(
+        rig.hook(&id, "Write", json!({"file_path": "a"})).await["mode"],
+        "block",
+        "after start_over"
+    );
+}
+
+#[tokio::test]
+async fn codex_keeps_its_read_only_profile_when_a_host_is_approved_while_planning() {
+    let mut rig = rig().await;
+    let s = rig
+        .scratch(json!({"agent": "codex", "first_prompt": "do it", "plan_first": true}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    rig.ok(
+        6,
+        "hook.event",
+        json!({"session_id": id, "event": "SessionStart", "payload": {"session_id": "codex-plan-2"}}),
+    )
+    .await;
+    let approval = rig.ask_bash(&id, "curl https://plan-host.example/x").await;
+    rig.ok(
+        7,
+        "approvals.decide",
+        json!({"id": approval, "decision": "session", "answered_from": "app"}),
+    )
+    .await;
+    for _ in 0..100 {
+        if codex_profile_text(&s).contains("plan-host.example") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let text = codex_profile_text(&s);
+    assert!(text.contains("plan-host.example"), "{text}");
+    assert!(text.contains("extends = \":read-only\""), "{text}");
+    assert!(!text.contains("extends = \":workspace\""), "{text}");
+}

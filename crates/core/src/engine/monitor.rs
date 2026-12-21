@@ -105,8 +105,9 @@ impl Engine {
                 );
             }
             (WaitingOnMe, ..) if state == Running && self.pending_for(&s.id).is_empty() => {
+                let resumed = self.active_state(s);
                 let _ = self.update_session(&s.id, |x| {
-                    x.state = Running;
+                    x.state = resumed;
                     x.waiting_reason = None;
                     true
                 });

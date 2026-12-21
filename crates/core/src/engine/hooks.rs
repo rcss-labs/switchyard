@@ -45,9 +45,7 @@ impl Engine {
         }
         // Core's own plan mode for Claude (its built-in one ends in a dialog with several "Yes"
         // options that cannot be answered reliably). Codex gets plan-first through its prompt.
-        let plan_unapproved = session.state == SessionState::Planning
-            || (session.state == SessionState::WaitingOnMe
-                && session.waiting_reason == Some(WaitingReason::PlanReady));
+        let plan_unapproved = self.plan_gated(&session);
         if plan_unapproved
             && session.agent == AgentKind::Claude
             && !READ_ONLY_TOOLS.contains(&check.tool_name.as_str())
@@ -196,8 +194,9 @@ impl Engine {
             )
             && self.pending_for(&session.id).is_empty()
         {
+            let resumed = self.active_state(&session);
             let _ = self.update_session(&session.id, |s| {
-                s.state = SessionState::Running;
+                s.state = resumed;
                 s.waiting_reason = None;
                 true
             });
@@ -337,11 +336,15 @@ impl Engine {
 
     pub(crate) fn reset_state_if_idle(&self, session_id: &str) {
         if self.pending_for(session_id).is_empty() {
+            let resumed = self
+                .session(session_id)
+                .map(|s| self.active_state(&s))
+                .unwrap_or(SessionState::Running);
             let _ = self.update_session(session_id, |s| {
                 if s.state == SessionState::WaitingOnMe
                     && s.waiting_reason == Some(WaitingReason::Approval)
                 {
-                    s.state = SessionState::Running;
+                    s.state = resumed;
                     s.waiting_reason = None;
                     true
                 } else {

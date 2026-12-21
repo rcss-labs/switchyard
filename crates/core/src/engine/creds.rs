@@ -96,8 +96,9 @@ impl Engine {
         if session.state == SessionState::WaitingOnMe
             && session.waiting_reason == Some(WaitingReason::CredentialsUnavailable)
         {
+            let resumed = self.active_state(session);
             let _ = self.update_session(&session.id, |s| {
-                s.state = SessionState::Running;
+                s.state = resumed;
                 s.waiting_reason = None;
                 true
             });

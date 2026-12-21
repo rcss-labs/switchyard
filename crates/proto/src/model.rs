@@ -211,6 +211,14 @@ pub struct Session {
     /// replaced by a fresh one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_started: bool,
+    /// The session was started plan-first: nothing may be written until the owner approves the plan.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan_first: bool,
+    /// Set only by `sessions.approve_plan`. A plan-first session without it is under the gate in
+    /// every state (approval, question, failed, retried, resumed, rebooted); sessions stored before
+    /// this field existed count as not approved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan_approved: bool,
     /// The session failed because the repository has its own Claude hooks and the owner has not
     /// accepted them (or they changed since). `outside_policy` lists them; retry with
     /// `trust_project_hooks` or `isolate_project`.
