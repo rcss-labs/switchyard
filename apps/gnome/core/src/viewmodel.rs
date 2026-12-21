@@ -251,6 +251,10 @@ pub enum Banner {
         also: Vec<GatedPart>,
     },
     PlanReady,
+    /// The repository has hooks or MCP servers that run outside the policy; the owner must choose.
+    NeedsConsent {
+        hooks: Vec<String>,
+    },
     Credentials,
     Question,
     Failed,
@@ -297,6 +301,11 @@ pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
         Some(WaitingReason::CredentialsUnavailable) => return Some(Banner::Credentials),
         Some(WaitingReason::Question) => return Some(Banner::Question),
         _ => {}
+    }
+    if state.needs_consent(&session.id) {
+        return Some(Banner::NeedsConsent {
+            hooks: session.outside_policy.clone(),
+        });
     }
     match session.state {
         SessionState::Failed => Some(Banner::Failed),
@@ -465,6 +474,25 @@ mod tests {
             .unwrap();
         let banner = banner_for(&state.agents[&waiting], &state).unwrap();
         assert!(matches!(banner, Banner::Approval { .. }));
+    }
+
+    #[test]
+    fn a_session_needing_consent_gets_the_consent_banner_with_every_hook() {
+        let mut state = AppState::default();
+        let mut s = sample_data().sessions.remove(0);
+        s.state = SessionState::Failed;
+        s.waiting_reason = None;
+        s.outside_policy = vec![
+            "Hook PreToolUse: ./scripts/lint.sh".into(),
+            "MCP server: internal-db".into(),
+        ];
+        state.consent_needed.insert(s.id.clone());
+        match banner_for(&s, &state) {
+            Some(Banner::NeedsConsent { hooks }) => assert_eq!(hooks.len(), 2),
+            other => panic!("{other:?}"),
+        }
+        state.consent_needed.clear();
+        assert_eq!(banner_for(&s, &state), Some(Banner::Failed));
     }
 
     #[test]

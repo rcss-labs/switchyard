@@ -90,6 +90,8 @@ impl NewAgentForm {
             plan_first: first_prompt.as_ref().map(|_| self.plan_first),
             first_prompt,
             overrides: Default::default(),
+            isolate_project: None,
+            trust_project_hooks: None,
         })
     }
 }
@@ -149,6 +151,8 @@ impl SendToAgentForm {
             first_prompt: None,
             plan_first: None, // Core applies the admin default for sourced agents
             overrides: Default::default(),
+            isolate_project: None,
+            trust_project_hooks: None,
         })
     }
 }

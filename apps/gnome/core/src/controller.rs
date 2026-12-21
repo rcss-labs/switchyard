@@ -25,6 +25,16 @@ pub enum Change {
 pub type Listener = Arc<dyn Fn(Change) + Send + Sync>;
 
 /// Asks the person to confirm it is them before admin changes (polkit `auth_self` on GNOME).
+/// How to answer the question about a repository's own Claude hooks when starting an agent again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryChoice {
+    Plain,
+    /// Allow the repository's hooks and MCP servers to run outside the policy.
+    Trust,
+    /// Start without the repository's Claude settings, CLAUDE.md and skills.
+    Isolate,
+}
+
 pub trait AdminGate: Send + Sync {
     fn authenticate(&self, done: Box<dyn FnOnce(Result<(), String>) + Send>);
 }
@@ -137,6 +147,15 @@ impl Controller {
             }
             ClientEvent::Disconnected { error } => {
                 self.update(|s| s.connection = Connection::Disconnected { error });
+            }
+            ClientEvent::SessionConsent { id, needed } => {
+                self.update(|s| {
+                    if needed {
+                        s.consent_needed.insert(id);
+                    } else {
+                        s.consent_needed.remove(&id);
+                    }
+                });
             }
             ClientEvent::Event(event) => {
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
@@ -264,8 +283,19 @@ impl Controller {
             method::SESSIONS_LIST,
             json!({}),
             Area::Agents,
-            move |s, v: Vec<Session>| {
-                s.set_agents(v);
+            move |s, v: Vec<Value>| {
+                s.consent_needed = v
+                    .iter()
+                    .filter(|x| {
+                        x.get("needs_project_consent").and_then(Value::as_bool) == Some(true)
+                    })
+                    .filter_map(|x| x.get("id").and_then(Value::as_str).map(str::to_string))
+                    .collect();
+                s.set_agents(
+                    v.into_iter()
+                        .filter_map(|x| serde_json::from_value(x).ok())
+                        .collect(),
+                );
                 s.loaded_once = true;
             },
         );
@@ -535,6 +565,37 @@ impl Controller {
     }
 
     // ----- typed helpers used by several screens -----
+
+    /// What the sandbox cannot cover for this agent (and host), one short sentence each. A Core that
+    /// predates the method, or any failure, gives an empty list: the note is simply not shown.
+    pub fn known_gaps(
+        &self,
+        agent: AgentKind,
+        host: Option<&str>,
+        done: impl FnOnce(Vec<String>) + Send + 'static,
+    ) {
+        self.inner.client.call_typed(
+            "policies.known_gaps",
+            json!({"agent": agent, "host": host}),
+            move |result: RpcResult<Vec<String>>| done(result.unwrap_or_default()),
+        );
+    }
+
+    /// Starts a stopped agent again. `RetryChoice` answers the repository-hooks question when asked.
+    pub fn retry_agent(
+        &self,
+        id: &str,
+        choice: RetryChoice,
+        done: impl FnOnce(RpcResult<Session>) + Send + 'static,
+    ) {
+        let mut params = json!({"id": id});
+        match choice {
+            RetryChoice::Plain => {}
+            RetryChoice::Trust => params["trust_project_hooks"] = json!(true),
+            RetryChoice::Isolate => params["isolate_project"] = json!(true),
+        }
+        self.request(method::SESSIONS_RETRY, params, done);
+    }
 
     pub fn decide_approval(
         &self,

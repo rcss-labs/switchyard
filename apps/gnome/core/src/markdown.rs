@@ -128,6 +128,15 @@ pub enum DiffLine {
     Context,
 }
 
+/// A commit id is shown short; a branch name is left as it is.
+pub fn short_base(base: &str) -> String {
+    if base.len() >= 12 && base.chars().all(|c| c.is_ascii_hexdigit()) {
+        base[..8].to_string()
+    } else {
+        base.to_string()
+    }
+}
+
 pub fn classify_diff_line(line: &str) -> DiffLine {
     if line.starts_with("+++")
         || line.starts_with("---")
@@ -204,6 +213,16 @@ mod tests {
     fn fenced_code_is_monospace_and_not_interpreted() {
         let out = to_pango("```\n# not a heading **x**\n```");
         assert_eq!(out, "<tt># not a heading **x**</tt>");
+    }
+
+    #[test]
+    fn a_commit_base_is_shortened_and_a_branch_is_not() {
+        assert_eq!(
+            short_base("4b825dc642cb6eb9a060e54bf8d69288fbee4904"),
+            "4b825dc6"
+        );
+        assert_eq!(short_base("main"), "main");
+        assert_eq!(short_base("deadbeef"), "deadbeef");
     }
 
     #[test]

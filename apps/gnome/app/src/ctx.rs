@@ -11,6 +11,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use switchyard_proto::AgentKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tab {
@@ -169,6 +170,20 @@ impl Ctx {
         let controller = self.controller.clone();
         let method = method.to_string();
         on_main(move |done| controller.request(&method, params, done), then);
+    }
+
+    /// What the sandbox cannot cover for an agent (and host). Empty when Core cannot say.
+    pub fn known_gaps(
+        &self,
+        agent: AgentKind,
+        host: Option<String>,
+        then: impl FnOnce(Vec<String>) + 'static,
+    ) {
+        let controller = self.controller.clone();
+        on_main(
+            move |done| controller.known_gaps(agent, host.as_deref(), move |gaps| done(Ok(gaps))),
+            move |result| then(result.unwrap_or_default()),
+        );
     }
 
     /// A call that asks the person to confirm admin access first.

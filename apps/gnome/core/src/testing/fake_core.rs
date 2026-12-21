@@ -25,6 +25,11 @@ pub struct FakeData {
     /// `None` makes `connectors.*` answer method-not-found, like a Core that predates them.
     pub connectors: Option<Vec<ConnectorStatus>>,
     pub extensions: Vec<Extension>,
+    /// Sandbox gaps per agent ("claude", "codex") for `policies.known_gaps`.
+    pub known_gaps: BTreeMap<String, Vec<String>>,
+    pub known_gaps_supported: bool,
+    /// Agents that stopped waiting for the owner to decide about the repository's hooks.
+    pub consent: std::collections::BTreeSet<String>,
     pub available: Vec<AvailablePlugin>,
     pub marketplaces: Vec<Marketplace>,
     /// False makes `extensions.*` and `marketplaces.*` answer method-not-found.
@@ -65,6 +70,9 @@ impl Default for FakeData {
             diffs: HashMap::new(),
             connectors: None,
             extensions: vec![],
+            known_gaps: BTreeMap::new(),
+            known_gaps_supported: true,
+            consent: Default::default(),
             available: vec![],
             marketplaces: vec![],
             extensions_supported: true,
@@ -149,7 +157,8 @@ impl FakeCore {
     }
 
     pub fn push_event(&self, event: &Event) {
-        let line = notification_line(event);
+        let consent = self.data().consent.clone();
+        let line = notification_line(event, &consent);
         self.subscribers
             .lock()
             .unwrap()
@@ -178,10 +187,19 @@ impl Drop for FakeCore {
     }
 }
 
-fn notification_line(event: &Event) -> String {
+/// The event as Core sends it, with `needs_project_consent` on session events.
+fn event_json(event: &Event, consent: &std::collections::BTreeSet<String>) -> Value {
+    let mut value = json!(event);
+    if let Event::SessionChanged(session) = event {
+        value["data"]["needs_project_consent"] = json!(consent.contains(&session.id));
+    }
+    value
+}
+
+fn notification_line(event: &Event, consent: &std::collections::BTreeSet<String>) -> String {
     format!(
         "{}\n",
-        json!({"jsonrpc": "2.0", "method": "event", "params": event})
+        json!({"jsonrpc": "2.0", "method": "event", "params": event_json(event, consent)})
     )
 }
 
@@ -221,7 +239,8 @@ fn serve_connection(
             break;
         }
         for event in events {
-            let line = notification_line(&event);
+            let consent = data.lock().unwrap().consent.clone();
+            let line = notification_line(&event, &consent);
             subscribers
                 .lock()
                 .unwrap()
@@ -292,7 +311,47 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             "admin_token": data.admin_token,
             "expires_at": chrono::Utc::now() + chrono::Duration::minutes(5),
         })),
-        SESSIONS_LIST => ok(json!(data.sessions)),
+        SESSIONS_LIST => {
+            let list: Vec<Value> = data
+                .sessions
+                .iter()
+                .map(|s| {
+                    let mut v = json!(s);
+                    v["needs_project_consent"] = json!(data.consent.contains(&s.id));
+                    v
+                })
+                .collect();
+            ok(json!(list))
+        }
+        "policies.known_gaps" if !data.known_gaps_supported => {
+            Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
+        }
+        "policies.known_gaps" => {
+            let agent = str_param(params, "agent")?;
+            ok(json!(data
+                .known_gaps
+                .get(agent)
+                .cloned()
+                .unwrap_or_default()))
+        }
+        SESSIONS_RETRY if data.consent.contains(str_param(params, "id")?) => {
+            let trust = params.get("trust_project_hooks").and_then(Value::as_bool) == Some(true);
+            let isolate = params.get("isolate_project").and_then(Value::as_bool) == Some(true);
+            if !trust && !isolate {
+                return Err((
+                    error_code::INVALID_PARAMS,
+                    "the repository has hooks that run outside the policy: choose trust_project_hooks or isolate_project".into(),
+                ));
+            }
+            let id = str_param(params, "id")?.to_string();
+            data.consent.remove(&id);
+            let s = session_mut(data, &id)?;
+            s.state = SessionState::Running;
+            s.failure_reason = None;
+            let s = s.clone();
+            events.push(Event::SessionChanged(s.clone()));
+            ok(json!(s))
+        }
         SESSIONS_GET => {
             let id = str_param(params, "id")?;
             let s = data
@@ -345,6 +404,10 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 waiting_reason: None,
                 pr_url: None,
                 failure_reason: None,
+                conversation_id: None,
+                known_gaps: vec![],
+                outside_policy: vec![],
+                uses_lfs: false,
                 created_at: chrono::Utc::now(),
                 ended_at: None,
                 usage: TokenUsage::default(),
@@ -431,7 +494,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         }
         SESSIONS_DIFF => {
             let id = str_param(params, "id")?;
-            ok(json!({"base": "main", "patch": data.diffs.get(id).cloned().unwrap_or_default()}))
+            ok(
+                json!({"base": data.sessions.iter().find(|s| s.id == id).filter(|s| s.workspace_kind == WorkspaceKind::Scratch).map_or("main", |_| "4b825dc642cb6eb9a060e54bf8d69288fbee4904"), "patch": data.diffs.get(id).cloned().unwrap_or_default()}),
+            )
         }
         SESSIONS_RULES => ok(json!(data.rules)),
         APPROVALS_LIST => {

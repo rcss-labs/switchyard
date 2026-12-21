@@ -41,6 +41,9 @@ pub struct AppState {
     pub connection: Connection,
     pub agents: BTreeMap<String, Session>,
     pub approvals: Vec<Approval>,
+    /// Agents that stopped because the repository's hooks need the owner's consent. Core is adding
+    /// `Session.needs_project_consent`; until proto has it this is read from the raw JSON.
+    pub consent_needed: std::collections::BTreeSet<String>,
     pub inbox: Vec<SourceItem>,
     pub hosts: Vec<Host>,
     pub settings: Option<Settings>,
@@ -75,6 +78,7 @@ impl Default for AppState {
             connection: Connection::Connecting,
             agents: BTreeMap::new(),
             approvals: vec![],
+            consent_needed: Default::default(),
             inbox: vec![],
             hosts: vec![],
             settings: None,
@@ -93,6 +97,10 @@ impl Default for AppState {
 }
 
 impl AppState {
+    pub fn needs_consent(&self, session_id: &str) -> bool {
+        self.consent_needed.contains(session_id)
+    }
+
     pub fn is_connected(&self) -> bool {
         matches!(self.connection, Connection::Connected { .. })
     }

@@ -1,9 +1,11 @@
 //! Sheets and confirmations: new agent, send to agent, finish, graduate, discard, link to ticket,
 //! request plan changes and deny.
 
+use crate::ctx::on_main;
 use crate::ctx::{Ctx, Tab, UiCommand};
 use crate::util::*;
 use adw::prelude::*;
+use app_core::controller::RetryChoice;
 use app_core::forms::*;
 use app_core::markdown::graduate_destination;
 use app_core::state::AppState;
@@ -136,6 +138,10 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     setup.add(&policy);
     setup.add(&host);
     content.append(&setup);
+    // What the sandbox cannot cover for the chosen agent and host, shown before Start. Hidden when empty.
+    let gaps_note = Rc::new(KnownGapsNote::new());
+    content.append(&gaps_note.root);
+    watch_known_gaps(ctx, &gaps_note, &agent, &host, &hosts);
 
     let prompt_group = group(
         "First prompt",
@@ -150,9 +156,6 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     plan_first.set_active(defaults.plan_first);
     prompt_group.add(&plan_first);
     content.append(&prompt_group);
-    // Filled from the create flow's `known_gaps` once Core sends them; hidden while empty.
-    let gaps_note = KnownGapsNote::new();
-    content.append(&gaps_note.root);
 
     let update_visibility = {
         let (workspace, repo, picker, branch, folder, warning, scratch_hint) = (
@@ -296,6 +299,10 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     setup.add(&policy);
     setup.add(&host);
     content.append(&setup);
+    // What the sandbox cannot cover for the chosen agent and host, shown before Start. Hidden when empty.
+    let gaps_note = Rc::new(KnownGapsNote::new());
+    content.append(&gaps_note.root);
+    watch_known_gaps(ctx, &gaps_note, &agent, &host, &hosts);
 
     let preview_group = group(
         "Brief preview",
@@ -656,4 +663,96 @@ pub fn decide(ctx: &Rc<Ctx>, approval_id: &str, decision: ApprovalDecision, note
             Err(e) => ctx2.report(&e),
         },
     );
+}
+
+/// Keeps `note` in step with the agent and host chosen in a dialog. Answers that arrive late for an
+/// earlier choice are dropped.
+fn watch_known_gaps(
+    ctx: &Rc<Ctx>,
+    note: &Rc<KnownGapsNote>,
+    agent: &adw::ComboRow,
+    host: &adw::ComboRow,
+    hosts: &[String],
+) {
+    let generation = Rc::new(std::cell::Cell::new(0u64));
+    let update: Rc<dyn Fn()> = {
+        let (ctx, note, agent, host, hosts) = (
+            ctx.clone(),
+            note.clone(),
+            agent.clone(),
+            host.clone(),
+            hosts.to_vec(),
+        );
+        Rc::new(move || {
+            generation.set(generation.get() + 1);
+            let wanted = generation.get();
+            let chosen = AGENT_CHOICES[agent.selected() as usize % 2];
+            let host_name = hosts
+                .get(host.selected() as usize)
+                .filter(|h| h.as_str() != LOCAL_HOST)
+                .cloned();
+            let (note, generation) = (note.clone(), generation.clone());
+            ctx.known_gaps(chosen, host_name, move |gaps| {
+                if generation.get() == wanted {
+                    note.set(&gaps);
+                }
+            });
+        })
+    };
+    let u = update.clone();
+    agent.connect_selected_notify(move |_| u());
+    let u = update.clone();
+    host.connect_selected_notify(move |_| u());
+    update();
+}
+
+/// The repository has Claude hooks or MCP servers that run outside the agent's policy. They are listed
+/// in full and the owner chooses. Nothing is the default, so Enter cannot allow them by accident.
+pub fn project_consent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
+    let dialog = adw::AlertDialog::new(
+        Some("This repository runs code outside the policy"),
+        Some(
+            "These run with your access to this computer, not inside the agent's sandbox. \
+             Starting without the repository's Claude settings also ignores its CLAUDE.md and its skills.",
+        ),
+    );
+    let list = gtk::Label::new(Some(&agent.outside_policy.join("\n")));
+    list.set_selectable(true);
+    list.set_wrap(true);
+    list.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    list.set_xalign(0.0);
+    list.add_css_class("sy-mono");
+    list.set_margin_top(6);
+    list.select_region(0, 0);
+    dialog.set_extra_child(Some(&list));
+    dialog.add_responses(&[
+        ("cancel", "Cancel"),
+        ("discard", "Discard"),
+        ("isolate", "Start without the repository's Claude settings"),
+        ("allow", "Allow and start"),
+    ]);
+    dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+    // No default response: a stray Enter must not allow the hooks.
+    dialog.set_default_response(None);
+    dialog.set_close_response("cancel");
+    let (ctx, id) = (ctx.clone(), agent.id.clone());
+    dialog.choose(parent, gtk::gio::Cancellable::NONE, move |response| {
+        let choice = match response.as_str() {
+            "allow" => RetryChoice::Trust,
+            "isolate" => RetryChoice::Isolate,
+            "discard" => {
+                let ctx2 = ctx.clone();
+                ctx.call::<Value>(method::SESSIONS_DISCARD, json!({"id": id}), move |r| {
+                    ctx2.handle(r, |_| ctx2.toast("Agent discarded"))
+                });
+                return;
+            }
+            _ => return,
+        };
+        let ctx2 = ctx.clone();
+        on_main(
+            |done| ctx.controller.retry_agent(&id, choice, done),
+            move |r| ctx2.handle(r, |_| ctx2.toast("Starting the agent")),
+        );
+    });
 }

@@ -9,6 +9,7 @@ use crate::theme::state_css;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::{DiffResult, ExportResult, MarkdownResult};
+use app_core::controller::RetryChoice;
 use app_core::forms::override_choices;
 use app_core::markdown::{classify_diff_line, diff_summary, to_pango, DiffLine};
 use app_core::state::AppState;
@@ -553,6 +554,20 @@ impl AgentView {
                 });
                 self.banner.append(&open);
             }
+            Banner::NeedsConsent { hooks } => {
+                self.banner.add_css_class("error");
+                text.set_text(&format!(
+                    "This repository has {} hook{} or MCP server{} that run outside the policy. Choose before the agent starts.",
+                    hooks.len(),
+                    if hooks.len() == 1 { "" } else { "s" },
+                    if hooks.len() == 1 { "" } else { "s" },
+                ));
+                self.banner.append(&text);
+                let review = button("Review and choose...");
+                let (ctx, session, root) = (ctx.clone(), session.clone(), self.root.clone());
+                review.connect_clicked(move |_| dialogs::project_consent(&ctx, &root, &session));
+                self.banner.append(&review);
+            }
             Banner::Failed => {
                 self.banner.add_css_class("error");
                 let reason = session
@@ -793,7 +808,7 @@ impl AgentView {
         }
         self.diff_summary.set_text(&format!(
             "Against {}: {}",
-            diff.base,
+            app_core::markdown::short_base(&diff.base),
             diff_summary(&diff.patch)
         ));
         for line in diff.patch.lines() {
@@ -925,9 +940,33 @@ impl AgentView {
             &relative_time(session.created_at, chrono::Utc::now()),
         ));
         self.info.append(&facts);
+        // Each note is hidden when there is nothing to say.
         let gaps_note = KnownGapsNote::new();
-        gaps_note.set(&session_known_gaps(session));
+        gaps_note.set(&session.known_gaps);
         self.info.append(&gaps_note.root);
+        if !session.outside_policy.is_empty() {
+            let outside = group(
+                "Runs outside the policy",
+                "Repository hooks and MCP servers. They run with your access, not inside the sandbox.",
+            );
+            for item in &session.outside_policy {
+                let row = adw::ActionRow::new();
+                row.set_title(&app_core::markdown::escape(item));
+                row.set_title_lines(0);
+                row.set_title_selectable(true);
+                outside.add(&row);
+            }
+            self.info.append(&outside);
+        }
+        if session.uses_lfs {
+            let note = dim_label(
+                "This repository uses Git LFS. Large files are placeholders in this workspace.",
+            );
+            note.set_wrap(true);
+            note.set_xalign(0.0);
+            note.add_css_class("sy-secondary");
+            self.info.append(&note);
+        }
 
         self.info.append(&self.overrides_group(state, session));
 
@@ -1139,9 +1178,12 @@ fn approve_plan(ctx: &Rc<Ctx>, id: &str) {
 
 fn retry_agent(ctx: &Rc<Ctx>, id: &str) {
     let ctx2 = ctx.clone();
-    ctx.call::<Session>(method::SESSIONS_RETRY, json!({"id": id}), move |r| {
-        ctx2.handle(r, |_| ctx2.toast("Retrying"))
-    });
+    let controller = ctx.controller.clone();
+    let id_owned = id.to_string();
+    crate::ctx::on_main(
+        move |done| controller.retry_agent(&id_owned, RetryChoice::Plain, done),
+        move |r| ctx2.handle(r, |_| ctx2.toast("Retrying")),
+    );
 }
 
 #[allow(dead_code)]

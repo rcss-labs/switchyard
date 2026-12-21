@@ -32,6 +32,11 @@ pub enum ClientEvent {
         error: String,
     },
     Event(Event),
+    /// `needs_project_consent` of a session, read from the raw event (proto does not carry it yet).
+    SessionConsent {
+        id: String,
+        needed: bool,
+    },
 }
 
 pub type Handler = Arc<dyn Fn(ClientEvent) + Send + Sync>;
@@ -363,6 +368,23 @@ fn handle_line(shared: &Shared, line: &str) {
     if value.get("method").and_then(Value::as_str) == Some("event") {
         if let Some(params) = value.get("params") {
             // An event type this version does not know is skipped, not fatal.
+            if params.get("type").and_then(Value::as_str) == Some("session_changed") {
+                if let Some(data) = params.get("data") {
+                    if let Some(id) = data.get("id").and_then(Value::as_str) {
+                        let needed = data
+                            .get("needs_project_consent")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        emit(
+                            shared,
+                            ClientEvent::SessionConsent {
+                                id: id.to_string(),
+                                needed,
+                            },
+                        );
+                    }
+                }
+            }
             if let Ok(event) = serde_json::from_value::<Event>(params.clone()) {
                 emit(shared, ClientEvent::Event(event));
             }
