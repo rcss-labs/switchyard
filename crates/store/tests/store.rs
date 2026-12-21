@@ -63,6 +63,7 @@ fn approval(id: &str) -> Approval {
         answered_from: None,
         note: None,
         decided_at: None,
+        also: vec![],
     }
 }
 
@@ -198,6 +199,7 @@ fn other_entities_roundtrip() {
         protected_branches: vec!["main".into()],
         prod_aws_profiles: vec![],
         credential_bindings: vec![],
+        mcp_allowlist: vec![],
     };
     store.upsert_policy_profile(&profile).unwrap();
     assert_eq!(store.get_policy_profile("custom").unwrap(), Some(profile));

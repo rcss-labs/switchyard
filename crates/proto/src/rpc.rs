@@ -242,6 +242,9 @@ pub struct HookVerdict {
     pub reason: String,
     #[serde(default)]
     pub approval_id: Option<String>,
+    /// Every other gated part of a compound command (capability and detail).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<crate::model::GatedPart>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -17,6 +17,9 @@ pub struct Context {
     pub profile: PolicyProfile,
     /// Extra directories treated as inside the workspace (for example a per-session TMPDIR).
     pub extra_writable_roots: Vec<PathBuf>,
+    /// The origin URL Core recorded when it created the workspace. When set, a push is trusted
+    /// only if the repository's `origin` still has this URL (an agent can rewrite the config).
+    pub origin_url: Option<String>,
 }
 
 impl Context {
@@ -30,6 +33,7 @@ impl Context {
             own_branch,
             profile,
             extra_writable_roots: Vec::new(),
+            origin_url: None,
         }
     }
 }

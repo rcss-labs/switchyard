@@ -32,6 +32,7 @@ fn block(capability: Capability, reason: impl Into<String>) -> ApiResult {
         capability,
         reason: reason.into(),
         approval_id: None,
+        also: Vec::new(),
     })
 }
 
@@ -124,6 +125,7 @@ impl Engine {
                         answered_from: None,
                         note: None,
                         decided_at: None,
+                        also: verdict.also.clone(),
                     };
                     self.store.upsert_approval(&approval).map_err(store_err)?;
                     self.screen_text

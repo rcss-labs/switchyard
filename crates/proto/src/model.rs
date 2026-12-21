@@ -206,6 +206,17 @@ pub struct PolicyProfile {
     /// Names of the credential bindings granted by this profile.
     #[serde(default)]
     pub credential_bindings: Vec<String>,
+    /// MCP tools the owner has cleared: exact names (`mcp__server__tool`) or a server prefix
+    /// ending in `*` (`mcp__server__*`). Every other MCP tool asks.
+    #[serde(default)]
+    pub mcp_allowlist: Vec<String>,
+}
+
+/// One gated part of a compound command: what it needs and the exact detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatedPart {
+    pub capability: Capability,
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -223,6 +234,9 @@ pub struct Approval {
     pub note: Option<String>,
     #[serde(default)]
     pub decided_at: Option<DateTime<Utc>>,
+    /// Other gated parts of the same compound command, so the card can list all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<GatedPart>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

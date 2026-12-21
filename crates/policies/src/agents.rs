@@ -10,7 +10,6 @@
 //!   need trust (`--dangerously-bypass-hook-trust` for automation); there is no fail-closed setting.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{json, Value};
 use switchyard_proto::model::{Capability, PolicyProfile, RuleMode};
@@ -89,17 +88,64 @@ pub struct SandboxPaths {
     /// git worktree, where commits land in the main repository.
     pub git_common_dir: Option<PathBuf>,
     pub platform: SandboxPlatform,
+    /// The user's real `$XDG_RUNTIME_DIR` (Linux): holds the session D-Bus socket, the keyring
+    /// and gpg-agent sockets. Taken from the environment of the process that builds the config.
+    pub runtime_dir: Option<PathBuf>,
+    /// `$SSH_AUTH_SOCK`: the ssh-agent's socket.
+    pub ssh_auth_sock: Option<PathBuf>,
+    /// Directories that hold tmux server sockets (`$TMUX_TMPDIR/tmux-UID`, `/tmp/tmux-UID`, ...).
+    pub tmux_dirs: Vec<PathBuf>,
 }
 
 impl SandboxPaths {
     pub fn new(data_dir: PathBuf, main_socket: PathBuf, agent_socket: PathBuf) -> Self {
+        let env_path = |name: &str| {
+            std::env::var_os(name)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        let mut tmux_dirs: Vec<PathBuf> = Vec::new();
+        if let Some(uid) = current_uid() {
+            let dir = format!("tmux-{uid}");
+            tmux_dirs.push(Path::new("/tmp").join(&dir));
+            tmux_dirs.push(Path::new("/private/tmp").join(&dir));
+            if let Some(base) = env_path("TMUX_TMPDIR") {
+                tmux_dirs.push(base.join(&dir));
+            }
+        }
+        // `$TMUX` is "socket,pid,session": the socket of the server the agent runs inside
+        if let Some(tmux) = std::env::var_os("TMUX") {
+            if let Some(socket) = tmux
+                .to_string_lossy()
+                .split(',')
+                .next()
+                .filter(|s| !s.is_empty())
+            {
+                tmux_dirs.push(PathBuf::from(socket));
+            }
+        }
         Self {
             data_dir,
             main_socket,
             agent_socket,
             git_common_dir: None,
             platform: SandboxPlatform::host(),
+            runtime_dir: env_path("XDG_RUNTIME_DIR"),
+            ssh_auth_sock: env_path("SSH_AUTH_SOCK"),
+            tmux_dirs,
         }
+    }
+    pub fn with_runtime_dir(mut self, dir: PathBuf) -> Self {
+        self.runtime_dir = Some(dir);
+        self
+    }
+    pub fn with_ssh_auth_sock(mut self, socket: PathBuf) -> Self {
+        self.ssh_auth_sock = Some(socket);
+        self
+    }
+    pub fn with_tmux_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.tmux_dirs = dirs;
+        self
     }
     pub fn with_git_common_dir(mut self, dir: PathBuf) -> Self {
         self.git_common_dir = Some(dir);
@@ -114,18 +160,110 @@ impl SandboxPaths {
 /// The shared `.git` directory of the repository that contains `workspace` (the main
 /// repository's for a linked worktree). `None` outside a repository or without git.
 pub fn git_common_dir(workspace: &Path) -> Option<PathBuf> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(workspace)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+    crate::gitfiles::common_dir(workspace)
+}
+
+/// The owner of the home directory is the user running Core.
+fn current_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    let home = std::env::var_os("HOME")?;
+    std::fs::metadata(home).ok().map(|m| m.uid())
+}
+
+/// Programs that hand out stored secrets without asking: the macOS keychain CLI (it talks to a
+/// system service, so hiding the keychain files does not stop it), the clipboard, password
+/// managers, and the Linux keyring and wallet clients.
+fn secret_tools(platform: SandboxPlatform) -> Vec<String> {
+    let (dirs, names): (&[&str], &[&str]) = match platform {
+        SandboxPlatform::MacOs => (
+            &["/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"],
+            &[
+                "security",
+                "pbpaste",
+                "op",
+                "aws-vault",
+                "pass",
+                "gopass",
+                "bw",
+            ],
+        ),
+        SandboxPlatform::Linux => (
+            &["/usr/bin", "/bin", "/usr/local/bin"],
+            &[
+                "secret-tool",
+                "kwallet-query",
+                "kwalletcli",
+                "pass",
+                "gopass",
+                "op",
+                "aws-vault",
+                "bw",
+                "xclip",
+                "xsel",
+                "wl-paste",
+            ],
+        ),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for dir in dirs {
+        for name in names {
+            let path = Path::new(dir).join(name);
+            out.push(text(&path));
+            // the real file behind a symlink (/bin -> /usr/bin, Homebrew's Cellar)
+            if let Ok(real) = std::fs::canonicalize(&path) {
+                let real = text(&real);
+                if !out.contains(&real) {
+                    out.push(real);
+                }
+            }
+        }
     }
-    let text = String::from_utf8(out.stdout).ok()?;
-    let dir = PathBuf::from(text.trim());
-    dir.is_absolute().then_some(dir)
+    out
+}
+
+/// Sockets and directories that give a script control of the user's session: the session bus
+/// (keyring, KWallet), gpg-agent and ssh-agent, tmux servers.
+fn session_secrets(paths: &SandboxPaths) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if paths.platform == SandboxPlatform::Linux {
+        let mut runtime_dirs: Vec<String> = vec!["/run/user/*".to_string()];
+        if let Some(real) = &paths.runtime_dir {
+            runtime_dirs.insert(0, text(real));
+        }
+        for dir in runtime_dirs {
+            for name in [
+                "bus",
+                "keyring",
+                "gnupg",
+                "gcr",
+                "ssh-agent.socket",
+                "openssh_agent",
+                "podman",
+            ] {
+                out.push(format!("{dir}/{name}"));
+            }
+        }
+        out.push("/run/dbus/system_bus_socket".into());
+    }
+    if let Some(sock) = &paths.ssh_auth_sock {
+        out.push(text(sock));
+    }
+    // another agent's tmux server would let a script answer its own approval prompt
+    for dir in &paths.tmux_dirs {
+        out.push(text(dir));
+    }
+    out.push("/tmp/tmux-*".into());
+    out.push("/private/tmp/tmux-*".into());
+    dedupe(out)
+}
+
+/// Keeps the first of each repeated entry (TOML keys must be unique).
+fn dedupe(items: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    items
+        .into_iter()
+        .filter(|i| seen.insert(i.clone()))
+        .collect()
 }
 
 /// Unix sockets that hand out control of the host; hidden from sandboxed commands.
@@ -152,11 +290,17 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
     deny_read.push(text(&paths.data_dir));
     deny_read.push(text(&paths.main_socket));
     deny_read.extend(CONTAINER_SOCKETS.iter().map(|s| s.to_string()));
+    deny_read.extend(secret_tools(paths.platform));
+    deny_read.extend(session_secrets(paths));
+    if paths.platform == SandboxPlatform::MacOs {
+        deny_read.push("/Library/Keychains".into());
+    }
     if !workspace.as_os_str().is_empty() {
         for env_file in [".env", ".env.local", ".env.production", ".env.development"] {
             deny_read.push(text(&workspace.join(env_file)));
         }
     }
+    let deny_read = dedupe(deny_read);
 
     let mut deny_write: Vec<String> = Vec::new();
     let mut allow_write: Vec<String> = Vec::new();
@@ -241,6 +385,44 @@ fn hook_entry(yard: &str, session: &str, verb: &str, fail_closed: bool) -> Value
     hook
 }
 
+/// Whether the repository's own Claude Code configuration is loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectConfig {
+    /// Load user, project and local settings (project CLAUDE.md and skills included). A
+    /// repository's own hooks then run too, outside the sandbox: that is the price of keeping
+    /// CLAUDE.md and skills, because Claude Code has one `project` source for all of them.
+    #[default]
+    Keep,
+    /// Load only user settings and the generated file: no project hooks, but also no project
+    /// CLAUDE.md, rules or skills.
+    Isolate,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ClaudeLaunchOptions {
+    /// An MCP config file the owner approved (for example the Switchyard-managed servers). Every
+    /// other configured MCP server is ignored.
+    pub mcp_config: Option<PathBuf>,
+    pub project: ProjectConfig,
+}
+
+/// Command-line arguments that go with [`claude_settings`]. They matter as much as the file:
+/// `--permission-mode` beats the owner's `defaultMode`, `--strict-mcp-config` stops project and
+/// user MCP servers from loading.
+pub fn claude_launch_args(options: &ClaudeLaunchOptions) -> Vec<String> {
+    let mut args: Vec<String> = ["--permission-mode", "default", "--strict-mcp-config"]
+        .map(String::from)
+        .to_vec();
+    if let Some(config) = &options.mcp_config {
+        args.push("--mcp-config".into());
+        args.push(config.to_string_lossy().into_owned());
+    }
+    if options.project == ProjectConfig::Isolate {
+        args.extend(["--setting-sources", "user"].map(String::from));
+    }
+    args
+}
+
 /// Settings for `claude --settings <file>` (or `.claude/settings.local.json`) of one session.
 ///
 /// `PreToolUse` covers every tool, MCP tools included, and fails closed. It pre-approves nothing:
@@ -297,10 +479,17 @@ pub fn claude_settings(
             "Notification": [{ "hooks": [hook_entry(yard_path, session_id, "event", false)] }],
         },
         "permissions": {
+            // the owner may use auto or bypass mode every day; a session must not inherit it,
+            // or the guardrail's own `ask` would be answered by a classifier or skipped
             "defaultMode": "default",
+            "disableBypassPermissionsMode": "disable",
+            "disableAutoMode": "disable",
             "deny": deny,
             "blockWritesOutsideWorkingDirectories": true,
         },
+        "disableAutoMode": "disable",
+        // a repository's `.mcp.json` servers are not trusted just because it asks
+        "enableAllProjectMcpServers": false,
     });
     if sandbox {
         settings["sandbox"] = claude_sandbox(workspace_root, profile, paths);
@@ -390,6 +579,19 @@ pub fn codex_config(
         };
         toml.push_str(&format!("{} = \"deny\"\n", toml_string(&abs)));
     }
+    for hidden in dedupe(secret_tools(paths.platform)) {
+        toml.push_str(&format!("{} = \"deny\"\n", toml_string(&hidden)));
+    }
+    // Codex's table takes literal paths: the wildcard forms are only for Claude's sandbox
+    for hidden in session_secrets(paths)
+        .into_iter()
+        .filter(|p| !p.contains('*'))
+    {
+        toml.push_str(&format!("{} = \"deny\"\n", toml_string(&hidden)));
+    }
+    if paths.platform == SandboxPlatform::MacOs {
+        toml.push_str("\"/Library/Keychains\" = \"deny\"\n");
+    }
     // after the deny of the directory it may live in: this session's own socket
     toml.push_str(&format!(
         "{} = \"write\"\n",
@@ -422,7 +624,14 @@ pub fn codex_config(
     ] {
         toml.push_str(&format!("{} = \"deny\"\n", toml_string(pattern)));
     }
-    toml.push_str("\n[permissions.switchyard.network]\nenabled = true\nmode = \"full\"\n\n[permissions.switchyard.network.domains]\n");
+    toml.push_str("\n[permissions.switchyard.network]\nenabled = true\nmode = \"full\"\ndangerously_allow_all_unix_sockets = false\n\n");
+    // no Unix socket is reachable except this session's own
+    toml.push_str("[permissions.switchyard.network.unix_sockets]\n");
+    toml.push_str(&format!(
+        "{} = \"allow\"\n",
+        toml_string(&text(&paths.agent_socket))
+    ));
+    toml.push_str("\n[permissions.switchyard.network.domains]\n");
     let mut domains: Vec<String> = profile.network_allowlist.clone();
     domains.push("*.amazonaws.com".into());
     for d in domains {

@@ -9,14 +9,15 @@ mod classify;
 mod commands;
 mod engine;
 mod evaluate;
+mod gitfiles;
 mod paths;
 mod profile;
 mod shell;
 
 pub use agents::{
-    claude_hook_output, claude_settings, claude_unavailable_output, codex_config,
-    codex_hook_output, codex_unavailable_output, git_common_dir, CodexLaunch, HookOutput,
-    SandboxPaths, SandboxPlatform,
+    claude_hook_output, claude_launch_args, claude_settings, claude_unavailable_output,
+    codex_config, codex_hook_output, codex_unavailable_output, git_common_dir, ClaudeLaunchOptions,
+    CodexLaunch, HookOutput, ProjectConfig, SandboxPaths, SandboxPlatform,
 };
 pub use classify::{classify, Classified, Context, Floor};
 pub use evaluate::{evaluate, Grant};

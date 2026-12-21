@@ -1,11 +1,10 @@
 //! Per-program classification: wrappers are unwrapped, everything else is a leaf.
 
-use std::process::Command;
-
 use switchyard_proto::model::Capability as C;
 
 use crate::classify::Floor;
 use crate::engine::{argv_text, basename, short, Engine, Via, MAX_DEPTH};
+use crate::gitfiles::{config_value, current_branch, git_config};
 use crate::shell::Word;
 
 /// First non-option word; `?` when it is not statically known, so it never matches a safe list.
@@ -1555,20 +1554,6 @@ pub(crate) const GIT_KNOWN: &[&str] = &[
     "cherry",
 ];
 
-fn current_branch(cwd: &std::path::Path) -> Option<String> {
-    let out = Command::new("git")
-        .args(["symbolic-ref", "-q", "--short", "HEAD"])
-        .current_dir(cwd)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let name = String::from_utf8(out.stdout).ok()?.trim().to_string();
-    (!name.is_empty()).then_some(name)
-}
-
 fn git(e: &mut Engine, args: &[Word], detail: &str) {
     // global options
     let mut i = 0;
@@ -1707,6 +1692,19 @@ fn git(e: &mut Engine, args: &[Word], detail: &str) {
     match sub {
         "push" => git_push(e, rest, git_cwd.as_deref(), detail),
         "credential" => e.block(&format!("git credential helper access: {detail}")),
+        // adding or changing a remote in the same script would redirect a later push, which is
+        // judged from the configuration as it is now
+        "remote"
+            if rest
+                .iter()
+                .find(|w| !w.text.starts_with('-'))
+                .is_some_and(|w| !matches!(w.text.as_str(), "show" | "get-url")) =>
+        {
+            e.ask(
+                C::LocalCommands,
+                &format!("changes where pushes can go: {detail}"),
+            )
+        }
         "config" => {
             let read = has_flag(
                 rest,
@@ -1787,6 +1785,75 @@ const PUSH_FLAGS: &[&str] = &[
     "--ipv6",
 ];
 
+fn same_remote_url(a: &str, b: &str) -> bool {
+    let norm = |u: &str| {
+        let u = u.trim().trim_end_matches('/');
+        u.strip_suffix(".git").unwrap_or(u).to_string()
+    };
+    norm(a) == norm(b)
+}
+
+/// A push may only go to the workspace's own origin. A URL, another remote, a rewritten
+/// origin or a URL rewrite rule could send the work (or planted files) anywhere.
+fn push_remote(e: &mut Engine, remote: Option<&Word>, cwd: Option<&std::path::Path>, detail: &str) {
+    let unsure = |e: &mut Engine, why: &str| {
+        e.ask(
+            C::GitPushOwnBranch,
+            &format!("push destination is not the workspace origin ({why}): {detail}"),
+        )
+    };
+    if remote.is_some_and(|r| !r.is_literal()) {
+        return unsure(e, "remote not statically known");
+    }
+    let Some(config) = cwd.and_then(git_config) else {
+        return unsure(e, "git configuration unreadable");
+    };
+    if config.iter().any(|(k, _)| {
+        let k = k.to_ascii_lowercase();
+        k.starts_with("url.") && (k.ends_with(".insteadof") || k.ends_with(".pushinsteadof"))
+    }) {
+        return unsure(e, "url rewrite rules are configured");
+    }
+    let origin_url = config_value(&config, "remote.origin.url");
+    let trusted = match (e.ctx.origin_url.as_deref(), origin_url) {
+        (Some(known), Some(now)) if same_remote_url(known, now) => Some(now),
+        (Some(_), _) => None,
+        (None, now) => now,
+    };
+    let Some(trusted) = trusted else {
+        return unsure(e, "origin is missing or was changed");
+    };
+    let name = match remote {
+        Some(w) => w.text.clone(),
+        None => {
+            let branch = cwd.and_then(current_branch).unwrap_or_default();
+            config_value(&config, &format!("branch.{branch}.pushremote"))
+                .or(config_value(&config, "remote.pushdefault"))
+                .or(config_value(&config, &format!("branch.{branch}.remote")))
+                .unwrap_or("origin")
+                .to_string()
+        }
+    };
+    let configured = config.iter().any(|(k, _)| {
+        k.to_ascii_lowercase()
+            .starts_with(&format!("remote.{}.", name.to_ascii_lowercase()))
+    });
+    let destination = if configured {
+        config_value(&config, &format!("remote.{name}.pushurl"))
+            .or(config_value(&config, &format!("remote.{name}.url")))
+    } else {
+        Some(name.as_str())
+    };
+    match destination {
+        Some(url) if same_remote_url(url, trusted) => {}
+        _ if configured && !name.eq_ignore_ascii_case("origin") => {
+            unsure(e, &format!("remote {name} is not origin"))
+        }
+        _ if !configured => unsure(e, "a URL, path or unknown remote"),
+        _ => unsure(e, "origin has a different push URL"),
+    }
+}
+
 fn git_push(e: &mut Engine, rest: &[Word], cwd: Option<&std::path::Path>, detail: &str) {
     let mut positional: Vec<&Word> = Vec::new();
     let mut delete = false;
@@ -1831,6 +1898,7 @@ fn git_push(e: &mut Engine, rest: &[Word], cwd: Option<&std::path::Path>, detail
         positional.push(&rest[i]);
         i += 1;
     }
+    push_remote(e, positional.first().copied(), cwd, detail);
     if all {
         e.hard_block(
             C::PushProtectedOrMerge,
@@ -1958,29 +2026,6 @@ enum BarePush {
     To(String),
     Unsure(String),
     Protected(String),
-}
-
-/// Reads the repository's effective git configuration as lowercase-key (section.name) pairs.
-fn git_config(cwd: &std::path::Path) -> Option<Vec<(String, String)>> {
-    let out = Command::new("git")
-        .args(["config", "-z", "--list"])
-        .current_dir(cwd)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8(out.stdout).ok()?;
-    Some(
-        text.split('\0')
-            .filter(|entry| !entry.is_empty())
-            .map(|entry| match entry.split_once('\n') {
-                Some((k, v)) => (k.to_string(), v.to_string()),
-                None => (entry.to_string(), String::new()),
-            })
-            .collect(),
-    )
 }
 
 /// Where `git push` / `git push <remote>` without a refspec sends the current branch, judged
@@ -2448,6 +2493,7 @@ fn aws(e: &mut Engine, args: &[Word], detail: &str) {
             .to_string()
     });
     let mut is_prod = false;
+    let mut assumed_prod = false;
     if let Some(w) = profile {
         let name = profile_name.as_deref().unwrap_or("");
         if !w.is_literal() || name.is_empty() {
@@ -2460,8 +2506,19 @@ fn aws(e: &mut Engine, args: &[Word], detail: &str) {
             ));
             return;
         }
-        is_prod = e.ctx.profile.prod_aws_profiles.iter().any(|p| p == name)
-            || name.to_ascii_lowercase().contains("prod");
+        let listed = e.ctx.profile.prod_aws_profiles.iter().any(|p| p == name);
+        let guessed = looks_like_production(name);
+        is_prod = listed || guessed;
+        assumed_prod = !listed && guessed && e.ctx.profile.prod_aws_profiles.is_empty();
+    }
+    // a role named like production counts too, whatever profile signs the call
+    if !is_prod
+        && args
+            .iter()
+            .any(|a| a.text.contains("role/") && looks_like_production(&a.text))
+    {
+        is_prod = true;
+        assumed_prod = e.ctx.profile.prod_aws_profiles.is_empty();
     }
     let (service, op) = (
         positional.first().copied().unwrap_or(""),
@@ -2541,11 +2598,25 @@ fn aws(e: &mut Engine, args: &[Word], detail: &str) {
     } else if is_prod {
         e.hard_block(
             C::AwsWriteProd,
-            &format!("write against a production profile: {detail}"),
+            &if assumed_prod {
+                format!("write against a profile or role assumed production by its name: {detail}")
+            } else {
+                format!("write against a production profile: {detail}")
+            },
         );
     } else {
         e.push(C::AwsWriteNonprod, detail, Floor::None);
     }
+}
+
+/// Names that say production: `prod` anywhere (including `product`, which errs on the safe
+/// side), and `prd` or `live` as a word of its own.
+fn looks_like_production(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("prod")
+        || lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| matches!(w, "prd" | "live"))
 }
 
 fn aws_endpoint(e: &mut Engine, url: &str, detail: &str) {
