@@ -15,6 +15,7 @@ RowLayout {
     Item { Layout.fillWidth: true }
     QQC2.Button { text: "Cancel"; onClicked: row.rejected() }
     PrimaryButton {
+        objectName: row.objectName + "Accept"
         text: row.busy ? "Working..." : row.acceptText
         enabled: row.acceptEnabled && !row.busy
         fill: row.destructive ? "#DA4453" : Brand.signalOrange

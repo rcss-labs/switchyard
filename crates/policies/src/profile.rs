@@ -65,7 +65,10 @@ pub fn balanced_profile() -> PolicyProfile {
         network_allowlist: [
             "github.com",
             "api.github.com",
-            "*.githubusercontent.com",
+            // raw files and release assets only; user content hosts (gist, avatars, user-images)
+            // would be an upload target for anyone
+            "raw.githubusercontent.com",
+            "objects.githubusercontent.com",
             "registry.npmjs.org",
             "pypi.org",
             "files.pythonhosted.org",
@@ -83,6 +86,7 @@ pub fn balanced_profile() -> PolicyProfile {
         prod_aws_profiles: Vec::new(),
         credential_bindings: Vec::new(),
         mcp_allowlist: Vec::new(),
+        aws_regions: Vec::new(),
     }
 }
 

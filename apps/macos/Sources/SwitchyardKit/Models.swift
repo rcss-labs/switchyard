@@ -360,19 +360,21 @@ public struct Approval: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var decidedAt: Date?
     /// Other gated parts of the same command. Allow covers all of them.
     public var also: [AlsoGated] = []
+    /// What approving really opens, in words for the owner (network approvals).
+    public var warning: String?
     public var isPending: Bool { decision == nil }
 
     public init(id: String, sessionId: String, capability: Capability, detail: String, requestedAt: Date = Date(),
                 decision: ApprovalDecision? = nil, answeredFrom: AnsweredFrom? = nil, note: String? = nil,
-                decidedAt: Date? = nil, also: [AlsoGated] = []) {
-        self.also = also
+                decidedAt: Date? = nil, also: [AlsoGated] = [], warning: String? = nil) {
+        self.also = also; self.warning = warning
         self.id = id; self.sessionId = sessionId; self.capability = capability; self.detail = detail
         self.requestedAt = requestedAt; self.decision = decision; self.answeredFrom = answeredFrom
         self.note = note; self.decidedAt = decidedAt
     }
     enum CodingKeys: String, CodingKey {
         case id, sessionId = "session_id", capability, detail, requestedAt = "requested_at", decision
-        case answeredFrom = "answered_from", note, decidedAt = "decided_at", also
+        case answeredFrom = "answered_from", note, decidedAt = "decided_at", also, warning
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -385,6 +387,7 @@ public struct Approval: Codable, Sendable, Equatable, Hashable, Identifiable {
         answeredFrom = try c.decodeIfPresent(AnsweredFrom.self, forKey: .answeredFrom)
         note = try c.decodeIfPresent(String.self, forKey: .note)
         decidedAt = try c.decodeIfPresent(Date.self, forKey: .decidedAt)
+        warning = (try? c.decodeIfPresent(String.self, forKey: .warning)) ?? nil
         also = ((try? c.decodeIfPresent([LossyAlso].self, forKey: .also)) ?? nil)?.compactMap(\.value) ?? []
     }
 }

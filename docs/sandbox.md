@@ -180,3 +180,46 @@ What would actually stop it, none of which Switchyard can do from the hook:
   sandbox, per-session helper with a branch-scoped token).
 - A pre-push hook installed by the owner outside the workspace (`core.hooksPath` set by Core, not
   writable by the sandbox) that refuses protected branches. Not built.
+
+## Network hosts that are open
+
+The sandbox allows only `profile.network_allowlist` plus, for a profile with AWS credential
+bindings, `sts.amazonaws.com`, `iam.amazonaws.com` and `*.<region>.amazonaws.com` for each region in
+`profile.aws_regions`. Bindings carry no region, so the regions come from the profile; with none, only
+the two global endpoints open and regional AWS calls fail until regions are listed (the safe default).
+`*.amazonaws.com` is never opened: it covers every account's S3 buckets, API Gateway and EC2 hosts.
+
+Open by default (the balanced profile): `github.com`, `api.github.com`, `raw.githubusercontent.com`,
+`objects.githubusercontent.com` (not `*.githubusercontent.com`, which includes gist and user-uploaded
+content), the npm, PyPI, crates.io and Go proxy hosts. These stay open and are exfiltration channels
+by nature: a script can put data in a GitHub API call with the agent's credentials, in a package-
+registry URL path, or in a request to a regional AWS host it has bindings for. Host scope is all the
+sandbox can enforce.
+
+## Another repository inside the workspace
+
+Git picks the nearest directory that has `.git`, or that itself holds `HEAD`, `objects` and `refs`
+(a bare repository). The hook treats such a directory as a different repository, guards its files like
+`.git`, and allows a push only when git's directory belongs to the workspace's own checkout. A push
+also asks if an earlier command in the same line could have created, cloned, copied, linked or
+unpacked a repository (`git init/clone/worktree/submodule`, `cp`, `mv`, `ln`, `tar`, `curl`...) and
+git would run anywhere but the workspace root. A script can still do any of this out of sight.
+
+## Pinned Claude settings (and what cannot be pinned)
+
+`--settings` outranks a repository's `.claude/settings*.json` for single values and ranks below
+managed settings; lists and objects merge across files (official docs). The generated file pins:
+`disableAllHooks: false` (live: a repository's `true` switched our hook off until pinned),
+`defaultMode`, `disableBypassPermissionsMode`, `disableAutoMode`, `enableAllProjectMcpServers`,
+`sandbox.enabled/failIfUnavailable/allowUnsandboxedCommands/autoAllowBashIfSandboxed/
+enableWeakerNestedSandbox`, and `statusLine`, `fileSuggestion`, `otelHeadersHelper` set to a no-op
+command (they run a command from any file). This replaces the owner's own status line for the session.
+
+Cannot be pinned (`UNPINNABLE_CLAUDE_KEYS`): `hooks` (a repository's hooks run too), `permissions.allow`
+and `additionalDirectories`, `sandbox.excludedCommands`, `sandbox.network.allowedDomains` and
+`allowUnixSockets`, `sandbox.filesystem.allowRead/allowWrite`, `enabledMcpjsonServers`, `enabledPlugins`,
+`extraKnownMarketplaces`, `env`; `apiKeyHelper`, `awsAuthRefresh` and `awsCredentialExport` run a command
+from any file but a no-op would break the owner's login; `sandbox.network.strictAllowlist` is read only
+from user or managed settings, so `--settings` may not set it. The docs say project `allow` rules wait
+for workspace trust while `deny` and `ask` apply at once; an untrusted folder in a test may therefore
+hide a weakness that a trusted one has (unproven for the sandbox keys).

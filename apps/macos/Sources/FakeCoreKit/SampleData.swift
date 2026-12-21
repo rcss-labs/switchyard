@@ -18,7 +18,7 @@ public let balancedProfile: PolicyProfile = {
 
 extension FakeCoreState {
     /// Sample workspace used by the FakeCore executable, the screenshots and the tests.
-    public static func sample(now: Date = Date(), connectors: Bool = true, extensions: Bool = true, knownGaps: Bool = true) -> FakeCoreState {
+    public static func sample(now: Date = Date(), connectors: Bool = true, extensions: Bool = true, knownGaps: Bool = true, warnedApproval: Bool = false) -> FakeCoreState {
         func ago(_ m: Double) -> Date { now.addingTimeInterval(-m * 60) }
         func usage(_ i: UInt64, _ o: UInt64, _ c: Double) -> TokenUsage {
             var u = TokenUsage(); u.inputTokens = i; u.outputTokens = o; u.cacheReadTokens = i * 4; u.estimatedCostUsd = c; return u
@@ -52,12 +52,14 @@ extension FakeCoreState {
                     outsidePolicy: ["Hook PreToolUse: ./scripts/audit.sh", "Hook SessionStart: make bootstrap", "MCP server: internal-search (npx internal-search-mcp)"],
                     needsProjectConsent: true),
         ]
-        let approvals = [
+        let approvals: [Approval] = [
             Approval(id: "a1", sessionId: "s1", capability: .awsWriteNonprod, detail: "aws docdb create-db-cluster --profile dev --region eu-west-1", requestedAt: ago(2),
                      also: [AlsoGated(capability: .networkOutsideAllowlist, detail: "curl https://example.com/seed.json"), AlsoGated(capability: .filesOutsideWorkspace, detail: "Write /tmp/docdb-seed.json")]),
+            Approval(id: "a3", sessionId: "s3", capability: .networkOutsideAllowlist, detail: "curl https://registry.example.org/index.json", requestedAt: ago(1),
+                     warning: "Approving opens registry.example.org to everything this agent runs, scripts included, until it finishes. The agent restarts with its conversation, and the dialog now on screen is not answered."),
             Approval(id: "a0", sessionId: "s1", capability: .filesOutsideWorkspace, detail: "Read /Users/me/.aws/config", requestedAt: ago(40),
                      decision: .once, answeredFrom: .terminal, decidedAt: ago(39)),
-        ]
+        ].filter { warnedApproval || $0.id != "a3" }
         let inbox = [
             SourceItem(id: "i1", source: .jira, externalId: "DO-4631", url: "https://acme.atlassian.net/browse/DO-4631", title: "Move dev Mongo to DocumentDB", body: "Dev uses a self-hosted Mongo on EC2. Replace it with DocumentDB.\n\nAcceptance: dev reads from DocumentDB; prod untouched.", status: "In Progress", seen: true, sessionId: "s1", updatedAt: ago(90)),
             SourceItem(id: "i2", source: .jira, externalId: "DO-4702", url: "https://acme.atlassian.net/browse/DO-4702", title: "Rotate Jenkins agent certificates", body: "Agent images embed the CA bundle. Rebuild with the new certificates.", status: "In Progress", seen: true, sessionId: "s2", updatedAt: ago(40)),

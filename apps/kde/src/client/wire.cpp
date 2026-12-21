@@ -230,6 +230,7 @@ std::optional<Approval> Approval::fromJson(const QJsonObject &o)
     a.decision = fromWire<ApprovalDecision>(str(o, "decision"));
     a.answeredFrom = fromWire<AnsweredFrom>(str(o, "answered_from"));
     a.note = str(o, "note");
+    a.warning = str(o, "warning");
     a.decidedAt = parseTime(o.value("decided_at"));
     return a;
 }
@@ -246,6 +247,7 @@ QJsonObject Approval::toJson() const
     if (answeredFrom) o.insert("answered_from", toWire(*answeredFrom));
     putIf(o, "note", note);
     putTime(o, "decided_at", decidedAt);
+    putIf(o, "warning", warning);
     return o;
 }
 

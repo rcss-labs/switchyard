@@ -60,7 +60,9 @@ struct AppRun {
 QByteArray tmux(const QStringList &args)
 {
     QProcess p;
-    p.start("tmux", QStringList{"-L", qEnvironmentVariable("SWITCHYARD_TMUX_SERVER")} + args);
+    p.setProcessChannelMode(QProcess::MergedChannels);
+    // Core keeps its tmux server on a socket inside its data dir.
+    p.start("tmux", QStringList{"-S", qEnvironmentVariable("SWITCHYARD_DATA_DIR") + "/tmux/server.sock"} + args);
     p.waitForFinished(5000);
     return p.readAllStandardOutput();
 }
@@ -73,7 +75,7 @@ private slots:
     void createApproveDiffQuitReopen()
     {
         const QString socket = qEnvironmentVariable("SWITCHYARD_SOCKET");
-        if (socket.isEmpty() || qEnvironmentVariable("SWITCHYARD_TMUX_SERVER").isEmpty()) QSKIP("run scripts/e2e-core.sh");
+        if (socket.isEmpty() || qEnvironmentVariable("SWITCHYARD_DATA_DIR").isEmpty()) QSKIP("run scripts/e2e-core.sh");
         const QString ini = m_dir.filePath("view-state.ini");
         QString id, path, target;
         {
@@ -99,7 +101,8 @@ private slots:
             target = run.controller.selectedAgent().value("tmuxTarget").toString();
             QVERIFY(!target.isEmpty());
             QVERIFY(QTest::qWaitFor([&] { return run.window->terminalHost()->hasTerminal(id); }, 15000));
-            QVERIFY(QTest::qWaitFor([&] { return tmux({"capture-pane", "-p", "-t", "=" + target + ":"}).contains("fake agent ready"); }, 15000));
+            QVERIFY2(QTest::qWaitFor([&] { return tmux({"capture-pane", "-p", "-t", "=" + target + ":"}).contains("fake agent ready"); }, 15000),
+                     qPrintable("state=" + run.controller.selectedAgent().value("state").toString() + " reason=" + run.controller.selectedAgent().value("failureReason").toString() + " target=" + target + " sessions=" + tmux({"list-sessions"}) + " pane=" + tmux({"capture-pane", "-p", "-t", "=" + target + ":"})));
 
             // A gated command asks; approve it from the app.
             tmux({"send-keys", "-t", "=" + target + ":", "-l", "run curl https://e2e.example/x"});
@@ -111,10 +114,25 @@ private slots:
                 if (!list.isEmpty()) approvalId = list.first().toObject().value("id").toString();
             });
             QVERIFY(QTest::qWaitFor([&] { return !approvalId.isEmpty(); }, 5000));
+            // Approving a network host carries a warning, shown in full next to the buttons.
+            const QString warning = run.controller.selectedAgent().value("firstApprovalWarning").toString();
+            QVERIFY2(!warning.isEmpty(), "Core sent no warning for a network approval");
+            QVERIFY2(QTest::qWaitFor([&] { return run.sceneShows(warning); }, 5000), "the warning is not on screen");
+            const int pidBefore = run.window->terminalHost()->processId(id);
             auto decided = js.evaluate("(function(ok, r, m) { out.decided = ok; out.decideMessage = m })");
             run.controller.decideApproval(approvalId, "once", "", decided);
-            QVERIFY2(QTest::qWaitFor([&] { return js.globalObject().property("out").property("decided").toBool(); }, 5000),
+            QVERIFY2(QTest::qWaitFor([&] { return js.globalObject().property("out").property("decided").toBool(); }, 15000),
                      qPrintable(js.globalObject().property("out").property("decideMessage").toString()));
+            // Core restarts the agent with its conversation: the old tmux session ends, and the terminal view must attach
+            // to the new one by itself. The agent then types the nudge, and retries the call.
+            QVERIFY2(QTest::qWaitFor([&] { return tmux({"capture-pane", "-p", "-t", "=" + target + ":"}).contains("Retry the same call"); }, 30000), "the agent was not restarted");
+            QVERIFY2(QTest::qWaitFor([&] {
+                auto *host = run.window->terminalHost();
+                return host->hasTerminal(id) && host->processId(id) > 0 && host->processId(id) != pidBefore && host->isProcessAlive(id);
+            }, 30000), "the terminal did not re-attach to the restarted agent");
+            QTest::qWait(2500); // the nudge is submitted after a short pause
+            tmux({"send-keys", "-t", "=" + target + ":", "-l", "run curl https://e2e.example/x"});
+            tmux({"send-keys", "-t", "=" + target + ":", "Enter"});
             QVERIFY(QTest::qWaitFor([&] { return tmux({"capture-pane", "-p", "-t", "=" + target + ":"}).contains("ran: curl https://e2e.example/x"); }, 15000));
             QVERIFY(QTest::qWaitFor([&] { return run.controller.selectedAgent().value("pendingApprovalCount").toInt() == 0; }, 5000));
 
@@ -167,6 +185,13 @@ private slots:
             QVERIFY2(!reason.isEmpty(), "a failed session has no failure_reason");
             qInfo() << "failure_reason:" << reason;
             QVERIFY(QTest::qWaitFor([&] { return again.sceneShows(reason); }, 5000));
+            // An agent that never started can be discarded, also a worktree one: use the button the app offers.
+            auto *button = [&]() -> QQuickItem * { for (auto *i : visualItems(again.window->quickWidget()->rootObject())) if (i->objectName() == "failureDiscard") return i; return nullptr; }();
+            QVERIFY(button && button->isVisible());
+            std::optional<RpcResult> discarded;
+            again.controller.callRpc("sessions.discard", {{"id", badId}}, [&](const RpcResult &r) { discarded = r; });
+            QVERIFY(QTest::qWaitFor([&] { return discarded.has_value(); }, 5000));
+            QVERIFY2(discarded->ok, qPrintable(discarded->errorMessage));
         }
     }
 };

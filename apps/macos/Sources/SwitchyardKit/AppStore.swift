@@ -367,7 +367,30 @@ public final class AppStore {
         if let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i] = s } else { sessions.append(s) }
     }
     private func upsert(_ a: Approval) {
-        if let i = approvals.firstIndex(where: { $0.id == a.id }) { approvals[i] = a } else { approvals.append(a) }
+        var restartsAgent = false
+        if let i = approvals.firstIndex(where: { $0.id == a.id }) {
+            // A warned approval that goes from pending to approved restarts the agent in a new session.
+            restartsAgent = approvals[i].isPending && a.warning != nil && a.decision.map { $0 != .deny } == true
+            approvals[i] = a
+        } else { approvals.append(a) }
+        if restartsAgent { onAgentRestart?(a.sessionId) }
+    }
+
+    /// Called when approving replaces an agent's tmux session with a restarted one, so terminals attach again.
+    public var onAgentRestart: ((String) -> Void)?
+
+    /// Answers the first pending approval of an agent from a notification button. An approval with a
+    /// warning is never approved from a notification, which cannot show the warning: the app opens
+    /// on it instead. Returns whether the approval was answered.
+    @discardableResult
+    public func answerFromNotification(sessionId: String, decision: ApprovalDecision) async -> Bool {
+        guard let approval = pendingApprovals(for: sessionId).first else { return false }
+        if approval.warning != nil && decision != .deny {
+            open(agent: sessionId, tab: .approvals)
+            return false
+        }
+        await self.decide(approvalId: approval.id, decision: decision)
+        return true
     }
 
     // MARK: Navigation

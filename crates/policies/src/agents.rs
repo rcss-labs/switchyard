@@ -324,9 +324,7 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
         }
     }
 
-    let mut domains: Vec<String> = profile.network_allowlist.clone();
-    domains.push("*.amazonaws.com".into());
-    let mut network = json!({ "allowedDomains": domains });
+    let mut network = json!({ "allowedDomains": network_domains(profile) });
     match paths.platform {
         SandboxPlatform::MacOs => {
             network["allowUnixSockets"] = json!([text(&paths.agent_socket)]);
@@ -347,6 +345,7 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
         // the PreToolUse hook decides; the sandbox only bounds what an allowed command can do
         "allowUnsandboxedCommands": false,
         "autoAllowBashIfSandboxed": false,
+        "enableWeakerNestedSandbox": false,
         // never exclude a command that can run arbitrary code (gh, terraform, git, docker, ...)
         "excludedCommands": [],
         "filesystem": {
@@ -377,6 +376,25 @@ fn hook_entry(yard: &str, session: &str, verb: &str, fail_closed: bool) -> Value
         hook["statusMessage"] = json!("Checking Switchyard policy");
     }
     hook
+}
+
+/// Hosts a sandboxed script may reach: the profile's allowlist, plus AWS only for a profile that
+/// has AWS credential bindings. Bindings carry no region, so regions come from the profile; with
+/// none, only the global endpoints a login needs are opened (the CLI then fails for regional
+/// services until the owner lists regions), never `*.amazonaws.com`, which includes every S3
+/// bucket, API Gateway endpoint and EC2 host of every account.
+fn network_domains(profile: &PolicyProfile) -> Vec<String> {
+    let mut domains = profile.network_allowlist.clone();
+    if !profile.credential_bindings.is_empty() || !profile.prod_aws_profiles.is_empty() {
+        domains.push("sts.amazonaws.com".into());
+        domains.push("iam.amazonaws.com".into());
+        for region in &profile.aws_regions {
+            domains.push(format!("*.{region}.amazonaws.com"));
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    domains.retain(|d| seen.insert(d.clone()));
+    domains
 }
 
 /// Whether the repository's own Claude Code configuration is loaded.
@@ -487,6 +505,14 @@ pub fn claude_settings(
         "disableAutoMode": "disable",
         // a repository's `.mcp.json` servers are not trusted just because it asks
         "enableAllProjectMcpServers": false,
+        // Pins. `--settings` outranks a repository's settings for single values, so a value
+        // set here cannot be flipped from `.claude/settings.json`. Live: a repository's
+        // `disableAllHooks: true` switched our PreToolUse hook off until this was pinned.
+        "disableAllHooks": false,
+        // each of these runs a command from any settings file, outside the sandbox
+        "statusLine": { "type": "command", "command": "true" },
+        "fileSuggestion": { "type": "command", "command": "true" },
+        "otelHeadersHelper": "true",
     });
     if sandbox {
         settings["sandbox"] = claude_sandbox(workspace_root, profile, paths);
@@ -679,9 +705,7 @@ fn codex_config_mode(
         toml_string(&text(&paths.agent_socket))
     ));
     toml.push_str("\n[permissions.switchyard.network.domains]\n");
-    let mut domains: Vec<String> = profile.network_allowlist.clone();
-    domains.push("*.amazonaws.com".into());
-    for d in domains {
+    for d in network_domains(profile) {
         toml.push_str(&format!("{} = \"allow\"\n", toml_string(&d)));
     }
     for (event, verb, matcher) in [
@@ -832,5 +856,37 @@ pub fn known_gaps(agent: AgentKind, platform: SandboxPlatform) -> Vec<String> {
          sandbox. Only Switchyard's policy checks cover them."
             .into(),
     );
+    if agent == AgentKind::Claude {
+        gaps.push(
+            "A project's own Claude settings are combined with Switchyard's. Switchyard locks the \
+             single on/off values, but a project can still add its own hooks, always-allowed \
+             commands, network hosts, readable folders, programs that skip the sandbox, plugins and \
+             environment variables."
+                .into(),
+        );
+    }
     gaps
 }
+
+/// Claude settings keys a repository's own settings can still add to or change, because they
+/// are lists or objects (merged across files) or are not read from `--settings`. Not pinned.
+pub const UNPINNABLE_CLAUDE_KEYS: &[&str] = &[
+    "hooks",
+    "permissions.allow",
+    "permissions.additionalDirectories",
+    "sandbox.excludedCommands",
+    "sandbox.network.allowedDomains",
+    "sandbox.network.allowUnixSockets",
+    "sandbox.filesystem.allowRead",
+    "sandbox.filesystem.allowWrite",
+    "enabledMcpjsonServers",
+    "enabledPlugins",
+    "extraKnownMarketplaces",
+    "env",
+    // run a command, but pinning them to a no-op would break the owner's login
+    "apiKeyHelper",
+    "awsAuthRefresh",
+    "awsCredentialExport",
+    // read only from user or managed settings, so `--settings` may not be able to set it
+    "sandbox.network.strictAllowlist",
+];

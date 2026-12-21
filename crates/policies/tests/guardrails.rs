@@ -7,7 +7,7 @@ use std::process::Command;
 
 use serde_json::{json, Value};
 use switchyard_policies::*;
-use switchyard_proto::model::{Capability as C, RuleMode as M};
+use switchyard_proto::model::{AgentKind, Capability as C, PolicyProfile, RuleMode as M};
 use switchyard_proto::rpc::HookCheck;
 use tempfile::TempDir;
 
@@ -2887,4 +2887,235 @@ fn ordinary_build_scripts_do_not_ask() {
         assert_eq!(m, M::Ask, "`{cmd}` ({r})");
     }
     expect(&f, "echo $AWS_SECRET_ACCESS_KEY", M::Block);
+}
+
+// ---------- third review: other repositories inside the workspace ----------
+
+fn init_bare(f: &Fixture, name: &str) {
+    git(&f.ws, &["init", "-q", "--bare", name]);
+}
+
+#[test]
+fn a_bare_repository_inside_the_workspace_is_another_repository() {
+    let f = fixture();
+    init_bare(&f, "sub.git");
+    for cmd in [
+        "git -C sub.git push origin feat-x",
+        "git -C sub.git push origin DO-1-feature",
+        "cd sub.git && git push origin feat-x",
+        "cd sub.git && git push origin DO-1-feature",
+        "cd sub.git; git push",
+        "git --git-dir=sub.git push origin DO-1-feature",
+        "GIT_DIR=sub.git git push origin DO-1-feature",
+    ] {
+        let (m, _, r) = bash(&f, cmd);
+        assert_eq!(m, M::Ask, "`{cmd}` ({r})");
+    }
+    // a bare push judges the other repository's branch (here master, protected: a block)
+    let (m, _, r) = bash(&f, "git -C sub.git push");
+    assert_ne!(m, M::Allow, "{r}");
+    // its files are guarded like .git
+    for (tool, input) in [
+        (
+            "Write",
+            json!({"file_path": "sub.git/config", "content": "x"}),
+        ),
+        (
+            "Write",
+            json!({"file_path": "sub.git/hooks/pre-push", "content": "x"}),
+        ),
+        (
+            "Edit",
+            json!({"file_path": "sub.git/HEAD", "old_string": "a", "new_string": "b"}),
+        ),
+    ] {
+        let (m, _, r) = verdict(&f, tool, input.clone());
+        assert_ne!(m, M::Allow, "{tool} {input} ({r})");
+    }
+    for cmd in [
+        "echo x > sub.git/config",
+        "echo x >> sub.git/hooks/pre-push",
+        "cp x sub.git/config",
+    ] {
+        let (m, _, r) = bash(&f, cmd);
+        assert_ne!(m, M::Allow, "`{cmd}` ({r})");
+    }
+    // an ordinary directory is not a repository
+    std::fs::create_dir_all(f.ws.join("plain")).unwrap();
+    expect(&f, "cd plain && git push origin DO-1-feature", M::Allow);
+}
+
+#[test]
+fn a_directory_that_becomes_a_repository_in_the_same_command_asks() {
+    let f = fixture();
+    std::fs::create_dir_all(f.ws.join("sub")).unwrap();
+    for cmd in [
+        "git init --bare sub.git && git -C sub.git push origin feat-x",
+        "git init sub2 && cd sub2 && git push origin DO-1-feature",
+        "git clone https://github.com/a/b sub3 && cd sub3 && git push origin DO-1-feature",
+        "git worktree add wt && cd wt && git push origin DO-1-feature",
+        "git submodule add https://github.com/a/b sm && cd sm && git push origin DO-1-feature",
+        "cp -r ../other sub4 && cd sub4 && git push origin DO-1-feature",
+        "ln -s /tmp/elsewhere link2 && git -C link2 push origin DO-1-feature",
+        "tar xf x.tar && cd sub && git push origin DO-1-feature",
+        "mv ../other/.git sub/.git && cd sub && git push origin DO-1-feature",
+        "bash -c 'git init sub5; cd sub5; git push origin DO-1-feature'",
+    ] {
+        let (m, _, r) = bash(&f, cmd);
+        assert_eq!(m, M::Ask, "`{cmd}` ({r})");
+    }
+    // from the checkout itself nothing changes
+    expect(
+        &f,
+        "git init sub6 && git push origin DO-1-feature",
+        M::Allow,
+    );
+}
+
+#[test]
+fn a_linked_worktree_or_submodule_is_not_the_workspaces_checkout() {
+    let f = fixture();
+    git(&f.ws, &["worktree", "add", "-q", "wtdir", "-b", "other"]);
+    for cmd in [
+        "git -C wtdir push origin other",
+        "cd wtdir && git push origin DO-1-feature",
+    ] {
+        let (m, _, r) = bash(&f, cmd);
+        assert_ne!(m, M::Allow, "`{cmd}` ({r})");
+    }
+}
+
+// ---------- third review: which hosts the sandbox opens ----------
+
+fn allowed_domains(settings: &Value) -> Vec<String> {
+    settings["sandbox"]["network"]["allowedDomains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect()
+}
+
+fn claude_domains(profile: &PolicyProfile) -> Vec<String> {
+    allowed_domains(&claude_settings(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        profile,
+        &sandbox_paths(SandboxPlatform::MacOs),
+        true,
+    ))
+}
+
+fn codex_domains(profile: &PolicyProfile) -> String {
+    let launch = codex_config(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        profile,
+        Path::new("/Users/u"),
+        &sandbox_paths(SandboxPlatform::MacOs),
+    );
+    launch.config_toml
+}
+
+#[test]
+fn aws_hosts_are_opened_only_for_profiles_with_aws_bindings_and_only_for_their_regions() {
+    let none = balanced_profile();
+    assert!(!claude_domains(&none)
+        .iter()
+        .any(|d| d.contains("amazonaws")));
+    assert!(!codex_domains(&none).contains("amazonaws"));
+
+    let mut with = balanced_profile();
+    with.credential_bindings = vec!["dev".into()];
+    with.aws_regions = vec!["eu-west-1".into(), "us-east-1".into()];
+    let domains = claude_domains(&with);
+    assert!(
+        domains.contains(&"*.eu-west-1.amazonaws.com".to_string()),
+        "{domains:?}"
+    );
+    assert!(domains.contains(&"*.us-east-1.amazonaws.com".to_string()));
+    assert!(domains.contains(&"sts.amazonaws.com".to_string()));
+    assert!(!domains.contains(&"*.amazonaws.com".to_string()));
+    assert!(!domains.iter().any(|d| d.contains("eu-central-1")));
+    let toml = codex_domains(&with);
+    assert!(toml.contains("*.eu-west-1.amazonaws.com") && !toml.contains("\"*.amazonaws.com\""));
+
+    // bindings but no region: only the global endpoints, never the wildcard
+    let mut no_region = balanced_profile();
+    no_region.credential_bindings = vec!["dev".into()];
+    let domains = claude_domains(&no_region);
+    assert!(domains.contains(&"sts.amazonaws.com".to_string()));
+    assert!(
+        !domains
+            .iter()
+            .any(|d| d == "*.amazonaws.com" || d.starts_with("*.") && d.contains("amazonaws")),
+        "{domains:?}"
+    );
+}
+
+#[test]
+fn the_default_allowlist_has_no_user_content_wildcards() {
+    let profile = balanced_profile();
+    assert!(!profile
+        .network_allowlist
+        .iter()
+        .any(|d| d == "*.githubusercontent.com"));
+    for host in ["raw.githubusercontent.com", "objects.githubusercontent.com"] {
+        assert!(
+            profile.network_allowlist.iter().any(|d| d == host),
+            "{host}"
+        );
+    }
+    // no wildcard of any kind stays in the defaults
+    assert!(
+        !profile
+            .network_allowlist
+            .iter()
+            .any(|d| d.starts_with("*.")),
+        "{:?}",
+        profile.network_allowlist
+    );
+}
+
+// ---------- third review: keys a repository's own settings could use ----------
+
+#[test]
+fn claude_settings_pin_every_scalar_a_repository_could_flip() {
+    let s = claude_settings(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        &sandbox_paths(SandboxPlatform::MacOs),
+        true,
+    );
+    // live: a repository's disableAllHooks:true switched our hook off until this was pinned
+    assert_eq!(s["disableAllHooks"], false);
+    assert_eq!(s["enableAllProjectMcpServers"], false);
+    assert_eq!(s["permissions"]["defaultMode"], "default");
+    assert_eq!(s["permissions"]["disableBypassPermissionsMode"], "disable");
+    assert_eq!(s["sandbox"]["enabled"], true);
+    assert_eq!(s["sandbox"]["failIfUnavailable"], true);
+    assert_eq!(s["sandbox"]["allowUnsandboxedCommands"], false);
+    assert_eq!(s["sandbox"]["autoAllowBashIfSandboxed"], false);
+    assert_eq!(s["sandbox"]["enableWeakerNestedSandbox"], false);
+    // keys that run a command from any settings file are pinned to a no-op
+    for key in ["statusLine", "fileSuggestion"] {
+        assert_eq!(s[key]["command"], "true", "{key}");
+    }
+    assert_eq!(s["otelHeadersHelper"], "true");
+    // what cannot be pinned is listed for the owner
+    for key in [
+        "hooks",
+        "permissions.allow",
+        "sandbox.excludedCommands",
+        "env",
+        "enabledPlugins",
+    ] {
+        assert!(UNPINNABLE_CLAUDE_KEYS.contains(&key), "{key}");
+    }
+    let gaps = known_gaps(AgentKind::Claude, SandboxPlatform::MacOs).join(" ");
+    assert!(gaps.contains("project's own Claude settings"), "{gaps}");
 }

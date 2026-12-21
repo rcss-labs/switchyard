@@ -84,6 +84,39 @@ private slots:
         QCOMPARE(env.controller.selectedAgentId(), QString());
     }
 
+    void anApprovalWarningReachesTheAgentMapAndAnApprovedWarningExpectsARestart()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        Approval a;
+        a.id = "ap10"; a.sessionId = "s3"; a.capability = Capability::NetworkOutsideAllowlist; a.detail = "curl https://e2e.example/x";
+        a.warning = "Opens e2e.example to everything the agent runs. The agent restarts.";
+        a.requestedAt = QDateTime::currentDateTimeUtc();
+        env.daemon.addApproval(a);
+        env.controller.selectAgent("s3");
+        QVERIFY(QTest::qWaitFor([&] { return !env.controller.selectedAgent().value("firstApprovalWarning").toString().isEmpty(); }));
+        QCOMPARE(env.controller.selectedAgent().value("firstApprovalWarning").toString(), a.warning);
+        QCOMPARE(env.controller.approvalWarning("ap10"), a.warning);
+        QCOMPARE(env.controller.approvalWarning("ap1"), QString()); // a plain approval has none
+        QVERIFY(!env.controller.restartExpected("s3"));
+        env.controller.decideApproval("ap10", "once", "");
+        QVERIFY(env.controller.restartExpected("s3")); // the agent is about to be replaced
+    }
+
+    void denyingAWarnedApprovalExpectsNoRestart()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        Approval a;
+        a.id = "ap11"; a.sessionId = "s3"; a.capability = Capability::NetworkOutsideAllowlist; a.detail = "curl https://e2e.example/x";
+        a.warning = "Opens e2e.example."; a.requestedAt = QDateTime::currentDateTimeUtc();
+        env.daemon.addApproval(a);
+        QVERIFY(QTest::qWaitFor([&] { return !env.controller.approvalWarning("ap11").isEmpty(); }));
+        env.controller.decideApproval("ap11", "deny", "");
+        QTest::qWait(300);
+        QVERIFY(!env.controller.restartExpected("s3"));
+    }
+
     void approvalRequestsRaiseANotificationAndMoveTheAgentToWaiting()
     {
         Env env;

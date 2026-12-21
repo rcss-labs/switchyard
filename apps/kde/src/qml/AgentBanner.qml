@@ -23,8 +23,12 @@ Rectangle {
         return ""
     }
     visible: kind !== ""
-    Layout.preferredHeight: visible ? Kirigami.Units.gridUnit * 2.6 : 0
-    implicitHeight: visible ? Kirigami.Units.gridUnit * 2.6 : 0
+    readonly property real rowHeight: Kirigami.Units.gridUnit * 2.6
+    // What approving really opens, in full, under the buttons it belongs to.
+    readonly property string warning: kind === "approval" && agent && agent.firstApprovalWarning ? agent.firstApprovalWarning : ""
+    readonly property real warningHeight: warning !== "" ? warningText.implicitHeight + Kirigami.Units.largeSpacing : 0
+    Layout.preferredHeight: visible ? rowHeight + warningHeight : 0
+    implicitHeight: visible ? rowHeight + warningHeight : 0
     // Tinted background with a coloured accent bar. Orange is kept for the one primary button.
     readonly property color accent: kind === "approval" ? Brand.signalOrange
          : kind === "failed" || kind === "credentials" || kind === "consent" ? Kirigami.Theme.negativeTextColor
@@ -43,8 +47,21 @@ Rectangle {
         })
     }
 
+    QQC2.Label {
+        id: warningText
+        objectName: "approvalWarning"
+        visible: banner.warning !== ""
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: Kirigami.Units.largeSpacing + Kirigami.Units.smallSpacing; rightMargin: Kirigami.Units.largeSpacing; bottomMargin: Kirigami.Units.smallSpacing }
+        text: banner.warning
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        font.bold: true
+        color: banner.ink
+    }
+
     RowLayout {
-        anchors.fill: parent
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        height: banner.rowHeight
         anchors.leftMargin: Kirigami.Units.largeSpacing
         anchors.rightMargin: Kirigami.Units.largeSpacing
         spacing: Kirigami.Units.largeSpacing

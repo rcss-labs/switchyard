@@ -44,6 +44,7 @@ Item {
                 required property string note
                 required property bool pending
                 required property var also
+                required property string warning
                 width: ListView.view.width - Kirigami.Units.largeSpacing * 2
                 x: Kirigami.Units.largeSpacing
                 implicitHeight: col.implicitHeight + Kirigami.Units.largeSpacing * 2
@@ -82,6 +83,15 @@ Item {
                                 QQC2.Label { text: modelData.detail; font.family: "monospace"; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
                             }
                         }
+                    }
+                    QQC2.Label {
+                        objectName: "approvalCardWarning"
+                        visible: card.pending && card.warning !== ""
+                        Layout.fillWidth: true
+                        text: card.warning
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.bold: true
                     }
                     QQC2.Label { visible: card.note !== ""; text: "Note: " + card.note; opacity: 0.8; Layout.fillWidth: true; wrapMode: Text.Wrap }
                     RowLayout {

@@ -42,6 +42,7 @@ pub fn balanced() -> PolicyProfile {
         prod_aws_profiles: vec!["prod".into()],
         credential_bindings: vec!["aws-agent-readonly".into()],
         mcp_allowlist: vec![],
+        aws_regions: vec![],
     }
 }
 

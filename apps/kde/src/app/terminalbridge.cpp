@@ -1,5 +1,7 @@
 #include "terminalbridge.h"
 
+#include <QTimer>
+
 TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QObject *parent)
     : QObject(parent), m_controller(controller), m_host(host)
 {
@@ -13,9 +15,28 @@ TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QO
         if (m_controller->connectionState() == QLatin1String("connected") && !m_error.isEmpty()) retry();
     });
     connect(host, &TerminalHost::terminalExited, this, [this](const QString &id) {
+        // Approving a warned request restarts the agent, which replaces its tmux session and ends our attach client:
+        // attach to the new one without a click. Any other end (the owner detached) keeps the Reattach bar.
+        // Queued: the host is still iterating its terminals while it emits this, and dropping one now would invalidate that.
+        if (m_controller->restartExpected(id)) { QTimer::singleShot(0, this, [this, id] { reattachAfterRestart(id); }); return; }
         m_exited.insert(id);
         Q_EMIT statusChanged();
     });
+}
+
+void TerminalBridge::reattachAfterRestart(const QString &id)
+{
+    m_exited.remove(id);
+    m_host->dropTerminal(id);
+    // The new session may not be up yet. Try again after a second; if that attach ends at once, this runs again,
+    // for as long as the restart is expected.
+    QTimer::singleShot(1000, this, [this, id] {
+        if (!m_controller->restartExpected(id)) { m_exited.insert(id); Q_EMIT statusChanged(); return; }
+        if (m_host->hasTerminal(id)) return;
+        m_error.clear();
+        sync(); // attaches when this agent is the one on screen, else when it is next shown
+    });
+    Q_EMIT statusChanged();
 }
 
 bool TerminalBridge::ready() const
@@ -62,7 +83,13 @@ void TerminalBridge::attach(const QString &id)
             QStringList argv;
             for (const auto &v : r.result.toObject().value("argv").toArray()) argv << v.toString();
             m_error = m_host->ensureTerminal(id, argv);
+            if (m_error.isEmpty() && m_controller->restartExpected(id)) {
+                // Still alive after a few seconds: the restart is over, so a later end is the owner's own.
+                QTimer::singleShot(3000, this, [this, id] { if (m_host->isProcessAlive(id)) m_controller->forgetRestart(id); });
+            }
         }
+        if (!m_error.isEmpty() && m_controller->restartExpected(id)) // attach_command or the attach itself failed: not up yet
+            QTimer::singleShot(1000, this, [this] { m_error.clear(); sync(); });
         sync();
     });
 }

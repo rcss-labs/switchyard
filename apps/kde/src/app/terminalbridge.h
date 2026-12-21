@@ -38,6 +38,7 @@ Q_SIGNALS:
 private:
     void sync();
     void attach(const QString &id);
+    void reattachAfterRestart(const QString &id);
     AppController *m_controller;
     TerminalHost *m_host;
     QRect m_rect;

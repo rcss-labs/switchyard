@@ -265,6 +265,10 @@ pub struct PolicyProfile {
     /// ending in `*` (`mcp__server__*`). Every other MCP tool asks.
     #[serde(default)]
     pub mcp_allowlist: Vec<String>,
+    /// AWS regions the sandbox may reach (`eu-west-1`). With credential bindings but no region,
+    /// only the global AWS endpoints (STS, IAM) are opened.
+    #[serde(default)]
+    pub aws_regions: Vec<String>,
 }
 
 /// One gated part of a compound command: what it needs and the exact detail.

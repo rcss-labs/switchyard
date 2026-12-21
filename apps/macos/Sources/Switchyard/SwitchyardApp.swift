@@ -22,6 +22,7 @@ final class AppModel {
             ?? (Snapshotter.directory != nil ? nil : UserDefaultsViewStateStore())
         store = AppStore(client: client, authenticator: TouchIDAuthenticator(), notifier: notifier, viewState: viewState)
         box.store = store
+        store.onAgentRestart = { [terminals] id in terminals.existing(id)?.expectRestart() }
         store.start()
     }
 }
@@ -32,8 +33,10 @@ extension AppStore {
     func handle(_ action: NotificationAction) {
         switch action {
         case .decide(let sessionId, let decision):
-            guard let approval = pendingApprovals(for: sessionId).first else { return }
-            Task { await decide(approvalId: approval.id, decision: decision) }
+            Task {
+                let answered = await answerFromNotification(sessionId: sessionId, decision: decision)
+                if !answered { NSApp.activate() }
+            }
         case .open(let sessionId, let kind):
             NSApp.activate()
             guard let sessionId else { route = kind == .ssoLoginNeeded || kind == .credentialsExpiring ? .settings : .inbox; return }

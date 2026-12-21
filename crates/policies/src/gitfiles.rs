@@ -26,10 +26,24 @@ fn read_small(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-/// Finds `.git` upwards from `start` and follows a worktree's `gitdir:` file.
+/// A directory that is itself a git directory (a bare repository, or the inside of `.git`):
+/// git treats any directory with `HEAD`, `objects` and `refs` as one.
+pub fn is_git_directory(dir: &Path) -> bool {
+    dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir()
+}
+
+/// Finds the repository git itself would use from `start`: going up, a directory with `.git`
+/// (a directory, or a worktree's or submodule's `gitdir:` file) or one that is itself a git
+/// directory, whichever comes first.
 pub fn find_git_dirs(start: &Path) -> Option<GitDirs> {
     let mut dir = start.to_path_buf();
     loop {
+        if std::fs::symlink_metadata(dir.join(".git")).is_err() && is_git_directory(&dir) {
+            return Some(GitDirs {
+                git_dir: dir.clone(),
+                common_dir: dir,
+            });
+        }
         let dot_git = dir.join(".git");
         if let Ok(meta) = std::fs::symlink_metadata(&dot_git) {
             let git_dir = if meta.is_dir() {
