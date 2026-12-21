@@ -5,9 +5,11 @@
 
 pub mod bridge;
 pub mod link;
+pub mod ops;
 pub mod peer;
 pub mod secure_socket;
 pub mod server;
+pub mod tools;
 pub mod ssh;
 pub mod wire;
 

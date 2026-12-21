@@ -1,5 +1,7 @@
 use std::sync::Arc;
-use switchyard_runner::server::{default_dir, NotIntegrated, Runner, RunnerConfig};
+use switchyard_runner::ops::{LocalBackend, OpExecutor};
+use switchyard_workspace::tmux::Tmux;
+use switchyard_runner::server::{default_dir, Runner, RunnerConfig};
 use tokio::sync::watch;
 
 const USAGE: &str = "switchyard-runner: remote execution component for Switchyard Core
@@ -45,7 +47,14 @@ async fn main() {
 
 async fn serve() -> i32 {
     let config = RunnerConfig::in_dir(&default_dir());
-    let runner = match Runner::bind(config, Arc::new(NotIntegrated)) {
+    let server_name = std::env::var("SWITCHYARD_TMUX_SERVER").unwrap_or_else(|_| "switchyard".into());
+    let mut tmux = Tmux::new(server_name);
+    if let Some(path) = switchyard_runner::tools::locate("tmux") {
+        tmux = tmux.with_binary(path.to_string_lossy());
+    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    let executor = Arc::new(OpExecutor(Arc::new(LocalBackend::new(tmux, home))));
+    let runner = match Runner::bind(config, executor) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("switchyard-runner: {e}");

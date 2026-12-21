@@ -1,0 +1,388 @@
+//! Workspace operations Core asks a host to perform: git worktrees and scratch folders, tmux,
+//! small files under `.switchyard/`, rule discovery. The same [`Op`] values run in-process for
+//! the local host ([`LocalBackend`]) and travel over the link for remote hosts, where the
+//! Runner executes them with [`OpExecutor`].
+
+use crate::server::Executor;
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use switchyard_proto::{error_code, AgentKind, ApprovalDecision, RpcError, RuleFile};
+use switchyard_workspace::state::{plan_answer, AnswerPlan};
+use switchyard_workspace::tmux::{Key, NewSession, Tmux};
+use switchyard_workspace::{git, rules};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpError(pub String);
+
+impl std::fmt::Display for OpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for OpError {}
+
+impl From<switchyard_workspace::WorkspaceError> for OpError {
+    fn from(e: switchyard_workspace::WorkspaceError) -> Self {
+        OpError(e.to_string())
+    }
+}
+impl From<std::io::Error> for OpError {
+    fn from(e: std::io::Error) -> Self {
+        OpError(e.to_string())
+    }
+}
+impl From<RpcError> for OpError {
+    fn from(e: RpcError) -> Self {
+        OpError(e.message)
+    }
+}
+
+pub type OpResult<T> = Result<T, OpError>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TmuxNew {
+    pub name: String,
+    pub cwd: String,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    pub argv: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneInfo {
+    pub dead: bool,
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Answered {
+    Sent { label: String },
+    NoPrompt,
+    DetailMismatch,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffResult {
+    pub base: String,
+    pub patch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+    Home,
+    CreateWorktree { repo: String, root: String, branch: String, base: String },
+    RemoveWorktree { repo: String, root: String, path: String, force: bool },
+    NextScratchBranch { repo: String, day: String },
+    InitScratch { root: String, id: String },
+    DiscardScratch { root: String, path: String },
+    Graduate { scratch_root: String, path: String, graduate_root: String, name: String },
+    Diff { path: String, base: String },
+    WriteFile { path: String, content: String, mode: u32 },
+    ReadFile { path: String },
+    Rules { agent: AgentKind, repo: String, cwd: String },
+    TmuxNew(TmuxNew),
+    TmuxKill { name: String },
+    TmuxExists { name: String },
+    TmuxList,
+    TmuxCapture { name: String, history: u32 },
+    TmuxStatus { name: String },
+    TmuxSendText { name: String, text: String },
+    TmuxSendKey { name: String, key: String },
+    TmuxAnswer { name: String, decision: ApprovalDecision, detail: Option<String> },
+}
+
+impl Op {
+    /// Splits into the `runner.exec` shape: the op name and the remaining fields.
+    pub fn to_exec(&self) -> (String, Value) {
+        let mut value = serde_json::to_value(self).unwrap_or(Value::Null);
+        let name = value
+            .as_object_mut()
+            .and_then(|o| o.remove("op"))
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        (name, value)
+    }
+
+    pub fn from_exec(op: &str, args: Value) -> Result<Op, OpError> {
+        let mut object = match args {
+            Value::Object(o) => o,
+            Value::Null => Default::default(),
+            _ => return Err(OpError("args must be an object".into())),
+        };
+        object.insert("op".into(), json!(op));
+        serde_json::from_value(Value::Object(object)).map_err(|e| OpError(format!("bad op {op}: {e}")))
+    }
+}
+
+/// Runs operations somewhere.
+#[async_trait]
+pub trait Backend: Send + Sync + 'static {
+    async fn run(&self, op: Op) -> OpResult<Value>;
+}
+
+/// Sends operations to a remote Runner. Implemented by Core on top of its host links.
+#[async_trait]
+pub trait OpCaller: Send + Sync + 'static {
+    async fn exec(&self, op: &str, args: Value) -> Result<Value, RpcError>;
+}
+
+pub struct RemoteBackend(pub Arc<dyn OpCaller>);
+
+#[async_trait]
+impl Backend for RemoteBackend {
+    async fn run(&self, op: Op) -> OpResult<Value> {
+        let (name, args) = op.to_exec();
+        Ok(self.0.exec(&name, args).await?)
+    }
+}
+
+/// Files Core may write or read on a host live in a `.switchyard` directory.
+fn checked_state_path(raw: &str) -> OpResult<PathBuf> {
+    let path = PathBuf::from(raw);
+    let clean = path.is_absolute() && path.components().all(|c| !matches!(c, Component::ParentDir));
+    let in_state_dir = path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|n| n == ".switchyard");
+    if clean && in_state_dir {
+        Ok(path)
+    } else {
+        Err(OpError("path must be directly inside a .switchyard directory".into()))
+    }
+}
+
+#[derive(Clone)]
+pub struct LocalBackend {
+    tmux: Tmux,
+    home: PathBuf,
+}
+
+impl LocalBackend {
+    pub fn new(tmux: Tmux, home: PathBuf) -> Self {
+        Self { tmux, home }
+    }
+
+    fn execute(&self, op: Op) -> OpResult<Value> {
+        let p = |s: &str| PathBuf::from(s);
+        Ok(match op {
+            Op::Home => json!(self.home.to_string_lossy()),
+            Op::CreateWorktree { repo, root, branch, base } => {
+                json!(git::create_worktree(&p(&repo), &p(&root), &branch, &base)?.to_string_lossy())
+            }
+            Op::RemoveWorktree { repo, root, path, force } => {
+                git::remove_worktree(&p(&repo), &p(&root), &p(&path), force)?;
+                json!({})
+            }
+            Op::NextScratchBranch { repo, day } => {
+                let day = chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d")
+                    .map_err(|_| OpError("day must be YYYY-MM-DD".into()))?;
+                json!(git::next_scratch_branch(&p(&repo), day)?)
+            }
+            Op::InitScratch { root, id } => json!(git::init_scratch(&p(&root), &id)?.to_string_lossy()),
+            Op::DiscardScratch { root, path } => {
+                git::discard_scratch(&p(&root), &p(&path))?;
+                json!({})
+            }
+            Op::Graduate { scratch_root, path, graduate_root, name } => json!(git::graduate(
+                &p(&scratch_root),
+                &p(&path),
+                &p(&graduate_root),
+                &name
+            )?
+            .to_string_lossy()),
+            Op::Diff { path, base } => {
+                let d = git::diff_vs_base(&p(&path), &base)?;
+                json!(DiffResult { base: d.base, patch: d.patch })
+            }
+            Op::WriteFile { path, content, mode } => {
+                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                let path = checked_state_path(&path)?;
+                let dir = path.parent().ok_or_else(|| OpError("no parent".into()))?;
+                std::fs::create_dir_all(dir)?;
+                // Write to a temp name and rename so readers never see half a file.
+                let tmp = dir.join(format!(".tmp-{}", uuid_like()));
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&tmp)?;
+                std::io::Write::write_all(&mut file, content.as_bytes())?;
+                std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
+                std::fs::rename(&tmp, &path)?;
+                json!({})
+            }
+            Op::ReadFile { path } => {
+                let path = checked_state_path(&path)?;
+                match std::fs::read(&path) {
+                    Ok(bytes) if bytes.len() <= 4 << 20 => json!(String::from_utf8_lossy(&bytes)),
+                    Ok(_) => return Err(OpError("file too large".into())),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Op::Rules { agent, repo, cwd } => {
+                json!(rules::discover(agent, &self.home, &p(&repo), &p(&cwd)))
+            }
+            Op::TmuxNew(spec) => {
+                let mut new = NewSession::new(spec.name, spec.cwd, spec.argv);
+                new.env = spec.env;
+                self.tmux.new_session(&new)?;
+                json!({})
+            }
+            Op::TmuxKill { name } => {
+                self.tmux.kill(&name)?;
+                json!({})
+            }
+            Op::TmuxExists { name } => json!(self.tmux.exists(&name)?),
+            Op::TmuxList => json!(self.tmux.list_sessions()?),
+            Op::TmuxCapture { name, history } => json!(self.tmux.capture_pane(&name, history)?),
+            Op::TmuxStatus { name } => {
+                if !self.tmux.exists(&name)? {
+                    Value::Null
+                } else {
+                    let s = self.tmux.pane_status(&name)?;
+                    json!(PaneInfo { dead: s.dead, exit_code: s.exit_code })
+                }
+            }
+            Op::TmuxSendText { name, text } => {
+                self.tmux.send_text(&name, &text)?;
+                json!({})
+            }
+            Op::TmuxSendKey { name, key } => {
+                let key = match key.as_str() {
+                    "enter" => Key::Enter,
+                    "escape" => Key::Escape,
+                    "ctrl_c" => Key::CtrlC,
+                    "tab" => Key::Tab,
+                    "up" => Key::Up,
+                    "down" => Key::Down,
+                    other => return Err(OpError(format!("unknown key {other}"))),
+                };
+                self.tmux.send_key(&name, key)?;
+                json!({})
+            }
+            Op::TmuxAnswer { name, decision, detail } => {
+                let screen = self.tmux.capture_pane(&name, 0)?;
+                let out = match plan_answer(&screen, decision, detail.as_deref()) {
+                    AnswerPlan::Send { key, label } => {
+                        self.tmux.send_text(&name, &key)?;
+                        Answered::Sent { label }
+                    }
+                    AnswerPlan::NoPrompt => Answered::NoPrompt,
+                    AnswerPlan::DetailMismatch => Answered::DetailMismatch,
+                };
+                json!(out)
+            }
+        })
+    }
+}
+
+fn uuid_like() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{nanos:x}-{}", std::process::id())
+}
+
+#[async_trait]
+impl Backend for LocalBackend {
+    async fn run(&self, op: Op) -> OpResult<Value> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.execute(op))
+            .await
+            .map_err(|e| OpError(format!("operation panicked: {e}")))?
+    }
+}
+
+/// The Runner's executor: `runner.exec` ops run on this host's [`LocalBackend`].
+pub struct OpExecutor(pub Arc<dyn Backend>);
+
+#[async_trait]
+impl Executor for OpExecutor {
+    async fn execute(&self, op: &str, args: Value) -> Result<Value, RpcError> {
+        let op = Op::from_exec(op, args).map_err(|e| RpcError {
+            code: error_code::INVALID_PARAMS,
+            message: e.0,
+        })?;
+        self.0.run(op).await.map_err(|e| RpcError {
+            code: error_code::INTERNAL,
+            message: e.0,
+        })
+    }
+}
+
+/// Typed convenience over a [`Backend`].
+#[derive(Clone)]
+pub struct Workspace(pub Arc<dyn Backend>);
+
+impl Workspace {
+    async fn typed<T: serde::de::DeserializeOwned>(&self, op: Op) -> OpResult<T> {
+        let value = self.0.run(op).await?;
+        serde_json::from_value(value).map_err(|e| OpError(format!("unexpected result: {e}")))
+    }
+    pub async fn home(&self) -> OpResult<String> {
+        self.typed(Op::Home).await
+    }
+    pub async fn create_worktree(&self, repo: &str, root: &str, branch: &str, base: &str) -> OpResult<String> {
+        self.typed(Op::CreateWorktree { repo: repo.into(), root: root.into(), branch: branch.into(), base: base.into() }).await
+    }
+    pub async fn remove_worktree(&self, repo: &str, root: &str, path: &str, force: bool) -> OpResult<()> {
+        self.typed::<Value>(Op::RemoveWorktree { repo: repo.into(), root: root.into(), path: path.into(), force }).await.map(|_| ())
+    }
+    pub async fn next_scratch_branch(&self, repo: &str, day: &str) -> OpResult<String> {
+        self.typed(Op::NextScratchBranch { repo: repo.into(), day: day.into() }).await
+    }
+    pub async fn init_scratch(&self, root: &str, id: &str) -> OpResult<String> {
+        self.typed(Op::InitScratch { root: root.into(), id: id.into() }).await
+    }
+    pub async fn discard_scratch(&self, root: &str, path: &str) -> OpResult<()> {
+        self.typed::<Value>(Op::DiscardScratch { root: root.into(), path: path.into() }).await.map(|_| ())
+    }
+    pub async fn graduate(&self, scratch_root: &str, path: &str, graduate_root: &str, name: &str) -> OpResult<String> {
+        self.typed(Op::Graduate { scratch_root: scratch_root.into(), path: path.into(), graduate_root: graduate_root.into(), name: name.into() }).await
+    }
+    pub async fn diff(&self, path: &str, base: &str) -> OpResult<DiffResult> {
+        self.typed(Op::Diff { path: path.into(), base: base.into() }).await
+    }
+    pub async fn write_file(&self, path: &str, content: &str, mode: u32) -> OpResult<()> {
+        self.typed::<Value>(Op::WriteFile { path: path.into(), content: content.into(), mode }).await.map(|_| ())
+    }
+    pub async fn read_file(&self, path: &str) -> OpResult<Option<String>> {
+        self.typed(Op::ReadFile { path: path.into() }).await
+    }
+    pub async fn rules(&self, agent: AgentKind, repo: &str, cwd: &str) -> OpResult<Vec<RuleFile>> {
+        self.typed(Op::Rules { agent, repo: repo.into(), cwd: cwd.into() }).await
+    }
+    pub async fn tmux_new(&self, spec: TmuxNew) -> OpResult<()> {
+        self.typed::<Value>(Op::TmuxNew(spec)).await.map(|_| ())
+    }
+    pub async fn tmux_kill(&self, name: &str) -> OpResult<()> {
+        self.typed::<Value>(Op::TmuxKill { name: name.into() }).await.map(|_| ())
+    }
+    pub async fn tmux_exists(&self, name: &str) -> OpResult<bool> {
+        self.typed(Op::TmuxExists { name: name.into() }).await
+    }
+    pub async fn tmux_list(&self) -> OpResult<Vec<String>> {
+        self.typed(Op::TmuxList).await
+    }
+    pub async fn tmux_capture(&self, name: &str, history: u32) -> OpResult<String> {
+        self.typed(Op::TmuxCapture { name: name.into(), history }).await
+    }
+    pub async fn tmux_status(&self, name: &str) -> OpResult<Option<PaneInfo>> {
+        self.typed(Op::TmuxStatus { name: name.into() }).await
+    }
+    pub async fn tmux_send_text(&self, name: &str, text: &str) -> OpResult<()> {
+        self.typed::<Value>(Op::TmuxSendText { name: name.into(), text: text.into() }).await.map(|_| ())
+    }
+    pub async fn tmux_send_key(&self, name: &str, key: &str) -> OpResult<()> {
+        self.typed::<Value>(Op::TmuxSendKey { name: name.into(), key: key.into() }).await.map(|_| ())
+    }
+    pub async fn tmux_answer(&self, name: &str, decision: ApprovalDecision, detail: Option<&str>) -> OpResult<Answered> {
+        self.typed(Op::TmuxAnswer { name: name.into(), decision, detail: detail.map(str::to_string) }).await
+    }
+}
