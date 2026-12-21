@@ -1,0 +1,321 @@
+import Foundation
+import SwitchyardKit
+
+/// In-memory Core: sample data plus enough behaviour (state transitions, events, admin gate)
+/// for every screen to be exercised.
+public final class FakeCoreState: @unchecked Sendable {
+    public static let adminToken = "fake-admin-token"
+
+    private let lock = NSLock()
+    public var emit: (@Sendable (Event) -> Void)?
+    public private(set) var sessions: [Session]
+    public private(set) var approvals: [Approval]
+    public private(set) var inbox: [SourceItem]
+    public private(set) var policies: [PolicyProfile]
+    public private(set) var credentials: [CredentialBinding]
+    public private(set) var hosts: [AgentHost]
+    public private(set) var repos: [RepoConfig]
+    public private(set) var settings: CoreSettings
+    private var counter = 100
+    public var connectorsEnabled = true
+    public var unpricedModels: [String] = []
+    public private(set) var connectors: [ConnectorStatus] = [
+        ConnectorStatus(name: "jira", configured: true), ConnectorStatus(name: "github", configured: false),
+        ConnectorStatus(name: "slack", configured: false), ConnectorStatus(name: "op-service-account", configured: false),
+    ]
+
+    public init(sessions: [Session], approvals: [Approval], inbox: [SourceItem], policies: [PolicyProfile],
+                credentials: [CredentialBinding], hosts: [AgentHost], repos: [RepoConfig], settings: CoreSettings) {
+        self.sessions = sessions; self.approvals = approvals; self.inbox = inbox; self.policies = policies
+        self.credentials = credentials; self.hosts = hosts; self.repos = repos; self.settings = settings
+    }
+
+    public static func empty() -> FakeCoreState {
+        FakeCoreState(sessions: [], approvals: [], inbox: [], policies: [balancedProfile], credentials: [],
+                      hosts: [AgentHost(name: localHostName, sshTarget: "", daemonVersion: "0.1.0", status: .connected)],
+                      repos: [], settings: CoreSettings())
+    }
+
+    // MARK: Mutation helpers (also used by tests to drive events)
+
+    public func upsert(_ s: Session) {
+        lock.withLock {
+            if let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i] = s } else { sessions.append(s) }
+        }
+        emit?(.sessionChanged(s))
+    }
+
+    public func addApproval(_ a: Approval) {
+        lock.withLock { approvals.append(a) }
+        emit?(.approvalRequested(a))
+    }
+
+    // MARK: RPC
+
+    func handle(method: String, params: JSONValue) throws -> JSONValue {
+        func str(_ k: String) throws -> String {
+            guard let v = params[k]?.stringValue else { throw RPCFailure(-32602, "missing \(k)") }
+            return v
+        }
+        func requireAdmin() throws {
+            guard params["admin_token"]?.stringValue == Self.adminToken else {
+                throw RPCFailure(CoreError.adminRequiredCode, "admin unlock required")
+            }
+        }
+        func enc<T: Encodable>(_ v: T) throws -> JSONValue { try JSONValue(encoding: v) }
+        func dec<T: Decodable>(_ k: String, _ t: T.Type) throws -> T {
+            guard let v = params[k] else { throw RPCFailure(-32602, "missing \(k)") }
+            return try CoreJSON.decoder.decode(T.self, from: try CoreJSON.encoder.encode(v))
+        }
+
+        switch method {
+        case "system.ping": return ["version": "0.1.0-fake"]
+        case "admin.unlock":
+            return ["admin_token": .string(Self.adminToken), "expires_at": .string(CoreJSON.formatDate(Date().addingTimeInterval(300)))]
+        case "sessions.list": return try enc(lock.withLock { sessions })
+        case "sessions.get": return try enc(try find(try str("id")))
+        case "sessions.create": return try create(try dec("workspace", WorkspaceRequest.self), params: params)
+        case "sessions.attach_command": return ["argv": ["yard", "attach", .string(try str("id"))]]
+        case "sessions.approve_plan":
+            return try enc(try mutate(try str("id")) { $0.state = .running; $0.waitingReason = nil })
+        case "sessions.request_plan_changes":
+            let s = try mutate(try str("id")) { $0.state = .planning; $0.waitingReason = nil }
+            schedulePlanReady(s.id)
+            return try enc(s)
+        case "sessions.retry": return try enc(try mutate(try str("id")) { $0.state = .running })
+        case "sessions.finish":
+            let id = try str("id")
+            let s = try mutate(id) { $0.state = $0.workspaceKind == .scratch ? .done : .review; if $0.state == .review { $0.prUrl = "https://github.com/acme/infra/pull/999" } }
+            return try enc(FinishResult(session: s, warnings: s.workspaceKind == .scratch ? [] : ["Comment-back skipped: no source linked."]))
+        case "sessions.graduate":
+            let dest = params["destination"]?.stringValue ?? "~/IdeaProjects/graduated"
+            return try enc(try mutate(try str("id")) { $0.workspaceKind = .worktree; $0.graduatedTo = dest; $0.path = dest; $0.repoPath = dest; $0.branch = "main" })
+        case "sessions.discard":
+            let id = try str("id")
+            let s = try find(id)
+            guard s.workspaceKind == .scratch else { throw RPCFailure(CoreError.policyDeniedCode, "only scratch agents can be discarded") }
+            lock.withLock { sessions.removeAll { $0.id == id } }
+            emit?(.sessionRemoved(id: id))
+            return [:]
+        case "sessions.link_source":
+            let item = try str("source_item_id")
+            return try enc(try mutate(try str("id")) { $0.sourceItemId = item })
+        case "sessions.set_overrides":
+            let o = try dec("overrides", CapabilityMap<RuleMode>.self)
+            return try enc(try mutate(try str("id")) { $0.overrides = o })
+        case "sessions.brief":
+            let s = try find(try str("id"))
+            return s.sourceItemId == nil ? ["markdown": nil] : ["markdown": .string("# Task brief\n\nSource: \(s.sourceItemId ?? "")\n\n## Acceptance criteria\n\n- Dev workloads read from DocumentDB\n- No change to prod\n- Rollback documented\n\n## Related\n\n- `DO-4590` network peering")]
+        case "sessions.plan":
+            let s = try find(try str("id"))
+            return s.state == .planning || s.state == .preparing ? ["markdown": nil] : ["markdown": "# Plan\n\n1. Inspect the current `mongo` module and its variables.\n2. Add a `docdb` module with the same outputs.\n3. Switch the dev stack and run `terraform plan` in TerraDuckTel.\n\n```hcl\nmodule \"docdb\" {\n  source = \"../modules/docdb\"\n}\n```\n\nRisk: connection string format differs."]
+        case "sessions.diff":
+            return ["base": "main", "patch": .string(Self.samplePatch)]
+        case "sessions.rules":
+            let s = try find(try str("id"))
+            return try enc([
+                RuleFile(scope: .global, path: "~/.claude/CLAUDE.md", agent: .claude, content: "# Global rules\n\n- Conventional commits\n- Never print secrets"),
+                RuleFile(scope: .global, path: "~/.codex/AGENTS.md", agent: .codex, content: "# Global rules\n\n- Conventional commits"),
+                RuleFile(scope: .repo, path: "\(s.repoPath ?? s.path)/CLAUDE.md", agent: .claude, content: "# Repo rules\n\nTerraform plan and apply run in TerraDuckTel."),
+                RuleFile(scope: .repo, path: "\(s.repoPath ?? s.path)/AGENTS.md", agent: .codex, content: "# Repo rules\n\nTerraform plan runs remotely."),
+            ])
+        case "approvals.list":
+            let sid = params["session_id"]?.stringValue
+            var pendingOnly = false
+            if case .bool(true)? = params["pending_only"] { pendingOnly = true }
+            return try enc(lock.withLock { approvals }.filter { (sid == nil || $0.sessionId == sid) && (!pendingOnly || $0.isPending) })
+        case "approvals.decide":
+            let req = try CoreJSON.decoder.decode(DecideApproval.self, from: try CoreJSON.encoder.encode(params))
+            if req.decision == .always { try requireAdmin2(req.adminToken) }
+            return try enc(try decide(req))
+        case "inbox.list":
+            var includeDismissed = false
+            if case .bool(true)? = params["include_dismissed"] { includeDismissed = true }
+            return try enc(lock.withLock { inbox }.filter { includeDismissed || !$0.dismissed })
+        case "inbox.refresh": return ["errors": []]
+        case "inbox.mark_seen": return try enc(try mutateItem(try str("id")) { $0.seen = true; $0.changes = [] })
+        case "inbox.dismiss": return try enc(try mutateItem(try str("id")) { $0.dismissed = true })
+        case "policies.list": return try enc(lock.withLock { policies })
+        case "policies.save":
+            try requireAdmin()
+            let p = try dec("profile", PolicyProfile.self)
+            lock.withLock { if let i = policies.firstIndex(where: { $0.name == p.name }) { policies[i] = p } else { policies.append(p) } }
+            return try enc(p)
+        case "policies.delete":
+            try requireAdmin(); let n = try str("name")
+            lock.withLock { policies.removeAll { $0.name == n } }
+            return [:]
+        case "settings.get": return try enc(lock.withLock { settings })
+        case "settings.save":
+            try requireAdmin()
+            let s = try dec("settings", CoreSettings.self)
+            lock.withLock { settings = s }
+            return try enc(s)
+        case "credentials.list": return try enc(lock.withLock { credentials })
+        case "credentials.save":
+            try requireAdmin()
+            let b = try dec("binding", CredentialBinding.self)
+            lock.withLock { if let i = credentials.firstIndex(where: { $0.name == b.name }) { credentials[i] = b } else { credentials.append(b) } }
+            return try enc(b)
+        case "credentials.delete":
+            try requireAdmin(); let n = try str("name")
+            lock.withLock { credentials.removeAll { $0.name == n } }
+            return [:]
+        case "hosts.list": return try enc(lock.withLock { hosts })
+        case "hosts.add":
+            try requireAdmin()
+            let h = AgentHost(name: try str("name"), sshTarget: try str("ssh_target"), daemonVersion: nil, status: .connecting)
+            lock.withLock { hosts.append(h) }
+            emit?(.hostChanged(h))
+            return try enc(h)
+        case "hosts.remove":
+            try requireAdmin(); let n = try str("name")
+            lock.withLock { hosts.removeAll { $0.name == n } }
+            return [:]
+        case "connectors.list":
+            guard connectorsEnabled else { throw RPCFailure(-32601, "method not found: connectors.list") }
+            return try enc(lock.withLock { connectors })
+        case "connectors.set_token":
+            guard connectorsEnabled else { throw RPCFailure(-32601, "method not found: connectors.set_token") }
+            try requireAdmin()
+            let n = try str("name")
+            guard !(try str("token")).isEmpty else { throw RPCFailure(-32602, "empty token") }
+            guard lock.withLock({ connectors.contains { $0.name == n } }) else { throw RPCFailure(CoreError.notFoundCode, "no such connector") }
+            lock.withLock { if let i = connectors.firstIndex(where: { $0.name == n }) { connectors[i].configured = true } }
+            return [:]
+        case "repos.list": return try enc(lock.withLock { repos })
+        case "repos.save":
+            let r = try dec("repo", RepoConfig.self)
+            lock.withLock { if let i = repos.firstIndex(where: { $0.path == r.path }) { repos[i] = r } else { repos.append(r) } }
+            return try enc(r)
+        case "notes.list":
+            let sid = try str("session_id")
+            return try enc([Note(id: "n1-\(sid)", sessionId: sid, kind: .decision, body: "Chose DocumentDB 5.0 for engine compatibility."),
+                            Note(id: "n2-\(sid)", sessionId: sid, kind: .summary, body: "Module added, dev stack switched.", exported: true)])
+        case "notes.export":
+            let sid = try str("session_id")
+            return ["path": .string("/Users/me/Obsidian/Switchyard/\(sid).md")]
+        case "usage.summary":
+            let all = lock.withLock { sessions }
+            var total = TokenUsage()
+            var by: [String: TokenUsage] = [:]
+            for s in all { total.inputTokens += s.usage.inputTokens; total.outputTokens += s.usage.outputTokens; total.estimatedCostUsd += s.usage.estimatedCostUsd; by[s.id] = s.usage }
+            return try enc(UsageSummary(total: total, bySession: by, unpricedModels: unpricedModels))
+        default: throw RPCFailure(-32601, "method not found: \(method)")
+        }
+    }
+
+    private func requireAdmin2(_ token: String?) throws {
+        guard token == Self.adminToken else { throw RPCFailure(CoreError.adminRequiredCode, "admin unlock required") }
+    }
+
+    private func find(_ id: String) throws -> Session {
+        guard let s = lock.withLock({ sessions.first { $0.id == id } }) else { throw RPCFailure(CoreError.notFoundCode, "no such agent") }
+        return s
+    }
+
+    private func mutate(_ id: String, _ change: (inout Session) -> Void) throws -> Session {
+        let updated: Session = try lock.withLock {
+            guard let i = sessions.firstIndex(where: { $0.id == id }) else { throw RPCFailure(CoreError.notFoundCode, "no such agent") }
+            change(&sessions[i])
+            return sessions[i]
+        }
+        emit?(.sessionChanged(updated))
+        return updated
+    }
+
+    private func mutateItem(_ id: String, _ change: (inout SourceItem) -> Void) throws -> SourceItem {
+        let (item, unseen): (SourceItem, UInt32) = try lock.withLock {
+            guard let i = inbox.firstIndex(where: { $0.id == id }) else { throw RPCFailure(CoreError.notFoundCode, "no such item") }
+            change(&inbox[i])
+            return (inbox[i], UInt32(inbox.filter { !$0.seen && !$0.dismissed }.count))
+        }
+        emit?(.inboxChanged(unseen: unseen))
+        return item
+    }
+
+    private func decide(_ req: DecideApproval) throws -> Approval {
+        let (approval, sessionId, stillPending): (Approval, String, Bool) = try lock.withLock {
+            guard let i = approvals.firstIndex(where: { $0.id == req.id }) else { throw RPCFailure(CoreError.notFoundCode, "no such approval") }
+            guard approvals[i].isPending else { throw RPCFailure(CoreError.conflictCode, "already decided") }
+            approvals[i].decision = req.decision
+            approvals[i].answeredFrom = req.answeredFrom
+            approvals[i].note = req.note
+            approvals[i].decidedAt = Date()
+            let sid = approvals[i].sessionId
+            return (approvals[i], sid, approvals.contains { $0.sessionId == sid && $0.isPending })
+        }
+        emit?(.approvalDecided(approval))
+        if !stillPending { _ = try? mutate(sessionId) { $0.state = .running; $0.waitingReason = nil } }
+        return approval
+    }
+
+    private func create(_ ws: WorkspaceRequest, params: JSONValue) throws -> JSONValue {
+        let n = lock.withLock { counter += 1; return counter }
+        let id = "s\(n)"
+        let name = params["name"]?.stringValue ?? "Untitled agent"
+        var kind = WorkspaceKind.scratch
+        var path = "~/switchyard/scratch/\(id)"
+        var repo: String?
+        var branch: String?
+        switch ws {
+        case .worktree(let r, let b, _): kind = .worktree; repo = r; branch = b ?? "scratch/2026-12-21-\(n)"; path = "\(r)/../worktrees/\(branch!)"
+        case .folder(let p): kind = .folder; path = p
+        case .scratch: break
+        }
+        let agent = params["agent"]?.stringValue.flatMap(AgentKind.init(rawValue:)) ?? .claude
+        let session = Session(id: id, name: name, sourceItemId: params["source_item_id"]?.stringValue, agent: agent,
+                              host: params["host"]?.stringValue ?? localHostName, workspaceKind: kind, path: path,
+                              repoPath: repo, branch: branch, baseBranch: repo == nil ? nil : "main",
+                              tmuxTarget: "sy-\(id)", policy: params["policy"]?.stringValue ?? "balanced", state: .preparing)
+        lock.withLock { sessions.append(session) }
+        emit?(.sessionChanged(session))
+        var planFirst = false
+        if case .bool(true)? = params["plan_first"] { planFirst = true }
+        let sid = id
+        Task.detached { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            if planFirst {
+                _ = try? self?.mutate(sid) { $0.state = .planning }
+                self?.schedulePlanReady(sid)
+            } else {
+                _ = try? self?.mutate(sid) { $0.state = .running }
+            }
+        }
+        return try JSONValue(encoding: session)
+    }
+
+    private func schedulePlanReady(_ id: String) {
+        Task.detached { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            _ = try? self?.mutate(id) { $0.state = .waitingOnMe; $0.waitingReason = .planReady }
+            self?.emit?(.notice(kind: .planReady, title: "Plan ready", body: "An agent has a plan for review.", sessionId: id))
+        }
+    }
+
+    static let samplePatch = """
+    diff --git a/modules/docdb/main.tf b/modules/docdb/main.tf
+    new file mode 100644
+    --- /dev/null
+    +++ b/modules/docdb/main.tf
+    @@ -0,0 +1,6 @@
+    +resource "aws_docdb_cluster" "this" {
+    +  cluster_identifier = var.name
+    +  engine             = "docdb"
+    +  master_username    = var.username
+    +  storage_encrypted  = true
+    +}
+    diff --git a/envs/dev/main.tf b/envs/dev/main.tf
+    --- a/envs/dev/main.tf
+    +++ b/envs/dev/main.tf
+    @@ -10,7 +10,7 @@ locals {
+       region = "eu-west-1"
+     }
+
+    -module "mongo" {
+    -  source = "../../modules/mongo"
+    +module "docdb" {
+    +  source = "../../modules/docdb"
+     }
+    """.split(separator: "\n", omittingEmptySubsequences: false).map { $0.hasPrefix("    ") ? String($0.dropFirst(4)) : String($0) }.joined(separator: "\n")
+}

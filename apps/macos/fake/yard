@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Stand-in for `yard attach <id>` used with the fake Core. Prints a fake agent screen, a
+# ticking uptime (so you can see the terminal was not restarted) and echoes what you type.
+set -euo pipefail
+
+usage() { echo "usage: yard attach <agent-id>" >&2; }
+
+if [[ $# -ne 2 || "$1" != "attach" ]]; then usage; exit 2; fi
+id="$2"
+start=$(date +%s)
+# Optional: record each attach so a test can see whether a terminal was restarted.
+if [[ -n "${SWITCHYARD_FAKE_YARD_LOG:-}" ]]; then echo "attach $id pid $$ at $start" >> "$SWITCHYARD_FAKE_YARD_LOG"; fi
+
+printf '\033[38;5;208m  Switchyard fake agent\033[0m  (%s)\n' "$id"
+printf '\033[2m  This is not a real agent. It shows that the terminal is live and keeps its state.\033[0m\n\n'
+printf '\033[1m> Working on the task\033[0m\n'
+printf '  \033[32m+\033[0m read modules/mongo/main.tf\n'
+printf '  \033[32m+\033[0m read envs/dev/main.tf\n'
+printf '  \033[33m?\033[0m aws docdb create-db-cluster --profile dev --region eu-west-1\n\n'
+
+( while true; do
+    sleep 5
+    printf '\r\033[2m  [%s] uptime %ss\033[0m\n' "$id" "$(( $(date +%s) - start ))"
+  done ) &
+ticker=$!
+trap 'kill "$ticker" 2>/dev/null || true' EXIT
+
+while IFS= read -r -p '> ' line; do
+  printf '  \033[36myou said:\033[0m %s\n' "$line"
+done
