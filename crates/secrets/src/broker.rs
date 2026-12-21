@@ -6,20 +6,80 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use switchyard_proto::CredentialBinding;
 
+/// Where connector tokens and the 1Password service account token are kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
+    /// macOS Keychain.
     MacOs,
-    Linux,
+    /// KDE Wallet via `kwallet-query`.
+    KWallet,
+    /// freedesktop Secret Service (GNOME Keyring and others) via `secret-tool`.
+    SecretService,
 }
 
 impl Platform {
-    pub fn current() -> Self {
-        if cfg!(target_os = "macos") {
-            Platform::MacOs
+    /// Picks KWallet only for a KDE desktop with `kwallet-query` installed;
+    /// everything else, including an unknown desktop, uses Secret Service.
+    pub fn detect_linux(desktop: Option<&str>, kwallet_query_available: bool) -> Self {
+        let is_kde = desktop.is_some_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("KDE")));
+        if is_kde && kwallet_query_available {
+            Platform::KWallet
         } else {
-            Platform::Linux
+            Platform::SecretService
         }
     }
+
+    /// Chooses the store for this machine at runtime.
+    ///
+    /// Core normally runs as a systemd user unit, which does not inherit the graphical
+    /// session's environment, so `XDG_CURRENT_DESKTOP` may be absent. Detection order:
+    /// 1. `SWITCHYARD_SECRET_STORE=kwallet|secret-service` (explicit override; set it with
+    ///    `Environment=` in the unit or a drop-in).
+    /// 2. `XDG_CURRENT_DESKTOP`, `XDG_SESSION_DESKTOP`, `DESKTOP_SESSION` in the process
+    ///    environment.
+    /// 3. `systemctl --user show-environment`, which holds the variable once the session
+    ///    ran `systemctl --user import-environment XDG_CURRENT_DESKTOP` (or
+    ///    `dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP`; most desktops
+    ///    do this at login).
+    ///
+    /// Reads fall back to the other Linux store when the chosen one has no entry, so a
+    /// detection change never hides a token that was already written.
+    pub fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            return Platform::MacOs;
+        }
+        match std::env::var("SWITCHYARD_SECRET_STORE").as_deref() {
+            Ok("kwallet") => return Platform::KWallet,
+            Ok("secret-service") => return Platform::SecretService,
+            _ => {}
+        }
+        let desktop = [
+            "XDG_CURRENT_DESKTOP",
+            "XDG_SESSION_DESKTOP",
+            "DESKTOP_SESSION",
+        ]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+        .or_else(desktop_from_systemd_user_environment);
+        Self::detect_linux(desktop.as_deref(), program_on_path("kwallet-query"))
+    }
+}
+
+fn desktop_from_systemd_user_environment() -> Option<String> {
+    let out = std::process::Command::new("systemctl")
+        .args(["--user", "show-environment"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("XDG_CURRENT_DESKTOP=").map(str::to_string))
+        .filter(|v| !v.is_empty())
+}
+
+fn program_on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
+        .unwrap_or(false)
 }
 
 /// Allows the git helper to answer for exactly one host, with a token from `binding`.

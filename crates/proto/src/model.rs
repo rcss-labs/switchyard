@@ -76,6 +76,7 @@ wire_enum!(CredentialKind {
     OnePassword,
     Keychain,
     Kwallet,
+    SecretService,
     Env
 });
 wire_enum!(CredentialVisibility {
