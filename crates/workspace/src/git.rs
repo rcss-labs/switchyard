@@ -1,14 +1,19 @@
 //! Git worktrees, scratch folders, diffs, graduate and discard.
 //!
-//! Every function that deletes or moves a directory first calls [`contained_in`],
-//! which canonicalizes both sides (resolving symlinks) and refuses anything that
-//! is not strictly inside the configured root.
+//! All git invocations go through [`crate::safegit`] (pinned repository, config
+//! allowlist, clean environment, command-line overrides). Every function that
+//! deletes or moves a directory first calls [`contained_in`], which resolves
+//! symlinks and compares by file identity, so it also holds on case-insensitive
+//! filesystems.
 
+use crate::safegit::{base_command, is_strictly_inside, same_file};
 use crate::{Result, WorkspaceError};
 use chrono::NaiveDate;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Stdio;
+
+pub use crate::safegit::{Checkout, Git, RemoteUrl};
 
 const EXCLUDE_LINE: &str = ".switchyard/";
 
@@ -17,30 +22,6 @@ fn invalid(what: &'static str, reason: impl Into<String>) -> WorkspaceError {
         what,
         reason: reason.into(),
     }
-}
-
-fn git_output(cwd: &Path, args: &[&str], ok_codes: &[i32]) -> Result<Output> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .output()?;
-    let code = out.status.code().unwrap_or(-1);
-    if code == 0 || ok_codes.contains(&code) {
-        Ok(out)
-    } else {
-        Err(WorkspaceError::Command {
-            program: format!("git {}", args.first().copied().unwrap_or("")),
-            message: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        })
-    }
-}
-
-fn git(cwd: &Path, args: &[&str]) -> Result<String> {
-    let out = git_output(cwd, args, &[])?;
-    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
 // ---------------------------------------------------------------- naming
@@ -91,10 +72,11 @@ pub fn scratch_branch_name(date: NaiveDate, n: u32) -> String {
 
 /// First `scratch/<date>-<n>` that does not exist as a local branch of `repo`.
 pub fn next_scratch_branch(repo: &Path, date: NaiveDate) -> Result<String> {
+    let git = Checkout::open_main(repo)?.git()?;
     for n in 1..10_000 {
         let name = scratch_branch_name(date, n);
         let reference = format!("refs/heads/{name}");
-        let out = git_output(repo, &["show-ref", "--verify", "--quiet", &reference], &[1])?;
+        let out = git.output(&["show-ref", "--verify", "--quiet", &reference], &[1])?;
         if !out.status.success() {
             return Ok(name);
         }
@@ -102,11 +84,11 @@ pub fn next_scratch_branch(repo: &Path, date: NaiveDate) -> Result<String> {
     Err(invalid("scratch branch", "no free number"))
 }
 
-fn validate_branch(repo: &Path, branch: &str) -> Result<()> {
+fn validate_branch(git: &Git, branch: &str) -> Result<()> {
     if branch.starts_with('-') {
         return Err(invalid("branch", "must not start with '-'"));
     }
-    git(repo, &["check-ref-format", "--branch", branch])
+    git.run(&["check-ref-format", "--branch", branch])
         .map(|_| ())
         .map_err(|_| invalid("branch", format!("{branch:?} is not a valid branch name")))
 }
@@ -128,6 +110,8 @@ fn validate_id(what: &'static str, id: &str) -> Result<()> {
 
 /// Returns the canonical form of `path` if it exists, is not itself a symlink and
 /// lies strictly inside `root` once every symlink on both sides is resolved.
+/// Containment is decided by file identity (device and inode of the ancestors), not
+/// by comparing path strings, so `/x/WT` and `/x/wt` are the same on APFS.
 pub fn contained_in(root: &Path, path: &Path) -> Result<PathBuf> {
     let root_canon = fs::canonicalize(root)?;
     let meta = fs::symlink_metadata(path)?;
@@ -138,7 +122,7 @@ pub fn contained_in(root: &Path, path: &Path) -> Result<PathBuf> {
         ));
     }
     let canon = fs::canonicalize(path)?;
-    if canon == root_canon || !canon.starts_with(&root_canon) {
+    if !is_strictly_inside(&root_canon, &canon) {
         return Err(WorkspaceError::OutsideRoot {
             path: canon,
             root: root_canon,
@@ -149,16 +133,24 @@ pub fn contained_in(root: &Path, path: &Path) -> Result<PathBuf> {
 
 // ---------------------------------------------------------------- excludes
 
-/// Adds `.switchyard/` to the repository's `info/exclude`, resolved through git so
-/// it also works for linked worktrees (where `.git` is a file).
-pub fn ensure_switchyard_ignored(checkout: &Path) -> Result<()> {
-    let relative = git(checkout, &["rev-parse", "--git-path", "info/exclude"])?;
-    let mut path = PathBuf::from(relative);
-    if path.is_relative() {
-        path = checkout.join(path);
+/// Adds `.switchyard/` to the repository's `info/exclude` in the common git
+/// directory (where git resolves `--git-path info/exclude`, also for linked
+/// worktrees). Refuses if `info` or `exclude` is a symlink.
+pub fn ensure_switchyard_ignored(checkout: &Checkout) -> Result<()> {
+    checkout.verify()?;
+    let info = checkout.common_dir.join("info");
+    match fs::symlink_metadata(&info) {
+        Ok(m) if !m.file_type().is_dir() => {
+            return Err(WorkspaceError::Refused(info, "not a real directory".into()))
+        }
+        Ok(_) => {}
+        Err(_) => fs::create_dir(&info)?,
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    let path = info.join("exclude");
+    if let Ok(m) = fs::symlink_metadata(&path) {
+        if !m.file_type().is_file() {
+            return Err(WorkspaceError::Refused(path, "not a regular file".into()));
+        }
     }
     let existing = fs::read_to_string(&path).unwrap_or_default();
     if existing.lines().any(|l| l.trim() == EXCLUDE_LINE) {
@@ -176,64 +168,79 @@ pub fn ensure_switchyard_ignored(checkout: &Path) -> Result<()> {
 
 // ---------------------------------------------------------------- worktrees
 
-/// Creates `<worktree_root>/<branch with '/' as '-'>` on a new `branch` from `base`.
+/// Creates `<worktree_root>/<branch with '/' as '-'>` on a new `branch` from `base`
+/// and returns the pinned [`Checkout`]. Store it with the session.
+pub fn create_worktree_checkout(
+    repo: &Path,
+    worktree_root: &Path,
+    branch: &str,
+    base: &str,
+) -> Result<Checkout> {
+    let main = Checkout::open_main(repo)?;
+    let git = main.git()?;
+    validate_branch(&git, branch)?;
+    if base.is_empty() || base.starts_with('-') {
+        return Err(invalid("base branch", "empty or starts with '-'"));
+    }
+    fs::create_dir_all(worktree_root)?;
+    let destination = fs::canonicalize(worktree_root)?.join(branch.replace('/', "-"));
+    // By filesystem lookup, so `Feat` and `feat` collide on APFS as they should.
+    if fs::symlink_metadata(&destination).is_ok() {
+        return Err(WorkspaceError::DestinationExists(destination));
+    }
+    let dest_str = destination.to_string_lossy().into_owned();
+    git.run(&["worktree", "add", "-b", branch, "--", &dest_str, base])?;
+    let checkout = Checkout::open_worktree(repo, &destination, None)?;
+    ensure_switchyard_ignored(&checkout)?;
+    Ok(checkout)
+}
+
+/// Path-only form of [`create_worktree_checkout`].
 pub fn create_worktree(
     repo: &Path,
     worktree_root: &Path,
     branch: &str,
     base: &str,
 ) -> Result<PathBuf> {
-    validate_branch(repo, branch)?;
-    if base.is_empty() || base.starts_with('-') {
-        return Err(invalid("base branch", "empty or starts with '-'"));
-    }
-    fs::create_dir_all(worktree_root)?;
-    let destination = fs::canonicalize(worktree_root)?.join(branch.replace('/', "-"));
-    if fs::symlink_metadata(&destination).is_ok() {
-        return Err(WorkspaceError::DestinationExists(destination));
-    }
-    let dest_str = destination.to_string_lossy().into_owned();
-    git(
-        repo,
-        &["worktree", "add", "-b", branch, "--", &dest_str, base],
-    )?;
-    ensure_switchyard_ignored(&destination)?;
-    Ok(destination)
+    Ok(create_worktree_checkout(repo, worktree_root, branch, base)?.path)
 }
 
-fn registered_worktrees(repo: &Path) -> Result<Vec<PathBuf>> {
-    let listing = git(repo, &["worktree", "list", "--porcelain"])?;
-    Ok(listing
-        .lines()
-        .filter_map(|l| l.strip_prefix("worktree "))
-        .filter_map(|p| fs::canonicalize(p).ok())
-        .collect())
+pub fn is_dirty_checkout(checkout: &Checkout) -> Result<bool> {
+    let git = checkout.git()?;
+    Ok(!git
+        .run(&["status", "--porcelain", "--untracked-files=all"])?
+        .is_empty())
 }
 
-pub fn is_dirty(checkout: &Path) -> Result<bool> {
-    Ok(!git(
-        checkout,
-        &["status", "--porcelain", "--untracked-files=all"],
-    )?
-    .is_empty())
+/// Path-only form; see [`Checkout::open_standalone`] for what it can verify.
+pub fn is_dirty(path: &Path) -> Result<bool> {
+    is_dirty_checkout(&Checkout::open_standalone(path)?)
 }
 
 /// Removes a linked worktree. Refuses anything outside `worktree_root`, symlinks,
 /// the main checkout, unregistered directories, and (unless `force`) dirty trees.
 /// The directory itself is deleted by `git worktree remove`, never by us.
-pub fn remove_worktree(repo: &Path, worktree_root: &Path, path: &Path, force: bool) -> Result<()> {
-    let canonical = contained_in(worktree_root, path)?;
-    let worktrees = registered_worktrees(repo)?;
-    if worktrees.first() == Some(&canonical) {
+pub fn remove_worktree_checkout(
+    main: &Checkout,
+    worktree: &Checkout,
+    worktree_root: &Path,
+    force: bool,
+) -> Result<()> {
+    let canonical = contained_in(worktree_root, &worktree.path)?;
+    if !same_file(&canonical, &worktree.path) {
+        return Err(WorkspaceError::Refused(canonical, "path changed".into()));
+    }
+    if worktree.git_dir == worktree.common_dir || same_file(&worktree.git_dir, &main.git_dir) {
         return Err(WorkspaceError::Refused(canonical, "main checkout".into()));
     }
-    if !worktrees.contains(&canonical) {
+    if !same_file(&worktree.common_dir, &main.common_dir) {
         return Err(WorkspaceError::Refused(
             canonical,
-            "not a registered worktree of this repository".into(),
+            "not a worktree of this repository".into(),
         ));
     }
-    if !force && is_dirty(&canonical)? {
+    worktree.verify()?;
+    if !force && is_dirty_checkout(worktree)? {
         return Err(WorkspaceError::Dirty(canonical));
     }
     let path_str = canonical.to_string_lossy().into_owned();
@@ -243,8 +250,16 @@ pub fn remove_worktree(repo: &Path, worktree_root: &Path, path: &Path, force: bo
     }
     args.push("--");
     args.push(&path_str);
-    git(repo, &args)?;
+    main.git()?.run(&args)?;
     Ok(())
+}
+
+/// Path-only form of [`remove_worktree_checkout`], anchored on `repo`.
+pub fn remove_worktree(repo: &Path, worktree_root: &Path, path: &Path, force: bool) -> Result<()> {
+    let main = Checkout::open_main(repo)?;
+    let canonical = contained_in(worktree_root, path)?;
+    let worktree = Checkout::open_worktree(repo, &canonical, None)?;
+    remove_worktree_checkout(&main, &worktree, worktree_root, force)
 }
 
 // ---------------------------------------------------------------- diff
@@ -257,15 +272,15 @@ pub struct Diff {
 }
 
 /// Patch of the working tree against the merge base with `base_branch`, including
-/// untracked (not ignored) files. Does not modify the index.
-pub fn diff_vs_base(checkout: &Path, base_branch: &str) -> Result<Diff> {
+/// untracked (not ignored) regular files and symlinks. Does not modify the index.
+pub fn diff_checkout_vs_base(checkout: &Checkout, base_branch: &str) -> Result<Diff> {
     if base_branch.is_empty() || base_branch.starts_with('-') {
         return Err(invalid("base branch", "empty or starts with '-'"));
     }
-    let merge_base = git(checkout, &["merge-base", base_branch, "HEAD"])?;
+    let git = checkout.git()?;
+    let merge_base = git.run(&["merge-base", base_branch, "HEAD"])?;
     let mut patch = String::from_utf8_lossy(
-        &git_output(
-            checkout,
+        &git.output(
             &[
                 "diff",
                 "--no-color",
@@ -279,20 +294,20 @@ pub fn diff_vs_base(checkout: &Path, base_branch: &str) -> Result<Diff> {
     )
     .into_owned();
 
-    let untracked = git_output(
-        checkout,
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-        &[],
-    )?;
+    let untracked = git.output(&["ls-files", "--others", "--exclude-standard", "-z"], &[])?;
     for name in untracked
         .stdout
         .split(|b| *b == 0)
         .filter(|n| !n.is_empty())
     {
         let name = String::from_utf8_lossy(name).into_owned();
+        // Skip FIFOs, sockets and devices: reading them could block forever.
+        match fs::symlink_metadata(checkout.path.join(&name)) {
+            Ok(m) if m.file_type().is_file() || m.file_type().is_symlink() => {}
+            _ => continue,
+        }
         // `--no-index` exits with 1 when the files differ.
-        let out = git_output(
-            checkout,
+        let out = git.output(
             &[
                 "diff",
                 "--no-color",
@@ -313,10 +328,15 @@ pub fn diff_vs_base(checkout: &Path, base_branch: &str) -> Result<Diff> {
     })
 }
 
+/// Path-only form of [`diff_checkout_vs_base`].
+pub fn diff_vs_base(path: &Path, base_branch: &str) -> Result<Diff> {
+    diff_checkout_vs_base(&Checkout::open_standalone(path)?, base_branch)
+}
+
 // ---------------------------------------------------------------- scratch
 
 /// Creates `<scratch_root>/<id>` with `git init` and `.switchyard/` ignored.
-pub fn init_scratch(scratch_root: &Path, id: &str) -> Result<PathBuf> {
+pub fn init_scratch_checkout(scratch_root: &Path, id: &str) -> Result<Checkout> {
     validate_id("scratch id", id)?;
     fs::create_dir_all(scratch_root)?;
     let dir = fs::canonicalize(scratch_root)?.join(id);
@@ -327,21 +347,39 @@ pub fn init_scratch(scratch_root: &Path, id: &str) -> Result<PathBuf> {
             e.into()
         }
     })?;
-    git(&dir, &["init", "--quiet", "--initial-branch=main"])?;
-    ensure_switchyard_ignored(&dir)?;
-    Ok(dir)
+    // `--template=` so no hooks are copied in from the system or user templates.
+    let out = base_command(false)
+        .current_dir(&dir)
+        .args(["init", "--quiet", "--initial-branch=main", "--template="])
+        .stdout(Stdio::null())
+        .output()?;
+    if !out.status.success() {
+        return Err(WorkspaceError::Command {
+            program: "git init".into(),
+            message: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        });
+    }
+    let checkout = Checkout::open_main(&dir)?;
+    ensure_switchyard_ignored(&checkout)?;
+    Ok(checkout)
+}
+
+/// Path-only form of [`init_scratch_checkout`].
+pub fn init_scratch(scratch_root: &Path, id: &str) -> Result<PathBuf> {
+    Ok(init_scratch_checkout(scratch_root, id)?.path)
 }
 
 fn scratch_dir_checked(scratch_root: &Path, path: &Path) -> Result<PathBuf> {
     let canonical = contained_in(scratch_root, path)?;
     let root = fs::canonicalize(scratch_root)?;
-    if canonical.parent() != Some(root.as_path()) {
+    if !canonical.parent().is_some_and(|p| same_file(p, &root)) {
         return Err(WorkspaceError::Refused(
             canonical,
             "not a direct child of the scratch root".into(),
         ));
     }
-    if !canonical.join(".git").is_dir() {
+    let dot_git = canonical.join(".git");
+    if !fs::symlink_metadata(&dot_git).is_ok_and(|m| m.file_type().is_dir()) {
         return Err(WorkspaceError::Refused(
             canonical,
             "not a scratch git repository".into(),
@@ -373,20 +411,26 @@ pub fn graduate(
     }
     fs::create_dir_all(graduate_root)?;
     let graduate_root = fs::canonicalize(graduate_root)?;
-    if graduate_root.starts_with(fs::canonicalize(scratch_root)?) {
+    let scratch_root = fs::canonicalize(scratch_root)?;
+    if same_file(&graduate_root, &scratch_root) || is_strictly_inside(&scratch_root, &graduate_root)
+    {
         return Err(WorkspaceError::Refused(
             graduate_root,
             "graduate root is inside the scratch root".into(),
         ));
     }
+    // Refuse a scratch repository with unsafe config before moving anything.
+    Checkout::open_main(&source)?.git()?;
     let destination = graduate_root.join(slug);
     if fs::symlink_metadata(&destination).is_ok() {
         return Err(WorkspaceError::DestinationExists(destination));
     }
     move_dir(&source, &destination)?;
 
-    git(&destination, &["add", "-A"])?;
-    let has_identity = !git_output(&destination, &["config", "user.email"], &[1])?
+    let git = Checkout::open_main(&destination)?.git()?;
+    git.run(&["add", "-A"])?;
+    let has_identity = !git
+        .output(&["config", "user.email"], &[1])?
         .stdout
         .is_empty();
     let mut args: Vec<&str> = Vec::new();
@@ -406,7 +450,7 @@ pub fn graduate(
         "-m",
         "chore: import scratch folder into a repository",
     ]);
-    git(&destination, &args)?;
+    git.run(&args)?;
     Ok(destination)
 }
 
@@ -448,6 +492,7 @@ pub(crate) fn copy_dir(source: &Path, destination: &Path) -> std::io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use tempfile::TempDir;
 
     fn run(cwd: &Path, args: &[&str]) -> String {
@@ -520,7 +565,7 @@ mod tests {
         fs::write(wt.join(".switchyard/brief.md"), "brief").unwrap();
         assert!(!is_dirty(&wt).unwrap(), ".switchyard must be git-ignored");
         // idempotent
-        ensure_switchyard_ignored(&wt).unwrap();
+        ensure_switchyard_ignored(&Checkout::open_standalone(&wt).unwrap()).unwrap();
         let exclude = run(&wt, &["rev-parse", "--git-path", "info/exclude"]);
         let exclude = if Path::new(&exclude).is_relative() {
             wt.join(exclude)
