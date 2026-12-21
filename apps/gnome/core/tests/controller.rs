@@ -489,26 +489,17 @@ fn an_agents_info_lists_only_what_it_sees() {
 
 #[test]
 fn approvals_keep_the_other_gated_parts_and_policies_keep_the_mcp_allowlist() {
-    let mut data = sample_data();
-    data.approval_also.insert(
-        "appr-1".into(),
-        vec![json!({"capability": "open_draft_pr", "detail": "curl https://example.test"})],
-    );
-    data.policy_extras
-        .insert("mcp_allowlist".into(), json!(["github__*"]));
-    let r = rig(data);
+    let r = rig(sample_data());
     start_and_load(&r);
-    wait_for_state(&r.controller, "extras", |s| {
-        s.approval_also.get("appr-1").is_some_and(|a| a.len() == 1) && !s.policy_extras.is_empty()
+    wait_for_state(&r.controller, "loaded", |s| {
+        s.approvals.iter().any(|a| !a.also.is_empty())
+            && s.policies.iter().any(|p| !p.mcp_allowlist.is_empty())
     });
     let state = r.controller.snapshot();
-    let name = state.policies[0].name.clone();
-    let extras = &state.policy_extras[&name];
+    let approval = state.approvals.iter().find(|a| a.id == "appr-1").unwrap();
+    assert_eq!(approval.also.len(), 1);
     assert_eq!(
-        app_core::api_types::mcp_allowlist(extras),
-        vec!["github__*".to_string()]
+        state.policies[0].mcp_allowlist,
+        vec!["github__*".to_string(), "jira__search".to_string()]
     );
-    // What is sent on save still has the list, even though proto's profile type has no such field.
-    let body = app_core::api_types::profile_for_save(&state.policies[0], extras);
-    assert_eq!(body["mcp_allowlist"], json!(["github__*"]));
 }

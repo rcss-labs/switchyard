@@ -594,15 +594,10 @@ impl SettingsView {
         let protected = mk("Protected branches", &profile.protected_branches);
         let prod = mk("Production AWS profiles", &profile.prod_aws_profiles);
         let bindings = mk("Credential bindings granted", &profile.credential_bindings);
-        // Exact MCP tool names, or a server prefix ending in *. Kept as Core sent it; see api_types.
-        let extras = state
-            .policy_extras
-            .get(&profile.name)
-            .cloned()
-            .unwrap_or_default();
+        // Exact MCP tool names, or a server prefix ending in *.
         let mcp = mk(
             "MCP tools allowed (names, or a prefix ending in *)",
-            &app_core::api_types::mcp_allowlist(&extras),
+            &profile.mcp_allowlist,
         );
         column.append(&lists);
 
@@ -628,7 +623,6 @@ impl SettingsView {
         });
         let (ctx, status2) = (self.ctx.clone(), status.clone());
         let editor2 = editor.clone();
-        let extras_for_save = extras.clone();
         save.connect_clicked(move |button| {
             let mut profile = editor2.borrow().clone();
             let split = |entry: &adw::EntryRow| -> Vec<String> {
@@ -644,14 +638,12 @@ impl SettingsView {
             profile.protected_branches = split(&protected);
             profile.prod_aws_profiles = split(&prod);
             profile.credential_bindings = split(&bindings);
-            let mut extras = extras_for_save.clone();
-            extras.insert("mcp_allowlist".into(), json!(split(&mcp)));
-            let body = app_core::api_types::profile_for_save(&profile, &extras);
+            profile.mcp_allowlist = split(&mcp);
             button.set_sensitive(false);
             let (button, status) = (button.clone(), status2.clone());
             ctx.call_admin::<PolicyProfile>(
                 method::POLICIES_SAVE,
-                json!({"profile": body}),
+                json!({"profile": profile}),
                 move |r| {
                     button.set_sensitive(true);
                     match r {
@@ -693,7 +685,6 @@ impl SettingsView {
             Rc::downgrade(self),
             profile.clone(),
         );
-        let extras_for_copy = extras.clone();
         new.connect_clicked(move |_| {
             let dialog = adw::AlertDialog::new(
                 Some("New policy profile"),
@@ -706,7 +697,6 @@ impl SettingsView {
             name.set_placeholder_text(Some("name-with-hyphens"));
             dialog.set_extra_child(Some(&name));
             let (ctx, this, base) = (ctx.clone(), this.clone(), base.clone());
-            let extras = extras_for_copy.clone();
             dialog.choose(&root, gtk::gio::Cancellable::NONE, move |response| {
                 let new_name = name.text().trim().to_lowercase().replace(' ', "-");
                 if response != "create" || new_name.is_empty() {
@@ -718,7 +708,7 @@ impl SettingsView {
                 let this = this.clone();
                 ctx.call_admin::<PolicyProfile>(
                     method::POLICIES_SAVE,
-                    json!({"profile": app_core::api_types::profile_for_save(&copy, &extras)}),
+                    json!({"profile": copy}),
                     move |r| {
                         if let Some(v) = this.upgrade() {
                             ctx2.handle(r, |_| {

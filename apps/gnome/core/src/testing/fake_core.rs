@@ -1,4 +1,3 @@
-use crate::api_types::AvailablePlugin;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -26,10 +25,6 @@ pub struct FakeData {
     /// `None` makes `connectors.*` answer method-not-found, like a Core that predates them.
     pub connectors: Option<Vec<ConnectorStatus>>,
     pub extensions: Vec<Extension>,
-    /// Extra fields Core adds to every policy profile (for example `mcp_allowlist`).
-    pub policy_extras: serde_json::Map<String, Value>,
-    /// The `also` parts of an approval, by approval id.
-    pub approval_also: HashMap<String, Vec<Value>>,
     pub available: Vec<AvailablePlugin>,
     pub marketplaces: Vec<Marketplace>,
     /// False makes `extensions.*` and `marketplaces.*` answer method-not-found.
@@ -70,8 +65,6 @@ impl Default for FakeData {
             diffs: HashMap::new(),
             connectors: None,
             extensions: vec![],
-            policy_extras: serde_json::Map::new(),
-            approval_also: HashMap::new(),
             available: vec![],
             marketplaces: vec![],
             extensions_supported: true,
@@ -453,16 +446,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 .filter(|a| session.is_none_or(|s| a.session_id == s))
                 .filter(|a| !pending_only || a.decision.is_none())
                 .collect();
-            let list: Vec<Value> = list
-                .into_iter()
-                .map(|a| {
-                    let mut v = json!(a);
-                    if let Some(also) = data.approval_also.get(&a.id) {
-                        v["also"] = json!(also);
-                    }
-                    v
-                })
-                .collect();
             ok(json!(list))
         }
         APPROVALS_DECIDE => {
@@ -534,20 +517,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             events.push(Event::InboxChanged { unseen });
             ok(json!(item))
         }
-        POLICIES_LIST => {
-            let list: Vec<Value> = data
-                .policies
-                .iter()
-                .map(|p| {
-                    let mut v = json!(p);
-                    for (k, extra) in &data.policy_extras {
-                        v[k] = extra.clone();
-                    }
-                    v
-                })
-                .collect();
-            ok(json!(list))
-        }
+        POLICIES_LIST => ok(json!(data.policies)),
         POLICIES_SAVE => {
             admin_check(data, params)?;
             let profile: PolicyProfile =

@@ -606,7 +606,7 @@ impl AgentView {
             .filter(|a| a.session_id == session.id)
             .collect();
         list.sort_by(|a, b| b.requested_at.cmp(&a.requested_at));
-        let sig = signature(&(&list, session.id.as_str(), &state.approval_also));
+        let sig = signature(&(&list, session.id.as_str()));
         if sig == self.approvals_sig.get() {
             return;
         }
@@ -632,10 +632,8 @@ impl AgentView {
                 approval.capability,
             )));
             let mut subtitle = approval.detail.clone();
-            if let Some(also) = state.approval_also.get(&approval.id) {
-                for line in also_lines(also) {
-                    subtitle.push_str(&format!("\nAlso: {line}"));
-                }
+            for line in also_lines(&approval.also) {
+                subtitle.push_str(&format!("\nAlso: {line}"));
             }
             row.set_subtitle(&app_core::markdown::escape(&subtitle));
             row.set_subtitle_lines(6);
