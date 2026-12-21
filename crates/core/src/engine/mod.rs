@@ -2,9 +2,9 @@
 //! secrets broker and intake. Split by concern; this file holds shared state and helpers.
 
 mod admin;
-mod ext;
 mod approvals;
 mod creds;
+mod ext;
 mod hooks;
 mod inbox;
 mod monitor;
@@ -361,22 +361,27 @@ impl Api for Engine {
             Call::ExtensionsList(p) => self.extensions_list(p).await,
             Call::ExtensionsGet(p) => self.extensions_call(move |x| x.get(&p.id)).await,
             Call::ExtensionsSetEnabled(p) => {
-                self.extensions_change(move |x| x.set_enabled(&p.id, p.enabled)).await
+                self.extensions_change(move |x| x.set_enabled(&p.id, p.enabled))
+                    .await
             }
             Call::ExtensionsAvailable(p) => {
-                self.extensions_call(move |x| x.available(p.agent, p.query.as_deref())).await
+                self.extensions_call(move |x| x.available(p.agent, p.query.as_deref()))
+                    .await
             }
             Call::ExtensionsInstall(p) => {
-                self.extensions_change(move |x| x.install(p.agent, &p.name, &p.marketplace)).await
+                self.extensions_change(move |x| x.install(p.agent, &p.name, &p.marketplace))
+                    .await
             }
             Call::ExtensionsUpdate(p) => self.extensions_change(move |x| x.update(&p.id)).await,
             Call::ExtensionsRemove(p) => self.extensions_change(move |x| x.remove(&p.id)).await,
             Call::MarketplacesList => self.extensions_call(|x| x.marketplaces()).await,
             Call::MarketplacesAdd(p) => {
-                self.extensions_change(move |x| x.add_marketplace(p.agent, &p.source)).await
+                self.extensions_change(move |x| x.add_marketplace(p.agent, &p.source))
+                    .await
             }
             Call::MarketplacesRemove(p) => {
-                self.extensions_change(move |x| x.remove_marketplace(p.agent, &p.name)).await
+                self.extensions_change(move |x| x.remove_marketplace(p.agent, &p.name))
+                    .await
             }
             Call::SystemPing | Call::EventsSubscribe | Call::AdminUnlock => {
                 Err(internal("handled by the dispatcher"))

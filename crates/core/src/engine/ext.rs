@@ -46,13 +46,22 @@ impl Engine {
             Some(id) => {
                 let s = self.session(id)?;
                 if s.host != switchyard_proto::LOCAL_HOST {
-                    return Err(conflict("extensions of a remote host's agent are not listed"));
+                    return Err(conflict(
+                        "extensions of a remote host's agent are not listed",
+                    ));
                 }
-                (Some(p.agent.unwrap_or(s.agent)), (!s.path.is_empty()).then_some(s.path))
+                (
+                    Some(p.agent.unwrap_or(s.agent)),
+                    (!s.path.is_empty()).then_some(s.path),
+                )
             }
             None => (p.agent, p.repo_path),
         };
-        let filter = ListFilter { agent, kind: None, repo_path: repo.map(std::path::PathBuf::from) };
+        let filter = ListFilter {
+            agent,
+            kind: None,
+            repo_path: repo.map(std::path::PathBuf::from),
+        };
         self.extensions_call(move |x| x.list(&filter)).await
     }
 }

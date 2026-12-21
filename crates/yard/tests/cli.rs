@@ -841,3 +841,24 @@ fn host_add_no_install_only_registers() {
     assert!(out.status.success());
     assert!(fake.log().is_empty());
 }
+
+#[test]
+fn plugins_and_skills_list_filter_by_kind_and_mark_code_running_parts() {
+    let core = fake_core(|req| {
+        assert_eq!(req["method"], "extensions.list");
+        Reply::Result(json!([
+            {"kind": "plugin", "agent": "claude", "scope": "user", "name": "alpha", "description": "d", "enabled": true, "runs_code": ["hooks"]},
+            {"kind": "skill", "agent": "claude", "scope": "user", "name": "beta", "description": "s", "enabled": false, "runs_code": []}
+        ]))
+    });
+    let plugins = yard(&core.socket, &["plugins", "list"], "", &[]);
+    let text = String::from_utf8_lossy(&plugins.stdout).to_string();
+    assert!(
+        text.contains("alpha") && text.contains("[runs code]") && !text.contains("beta"),
+        "{text}"
+    );
+    let skills = yard(&core.socket, &["skills", "list", "--json"], "", &[]);
+    let v: Value = serde_json::from_slice(&skills.stdout).unwrap();
+    assert_eq!(v.as_array().unwrap().len(), 1);
+    assert_eq!(v[0]["name"], "beta");
+}

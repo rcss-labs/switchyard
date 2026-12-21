@@ -62,6 +62,12 @@ pub enum Command {
     /// Manage remote hosts
     #[command(subcommand)]
     Host(HostCommand),
+    /// List the plugins of the agent CLIs
+    #[command(subcommand)]
+    Plugins(ExtensionCommand),
+    /// List the skills of the agent CLIs
+    #[command(subcommand)]
+    Skills(ExtensionCommand),
     /// Store the tokens Core uses to reach Jira, GitHub, Slack and 1Password
     #[command(subcommand)]
     Connector(ConnectorCommand),
@@ -140,6 +146,19 @@ pub struct ApproveArgs {
     /// Note recorded with the decision
     #[arg(long)]
     pub note: Option<String>,
+}
+
+#[derive(Subcommand)]
+pub enum ExtensionCommand {
+    /// List what is installed
+    List {
+        /// claude or codex (default: both)
+        #[arg(long, value_parser = parse_agent)]
+        agent: Option<AgentKind>,
+        /// Print the raw JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -309,6 +328,12 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         }
         Command::Host(h) => host(&ctx, h, out),
         Command::Connector(c) => connector(&ctx, c, out),
+        Command::Plugins(ExtensionCommand::List { agent, json }) => {
+            extensions(&ctx, "plugin", agent, json, out)
+        }
+        Command::Skills(ExtensionCommand::List { agent, json }) => {
+            extensions(&ctx, "skill", agent, json, out)
+        }
         Command::Hook(HookCommand::Check {
             session,
             timeout_secs,
@@ -554,6 +579,65 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
             writeln!(out, "removed {name}").map_err(io_failure)
         }
     }
+}
+
+fn extensions(
+    ctx: &Ctx,
+    kind: &str,
+    agent: Option<AgentKind>,
+    as_json: bool,
+    out: &mut dyn Write,
+) -> Result<(), Failure> {
+    let params = match agent {
+        Some(a) => json!({"agent": a}),
+        None => json!({}),
+    };
+    let all = ctx.call(method::EXTENSIONS_LIST, params)?;
+    let wanted: Vec<&Value> = all
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e.get("kind").and_then(Value::as_str) == Some(kind))
+        .collect();
+    if as_json {
+        return writeln!(
+            out,
+            "{}",
+            Value::Array(wanted.into_iter().cloned().collect())
+        )
+        .map_err(io_failure);
+    }
+    writeln!(
+        out,
+        "{:<8} {:<10} {:<28} {:<8} DESCRIPTION",
+        "AGENT", "SCOPE", "NAME", "STATE"
+    )
+    .map_err(io_failure)?;
+    for e in wanted {
+        let field = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("-").to_string();
+        let state = if e.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
+            "enabled"
+        } else {
+            "disabled"
+        };
+        let runs = e
+            .get("runs_code")
+            .and_then(Value::as_array)
+            .is_some_and(|r| !r.is_empty());
+        let description: String = field("description").chars().take(60).collect();
+        writeln!(
+            out,
+            "{:<8} {:<10} {:<28} {:<8} {}{}",
+            field("agent"),
+            field("scope"),
+            field("name"),
+            state,
+            description,
+            if runs { "  [runs code]" } else { "" }
+        )
+        .map_err(io_failure)?;
+    }
+    Ok(())
 }
 
 fn connector(ctx: &Ctx, command: ConnectorCommand, out: &mut dyn Write) -> Result<(), Failure> {

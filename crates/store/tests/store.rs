@@ -45,7 +45,7 @@ fn session(id: &str, state: SessionState) -> Session {
         waiting_reason: Some(WaitingReason::PlanReady),
         pr_url: None,
         failure_reason: None,
-            conversation_id: None,
+        conversation_id: None,
         created_at: ts(),
         ended_at: None,
         usage: TokenUsage::default(),

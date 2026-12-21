@@ -122,11 +122,17 @@ pub enum Op {
     ReadFile {
         path: String,
     },
-    IsDir { path: String },
+    IsDir {
+        path: String,
+    },
     /// Does Claude have a transcript for this conversation under `~/.claude/projects`?
-    HasTranscript { id: String },
+    HasTranscript {
+        id: String,
+    },
     /// Removes a file directly inside a `.switchyard` directory; absent is fine.
-    RemoveFile { path: String },
+    RemoveFile {
+        path: String,
+    },
     /// Symlink `link` (inside a `.switchyard` dir) to an existing absolute `target`; skipped if the target is absent.
     LinkFile {
         target: String,
@@ -602,7 +608,9 @@ impl Workspace {
         self.typed(Op::HasTranscript { id: id.into() }).await
     }
     pub async fn remove_file(&self, path: &str) -> OpResult<()> {
-        self.typed::<Value>(Op::RemoveFile { path: path.into() }).await.map(|_| ())
+        self.typed::<Value>(Op::RemoveFile { path: path.into() })
+            .await
+            .map(|_| ())
     }
     pub async fn is_dir(&self, path: &str) -> OpResult<bool> {
         self.typed(Op::IsDir { path: path.into() }).await

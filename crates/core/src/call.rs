@@ -404,12 +404,24 @@ mod tests {
             assert!(!call.requires_admin(), "{method}");
         }
         let writes = [
-            ("extensions.set_enabled", json!({"id": "x", "enabled": true})),
-            ("extensions.install", json!({"agent": "claude", "name": "p", "marketplace": "m"})),
+            (
+                "extensions.set_enabled",
+                json!({"id": "x", "enabled": true}),
+            ),
+            (
+                "extensions.install",
+                json!({"agent": "claude", "name": "p", "marketplace": "m"}),
+            ),
             ("extensions.update", json!({"id": "x"})),
             ("extensions.remove", json!({"id": "x"})),
-            ("marketplaces.add", json!({"agent": "claude", "source": "o/r"})),
-            ("marketplaces.remove", json!({"agent": "claude", "name": "m"})),
+            (
+                "marketplaces.add",
+                json!({"agent": "claude", "source": "o/r"}),
+            ),
+            (
+                "marketplaces.remove",
+                json!({"agent": "claude", "name": "m"}),
+            ),
         ];
         for (method, params) in writes {
             let call = Call::parse(method, &params).unwrap_or_else(|e| panic!("{method}: {e:?}"));
