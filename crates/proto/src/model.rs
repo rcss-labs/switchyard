@@ -62,6 +62,10 @@ wire_enum!(
         WriteBackComments,
         NetworkOutsideAllowlist,
         InstallSystemPackages,
+        // Not a row of the design table: attempts to disable or bypass the guardrails
+        // (control surface, hook settings, terminal multiplexers, services, nested agents
+        // without their sandbox). Block and never approvable.
+        TamperWithGuardrails,
     }
 );
 wire_enum!(ApprovalDecision {

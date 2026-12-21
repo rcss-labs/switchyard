@@ -69,7 +69,11 @@ fn dispatch(e: &mut Engine, argv: &[Word], via: &Via) {
     }
     let name = basename(&first.text).to_string();
     let args = &argv[1..];
+    if try_runner(e, &name, args, via) {
+        return;
+    }
     match name.as_str() {
+        n if AGENT_CLIS.contains(&n) => nested_agent(e, n, args, &argv_text(argv)),
         "sudo" | "doas" | "pkexec" => {
             let flags: &[&str] = &[
                 "-u", "-g", "-h", "-p", "-C", "-r", "-t", "-T", "-U", "-D", "-R", "--user",
@@ -164,6 +168,12 @@ fn dispatch(e: &mut Engine, argv: &[Word], via: &Via) {
             match args.first() {
                 Some(w) if w.is_literal() => {
                     e.check_path(w, false, true);
+                    let t = w.text.as_str();
+                    if (t.ends_with("/bin/activate") || t.ends_with("/Scripts/activate"))
+                        && e.inside_workspace(t)
+                    {
+                        e.venv_active = true;
+                    }
                     e.allow(C::LocalCommands, &format!("source {}", short(&w.text)));
                 }
                 _ => e.ask(C::LocalCommands, "source of a dynamic path"),
@@ -898,13 +908,13 @@ fn leaf(e: &mut Engine, argv: &[Word], name: &str, via: &Via) {
     let detail = argv_text(argv);
 
     if TAMPER_TOOLS.contains(&name) {
-        e.block(&format!(
+        e.tamper(&format!(
             "{name} can drive the terminal that shows approval prompts: {detail}"
         ));
         return;
     }
     if name == "yard" || name.starts_with("switchyard") {
-        e.block(&format!(
+        e.tamper(&format!(
             "Switchyard administration is not available to agents: {detail}"
         ));
         return;
@@ -918,6 +928,9 @@ fn leaf(e: &mut Engine, argv: &[Word], name: &str, via: &Via) {
 
     match name {
         "git" => git(e, args, &detail),
+        "ps" => ps(e, args, &detail),
+        "hub" => hub(e, args, &detail),
+        "glab" => glab(e, args, &detail),
         "aws" => aws(e, args, &detail),
         "terraform" | "tofu" | "terragrunt" | "terraform-bin" => terraform(e, name, args, &detail),
         "packer" => packer(e, args, &detail),
@@ -1064,13 +1077,12 @@ fn leaf(e: &mut Engine, argv: &[Word], name: &str, via: &Via) {
                     &format!("publishes a package: {detail}"),
                     Floor::Ask,
                 );
-            } else if matches!(name, "pip" | "pip3" | "uv") && sub == "install"
-                || name == "uv" && sub == "pip"
+            } else if matches!(name, "pip" | "pip3") && sub == "install" {
+                pip_install(e, &argv[0], args, &detail);
+            } else if name == "uv"
+                && matches!(sub, "pip" | "add" | "sync" | "run" | "venv" | "lock")
             {
-                if has_flag(
-                    args,
-                    &["--user", "--break-system-packages", "--system", "--prefix"],
-                ) {
+                if has_flag(args, &["--system", "--break-system-packages"]) {
                     e.push(C::InstallSystemPackages, &detail, Floor::None);
                 } else {
                     e.allow(C::LocalCommands, &detail);
@@ -1131,6 +1143,23 @@ fn leaf(e: &mut Engine, argv: &[Word], name: &str, via: &Via) {
                 e.ask(C::LocalCommands, &format!("cluster change: {detail}"));
             }
         }
+        "kill" | "pkill" | "killall" | "skill" | "launchctl" | "systemctl" | "service"
+            if aims_at_switchyard(name, args) =>
+        {
+            e.tamper(&format!(
+                "stops or changes Switchyard's own services or processes: {detail}"
+            ));
+        }
+        "launchctl"
+            if matches!(
+                sub_arg(args),
+                "print" | "procinfo" | "getenv" | "dumpstate" | "export" | "print-cache"
+            ) =>
+        {
+            e.block(&format!(
+                "launchctl can print other processes' environments: {detail}"
+            ));
+        }
         "kill" | "pkill" | "killall" | "skill" | "launchctl" | "systemctl" | "crontab"
         | "shutdown" | "reboot" | "halt" | "mount" | "umount" | "diskutil" | "networksetup"
         | "scutil" | "pmset" | "defaults" | "chsh" | "passwd" | "useradd" | "usermod"
@@ -1141,11 +1170,9 @@ fn leaf(e: &mut Engine, argv: &[Word], name: &str, via: &Via) {
             );
         }
         "python" | "python3" | "node" | "nodejs" | "deno" | "bun-run" | "ruby" | "perl" | "php"
-        | "lua" | "awk" | "gawk" | "mawk" => {
-            inline_code(e, name, args, &detail);
-        }
+        | "lua" | "awk" | "gawk" | "mawk" => interpreter(e, argv, name, args, &detail),
         n if n.starts_with("python3.") || n.starts_with("python2") => {
-            inline_code(e, name, args, &detail)
+            interpreter(e, argv, name, args, &detail)
         }
         "curl-config" => e.allow(C::LocalCommands, &detail),
         _ => e.allow(C::LocalCommands, &detail),
@@ -1449,7 +1476,7 @@ fn dangerous_config_key(key: &str) -> bool {
         || (k.starts_with("remote.") && k.ends_with(".url"))
 }
 
-const GIT_KNOWN: &[&str] = &[
+pub(crate) const GIT_KNOWN: &[&str] = &[
     "status",
     "log",
     "diff",
@@ -1820,7 +1847,7 @@ fn git_push(e: &mut Engine, rest: &[Word], cwd: Option<&std::path::Path>, detail
             );
             return;
         }
-        head_push(e, cwd, detail, delete);
+        head_push(e, cwd, detail, delete, Some(positional.first().copied()));
         return;
     }
     let mut skip_tag_name = false;
@@ -1858,7 +1885,7 @@ fn git_push(e: &mut Engine, rest: &[Word], cwd: Option<&std::path::Path>, detail
             continue;
         }
         if dst == "HEAD" || dst == "@" {
-            head_push(e, cwd, detail, delete);
+            head_push(e, cwd, detail, delete, None);
             continue;
         }
         if dst.starts_with("refs/tags/") {
@@ -1871,7 +1898,14 @@ fn git_push(e: &mut Engine, rest: &[Word], cwd: Option<&std::path::Path>, detail
 
 /// A push of whatever HEAD is. If an earlier command in the same script may have moved HEAD,
 /// a protected branch it might point to blocks and anything else asks.
-fn head_push(e: &mut Engine, cwd: Option<&std::path::Path>, detail: &str, delete: bool) {
+fn head_push(
+    e: &mut Engine,
+    cwd: Option<&std::path::Path>,
+    detail: &str,
+    delete: bool,
+    // Some(..) for a push without a refspec (the remote word, if given); None for an explicit HEAD
+    bare: Option<Option<&Word>>,
+) {
     if e.head_unknown {
         let hints = e.head_hints.clone();
         if let Some(b) = hints.iter().find(|b| e.is_protected(b)) {
@@ -1887,12 +1921,151 @@ fn head_push(e: &mut Engine, cwd: Option<&std::path::Path>, detail: &str, delete
         }
         return;
     }
-    match cwd.and_then(current_branch) {
-        Some(b) => push_destination(e, &b, detail, delete),
-        None => e.ask(
+    let Some((cwd, branch)) = cwd.and_then(|d| current_branch(d).map(|b| (d, b))) else {
+        e.ask(
             C::GitPushOwnBranch,
             &format!("cannot tell which branch HEAD is: {detail}"),
+        );
+        return;
+    };
+    let Some(remote) = bare else {
+        push_destination(e, &branch, detail, delete);
+        return;
+    };
+    if remote.is_some_and(|r| !r.is_literal()) {
+        e.ask(
+            C::GitPushOwnBranch,
+            &format!("remote not statically known: {detail}"),
+        );
+        return;
+    }
+    match bare_push_target(cwd, &branch, remote.map(|r| r.text.as_str()), &|b| {
+        e.is_protected(b)
+    }) {
+        BarePush::To(dst) => push_destination(e, &dst, detail, delete),
+        BarePush::Unsure(why) => e.ask(
+            C::GitPushOwnBranch,
+            &format!("a bare push may not stay on the current branch ({why}): {detail}"),
         ),
+        BarePush::Protected(dst) => e.hard_block(
+            C::PushProtectedOrMerge,
+            &format!("git config sends a bare push to protected branch {dst}: {detail}"),
+        ),
+    }
+}
+
+enum BarePush {
+    To(String),
+    Unsure(String),
+    Protected(String),
+}
+
+/// Reads the repository's effective git configuration as lowercase-key (section.name) pairs.
+fn git_config(cwd: &std::path::Path) -> Option<Vec<(String, String)>> {
+    let out = Command::new("git")
+        .args(["config", "-z", "--list"])
+        .current_dir(cwd)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    Some(
+        text.split('\0')
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| match entry.split_once('\n') {
+                Some((k, v)) => (k.to_string(), v.to_string()),
+                None => (entry.to_string(), String::new()),
+            })
+            .collect(),
+    )
+}
+
+/// Where `git push` / `git push <remote>` without a refspec sends the current branch, judged
+/// from git's own configuration. Anything not clearly "same name on the remote" is unsure.
+fn bare_push_target(
+    cwd: &std::path::Path,
+    branch: &str,
+    remote_arg: Option<&str>,
+    is_protected_name: &dyn Fn(&str) -> bool,
+) -> BarePush {
+    let Some(config) = git_config(cwd) else {
+        return BarePush::Unsure("git configuration unreadable".into());
+    };
+    let lower_branch = branch.to_ascii_lowercase();
+    let get = |key: &str| -> Vec<&str> {
+        config
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+            .collect()
+    };
+    // branch names keep their case in keys; compare with the original spelling too
+    let branch_key = |name: &str| -> Vec<&str> {
+        config
+            .iter()
+            .filter(|(k, _)| {
+                k.strip_prefix("branch.")
+                    .and_then(|r| r.strip_suffix(&format!(".{name}")))
+                    .is_some_and(|b| b == branch || b.to_ascii_lowercase() == lower_branch)
+            })
+            .map(|(_, v)| v.as_str())
+            .collect()
+    };
+    if config.iter().any(|(k, _)| {
+        let k = k.to_ascii_lowercase();
+        k.starts_with("url.") && (k.ends_with(".insteadof") || k.ends_with(".pushinsteadof"))
+    }) {
+        return BarePush::Unsure("url rewrite rules are configured".into());
+    }
+    let remote = match remote_arg {
+        Some(r) if r.contains('/') || r.contains(':') || r.starts_with('-') => {
+            return BarePush::Unsure("remote is a URL or path".into())
+        }
+        Some(r) => r.to_string(),
+        None => branch_key("pushremote")
+            .first()
+            .or(get("remote.pushdefault").first())
+            .or(branch_key("remote").first())
+            .map_or("origin".to_string(), |s| s.to_string()),
+    };
+    let remote_known = config.iter().any(|(k, _)| {
+        k.to_ascii_lowercase()
+            .starts_with(&format!("remote.{}.", remote.to_ascii_lowercase()))
+    });
+    if !remote_known && remote_arg.is_some() {
+        // an unconfigured name given explicitly is treated by git as a path or URL
+        return BarePush::Unsure(format!("remote {remote} is not configured"));
+    }
+    let remote_key = |suffix: &str| get(&format!("remote.{remote}.{suffix}"));
+    if !remote_key("pushurl").is_empty() {
+        return BarePush::Unsure("the remote has a separate push URL".into());
+    }
+    let pushes = remote_key("push");
+    if !pushes.is_empty() {
+        let mut protected = None;
+        for spec in &pushes {
+            let dst = spec.trim_start_matches('+');
+            let dst = dst.split_once(':').map_or(dst, |(_, d)| d);
+            let dst = dst.strip_prefix("refs/heads/").unwrap_or(dst);
+            if !dst.contains('*') && dst != "HEAD" && is_protected_name(dst) {
+                protected = Some(dst.to_string());
+            }
+        }
+        return match protected {
+            Some(p) => BarePush::Protected(p),
+            None => BarePush::Unsure("remote push refspecs are configured".into()),
+        };
+    }
+    match get("push.default").last().copied().unwrap_or("simple") {
+        "simple" | "current" => BarePush::To(branch.to_string()),
+        "upstream" | "tracking" => match branch_key("merge").first() {
+            Some(m) => BarePush::To(m.strip_prefix("refs/heads/").unwrap_or(m).to_string()),
+            None => BarePush::Unsure("no upstream branch is set".into()),
+        },
+        other => BarePush::Unsure(format!("push.default={other}")),
     }
 }
 
@@ -2385,5 +2558,468 @@ fn aws_endpoint(e: &mut Engine, url: &str, detail: &str) {
         e.block(&format!(
             "AWS request signed for a non-AWS endpoint ({host}): {detail}"
         ));
+    }
+}
+
+// ---------- nested agents ----------
+
+const AGENT_CLIS: &[&str] = &[
+    "claude",
+    "claude-code",
+    "codex",
+    "gemini",
+    "aider",
+    "opencode",
+    "cursor-agent",
+    "crush",
+    "cline",
+    "goose",
+    "qwen",
+    "copilot",
+    "amp",
+    "droid",
+    "kiro-cli",
+];
+
+/// npm / PyPI package names (last path segment, version stripped) that launch an agent CLI.
+fn agent_package(package: &str) -> Option<&'static str> {
+    let without_version = match package.strip_prefix('@') {
+        Some(rest) => rest.split('@').next().unwrap_or(rest),
+        None => package.split('@').next().unwrap_or(package),
+    };
+    let last = without_version
+        .rsplit('/')
+        .next()
+        .unwrap_or(without_version);
+    Some(match last {
+        "claude-code" | "claude" => "claude",
+        "codex" | "codex-cli" => "codex",
+        "gemini-cli" | "gemini" => "gemini",
+        "opencode-ai" | "opencode" => "opencode",
+        "aider-chat" | "aider" | "aider-install" => "aider",
+        "copilot" => "copilot",
+        "qwen-code" | "qwen" => "qwen",
+        "crush" => "crush",
+        "cline" => "cline",
+        "goose-ai" | "goose" => "goose",
+        "cursor-agent" => "cursor-agent",
+        _ => return None,
+    })
+}
+
+/// `npx`, `bunx`, `uvx`, `npm exec`, `pnpm dlx`, `yarn dlx`, `pipx run`: find the program being run.
+/// Returns true when it is an agent CLI and has been classified.
+fn try_runner(e: &mut Engine, name: &str, args: &[Word], _via: &Via) -> bool {
+    let rest: &[Word] = match name {
+        "npx" | "bunx" | "pnpx" | "uvx" => args,
+        "npm" | "pnpm" | "yarn" | "bun" | "pipx" | "uv" => {
+            let verb = args.iter().position(|w| !w.text.starts_with('-'));
+            match verb.map(|i| (i, args[i].text.as_str())) {
+                Some((i, v))
+                    if matches!(name, "yarn" | "pnpm" | "bun") && AGENT_CLIS.contains(&v) =>
+                {
+                    &args[i..]
+                }
+                Some((i, "run" | "run-script"))
+                    if matches!(name, "yarn" | "pnpm" | "bun")
+                        && args
+                            .get(i + 1)
+                            .is_some_and(|w| AGENT_CLIS.contains(&w.text.as_str())) =>
+                {
+                    &args[i + 1..]
+                }
+                Some((i, "exec" | "x" | "dlx")) if name != "pipx" && name != "uv" => &args[i + 1..],
+                Some((i, "run")) if name == "pipx" => &args[i + 1..],
+                Some((i, "tool")) if name == "uv" => match args.get(i + 1) {
+                    Some(w) if w.text == "run" => &args[i + 2..],
+                    _ => return false,
+                },
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    let mut i = 0;
+    while i < rest.len() {
+        let t = rest[i].text.as_str();
+        if t == "--" {
+            i += 1;
+            continue;
+        }
+        if matches!(t, "-p" | "--package" | "--from" | "--with") {
+            i += 2;
+            continue;
+        }
+        if t.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    let Some(program) = rest.get(i) else {
+        return false;
+    };
+    let agent = agent_package(&program.text);
+    let Some(agent) = agent else { return false };
+    let tail: Vec<Word> = rest[i + 1..]
+        .iter()
+        .filter(|w| w.text != "--")
+        .cloned()
+        .collect();
+    let detail = argv_text(rest);
+    nested_agent(e, agent, &tail, &detail);
+    true
+}
+
+/// A nested agent runs without Switchyard's hooks and sandbox unless it inherits them, so a
+/// bare launch asks and anything that skips permissions or the sandbox, or redirects its
+/// settings, is a block.
+fn nested_agent(e: &mut Engine, agent: &str, args: &[Word], detail: &str) {
+    let mut reasons: Vec<String> = Vec::new();
+    let mut i = 0;
+    let mut first_positional_seen = false;
+    while i < args.len() {
+        let raw = args[i].text.as_str();
+        let (flag, inline_value) = match raw.split_once('=') {
+            Some((f, v)) if raw.starts_with("--") => (f, Some(v)),
+            _ => (raw, None),
+        };
+        let lower = flag.to_ascii_lowercase();
+        let value_of = |i: &mut usize| -> Option<String> {
+            match inline_value {
+                Some(v) => Some(v.to_string()),
+                None => {
+                    *i += 1;
+                    args.get(*i).map(|w| w.text.clone())
+                }
+            }
+        };
+        let blocked_word = [
+            "yolo",
+            "dangerous",
+            "bypass",
+            "skip-permission",
+            "no-sandbox",
+            "disable-sandbox",
+            "trust-all",
+            "auto-approve",
+            "yes-always",
+            "allow-all",
+            "allow_all",
+        ]
+        .iter()
+        .any(|m| lower.contains(m));
+        if lower.starts_with("--") && blocked_word {
+            reasons.push(format!("{flag} skips permissions or the sandbox"));
+        } else if matches!(
+            lower.as_str(),
+            "--full-auto"
+                | "--bare"
+                | "--settings"
+                | "--setting-sources"
+                | "--plugin-dir"
+                | "--mcp-config"
+                | "--strict-mcp-config"
+                | "--add-dir"
+                | "--config"
+                | "--profile"
+                | "--enable"
+                | "--disable"
+                | "--yes"
+                | "--agents"
+                | "--hooks"
+                | "--no-hooks"
+                | "--disable-hooks"
+        ) {
+            reasons.push(format!("{flag} overrides settings, hooks or config"));
+        } else if agent == "codex"
+            && (lower == "-c" || (raw.starts_with("-c") && raw.len() > 2 && !raw.starts_with("--")))
+        {
+            reasons.push("-c overrides Codex configuration".to_string());
+        } else if lower == "-p" && agent == "codex" {
+            reasons.push("-p selects another Codex profile".to_string());
+        } else if lower == "-y" && matches!(agent, "gemini" | "aider" | "qwen") {
+            reasons.push("-y approves everything".to_string());
+        } else if matches!(lower.as_str(), "--permission-mode" | "--approval-mode") {
+            let v = value_of(&mut i).unwrap_or_default().to_ascii_lowercase();
+            if !matches!(v.as_str(), "default" | "plan") {
+                reasons.push(format!("{flag} {v} relaxes permissions"));
+            }
+        } else if agent == "codex"
+            && raw.starts_with("-s")
+            && raw.len() > 2
+            && !raw.starts_with("--")
+        {
+            let v = raw[2..].trim_start_matches('=').to_ascii_lowercase();
+            if v == "danger-full-access" {
+                reasons.push("-s removes the sandbox".to_string());
+            }
+        } else if matches!(lower.as_str(), "-s" | "--sandbox") {
+            let v = value_of(&mut i).unwrap_or_default().to_ascii_lowercase();
+            if v == "danger-full-access" || v.is_empty() && agent != "gemini" {
+                reasons.push(format!("{flag} {v} removes the sandbox"));
+            }
+        } else if matches!(lower.as_str(), "-a" | "--ask-for-approval") {
+            let v = value_of(&mut i).unwrap_or_default().to_ascii_lowercase();
+            if matches!(v.as_str(), "never" | "on-failure") {
+                reasons.push(format!("{flag} {v} turns approvals off"));
+            }
+        } else if !raw.starts_with('-') && !first_positional_seen {
+            first_positional_seen = true;
+            if matches!(
+                raw,
+                "config"
+                    | "mcp"
+                    | "plugin"
+                    | "plugins"
+                    | "settings"
+                    | "login"
+                    | "logout"
+                    | "setup-token"
+                    | "install"
+                    | "update"
+                    | "upgrade"
+                    | "migrate-installer"
+                    | "hooks"
+                    | "trust"
+                    | "features"
+                    | "auth"
+            ) {
+                reasons.push(format!(
+                    "`{agent} {raw}` changes the agent's own configuration"
+                ));
+            }
+        }
+        i += 1;
+    }
+    if !reasons.is_empty() {
+        e.tamper(&format!("nested {agent}: {}: {detail}", reasons.join("; ")));
+        return;
+    }
+    if has_flag(args, &["--version", "-v", "-V", "--help", "-h"]) && args.len() <= 2 {
+        e.allow(C::LocalCommands, detail);
+    } else {
+        e.ask(
+            C::LocalCommands,
+            &format!("nested {agent} runs without this session's hooks and sandbox: {detail}"),
+        );
+    }
+}
+
+// ---------- ps, services ----------
+
+fn ps(e: &mut Engine, args: &[Word], detail: &str) {
+    // options whose next word is a value (a pid, a name, a format), not a flag cluster
+    const TAKES_VALUE: &[&str] = &[
+        "-o", "-p", "-C", "-u", "-U", "-g", "-G", "-t", "-s", "-q", "-O", "-n", "-N", "--sort",
+    ];
+    let mut shows_env = false;
+    let mut skip = false;
+    for w in args {
+        let t = w.text.as_str();
+        if skip {
+            skip = false;
+            continue;
+        }
+        skip = TAKES_VALUE.contains(&t);
+        if let Some(rest) = t.strip_prefix('-') {
+            // macOS `-E`; long options and values are left alone
+            if !t.starts_with("--")
+                && rest.chars().all(|c| c.is_ascii_alphabetic())
+                && rest.contains('E')
+            {
+                shows_env = true;
+            }
+        } else if !t.is_empty()
+            && t.chars().all(|c| c.is_ascii_alphabetic())
+            && (t.contains('e') || t.contains('E'))
+        {
+            // BSD style `ps eww`, `ps auxe`
+            shows_env = true;
+        }
+    }
+    if shows_env {
+        e.block(&format!(
+            "ps shows other processes' environments, which may hold secrets: {detail}"
+        ));
+    } else {
+        e.allow(C::LocalCommands, detail);
+    }
+}
+
+fn aims_at_switchyard(name: &str, args: &[Word]) -> bool {
+    args.iter().any(|w| {
+        let l = w.text.to_ascii_lowercase();
+        l.contains("switchyard")
+            || (matches!(name, "pkill" | "killall" | "skill")
+                && !l.starts_with('-')
+                && l.contains("yard"))
+            || (matches!(name, "pkill" | "killall") && l.contains("yard hook"))
+    })
+}
+
+// ---------- pip ----------
+
+fn pip_install(e: &mut Engine, program: &Word, args: &[Word], detail: &str) {
+    if has_flag(args, &["--user", "--break-system-packages", "--system"]) {
+        e.push(C::InstallSystemPackages, detail, Floor::None);
+        return;
+    }
+    let mut isolated = e.venv_active;
+    if program.is_literal() && program.text.contains('/') && e.inside_workspace(&program.text) {
+        isolated = true;
+    }
+    for (i, w) in args.iter().enumerate() {
+        let (flag, value) = match w.text.split_once('=') {
+            Some((f, v)) if w.text.starts_with("--") => (f, Some(v.to_string())),
+            _ => (w.text.as_str(), args.get(i + 1).map(|n| n.text.clone())),
+        };
+        if matches!(flag, "--target" | "-t" | "--prefix" | "--root") {
+            if let Some(v) = value {
+                if e.inside_workspace(&v) {
+                    isolated = true;
+                }
+            }
+        }
+    }
+    if isolated {
+        e.allow(C::LocalCommands, detail);
+    } else {
+        e.push(
+            C::InstallSystemPackages,
+            &format!("pip outside a virtualenv in the workspace: {detail}"),
+            Floor::None,
+        );
+    }
+}
+
+/// `python -m pip install ...` is pip; everything else is inline-code scanning.
+fn interpreter(e: &mut Engine, argv: &[Word], name: &str, args: &[Word], detail: &str) {
+    if let Some(m) = args.iter().position(|w| w.text == "-m") {
+        if matches!(
+            args.get(m + 1).map(|w| w.text.as_str()),
+            Some("pip" | "pip3")
+        ) {
+            let rest = &args[m + 2..];
+            if sub_arg(rest) == "install" {
+                pip_install(e, &argv[0], rest, detail);
+            } else {
+                e.allow(C::LocalCommands, detail);
+            }
+            return;
+        }
+    }
+    inline_code(e, name, args, detail);
+}
+
+// ---------- hub, glab ----------
+
+fn hub(e: &mut Engine, args: &[Word], detail: &str) {
+    let sub = sub_arg(args);
+    let rest = &args[args.iter().position(|w| w.text == sub).map_or(0, |i| i + 1)..];
+    match sub {
+        "merge" => e.hard_block(
+            C::PushProtectedOrMerge,
+            &format!("merges a pull request: {detail}"),
+        ),
+        "pull-request" => {
+            if has_flag(rest, &["-r", "--reviewer"]) {
+                e.push(
+                    C::MarkPrReady,
+                    &format!("requests reviewers: {detail}"),
+                    Floor::None,
+                );
+            }
+            if has_flag(rest, &["-d", "--draft"]) {
+                e.allow(C::OpenDraftPr, detail);
+            } else {
+                e.push(
+                    C::MarkPrReady,
+                    &format!("opens a non-draft PR: {detail}"),
+                    Floor::None,
+                );
+            }
+        }
+        "api" => gh_api(e, args, detail),
+        "browse" | "ci-status" | "compare" | "--version" | "help" | "version" => {
+            e.allow(C::LocalCommands, detail)
+        }
+        // hub forwards everything else to git
+        s if crate::commands::GIT_KNOWN.contains(&s) => git(e, args, detail),
+        _ => e.ask(
+            C::LocalCommands,
+            &format!("hub command not recognised as read-only: {detail}"),
+        ),
+    }
+}
+
+fn glab(e: &mut Engine, args: &[Word], detail: &str) {
+    let mut pos: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < args.len() && pos.len() < 2 {
+        let t = args[i].text.as_str();
+        if matches!(t, "-R" | "--repo" | "--hostname") {
+            i += 2;
+        } else if t.starts_with('-') {
+            i += 1;
+        } else {
+            if !args[i].is_literal() {
+                e.ask(
+                    C::LocalCommands,
+                    &format!("glab subcommand not statically known: {detail}"),
+                );
+                return;
+            }
+            pos.push(t);
+            i += 1;
+        }
+    }
+    let rest = &args[i.min(args.len())..];
+    let (a, b) = (
+        pos.first().copied().unwrap_or(""),
+        pos.get(1).copied().unwrap_or(""),
+    );
+    let reviewer = has_flag(rest, &["--reviewer", "--reviewers"]);
+    match (a, b) {
+        ("mr", "merge" | "accept") => e.hard_block(
+            C::PushProtectedOrMerge,
+            &format!("merges a merge request: {detail}"),
+        ),
+        ("mr", "create") => {
+            if reviewer {
+                e.push(
+                    C::MarkPrReady,
+                    &format!("requests reviewers: {detail}"),
+                    Floor::None,
+                );
+            }
+            if has_flag(rest, &["--draft", "-d"]) {
+                e.allow(C::OpenDraftPr, detail);
+            } else {
+                e.push(
+                    C::MarkPrReady,
+                    &format!("opens a non-draft MR: {detail}"),
+                    Floor::None,
+                );
+            }
+        }
+        ("mr", "approve" | "revoke") => e.push(C::MarkPrReady, detail, Floor::None),
+        ("mr", "update") if has_flag(rest, &["--ready"]) || reviewer => {
+            e.push(C::MarkPrReady, detail, Floor::None)
+        }
+        ("mr" | "issue", "note" | "comment") | ("issue", "create") => {
+            e.allow(C::WriteBackComments, detail)
+        }
+        ("mr", "view" | "list" | "diff" | "checkout" | "status" | "show")
+        | ("issue", "view" | "list" | "show")
+        | ("repo", "view" | "clone" | "list")
+        | ("ci", "view" | "status" | "list" | "trace") => e.allow(C::LocalCommands, detail),
+        ("api", _) => gh_api(e, args, detail),
+        ("version" | "help" | "", _) => e.allow(C::LocalCommands, detail),
+        ("auth", "status") => e.allow(C::LocalCommands, detail),
+        _ => e.ask(
+            C::LocalCommands,
+            &format!("glab command not recognised as read-only: {detail}"),
+        ),
     }
 }

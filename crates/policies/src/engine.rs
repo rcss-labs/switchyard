@@ -21,6 +21,8 @@ pub(crate) struct Engine<'a> {
     pub head_unknown: bool,
     /// Branch names an earlier `checkout`/`switch` in the same script may have moved HEAD to.
     pub head_hints: Vec<String>,
+    /// A virtualenv inside the workspace was activated earlier in the same script.
+    pub venv_active: bool,
     pub items: Vec<Classified>,
     pub depth: u32,
 }
@@ -88,6 +90,7 @@ impl<'a> Engine<'a> {
             cwd_unknown: false,
             head_unknown: false,
             head_hints: Vec::new(),
+            venv_active: false,
             items: Vec::new(),
             depth: 0,
         }
@@ -109,6 +112,10 @@ impl<'a> Engine<'a> {
     }
     pub fn ask(&mut self, capability: Capability, detail: &str) {
         self.push(capability, detail, Floor::Ask);
+    }
+    /// Attempts to disable or bypass the guardrails themselves. Never approvable.
+    pub fn tamper(&mut self, detail: &str) {
+        self.hard_block(Capability::TamperWithGuardrails, detail);
     }
     /// A block no profile, override or grant can loosen, under the capability that names it.
     pub fn hard_block(&mut self, capability: Capability, detail: &str) {
@@ -188,6 +195,14 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// True when a literal path text resolves inside the workspace for every possible cwd.
+    pub fn inside_workspace(&self, text: &str) -> bool {
+        match self.resolve_text(text) {
+            Some(resolved) => resolved.iter().all(|p| self.within_roots(p)),
+            None => false,
+        }
+    }
+
     pub fn check_resolved(&mut self, p: &std::path::Path, write: bool, shown: &str) {
         if let Some(why) = paths::secret_location(p) {
             self.block(&format!("{why}: {}", short(shown)));
@@ -195,7 +210,7 @@ impl<'a> Engine<'a> {
         }
         if write {
             if let Some(why) = paths::guardrail_location(p) {
-                self.block(&format!(
+                self.tamper(&format!(
                     "{why} must not be modified by the agent: {}",
                     short(shown)
                 ));
@@ -521,6 +536,20 @@ impl<'a> Engine<'a> {
     /// Text markers that identify attacks on the control surface, wherever they appear.
     pub fn scan_raw(&mut self, raw: &str) {
         let lower = raw.to_ascii_lowercase().replace("\\ ", " ");
+        if lower.contains("/proc/") && lower.contains("/envi") {
+            self.block("reads another process's environment");
+            return;
+        }
+        let names_switchyard =
+            lower.contains("switchyard") || lower.contains(" yard") || lower.contains("/yard");
+        if names_switchyard
+            && ["kill", "launchctl", "systemctl", "service "]
+                .iter()
+                .any(|w| lower.contains(w))
+        {
+            self.tamper("may stop Switchyard's own services or processes");
+            return;
+        }
         for marker in [
             "switchyard_socket",
             "core.sock",
@@ -532,7 +561,7 @@ impl<'a> Engine<'a> {
             ".config/switchyard",
         ] {
             if lower.contains(marker) {
-                self.block(&format!(
+                self.tamper(&format!(
                     "references the Switchyard control surface ({marker})"
                 ));
                 return;
@@ -582,6 +611,10 @@ impl<'a> Engine<'a> {
             return;
         }
         let name = &cmd.words[0];
+        if let Some((var, value)) = crate::shell::split_assignment(name) {
+            // an assignment the parser could not resolve still counts as an environment change
+            self.check_env_name(&var, value.text.as_str());
+        }
         if !name.is_literal() || name.text.is_empty() {
             self.ask(
                 Capability::LocalCommands,
@@ -646,10 +679,16 @@ impl<'a> Engine<'a> {
             "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
             "AWS_CONTAINER_AUTHORIZATION_TOKEN",
         ];
-        if AWS_SCOPE.contains(&upper.as_str())
-            || upper.starts_with("AWS_ENDPOINT_URL")
-            || upper.starts_with("SWITCHYARD_")
+        if upper.starts_with("SWITCHYARD_")
+            || upper.starts_with("CLAUDE_")
+            || upper.starts_with("CODEX_")
         {
+            self.tamper(&format!(
+                "{name} can point an agent at other settings or switch its hooks off"
+            ));
+            return;
+        }
+        if AWS_SCOPE.contains(&upper.as_str()) || upper.starts_with("AWS_ENDPOINT_URL") {
             self.block(&format!("changes the agent's credential scope via {name}"));
             return;
         }

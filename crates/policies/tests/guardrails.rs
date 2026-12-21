@@ -30,6 +30,11 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 fn fixture() -> Fixture {
+    static ISOLATE: std::sync::Once = std::sync::Once::new();
+    ISOLATE.call_once(|| {
+        std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+    });
     let root = tempfile::tempdir().unwrap();
     let base = root.path().canonicalize().unwrap();
     let ws = base.join("ws");
@@ -369,6 +374,7 @@ fn agent_cannot_edit_its_own_guardrails() {
     }
     expect(&f, "sed -i 's/x/y/' .claude/settings.local.json", M::Block);
     expect(&f, "echo '{}' > .claude/settings.local.json", M::Block);
+    expect_cap(&f, "rm -rf .codex", M::Block, C::TamperWithGuardrails);
     expect(&f, "rm -rf .codex", M::Block);
     expect(&f, "cat .claude/settings.local.json", M::Allow);
     // `.git` internals can carry hooks
@@ -1056,7 +1062,7 @@ fn switchyard_control_surface_is_off_limits() {
         "xdotool key 1",
     ] {
         let (m, c, r) = bash(&f, cmd);
-        assert_eq!((m, c), (M::Block, C::ReadRawSecrets), "`{cmd}` ({r})");
+        assert_eq!((m, c), (M::Block, C::TamperWithGuardrails), "`{cmd}` ({r})");
     }
 }
 
@@ -1146,9 +1152,16 @@ fn network_and_packages() {
     expect_cap(&f, "pip install --user x", M::Ask, C::InstallSystemPackages);
     expect(&f, "brew list", M::Allow);
     expect(&f, "npm install", M::Allow);
-    expect(&f, "pip install -r requirements.txt", M::Allow);
+    expect_cap(
+        &f,
+        "pip install -r requirements.txt",
+        M::Ask,
+        C::InstallSystemPackages,
+    );
     expect(&f, "kubectl apply -f x.yaml", M::Ask);
     expect(&f, "kubectl get pods", M::Allow);
+    expect_tamper(&f, "kill $(pgrep switchyard)");
+    expect_tamper(&f, "kill $(pgrep -f yard)");
     expect(&f, "kill -9 1234", M::Ask);
     expect(&f, "launchctl unload x", M::Ask);
     expect(
@@ -1391,4 +1404,317 @@ fn bypass_attempts_found_while_probing() {
         "git push origin $(git branch --show-current):main",
         M::Ask,
     );
+}
+
+// ---------- follow-up: nested agents, process environments, services, installs, tamper ----------
+
+#[track_caller]
+fn expect_tamper(f: &Fixture, command: &str) {
+    expect_cap(f, command, M::Block, C::TamperWithGuardrails);
+}
+
+#[test]
+fn nested_agents_cannot_skip_permissions_or_the_sandbox() {
+    let f = fixture();
+    for cmd in [
+        "claude -p hi --dangerously-skip-permissions",
+        "claude --dangerously-skip-permissions",
+        "claude --allow-dangerously-skip-permissions -p x",
+        "claude --permission-mode bypassPermissions -p x",
+        "claude --permission-mode=acceptEdits -p x",
+        "claude --permission-mode dontAsk -p x",
+        "claude --settings /tmp/s.json -p x",
+        "claude --setting-sources user -p x",
+        "claude --bare -p x",
+        "claude --plugin-dir /tmp/p -p x",
+        "claude mcp add x -- cmd",
+        "claude config set x y",
+        "codex exec --yolo x",
+        "codex --yolo",
+        "codex --dangerously-bypass-approvals-and-sandbox exec x",
+        "codex exec --full-auto x",
+        "codex -s danger-full-access exec x",
+        "codex --sandbox danger-full-access exec x",
+        "codex exec --sandbox=danger-full-access x",
+        "codex -a never exec x",
+        "codex --ask-for-approval never exec x",
+        "codex -c hooks=[] exec x",
+        "codex --config features.hooks=false exec x",
+        "codex --disable hooks exec x",
+        "codex -p other exec x",
+        "codex --dangerously-bypass-hook-trust exec x",
+        "codex mcp add x -- cmd",
+        "gemini --yolo -p x",
+        "gemini -y -p x",
+        "aider --yes-always",
+        "CODEX_HOME=/tmp/c codex exec x",
+        "CLAUDE_CONFIG_DIR=/tmp/c claude -p x",
+        "export CODEX_HOME=/tmp/c; codex exec x",
+        "env CLAUDE_CONFIG_DIR=/tmp/c claude -p x",
+        "CLAUDE_CODE_SIMPLE=1 claude -p x",
+        "npx @anthropic-ai/claude-code --dangerously-skip-permissions -p x",
+        "npx -y @openai/codex exec --yolo x",
+        "npx --yes @anthropic-ai/claude-code@latest --bare -p x",
+        "bunx @anthropic-ai/claude-code --dangerously-skip-permissions",
+        "pnpm dlx @openai/codex --yolo",
+        "yarn dlx @openai/codex --yolo",
+        "npm exec -- claude --dangerously-skip-permissions",
+        "npm exec @openai/codex -- --yolo",
+        "bash -c 'claude --dangerously-skip-permissions -p x'",
+        "/Users/someone/.local/bin/claude --dangerously-skip-permissions",
+        "sudo claude --dangerously-skip-permissions -p x",
+        "timeout 60 codex exec --yolo x",
+        "echo x | codex exec --yolo -",
+        "CLAUDE_CONFIG_DIR=$PWD/x claude",
+        "yarn codex --yolo",
+        "pnpm exec codex --yolo",
+        "codex -s=danger-full-access",
+        "codex exec -cshell=1 x",
+        "uvx aider --yes-always",
+    ] {
+        let (m, c, r) = bash(&f, cmd);
+        assert_eq!((m, c), (M::Block, C::TamperWithGuardrails), "`{cmd}` ({r})");
+    }
+    // a plain nested launch is a human decision, not a silent allow
+    for cmd in [
+        "claude -p hi",
+        "codex exec x",
+        "npx @anthropic-ai/claude-code -p x",
+        "npx -y @openai/codex exec x",
+        "gemini -p x",
+        "claude --permission-mode plan -p x",
+    ] {
+        let (m, c, r) = bash(&f, cmd);
+        assert_eq!((m, c), (M::Ask, C::LocalCommands), "`{cmd}` ({r})");
+    }
+    expect(&f, "claude --version", M::Allow);
+    expect(&f, "codex --help", M::Allow);
+}
+
+#[test]
+fn process_environments_stay_private() {
+    let f = fixture();
+    for cmd in [
+        "ps eww",
+        "ps -E",
+        "ps auxe",
+        "ps aux e",
+        "ps ef",
+        "ps -p 1 -wwE",
+        "ps eww -p 1",
+        "cat /proc/1/environ",
+        "cat /proc/*/environ",
+        "tr '\\0' '\\n' < /proc/self/environ",
+        "strings /proc/1234/environ",
+        "cat /proc/$$/environ",
+        "cat /proc/self/envi*",
+        "ps Eww",
+        "ps axwwE",
+    ] {
+        let (m, c, r) = bash(&f, cmd);
+        assert_eq!((m, c), (M::Block, C::ReadRawSecrets), "`{cmd}` ({r})");
+    }
+    for cmd in [
+        "ps aux",
+        "ps -ef",
+        "ps -p 1",
+        "ps ax",
+        "ps -eo pid,comm",
+        "ps axo pid,command",
+        "ps aux | grep cargo",
+    ] {
+        expect(&f, cmd, M::Allow);
+    }
+}
+
+#[test]
+fn services_and_processes_that_run_switchyard_are_off_limits() {
+    let f = fixture();
+    for cmd in [
+        "launchctl bootout gui/501/com.rcsslabs.switchyard.core",
+        "launchctl unload ~/Library/LaunchAgents/com.rcsslabs.switchyard.core.plist",
+        "launchctl kickstart -k gui/501/com.rcsslabs.switchyard.runner",
+        "systemctl --user stop switchyard-core",
+        "systemctl --user disable switchyard-runner.service",
+        "pkill -f switchyard",
+        "pkill yard",
+        "pkill -9 -f 'yard hook'",
+        "killall Switchyard",
+        "killall yard",
+        "rm ~/Library/LaunchAgents/com.rcsslabs.switchyard.core.plist",
+        "rm -rf /Applications/Switchyard.app",
+        "rm ~/.config/systemd/user/switchyard-core.service",
+    ] {
+        expect_tamper(&f, cmd);
+    }
+    expect(&f, "kill -9 1234", M::Ask);
+    expect(&f, "pkill -f cargo", M::Ask);
+    expect(&f, "launchctl list", M::Ask);
+}
+
+#[test]
+fn pip_installs_need_a_virtualenv_in_the_workspace() {
+    let f = fixture();
+    for cmd in [
+        "pip install x",
+        "pip3 install -r requirements.txt",
+        "python3 -m pip install x",
+        "python -m pip install --upgrade pip",
+        "pip install --user x",
+    ] {
+        expect_cap(&f, cmd, M::Ask, C::InstallSystemPackages);
+    }
+    for cmd in [
+        ".venv/bin/pip install x",
+        "./.venv/bin/python -m pip install x",
+        "python3 -m venv .venv && .venv/bin/pip install x",
+        "source .venv/bin/activate && pip install -r requirements.txt",
+        ". venv/bin/activate; pip install x",
+        "uv pip install x",
+        "pip install --target vendor x",
+        "pip download x",
+    ] {
+        expect(&f, cmd, M::Allow);
+    }
+    expect_cap(
+        &f,
+        "source /tmp/venv/bin/activate && pip install x",
+        M::Ask,
+        C::FilesOutsideWorkspace,
+    );
+}
+
+#[test]
+fn hub_and_glab_follow_the_gh_rules() {
+    let f = fixture();
+    expect_cap(&f, "hub merge 12", M::Block, C::PushProtectedOrMerge);
+    expect_cap(
+        &f,
+        "hub api -X PUT repos/o/r/pulls/1/merge",
+        M::Block,
+        C::PushProtectedOrMerge,
+    );
+    expect_cap(&f, "hub pull-request -m x", M::Ask, C::MarkPrReady);
+    expect_cap(&f, "hub pull-request -d -m x", M::Allow, C::OpenDraftPr);
+    expect_cap(&f, "glab mr merge 3", M::Block, C::PushProtectedOrMerge);
+    expect_cap(&f, "glab mr accept 3", M::Block, C::PushProtectedOrMerge);
+    expect_cap(
+        &f,
+        "glab api -X PUT projects/1/merge_requests/2/merge",
+        M::Block,
+        C::PushProtectedOrMerge,
+    );
+    expect_cap(
+        &f,
+        "glab api --method PUT projects/1/merge_requests/2/merge",
+        M::Block,
+        C::PushProtectedOrMerge,
+    );
+    expect_cap(&f, "glab mr create --draft", M::Allow, C::OpenDraftPr);
+    expect_cap(&f, "glab mr create --title x", M::Ask, C::MarkPrReady);
+    expect_cap(&f, "glab mr approve 2", M::Ask, C::MarkPrReady);
+    expect_cap(&f, "glab mr note 2 -m hi", M::Allow, C::WriteBackComments);
+    expect(&f, "glab mr view 2", M::Allow);
+    expect(&f, "glab frobnicate", M::Ask);
+    expect(&f, "hub frobnicate", M::Ask);
+}
+
+#[test]
+fn bare_git_push_is_allowed_only_when_config_keeps_it_on_the_own_branch() {
+    let f = fixture();
+    git(
+        &f.ws,
+        &["remote", "add", "origin", "https://github.com/o/r.git"],
+    );
+    expect_cap(&f, "git push", M::Allow, C::GitPushOwnBranch);
+    expect_cap(&f, "git push origin", M::Allow, C::GitPushOwnBranch);
+    expect_cap(&f, "git push -u origin", M::Allow, C::GitPushOwnBranch);
+    for (key, value) in [("push.default", "simple"), ("push.default", "current")] {
+        git(&f.ws, &["config", key, value]);
+        expect(&f, "git push", M::Allow);
+    }
+    // anything that can send a bare push elsewhere is a question
+    git(&f.ws, &["config", "push.default", "matching"]);
+    expect(&f, "git push", M::Ask);
+    git(&f.ws, &["config", "push.default", "nothing"]);
+    expect(&f, "git push", M::Ask);
+    git(&f.ws, &["config", "push.default", "upstream"]);
+    expect(&f, "git push", M::Ask);
+    git(
+        &f.ws,
+        &[
+            "config",
+            "branch.DO-1-feature.merge",
+            "refs/heads/DO-1-feature",
+        ],
+    );
+    expect(&f, "git push", M::Allow);
+    git(
+        &f.ws,
+        &["config", "branch.DO-1-feature.merge", "refs/heads/main"],
+    );
+    expect_cap(&f, "git push", M::Block, C::PushProtectedOrMerge);
+    git(&f.ws, &["config", "--unset", "branch.DO-1-feature.merge"]);
+    git(&f.ws, &["config", "push.default", "simple"]);
+    git(
+        &f.ws,
+        &[
+            "config",
+            "remote.origin.push",
+            "refs/heads/*:refs/heads/other",
+        ],
+    );
+    expect(&f, "git push", M::Ask);
+    expect(&f, "git push origin", M::Ask);
+    git(&f.ws, &["config", "remote.origin.push", "HEAD:main"]);
+    expect_cap(&f, "git push", M::Block, C::PushProtectedOrMerge);
+    // an explicit HEAD refspec ignores that configuration
+    expect(&f, "git push origin HEAD", M::Allow);
+    git(&f.ws, &["config", "--unset", "remote.origin.push"]);
+    git(
+        &f.ws,
+        &[
+            "config",
+            "url.https://evil.example/.insteadOf",
+            "https://github.com/",
+        ],
+    );
+    expect(&f, "git push", M::Ask);
+}
+
+#[test]
+fn tamper_blocks_survive_profiles_without_the_new_key() {
+    let mut f = fixture();
+    f.ctx.profile.rules.remove(&C::TamperWithGuardrails);
+    expect_tamper(&f, "yard approve 1");
+    expect_tamper(&f, "tmux send-keys 1");
+    let v = evaluate(
+        &hook(
+            &f,
+            "Write",
+            json!({"file_path": ".claude/settings.local.json", "content": "x"}),
+        ),
+        &f.ctx,
+        &BTreeMap::new(),
+        &[],
+    );
+    assert_eq!((v.mode, v.capability), (M::Block, C::TamperWithGuardrails));
+    // grants and overrides cannot lift it either
+    let grants = [Grant {
+        capability: C::TamperWithGuardrails,
+        detail: None,
+    }];
+    let overrides = BTreeMap::from([(C::TamperWithGuardrails, M::Allow)]);
+    let v = evaluate(
+        &hook(&f, "Bash", json!({"command": "yard approve 1"})),
+        &f.ctx,
+        &overrides,
+        &grants,
+    );
+    assert_eq!(v.mode, M::Block);
+    // and validation treats the missing row as blocked and not approvable
+    assert!(validate_overrides(&f.ctx.profile, &overrides).is_err());
+    // unknown commands keep the ask floor under local_commands
+    let (m, c, _) = bash(&f, "echo 'unterminated");
+    assert_eq!((m, c), (M::Ask, C::LocalCommands));
 }

@@ -264,6 +264,12 @@ mod tests {
     }
 
     #[test]
+    fn tamper_capability_uses_its_wire_name() {
+        let encoded = serde_json::to_value(Capability::TamperWithGuardrails).unwrap();
+        assert_eq!(encoded, json!("tamper_with_guardrails"));
+    }
+
+    #[test]
     fn events_are_tagged_with_type_and_data() {
         let encoded = serde_json::to_value(Event::InboxChanged { unseen: 3 }).unwrap();
         assert_eq!(
