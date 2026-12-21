@@ -146,6 +146,17 @@ private slots:
         QCOMPARE(s->toJson().value("known_gaps").toArray().size(), 1); // kept when saving or echoing
     }
 
+    void anApprovalWarningIsOptional()
+    {
+        const auto plain = Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"network_outside_allowlist","detail":"x","requested_at":"2026-05-01T10:00:00Z"})"));
+        QVERIFY(plain->warning.isEmpty());
+        const auto null = Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"aws_read","detail":"x","warning":null})"));
+        QVERIFY(null->warning.isEmpty());
+        const auto w = Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"network_outside_allowlist","detail":"x","warning":"Opens the host for the whole sandbox; the agent restarts."})"));
+        QCOMPARE(w->warning, QString("Opens the host for the whole sandbox; the agent restarts."));
+        QCOMPARE(Approval::fromJson(w->toJson())->warning, w->warning);
+    }
+
     void projectFieldsAreReadLeniently()
     {
         const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"worktree","path":"/p","tmux_target":"t",

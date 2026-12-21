@@ -126,6 +126,12 @@ public:
     Q_INVOKABLE void selectAgent(const QString &id);
     Q_INVOKABLE void openAgent(const QString &id, const QString &tab);
     Q_INVOKABLE void showInbox();
+    /// What approving this request really opens, or empty. Notifications use it: a warning cannot be shown there.
+    Q_INVOKABLE QString approvalWarning(const QString &approvalId) const;
+    /// True shortly after the owner approved a request whose warning says the agent restarts: its terminal session is
+    /// about to be replaced, so the terminal view attaches again by itself.
+    Q_INVOKABLE bool restartExpected(const QString &sessionId) const;
+    void forgetRestart(const QString &sessionId) { m_restartExpectedUntil.remove(sessionId); }
     Q_INVOKABLE void decideApproval(const QString &approvalId, const QString &decision, const QString &note, const QJSValue &callback = {});
     Q_INVOKABLE void createAgent(const QVariantMap &request, const QJSValue &callback = {});
     Q_INVOKABLE void unlockAdmin(const QJSValue &callback = {});
@@ -193,6 +199,8 @@ private:
     QVariantList m_connectors;
     bool m_connectorsSupported = true;
     QString m_selected, m_requestedTab;
+    QHash<QString, QDateTime> m_restartExpectedUntil;
+    void expectRestart(const sy::Approval &approval);
     ViewState *m_view = nullptr;
     bool m_restored = false;
     QString m_section = QStringLiteral("inbox"), m_settingsSection = QStringLiteral("general"), m_agentSearch;

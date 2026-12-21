@@ -27,7 +27,7 @@ core_pid=""
 cleanup() {
   local status=$?
   [[ -n "$core_pid" ]] && kill "$core_pid" 2>/dev/null || true
-  tmux -L "$tmux_server" kill-server 2>/dev/null || true
+  tmux -S "$work/data/tmux/server.sock" kill-server 2>/dev/null || true
   [[ -n "$core_pid" ]] && wait "$core_pid" 2>/dev/null || true
   [[ $status -ne 0 && -f "$work/core.log" ]] && { echo "--- core.log (tail)"; tail -20 "$work/core.log"; } >&2
   rm -rf "$work"

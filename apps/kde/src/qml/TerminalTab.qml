@@ -21,6 +21,7 @@ Item {
     // A thin row, not an overlay on the terminal, when the program in the terminal has ended.
     Rectangle {
         id: endedBar
+        objectName: "endedBar"
         visible: terminals.exited
         anchors { left: parent.left; right: parent.right; top: parent.top }
         height: Kirigami.Units.gridUnit * 2.4

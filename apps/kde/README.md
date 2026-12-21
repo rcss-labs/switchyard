@@ -75,8 +75,14 @@ Start; "method not found" (an older Core) means no list. The Info tab shows know
 and an LFS note, each only when there is something to say. When `needs_project_consent` is true the app opens a
 dialog listing every hook in full with three choices: Allow and start (`sessions.retry` with `trust_project_hooks`),
 Start without the repository's Claude settings (`isolate_project`, which also ignores its CLAUDE.md and skills) and
-Discard (`sessions.discard`, which Core only accepts for scratch sessions). Nothing is the default button. A failed agent
-shows its whole `failure_reason` with Retry.
+Discard (`sessions.discard`, which Core accepts for scratch sessions and for agents that never started). Nothing is the
+default button. A failed agent shows its whole `failure_reason` with Retry, and Discard unless it is a scratch agent.
+
+An approval's optional `warning` (what approving really opens, for example a host opened to the agent's whole sandbox)
+is shown in full under the approve and deny buttons, in the banner and on the Approvals card. A notification never
+carries Allow or Deny for such a request, only Open. Approving a warned request restarts the agent, which replaces its tmux
+session: the terminal view then attaches to the new session by itself (a terminal that ends for any other reason still
+offers Reattach).
 
 ## Build and test (container only; the Mac has no Qt)
 

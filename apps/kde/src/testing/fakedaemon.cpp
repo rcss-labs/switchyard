@@ -158,7 +158,10 @@ void FakeDaemon::install()
         const QString id = p.value("id").toString();
         const auto it = sessions.find(id);
         if (it == sessions.end()) return notFound("agent");
-        if (it->workspaceKind != WorkspaceKind::Scratch) return FakeReply::error(error_code::Conflict, "only scratch agents can be discarded");
+        // Scratch agents, and any agent that never started (failed while preparing, or waiting for the owner's consent).
+        const bool neverStarted = it->state == SessionState::Failed || it->needsProjectConsent;
+        if (it->workspaceKind != WorkspaceKind::Scratch && !neverStarted)
+            return FakeReply::error(error_code::Conflict, "only scratch agents, or agents that never started, can be discarded");
         sessions.erase(it);
         m_server.pushEvent({{"type", "session_removed"}, {"data", QJsonObject{{"id", id}}}});
         return FakeReply::ok();

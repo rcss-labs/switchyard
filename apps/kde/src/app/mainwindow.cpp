@@ -147,13 +147,21 @@ void MainWindow::rebuildTrayMenu()
     m_trayMenu->addAction(QStringLiteral("Quit"), this, [this] { m_quitting = true; QApplication::quit(); });
 }
 
+bool MainWindow::canAnswerFromNotification(const QString &approvalId) const
+{
+    return !approvalId.isEmpty() && m_controller->approvalWarning(approvalId).isEmpty();
+}
+
 void MainWindow::showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &approvalId)
 {
     ++m_shownNotifications;
     auto *n = new KNotification(QStringLiteral("agent-event"), KNotification::CloseOnTimeout);
     n->setComponentName(QStringLiteral("switchyard"));
     n->setTitle(title);
-    n->setText(body);
+    // A warning (what approving really opens) cannot be shown in a notification, so such a request is never
+    // answered from one: the notification only opens the app, where the warning sits next to the buttons.
+    const bool answerHere = canAnswerFromNotification(approvalId);
+    n->setText(approvalId.isEmpty() || answerHere ? body : body + QStringLiteral("\nOpen Switchyard to read what approving opens."));
     n->setIconName(QStringLiteral("com.rcsslabs.switchyard"));
     n->setUrgency(kind == QLatin1String("approval_needed") ? KNotification::HighUrgency : KNotification::DefaultUrgency);
     const bool approval = !approvalId.isEmpty();
@@ -163,7 +171,7 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
         auto *open = n->addDefaultAction(QStringLiteral("Open"));
         connect(open, &KNotificationAction::activated, this, [this, sessionId, tab] { showAgent(sessionId, tab); });
     }
-    if (approval) {
+    if (approval && answerHere) {
         auto *allow = n->addAction(QStringLiteral("Allow once"));
         connect(allow, &KNotificationAction::activated, this, [this, approvalId] { m_controller->decideApproval(approvalId, QStringLiteral("once"), {}); });
         auto *deny = n->addAction(QStringLiteral("Deny"));
