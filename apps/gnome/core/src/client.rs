@@ -32,11 +32,6 @@ pub enum ClientEvent {
         error: String,
     },
     Event(Event),
-    /// `also` of an approval, read from the raw event because proto does not carry it yet.
-    ApprovalAlso {
-        id: String,
-        also: Vec<crate::api_types::AlsoPart>,
-    },
 }
 
 pub type Handler = Arc<dyn Fn(ClientEvent) + Send + Sync>;
@@ -368,21 +363,6 @@ fn handle_line(shared: &Shared, line: &str) {
     if value.get("method").and_then(Value::as_str) == Some("event") {
         if let Some(params) = value.get("params") {
             // An event type this version does not know is skipped, not fatal.
-            if let Some(data) = params.get("data") {
-                let is_approval = matches!(
-                    params.get("type").and_then(Value::as_str),
-                    Some("approval_requested" | "approval_decided")
-                );
-                if let (true, Some(id)) = (is_approval, data.get("id").and_then(Value::as_str)) {
-                    emit(
-                        shared,
-                        ClientEvent::ApprovalAlso {
-                            id: id.to_string(),
-                            also: crate::api_types::also_of(data),
-                        },
-                    );
-                }
-            }
             if let Ok(event) = serde_json::from_value::<Event>(params.clone()) {
                 emit(shared, ClientEvent::Event(event));
             }

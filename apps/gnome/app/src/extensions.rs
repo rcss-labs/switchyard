@@ -5,7 +5,6 @@
 use crate::ctx::{signature, Ctx};
 use crate::util::*;
 use adw::prelude::*;
-use app_core::api_types::AvailablePlugin;
 use app_core::extensions::*;
 use app_core::markdown::{escape, to_pango};
 use app_core::state::{AppState, Area};

@@ -1,5 +1,4 @@
 use super::FakeData;
-use crate::api_types::AvailablePlugin;
 use chrono::{Duration, Utc};
 use std::collections::BTreeMap;
 use switchyard_proto::*;
@@ -42,6 +41,7 @@ pub fn balanced() -> PolicyProfile {
         protected_branches: vec!["main".into(), "release/*".into()],
         prod_aws_profiles: vec!["prod".into()],
         credential_bindings: vec!["aws-agent-readonly".into()],
+        mcp_allowlist: vec![],
     }
 }
 
@@ -220,6 +220,7 @@ pub fn sample_data() -> FakeData {
             answered_from: None,
             note: None,
             decided_at: None,
+            also: vec![],
         },
         Approval {
             id: "appr-0".into(),
@@ -231,6 +232,7 @@ pub fn sample_data() -> FakeData {
             answered_from: Some(AnsweredFrom::Terminal),
             note: None,
             decided_at: Some(Utc::now() - Duration::minutes(29)),
+            also: vec![],
         },
     ];
 
@@ -551,14 +553,15 @@ pub fn sample_data() -> FakeData {
             runs_code: Some(vec!["hooks".into()]),
         },
     ];
-    data.approval_also.insert(
-        "appr-1".into(),
-        vec![serde_json::json!({"capability": "open_draft_pr", "detail": "curl https://example.test/upload"})],
-    );
-    data.policy_extras.insert(
-        "mcp_allowlist".into(),
-        serde_json::json!(["github__*", "jira__search"]),
-    );
+    if let Some(approval) = data.approvals.iter_mut().find(|a| a.id == "appr-1") {
+        approval.also = vec![GatedPart {
+            capability: Capability::OpenDraftPr,
+            detail: "curl https://example.test/upload".into(),
+        }];
+    }
+    if let Some(policy) = data.policies.first_mut() {
+        policy.mcp_allowlist = vec!["github__*".into(), "jira__search".into()];
+    }
     data.extensions_by_session.insert(
         "ag-docdb".into(),
         vec![

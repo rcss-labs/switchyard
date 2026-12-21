@@ -138,11 +138,6 @@ impl Controller {
             ClientEvent::Disconnected { error } => {
                 self.update(|s| s.connection = Connection::Disconnected { error });
             }
-            ClientEvent::ApprovalAlso { id, also } => {
-                self.update(|s| {
-                    s.approval_also.insert(id, also);
-                });
-            }
             ClientEvent::Event(event) => {
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
                 let reload_extensions = matches!(event, Event::ExtensionsChanged {});
@@ -278,21 +273,7 @@ impl Controller {
             method::APPROVALS_LIST,
             json!({}),
             Area::Approvals,
-            |s, v: Vec<Value>| {
-                s.approval_also = v
-                    .iter()
-                    .filter_map(|a| {
-                        Some((
-                            a.get("id")?.as_str()?.to_string(),
-                            crate::api_types::also_of(a),
-                        ))
-                    })
-                    .collect();
-                s.approvals = v
-                    .into_iter()
-                    .filter_map(|a| serde_json::from_value(a).ok())
-                    .collect();
-            },
+            |s, v: Vec<Approval>| s.approvals = v,
         );
         self.load_inbox();
         self.load(
@@ -311,21 +292,7 @@ impl Controller {
             method::POLICIES_LIST,
             json!({}),
             Area::Policies,
-            |s, v: Vec<Value>| {
-                s.policy_extras = v
-                    .iter()
-                    .filter_map(|p| {
-                        Some((
-                            p.get("name")?.as_str()?.to_string(),
-                            crate::api_types::policy_extras(p),
-                        ))
-                    })
-                    .collect();
-                s.policies = v
-                    .into_iter()
-                    .filter_map(|p| serde_json::from_value(p).ok())
-                    .collect();
-            },
+            |s, v: Vec<PolicyProfile>| s.policies = v,
         );
         self.load(
             method::REPOS_LIST,
@@ -507,8 +474,6 @@ impl Controller {
             }
             POLICIES_SAVE => {
                 if let Ok(p) = serde_json::from_value::<PolicyProfile>(decode(value)) {
-                    s.policy_extras
-                        .insert(p.name.clone(), crate::api_types::policy_extras(value));
                     s.policies.retain(|x| x.name != p.name);
                     s.policies.push(p);
                     s.policies.sort_by(|a, b| a.name.cmp(&b.name));
@@ -517,7 +482,6 @@ impl Controller {
             POLICIES_DELETE => {
                 if let Some(name) = key {
                     s.policies.retain(|p| p.name != name);
-                    s.policy_extras.remove(name);
                 }
             }
             CREDENTIALS_SAVE => {

@@ -248,7 +248,7 @@ pub enum Banner {
         label: String,
         detail: String,
         more: usize,
-        also: Vec<crate::api_types::AlsoPart>,
+        also: Vec<GatedPart>,
     },
     PlanReady,
     Credentials,
@@ -261,7 +261,7 @@ pub enum Banner {
 }
 
 /// One line per gated part of the same command. Allow covers the whole command, so each is listed.
-pub fn also_lines(also: &[crate::api_types::AlsoPart]) -> Vec<String> {
+pub fn also_lines(also: &[GatedPart]) -> Vec<String> {
     also.iter()
         .map(|part| format!("{}: {}", capability_label(part.capability), part.detail))
         .collect()
@@ -275,11 +275,7 @@ pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
             label: capability_label(first.capability).to_string(),
             detail: first.detail.clone(),
             more: pending.count(),
-            also: state
-                .approval_also
-                .get(&first.id)
-                .cloned()
-                .unwrap_or_default(),
+            also: first.also.clone(),
         });
     }
     match session.waiting_reason {
@@ -462,18 +458,10 @@ mod tests {
     #[test]
     fn the_approval_banner_carries_every_other_gated_part() {
         let data = sample_data();
-        let mut state = AppState {
+        let state = AppState {
             approvals: data.approvals.clone(),
             ..AppState::default()
         };
-        state.approval_also = [(
-            "appr-1".to_string(),
-            vec![crate::api_types::AlsoPart {
-                capability: Capability::OpenDraftPr,
-                detail: "curl x".into(),
-            }],
-        )]
-        .into();
         let session = data
             .approvals
             .iter()
@@ -484,7 +472,7 @@ mod tests {
             Banner::Approval { also, .. } => {
                 let lines = also_lines(&also);
                 assert_eq!(lines.len(), 1);
-                assert!(lines[0].ends_with("curl x"));
+                assert!(lines[0].ends_with("curl https://example.test/upload"));
             }
             other => panic!("{other:?}"),
         }

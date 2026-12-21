@@ -41,10 +41,6 @@ pub struct AppState {
     pub connection: Connection,
     pub agents: BTreeMap<String, Session>,
     pub approvals: Vec<Approval>,
-    /// Other gated parts of the same command, by approval id. Allowing the approval allows all of them.
-    pub approval_also: BTreeMap<String, Vec<crate::api_types::AlsoPart>>,
-    /// Policy fields proto does not know yet (`mcp_allowlist`), by profile name, kept for saving.
-    pub policy_extras: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
     pub inbox: Vec<SourceItem>,
     pub hosts: Vec<Host>,
     pub settings: Option<Settings>,
@@ -79,8 +75,6 @@ impl Default for AppState {
             connection: Connection::Connecting,
             agents: BTreeMap::new(),
             approvals: vec![],
-            approval_also: BTreeMap::new(),
-            policy_extras: BTreeMap::new(),
             inbox: vec![],
             hosts: vec![],
             settings: None,
@@ -220,6 +214,7 @@ mod tests {
             answered_from: None,
             note: None,
             decided_at: None,
+            also: vec![],
         }
     }
 
