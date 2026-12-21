@@ -28,6 +28,8 @@ pub struct HostLinks {
     dispatcher: Arc<Dispatcher>,
     timings: LinkTimings,
     ssh: SshOptions,
+    /// Where each host's link key lives (`<name>.key`).
+    key_dir: Option<std::path::PathBuf>,
     links: Mutex<HashMap<String, Entry>>,
 }
 
@@ -52,13 +54,54 @@ impl HostLinks {
             dispatcher,
             timings,
             ssh,
+            key_dir: None,
             links: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn with_key_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.key_dir = Some(dir);
+        self
+    }
+
+    pub fn key_path(&self, name: &str) -> Option<std::path::PathBuf> {
+        self.key_dir.as_ref().map(|d| d.join(format!("{name}.key")))
+    }
+
+    /// Stores the key Core presents to this host's Runner (0600, in a private directory).
+    pub fn store_key(&self, name: &str, key: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let (Some(dir), Some(path)) = (self.key_dir.as_ref(), self.key_path(name)) else {
+            return Err(std::io::Error::other("no directory for link keys"));
+        };
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(key.as_bytes())
+    }
+
+    pub fn forget_key(&self, name: &str) {
+        if let Some(path) = self.key_path(name) {
+            let _ = std::fs::remove_file(path);
         }
     }
 
     /// Starts supervising a host reached over ssh.
     pub fn add(&self, name: &str, ssh_target: &str) -> Result<(), HostError> {
-        let connector = SshConnector::new(ssh_target, &self.ssh)?;
+        let path = self.key_path(name);
+        let connector = SshConnector::new(ssh_target, &self.ssh)?.with_key(Arc::new(move || {
+            let text = std::fs::read_to_string(path.as_ref()?).ok()?;
+            let key = text.trim().to_string();
+            switchyard_proto::linkkey::is_valid_key(&key).then_some(key)
+        }));
         self.add_with_connector(name, ssh_target, Arc::new(connector))
     }
 
@@ -99,6 +142,7 @@ impl HostLinks {
 
     /// Stops the link. Remote tmux sessions keep running; only Core's control is dropped.
     pub fn remove(&self, name: &str) -> bool {
+        self.forget_key(name);
         self.links.lock().unwrap().remove(name).is_some()
     }
 

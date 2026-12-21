@@ -78,6 +78,13 @@ pub enum Op {
     Home,
     /// Where `yard` on that host finds Core (the Runner's agent socket for remote hosts).
     AgentSocket,
+    /// Opens the agent socket of one session on this host; returns its path.
+    OpenAgentSocket {
+        session_id: String,
+    },
+    CloseAgentSocket {
+        session_id: String,
+    },
     /// Absolute path of the `yard` executable on that host.
     YardPath,
     CreateWorktree {
@@ -91,6 +98,12 @@ pub enum Op {
         root: String,
         path: String,
         force: bool,
+    },
+    /// Deletes a branch that has no commits beyond `base`.
+    DeleteBranch {
+        repo: String,
+        branch: String,
+        base: String,
     },
     NextScratchBranch {
         repo: String,
@@ -127,6 +140,11 @@ pub enum Op {
     },
     /// Hooks, MCP servers and LFS use of a repository.
     ProjectScan {
+        path: String,
+    },
+    /// `remote.origin.url` of a checkout, read without running git (the config is parsed from a
+    /// private copy); `null` when there is none.
+    OriginUrl {
         path: String,
     },
     /// Does Claude have a transcript for this conversation under `~/.claude/projects`?
@@ -254,6 +272,7 @@ pub struct LocalBackend {
     tmux: Tmux,
     home: PathBuf,
     agent_socket: PathBuf,
+    sockets: Option<Arc<crate::agents::AgentSockets>>,
     yard: PathBuf,
 }
 
@@ -263,12 +282,18 @@ impl LocalBackend {
             tmux,
             home,
             agent_socket: PathBuf::new(),
+            sockets: None,
             yard: PathBuf::from("yard"),
         }
     }
 
     pub fn with_agent_socket(mut self, path: PathBuf) -> Self {
         self.agent_socket = path;
+        self
+    }
+
+    pub fn with_agent_sockets(mut self, sockets: Arc<crate::agents::AgentSockets>) -> Self {
+        self.sockets = Some(sockets);
         self
     }
 
@@ -282,6 +307,22 @@ impl LocalBackend {
         Ok(match op {
             Op::Home => json!(self.home.to_string_lossy()),
             Op::AgentSocket => json!(self.agent_socket.to_string_lossy()),
+            Op::OpenAgentSocket { session_id } => {
+                let sockets = self
+                    .sockets
+                    .as_ref()
+                    .ok_or_else(|| OpError("per-session sockets are not available".into()))?;
+                json!(sockets
+                    .open(&session_id)
+                    .map_err(|e| OpError(e.to_string()))?
+                    .to_string_lossy())
+            }
+            Op::CloseAgentSocket { session_id } => {
+                if let Some(sockets) = &self.sockets {
+                    sockets.close(&session_id);
+                }
+                json!({})
+            }
             Op::YardPath => json!(self.yard.to_string_lossy()),
             Op::CreateWorktree {
                 repo,
@@ -299,6 +340,13 @@ impl LocalBackend {
             } => {
                 git::remove_worktree(&p(&repo), &p(&root), &p(&path), force)?;
                 json!({})
+            }
+            Op::DeleteBranch { repo, branch, base } => {
+                json!(git::delete_branch_without_commits(
+                    &p(&repo),
+                    &branch,
+                    &base
+                )?)
             }
             Op::NextScratchBranch { repo, day } => {
                 let day = chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d")
@@ -368,6 +416,16 @@ impl LocalBackend {
                 json!(linked)
             }
             Op::ProjectScan { path } => json!(switchyard_workspace::project::scan(&p(&path))),
+            Op::OriginUrl { path } => {
+                use switchyard_workspace::safegit::Checkout;
+                let path = p(&path);
+                let checkout = Checkout::open_main(&path)
+                    .or_else(|_| Checkout::open_standalone(&path))
+                    .ok();
+                json!(checkout
+                    .and_then(|c| c.read_remote_url("origin").ok())
+                    .map(|u| u.as_str().to_string()))
+            }
             Op::HasTranscript { id } => {
                 let projects = self.home.join(".claude/projects");
                 let name = format!("{id}.jsonl");
@@ -512,6 +570,20 @@ impl Workspace {
     pub async fn agent_socket(&self) -> OpResult<String> {
         self.typed(Op::AgentSocket).await
     }
+    /// This session's own agent socket on the host (the Runner's shared one serves no session).
+    pub async fn open_agent_socket(&self, session_id: &str) -> OpResult<String> {
+        self.typed(Op::OpenAgentSocket {
+            session_id: session_id.into(),
+        })
+        .await
+    }
+    pub async fn close_agent_socket(&self, session_id: &str) -> OpResult<()> {
+        self.typed::<Value>(Op::CloseAgentSocket {
+            session_id: session_id.into(),
+        })
+        .await
+        .map(|_| ())
+    }
     pub async fn yard_path(&self) -> OpResult<String> {
         self.typed(Op::YardPath).await
     }
@@ -545,6 +617,14 @@ impl Workspace {
         })
         .await
         .map(|_| ())
+    }
+    pub async fn delete_branch(&self, repo: &str, branch: &str, base: &str) -> OpResult<bool> {
+        self.typed(Op::DeleteBranch {
+            repo: repo.into(),
+            branch: branch.into(),
+            base: base.into(),
+        })
+        .await
     }
     pub async fn next_scratch_branch(&self, repo: &str, day: &str) -> OpResult<String> {
         self.typed(Op::NextScratchBranch {
@@ -614,6 +694,9 @@ impl Workspace {
         path: &str,
     ) -> OpResult<switchyard_workspace::project::ProjectScan> {
         self.typed(Op::ProjectScan { path: path.into() }).await
+    }
+    pub async fn origin_url(&self, path: &str) -> OpResult<Option<String>> {
+        self.typed(Op::OriginUrl { path: path.into() }).await
     }
     pub async fn has_transcript(&self, id: &str) -> OpResult<bool> {
         self.typed(Op::HasTranscript { id: id.into() }).await

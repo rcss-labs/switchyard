@@ -95,13 +95,24 @@ impl Engine {
         }
     }
 
-    pub(crate) fn hosts_add(&self, name: &str, ssh_target: &str) -> ApiResult {
+    pub(crate) fn hosts_add(
+        &self,
+        name: &str,
+        ssh_target: &str,
+        link_key: Option<&str>,
+    ) -> ApiResult {
         if self.store.get_host(name).map_err(store_err)?.is_some() {
             return Err(conflict("a host with this name exists"));
         }
         let links = self
             .links()
             .ok_or_else(|| internal("remote hosts are not available"))?;
+        if let Some(key) = link_key {
+            if !switchyard_proto::linkkey::is_valid_key(key) {
+                return Err(invalid("link_key must be 64 hex digits"));
+            }
+            links.store_key(name, key).map_err(internal)?;
+        }
         links
             .add(name, ssh_target)
             .map_err(|e| invalid(e.to_string()))?;

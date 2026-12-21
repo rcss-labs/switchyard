@@ -16,6 +16,9 @@ pub struct ProjectScan {
     /// MCP servers in `.mcp.json` and the project settings.
     pub mcp_servers: Vec<String>,
     pub uses_lfs: bool,
+    /// The hook definitions themselves, canonically serialised: what the owner consents to. A
+    /// change in any hook changes this text.
+    pub hooks_detail: String,
 }
 
 const SETTINGS_FILES: [&str; 2] = [".claude/settings.json", ".claude/settings.local.json"];
@@ -31,6 +34,7 @@ fn read_json(path: &Path) -> Option<Value> {
 
 pub fn scan(workspace: &Path) -> ProjectScan {
     let mut out = ProjectScan::default();
+    let mut detail = std::collections::BTreeMap::new();
     for file in SETTINGS_FILES {
         let Some(settings) = read_json(&workspace.join(file)) else {
             continue;
@@ -39,6 +43,7 @@ pub fn scan(workspace: &Path) -> ProjectScan {
             for (event, entries) in hooks {
                 if entries.as_array().is_some_and(|a| !a.is_empty()) {
                     out.hooks.push(format!("{event} ({file})"));
+                    detail.insert(format!("{file}:{event}"), entries.clone());
                 }
             }
         }
@@ -53,6 +58,11 @@ pub fn scan(workspace: &Path) -> ProjectScan {
                 .extend(servers.keys().map(|k| format!("{k} (.mcp.json)")));
         }
     }
+    out.hooks_detail = if detail.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(&detail).unwrap_or_default()
+    };
     out.uses_lfs = std::fs::read_to_string(workspace.join(".gitattributes"))
         .map(|t| t.lines().any(|l| l.contains("filter=lfs")))
         .unwrap_or(false);

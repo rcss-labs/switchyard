@@ -56,6 +56,34 @@ impl GitRecord {
         Some(record)
     }
 
+    fn origin_file(data_dir: &Path, id: &str) -> PathBuf {
+        data_dir
+            .join("sessions")
+            .join(id)
+            .join(".switchyard/origin-url")
+    }
+
+    /// Remote hosts keep only the origin URL, read on the host when the workspace was made.
+    pub(crate) fn save_origin(data_dir: &Path, id: &str, url: &str) {
+        let file = Self::origin_file(data_dir, id);
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = write_private(&file, url.as_bytes());
+        }
+    }
+
+    /// The origin URL pinned for a session, local or remote.
+    pub(crate) fn origin_url(data_dir: &Path, id: &str) -> Option<String> {
+        Self::load(data_dir, id)
+            .and_then(|r| r.push_url)
+            .or_else(|| {
+                std::fs::read_to_string(Self::origin_file(data_dir, id))
+                    .ok()
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+            })
+    }
+
     pub(crate) fn load(data_dir: &Path, id: &str) -> Option<Self> {
         serde_json::from_slice(&std::fs::read(Self::file(data_dir, id)).ok()?).ok()
     }

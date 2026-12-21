@@ -59,7 +59,17 @@ async fn run() {
 }
 
 async fn serve() -> i32 {
-    let config = RunnerConfig::in_dir(&default_dir());
+    let mut config = RunnerConfig::in_dir(&default_dir());
+    // The hash of Core's link key, installed by `yard host add` where a reboot keeps it.
+    config.auth = match std::env::var_os("HOME")
+        .map(|h| std::path::PathBuf::from(h).join(".local/share/switchyard/runner-link.hash"))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| t.trim().to_string())
+        .filter(|t| t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        Some(hash) => switchyard_runner::server::LinkAuth::KeyHash(hash),
+        None => switchyard_runner::server::LinkAuth::Refuse,
+    };
     let server_name =
         std::env::var("SWITCHYARD_TMUX_SERVER").unwrap_or_else(|_| "switchyard".into());
     let mut tmux = Tmux::new(server_name);
@@ -70,11 +80,17 @@ async fn serve() -> i32 {
         .map(std::path::PathBuf::from)
         .unwrap_or_default();
     let yard = home.join(".local/bin/yard");
+    let sockets = switchyard_runner::agents::AgentSockets::new(
+        default_dir(),
+        config.expected_uid,
+        config.upstream_timeout,
+    );
     let backend = LocalBackend::new(tmux, home)
         .with_agent_socket(config.agent_socket.clone())
+        .with_agent_sockets(sockets.clone())
         .with_yard(yard);
     let executor = Arc::new(OpExecutor(Arc::new(backend)));
-    let runner = match Runner::bind(config, executor) {
+    let runner = match Runner::bind_with(config, executor, sockets) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("switchyard-runner: {e}");

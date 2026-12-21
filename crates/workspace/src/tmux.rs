@@ -110,6 +110,9 @@ pub enum AnswerOutcome {
 pub struct Tmux {
     server: String,
     binary: String,
+    /// An explicit socket path (`-S`) instead of a name (`-L`): lets Core keep the socket in a
+    /// private directory of its own that every agent sandbox hides.
+    socket: Option<PathBuf>,
 }
 
 fn invalid(what: &'static str, reason: impl Into<String>) -> WorkspaceError {
@@ -153,6 +156,20 @@ impl Tmux {
         Self {
             server: server_name.into(),
             binary: "tmux".into(),
+            socket: None,
+        }
+    }
+
+    pub fn with_socket(mut self, path: impl Into<PathBuf>) -> Self {
+        self.socket = Some(path.into());
+        self
+    }
+
+    /// `-S <path>` or `-L <name>`.
+    fn server_args(&self) -> [String; 2] {
+        match &self.socket {
+            Some(path) => ["-S".into(), path.to_string_lossy().into_owned()],
+            None => ["-L".into(), self.server.clone()],
         }
     }
 
@@ -173,7 +190,7 @@ impl Tmux {
                 cmd.env(key, value);
             }
         }
-        cmd.arg("-L").arg(&self.server).stdin(Stdio::null());
+        cmd.args(self.server_args()).stdin(Stdio::null());
         // The tmux server outlives Core: it must not keep any of Core's descriptors.
         switchyard_proto::process::close_inherited_fds(&mut cmd);
         cmd
@@ -208,10 +225,11 @@ impl Tmux {
     /// argv for a terminal that attaches to the session. Contains no secrets.
     pub fn attach_argv(&self, name: &str) -> Result<Vec<String>> {
         Self::target(name)?;
+        let [flag, value] = self.server_args();
         Ok(vec![
             self.binary.clone(),
-            "-L".into(),
-            self.server.clone(),
+            flag,
+            value,
             "attach-session".into(),
             "-t".into(),
             format!("={name}"),

@@ -3,8 +3,10 @@
 //! The transport (line framing, bidirectional JSON-RPC peer, secure sockets, SSH argv,
 //! reconnecting link supervisor) lives here so Core can reuse it. See `docs/remote.md`.
 
+pub mod agents;
 pub mod bridge;
 pub mod link;
+pub use switchyard_proto::linkkey;
 pub mod ops;
 pub mod peer;
 pub mod secure_socket;

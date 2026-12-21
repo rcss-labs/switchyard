@@ -16,13 +16,14 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
 | `sessions.create` | `CreateSession` | `Session` (state `preparing`, returned at once; Core prepares in the background and ends in `running`/`planning`, or `failed` with `failure_reason`) |
+| `policies.known_gaps` | `{agent, host?}` | `string[]`: what the sandbox of a new agent on that host does not cover (remote hosts count as Linux) |
 | `sessions.attach_command` | `{id}` | `{argv: string[]}`; `argv[0]` is an absolute path (tmux beside Core, else on PATH; `ssh` for remote hosts) |
 | `sessions.approve_plan` | `{id}` | `Session` (-32005 unless `waiting_on_me`/`plan_ready`) |
 | `sessions.request_plan_changes` | `{id, note}` | `Session` |
-| `sessions.retry` | `{id}` | `Session` |
+| `sessions.retry` | `{id, start_over?, trust_project_hooks?, isolate_project?}` | `Session` (see "Agents keep their state" and "Repository hooks") |
 | `sessions.finish` | `{id, steps?: FinishSteps}` | `{session, warnings: string[]}` |
 | `sessions.graduate` | `{id, destination?}` | `Session` |
-| `sessions.discard` | `{id}` | `{}` (scratch only) |
+| `sessions.discard` | `{id}` | `{}`. Scratch sessions; or any session whose agent never started (`needs_project_consent`, or failed while preparing): only the worktree and branch Core created are removed (refused if the worktree has changes), never a folder the owner supplied. A worktree or folder session whose agent ran needs `sessions.finish` (conflict error says so). |
 | `sessions.link_source` | `{id, source_item_id}` | `Session` |
 | `sessions.set_overrides` | `{id, overrides}` | `Session` |
 | `sessions.brief`, `sessions.plan` | `{id}` | `{markdown: string or null}` |
@@ -122,5 +123,24 @@ Core uses each CLI's own plugin commands, so changes also apply outside Switchya
 ## Agents keep their state
 
 Agents run in tmux, so closing a client never affects them. When tmux itself is gone (reboot, crash, logout), Core resumes each unfinished agent in the same workspace, with the same policy and the same conversation. A resumed agent waits for input; it does not continue on its own. Pending approvals from before the interruption are closed as denied, because the prompt no longer exists. An agent becomes `failed` only if it can't be resumed, and `sessions.retry` tries again.
+
+Resume never silently starts over. The conversation is the CLI's own (`Session.conversation_id`: Claude's session id; Codex's id is captured from its first hook payload). If looking for it fails (for example the host is unreachable) the session keeps its state, Core tries again and a notice says why. If the agent has produced hook events (`Session.agent_started`) but its conversation is gone, or a plan is waiting for approval and the conversation is gone, the session becomes `failed` with a reason and the owner chooses: `sessions.retry {id, start_over: true}` runs the original prompt again in a fresh agent. A fresh agent starts by itself only when the agent never produced anything.
+
+## Repository hooks and sandbox gaps
+
+Claude Code loads a repository's own hooks from `.claude/settings.json` and `.claude/settings.local.json`; they run outside the policy and the sandbox. Repository MCP servers do not load (Core passes `--strict-mcp-config`), so they are not listed.
+
+New `Session` fields (all additive, omitted when empty or false):
+
+| Field | Meaning |
+| --- | --- |
+| `known_gaps: string[]` | What the sandbox of this agent on this platform does not cover, in the owner's words. Before a session exists: `policies.known_gaps {agent, host?}`. |
+| `outside_policy: string[]` | Repository hooks that run outside the policy, such as `repository hook Stop (.claude/settings.json)`. |
+| `uses_lfs: bool` | The repository uses Git LFS: files arrive as pointer files, because no filter runs. |
+| `needs_project_consent: bool` | The session failed only because the repository's hooks are not accepted (or changed since). `outside_policy` lists them. |
+| `conversation_id: string` | The agent CLI's conversation, used to resume. |
+| `agent_started: bool` | The agent has produced a hook event. |
+
+`sessions.create` accepts `trust_project_hooks` (accept the hooks as they are now) and `isolate_project` (Claude loads no project settings, CLAUDE.md or skills, so hooks cannot run). Without either, a repository with hooks ends `failed` with `needs_project_consent`. `sessions.retry` accepts the same two fields; the answer is stored for later resumes and the session's workspace is reused. Consent covers exactly the hook definitions that were shown: on every later launch or resume Core compares them, and asks again (`needs_project_consent`) if an agent or anyone changed them.
 
 Clients save their own view state: selected agent, tab per agent, filters, sidebar and window size.

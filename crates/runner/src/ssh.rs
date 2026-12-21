@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
 use tokio::net::UnixStream;
 use tokio::process::Command;
@@ -91,15 +92,26 @@ pub trait Connector: Send + Sync + 'static {
     async fn connect(&self) -> io::Result<Transport>;
 }
 
+/// Supplies Core's link key for a host when a link is (re)connected.
+pub type KeyProvider = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
 pub struct SshConnector {
     argv: Vec<String>,
+    key: Option<KeyProvider>,
 }
 
 impl SshConnector {
     pub fn new(target: &str, options: &SshOptions) -> Result<Self, SshTargetError> {
         Ok(Self {
             argv: ssh_argv(target, options)?,
+            key: None,
         })
+    }
+
+    /// Sends the key as the first line on the ssh channel's stdin (an empty line without one).
+    pub fn with_key(mut self, key: KeyProvider) -> Self {
+        self.key = Some(key);
+        self
     }
     pub fn argv(&self) -> &[String] {
         &self.argv
@@ -120,10 +132,15 @@ impl Connector for SshConnector {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
-        let stdin = child
+        let mut stdin = child
             .stdin
             .take()
             .ok_or_else(|| io::Error::other("no stdin"))?;
+        {
+            use tokio::io::AsyncWriteExt;
+            let key = self.key.as_ref().and_then(|k| k()).unwrap_or_default();
+            stdin.write_all(format!("{key}\n").as_bytes()).await?;
+        }
         let stdout = child
             .stdout
             .take()

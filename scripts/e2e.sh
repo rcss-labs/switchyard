@@ -59,7 +59,7 @@ core_pid=""
 cleanup() {
   local status=$?
   [[ -n "$core_pid" ]] && kill "$core_pid" 2>/dev/null || true
-  tmux -L "$tmux_server" kill-server 2>/dev/null || true
+  tmux -S "$work/data/tmux/server.sock" kill-server 2>/dev/null || true
   [[ -n "$core_pid" ]] && wait "$core_pid" 2>/dev/null || true
   rm -rf "$work"
   if [[ $status -ne 0 ]]; then echo "e2e FAILED (exit $status)" >&2; fi
@@ -111,7 +111,7 @@ wait_state() {  # wait_state <session id> <state>
   fail "session $1 never reached $2 (now: $(field "$s" 'x["state"]'))"
 }
 
-pane() { tmux -L "$tmux_server" capture-pane -p -t "=$1:"; }
+pane() { tmux -S "$work/data/tmux/server.sock" capture-pane -p -t "=$1:"; }
 wait_pane() {  # wait_pane <tmux target> <text>
   for _ in $(seq 1 100); do
     pane "$1" | grep -qF -- "$2" && return 0
@@ -120,7 +120,7 @@ wait_pane() {  # wait_pane <tmux target> <text>
   pane "$1" >&2 || true
   fail "pane $1 never showed: $2"
 }
-type_line() { tmux -L "$tmux_server" send-keys -t "=$1:" -l -- "$2"; tmux -L "$tmux_server" send-keys -t "=$1:" Enter; }
+type_line() { tmux -S "$work/data/tmux/server.sock" send-keys -t "=$1:" -l -- "$2"; tmux -S "$work/data/tmux/server.sock" send-keys -t "=$1:" Enter; }
 new_session() { "$yard_bin" new --json "$@" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'; }
 target_of() { field "$(rpc sessions.get "{\"id\":\"$1\"}")" 'x["tmux_target"]'; }
 
@@ -197,7 +197,7 @@ wait_state "$rid" running
 rtgt="$(target_of "$rid")"
 wait_pane "$rtgt" "fake agent ready"
 kill "$core_pid"; wait "$core_pid" 2>/dev/null || true
-tmux -L "$tmux_server" has-session -t "=$rtgt" || fail "the agent died with Core"
+tmux -S "$work/data/tmux/server.sock" has-session -t "=$rtgt" || fail "the agent died with Core"
 start_core
 [[ "$(field "$(rpc sessions.get "{\"id\":\"$rid\"}")" 'x["state"]')" == "running" ]] || fail "session not recovered as running"
 type_line "$rtgt" "run ls"
@@ -209,7 +209,7 @@ step "reboot: tmux and Core both die, every agent comes back with its conversati
 pid="$(new_session --scratch --name e2e-reboot-plan --prompt "do it" --plan-first)"
 wait_state "$pid" waiting_on_me
 kill "$core_pid"; wait "$core_pid" 2>/dev/null || true
-tmux -L "$tmux_server" kill-server
+tmux -S "$work/data/tmux/server.sock" kill-server
 start_core
 wait_pane "$(target_of "$rid")" "(resumed $rid)"
 wait_state "$rid" running

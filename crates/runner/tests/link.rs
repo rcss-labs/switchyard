@@ -288,3 +288,145 @@ async fn ssh_failure_is_a_disconnect_not_a_hang() {
     ));
     assert!(link.call("runner.ping", Value::Null, T).await.is_err());
 }
+
+#[tokio::test]
+async fn each_session_has_its_own_agent_socket_and_cannot_speak_for_another() {
+    use switchyard_runner::agents::AgentSockets;
+    let dir = tempfile::Builder::new()
+        .prefix("sr")
+        .tempdir_in("/tmp")
+        .unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = RunnerConfig::in_dir(dir.path());
+    let sockets = AgentSockets::new(
+        dir.path().to_path_buf(),
+        config.expected_uid,
+        Duration::from_secs(5),
+    );
+    let runner = Runner::bind_with(config, Arc::new(EchoExecutor), sockets.clone()).unwrap();
+    let (_stop, rx) = watch::channel(false);
+    tokio::spawn(runner.run(rx));
+    let core = Arc::new(FakeCore {
+        seen: Mutex::new(vec![]),
+    });
+    let mut link = supervise(
+        Arc::new(UnixConnector {
+            path: dir.path().join("control.sock"),
+        }),
+        core.clone(),
+        timings(),
+        Arc::new(|_| {}),
+    );
+    connected(&mut link).await;
+
+    let one = sockets.open("session-one").unwrap();
+    let two = sockets.open("session-two").unwrap();
+    assert_ne!(one, two);
+    let call = |socket: std::path::PathBuf, session: &'static str| async move {
+        let stream = UnixStream::connect(socket).await.unwrap();
+        let (r, w) = stream.into_split();
+        let peer = Peer::start(r, w, Arc::new(switchyard_runner::peer::NoIncoming), None);
+        peer.call("hook.check", json!({"session_id": session}), T)
+            .await
+    };
+    assert_eq!(
+        call(one.clone(), "session-one").await.unwrap(),
+        json!({"mode": "allow"})
+    );
+    // Another session's id on this socket never reaches Core.
+    let refused = call(one.clone(), "session-two").await.unwrap_err();
+    assert_eq!(refused.code, error_code::NOT_FOUND);
+    let refused = call(two.clone(), "session-one").await.unwrap_err();
+    assert_eq!(refused.code, error_code::NOT_FOUND);
+    assert_eq!(
+        core.seen.lock().unwrap().len(),
+        1,
+        "only the first call travelled up"
+    );
+
+    sockets.close("session-one");
+    assert!(
+        UnixStream::connect(&one).await.is_err(),
+        "closed with the session"
+    );
+    assert!(UnixStream::connect(&two).await.is_ok());
+}
+
+#[tokio::test]
+async fn the_control_socket_serves_only_the_holder_of_the_link_key() {
+    use switchyard_runner::linkkey;
+    use switchyard_runner::server::LinkAuth;
+    use tokio::io::AsyncWriteExt;
+    let dir = tempfile::Builder::new()
+        .prefix("sr")
+        .tempdir_in("/tmp")
+        .unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let key = linkkey::generate().unwrap();
+    let mut config = RunnerConfig::in_dir(dir.path());
+    config.auth = LinkAuth::KeyHash(linkkey::sha256_hex(key.as_bytes()));
+    let runner = Runner::bind(config, Arc::new(EchoExecutor)).unwrap();
+    let (_stop, rx) = watch::channel(false);
+    tokio::spawn(runner.run(rx));
+    let tools = tempfile::tempdir().unwrap();
+    let ssh = fake_ssh(tools.path(), dir.path());
+    let options = SshOptions {
+        program: ssh.display().to_string(),
+        remote_command: vec!["bridge".into()],
+    };
+    let core = Arc::new(FakeCore {
+        seen: Mutex::new(vec![]),
+    });
+    let with = |key: Option<String>| {
+        let connector = SshConnector::new("u@box", &options)
+            .unwrap()
+            .with_key(Arc::new(move || key.clone()));
+        supervise(
+            Arc::new(connector),
+            core.clone(),
+            timings(),
+            Arc::new(|_| {}),
+        )
+    };
+
+    // No key and a wrong key never connect.
+    for bad in [None, Some(linkkey::generate().unwrap())] {
+        let mut link = with(bad);
+        assert!(
+            !link
+                .wait_for(Duration::from_millis(1200), |s| matches!(
+                    s,
+                    LinkStatus::Connected { .. }
+                ))
+                .await
+        );
+    }
+    // A bare process of the same user, speaking straight to the socket, is refused too.
+    let mut raw = UnixStream::connect(dir.path().join("control.sock"))
+        .await
+        .unwrap();
+    raw.write_all(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"runner.exec\",\"params\":{\"op\":\"x\"}}\n",
+    )
+    .await
+    .unwrap();
+    let mut buf = [0u8; 16];
+    let n = tokio::io::AsyncReadExt::read(&mut raw, &mut buf)
+        .await
+        .unwrap_or(0);
+    assert_eq!(n, 0, "no answer for an unauthenticated peer");
+
+    // The right key connects, and a later stranger cannot displace the live link.
+    let mut good = with(Some(key));
+    connected(&mut good).await;
+    let mut stranger = UnixStream::connect(dir.path().join("control.sock"))
+        .await
+        .unwrap();
+    stranger.write_all(b"AUTH nope\n").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let out = good
+        .call("runner.exec", json!({"op": "still-here"}), T)
+        .await
+        .unwrap();
+    assert_eq!(out["op"], "still-here");
+}

@@ -11,6 +11,8 @@ pub struct CoreConfig {
     pub socket_path: PathBuf,
     /// tmux `-L` server name.
     pub tmux_server: String,
+    /// The private tmux server's socket, in a 0700 directory every agent sandbox hides.
+    pub tmux_socket: PathBuf,
     /// Absolute path of tmux, or `None` when it cannot be found.
     pub tmux_binary: Option<PathBuf>,
     pub yard_binary: PathBuf,
@@ -55,12 +57,14 @@ impl CoreConfig {
             .or_else(|_| std::env::var("LOGNAME"))
             .unwrap_or_else(|_| "user".into());
         let locate = switchyard_runner::tools::locate;
+        let tmux_socket = data_dir.join("tmux").join("server.sock");
         Ok(Self {
             home,
             data_dir,
             socket_path,
             tmux_server: std::env::var("SWITCHYARD_TMUX_SERVER")
                 .unwrap_or_else(|_| "switchyard".into()),
+            tmux_socket,
             tmux_binary: locate("tmux"),
             yard_binary: locate("yard").unwrap_or_else(|| PathBuf::from("yard")),
             ssh_binary: locate("ssh").unwrap_or_else(|| PathBuf::from("/usr/bin/ssh")),

@@ -85,10 +85,23 @@ pub struct SaveSettingsParams {
 pub struct SaveBindingParams {
     pub binding: CredentialBinding,
 }
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct HostsAddParams {
     pub name: String,
     pub ssh_target: String,
+    /// The key Core presents to the host's Runner (64 hex digits), made by `yard host add`.
+    #[serde(default)]
+    pub link_key: Option<String>,
+}
+
+impl std::fmt::Debug for HostsAddParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostsAddParams")
+            .field("name", &self.name)
+            .field("ssh_target", &self.ssh_target)
+            .field("link_key", &self.link_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct SaveRepoParams {
@@ -108,6 +121,27 @@ impl std::fmt::Debug for SetTokenParams {
             .field("token", &"<redacted>")
             .finish()
     }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RetryParams {
+    pub id: String,
+    /// Run the original first prompt again in a fresh agent, giving up the old conversation.
+    #[serde(default)]
+    pub start_over: bool,
+    /// As in `sessions.create`; stored for later resumes too.
+    #[serde(default)]
+    pub trust_project_hooks: Option<bool>,
+    #[serde(default)]
+    pub isolate_project: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct KnownGapsParams {
+    pub agent: switchyard_proto::AgentKind,
+    /// `local` (default) or a host name.
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -206,7 +240,7 @@ calls! {
         SessionsAttachCommand(IdParams) = "sessions.attach_command",
         SessionsApprovePlan(IdParams) = "sessions.approve_plan",
         SessionsRequestPlanChanges(PlanChangesParams) = "sessions.request_plan_changes",
-        SessionsRetry(IdParams) = "sessions.retry",
+        SessionsRetry(RetryParams) = "sessions.retry",
         SessionsFinish(FinishParams) = "sessions.finish",
         SessionsGraduate(GraduateParams) = "sessions.graduate",
         SessionsDiscard(IdParams) = "sessions.discard",
@@ -238,6 +272,7 @@ calls! {
         UsageSummary(UsageParams) = "usage.summary",
         ConnectorsSetToken(SetTokenParams) = "connectors.set_token",
         ExtensionsList(ExtensionsListParams) = "extensions.list",
+        PoliciesKnownGaps(KnownGapsParams) = "policies.known_gaps",
         ExtensionsGet(IdParams) = "extensions.get",
         ExtensionsSetEnabled(ExtensionEnableParams) = "extensions.set_enabled",
         ExtensionsAvailable(ExtensionsAvailableParams) = "extensions.available",
@@ -311,7 +346,6 @@ impl Call {
             Call::SessionsGet(p)
             | Call::SessionsAttachCommand(p)
             | Call::SessionsApprovePlan(p)
-            | Call::SessionsRetry(p)
             | Call::SessionsDiscard(p)
             | Call::SessionsBrief(p)
             | Call::SessionsPlan(p)
@@ -326,6 +360,7 @@ impl Call {
             {
                 bad("id must be 1 to 256 characters")
             }
+            Call::SessionsRetry(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
             Call::HookCheck(h) if !id_ok(&h.session_id) || h.tool_name.is_empty() => {
                 bad("session_id and tool_name are required")
             }

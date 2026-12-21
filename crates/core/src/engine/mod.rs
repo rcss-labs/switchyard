@@ -92,6 +92,7 @@ pub struct Engine {
     /// Sessions being resumed right now, and recent resume times (to stop a crash loop).
     pub(crate) resuming: Mutex<std::collections::HashSet<String>>,
     pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
+    pub(crate) resume_notes: Mutex<HashMap<String, String>>,
     pub(crate) scrollback_saved: Mutex<HashMap<String, std::time::Instant>>,
     pub(crate) dispatcher: OnceLock<Arc<crate::dispatch::Dispatcher>>,
     /// Per-session agent sockets of local sessions.
@@ -129,6 +130,7 @@ impl Engine {
             armed: Mutex::new(Vec::new()),
             resuming: Mutex::new(Default::default()),
             resume_log: Mutex::new(HashMap::new()),
+            resume_notes: Mutex::new(HashMap::new()),
             scrollback_saved: Mutex::new(HashMap::new()),
             dispatcher: OnceLock::new(),
             agent_sockets: Mutex::new(HashMap::new()),
@@ -254,6 +256,17 @@ impl Engine {
             SessionState::Done | SessionState::Failed | SessionState::Review
         ) {
             self.close_agent_socket(&session.id);
+            if session.host != switchyard_proto::LOCAL_HOST {
+                if let (Ok(ws), Ok(runtime)) = (
+                    self.workspace(&session.host),
+                    tokio::runtime::Handle::try_current(),
+                ) {
+                    let id = session.id.clone();
+                    runtime.spawn(async move {
+                        let _ = ws.close_agent_socket(&id).await;
+                    });
+                }
+            }
         }
         self.bus.publish(&Event::SessionChanged(session.clone()));
     }
@@ -280,6 +293,21 @@ impl Engine {
         Ok(())
     }
 
+    /// The private tmux server: its socket lives in a 0700 directory of Core's own.
+    pub(crate) fn local_tmux(&self, binary: &std::path::Path) -> Result<Tmux, RpcError> {
+        use std::os::unix::fs::DirBuilderExt;
+        if let Some(dir) = self.cfg.tmux_socket.parent() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(internal)?;
+        }
+        Ok(Tmux::new(self.cfg.tmux_server.clone())
+            .with_binary(binary.to_string_lossy())
+            .with_socket(self.cfg.tmux_socket.clone()))
+    }
+
     /// Workspace operations for the host a session runs on.
     pub(crate) fn workspace(&self, host: &str) -> Result<Workspace, RpcError> {
         if host == switchyard_proto::LOCAL_HOST {
@@ -288,8 +316,7 @@ impl Engine {
                 .tmux_binary
                 .clone()
                 .ok_or_else(|| internal("tmux was not found beside Core or on PATH"))?;
-            let tmux =
-                Tmux::new(self.cfg.tmux_server.clone()).with_binary(tmux_binary.to_string_lossy());
+            let tmux = self.local_tmux(&tmux_binary)?;
             let backend = LocalBackend::new(tmux, self.cfg.home.clone())
                 .with_agent_socket(self.cfg.socket_path.clone())
                 .with_yard(self.cfg.yard_binary.clone());
@@ -326,7 +353,17 @@ impl Api for Engine {
             Call::SessionsRequestPlanChanges(p) => {
                 self.sessions_request_plan_changes(&p.id, &p.note).await
             }
-            Call::SessionsRetry(p) => self.sessions_retry(&p.id).await,
+            Call::SessionsRetry(p) => self.sessions_retry(p).await,
+            Call::PoliciesKnownGaps(p) => {
+                let platform = match p.host.as_deref() {
+                    None | Some(switchyard_proto::LOCAL_HOST) => {
+                        switchyard_policies::SandboxPlatform::host()
+                    }
+                    // Remote hosts run the Linux Runner.
+                    Some(_) => switchyard_policies::SandboxPlatform::Linux,
+                };
+                to_value(&switchyard_policies::known_gaps(p.agent, platform))
+            }
             Call::SessionsFinish(p) => self.sessions_finish(&p.id, p.steps).await,
             Call::SessionsGraduate(p) => self.sessions_graduate(&p.id, p.destination).await,
             Call::SessionsDiscard(p) => self.sessions_discard(&p.id).await,
@@ -355,7 +392,7 @@ impl Api for Engine {
             Call::CredentialsSave(p) => self.credentials_save(p.binding),
             Call::CredentialsDelete(p) => self.credentials_delete(&p.name),
             Call::HostsList => self.hosts_list(),
-            Call::HostsAdd(p) => self.hosts_add(&p.name, &p.ssh_target),
+            Call::HostsAdd(p) => self.hosts_add(&p.name, &p.ssh_target, p.link_key.as_deref()),
             Call::HostsRemove(p) => self.hosts_remove(&p.name),
             Call::ReposList => to_value(&self.store.list_repos().map_err(store_err)?),
             Call::ReposSave(p) => self.repos_save(p.repo),
