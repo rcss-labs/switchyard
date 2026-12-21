@@ -8,6 +8,9 @@ const CONNECTOR_SERVICE: &str = "switchyard-connector";
 const KWALLET_FOLDER: &str = "switchyard";
 const KWALLET: &str = "kdewallet";
 /// `security` exit code for "item not found".
+/// Account under which the 1Password service account token is stored.
+const OP_TOKEN_ACCOUNT: &str = "op-service-account";
+/// `security` exit code for "item not found".
 const SECURITY_NOT_FOUND: i32 = 44;
 
 fn source_name(source: SourceKind) -> &'static str {
@@ -73,10 +76,19 @@ impl Broker {
                 if !reference.starts_with("op://") || reference.chars().any(|c| c.is_control()) {
                     return Err(SecretsError::InvalidInput("not an op:// reference".into()));
                 }
+                // Never fall back to the owner's ambient `op` login (design 9.3):
+                // without the service account token, `op` is not run at all.
+                let token = self.op_service_account_token()?.ok_or_else(|| {
+                    SecretsError::NotConfigured("1Password service account token".into())
+                })?;
                 let spec = CommandSpec::new(
                     "op",
                     vec!["read".into(), "--no-newline".into(), reference.into()],
-                );
+                )
+                .with_env("OP_SERVICE_ACCOUNT_TOKEN", token)
+                .without_env_prefix("OP_SESSION_")
+                .without_env_prefix("OP_CONNECT_")
+                .without_env_prefix("OP_ACCOUNT");
                 self.read_secret(&spec)?.ok_or(SecretsError::NotFound)
             }
             CredentialKind::Keychain => {
@@ -120,6 +132,15 @@ impl Broker {
         self.lookup(CONNECTOR_SERVICE, source_name(source))
     }
 
+    /// The 1Password service account token (limited to the Agents vault).
+    pub fn op_service_account_token(&self) -> Result<Option<Secret>, SecretsError> {
+        self.lookup(CONNECTOR_SERVICE, OP_TOKEN_ACCOUNT)
+    }
+
+    pub fn set_op_service_account_token(&self, token: Secret) -> Result<(), SecretsError> {
+        self.store(OP_TOKEN_ACCOUNT, token)
+    }
+
     /// Stores a connector token without putting it in argv.
     ///
     /// macOS: `security add-generic-password -w <value>` exposes the value in argv, and
@@ -131,7 +152,11 @@ impl Broker {
         source: SourceKind,
         token: Secret,
     ) -> Result<(), SecretsError> {
-        let name = source_name(source);
+        self.store(source_name(source), token)
+    }
+
+    fn store(&self, name: &str, token: Secret) -> Result<(), SecretsError> {
+        check_plain_arg("item name", name)?;
         let spec = match self.platform {
             Platform::MacOs => {
                 CommandSpec::new("security", vec!["-i".into()]).with_stdin(Secret::new(format!(

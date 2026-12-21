@@ -384,9 +384,12 @@ fn git_host_match_is_case_insensitive() {
 
 // ---- resolve ----
 
+const OP_TOKEN: &str = "ops_SERVICEACCOUNTTOKEN789";
+
 #[test]
-fn resolve_one_password_uses_op_read_without_trailing_newline_flagging() {
+fn resolve_one_password_uses_service_account_token_in_env_only() {
     let (fake, broker, _) = setup();
+    fake.reply(0, &format!("{OP_TOKEN}\n"), ""); // token lookup in Keychain
     fake.reply(0, SECRET_TOKEN, "");
     let s = broker
         .resolve(&binding(
@@ -395,12 +398,52 @@ fn resolve_one_password_uses_op_read_without_trailing_newline_flagging() {
         ))
         .unwrap();
     assert_eq!(s.expose(), SECRET_TOKEN);
-    let c = &fake.calls()[0];
+    let calls = fake.calls();
+    assert_eq!(
+        calls[0].args,
+        [
+            "find-generic-password",
+            "-s",
+            "switchyard-connector",
+            "-a",
+            "op-service-account",
+            "-w"
+        ]
+    );
+    let c = &calls[1];
     assert_eq!(c.program, "op");
     assert_eq!(
         c.args,
         ["read", "--no-newline", "op://Agents/item/password"]
     );
+    assert!(c.args.iter().all(|a| !a.contains(OP_TOKEN)));
+    assert_eq!(c.env_set.len(), 1);
+    assert_eq!(c.env_set[0].0, "OP_SERVICE_ACCOUNT_TOKEN");
+    assert_eq!(c.env_set[0].1.expose(), OP_TOKEN);
+    for prefix in ["OP_SESSION_", "OP_CONNECT_", "OP_ACCOUNT"] {
+        assert!(
+            c.env_remove_prefixes.iter().any(|p| p == prefix),
+            "{prefix}"
+        );
+    }
+    assert!(
+        !format!("{c:?}").contains(OP_TOKEN),
+        "Debug redacts env values"
+    );
+}
+
+#[test]
+fn resolve_one_password_without_token_never_runs_op() {
+    let (fake, broker, _) = setup();
+    fake.reply(44, "", "not found");
+    let err = broker
+        .resolve(&binding(
+            CredentialKind::OnePassword,
+            "op://Agents/item/password",
+        ))
+        .unwrap_err();
+    assert!(matches!(err, SecretsError::NotConfigured(_)));
+    assert!(fake.calls().iter().all(|c| c.program != "op"));
 }
 
 #[test]
@@ -410,6 +453,28 @@ fn resolve_one_password_rejects_non_op_reference() {
         .resolve(&binding(CredentialKind::OnePassword, "--out-file=/etc/x"))
         .is_err());
     assert!(fake.calls().is_empty());
+}
+
+#[test]
+fn op_service_account_token_get_and_set_use_connector_store() {
+    let (fake, broker, _) = setup();
+    fake.reply(0, "", "");
+    broker
+        .set_op_service_account_token(Secret::new(OP_TOKEN.into()))
+        .unwrap();
+    let c = &fake.calls()[0];
+    assert_eq!(c.args, ["-i"]);
+    assert!(c
+        .stdin
+        .as_ref()
+        .unwrap()
+        .expose()
+        .contains("-a op-service-account -X "));
+    fake.reply(0, &format!("{OP_TOKEN}\n"), "");
+    assert_eq!(
+        broker.op_service_account_token().unwrap().unwrap().expose(),
+        OP_TOKEN
+    );
 }
 
 #[test]
@@ -451,6 +516,7 @@ fn resolve_kwallet_uses_kwallet_query() {
 #[test]
 fn resolve_failure_error_has_no_output() {
     let (fake, broker, _) = setup();
+    fake.reply(0, OP_TOKEN, "");
     fake.reply(1, SECRET_TOKEN, "boom");
     let err = broker
         .resolve(&binding(
@@ -583,4 +649,15 @@ fn system_runner_times_out() {
         .with_timeout(std::time::Duration::from_millis(200));
     let err = SystemRunner.run(&spec).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+}
+
+#[test]
+fn system_runner_sets_and_removes_env() {
+    std::env::set_var("SWY_TEST_STRIP_ME", "ambient");
+    let spec = CommandSpec::new("env", vec![])
+        .with_env("SWY_TEST_SET", Secret::new("injected".into()))
+        .without_env_prefix("SWY_TEST_STRIP");
+    let out = SystemRunner.run(&spec).unwrap();
+    assert!(out.stdout.expose().contains("SWY_TEST_SET=injected"));
+    assert!(!out.stdout.expose().contains("SWY_TEST_STRIP_ME"));
 }

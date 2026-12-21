@@ -18,6 +18,8 @@ pub enum SecretsError {
     Parse(&'static str),
     #[error("unsupported: {0}")]
     Unsupported(String),
+    #[error("not configured: {0}")]
+    NotConfigured(String),
     #[error("secret not found")]
     NotFound,
 }

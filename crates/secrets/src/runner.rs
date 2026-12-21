@@ -10,6 +10,10 @@ pub struct CommandSpec {
     pub program: String,
     pub args: Vec<String>,
     pub stdin: Option<Secret>,
+    /// Environment variables set on the child (values may be secrets).
+    pub env_set: Vec<(String, Secret)>,
+    /// Inherited variables whose names start with any of these are removed from the child.
+    pub env_remove_prefixes: Vec<String>,
     pub timeout: Duration,
 }
 
@@ -19,11 +23,21 @@ impl CommandSpec {
             program: program.into(),
             args,
             stdin: None,
+            env_set: Vec::new(),
+            env_remove_prefixes: Vec::new(),
             timeout: Duration::from_secs(30),
         }
     }
     pub fn with_stdin(mut self, stdin: Secret) -> Self {
         self.stdin = Some(stdin);
+        self
+    }
+    pub fn with_env(mut self, name: &str, value: Secret) -> Self {
+        self.env_set.push((name.into(), value));
+        self
+    }
+    pub fn without_env_prefix(mut self, prefix: &str) -> Self {
+        self.env_remove_prefixes.push(prefix.into());
         self
     }
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -38,6 +52,11 @@ impl std::fmt::Debug for CommandSpec {
             .field("program", &self.program)
             .field("args", &self.args)
             .field("stdin", &self.stdin.as_ref().map(|_| "<redacted>"))
+            .field(
+                "env_set",
+                &self.env_set.iter().map(|(k, _)| k).collect::<Vec<_>>(),
+            )
+            .field("env_remove_prefixes", &self.env_remove_prefixes)
             .finish()
     }
 }
@@ -67,8 +86,22 @@ pub struct SystemRunner;
 
 impl CommandRunner for SystemRunner {
     fn run(&self, spec: &CommandSpec) -> std::io::Result<CommandOutput> {
-        let mut child = Command::new(&spec.program)
-            .args(&spec.args)
+        let mut command = Command::new(&spec.program);
+        command.args(&spec.args);
+        for (name, _) in std::env::vars_os() {
+            let name_str = name.to_string_lossy();
+            if spec
+                .env_remove_prefixes
+                .iter()
+                .any(|prefix| name_str.starts_with(prefix.as_str()))
+            {
+                command.env_remove(&name);
+            }
+        }
+        for (name, value) in &spec.env_set {
+            command.env(name, value.expose());
+        }
+        let mut child = command
             .stdin(if spec.stdin.is_some() {
                 Stdio::piped()
             } else {
