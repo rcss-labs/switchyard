@@ -327,8 +327,15 @@ impl Engine {
     /// Restarts the agent with its conversation so a changed profile takes effect, then waits for
     /// its input box.
     pub(crate) async fn restart_with_resume(&self, id: &str) -> bool {
-        if !self.resuming.lock().unwrap().insert(id.to_string()) {
-            return false;
+        // Another restart may be running (a closing, a monitor resume): wait for it, then restart
+        // again so this change is not lost.
+        let mut waited = 0;
+        while !self.resuming.lock().unwrap().insert(id.to_string()) {
+            waited += 1;
+            if waited > 600 {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
         self.keeping_once.lock().unwrap().insert(id.to_string());
         let outcome = self.resume_session(id, false).await;
