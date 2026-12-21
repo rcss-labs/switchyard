@@ -701,3 +701,96 @@ fn cli_environment_points_at_the_given_home() {
     assert!(env("CLAUDE_CONFIG_DIR").unwrap().ends_with("/.claude"));
     assert!(env("CODEX_HOME").unwrap().ends_with("/.codex"));
 }
+
+#[test]
+fn available_fills_runs_code_with_one_catalog_read_per_marketplace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mkt = tmp.path().join("mkt");
+    let mut entries = vec![
+        json!({"name":"clean","source":"./plugins/clean"}),
+        json!({"name":"hooky","source":"./plugins/hooky"}),
+        json!({"name":"gone","source":"./plugins/gone"}),
+        json!({"name":"remote","source":{"source":"url","url":"https://h.com/x.git"}}),
+        json!({"name":"remote-mcp","source":{"source":"url","url":"https://h.com/y.git"},"mcpServers":{"a":{}}}),
+    ];
+    write(&mkt.join("plugins/clean/README.md"), "x");
+    write(&mkt.join("plugins/hooky/hooks/hooks.json"), "{}");
+    let mut available = vec![];
+    for n in ["clean", "hooky", "gone", "remote", "remote-mcp"] {
+        available.push(
+            json!({"pluginId":format!("{n}@m"),"name":n,"description":"d","marketplaceName":"m"}),
+        );
+    }
+    for i in 0..500 {
+        entries.push(
+            json!({"name":format!("p{i}"),"source":{"source":"url","url":"https://h.com/z.git"}}),
+        );
+        available.push(json!({"pluginId":format!("p{i}@m"),"name":format!("p{i}"),"description":"d","marketplaceName":"m"}));
+    }
+    write(
+        &mkt.join(".claude-plugin/marketplace.json"),
+        &json!({"name":"m","plugins":entries}).to_string(),
+    );
+    let installed_dir = tmp.path().join("inst");
+    write(&installed_dir.join(".mcp.json"), "{}");
+    let mk = mkt.clone();
+    let (_home, fake, ext) = setup(move |line| {
+        if line.starts_with("claude plugin marketplace list") {
+            Some(
+                json!([{"name":"m","source":"directory","path":mk,"installLocation":mk}])
+                    .to_string(),
+            )
+        } else if line.starts_with("claude plugin list --json --available") {
+            Some(json!({"installed":[{"id":"inst@m","scope":"user","enabled":true,"installPath":installed_dir}],"available":available}).to_string())
+        } else {
+            None
+        }
+    });
+    let all = ext.available(Some(AgentKind::Claude), None).unwrap();
+    assert_eq!(
+        fake.calls.lock().unwrap().len(),
+        2,
+        "one plugin list and one marketplace list"
+    );
+    let rc = |n: &str| all.iter().find(|p| p.name == n).unwrap().runs_code.clone();
+    assert_eq!(rc("clean"), Some(vec![]));
+    assert_eq!(rc("hooky"), Some(vec!["hooks".to_string()]));
+    assert_eq!(
+        rc("gone"),
+        None,
+        "files not present, so nothing was checked"
+    );
+    assert_eq!(rc("remote"), None);
+    assert_eq!(rc("remote-mcp"), Some(vec!["mcp_servers".to_string()]));
+    assert_eq!(rc("inst"), Some(vec!["mcp_servers".to_string()]));
+    assert_eq!(rc("p7"), None);
+}
+
+#[test]
+fn timeout_kills_the_whole_process_group() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pidfile = tmp.path().join("pid");
+    let script = format!("sleep 30 & echo $! > {}; wait", pidfile.display());
+    let started = std::time::Instant::now();
+    let r = SystemRunner.run(&CommandSpec {
+        program: "sh".into(),
+        args: vec!["-c".into(), script],
+        env: vec![],
+        cwd: None,
+        timeout: Duration::from_millis(500),
+    });
+    assert!(matches!(r, Err(RunError::Timeout)));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let pid: i32 = fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let alive = std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .status()
+        .unwrap()
+        .success();
+    assert!(!alive, "grandchild {pid} survived the timeout");
+}
