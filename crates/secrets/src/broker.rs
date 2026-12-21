@@ -65,6 +65,13 @@ impl Platform {
     }
 }
 
+fn default_keychain() -> Arc<dyn crate::KeychainBackend> {
+    #[cfg(target_os = "macos")]
+    return Arc::new(crate::SystemKeychain::default_keychain());
+    #[cfg(not(target_os = "macos"))]
+    return Arc::new(crate::UnavailableKeychain);
+}
+
 fn desktop_from_systemd_user_environment() -> Option<String> {
     let out = std::process::Command::new("systemctl")
         .args(["--user", "show-environment"])
@@ -99,6 +106,7 @@ pub struct Broker {
     pub(crate) runner: Arc<dyn CommandRunner>,
     pub(crate) clock: Clock,
     pub(crate) platform: Platform,
+    pub(crate) keychain: Arc<dyn crate::KeychainBackend>,
     pub(crate) git_hosts: Vec<GitHostGrant>,
     pub(crate) env_lookup: EnvLookup,
     pub(crate) aws_cache: Mutex<HashMap<(String, String, String), CachedCreds>>,
@@ -110,6 +118,7 @@ impl Broker {
             runner,
             clock: Arc::new(Utc::now),
             platform: Platform::current(),
+            keychain: default_keychain(),
             git_hosts: Vec::new(),
             env_lookup: Arc::new(|k| std::env::var(k).ok()),
             aws_cache: Mutex::new(HashMap::new()),
@@ -117,6 +126,11 @@ impl Broker {
     }
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+    /// Replaces the keychain backend (tests use a fake).
+    pub fn with_keychain(mut self, keychain: Arc<dyn crate::KeychainBackend>) -> Self {
+        self.keychain = keychain;
         self
     }
     pub fn with_platform(mut self, platform: Platform) -> Self {
