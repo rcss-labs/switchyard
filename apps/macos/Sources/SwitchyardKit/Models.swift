@@ -301,17 +301,20 @@ public struct PolicyProfile: Codable, Sendable, Equatable, Hashable, Identifiabl
     public var protectedBranches: [String] = []
     public var prodAwsProfiles: [String] = []
     public var credentialBindings: [String] = []
+    /// Exact MCP tool names, or a server prefix ending in `*`.
+    public var mcpAllowlist: [String] = []
     public var id: String { name }
 
     public init(name: String, rules: CapabilityMap<CapabilityRule> = .init(), networkAllowlist: [String] = [],
-                protectedBranches: [String] = [], prodAwsProfiles: [String] = [], credentialBindings: [String] = []) {
+                protectedBranches: [String] = [], prodAwsProfiles: [String] = [], credentialBindings: [String] = [], mcpAllowlist: [String] = []) {
+        self.mcpAllowlist = mcpAllowlist
         self.name = name; self.rules = rules; self.networkAllowlist = networkAllowlist
         self.protectedBranches = protectedBranches; self.prodAwsProfiles = prodAwsProfiles
         self.credentialBindings = credentialBindings
     }
     enum CodingKeys: String, CodingKey {
         case name, rules, networkAllowlist = "network_allowlist", protectedBranches = "protected_branches"
-        case prodAwsProfiles = "prod_aws_profiles", credentialBindings = "credential_bindings"
+        case prodAwsProfiles = "prod_aws_profiles", credentialBindings = "credential_bindings", mcpAllowlist = "mcp_allowlist"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -321,6 +324,7 @@ public struct PolicyProfile: Codable, Sendable, Equatable, Hashable, Identifiabl
         protectedBranches = try c.decodeIfPresent([String].self, forKey: .protectedBranches) ?? []
         prodAwsProfiles = try c.decodeIfPresent([String].self, forKey: .prodAwsProfiles) ?? []
         credentialBindings = try c.decodeIfPresent([String].self, forKey: .credentialBindings) ?? []
+        mcpAllowlist = (try? c.decodeIfPresent([String].self, forKey: .mcpAllowlist)) ?? []
     }
 }
 
@@ -334,19 +338,53 @@ public struct Approval: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var answeredFrom: AnsweredFrom?
     public var note: String?
     public var decidedAt: Date?
+    /// Other gated parts of the same command. Allow covers all of them.
+    public var also: [AlsoGated] = []
     public var isPending: Bool { decision == nil }
 
     public init(id: String, sessionId: String, capability: Capability, detail: String, requestedAt: Date = Date(),
                 decision: ApprovalDecision? = nil, answeredFrom: AnsweredFrom? = nil, note: String? = nil,
-                decidedAt: Date? = nil) {
+                decidedAt: Date? = nil, also: [AlsoGated] = []) {
+        self.also = also
         self.id = id; self.sessionId = sessionId; self.capability = capability; self.detail = detail
         self.requestedAt = requestedAt; self.decision = decision; self.answeredFrom = answeredFrom
         self.note = note; self.decidedAt = decidedAt
     }
     enum CodingKeys: String, CodingKey {
         case id, sessionId = "session_id", capability, detail, requestedAt = "requested_at", decision
-        case answeredFrom = "answered_from", note, decidedAt = "decided_at"
+        case answeredFrom = "answered_from", note, decidedAt = "decided_at", also
     }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        sessionId = try c.decode(String.self, forKey: .sessionId)
+        capability = try c.decode(Capability.self, forKey: .capability)
+        detail = try c.decode(String.self, forKey: .detail)
+        requestedAt = try c.decode(Date.self, forKey: .requestedAt)
+        decision = try c.decodeIfPresent(ApprovalDecision.self, forKey: .decision)
+        answeredFrom = try c.decodeIfPresent(AnsweredFrom.self, forKey: .answeredFrom)
+        note = try c.decodeIfPresent(String.self, forKey: .note)
+        decidedAt = try c.decodeIfPresent(Date.self, forKey: .decidedAt)
+        also = ((try? c.decodeIfPresent([LossyAlso].self, forKey: .also)) ?? nil)?.compactMap(\.value) ?? []
+    }
+}
+
+public struct AlsoGated: Codable, Sendable, Equatable, Hashable {
+    public var capability: Capability
+    public var detail: String
+    public init(capability: Capability, detail: String = "") { self.capability = capability; self.detail = detail }
+    enum CodingKeys: String, CodingKey { case capability, detail }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        capability = try c.decode(Capability.self, forKey: .capability)
+        detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+    }
+}
+
+/// Skips entries that are not shaped like AlsoGated instead of failing the whole approval.
+private struct LossyAlso: Decodable {
+    let value: AlsoGated?
+    init(from d: Decoder) throws { value = try? AlsoGated(from: d) }
 }
 
 public struct CredentialBinding: Codable, Sendable, Equatable, Hashable, Identifiable {
@@ -725,8 +763,31 @@ public struct AvailablePlugin: Codable, Sendable, Equatable, Hashable, Identifia
     public var description: String
     public var version: String?
     public var installed: Bool
+    /// nil: can't tell before install. Empty: nothing runs outside the sandbox.
+    public var runsCode: [String]?
     public var id: String { "\(agent.rawValue):\(marketplace):\(name)" }
-    public init(agent: AgentKind, name: String, marketplace: String, description: String, version: String? = nil, installed: Bool = false) {
+
+    /// What the install confirmation must say, or nil when nothing needs saying.
+    public var installWarning: String? {
+        guard let runsCode else { return "This plugin may run code outside the agent's sandbox. Switchyard can't tell before it's installed." }
+        guard !runsCode.isEmpty else { return nil }
+        let parts = runsCode.map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")
+        return "\(name) includes \(parts). These run outside the agent's sandbox with your access, not the agent's."
+    }
+
+    enum CodingKeys: String, CodingKey { case agent, name, marketplace, description, version, installed, runsCode = "runs_code" }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        agent = try c.decode(AgentKind.self, forKey: .agent)
+        name = try c.decode(String.self, forKey: .name)
+        marketplace = try c.decode(String.self, forKey: .marketplace)
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        version = try c.decodeIfPresent(String.self, forKey: .version)
+        installed = try c.decodeIfPresent(Bool.self, forKey: .installed) ?? false
+        runsCode = (try? c.decodeIfPresent([String].self, forKey: .runsCode)) ?? nil
+    }
+    public init(agent: AgentKind, name: String, marketplace: String, description: String, version: String? = nil, installed: Bool = false, runsCode: [String]? = nil) {
+        self.runsCode = runsCode
         self.agent = agent; self.name = name; self.marketplace = marketplace; self.description = description
         self.version = version; self.installed = installed
     }

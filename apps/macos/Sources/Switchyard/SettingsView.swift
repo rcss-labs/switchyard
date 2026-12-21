@@ -370,6 +370,7 @@ private struct PoliciesPane: View {
                 }
             }
             LinesField(title: "Network allowlist", lines: binding.networkAllowlist)
+            LinesField(title: "MCP tool allowlist", lines: binding.mcpAllowlist, hint: "One per line: an exact tool name, or a server prefix ending in *.")
             LinesField(title: "Protected branches", lines: binding.protectedBranches)
             LinesField(title: "Production AWS profiles", lines: binding.prodAwsProfiles)
             VStack(alignment: .leading, spacing: 4) {
@@ -393,6 +394,7 @@ private struct PoliciesPane: View {
 private struct LinesField: View {
     let title: String
     @Binding var lines: [String]
+    var hint = "One per line."
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.headline)
@@ -400,7 +402,7 @@ private struct LinesField: View {
                                      set: { lines = $0.split(separator: "\n", omittingEmptySubsequences: true).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }))
                 .font(.system(.callout, design: .monospaced)).frame(height: 66)
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
-            Text("One per line.").font(.caption).foregroundStyle(.secondary)
+            Text(hint).font(.caption).foregroundStyle(.secondary)
         }
     }
 }

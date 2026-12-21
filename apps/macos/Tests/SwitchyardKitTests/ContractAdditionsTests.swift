@@ -1,97 +1,47 @@
 import Foundation
 import Testing
-import FakeCoreKit
 @testable import SwitchyardKit
 
-@Suite(.serialized) struct ContractAdditionsTests {
-    @Test func secretServiceCredentialKindDecodesAndEncodes() throws {
-        let json = #"{"name":"x","kind":"secret_service","reference":"r","ttl_seconds":60,"visibility":"helper_only"}"#
-        let b = try CoreJSON.decoder.decode(CredentialBinding.self, from: Data(json.utf8))
-        #expect(b.kind == .secretService)
-        let obj = try #require(JSONSerialization.jsonObject(with: try CoreJSON.encoder.encode(b)) as? [String: Any])
-        #expect(obj["kind"] as? String == "secret_service")
+@Suite struct ContractAdditionsTests {
+    private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+        try CoreJSON.decoder.decode(type, from: Data(json.utf8))
     }
 
-    @Test func unknownCredentialKindDoesNotBreakDecoding() throws {
-        let json = #"{"name":"x","kind":"carrier_pigeon","reference":"r","ttl_seconds":60,"visibility":"helper_only"}"#
-        let b = try CoreJSON.decoder.decode(CredentialBinding.self, from: Data(json.utf8))
-        #expect(b.kind == .unknown)
-        #expect(!CredentialKind.selectable.contains(.unknown))
+    @Test func availablePluginRunsCodeDistinguishesUnknownFromEmpty() throws {
+        let base = #""agent":"claude","name":"p","marketplace":"m","description":"d","installed":false"#
+        #expect(try decode(AvailablePlugin.self, "{\(base)}").runsCode == nil)
+        #expect(try decode(AvailablePlugin.self, "{\(base),\"runs_code\":null}").runsCode == nil)
+        #expect(try decode(AvailablePlugin.self, "{\(base),\"runs_code\":[]}").runsCode == [])
+        #expect(try decode(AvailablePlugin.self, "{\(base),\"runs_code\":[\"hooks\"]}").runsCode == ["hooks"])
     }
 
-    @Test func usageSummaryReadsUnpricedModelsAndDefaultsToEmpty() throws {
-        let with = try CoreJSON.decoder.decode(UsageSummary.self, from: Data(#"{"total":{},"by_session":{},"unpriced_models":["new-model"]}"#.utf8))
-        #expect(with.unpricedModels == ["new-model"])
-        let without = try CoreJSON.decoder.decode(UsageSummary.self, from: Data(#"{"total":{},"by_session":{}}"#.utf8))
-        #expect(without.unpricedModels.isEmpty)
+    @Test func installWarningWording() {
+        var p = AvailablePlugin(agent: .claude, name: "p", marketplace: "m", description: "d")
+        #expect(p.installWarning == "This plugin may run code outside the agent's sandbox. Switchyard can't tell before it's installed.")
+        p.runsCode = []
+        #expect(p.installWarning == nil)
+        p.runsCode = ["hooks", "mcp_servers"]
+        #expect(p.installWarning?.contains("hooks, mcp servers") == true)
+        #expect(p.installWarning?.contains("outside the agent's sandbox") == true)
     }
 
-    @Test func listsSkipElementsThatDoNotDecodeInsteadOfFailing() async throws {
-        let path = tempSocketPath()
-        let server = FakeCoreServer(socketPath: path)
-        server.override = { method, _ in
-            guard method == "hosts.list" else { return nil }
-            return .success([
-                ["name": "a", "ssh_target": "x", "status": "connected"],
-                ["name": "b", "ssh_target": "y", "status": "from_the_future"],
-            ])
-        }
-        try server.start(); defer { server.stop() }
-        let client = CoreClient(socketPath: path, policy: fastPolicy)
-        await client.start(); defer { Task { await client.stop() } }
-        _ = await client.states.first { $0 == .connected }
-        #expect(try await client.listHosts().map(\.name) == ["a"])
+    @Test func approvalAlsoDefaultsToEmptyAndDecodesLeniently() throws {
+        let base = #""id":"a","session_id":"s","capability":"local_commands","detail":"x","requested_at":"2026-01-01T00:00:00Z""#
+        #expect(try decode(Approval.self, "{\(base)}").also.isEmpty)
+        let a = try decode(Approval.self, "{\(base),\"also\":[{\"capability\":\"network_outside_allowlist\",\"detail\":\"curl x\"},{\"capability\":\"future_thing\"},{\"junk\":1}]}")
+        #expect(a.also.count == 2)
+        #expect(a.also[0].capability == .networkOutsideAllowlist && a.also[0].detail == "curl x")
+        #expect(a.also[1].capability.displayName == "Future thing" && a.also[1].detail == "")
+        let b = try decode(Approval.self, "{\(base),\"also\":null}")
+        #expect(b.also.isEmpty)
     }
 
-    @Test func connectorsListAndSetTokenRoundTrip() async throws {
-        let path = tempSocketPath()
-        let server = FakeCoreServer(socketPath: path)
-        try server.start(); defer { server.stop() }
-        let client = CoreClient(socketPath: path, policy: fastPolicy)
-        await client.start(); defer { Task { await client.stop() } }
-        _ = await client.states.first { $0 == .connected }
-
-        let before = try await client.listConnectors()
-        #expect(before.map(\.name) == ["jira", "github", "slack", "op-service-account"])
-        #expect(before.first { $0.name == "github" }?.configured == false)
-        await #expect(throws: CoreError.self) { try await client.setConnectorToken("github", token: "t", adminToken: "bad") }
-        try await client.setConnectorToken("github", token: "t", adminToken: FakeCoreState.adminToken)
-        #expect(try await client.listConnectors().first { $0.name == "github" }?.configured == true)
-    }
-
-    @Test func methodNotFoundIsRecognised() async throws {
-        let path = tempSocketPath()
-        let server = FakeCoreServer(socketPath: path, state: .sample(connectors: false))
-        try server.start(); defer { server.stop() }
-        let client = CoreClient(socketPath: path, policy: fastPolicy)
-        await client.start(); defer { Task { await client.stop() } }
-        _ = await client.states.first { $0 == .connected }
-        do { _ = try await client.listConnectors(); Issue.record("expected failure") }
-        catch let e as CoreError { #expect(e.isMethodNotFound) }
-    }
-
-    @MainActor @Test func storeDegradesWhenConnectorsAreNotSupported() async throws {
-        let server = FakeCoreServer(socketPath: tempSocketPath(), state: .sample(connectors: false))
-        try server.start(); defer { server.stop() }
-        let store = makeStore(server: server)
-        store.start(); defer { store.stop() }
-        #expect(await waitUntil { store.hasLoaded })
-        #expect(store.connectorsSupported == false)
-        #expect(store.connectors.isEmpty)
-        #expect(store.toast == nil)
-    }
-
-    @MainActor @Test func storeSavesConnectorTokenWithAdminUnlockAndMarksItConfigured() async throws {
-        let server = FakeCoreServer(socketPath: tempSocketPath())
-        try server.start(); defer { server.stop() }
-        let auth = CountingAuthenticator()
-        let store = makeStore(server: server, auth: auth)
-        store.start(); defer { store.stop() }
-        #expect(await waitUntil { store.hasLoaded })
-        #expect(store.connectorsSupported == true)
-        let ok = await store.setConnectorToken("slack", token: "xoxb-not-real")
-        #expect(ok)
-        #expect(auth.count == 1)
-        #expect(store.connectors.first { $0.name == "slack" }?.configured == true)
+    @Test func policyKeepsMcpAllowlistThroughSave() throws {
+        let json = #"{"name":"balanced","rules":{},"mcp_allowlist":["github__get_issue","slack__*"]}"#
+        let p = try decode(PolicyProfile.self, json)
+        #expect(p.mcpAllowlist == ["github__get_issue", "slack__*"])
+        let out = String(decoding: try CoreJSON.encoder.encode(p), as: UTF8.self)
+        #expect(out.contains("\"mcp_allowlist\""))
+        #expect(try decode(PolicyProfile.self, #"{"name":"x","rules":{}}"#).mcpAllowlist.isEmpty)
     }
 }

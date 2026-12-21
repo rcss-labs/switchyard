@@ -103,6 +103,11 @@ public final class AppStore {
     public var sidebarWidth: Double? { didSet { persist() } }
     /// Selected row on the Skills & Plugins screen.
     public var showSkillsSelection: String?
+    /// Skills & Plugins sheets, held here so they can be driven and checked without clicking.
+    public var showInstallSheet = false
+    public var showMarketplacesSheet = false
+    public var installCandidateId: String?
+    public var confirmInstall = false
     public private(set) var extensions: [Extension] = []
     public private(set) var marketplaces: [Marketplace] = []
     /// nil until asked; false when Core answers method-not-found.

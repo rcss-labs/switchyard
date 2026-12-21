@@ -81,6 +81,7 @@ private struct BannerRow: View {
             row(tint: Brand.signalOrange, icon: "hand.raised.fill") {
                 Text("Approval needed").fontWeight(.semibold)
                 Text("\(approval.capability.label): \(approval.detail)").lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                if !approval.also.isEmpty { Text("+ \(approval.also.count) more gated \(approval.also.count == 1 ? "part" : "parts")").foregroundStyle(Brand.orangeText) }
                 if more > 0 { Text("+\(more) more").foregroundStyle(.secondary) }
             } actions: {
                 Button("Allow once") { Task { await store.decide(approvalId: approval.id, decision: .once) } }.buttonStyle(SignalButtonStyle(compact: true))
