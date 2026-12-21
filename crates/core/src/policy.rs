@@ -27,26 +27,31 @@ pub struct Evaluation {
 pub fn grants_from(approvals: &[Approval]) -> Vec<p::Grant> {
     let mut grants = Vec::new();
     for a in approvals {
-        match a.decision {
-            Some(ApprovalDecision::Session) => {
-                grants.push(p::Grant {
-                    capability: a.capability,
-                    detail: Some(a.detail.clone()),
-                });
-                if a.capability != Capability::LocalCommands {
+        // An approval covers exactly the parts it lists: the first and every `also`.
+        let parts = std::iter::once((a.capability, a.detail.as_str()))
+            .chain(a.also.iter().map(|g| (g.capability, g.detail.as_str())));
+        for (capability, detail) in parts {
+            match a.decision {
+                Some(ApprovalDecision::Session) => {
                     grants.push(p::Grant {
-                        capability: a.capability,
-                        detail: None,
+                        capability,
+                        detail: Some(detail.to_string()),
+                    });
+                    if capability != Capability::LocalCommands {
+                        grants.push(p::Grant {
+                            capability,
+                            detail: None,
+                        });
+                    }
+                }
+                Some(ApprovalDecision::Always) => {
+                    grants.push(p::Grant {
+                        capability,
+                        detail: Some(detail.to_string()),
                     });
                 }
+                _ => {}
             }
-            Some(ApprovalDecision::Always) => {
-                grants.push(p::Grant {
-                    capability: a.capability,
-                    detail: Some(a.detail.clone()),
-                });
-            }
-            _ => {}
         }
     }
     grants
@@ -66,8 +71,10 @@ pub fn evaluate(
     profile: PolicyProfile,
     overrides: &BTreeMap<Capability, RuleMode>,
     grants: &[p::Grant],
+    origin_url: Option<String>,
 ) -> Evaluation {
-    let ctx = p::Context::new(workspace.to_path_buf(), branch, profile);
+    let mut ctx = p::Context::new(workspace.to_path_buf(), branch, profile);
+    ctx.origin_url = origin_url;
     let verdict = p::evaluate(check, &ctx, overrides, grants);
     // The verdict's reason names the item that decided it; its detail is what a grant must match.
     let items = p::classify(check, &ctx);
@@ -83,6 +90,20 @@ pub fn evaluate(
         .map(|c| c.detail)
         .unwrap_or_else(|| fallback_detail(check));
     Evaluation { verdict, detail }
+}
+
+/// Every gated part of a check as (capability, exact detail), for using up approved-once grants.
+pub fn parts_of(
+    check: &HookCheck,
+    workspace: &Path,
+    branch: Option<String>,
+    profile: PolicyProfile,
+) -> Vec<(Capability, String)> {
+    let ctx = p::Context::new(workspace.to_path_buf(), branch, profile);
+    p::classify(check, &ctx)
+        .into_iter()
+        .map(|c| (c.capability, c.detail))
+        .collect()
 }
 
 /// Used when the classifier has no detail: the command, path or URL in the tool input.
@@ -135,5 +156,40 @@ pub fn codex_config(
         args: launch.args,
         config_toml: launch.config_toml,
         profile_name: launch.profile_name,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use switchyard_proto::GatedPart;
+
+    #[test]
+    fn an_approval_grants_exactly_its_listed_parts() {
+        let approval = Approval {
+            id: "a".into(),
+            session_id: "s".into(),
+            capability: Capability::LocalCommands,
+            detail: "make one".into(),
+            requested_at: Utc::now(),
+            decision: Some(ApprovalDecision::Session),
+            answered_from: None,
+            note: None,
+            decided_at: None,
+            also: vec![GatedPart {
+                capability: Capability::LocalCommands,
+                detail: "make two".into(),
+            }],
+        };
+        let details: Vec<Option<String>> = grants_from(&[approval])
+            .into_iter()
+            .map(|g| g.detail)
+            .collect();
+        assert_eq!(
+            details,
+            vec![Some("make one".to_string()), Some("make two".to_string())],
+            "exact grants for both parts and nothing wider for local commands"
+        );
     }
 }

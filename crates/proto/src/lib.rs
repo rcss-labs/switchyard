@@ -5,6 +5,7 @@
 //! Field names are snake_case on the wire; enums are snake_case strings.
 
 pub mod model;
+pub mod process;
 pub mod rpc;
 
 pub use model::*;

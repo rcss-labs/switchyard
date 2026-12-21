@@ -280,7 +280,10 @@ async fn a_second_core_never_replaces_a_live_one() {
     )
     .err()
     .expect("must refuse");
-    assert!(matches!(err, BindError::AlreadyRunning(_)));
+    assert!(matches!(
+        err,
+        BindError::AlreadyRunning(_) | BindError::LockHeld(_)
+    ));
     let mut c = Client::connect(&h.socket).await;
     assert!(c
         .call(1, "system.ping", Value::Null)

@@ -15,7 +15,10 @@ pub struct SystemCommandRunner;
 
 impl CommandRunner for SystemCommandRunner {
     fn run(&self, cwd: &Path, program: &str, args: &[String]) -> Result<String, IntakeError> {
-        let output = Command::new(program).args(args).current_dir(cwd).output()?;
+        let mut command = Command::new(program);
+        command.args(args).current_dir(cwd);
+        switchyard_proto::process::close_inherited_fds(&mut command);
+        let output = command.output()?;
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         } else {
@@ -41,6 +44,24 @@ pub struct DraftPr {
 /// is passed as separate argv entries; `--flag=value` form keeps a value that
 /// starts with `-` from being read as a flag.
 pub fn draft_pr(runner: &dyn CommandRunner, pr: &DraftPr) -> Result<String, IntakeError> {
+    draft_pr_with(runner, pr, None)
+}
+
+/// Like [`draft_pr`] for a repository named explicitly (`owner/name`), so `gh` does not have to
+/// read it from a git directory that may be untrusted.
+pub fn draft_pr_in_repo(
+    runner: &dyn CommandRunner,
+    pr: &DraftPr,
+    repo: &str,
+) -> Result<String, IntakeError> {
+    draft_pr_with(runner, pr, Some(repo))
+}
+
+fn draft_pr_with(
+    runner: &dyn CommandRunner,
+    pr: &DraftPr,
+    repo: Option<&str>,
+) -> Result<String, IntakeError> {
     if pr.head_branch.is_empty() || pr.base_branch.is_empty() {
         return Err(IntakeError::Invalid(
             "branch names must not be empty".into(),
@@ -55,6 +76,10 @@ pub fn draft_pr(runner: &dyn CommandRunner, pr: &DraftPr) -> Result<String, Inta
         format!("--base={}", pr.base_branch),
         format!("--head={}", pr.head_branch),
     ];
+    let mut args = args;
+    if let Some(repo) = repo {
+        args.push(format!("--repo={repo}"));
+    }
     let stdout = runner.run(&pr.worktree, "gh", &args)?;
     stdout
         .lines()

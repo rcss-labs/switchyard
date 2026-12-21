@@ -130,7 +130,7 @@ impl Server {
                     let max_line = self.config.max_line_bytes;
                     let stop = self.shutdown.subscribe();
                     connections.spawn(async move {
-                        serve_connection(stream, id, dispatcher, max_line, stop).await;
+                        serve_connection(stream, id, Scope::Local, dispatcher, max_line, stop).await;
                         drop(permit);
                     });
                 }
@@ -152,6 +152,7 @@ impl Server {
 async fn serve_connection(
     stream: UnixStream,
     id: u64,
+    scope: Scope,
     dispatcher: Arc<Dispatcher>,
     max_line: usize,
     mut stop: watch::Receiver<bool>,
@@ -196,11 +197,10 @@ async fn serve_connection(
                                 let Ok(permit) = permits.clone().acquire_owned().await else {
                                     break;
                                 };
-                                let (out, conn, dispatcher) =
-                                    (out.clone(), conn.clone(), dispatcher.clone());
+                                let (out, conn, dispatcher, scope) =
+                                    (out.clone(), conn.clone(), dispatcher.clone(), scope.clone());
                                 tokio::spawn(async move {
-                                    let resp =
-                                        dispatcher.handle(&Scope::Local, Some(&conn), req).await;
+                                    let resp = dispatcher.handle(&scope, Some(&conn), req).await;
                                     let _ = out.send(encode(&resp)).await;
                                     drop(permit);
                                 });
@@ -237,4 +237,56 @@ fn encode(resp: &Response) -> Line {
                 .into()
         })
         .into()
+}
+
+/// One agent's own socket. Dropping it stops serving and removes the file.
+pub struct AgentSocket {
+    task: tokio::task::JoinHandle<()>,
+    _guard: SocketGuard,
+}
+
+impl Drop for AgentSocket {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Serves `session_id`'s agent socket at `path` (mode 0600, in a private directory). Callers get
+/// the `Session` scope: hook and credential calls for that one session, nothing else.
+pub fn bind_agent_socket(
+    path: &std::path::Path,
+    session_id: &str,
+    dispatcher: Arc<Dispatcher>,
+    expected_uid: u32,
+) -> Result<AgentSocket, BindError> {
+    let (listener, guard) = bind_secure(path)?;
+    let scope = Scope::Session(session_id.to_string());
+    let next_id = Arc::new(AtomicU64::new(1 << 40));
+    let task = tokio::spawn(async move {
+        let limit = Arc::new(Semaphore::new(32));
+        // Dropped with the task, which ends the connections too.
+        let (stop_tx, _) = watch::channel(false);
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
+            if !peer_uid_matches(&stream, expected_uid) {
+                continue;
+            }
+            let Ok(permit) = limit.clone().try_acquire_owned() else {
+                continue;
+            };
+            let (dispatcher, scope) = (dispatcher.clone(), scope.clone());
+            let id = next_id.fetch_add(1, Ordering::Relaxed);
+            let stop = stop_tx.subscribe();
+            tokio::spawn(async move {
+                serve_connection(stream, id, scope, dispatcher, MAX_LINE_BYTES, stop).await;
+                drop(permit);
+            });
+        }
+    });
+    Ok(AgentSocket {
+        task,
+        _guard: guard,
+    })
 }

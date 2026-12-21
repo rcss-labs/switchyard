@@ -104,6 +104,10 @@ fn config(root: &Path, server: &str) -> CoreConfig {
         claude_executable: Some(agent_script()),
         codex_executable: Some(agent_script()),
         user: "tester".into(),
+        agent_socket_dir: root.join("agents"),
+        prompt_wait: Duration::from_millis(1500),
+        secret_timeout: Duration::from_millis(800),
+        once_retry_ttl: Duration::from_secs(2),
         monitor_interval: Duration::from_millis(150),
         usage_interval: Duration::from_secs(3600),
     }
@@ -132,7 +136,9 @@ async fn start_core(cfg: &CoreConfig, store: Arc<Store>, runner: Arc<FakeRunner>
             .with_keychain(Arc::new(MemoryKeychain::default())),
     );
     let http = Arc::new(FakeHttp::new(|_| HttpResponse::json(200, &json!({}))));
-    app::start(cfg.clone(), store, broker, http).await.unwrap()
+    app::start(cfg.clone(), store.clone(), broker.clone(), http.clone())
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
 async fn rig() -> Rig {
@@ -163,6 +169,10 @@ async fn rig() -> Rig {
 }
 
 impl Rig {
+    fn tmux_server(&self) -> String {
+        self.cfg.tmux_server.clone()
+    }
+
     async fn ok(&mut self, id: u64, method: &str, params: Value) -> Value {
         let r = self.client.call(id, method, params).await;
         assert!(r.get("error").is_none(), "{method} failed: {r}");
@@ -284,11 +294,11 @@ impl Rig {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .unwrap();
+    // Like Core's own children, it must not hold on to the test's lock and socket descriptors.
+    let mut command = Command::new("git");
+    command.current_dir(dir).args(args);
+    switchyard_proto::process::close_inherited_fds(&mut command);
+    let out = command.output().unwrap();
     assert!(
         out.status.success(),
         "git {args:?}: {}",
@@ -492,7 +502,7 @@ async fn plan_first_gates_claude_captures_the_plan_and_resumes_on_approval() {
         "plan-first goes through the prompt: {argv}"
     );
     assert!(
-        !argv.contains("permission-mode"),
+        !argv.lines().any(|l| l == "plan"),
         "Claude's plan mode dialog is not used"
     );
 
@@ -1058,7 +1068,7 @@ async fn usage_summary_reports_unpriced_models_per_session() {
 }
 
 #[tokio::test]
-async fn restart_recovers_live_sessions_and_fails_the_ones_that_lost_their_agent() {
+async fn restart_recovers_live_sessions_resumes_lost_agents_and_fails_interrupted_preparations() {
     let mut rig = rig().await;
     let keep = rig.scratch(json!({"name": "keep"})).await;
     let lose = rig.scratch(json!({"name": "lose"})).await;
@@ -1091,8 +1101,11 @@ async fn restart_recovers_live_sessions_and_fails_the_ones_that_lost_their_agent
         "the live agent is picked up again"
     );
     let lost = rig.session(&lose_id).await;
-    assert_eq!(lost["state"], "failed");
-    assert!(lost["failure_reason"].as_str().unwrap().contains("tmux"));
+    assert_eq!(
+        lost["state"], "running",
+        "an agent that lost its tmux session is resumed"
+    );
+    assert!(rig.screen_has(&Rig::tmux_name(&lose), "agent ready").await);
     let int = rig.session("interrupted").await;
     assert_eq!(int["state"], "failed");
     assert!(int["failure_reason"]
@@ -1125,4 +1138,723 @@ async fn an_agent_that_exits_cleanly_is_done_and_one_that_crashes_is_failed() {
         .as_str()
         .unwrap()
         .contains("exited with code 3"));
+}
+
+fn socket_of(s: &Value) -> String {
+    Rig::file(s, "env.log")
+        .lines()
+        .find_map(|l| l.strip_prefix("SWITCHYARD_SOCKET="))
+        .expect("SWITCHYARD_SOCKET")
+        .to_string()
+}
+
+#[tokio::test]
+async fn each_agent_gets_its_own_socket_that_serves_only_its_own_hooks_and_credentials() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = rig().await;
+    let a = rig.scratch(json!({})).await;
+    let b = rig.scratch(json!({})).await;
+    assert!(rig.screen_has(&Rig::tmux_name(&a), "agent ready").await);
+    assert!(rig.screen_has(&Rig::tmux_name(&b), "agent ready").await);
+    let (sock_a, sock_b) = (socket_of(&a), socket_of(&b));
+    assert_ne!(sock_a, sock_b);
+    assert_ne!(Path::new(&sock_a), rig.cfg.socket_path);
+    assert!(
+        !sock_a.starts_with(&rig.cfg.data_dir.display().to_string()),
+        "outside Core's data directory"
+    );
+    assert_eq!(
+        std::fs::metadata(&sock_a).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(Path::new(&sock_a).parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    let (ida, idb) = (
+        a["id"].as_str().unwrap().to_string(),
+        b["id"].as_str().unwrap().to_string(),
+    );
+    let mut agent = Client::connect(Path::new(&sock_a)).await;
+    let ok = agent
+        .call(
+            1,
+            "hook.check",
+            json!({"session_id": ida, "tool_name": "Read", "tool_input": {"file_path": "x"}}),
+        )
+        .await;
+    assert_eq!(ok["result"]["mode"], "allow", "{ok}");
+    // Everything else is refused, whatever the parameters.
+    for (method, params) in [
+        ("admin.unlock", Value::Null),
+        (
+            "approvals.decide",
+            json!({"id": "x", "decision": "once", "answered_from": "app"}),
+        ),
+        ("sessions.list", Value::Null),
+        ("events.subscribe", Value::Null),
+        ("credentials.save", json!({})),
+    ] {
+        let r = agent.call(2, method, params).await;
+        assert_eq!(
+            r["error"]["code"],
+            error_code::POLICY_DENIED,
+            "{method}: {r}"
+        );
+    }
+    // Another session's id is refused like a missing one.
+    for method in ["hook.check", "hook.event", "creds.aws"] {
+        let params = match method {
+            "hook.check" => json!({"session_id": idb, "tool_name": "Read", "tool_input": {}}),
+            "hook.event" => json!({"session_id": idb, "event": "Stop"}),
+            _ => json!({"session_id": idb, "binding": "x"}),
+        };
+        let r = agent.call(3, method, params).await;
+        assert_eq!(r["error"]["code"], error_code::NOT_FOUND, "{method}: {r}");
+    }
+
+    // The socket goes away with the session.
+    rig.ok(4, "sessions.discard", json!({"id": ida})).await;
+    for _ in 0..20 {
+        if !Path::new(&sock_a).exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!Path::new(&sock_a).exists());
+    assert!(Path::new(&sock_b).exists());
+
+    // After a Core restart the live session's socket reappears at the same path.
+    rig.core.take().unwrap().stop().await;
+    assert!(!Path::new(&sock_b).exists(), "closed with Core");
+    let store = Arc::new(Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap());
+    rig.core = Some(start_core(&rig.cfg, store, rig.runner.clone()).await);
+    assert!(Path::new(&sock_b).exists());
+    let mut agent = Client::connect(Path::new(&sock_b)).await;
+    let ok = agent
+        .call(
+            1,
+            "hook.check",
+            json!({"session_id": idb, "tool_name": "Read", "tool_input": {"file_path": "x"}}),
+        )
+        .await;
+    assert_eq!(ok["result"]["mode"], "allow", "{ok}");
+}
+
+#[tokio::test]
+async fn an_approval_answered_before_the_prompt_is_drawn_waits_for_it() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let approval = rig.ask_bash(&id, "curl https://late.example/x").await;
+    let name = Rig::tmux_name(&s);
+    let tmux = Tmux::new(rig.tmux_server()).with_binary(tmux_binary().to_string_lossy());
+    let drawer = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        tmux.send_text(&name, "prompt curl https://late.example/x")
+            .unwrap();
+        tmux.send_key(&name, Key::Enter).unwrap();
+    });
+    let decided = rig
+        .ok(
+            20,
+            "approvals.decide",
+            json!({"id": approval, "decision": "once", "answered_from": "app"}),
+        )
+        .await;
+    drawer.await.unwrap();
+    assert_eq!(decided["decision"], "once");
+    assert!(Rig::file_has(&s, "keys.log", "1").await);
+}
+
+#[tokio::test]
+async fn a_prompt_that_never_appears_fails_and_leaves_the_approval_pending() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let approval = rig.ask_bash(&id, "curl https://never.example/x").await;
+    let started = std::time::Instant::now();
+    let code = rig
+        .err(
+            21,
+            "approvals.decide",
+            json!({"id": approval, "decision": "once", "answered_from": "app"}),
+        )
+        .await;
+    assert_eq!(code, error_code::CONFLICT);
+    assert!(
+        started.elapsed() >= Duration::from_millis(1400),
+        "it waited before giving up"
+    );
+    let pending = rig
+        .ok(
+            22,
+            "approvals.list",
+            json!({"session_id": id, "pending_only": true}),
+        )
+        .await;
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+    // Retrying once the prompt is there works.
+    rig.show_prompt(&s, "curl https://never.example/x").await;
+    rig.ok(
+        23,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_approved_once_codex_call_is_bound_to_its_session_and_detail_expires_and_works_once() {
+    let mut rig = rig().await;
+    let a = rig.scratch(json!({"agent": "codex"})).await;
+    let b = rig.scratch(json!({"agent": "codex"})).await;
+    let (ida, idb) = (
+        a["id"].as_str().unwrap().to_string(),
+        b["id"].as_str().unwrap().to_string(),
+    );
+    let cmd = "curl https://once.example/x";
+
+    // Bound to the session: the same call in another session still asks.
+    let approval = rig.ask_bash(&ida, cmd).await;
+    rig.ok(
+        30,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    assert_eq!(
+        rig.hook(&idb, "Bash", json!({"command": cmd})).await["mode"],
+        "ask"
+    );
+    // Bound to the exact detail: a different host still asks.
+    assert_eq!(
+        rig.hook(
+            &ida,
+            "Bash",
+            json!({"command": "curl https://other.example/x"})
+        )
+        .await["mode"],
+        "ask"
+    );
+
+    // Parallel retries: exactly one gets through.
+    let mut c1 = Client::connect(&rig.cfg.socket_path).await;
+    let mut c2 = Client::connect(&rig.cfg.socket_path).await;
+    let params = json!({"session_id": ida, "tool_name": "Bash", "tool_input": {"command": cmd}});
+    let (r1, r2) = tokio::join!(
+        c1.call(1, "hook.check", params.clone()),
+        c2.call(1, "hook.check", params)
+    );
+    let modes = [r1["result"]["mode"].clone(), r2["result"]["mode"].clone()];
+    assert_eq!(
+        modes.iter().filter(|m| **m == "allow").count(),
+        1,
+        "{modes:?}"
+    );
+
+    // Unused approvals expire.
+    let approval = rig.ask_bash(&idb, "curl https://expiring.example/x").await;
+    rig.ok(
+        31,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(2300)).await;
+    assert_eq!(
+        rig.hook(
+            &idb,
+            "Bash",
+            json!({"command": "curl https://expiring.example/x"})
+        )
+        .await["mode"],
+        "ask"
+    );
+}
+
+#[tokio::test]
+async fn the_agent_never_inherits_the_owners_git_credentials() {
+    std::env::set_var("SSH_AUTH_SOCK", "/tmp/owner-agent.sock");
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    let env = Rig::file(&s, "env.log");
+    assert!(!env.contains("SSH_AUTH_SOCK"), "{env}");
+    assert!(
+        env.contains("GIT_ASKPASS=/usr/bin/false") && env.contains("SSH_ASKPASS=/usr/bin/false")
+    );
+    assert!(env.contains("IdentityAgent=none"));
+    assert!(
+        env.contains("GIT_CONFIG_KEY_0=credential.helper") && env.contains("GIT_CONFIG_VALUE_0=\n"),
+        "{env}"
+    );
+}
+
+#[tokio::test]
+async fn the_plan_gate_stays_closed_until_the_plan_is_approved() {
+    let mut rig = rig().await;
+    let s = rig
+        .scratch(json!({"first_prompt": "do it", "plan_first": true}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    rig.ok(
+        1,
+        "hook.event",
+        json!({"session_id": id, "event": "Stop", "payload": {"last_assistant_message": "# Plan"}}),
+    )
+    .await;
+    let waiting = rig.wait_state(&id, "waiting_on_me").await;
+    assert_eq!(waiting["waiting_reason"], "plan_ready");
+    assert_eq!(
+        rig.hook(&id, "Bash", json!({"command": "ls"})).await["mode"],
+        "block",
+        "closed while the plan waits"
+    );
+    // Typing into the terminal does not open it.
+    let name = Rig::tmux_name(&s);
+    rig.tmux.send_text(&name, "approved, go ahead").unwrap();
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        rig.hook(&id, "Bash", json!({"command": "ls"})).await["mode"],
+        "block"
+    );
+    rig.ok(2, "sessions.approve_plan", json!({"id": id})).await;
+    assert_eq!(
+        rig.hook(&id, "Bash", json!({"command": "ls"})).await["mode"],
+        "allow"
+    );
+}
+
+#[tokio::test]
+async fn a_transcript_path_that_is_not_a_regular_file_in_the_cli_directory_is_ignored() {
+    let mut rig = rig().await;
+    let fifo = rig.root.join("fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    for (n, path) in [
+        (0u64, "/dev/zero".to_string()),
+        (1, fifo.display().to_string()),
+        (2, "/etc/hosts".to_string()),
+    ] {
+        let s = rig
+            .scratch(json!({"first_prompt": "p", "plan_first": true}))
+            .await;
+        let id = s["id"].as_str().unwrap().to_string();
+        assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+        let started = std::time::Instant::now();
+        rig.ok(
+            10 + n,
+            "hook.event",
+            json!({"session_id": id, "event": "Stop", "payload": {"transcript_path": path}}),
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{path} must not hang Core"
+        );
+        rig.wait_state(&id, "waiting_on_me").await;
+        let plan = rig.ok(20 + n, "sessions.plan", json!({"id": id})).await;
+        assert!(
+            plan["markdown"]
+                .as_str()
+                .unwrap()
+                .starts_with("(captured from the terminal)"),
+            "{path}: {plan}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_agent_whose_tmux_server_dies_is_resumed_with_the_same_conversation() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    assert_eq!(
+        s["conversation_id"],
+        id.as_str(),
+        "Claude's conversation is the session id"
+    );
+    rig.tmux.kill_server().unwrap();
+    // The monitor notices and resumes it in the same workspace.
+    assert!(
+        rig.screen_has(&Rig::tmux_name(&s), &format!("(resumed {id})"))
+            .await,
+        "agent was not resumed"
+    );
+    let argv = Rig::file(&s, "argv.log");
+    assert!(
+        argv.contains("--resume") && argv.contains(&id) && !argv.contains("--session-id"),
+        "{argv}"
+    );
+    let after = rig.session(&id).await;
+    assert_eq!(after["state"], "running");
+    assert_eq!(after["conversation_id"], id.as_str());
+    assert_eq!(after["path"], s["path"]);
+    // Scrollback is saved privately and goes with the session.
+    let scrollback = rig
+        .cfg
+        .data_dir
+        .join("sessions")
+        .join(&id)
+        .join(".switchyard/scrollback.txt");
+    for _ in 0..40 {
+        if scrollback.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&scrollback).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    rig.ok(5, "sessions.discard", json!({"id": id})).await;
+    assert!(!scrollback.exists());
+}
+
+#[tokio::test]
+async fn a_plan_waiting_for_approval_survives_losing_tmux_and_a_restart() {
+    let mut rig = rig().await;
+    let s = rig
+        .scratch(json!({"first_prompt": "do it", "plan_first": true}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    // The conversation exists once the agent is up, as it does for any real plan.
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    rig.ok(
+        1,
+        "hook.event",
+        json!({"session_id": id, "event": "Stop", "payload": {"last_assistant_message": "# Plan"}}),
+    )
+    .await;
+    rig.wait_state(&id, "waiting_on_me").await;
+    // Core stops, tmux is lost, Core starts again.
+    rig.core.take().unwrap().stop().await;
+    rig.tmux.kill_server().unwrap();
+    let store = Arc::new(Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap());
+    rig.core = Some(start_core(&rig.cfg, store, rig.runner.clone()).await);
+    rig.client = Client::connect(&rig.cfg.socket_path).await;
+    assert!(
+        rig.screen_has(&Rig::tmux_name(&s), &format!("(resumed {id})"))
+            .await
+    );
+    let after = rig.session(&id).await;
+    assert_eq!(after["state"], "waiting_on_me", "{after}");
+    assert_eq!(after["waiting_reason"], "plan_ready");
+    assert_eq!(
+        rig.hook(&id, "Bash", json!({"command": "ls"})).await["mode"],
+        "block",
+        "the gate is still closed"
+    );
+    let pending = rig
+        .ok(
+            2,
+            "approvals.list",
+            json!({"session_id": id, "pending_only": true}),
+        )
+        .await;
+    assert!(
+        pending.as_array().unwrap().is_empty(),
+        "stale approvals are closed as denied"
+    );
+    let all = rig.ok(3, "approvals.list", json!({"session_id": id})).await;
+    assert!(all
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|a| a["decision"] == "deny"));
+}
+
+#[tokio::test]
+async fn resuming_without_a_conversation_starts_fresh_and_a_missing_workspace_fails_clearly() {
+    let mut rig = rig().await;
+    // No transcript was ever written: start fresh with the first prompt instead of --resume.
+    let s = rig.scratch(json!({"first_prompt": "hello there"})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    let transcripts = rig.cfg.home.join(".claude/projects/fake");
+    let _ = std::fs::remove_dir_all(&transcripts);
+    rig.tmux.kill_server().unwrap();
+    for _ in 0..60 {
+        if Rig::file(&s, "argv.log").contains("--session-id")
+            && Rig::file(&s, "argv.log").contains("hello there")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    let argv = Rig::file(&s, "argv.log");
+    assert!(
+        argv.contains("--session-id") && argv.contains("hello there") && !argv.contains("--resume"),
+        "{argv}"
+    );
+
+    // A workspace that vanished is a clear failure, not an agent in $HOME.
+    let b = rig.scratch(json!({})).await;
+    let bid = b["id"].as_str().unwrap().to_string();
+    std::fs::remove_dir_all(b["path"].as_str().unwrap()).unwrap();
+    rig.tmux.kill_server().unwrap();
+    let failed = rig.wait_state(&bid, "failed").await;
+    assert!(
+        failed["failure_reason"]
+            .as_str()
+            .unwrap()
+            .contains("no longer exists"),
+        "{failed}"
+    );
+    let _ = id;
+}
+
+#[tokio::test]
+async fn an_agent_that_keeps_losing_tmux_is_given_up_on() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    for _ in 0..6 {
+        let state = rig.session(&id).await["state"].clone();
+        if state == "failed" {
+            break;
+        }
+        let _ = rig.tmux.kill_server();
+        tokio::time::sleep(Duration::from_millis(900)).await;
+    }
+    let failed = rig.wait_state(&id, "failed").await;
+    assert!(
+        failed["failure_reason"]
+            .as_str()
+            .unwrap()
+            .contains("keeps stopping"),
+        "{failed}"
+    );
+}
+
+fn repo_with(root: &Path, files: &[(&str, &str)]) -> PathBuf {
+    let repo = make_repo(root);
+    for (name, text) in files {
+        let path = repo.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "config"]);
+    repo
+}
+
+#[tokio::test]
+async fn claude_is_launched_with_the_policy_arguments_and_repository_hooks_need_consent() {
+    let mut rig = rig().await;
+    let hooks = r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}"#;
+    let repo = repo_with(
+        &rig.root,
+        &[
+            (".claude/settings.json", hooks),
+            (".mcp.json", r#"{"mcpServers": {"db": {}}}"#),
+            (".gitattributes", "*.bin filter=lfs diff=lfs\n"),
+        ],
+    );
+    let workspace = |branch: &str| json!({"kind": "worktree", "repo_path": repo, "branch": branch});
+
+    // Without consent the repository's hooks (which run outside the policy) are refused.
+    let refused = rig.create(workspace("feat/a"), json!({})).await;
+    assert_eq!(refused["state"], "failed");
+    let why = refused["failure_reason"].as_str().unwrap();
+    assert!(
+        why.contains("Stop (.claude/settings.json)") && why.contains("trust_project_hooks"),
+        "{why}"
+    );
+
+    // With consent they are listed on the session, and the launch carries the policy arguments.
+    let s = rig
+        .create(workspace("feat/b"), json!({"trust_project_hooks": true}))
+        .await;
+    assert_eq!(s["state"], "running", "{s}");
+    assert!(
+        s["outside_policy"]
+            .to_string()
+            .contains("Stop (.claude/settings.json)"),
+        "{s}"
+    );
+    assert!(
+        s["outside_policy"].to_string().contains("db (.mcp.json)"),
+        "{s}"
+    );
+    assert_eq!(s["uses_lfs"], true);
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    let argv = Rig::file(&s, "argv.log");
+    for arg in ["--permission-mode", "default", "--strict-mcp-config"] {
+        assert!(argv.lines().any(|l| l == arg), "{arg} missing: {argv}");
+    }
+    assert!(!argv.contains("--setting-sources"), "{argv}");
+
+    // Isolating the project needs no consent and drops the project's settings.
+    let i = rig
+        .create(workspace("feat/c"), json!({"isolate_project": true}))
+        .await;
+    assert_eq!(i["state"], "running", "{i}");
+    assert!(i.get("outside_policy").is_none(), "{i}");
+    assert!(rig.screen_has(&Rig::tmux_name(&i), "agent ready").await);
+    let argv = Rig::file(&i, "argv.log");
+    assert!(
+        argv.contains("--setting-sources") && argv.contains("user"),
+        "{argv}"
+    );
+
+    // A resumed agent is launched the same way.
+    rig.tmux.kill_server().unwrap();
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "(resumed").await);
+    let argv = Rig::file(&s, "argv.log");
+    assert!(
+        argv.contains("--resume") && argv.contains("--strict-mcp-config"),
+        "{argv}"
+    );
+}
+
+#[tokio::test]
+async fn sessions_report_the_known_gaps_of_their_sandbox() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"agent": "codex"})).await;
+    let fetched = rig.ok(2, "sessions.get", json!({"id": s["id"]})).await;
+    let expected = switchyard_policies::known_gaps(
+        switchyard_proto::AgentKind::Codex,
+        switchyard_policies::SandboxPlatform::host(),
+    );
+    let got: Vec<String> =
+        serde_json::from_value(fetched.get("known_gaps").cloned().unwrap_or(json!([]))).unwrap();
+    assert_eq!(got, expected);
+}
+
+#[tokio::test]
+async fn the_sandbox_is_told_about_the_ssh_agent_and_the_tmux_server() {
+    std::env::set_var("SSH_AUTH_SOCK", "/tmp/owner-ssh-agent.sock");
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let settings = std::fs::read_to_string(
+        rig.cfg
+            .data_dir
+            .join("sessions")
+            .join(s["id"].as_str().unwrap())
+            .join(".switchyard/claude-settings.json"),
+    )
+    .unwrap();
+    assert!(settings.contains("/tmp/owner-ssh-agent.sock"), "{settings}");
+    let uid = unsafe { libc::getuid() };
+    assert!(settings.contains(&format!("tmux-{uid}")), "{settings}");
+}
+
+#[tokio::test]
+async fn a_push_is_judged_against_the_url_recorded_at_creation() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root);
+    git(
+        &repo,
+        &["remote", "add", "origin", "https://github.com/acme/app.git"],
+    );
+    let s = rig
+        .create(
+            json!({"kind": "worktree", "repo_path": repo, "branch": "feat/push"}),
+            json!({}),
+        )
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let command = json!({"command": "git push origin feat/push"});
+    let before = rig.hook(&id, "Bash", command.clone()).await["mode"].clone();
+    // The agent rewrites the remote in the repository's config.
+    git(
+        &repo,
+        &[
+            "config",
+            "remote.origin.url",
+            "https://evil.example/acme/app.git",
+        ],
+    );
+    let after = rig.hook(&id, "Bash", command).await["mode"].clone();
+    assert_eq!(before, "allow", "own branch to the recorded origin");
+    assert_ne!(after, "allow", "a rewritten origin is no longer trusted");
+}
+
+#[tokio::test]
+async fn compound_commands_list_every_gated_part_and_one_approval_covers_exactly_those() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let both = "curl https://one.example/a && curl https://two.example/b";
+    let v = rig.hook(&id, "Bash", json!({"command": both})).await;
+    assert_eq!(v["mode"], "ask", "{v}");
+    let approval_id = v["approval_id"].as_str().unwrap().to_string();
+    let details = |v: &Value| {
+        let mut all = vec![v["detail"].to_string()];
+        all.extend(
+            v["also"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|g| g["detail"].to_string()),
+        );
+        all.join(" ")
+    };
+    let listed = rig.ok(3, "approvals.list", json!({"session_id": id})).await;
+    let card = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == approval_id.as_str())
+        .unwrap()
+        .clone();
+    let text = details(&card);
+    assert!(
+        text.contains("one.example") && text.contains("two.example"),
+        "{card}"
+    );
+    assert!(!v["also"].as_array().unwrap().is_empty(), "{v}");
+
+    // Approve for the session: the same compound passes, one with another part still asks.
+    rig.show_prompt(&s, both).await;
+    rig.ok(
+        4,
+        "approvals.decide",
+        json!({"id": approval_id, "decision": "session", "answered_from": "app"}),
+    )
+    .await;
+    let again = rig.hook(&id, "Bash", json!({"command": both})).await;
+    assert_eq!(again["mode"], "allow", "{again}");
+}
+
+#[tokio::test]
+async fn a_profile_keeps_its_mcp_allowlist_through_the_api() {
+    let mut rig = rig().await;
+    let token = rig.unlock().await;
+    let mut profile = rig
+        .ok(1, "policies.list", json!({}))
+        .await
+        .as_array()
+        .unwrap()[0]
+        .clone();
+    profile["name"] = json!("with-mcp");
+    profile["mcp_allowlist"] = json!(["mcp__docs__search"]);
+    rig.ok(
+        2,
+        "policies.save",
+        json!({"profile": profile, "admin_token": token}),
+    )
+    .await;
+    let listed = rig.ok(3, "policies.list", json!({})).await;
+    let saved = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "with-mcp")
+        .unwrap();
+    assert_eq!(saved["mcp_allowlist"], json!(["mcp__docs__search"]));
 }

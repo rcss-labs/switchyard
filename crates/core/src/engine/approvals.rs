@@ -121,11 +121,22 @@ impl Engine {
             )
         } else {
             if d.decision == Once {
-                self.armed.lock().unwrap().push((
-                    session.id.clone(),
-                    approval.capability,
-                    approval.detail.clone(),
-                ));
+                // One entry per part: a compound command is retried as a whole.
+                let parts = std::iter::once((approval.capability, approval.detail.clone())).chain(
+                    approval
+                        .also
+                        .iter()
+                        .map(|g| (g.capability, g.detail.clone())),
+                );
+                let mut armed = self.armed.lock().unwrap();
+                for (capability, detail) in parts {
+                    armed.push(super::Armed {
+                        session_id: session.id.clone(),
+                        capability,
+                        detail,
+                        expires: std::time::Instant::now() + self.cfg.once_retry_ttl,
+                    });
+                }
             }
             "The approval was granted. Retry the same call now.".to_string()
         };
@@ -141,27 +152,29 @@ impl Engine {
         approval: &Approval,
         decision: ApprovalDecision,
     ) -> Result<(), RpcError> {
-        for attempt in 0..8 {
+        // The app can answer before the CLI has drawn the prompt (or while an earlier prompt is
+        // still being cleared), so poll for a while. Nothing has been recorded yet, so on
+        // failure the approval stays pending and the owner can retry.
+        let deadline = tokio::time::Instant::now() + self.cfg.prompt_wait;
+        loop {
             let shown = self.shown_text(approval);
             let check = ws
                 .tmux_check_prompt(&session.tmux_target, decision, Some(&shown))
                 .await
                 .map_err(|e| internal(e.0))?;
-            match check {
+            let failure = match check {
                 Answered::Sent { .. } => return Ok(()),
                 Answered::DetailMismatch => {
-                    return Err(conflict(
-                        "a different prompt is on screen; the approval was not answered",
-                    ));
+                    "a different prompt is on screen; the approval was not answered"
                 }
-                Answered::NoPrompt if attempt == 7 => {
-                    return Err(conflict(
-                        "the prompt is no longer on screen (answered in the terminal?)",
-                    ));
+                Answered::NoPrompt => {
+                    "the prompt is not on screen (not drawn yet, or answered in the terminal)"
                 }
-                Answered::NoPrompt => tokio::time::sleep(Duration::from_millis(250)).await,
+            };
+            if tokio::time::Instant::now() >= deadline {
+                return Err(conflict(failure));
             }
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        Err(conflict("the prompt is no longer on screen"))
     }
 }

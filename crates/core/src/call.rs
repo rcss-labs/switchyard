@@ -111,6 +111,45 @@ impl std::fmt::Debug for SetTokenParams {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+pub struct ExtensionsListParams {
+    #[serde(default)]
+    pub agent: Option<switchyard_proto::AgentKind>,
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    /// List what this session's agent sees (its workspace's project skills included).
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExtensionEnableParams {
+    pub id: String,
+    pub enabled: bool,
+}
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ExtensionsAvailableParams {
+    #[serde(default)]
+    pub agent: Option<switchyard_proto::AgentKind>,
+    #[serde(default)]
+    pub query: Option<String>,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExtensionInstallParams {
+    pub agent: switchyard_proto::AgentKind,
+    pub name: String,
+    pub marketplace: String,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct MarketplaceAddParams {
+    pub agent: switchyard_proto::AgentKind,
+    pub source: String,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct MarketplaceRemoveParams {
+    pub agent: switchyard_proto::AgentKind,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct UsageParams {
     #[serde(default)]
     pub day: Option<String>,
@@ -159,6 +198,7 @@ calls! {
         HostsList = "hosts.list",
         ReposList = "repos.list",
         ConnectorsList = "connectors.list",
+        MarketplacesList = "marketplaces.list",
     }
     typed {
         SessionsGet(IdParams) = "sessions.get",
@@ -197,6 +237,15 @@ calls! {
         NotesExport(SessionIdParams) = "notes.export",
         UsageSummary(UsageParams) = "usage.summary",
         ConnectorsSetToken(SetTokenParams) = "connectors.set_token",
+        ExtensionsList(ExtensionsListParams) = "extensions.list",
+        ExtensionsGet(IdParams) = "extensions.get",
+        ExtensionsSetEnabled(ExtensionEnableParams) = "extensions.set_enabled",
+        ExtensionsAvailable(ExtensionsAvailableParams) = "extensions.available",
+        ExtensionsInstall(ExtensionInstallParams) = "extensions.install",
+        ExtensionsUpdate(IdParams) = "extensions.update",
+        ExtensionsRemove(IdParams) = "extensions.remove",
+        MarketplacesAdd(MarketplaceAddParams) = "marketplaces.add",
+        MarketplacesRemove(MarketplaceRemoveParams) = "marketplaces.remove",
     }
 }
 
@@ -231,7 +280,13 @@ impl Call {
             | Call::CredentialsDelete(_)
             | Call::HostsAdd(_)
             | Call::HostsRemove(_)
-            | Call::ConnectorsSetToken(_) => true,
+            | Call::ConnectorsSetToken(_)
+            | Call::ExtensionsSetEnabled(_)
+            | Call::ExtensionsInstall(_)
+            | Call::ExtensionsUpdate(_)
+            | Call::ExtensionsRemove(_)
+            | Call::MarketplacesAdd(_)
+            | Call::MarketplacesRemove(_) => true,
             Call::ApprovalsDecide(d) => d.decision == switchyard_proto::ApprovalDecision::Always,
             _ => false,
         }
@@ -264,6 +319,9 @@ impl Call {
             | Call::SessionsRules(p)
             | Call::InboxMarkSeen(p)
             | Call::InboxDismiss(p)
+            | Call::ExtensionsGet(p)
+            | Call::ExtensionsUpdate(p)
+            | Call::ExtensionsRemove(p)
                 if !id_ok(&p.id) =>
             {
                 bad("id must be 1 to 256 characters")
@@ -331,6 +389,46 @@ pub fn valid_host_name(name: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn extension_methods_parse_and_the_changing_ones_need_admin() {
+        let agent = json!({"agent": "claude"});
+        let reads = [
+            ("extensions.list", json!({})),
+            ("extensions.get", json!({"id": "x"})),
+            ("extensions.available", json!({"query": "q"})),
+            ("marketplaces.list", Value::Null),
+        ];
+        for (method, params) in reads {
+            let call = Call::parse(method, &params).unwrap_or_else(|e| panic!("{method}: {e:?}"));
+            assert!(!call.requires_admin(), "{method}");
+        }
+        let writes = [
+            (
+                "extensions.set_enabled",
+                json!({"id": "x", "enabled": true}),
+            ),
+            (
+                "extensions.install",
+                json!({"agent": "claude", "name": "p", "marketplace": "m"}),
+            ),
+            ("extensions.update", json!({"id": "x"})),
+            ("extensions.remove", json!({"id": "x"})),
+            (
+                "marketplaces.add",
+                json!({"agent": "claude", "source": "o/r"}),
+            ),
+            (
+                "marketplaces.remove",
+                json!({"agent": "claude", "name": "m"}),
+            ),
+        ];
+        for (method, params) in writes {
+            let call = Call::parse(method, &params).unwrap_or_else(|e| panic!("{method}: {e:?}"));
+            assert!(call.requires_admin(), "{method}");
+        }
+        let _ = agent;
+    }
 
     #[test]
     fn every_contract_method_parses() {

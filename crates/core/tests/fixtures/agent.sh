@@ -4,7 +4,22 @@
 mkdir -p .switchyard
 env | sort > .switchyard/env.log
 printf '%s\n' "$@" > .switchyard/argv.log
-echo "agent ready"
+# Like Claude, leave a transcript once there is a conversation; tests keep it under the scratch
+# root's home so nothing touches the real home directory.
+conv=""; resumed=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  [[ "${args[i]}" == "--session-id" ]] && conv="${args[i+1]}"
+  [[ "${args[i]}" == "--resume" ]] && { conv="${args[i+1]}"; resumed=1; }
+done
+if [[ -n "$conv" ]]; then
+  # Only inside a test's own home (scratch and worktree paths live under <home>/switchyard).
+  if [[ "$PWD" == */switchyard/* ]]; then
+    base="${PWD%%/switchyard/*}"
+    mkdir -p "$base/.claude/projects/fake" && echo '{}' > "$base/.claude/projects/fake/$conv.jsonl"
+  fi
+fi
+echo "agent ready${resumed:+ (resumed $conv)}"
 while IFS= read -r line; do
   echo "$line" >> .switchyard/stdin.log
   if [[ "$line" == "prompt "* ]]; then

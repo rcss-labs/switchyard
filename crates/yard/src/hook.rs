@@ -24,6 +24,29 @@ pub struct HookInput {
     pub cwd: Option<String>,
 }
 
+/// Fields that carry file content. Policy looks at paths and commands, not at what a Write or
+/// Edit puts in a file, so large values are cut to keep the request under Core's line limit.
+const CONTENT_FIELDS: [&str; 5] = ["content", "new_string", "old_string", "file_text", "text"];
+const MAX_CONTENT_BYTES: usize = 64 * 1024;
+
+fn trim_large_content(input: &mut Value) {
+    let Some(map) = input.as_object_mut() else {
+        return;
+    };
+    for key in CONTENT_FIELDS {
+        if let Some(Value::String(text)) = map.get_mut(key) {
+            if text.len() > MAX_CONTENT_BYTES {
+                let mut cut = 256;
+                while !text.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                let total = text.len();
+                *text = format!("{}...[{total} bytes, trimmed by yard]", &text[..cut]);
+            }
+        }
+    }
+}
+
 pub fn parse_input(bytes: &[u8]) -> Result<HookInput, String> {
     let value: Value =
         serde_json::from_slice(bytes).map_err(|e| format!("hook input is not JSON: {e}"))?;
@@ -34,10 +57,11 @@ pub fn parse_input(bytes: &[u8]) -> Result<HookInput, String> {
         .filter(|s| !s.is_empty())
         .ok_or("hook input has no tool_name")?
         .to_string();
-    let tool_input = obj
+    let mut tool_input = obj
         .get("tool_input")
         .cloned()
         .ok_or("hook input has no tool_input")?;
+    trim_large_content(&mut tool_input);
     let cwd = obj.get("cwd").and_then(Value::as_str).map(str::to_string);
     Ok(HookInput {
         tool_name,
@@ -229,6 +253,24 @@ mod tests {
                 String::from_utf8_lossy(bad)
             );
         }
+    }
+
+    #[test]
+    fn large_file_content_is_trimmed_so_the_request_fits_but_paths_and_commands_are_kept() {
+        let big = "x".repeat(3 << 20);
+        let stdin = serde_json::json!({"tool_name": "Write", "tool_input": {"file_path": "/w/a.txt", "content": big}});
+        let input = parse_input(stdin.to_string().as_bytes()).unwrap();
+        assert_eq!(input.tool_input["file_path"], "/w/a.txt");
+        let content = input.tool_input["content"].as_str().unwrap();
+        assert!(content.len() < 1024 && content.contains("trimmed by yard"));
+        let command = "y".repeat(100 * 1024);
+        let stdin = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": command}});
+        let input = parse_input(stdin.to_string().as_bytes()).unwrap();
+        assert_eq!(
+            input.tool_input["command"].as_str().unwrap().len(),
+            100 * 1024,
+            "commands are never cut"
+        );
     }
 
     #[test]

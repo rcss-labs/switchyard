@@ -4,6 +4,8 @@
 mod admin;
 mod approvals;
 mod creds;
+mod ext;
+mod gitrec;
 mod hooks;
 mod inbox;
 mod monitor;
@@ -20,9 +22,11 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use switchyard_intake::usage::PriceTable;
 use switchyard_intake::HttpClient;
+use switchyard_proto::SessionState;
 use switchyard_proto::{error_code, Event, PolicyProfile, RpcError, Session, Settings};
 use switchyard_runner::ops::{Backend, LocalBackend, RemoteBackend, Workspace};
 use switchyard_secrets::Broker;
@@ -62,21 +66,36 @@ pub(crate) fn store_err(e: StoreError) -> RpcError {
     }
 }
 
+/// An approved-once Codex call waiting for its single retry.
+pub(crate) struct Armed {
+    pub session_id: String,
+    pub capability: switchyard_proto::Capability,
+    pub detail: String,
+    pub expires: std::time::Instant,
+}
+
 pub struct Engine {
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
     pub(crate) bus: EventBus,
     pub(crate) broker: Arc<Broker>,
     pub(crate) http: Arc<dyn HttpClient>,
+    pub(crate) extensions: Arc<switchyard_extensions::Extensions>,
     pub(crate) prices: PriceTable,
     pub(crate) links: OnceLock<Arc<HostLinks>>,
     /// Last hook event name per session, for state inference.
     pub(crate) last_events: Mutex<HashMap<String, String>>,
-    /// Approved-once Codex calls waiting for their retry: (session id, capability, detail).
     /// What the agent's own prompt shows for a pending approval (the raw command, path or URL),
     /// which differs from the classifier's `detail`. Lost on restart; the detail is the fallback.
     pub(crate) screen_text: Mutex<HashMap<String, String>>,
-    pub(crate) armed: Mutex<Vec<(String, switchyard_proto::Capability, String)>>,
+    pub(crate) armed: Mutex<Vec<Armed>>,
+    /// Sessions being resumed right now, and recent resume times (to stop a crash loop).
+    pub(crate) resuming: Mutex<std::collections::HashSet<String>>,
+    pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
+    pub(crate) scrollback_saved: Mutex<HashMap<String, std::time::Instant>>,
+    pub(crate) dispatcher: OnceLock<Arc<crate::dispatch::Dispatcher>>,
+    /// Per-session agent sockets of local sessions.
+    pub(crate) agent_sockets: Mutex<HashMap<String, crate::server::AgentSocket>>,
     /// Serialises read-modify-write of session rows.
     pub(crate) session_lock: Mutex<()>,
     pub(crate) stop: watch::Sender<bool>,
@@ -92,17 +111,27 @@ impl Engine {
         http: Arc<dyn HttpClient>,
         bus: EventBus,
     ) -> Arc<Engine> {
+        let extensions = Arc::new(switchyard_extensions::Extensions::new(
+            Arc::new(switchyard_extensions::SystemRunner),
+            cfg.home.clone(),
+        ));
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             cfg,
             store,
             bus,
             broker,
+            extensions,
             http,
             prices: PriceTable::builtin(),
             links: OnceLock::new(),
             last_events: Mutex::new(HashMap::new()),
             armed: Mutex::new(Vec::new()),
+            resuming: Mutex::new(Default::default()),
+            resume_log: Mutex::new(HashMap::new()),
+            scrollback_saved: Mutex::new(HashMap::new()),
+            dispatcher: OnceLock::new(),
+            agent_sockets: Mutex::new(HashMap::new()),
             screen_text: Mutex::new(HashMap::new()),
             session_lock: Mutex::new(()),
             stop: watch::channel(false).0,
@@ -113,6 +142,50 @@ impl Engine {
     /// Connects the host links (built from the server's dispatcher) to the engine.
     pub fn set_links(&self, links: Arc<HostLinks>) {
         let _ = self.links.set(links);
+    }
+
+    /// The server's dispatcher, which per-session agent sockets serve through.
+    pub fn set_dispatcher(&self, dispatcher: Arc<crate::dispatch::Dispatcher>) {
+        let _ = self.dispatcher.set(dispatcher);
+    }
+
+    /// Deterministic path, so a recovered session's socket reappears where its agent expects it.
+    pub(crate) fn agent_socket_path(&self, session_id: &str) -> PathBuf {
+        let short: String = session_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(16)
+            .collect();
+        self.cfg.agent_socket_dir.join(format!("{short}.sock"))
+    }
+
+    /// Starts (or keeps) the session's own socket and returns its path.
+    pub(crate) fn open_agent_socket(&self, session_id: &str) -> Result<PathBuf, String> {
+        use std::os::unix::fs::DirBuilderExt;
+        let path = self.agent_socket_path(session_id);
+        let mut sockets = self.agent_sockets.lock().unwrap();
+        if sockets.contains_key(session_id) {
+            return Ok(path);
+        }
+        let dispatcher = self
+            .dispatcher
+            .get()
+            .ok_or("the server is not running")?
+            .clone();
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.cfg.agent_socket_dir)
+            .map_err(|e| format!("cannot create the agent socket directory: {e}"))?;
+        let uid = switchyard_runner::secure_socket::current_uid();
+        let socket = crate::server::bind_agent_socket(&path, session_id, dispatcher, uid)
+            .map_err(|e| format!("cannot open the agent socket: {e}"))?;
+        sockets.insert(session_id.to_string(), socket);
+        Ok(path)
+    }
+
+    pub(crate) fn close_agent_socket(&self, session_id: &str) {
+        self.agent_sockets.lock().unwrap().remove(session_id);
     }
 
     pub(crate) fn arc(&self) -> Arc<Engine> {
@@ -176,6 +249,12 @@ impl Engine {
     }
 
     pub(crate) fn emit_session(&self, session: &Session) {
+        if matches!(
+            session.state,
+            SessionState::Done | SessionState::Failed | SessionState::Review
+        ) {
+            self.close_agent_socket(&session.id);
+        }
         self.bus.publish(&Event::SessionChanged(session.clone()));
     }
 
@@ -226,6 +305,7 @@ impl Engine {
 
     /// Stops background work. Running agents are left alone: they outlive Core by design.
     pub fn stop_background(&self) {
+        self.agent_sockets.lock().unwrap().clear();
         self.stop.send_replace(true);
         for task in self.tasks.lock().unwrap().drain(..) {
             task.abort();
@@ -286,6 +366,31 @@ impl Api for Engine {
             Call::UsageSummary(p) => self.usage_summary(p.day.as_deref()),
             Call::ConnectorsList => self.connectors_list().await,
             Call::ConnectorsSetToken(p) => self.connectors_set_token(p).await,
+            Call::ExtensionsList(p) => self.extensions_list(p).await,
+            Call::ExtensionsGet(p) => self.extensions_call(move |x| x.get(&p.id)).await,
+            Call::ExtensionsSetEnabled(p) => {
+                self.extensions_change(move |x| x.set_enabled(&p.id, p.enabled))
+                    .await
+            }
+            Call::ExtensionsAvailable(p) => {
+                self.extensions_call(move |x| x.available(p.agent, p.query.as_deref()))
+                    .await
+            }
+            Call::ExtensionsInstall(p) => {
+                self.extensions_change(move |x| x.install(p.agent, &p.name, &p.marketplace))
+                    .await
+            }
+            Call::ExtensionsUpdate(p) => self.extensions_change(move |x| x.update(&p.id)).await,
+            Call::ExtensionsRemove(p) => self.extensions_change(move |x| x.remove(&p.id)).await,
+            Call::MarketplacesList => self.extensions_call(|x| x.marketplaces()).await,
+            Call::MarketplacesAdd(p) => {
+                self.extensions_change(move |x| x.add_marketplace(p.agent, &p.source))
+                    .await
+            }
+            Call::MarketplacesRemove(p) => {
+                self.extensions_change(move |x| x.remove_marketplace(p.agent, &p.name))
+                    .await
+            }
             Call::SystemPing | Call::EventsSubscribe | Call::AdminUnlock => {
                 Err(internal("handled by the dispatcher"))
             }
@@ -307,4 +412,29 @@ impl Api for Engine {
 
 pub(crate) fn empty() -> ApiResult {
     Ok(json!({}))
+}
+
+#[derive(Debug)]
+pub(crate) struct BlockingError(String);
+
+impl std::fmt::Display for BlockingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Runs blocking work (keychain, processes, files) off the async threads, with a time limit. The
+/// blocking thread is not interrupted, but nothing waits for it any longer.
+pub(crate) async fn blocking<T, F>(limit: std::time::Duration, f: F) -> Result<T, BlockingError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    match tokio::time::timeout(limit, tokio::task::spawn_blocking(f)).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(e)) => Err(BlockingError(e.to_string())),
+        Err(_) => Err(BlockingError(
+            "the secret store did not answer in time".into(),
+        )),
+    }
 }

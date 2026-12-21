@@ -111,7 +111,9 @@ struct ChildGuard(#[allow(dead_code)] tokio::process::Child);
 #[async_trait]
 impl Connector for SshConnector {
     async fn connect(&self) -> io::Result<Transport> {
-        let mut child = Command::new(&self.argv[0])
+        let mut command = Command::new(&self.argv[0]);
+        switchyard_proto::process::close_inherited_fds(command.as_std_mut());
+        let mut child = command
             .args(&self.argv[1..])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

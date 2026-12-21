@@ -174,6 +174,19 @@ pub struct Session {
     /// Why the session is `failed`; absent otherwise.
     #[serde(default)]
     pub failure_reason: Option<String>,
+    /// The agent CLI's own conversation id, used to resume it after tmux is lost. Claude: the
+    /// session id; Codex: captured from its first hook payload.
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+    /// What the sandbox of this agent on this platform does not cover, in the owner's words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_gaps: Vec<String>,
+    /// Things in the repository that run outside the policy: its Claude hooks and MCP servers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outside_policy: Vec<String>,
+    /// The repository uses Git LFS: files come as pointer files, because no filter runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uses_lfs: bool,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub ended_at: Option<DateTime<Utc>>,
@@ -391,6 +404,8 @@ pub struct Settings {
     pub graduate_root: String,
     pub finish_defaults: FinishSteps,
     pub obsidian_export_dir: String,
+    /// Run agents inside their CLI's OS sandbox, which allows only the per-session socket.
+    pub sandbox_agents: bool,
 }
 
 impl Default for Settings {
@@ -410,6 +425,7 @@ impl Default for Settings {
             graduate_root: "~/IdeaProjects".into(),
             finish_defaults: FinishSteps::default(),
             obsidian_export_dir: String::new(),
+            sandbox_agents: true,
         }
     }
 }

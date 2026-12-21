@@ -52,7 +52,8 @@ impl Engine {
             return;
         };
         let Some(pane) = status else {
-            self.fail_session(id, "the agent's tmux session ended unexpectedly");
+            // tmux itself went away (crash, reboot): bring the agent back where it was.
+            self.resume_or_fail(id).await;
             return;
         };
         if pane.dead {
@@ -63,6 +64,7 @@ impl Engine {
             }
             return;
         }
+        self.save_scrollback(&s, &ws).await;
         let Ok(screen) = ws.tmux_capture(&s.tmux_target, 0).await else {
             return;
         };

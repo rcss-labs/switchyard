@@ -174,6 +174,8 @@ impl Tmux {
             }
         }
         cmd.arg("-L").arg(&self.server).stdin(Stdio::null());
+        // The tmux server outlives Core: it must not keep any of Core's descriptors.
+        switchyard_proto::process::close_inherited_fds(&mut cmd);
         cmd
     }
 
@@ -418,7 +420,7 @@ mod tests {
             let mut spec = NewSession::new(
                 name,
                 self.dir.path(),
-                vec!["sh".into(), "-c".into(), script.into(), "sh".into()],
+                vec!["bash".into(), "-c".into(), script.into(), "bash".into()],
             );
             for (k, v) in env {
                 spec.env.insert(k.to_string(), v.to_string());

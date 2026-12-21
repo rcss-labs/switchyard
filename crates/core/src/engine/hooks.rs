@@ -44,7 +44,10 @@ impl Engine {
         }
         // Core's own plan mode for Claude (its built-in one ends in a dialog with several "Yes"
         // options that cannot be answered reliably). Codex gets plan-first through its prompt.
-        if session.state == SessionState::Planning
+        let plan_unapproved = session.state == SessionState::Planning
+            || (session.state == SessionState::WaitingOnMe
+                && session.waiting_reason == Some(WaitingReason::PlanReady));
+        if plan_unapproved
             && session.agent == AgentKind::Claude
             && !READ_ONLY_TOOLS.contains(&check.tool_name.as_str())
         {
@@ -61,31 +64,67 @@ impl Engine {
             .into_iter()
             .filter(|a| a.session_id == session.id)
             .collect();
-        let mut grants = crate::policy::grants_from(&mine);
-        let armed: Vec<(Capability, String)> = self
-            .armed
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(s, ..)| *s == session.id)
-            .map(|(_, c, d)| (*c, d.clone()))
-            .collect();
-        grants.extend(armed.iter().map(|(c, d)| crate::policy::exact_grant(*c, d)));
-        let eval = crate::policy::evaluate(
-            &check,
-            std::path::Path::new(&session.path),
-            session.branch.clone(),
-            profile,
-            &session.overrides,
-            &grants,
-        );
+        let grants = crate::policy::grants_from(&mine);
+        let profile_for_retry = profile.clone();
+        let workspace = std::path::Path::new(&session.path);
+        // The push URL recorded at creation, never what the agent may have written to `.git`.
+        let origin_url = if session.host == switchyard_proto::LOCAL_HOST {
+            let (dir, id) = (self.cfg.data_dir.clone(), session.id.clone());
+            tokio::task::spawn_blocking(move || {
+                super::gitrec::GitRecord::load(&dir, &id).and_then(|r| r.push_url)
+            })
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        let evaluate = |grants: &[switchyard_policies::Grant]| {
+            crate::policy::evaluate(
+                &check,
+                workspace,
+                session.branch.clone(),
+                profile_for_retry.clone(),
+                &session.overrides,
+                grants,
+                origin_url.clone(),
+            )
+        };
+        // Approved-once calls (Codex) are checked and used up under one lock, so two parallel
+        // retries cannot both pass. Entries are per session, capability and exact detail, and
+        // expire.
+        let eval = {
+            let mut armed = self.armed.lock().unwrap();
+            let now = std::time::Instant::now();
+            armed.retain(|a| a.expires > now);
+            let mut with_armed = grants.clone();
+            with_armed.extend(
+                armed
+                    .iter()
+                    .filter(|a| a.session_id == session.id)
+                    .map(|a| crate::policy::exact_grant(a.capability, &a.detail)),
+            );
+            let eval = evaluate(&with_armed);
+            if eval.verdict.mode == RuleMode::Allow
+                && evaluate(&grants).verdict.mode != RuleMode::Allow
+            {
+                // Use up the grant of every part this call needed, not just the deciding one.
+                let parts = crate::policy::parts_of(
+                    &check,
+                    workspace,
+                    session.branch.clone(),
+                    profile_for_retry.clone(),
+                );
+                armed.retain(|a| {
+                    !(a.session_id == session.id
+                        && parts
+                            .iter()
+                            .any(|(c, d)| *c == a.capability && *d == a.detail))
+                });
+            }
+            eval
+        };
         let mut verdict = eval.verdict;
-        if verdict.mode == RuleMode::Allow {
-            // An approved-once call is used up by its retry.
-            self.armed.lock().unwrap().retain(|(s, c, d)| {
-                !(*s == session.id && *c == verdict.capability && *d == eval.detail)
-            });
-        }
         if verdict.mode == RuleMode::Ask {
             let existing = mine.iter().find(|a| {
                 a.decision.is_none()
@@ -176,6 +215,19 @@ impl Engine {
             .insert(session.id.clone(), event.event.clone());
         // Codex cannot ask: it is denied and told to wait, so it stops with the approval still
         // pending. Only Claude's events say anything about its pending prompts.
+        if session.agent == AgentKind::Codex && session.conversation_id.is_none() {
+            if let Some(conversation) = event
+                .payload
+                .get("session_id")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty())
+            {
+                let _ = self.update_session(&session.id, |s| {
+                    s.conversation_id = Some(conversation.to_string());
+                    true
+                });
+            }
+        }
         let prompts_on_screen = session.agent == AgentKind::Claude;
         match event.event.as_str() {
             "PostToolUse" => self.resolve_after_tool(&session, &event.payload),
@@ -213,7 +265,7 @@ impl Engine {
         self.reset_state_if_idle(&session.id);
     }
 
-    fn resolve_pending(&self, session_id: &str, decision: ApprovalDecision) {
+    pub(crate) fn resolve_pending(&self, session_id: &str, decision: ApprovalDecision) {
         for approval in self.pending_for(session_id) {
             self.settle(&approval.id, decision);
         }

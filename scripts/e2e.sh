@@ -139,6 +139,10 @@ step "scratch: an allowed call runs without asking"
 type_line "$tgt" "run ls"
 wait_pane "$tgt" "ran: ls"
 
+step "scratch: the agent's own socket refuses everything but its own hooks"
+type_line "$tgt" "probe"
+wait_pane "$tgt" "probe: all refused own hook: allow"
+
 step "scratch: a gated call asks, is approved from yard, and runs"
 type_line "$tgt" "run curl https://e2e.example/x"
 wait_pane "$tgt" "Do you want to proceed?"

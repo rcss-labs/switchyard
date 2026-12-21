@@ -30,11 +30,13 @@ fn kind_name(kind: SourceKind) -> &'static str {
 impl Engine {
     async fn source_for(&self, kind: SourceKind) -> Result<Box<dyn Source>, String> {
         let broker = self.broker.clone();
-        let token = tokio::task::spawn_blocking(move || broker.connector_token(kind))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| format!("{}: {e}", kind_name(kind)))?
-            .ok_or_else(|| format!("{}: no token set", kind_name(kind)))?;
+        let token = super::blocking(self.cfg.secret_timeout, move || {
+            broker.connector_token(kind)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{}: {e}", kind_name(kind)))?
+        .ok_or_else(|| format!("{}: no token set", kind_name(kind)))?;
         let token = Token::new(token.expose());
         let settings = self.settings();
         let http = self.http.clone();

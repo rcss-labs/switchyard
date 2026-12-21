@@ -1346,6 +1346,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "switchyard-extensions",
  "switchyard-intake",
  "switchyard-policies",
  "switchyard-proto",
@@ -1406,6 +1407,7 @@ name = "switchyard-proto"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "libc",
  "serde",
  "serde_json",
 ]

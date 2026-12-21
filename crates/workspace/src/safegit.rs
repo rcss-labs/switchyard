@@ -354,6 +354,7 @@ pub(crate) fn base_command(network: bool) -> Command {
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_ATTR_NOSYSTEM", "1")
             .stdin(Stdio::null());
+        switchyard_proto::process::close_inherited_fds(&mut cmd);
         cmd.arg("--no-pager");
         for item in OVERRIDES {
             cmd.arg("-c").arg(item);

@@ -101,6 +101,7 @@ impl CommandRunner for SystemRunner {
         for (name, value) in &spec.env_set {
             command.env(name, value.expose());
         }
+        switchyard_proto::process::close_inherited_fds(&mut command);
         let mut child = command
             .stdin(if spec.stdin.is_some() {
                 Stdio::piped()
