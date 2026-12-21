@@ -2072,3 +2072,75 @@ async fn the_tmux_socket_is_private_and_one_sessions_environment_is_not_visible_
     .unwrap();
     assert!(settings.contains(&dir.display().to_string()), "{settings}");
 }
+
+#[tokio::test]
+async fn a_session_whose_agent_never_started_can_be_discarded_in_any_workspace_kind() {
+    let mut rig = rig().await;
+    let hooks = r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}"#;
+    let repo = repo_with(&rig.root, &[(".claude/settings.json", hooks)]);
+    let refused = rig
+        .create(
+            json!({"kind": "worktree", "repo_path": repo, "branch": "feat/declined"}),
+            json!({}),
+        )
+        .await;
+    assert_eq!(refused["needs_project_consent"], true);
+    let id = refused["id"].as_str().unwrap().to_string();
+    let worktree = PathBuf::from(refused["path"].as_str().unwrap());
+    assert!(worktree.exists());
+
+    // Changes in the worktree are never thrown away.
+    std::fs::write(worktree.join("mine.txt"), "work").unwrap();
+    assert_eq!(
+        rig.err(1, "sessions.discard", json!({"id": id})).await,
+        error_code::CONFLICT
+    );
+    assert!(worktree.exists());
+    std::fs::remove_file(worktree.join("mine.txt")).unwrap();
+
+    rig.ok(2, "sessions.discard", json!({"id": id})).await;
+    assert!(!worktree.exists());
+    let branches = std::process::Command::new("git")
+        .args([
+            "-C",
+            &repo.display().to_string(),
+            "branch",
+            "--list",
+            "feat/declined",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&branches.stdout).trim().is_empty(),
+        "{}",
+        String::from_utf8_lossy(&branches.stdout)
+    );
+    assert!(repo.join(".git").exists(), "the repository stays");
+    assert_eq!(rig.session(&id).await["state"], "done");
+}
+
+#[tokio::test]
+async fn a_worktree_agent_that_ran_must_be_finished_not_discarded() {
+    let mut rig = rig().await;
+    let repo = repo_with(&rig.root, &[("notes.txt", "x")]);
+    let s = rig
+        .create(
+            json!({"kind": "worktree", "repo_path": repo, "branch": "feat/ran"}),
+            json!({}),
+        )
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    rig.wait_state(&id, "running").await;
+    let reply = rig
+        .client
+        .call(3, "sessions.discard", json!({"id": id}))
+        .await;
+    assert_eq!(reply["error"]["code"], error_code::CONFLICT);
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("finish"),
+        "{reply}"
+    );
+}

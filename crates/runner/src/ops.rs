@@ -99,6 +99,12 @@ pub enum Op {
         path: String,
         force: bool,
     },
+    /// Deletes a branch that has no commits beyond `base`.
+    DeleteBranch {
+        repo: String,
+        branch: String,
+        base: String,
+    },
     NextScratchBranch {
         repo: String,
         day: String,
@@ -334,6 +340,13 @@ impl LocalBackend {
             } => {
                 git::remove_worktree(&p(&repo), &p(&root), &p(&path), force)?;
                 json!({})
+            }
+            Op::DeleteBranch { repo, branch, base } => {
+                json!(git::delete_branch_without_commits(
+                    &p(&repo),
+                    &branch,
+                    &base
+                )?)
             }
             Op::NextScratchBranch { repo, day } => {
                 let day = chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d")
@@ -604,6 +617,14 @@ impl Workspace {
         })
         .await
         .map(|_| ())
+    }
+    pub async fn delete_branch(&self, repo: &str, branch: &str, base: &str) -> OpResult<bool> {
+        self.typed(Op::DeleteBranch {
+            repo: repo.into(),
+            branch: branch.into(),
+            base: base.into(),
+        })
+        .await
     }
     pub async fn next_scratch_branch(&self, repo: &str, day: &str) -> OpResult<String> {
         self.typed(Op::NextScratchBranch {

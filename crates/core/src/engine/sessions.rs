@@ -987,13 +987,37 @@ impl Engine {
                 "the session is still preparing; discard it once it has started or failed",
             ));
         }
-        if session.workspace_kind != WorkspaceKind::Scratch || session.graduated_to.is_some() {
-            return Err(conflict("only a scratch session can be discarded"));
+        if session.graduated_to.is_some() {
+            return Err(conflict("a graduated session cannot be discarded"));
+        }
+        let never_ran = !session.agent_started
+            && (session.needs_project_consent || session.state == SessionState::Failed);
+        if session.workspace_kind != WorkspaceKind::Scratch && !never_ran {
+            return Err(conflict(
+                "this session's agent ran in a repository or folder: finish it instead \
+                 (sessions.finish); only a scratch session, or one whose agent never started, \
+                 can be discarded",
+            ));
         }
         let ws = self.workspace(&session.host)?;
         self.stop_agent(&ws, &session).await?;
+        if session.workspace_kind == WorkspaceKind::Worktree {
+            // Only what Core made: the worktree (refused when it has changes) and its empty branch.
+            if let (false, Some(repo)) = (session.path.is_empty(), session.repo_path.as_deref()) {
+                let root = Path::new(&session.path)
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                ws.remove_worktree(repo, &root, &session.path, false)
+                    .await
+                    .map_err(|e| conflict(format!("the worktree was kept: {}", e.0)))?;
+                if let (Some(branch), Some(base)) = (&session.branch, &session.base_branch) {
+                    let _ = ws.delete_branch(repo, branch, base).await;
+                }
+            }
+        }
         self.remove_scrollback(&session, &ws).await;
-        if !session.path.is_empty() {
+        if session.workspace_kind == WorkspaceKind::Scratch && !session.path.is_empty() {
             let root = self.scratch_root(&ws).await?;
             ws.discard_scratch(&root, &session.path)
                 .await

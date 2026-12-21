@@ -23,7 +23,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `sessions.retry` | `{id, start_over?, trust_project_hooks?, isolate_project?}` | `Session` (see "Agents keep their state" and "Repository hooks") |
 | `sessions.finish` | `{id, steps?: FinishSteps}` | `{session, warnings: string[]}` |
 | `sessions.graduate` | `{id, destination?}` | `Session` |
-| `sessions.discard` | `{id}` | `{}` (scratch only) |
+| `sessions.discard` | `{id}` | `{}`. Scratch sessions; or any session whose agent never started (`needs_project_consent`, or failed while preparing): only the worktree and branch Core created are removed (refused if the worktree has changes), never a folder the owner supplied. A worktree or folder session whose agent ran needs `sessions.finish` (conflict error says so). |
 | `sessions.link_source` | `{id, source_item_id}` | `Session` |
 | `sessions.set_overrides` | `{id, overrides}` | `Session` |
 | `sessions.brief`, `sessions.plan` | `{id}` | `{markdown: string or null}` |

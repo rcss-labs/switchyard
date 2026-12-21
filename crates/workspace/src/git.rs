@@ -373,6 +373,28 @@ pub fn remove_worktree_checkout(
     Ok(())
 }
 
+/// Deletes `branch` only when it holds nothing of its own: every commit on it is already in
+/// `base`. Used to undo a worktree that never ran an agent. Returns whether it was deleted.
+pub fn delete_branch_without_commits(repo: &Path, branch: &str, base: &str) -> Result<bool> {
+    let main = Checkout::open_main(repo)?;
+    validate_branch(branch)?;
+    let ref_name = format!("refs/heads/{branch}");
+    let Some(tip) = refs::resolve(&main.common_dir, &ref_name)? else {
+        return Ok(false);
+    };
+    let Some(base_sha) = refs::resolve_any(&main.common_dir, base)? else {
+        return Ok(false);
+    };
+    let view = View::for_repo(&main.common_dir, None, false)?;
+    let range = format!("{base_sha}..{tip}");
+    let own = view.run(&["rev-list", "--count", "--end-of-options", &range])?;
+    if own.trim() != "0" {
+        return Ok(false);
+    }
+    refs::delete_loose_ref(&main.common_dir, &ref_name)?;
+    Ok(true)
+}
+
 /// Path-only form of [`remove_worktree_checkout`], anchored on `repo`.
 pub fn remove_worktree(repo: &Path, worktree_root: &Path, path: &Path, force: bool) -> Result<()> {
     let main = Checkout::open_main(repo)?;
