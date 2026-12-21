@@ -737,8 +737,9 @@ mod tests {
             "printf '%s\\n' \"$1\"; read -n 1 key; echo ANSWER:$key; sleep 30",
             &[],
         );
-        spec.argv
-            .push(format!("Bash command\n  git status\n{DIALOG}"));
+        spec.argv.push(format!(
+            "Bash command\n  Show status\n╌╌╌╌╌╌╌╌\n  git status\n╌╌╌╌╌╌╌╌\n{DIALOG}"
+        ));
         f.tmux.new_session(&spec).unwrap();
         f.wait_for("ask", "Esc to cancel");
 
