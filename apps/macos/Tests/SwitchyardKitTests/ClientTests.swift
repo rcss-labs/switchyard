@@ -16,7 +16,7 @@ import FakeCoreKit
         #expect(server.subscriberCount == 1)
         #expect(try await client.ping() == "0.1.0-fake")
         let sessions = try await client.listSessions()
-        #expect(sessions.count == 7)
+        #expect(sessions.count == 8)
         #expect(sessions.first?.state == .waitingOnMe)
     }
 
@@ -50,7 +50,7 @@ import FakeCoreKit
         async let fast = client.listHosts()
         let hosts = try await fast
         #expect(hosts.contains { $0.name == localHostName })
-        #expect(try await slow.count == 7)
+        #expect(try await slow.count == 8)
     }
 
     @Test func deliversPushedEventsAfterSubscribe() async throws {
@@ -91,7 +91,7 @@ import FakeCoreKit
 
         try server.start(); defer { server.stop() }
         #expect(await client.states.first { $0 == .connected } != nil)
-        #expect(try await client.listSessions().count == 7)
+        #expect(try await client.listSessions().count == 8)
     }
 
     @Test func inFlightCallFailsWhenConnectionDrops() async throws {
