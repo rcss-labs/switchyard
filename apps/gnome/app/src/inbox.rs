@@ -74,8 +74,8 @@ impl InboxView {
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         bar.append(&spacer);
-        let refresh_button = gtk::Button::from_icon_name("view-refresh-symbolic");
-        refresh_button.set_tooltip_text(Some("Check the sources for new items"));
+        let refresh_button =
+            icon_button("view-refresh-symbolic", "Check the sources for new items");
         refresh_button.add_css_class("flat");
         bar.append(&refresh_button);
         root.append(&bar);
@@ -288,19 +288,16 @@ impl InboxView {
             row.add_suffix(&dim_label("dismissed"));
         }
 
-        let open = gtk::Button::from_icon_name("web-browser-symbolic");
-        open.add_css_class("flat");
-        open.set_valign(gtk::Align::Center);
-        open.set_tooltip_text(Some("Open in the browser"));
+        let open = icon_button(
+            "adw-external-link-symbolic",
+            "Open the ticket or message in the browser",
+        );
         let url = item.url.clone();
         open.connect_clicked(move |_| open_uri(&url));
         row.add_suffix(&open);
 
         if !item.seen {
-            let seen = gtk::Button::from_icon_name("object-select-symbolic");
-            seen.add_css_class("flat");
-            seen.set_valign(gtk::Align::Center);
-            seen.set_tooltip_text(Some("Mark as seen"));
+            let seen = icon_button("object-select-symbolic", "Mark as seen");
             let (ctx, id) = (self.ctx.clone(), item.id.clone());
             seen.connect_clicked(move |_| {
                 let ctx2 = ctx.clone();
@@ -311,10 +308,7 @@ impl InboxView {
             row.add_suffix(&seen);
         }
         if !item.dismissed {
-            let dismiss = gtk::Button::from_icon_name("window-close-symbolic");
-            dismiss.add_css_class("flat");
-            dismiss.set_valign(gtk::Align::Center);
-            dismiss.set_tooltip_text(Some("Dismiss"));
+            let dismiss = icon_button("window-close-symbolic", "Dismiss");
             let (ctx, id) = (self.ctx.clone(), item.id.clone());
             dismiss.connect_clicked(move |_| {
                 let ctx2 = ctx.clone();

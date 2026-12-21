@@ -65,7 +65,6 @@ pub struct AgentView {
     terminals: Rc<Terminals>,
     banner: gtk::Box,
     stack: gtk::Stack,
-    branch: gtk::Label,
     source: gtk::Box,
     brief: MarkdownPane,
     plan: MarkdownPane,
@@ -75,6 +74,7 @@ pub struct AgentView {
     approvals: gtk::Box,
     rules: gtk::Box,
     info: gtk::Box,
+    info_scroller: gtk::ScrolledWindow,
     current: RefCell<Option<String>>,
     generation: Cell<u64>,
     header_sig: Cell<u64>,
@@ -115,12 +115,6 @@ impl AgentView {
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         tabs.append(&spacer);
-        let branch = gtk::Label::new(None);
-        branch.add_css_class("sy-mono");
-        branch.add_css_class("caption");
-        branch.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        branch.set_max_width_chars(28);
-        tabs.append(&branch);
         let source = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         tabs.append(&source);
         root.append(&tabs);
@@ -188,11 +182,8 @@ impl AgentView {
             Some(Tab::Rules.name()),
             Tab::Rules.label(),
         );
-        stack.add_titled(
-            &scrolled(&clamped(&info, 760)),
-            Some(Tab::Info.name()),
-            Tab::Info.label(),
-        );
+        let info_scroller = scrolled(&clamped(&info, 760));
+        stack.add_titled(&info_scroller, Some(Tab::Info.name()), Tab::Info.label());
         root.append(&stack);
 
         let view = Rc::new(AgentView {
@@ -203,7 +194,6 @@ impl AgentView {
             terminals,
             banner,
             stack,
-            branch,
             source,
             brief,
             plan,
@@ -213,6 +203,7 @@ impl AgentView {
             approvals,
             rules,
             info,
+            info_scroller,
             current: RefCell::new(None),
             generation: Cell::new(0),
             header_sig: Cell::new(0),
@@ -413,13 +404,7 @@ impl AgentView {
     }
 
     fn refresh_tab_row(self: &Rc<Self>, state: &AppState, session: &Session) {
-        let branch = match (&session.branch, session.workspace_kind) {
-            (Some(b), _) => format!("\u{2387} {b}"),
-            (None, WorkspaceKind::Scratch) => "scratch folder".to_string(),
-            (None, _) => session.path.clone(),
-        };
-        self.branch.set_text(&branch);
-        self.branch.set_tooltip_text(Some(&session.path));
+        // The branch and workspace path live on the Info tab; this row keeps room for the ticket link.
         clear_box(&self.source);
         let source = source_label(session, state);
         match source_url(session, state) {
@@ -466,7 +451,10 @@ impl AgentView {
         let text = gtk::Label::new(None);
         text.set_xalign(0.0);
         text.set_hexpand(true);
-        text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        // The owner approves what they read, so the text wraps and is selectable instead of being cut.
+        text.set_wrap(true);
+        text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        text.set_selectable(true);
         text.add_css_class("heading");
         let button = |label: &str| {
             let b = gtk::Button::with_label(label);
@@ -636,7 +624,8 @@ impl AgentView {
                 subtitle.push_str(&format!("\nAlso: {line}"));
             }
             row.set_subtitle(&app_core::markdown::escape(&subtitle));
-            row.set_subtitle_lines(6);
+            row.set_subtitle_lines(0);
+            row.set_subtitle_selectable(true);
             let when = relative_time(approval.requested_at, now);
             match approval.decision {
                 None => {
@@ -888,6 +877,12 @@ impl AgentView {
 
     // ----- info tab -----
 
+    /// For screenshots: shows the end of the Info tab.
+    pub fn scroll_info_to_end(&self) {
+        let adjustment = self.info_scroller.vadjustment();
+        adjustment.set_value(adjustment.upper() - adjustment.page_size());
+    }
+
     fn rebuild_info(self: &Rc<Self>, state: &AppState, session: &Session) {
         clear_box(&self.info);
         let facts = group("Agent", "");
@@ -930,6 +925,9 @@ impl AgentView {
             &relative_time(session.created_at, chrono::Utc::now()),
         ));
         self.info.append(&facts);
+        let gaps_note = KnownGapsNote::new();
+        gaps_note.set(&session_known_gaps(session));
+        self.info.append(&gaps_note.root);
 
         self.info.append(&self.overrides_group(state, session));
 

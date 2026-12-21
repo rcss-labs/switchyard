@@ -121,10 +121,7 @@ pub fn entry_row(title: &str, text: &str) -> adw::EntryRow {
 
 /// Folder picker button for an entry row.
 pub fn add_folder_button(row: &adw::EntryRow, parent: &impl IsA<gtk::Widget>) {
-    let button = gtk::Button::from_icon_name("folder-open-symbolic");
-    button.set_valign(gtk::Align::Center);
-    button.add_css_class("flat");
-    button.set_tooltip_text(Some("Choose a folder"));
+    let button = icon_button("folder-open-symbolic", "Choose a folder");
     let entry = row.clone();
     let parent = parent.clone().upcast::<gtk::Widget>();
     button.connect_clicked(move |_| {
@@ -172,6 +169,7 @@ pub struct FormDialog {
     pub dialog: adw::Dialog,
     pub primary: gtk::Button,
     pub error: gtk::Label,
+    pub cancel: gtk::Button,
 }
 
 pub fn form_dialog(
@@ -200,14 +198,17 @@ pub fn form_dialog(
     header.pack_end(&primary);
     toolbar.add_top_bar(&header);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    // The normal page margin, so headings and descriptions do not touch the dialog edge.
+    body.set_margin_start(18);
+    body.set_margin_end(18);
+    body.set_margin_top(12);
+    body.set_margin_bottom(18);
     body.append(content);
     let error = gtk::Label::new(None);
     error.set_wrap(true);
     error.set_xalign(0.0);
     error.add_css_class("error");
     error.set_visible(false);
-    error.set_margin_start(18);
-    error.set_margin_end(18);
     body.append(&error);
     toolbar.set_content(Some(&scrolled(&body)));
     dialog.set_child(Some(&toolbar));
@@ -216,6 +217,7 @@ pub fn form_dialog(
         dialog,
         primary,
         error,
+        cancel,
     }
 }
 
@@ -265,4 +267,68 @@ pub fn run_argv(argv: &[&str], done: impl FnOnce(Result<(), String>) + 'static) 
             });
         }
     }
+}
+
+/// A flat icon button with a tooltip and the same text as its accessible name.
+pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
+    let button = gtk::Button::from_icon_name(icon);
+    button.add_css_class("flat");
+    button.set_valign(gtk::Align::Center);
+    button.set_tooltip_text(Some(tooltip));
+    button.update_property(&[gtk::accessible::Property::Label(tooltip)]);
+    button
+}
+
+/// A quiet but visible note listing what the sandbox cannot cover. Hidden when there is nothing to say.
+pub struct KnownGapsNote {
+    pub root: gtk::Box,
+    text: gtk::Label,
+}
+
+impl KnownGapsNote {
+    pub fn new() -> KnownGapsNote {
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        root.set_visible(false);
+        root.set_valign(gtk::Align::Start);
+        let icon = gtk::Image::from_icon_name("dialog-information-symbolic");
+        icon.set_valign(gtk::Align::Start);
+        icon.add_css_class("dim-label");
+        root.append(&icon);
+        let text = gtk::Label::new(None);
+        text.set_wrap(true);
+        text.set_xalign(0.0);
+        text.set_hexpand(true);
+        text.set_selectable(true);
+        text.add_css_class("caption");
+        text.add_css_class("sy-secondary");
+        root.append(&text);
+        KnownGapsNote { root, text }
+    }
+
+    pub fn set(&self, gaps: &[String]) {
+        let lines = app_core::viewmodel::known_gaps_lines(gaps);
+        self.root.set_visible(!lines.is_empty());
+        if lines.is_empty() {
+            return;
+        }
+        let body = lines
+            .iter()
+            .map(|l| format!("\u{2022} {}", l))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.text
+            .set_text(&format!("The sandbox does not cover:\n{body}"));
+    }
+}
+
+impl Default for KnownGapsNote {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Where a session's `known_gaps` come from. Proto does not carry the field yet, so this is empty
+/// until it does; it is the one place to change.
+pub fn session_known_gaps(_session: &switchyard_proto::Session) -> Vec<String> {
+    vec![]
 }
