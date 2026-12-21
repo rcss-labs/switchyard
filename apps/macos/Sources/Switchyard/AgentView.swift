@@ -42,7 +42,7 @@ private struct HeaderRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Text(store.key(for: session)).font(.system(.callout, design: .monospaced).weight(.semibold)).foregroundStyle(.secondary)
-            Text(session.name).font(.headline).lineLimit(1).truncationMode(.tail)
+            Text(store.title(for: session)).font(.headline).lineLimit(1).truncationMode(.tail)
             Badge(text: session.agent.label, systemImage: "sparkle")
             Badge(text: session.host, systemImage: session.host == localHostName ? "laptopcomputer" : "server.rack")
             Badge(text: session.policy, systemImage: "shield")

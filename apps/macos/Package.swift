@@ -21,6 +21,7 @@ let package = Package(
             name: "Switchyard",
             dependencies: ["SwitchyardKit", .product(name: "SwiftTerm", package: "SwiftTerm")]
         ),
+        .testTarget(name: "SwitchyardAppTests", dependencies: ["Switchyard", "SwitchyardKit", "FakeCoreKit"]),
         .testTarget(name: "SwitchyardKitTests", dependencies: ["SwitchyardKit", "FakeCoreKit"]),
     ]
 )

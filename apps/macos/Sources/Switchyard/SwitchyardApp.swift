@@ -15,7 +15,9 @@ final class AppModel {
         }
         self.notifier = notifier
         let client = CoreClient(socketPath: CoreClient.defaultSocketPath())
-        store = AppStore(client: client, authenticator: TouchIDAuthenticator(), notifier: notifier)
+        let snapshotRun = Snapshotter.directory != nil
+        store = AppStore(client: client, authenticator: TouchIDAuthenticator(), notifier: notifier,
+                         viewState: snapshotRun ? nil : UserDefaultsViewStateStore())
         box.store = store
         store.start()
     }
@@ -46,6 +48,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
     }
+    /// Quitting only detaches: the attach clients end, the agents keep running in their own sessions.
+    var onTerminate: (@MainActor () -> Void)?
+    func applicationWillTerminate(_ notification: Notification) { MainActor.assumeIsolated { onTerminate?() } }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
@@ -60,7 +65,10 @@ struct SwitchyardApp: App {
                 .environment(model)
                 .environment(model.store)
                 .frame(minWidth: 960, minHeight: 600)
-                .onAppear { model.notifier.activate() }
+                .onAppear {
+                    model.notifier.activate()
+                    delegate.onTerminate = { model.terminals.detachAll() }
+                }
                 .task { await Snapshotter.run(model: model) }
         }
         .defaultSize(width: 1360, height: 860)
@@ -68,7 +76,6 @@ struct SwitchyardApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("New Agent") { model.store.showNewAgent = true }
                     .keyboardShortcut("n")
-                    .disabled(model.store.connection != .connected)
             }
         }
 

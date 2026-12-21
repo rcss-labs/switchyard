@@ -71,6 +71,42 @@ extension CoreClient {
         try await call("connectors.set_token", params: ["name": .string(name), "token": .string(token), "admin_token": .string(adminToken)])
     }
 
+    // MARK: Skills and plugins
+
+    public func listExtensions(agent: AgentKind? = nil, repoPath: String? = nil, sessionId: String? = nil) async throws -> [Extension] {
+        var o: [String: JSONValue] = [:]
+        if let agent { o["agent"] = .string(agent.rawValue) }
+        if let repoPath { o["repo_path"] = .string(repoPath) }
+        if let sessionId { o["session_id"] = .string(sessionId) }
+        return try await lossyList("extensions.list", params: .object(o))
+    }
+    public func getExtension(_ id: String) async throws -> ExtensionDetail { try await call("extensions.get", params: idParams(id)) }
+    public func setExtensionEnabled(_ id: String, enabled: Bool, adminToken: String) async throws -> Extension {
+        try await call("extensions.set_enabled", params: idParams(id, ["enabled": .bool(enabled), "admin_token": .string(adminToken)]))
+    }
+    public func availablePlugins(agent: AgentKind? = nil, query: String? = nil) async throws -> [AvailablePlugin] {
+        var o: [String: JSONValue] = [:]
+        if let agent { o["agent"] = .string(agent.rawValue) }
+        if let query, !query.isEmpty { o["query"] = .string(query) }
+        return try await lossyList("extensions.available", params: .object(o))
+    }
+    public func installPlugin(agent: AgentKind, name: String, marketplace: String, adminToken: String) async throws -> Extension {
+        try await call("extensions.install", params: ["agent": .string(agent.rawValue), "name": .string(name), "marketplace": .string(marketplace), "admin_token": .string(adminToken)])
+    }
+    public func updateExtension(_ id: String, adminToken: String) async throws -> Extension {
+        try await call("extensions.update", params: idParams(id, ["admin_token": .string(adminToken)]))
+    }
+    public func removeExtension(_ id: String, adminToken: String) async throws {
+        try await call("extensions.remove", params: idParams(id, ["admin_token": .string(adminToken)]))
+    }
+    public func listMarketplaces() async throws -> [Marketplace] { try await lossyList("marketplaces.list") }
+    public func addMarketplace(agent: AgentKind, source: String, adminToken: String) async throws -> Marketplace {
+        try await call("marketplaces.add", params: ["agent": .string(agent.rawValue), "source": .string(source), "admin_token": .string(adminToken)])
+    }
+    public func removeMarketplace(agent: AgentKind, name: String, adminToken: String) async throws {
+        try await call("marketplaces.remove", params: ["agent": .string(agent.rawValue), "name": .string(name), "admin_token": .string(adminToken)])
+    }
+
     public func ping() async throws -> String { (try await call("system.ping") as VersionResult).version }
     public func adminUnlock() async throws -> AdminGrant { try await call("admin.unlock") }
 

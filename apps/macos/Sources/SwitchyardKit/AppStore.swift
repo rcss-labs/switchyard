@@ -36,8 +36,23 @@ public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
 public enum Route: Hashable, Sendable {
     case inbox
     case agent(String)
+    case extensions
     case hosts
     case settings
+
+    var saved: String {
+        switch self {
+        case .inbox: return "inbox"
+        case .agent(let id): return "agent:\(id)"
+        case .extensions: return "extensions"
+        case .hosts: return "hosts"
+        case .settings: return "settings"
+        }
+    }
+    init(saved: String) {
+        if saved.hasPrefix("agent:") { self = .agent(String(saved.dropFirst(6))) }
+        else { self = [Route.extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
+    }
 }
 
 public enum AgentTab: String, CaseIterable, Identifiable, Sendable {
@@ -72,11 +87,28 @@ public final class AppStore {
     public private(set) var connectorsSupported: Bool?
     public var toast: Toast?
 
-    public var route: Route = .inbox
-    public var tab: AgentTab = .terminal
+    public var route: Route = .inbox { didSet { persist() } }
+    /// Tab remembered per agent.
+    public private(set) var tabs: [String: AgentTab] = [:]
+    public var tab: AgentTab {
+        get { if case .agent(let id) = route { return tabs[id] ?? .terminal }; return .terminal }
+        set { if case .agent(let id) = route { tabs[id] = newValue; persist() } }
+    }
     public var searchText = ""
     public var showNewAgent = false
-    public var includeDismissed = false
+    public var includeDismissed = false { didSet { persist() } }
+    public var inboxSource: SourceKind? { didSet { persist() } }
+    public var inboxUnseenOnly = false { didSet { persist() } }
+    public var extensionFilter = ExtensionFilter() { didSet { persist() } }
+    public var sidebarWidth: Double? { didSet { persist() } }
+    /// Selected row on the Skills & Plugins screen.
+    public var showSkillsSelection: String?
+    public private(set) var extensions: [Extension] = []
+    public private(set) var marketplaces: [Marketplace] = []
+    /// nil until asked; false when Core answers method-not-found.
+    public private(set) var extensionsSupported: Bool?
+    /// Inbox item whose Send-to-agent sheet is open.
+    public var sendItemId: String?
 
     public let client: CoreClient
     private let authenticator: any AdminAuthenticating
@@ -85,10 +117,59 @@ public final class AppStore {
     private var tasks: [Task<Void, Never>] = []
     private var toastTask: Task<Void, Never>?
 
-    public init(client: CoreClient, authenticator: any AdminAuthenticating, notifier: any Notifying) {
+    private let viewStateStore: (any ViewStateStoring)?
+    private var restoring = false
+    private var routeNeedsCheck = false
+
+    public init(client: CoreClient, authenticator: any AdminAuthenticating, notifier: any Notifying, viewState: (any ViewStateStoring)? = nil) {
         self.client = client
         self.authenticator = authenticator
         self.notifier = notifier
+        self.viewStateStore = viewState
+        if let saved = viewState?.load() { apply(saved) }
+    }
+
+    private func apply(_ s: ViewState) {
+        restoring = true
+        route = Route(saved: s.route)
+        tabs = s.tabs.compactMapValues(AgentTab.init(rawValue:))
+        inboxSource = s.inboxSource.flatMap(SourceKind.init(rawValue:))
+        inboxUnseenOnly = s.inboxUnseenOnly
+        includeDismissed = s.includeDismissed
+        var f = ExtensionFilter()
+        f.agent = s.extensionAgent.flatMap(AgentKind.init(rawValue:))
+        f.kind = s.extensionKind.flatMap(ExtensionKind.init(rawValue:))
+        f.scope = s.extensionScope.flatMap(ExtensionScope.init(rawValue:))
+        f.text = s.extensionText
+        extensionFilter = f
+        sidebarWidth = s.sidebarWidth
+        restoring = false
+        if case .agent = route { routeNeedsCheck = true }
+    }
+
+    private func persist() {
+        guard !restoring, let store = viewStateStore else { return }
+        var s = ViewState()
+        s.route = route.saved
+        s.tabs = tabs.mapValues(\.rawValue)
+        s.inboxSource = inboxSource?.rawValue
+        s.inboxUnseenOnly = inboxUnseenOnly
+        s.includeDismissed = includeDismissed
+        s.extensionAgent = extensionFilter.agent?.rawValue
+        s.extensionKind = extensionFilter.kind?.rawValue
+        s.extensionScope = extensionFilter.scope?.rawValue
+        s.extensionText = extensionFilter.text
+        s.sidebarWidth = sidebarWidth
+        store.save(s)
+    }
+
+    /// After the first load: if the restored agent no longer exists, show the first one waiting on me.
+    private func reconcileRoute() {
+        guard routeNeedsCheck else { return }
+        routeNeedsCheck = false
+        if case .agent(let id) = route, session(id) == nil {
+            route = sessions.first { $0.state == .waitingOnMe }.map { .agent($0.id) } ?? .inbox
+        }
     }
 
     public var socketPath: String { client.socketPath }
@@ -155,6 +236,9 @@ public final class AppStore {
     /// Short label for an agent: the ticket key when sourced, else the id.
     public func key(for s: Session) -> String { sourceItem(s.sourceItemId)?.externalId ?? s.id.uppercased() }
 
+    /// The agent's name without a leading copy of its key.
+    public func title(for s: Session) -> String { AgentTitle.display(name: s.name, key: key(for: s)) }
+
     // MARK: Loading and events
 
     public func reloadAll() async {
@@ -176,8 +260,68 @@ public final class AppStore {
         if let rv { repos = rv }
         if let stv { settings = stv }
         await reloadConnectors()
+        await reloadExtensions()
         hasLoaded = true
+        reconcileRoute()
         await refreshUsage()
+    }
+
+    public func reloadExtensions() async {
+        do {
+            extensions = try await client.listExtensions()
+            marketplaces = try await client.listMarketplaces()
+            extensionsSupported = true
+        } catch let e as CoreError where e.isMethodNotFound {
+            extensions = []; marketplaces = []
+            extensionsSupported = false
+        } catch {}
+    }
+
+    private static let restartNote = "Running agents pick this up after a restart."
+
+    private func extensionChanged(_ what: String) {
+        showToast("\(what). \(Self.restartNote)", isError: false)
+    }
+
+    public func setExtensionEnabled(_ e: Extension, enabled: Bool) async -> Bool {
+        let updated = await run { try await withAdmin(reason: "\(enabled ? "Turn on" : "Turn off") \(e.name)") { try await client.setExtensionEnabled(e.id, enabled: enabled, adminToken: $0) } }
+        guard let updated else { return false }
+        if let i = extensions.firstIndex(where: { $0.id == updated.id }) { extensions[i] = updated }
+        extensionChanged("\(e.name) turned \(enabled ? "on" : "off")")
+        return true
+    }
+    public func installPlugin(_ p: AvailablePlugin) async -> Bool {
+        let installed = await run { try await withAdmin(reason: "Install \(p.name)") { try await client.installPlugin(agent: p.agent, name: p.name, marketplace: p.marketplace, adminToken: $0) } }
+        guard installed != nil else { return false }
+        await reloadExtensions()
+        extensionChanged("\(p.name) installed")
+        return true
+    }
+    public func updateExtension(_ e: Extension) async -> Bool {
+        let updated = await run { try await withAdmin(reason: "Update \(e.name)") { try await client.updateExtension(e.id, adminToken: $0) } }
+        guard let updated else { return false }
+        if let i = extensions.firstIndex(where: { $0.id == updated.id }) { extensions[i] = updated }
+        extensionChanged("\(e.name) updated")
+        return true
+    }
+    public func removeExtension(_ e: Extension) async -> Bool {
+        let ok: Void? = await run { try await withAdmin(reason: "Remove \(e.name)") { try await client.removeExtension(e.id, adminToken: $0) } }
+        guard ok != nil else { return false }
+        await reloadExtensions()
+        extensionChanged("\(e.name) removed")
+        return true
+    }
+    public func addMarketplace(agent: AgentKind, source: String) async -> Bool {
+        let m = await run { try await withAdmin(reason: "Add marketplace \(source)") { try await client.addMarketplace(agent: agent, source: source, adminToken: $0) } }
+        guard m != nil else { return false }
+        await reloadExtensions()
+        return true
+    }
+    public func removeMarketplace(_ m: Marketplace) async -> Bool {
+        let ok: Void? = await run { try await withAdmin(reason: "Remove marketplace \(m.name)") { try await client.removeMarketplace(agent: m.agent, name: m.name, adminToken: $0) } }
+        guard ok != nil else { return false }
+        await reloadExtensions()
+        return true
     }
 
     public func reloadConnectors() async {
@@ -206,6 +350,7 @@ public final class AppStore {
             if route == .agent(id) { route = .inbox }
         case .approvalRequested(let a), .approvalDecided(let a): upsert(a)
         case .inboxChanged: Task { await reloadInbox() }
+        case .extensionsChanged: Task { await reloadExtensions() }
         case .hostChanged(let h):
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }
         case .notice(let kind, let title, let body, let sessionId):
@@ -222,9 +367,10 @@ public final class AppStore {
 
     // MARK: Navigation
 
-    public func open(agent id: String, tab: AgentTab = .terminal) {
+    /// Without a tab, the agent opens on the tab it was last left on.
+    public func open(agent id: String, tab: AgentTab? = nil) {
         route = .agent(id)
-        self.tab = tab
+        if let tab { self.tab = tab }
     }
 
     // MARK: Errors and admin

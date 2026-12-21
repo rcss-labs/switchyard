@@ -356,7 +356,7 @@ private struct PoliciesPane: View {
                 GridRow {
                     Text("Capability").font(.caption.weight(.semibold)); Text("Mode").font(.caption.weight(.semibold)); Text("Approvable").font(.caption.weight(.semibold))
                 }
-                ForEach(Capability.allCases, id: \.self) { cap in
+                ForEach(binding.wrappedValue.rules.capabilitiesToShow, id: \.self) { cap in
                     GridRow {
                         Text(cap.label)
                         Picker("", selection: Binding(get: { binding.wrappedValue.rules[cap]?.mode ?? .ask },

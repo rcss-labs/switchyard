@@ -148,7 +148,7 @@ struct DiffView: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
             Divider()
-            ScrollView([.vertical, .horizontal]) {
+            ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(all) { line in
                         Text(line.text.isEmpty ? " " : line.text)
@@ -160,7 +160,6 @@ struct DiffView: View {
                             .textSelection(.enabled)
                     }
                 }
-                .frame(minWidth: 600, alignment: .leading)
             }
         }
     }
@@ -320,6 +319,7 @@ struct InfoTab: View {
                 credentialsInUse
                 overridesSection
                 usageSection
+                extensionsSection
                 notesSection
             }
         }
@@ -386,7 +386,7 @@ struct InfoTab: View {
             Text("An agent can loosen only what the \(session.policy) policy marks as approvable.").font(.caption).foregroundStyle(.secondary)
             if let profile = store.policy(named: session.policy) {
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
-                    ForEach(Capability.allCases, id: \.self) { cap in
+                    ForEach(profile.rules.capabilitiesToShow, id: \.self) { cap in
                         if let rule = profile.rules[cap] {
                             GridRow {
                                 Text(cap.label)
@@ -406,6 +406,38 @@ struct InfoTab: View {
                 }
             } else {
                 Text("Policy \"\(session.policy)\" was not found.").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var extensionsSection: some View {
+        let client = store.client
+        let id = session.id
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Skills and plugins this agent sees").font(.headline)
+            if store.extensionsSupported == false {
+                Text("This version of Core does not report skills and plugins.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                Remote(id: "agent-ext-\(id)-\(store.extensions.count)", load: { try await client.listExtensions(sessionId: id) }) { list in
+                    if list.isEmpty {
+                        Text("None. Install some on the Skills & Plugins screen.").font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(list) { e in
+                                HStack {
+                                    Image(systemName: e.kind == .plugin ? "puzzlepiece.extension" : "wand.and.stars").foregroundStyle(.secondary)
+                                    Text(e.name).fontWeight(.medium)
+                                    Badge(text: e.scope.rawValue)
+                                    if !e.runsCode.isEmpty { Badge(text: "runs code", systemImage: "exclamationmark.triangle") }
+                                    Spacer()
+                                    Text(e.enabled ? "on" : "off").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Text("Running agents pick up changes after a restart.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(minHeight: 30)
             }
         }
     }
