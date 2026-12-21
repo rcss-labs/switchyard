@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.rcsslabs.switchyard</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Switchyard</name>
+  <summary>Coordinate AI coding agents inside guardrails</summary>
+  <developer id="com.rcsslabs">
+    <name>RCSS Labs</name>
+  </developer>
+  <description>
+    <p>
+      Switchyard takes work from Jira, GitHub and Slack, gives each task its own isolated workspace and
+      AI agent, and shows in one place what every agent is doing and which ones are waiting on you.
+    </p>
+    <p>
+      Each agent runs the real Claude Code or Codex command line in a live terminal. Policies decide what
+      an agent may do, and approvals show up as a banner, a notification and a tray entry.
+    </p>
+    <ul>
+      <li>Inbox for Jira, GitHub and Slack items, with Send to agent</li>
+      <li>One live terminal per agent that keeps running while you switch</li>
+      <li>Approvals, plans, diffs, rules and cost for every agent</li>
+      <li>Admin settings protected by a polkit confirmation</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">com.rcsslabs.switchyard.desktop</launchable>
+  <url type="homepage">https://github.com/rcss-labs/switchyard</url>
+  <url type="bugtracker">https://github.com/rcss-labs/switchyard/issues</url>
+  <categories>
+    <category>Development</category>
+  </categories>
+  <keywords>
+    <keyword>AI</keyword>
+    <keyword>agents</keyword>
+    <keyword>Claude</keyword>
+    <keyword>Codex</keyword>
+  </keywords>
+  <provides>
+    <binary>switchyard</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <releases>
+    <release version="0.1.0" date="2026-12-21"/>
+  </releases>
+</component>

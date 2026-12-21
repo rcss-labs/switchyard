@@ -1,0 +1,209 @@
+//! Switchyard for GNOME: a native GTK 4 and libadwaita front end for Switchyard Core.
+
+mod agent;
+mod ctx;
+mod dialogs;
+mod disconnected;
+mod extensions;
+mod inbox;
+mod notify;
+mod polkit;
+mod settings;
+mod sidebar;
+mod terminal;
+mod theme;
+mod tray;
+mod util;
+mod window;
+
+use adw::prelude::*;
+use app_core::client::{default_socket_path, ClientConfig};
+use app_core::controller::Controller;
+use gtk::{gio, glib};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+const APP_ID: &str = "com.rcsslabs.switchyard";
+
+fn main() -> glib::ExitCode {
+    let app = adw::Application::builder().application_id(APP_ID).build();
+    app.add_main_option(
+        "screen",
+        glib::Char::from(0u8),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::String,
+        "Open straight to a screen: inbox, agent:ID[:TAB], settings[:PAGE], new-agent, send:ITEM",
+        Some("SCREEN"),
+    );
+    let screen: Rc<RefCell<Option<String>>> = Rc::default();
+    let screen_for_options = screen.clone();
+    app.connect_handle_local_options(move |_, options| {
+        if let Ok(Some(value)) = options.lookup::<String>("screen") {
+            *screen_for_options.borrow_mut() = Some(value);
+        }
+        -1
+    });
+
+    app.connect_startup(|_| {
+        adw::init().ok();
+        theme::install();
+        gtk::Window::set_default_icon_name(APP_ID);
+    });
+
+    let window: Rc<RefCell<Option<Rc<window::MainWindow>>>> = Rc::default();
+    let controller_slot: Rc<RefCell<Option<Controller>>> = Rc::default();
+    app.connect_activate(move |app| {
+        if let Some(existing) = window.borrow().as_ref() {
+            existing.present();
+            return;
+        }
+        let controller = Controller::new(ClientConfig::new(default_socket_path()));
+        controller.set_admin_gate(Arc::new(polkit::PolkitGate));
+        let win = window::MainWindow::new(app, controller.clone());
+        install_actions(app, &win);
+        win.present();
+        win.start_selection(screen.borrow().as_deref());
+
+        // Tray: optional, silent when no host exists.
+        let (command_tx, command_rx) = async_channel::unbounded();
+        let (handle_tx, handle_rx) = async_channel::bounded(1);
+        tray::start(command_tx, handle_tx);
+        let weak = Rc::downgrade(&win);
+        glib::spawn_future_local(async move {
+            if let Ok(handle) = handle_rx.recv().await {
+                if let Some(win) = weak.upgrade() {
+                    win.attach_tray(handle);
+                }
+            }
+        });
+        let weak = Rc::downgrade(&win);
+        glib::spawn_future_local(async move {
+            while let Ok(command) = command_rx.recv().await {
+                match weak.upgrade() {
+                    Some(win) => win.handle_tray(command),
+                    None => break,
+                }
+            }
+        });
+
+        controller.start();
+        *controller_slot.borrow_mut() = Some(controller);
+        *window.borrow_mut() = Some(win);
+    });
+    app.connect_shutdown(|_| {});
+    app.run()
+}
+
+fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
+    use ctx::{SettingsPage, Tab, UiCommand};
+    let add = |name: &str, accel: Option<&str>, run: Box<dyn Fn()>| {
+        let action = gio::SimpleAction::new(name, None);
+        action.connect_activate(move |_, _| run());
+        app.add_action(&action);
+        if let Some(accel) = accel {
+            app.set_accels_for_action(&format!("app.{name}"), &[accel]);
+        }
+    };
+    let w = Rc::downgrade(win);
+    add(
+        "new-agent",
+        Some("<Control><Shift>n"),
+        Box::new({
+            let w = w.clone();
+            move || {
+                if let Some(win) = w.upgrade() {
+                    win.command(UiCommand::NewAgent);
+                }
+            }
+        }),
+    );
+    add(
+        "search",
+        Some("<Control><Shift>f"),
+        Box::new({
+            let w = w.clone();
+            move || {
+                if let Some(win) = w.upgrade() {
+                    win.command(UiCommand::FocusSearch);
+                }
+            }
+        }),
+    );
+    add(
+        "settings",
+        Some("<Control><Shift>comma"),
+        Box::new({
+            let w = w.clone();
+            move || {
+                if let Some(win) = w.upgrade() {
+                    win.command(UiCommand::OpenSettings(SettingsPage::General));
+                }
+            }
+        }),
+    );
+    add(
+        "about",
+        None,
+        Box::new({
+            let w = w.clone();
+            move || {
+                if let Some(win) = w.upgrade() {
+                    show_about(&win.window);
+                }
+            }
+        }),
+    );
+    let quit_app = app.clone();
+    add(
+        "quit",
+        Some("<Control><Shift>q"),
+        Box::new(move || quit_app.quit()),
+    );
+
+    // Notification buttons and clicks.
+    let decide = gio::SimpleAction::new(
+        "decide-approval",
+        Some(glib::VariantTy::new("(ss)").expect("variant type")),
+    );
+    let w2 = w.clone();
+    decide.connect_activate(move |_, parameter| {
+        let Some((id, decision)) = parameter.and_then(|p| p.get::<(String, String)>()) else {
+            return;
+        };
+        let decision = match decision.as_str() {
+            "once" => switchyard_proto::ApprovalDecision::Once,
+            _ => switchyard_proto::ApprovalDecision::Deny,
+        };
+        if let Some(win) = w2.upgrade() {
+            dialogs::decide(win.ctx(), &id, decision, None);
+        }
+    });
+    app.add_action(&decide);
+    let open = gio::SimpleAction::new(
+        "open-agent",
+        Some(glib::VariantTy::new("(ss)").expect("variant type")),
+    );
+    open.connect_activate(move |_, parameter| {
+        let Some((id, tab)) = parameter.and_then(|p| p.get::<(String, String)>()) else {
+            return;
+        };
+        if let Some(win) = w.upgrade() {
+            win.command(UiCommand::OpenAgent(id, Tab::from_name(&tab)));
+            win.window.present();
+        }
+    });
+    app.add_action(&open);
+}
+
+fn show_about(parent: &adw::ApplicationWindow) {
+    let about = adw::AboutDialog::new();
+    about.set_application_name("Switchyard");
+    about.set_application_icon("com.rcsslabs.switchyard");
+    about.set_developer_name("RCSS Labs");
+    about.set_version(env!("CARGO_PKG_VERSION"));
+    about.set_website("https://github.com/rcss-labs/switchyard");
+    about.set_license_type(gtk::License::MitX11);
+    about.set_comments("Coordinate, route and safely dispatch your AI coding agents.");
+    about.present(Some(parent));
+}

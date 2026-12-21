@@ -1,0 +1,22 @@
+# Own workspace so macOS builds of the main workspace never need GTK.
+[workspace]
+resolver = "2"
+members = ["core", "app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/rcss-labs/switchyard"
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+switchyard-proto = { path = "../../crates/proto" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
