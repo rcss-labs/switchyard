@@ -4,7 +4,10 @@
 pub mod client;
 pub mod commands;
 pub mod hook;
+pub mod install;
 pub mod paths;
+pub mod secret_input;
+pub mod tools;
 
 /// Entry point shared by the `yard` binary and the Runner (which runs as `yard` when invoked
 /// through a symlink of that name, so remote hosts need only one installed binary).

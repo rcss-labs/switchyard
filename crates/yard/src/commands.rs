@@ -1,7 +1,7 @@
 //! Command definitions and their implementations.
 
 use crate::client::{self, CallError};
-use crate::{hook, paths};
+use crate::{install, secret_input, hook, paths};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{json, Value};
 use std::io::{IsTerminal, Read, Write};
@@ -62,6 +62,9 @@ pub enum Command {
     /// Manage remote hosts
     #[command(subcommand)]
     Host(HostCommand),
+    /// Store the tokens Core uses to reach Jira, GitHub, Slack and 1Password
+    #[command(subcommand)]
+    Connector(ConnectorCommand),
     /// Entry points called by agent CLIs
     #[command(subcommand)]
     Hook(HookCommand),
@@ -140,13 +143,28 @@ pub struct ApproveArgs {
 }
 
 #[derive(Subcommand)]
+pub enum ConnectorCommand {
+    /// Set a connector's token: read from a no-echo prompt on a terminal, else one line from
+    /// stdin. The token is never taken from the command line. Needs admin unlock.
+    Set {
+        /// jira, github, slack or onepassword (the 1Password service account token)
+        name: String,
+    },
+    /// Show which connectors have a token (never the values)
+    List,
+}
+
+#[derive(Subcommand)]
 pub enum HostCommand {
-    /// Register a remote host (needs admin unlock)
+    /// Install the Runner on a remote Linux host over ssh, then register it (needs admin unlock)
     Add {
         /// Short name: lowercase letters, digits, hyphens
         name: String,
         /// ssh destination, for example user@host
         ssh_target: String,
+        /// Only register the host; the Runner is already installed
+        #[arg(long)]
+        no_install: bool,
     },
     /// List remote hosts
     List {
@@ -290,6 +308,7 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
             decide(&ctx, &approval, ApprovalDecision::Deny, note, None, out)
         }
         Command::Host(h) => host(&ctx, h, out),
+        Command::Connector(c) => connector(&ctx, c, out),
         Command::Hook(HookCommand::Check {
             session,
             timeout_secs,
@@ -483,7 +502,11 @@ fn decide(
 
 fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Failure> {
     match command {
-        HostCommand::Add { name, ssh_target } => {
+        HostCommand::Add { name, ssh_target, no_install } => {
+            if !no_install {
+                let env = install::InstallEnv::from_env().map_err(Failure::new)?;
+                install::install_runner(&env, &ssh_target, &mut |m| eprintln!("yard: {m}")).map_err(Failure::new)?;
+            }
             let token = ctx.admin_token()?;
             let host = ctx.call(
                 method::HOSTS_ADD,
@@ -522,6 +545,26 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
                 json!({"name": name, "admin_token": token}),
             )?;
             writeln!(out, "removed {name}").map_err(io_failure)
+        }
+    }
+}
+
+fn connector(ctx: &Ctx, command: ConnectorCommand, out: &mut dyn Write) -> Result<(), Failure> {
+    match command {
+        ConnectorCommand::List => {
+            let list = ctx.call(method::CONNECTORS_LIST, Value::Null)?;
+            for c in list.as_array().into_iter().flatten() {
+                let name = c.get("name").and_then(Value::as_str).unwrap_or("?");
+                let set = c.get("is_set").and_then(Value::as_bool).unwrap_or(false);
+                writeln!(out, "{:<14} {}", name, if set { "set" } else { "not set" }).map_err(io_failure)?;
+            }
+            Ok(())
+        }
+        ConnectorCommand::Set { name } => {
+            let token = secret_input::read_secret(&format!("Token for {name}: ")).map_err(Failure::new)?;
+            let admin = ctx.admin_token()?;
+            ctx.call(method::CONNECTORS_SET_TOKEN, json!({"name": name, "token": token, "admin_token": admin}))?;
+            writeln!(out, "{name} token stored").map_err(io_failure)
         }
     }
 }
