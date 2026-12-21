@@ -69,7 +69,7 @@ pub fn default_dir() -> PathBuf {
     home.join(".local/state/switchyard-runner")
 }
 
-type Controller = Arc<Mutex<Option<Peer>>>;
+use crate::agents::{AgentSockets, Controller};
 
 struct ControlHandler {
     executor: Arc<dyn Executor>,
@@ -131,19 +131,37 @@ pub struct Runner {
     control: UnixListener,
     _guards: (SocketGuard, SocketGuard),
     controller: Controller,
+    _sockets: Arc<AgentSockets>,
     executor: Arc<dyn Executor>,
     config: RunnerConfig,
 }
 
 impl Runner {
     pub fn bind(config: RunnerConfig, executor: Arc<dyn Executor>) -> Result<Runner, BindError> {
+        let dir = config
+            .control_socket
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_default();
+        let sockets = AgentSockets::new(dir, config.expected_uid, config.upstream_timeout);
+        Self::bind_with(config, executor, sockets)
+    }
+
+    /// Like `bind`, with the per-session sockets also given to the executor (so Core can open
+    /// and close them through operations).
+    pub fn bind_with(
+        config: RunnerConfig,
+        executor: Arc<dyn Executor>,
+        sockets: Arc<AgentSockets>,
+    ) -> Result<Runner, BindError> {
         let (control, g1) = bind_secure(&config.control_socket)?;
         let (agent, g2) = bind_secure(&config.agent_socket)?;
         Ok(Runner {
             agent,
             control,
             _guards: (g1, g2),
-            controller: Arc::new(Mutex::new(None)),
+            controller: sockets.controller(),
+            _sockets: sockets,
             executor,
             config,
         })

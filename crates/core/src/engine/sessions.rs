@@ -361,7 +361,7 @@ impl Engine {
                 .to_string_lossy()
                 .into_owned()
         } else {
-            ws.agent_socket().await.map_err(|e| e.0)?
+            ws.open_agent_socket(&session.id).await.map_err(|e| e.0)?
         };
 
         let mut spec = LaunchSpec::new(session.agent, &session.path, &session.id);

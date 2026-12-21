@@ -256,6 +256,17 @@ impl Engine {
             SessionState::Done | SessionState::Failed | SessionState::Review
         ) {
             self.close_agent_socket(&session.id);
+            if session.host != switchyard_proto::LOCAL_HOST {
+                if let (Ok(ws), Ok(runtime)) = (
+                    self.workspace(&session.host),
+                    tokio::runtime::Handle::try_current(),
+                ) {
+                    let id = session.id.clone();
+                    runtime.spawn(async move {
+                        let _ = ws.close_agent_socket(&id).await;
+                    });
+                }
+            }
         }
         self.bus.publish(&Event::SessionChanged(session.clone()));
     }
