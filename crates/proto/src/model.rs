@@ -230,6 +230,12 @@ pub struct Session {
     /// Things in the repository that run outside the policy: its Claude hooks and MCP servers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outside_policy: Vec<String>,
+    /// Project files that cannot be shown to the owner (symlink, too large, not parseable, too many
+    /// rules), with the reason. While this is not empty `needs_project_consent` is true but trust
+    /// is never offered: only running without the project's settings (`isolate_project`) or
+    /// discarding the session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreviewable_files: Vec<String>,
     /// The repository uses Git LFS: files come as pointer files, because no filter runs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub uses_lfs: bool,

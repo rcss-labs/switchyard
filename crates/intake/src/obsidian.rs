@@ -190,6 +190,7 @@ mod tests {
             plan_approved: false,
             consented_hooks: None,
             outside_policy: Vec::new(),
+            unreviewable_files: Vec::new(),
             uses_lfs: false,
             created_at: Utc.with_ymd_and_hms(2026, 3, 4, 10, 0, 0).unwrap(),
             ended_at: None,

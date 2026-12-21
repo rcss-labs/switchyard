@@ -123,6 +123,7 @@ impl Engine {
             plan_approved: false,
             consented_hooks: None,
             outside_policy: Vec::new(),
+            unreviewable_files: Vec::new(),
             uses_lfs: false,
             created_at: self.now(),
             ended_at: None,
@@ -306,7 +307,7 @@ impl Engine {
             let (gated, detail) = scan.gated(claude);
             if !gated.is_empty() {
                 let detail = detail.to_string();
-                if req.trust_project_hooks == Some(true) {
+                if req.trust_project_hooks == Some(true) && scan.unreviewable.is_empty() {
                     let _ = self.update_session(id, |s| {
                         s.consented_hooks = Some(detail.clone());
                         s.needs_project_consent = false;
@@ -420,11 +421,7 @@ impl Engine {
         // the policy.
         let claude_agent = session.agent == AgentKind::Claude;
         let outside_policy: Vec<String> = if !(claude_agent && isolate) {
-            scan.gated(claude_agent)
-                .0
-                .iter()
-                .map(|h| format!("repository hook {h}"))
-                .collect()
+            scan.gated(claude_agent).0.to_vec()
         } else {
             Vec::new()
         };
@@ -432,7 +429,9 @@ impl Engine {
         let _ = self.update_session(&session.id, |s| {
             let changed = s.known_gaps != known_gaps
                 || s.outside_policy != outside_policy
+                || !s.unreviewable_files.is_empty()
                 || s.uses_lfs != scan.uses_lfs;
+            s.unreviewable_files.clear();
             s.known_gaps = known_gaps.clone();
             s.outside_policy = outside_policy.clone();
             s.uses_lfs = scan.uses_lfs;
@@ -1088,10 +1087,24 @@ impl Engine {
                 }
                 self.persist_request(id, &req);
             }
-            if p.trust_project_hooks == Some(true) && !session.path.is_empty() {
+            if p.isolate_project == Some(true) && session.agent == AgentKind::Claude {
+                // Running without the project's settings needs no consent for them.
+                let _ = self.update_session(id, |s| {
+                    s.needs_project_consent = false;
+                    s.unreviewable_files.clear();
+                    s.outside_policy.clear();
+                    true
+                });
+            } else if p.trust_project_hooks == Some(true) && !session.path.is_empty() {
                 // Consent covers what the hooks say right now, which the owner was shown.
                 let ws = self.workspace(&session.host)?;
                 let scan = self.scan_project(&session, &ws).await;
+                if !scan.unreviewable.is_empty() {
+                    return Err(conflict(format!(
+                        "these project files cannot be reviewed, so they cannot be trusted: {}",
+                        scan.unreviewable.join("; ")
+                    )));
+                }
                 let detail = scan.gated(session.agent == AgentKind::Claude).1.to_string();
                 let _ = self.update_session(id, |s| {
                     s.consented_hooks = Some(detail.clone());
@@ -1874,18 +1887,34 @@ impl Engine {
         claude: bool,
     ) -> String {
         let gated = scan.gated(claude).0;
-        let list: Vec<String> = gated
-            .iter()
-            .map(|h| format!("repository hook {h}"))
-            .collect();
+        let list: Vec<String> = gated.to_vec();
+        let unreviewable = scan.unreviewable.clone();
         let _ = self.update_session(id, |s| {
             s.needs_project_consent = true;
             s.outside_policy = list.clone();
+            s.unreviewable_files = unreviewable.clone();
             true
         });
+        if !unreviewable.is_empty() {
+            // Its consent text changes on every scan, so trust could never match: not offered.
+            return if claude {
+                format!(
+                    "these project files cannot be reviewed, so their content cannot be accepted: {}. \
+                     Retry with isolate_project to run without the repository's Claude settings, \
+                     or discard the session",
+                    unreviewable.join("; ")
+                )
+            } else {
+                format!(
+                    "these project files cannot be reviewed, so their content cannot be accepted \
+                     (Codex cannot ignore them): {}. Discard the session or fix the files",
+                    unreviewable.join("; ")
+                )
+            };
+        }
         if claude {
             format!(
-                "this repository's own Claude hooks run outside Switchyard's policy and sandbox: {}. \
+                "this repository's own Claude project settings run outside Switchyard's policy and sandbox: {}. \
                  Retry with trust_project_hooks to accept exactly these, or isolate_project to ignore \
                  the repository's Claude settings, CLAUDE.md and skills",
                 gated.join(", ")

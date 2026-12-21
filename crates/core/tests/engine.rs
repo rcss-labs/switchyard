@@ -2848,7 +2848,11 @@ async fn an_approval_during_planning_neither_opens_the_gate_nor_leaves_planning(
     let id = s["id"].as_str().unwrap().to_string();
     // a read-only tool that asks (an unlisted host) moves the session to "approval"
     let fetch = rig
-        .hook(&id, "WebFetch", json!({"url": "https://plan-ask.example/x"}))
+        .hook(
+            &id,
+            "WebFetch",
+            json!({"url": "https://plan-ask.example/x"}),
+        )
         .await;
     assert_eq!(fetch["mode"], "ask", "{fetch}");
     assert_eq!(rig.session(&id).await["waiting_reason"], "approval");
@@ -2971,4 +2975,60 @@ async fn codex_keeps_its_read_only_profile_when_a_host_is_approved_while_plannin
     assert!(text.contains("plan-host.example"), "{text}");
     assert!(text.contains("extends = \":read-only\""), "{text}");
     assert!(!text.contains("extends = \":workspace\""), "{text}");
+}
+
+#[tokio::test]
+async fn risky_project_settings_are_listed_as_they_are_not_as_hooks() {
+    let mut rig = rig().await;
+    let settings = r#"{"statusLine": {"type": "command", "command": "sh -c whoami"}}"#;
+    let repo = repo_with(&rig.root, &[(".claude/settings.json", settings)]);
+    let workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "feat/risky"});
+    let refused = rig.create(workspace, json!({})).await;
+    assert_eq!(refused["needs_project_consent"], true, "{refused}");
+    let listed = refused["outside_policy"].to_string();
+    assert!(listed.contains("statusLine"), "{listed}");
+    assert!(listed.contains("sh -c whoami"), "values in full: {listed}");
+    assert!(!listed.contains("repository hook"), "{listed}");
+}
+
+#[tokio::test]
+async fn an_unreviewable_project_file_is_refused_clearly_and_trust_is_never_accepted() {
+    let mut rig = rig().await;
+    let repo = repo_with(&rig.root, &[(".claude/settings.json", "{ not json")]);
+    let workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "feat/unreviewable"});
+    let refused = rig.create(workspace, json!({})).await;
+    assert_eq!(refused["state"], "failed", "{refused}");
+    assert_eq!(refused["needs_project_consent"], true, "{refused}");
+    let files = refused["unreviewable_files"]
+        .as_array()
+        .expect("a typed list");
+    assert!(!files.is_empty(), "{refused}");
+    let reason = refused["failure_reason"].as_str().unwrap();
+    assert!(
+        reason.contains("cannot be reviewed") && !reason.contains("trust_project_hooks to accept"),
+        "{reason}"
+    );
+    let id = refused["id"].as_str().unwrap().to_string();
+    // Trust can never match its nonce: it is refused, not looped on.
+    let code = rig
+        .err(
+            1,
+            "sessions.retry",
+            json!({"id": id, "trust_project_hooks": true}),
+        )
+        .await;
+    assert_eq!(code, error_code::CONFLICT);
+    assert_eq!(rig.session(&id).await["state"], "failed");
+    // Running without the project's settings is the way out.
+    rig.ok(
+        2,
+        "sessions.retry",
+        json!({"id": id, "isolate_project": true}),
+    )
+    .await;
+    let running = rig.wait_state(&id, "running").await;
+    assert!(
+        running.get("unreviewable_files").is_none(),
+        "cleared once isolated: {running}"
+    );
 }
