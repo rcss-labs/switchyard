@@ -113,6 +113,7 @@ struct Session {
     QString prUrl;
     QDateTime createdAt, endedAt;
     TokenUsage usage;
+    QStringList knownGaps; // what the sandbox cannot cover, one short sentence each; not final field name yet
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };

@@ -71,6 +71,7 @@ QQC2.ScrollView {
         QQC2.Label {
             visible: detail.ext && !detail.ext.can_toggle
             Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.75
@@ -79,6 +80,7 @@ QQC2.ScrollView {
         QQC2.Label {
             visible: detail.ext && !detail.ext.can_remove
             Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.75
@@ -128,6 +130,7 @@ QQC2.ScrollView {
         ColumnLayout {
             visible: detail.info !== null && detail.info.skills.length > 0
             Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
             Layout.fillWidth: true
             Kirigami.Heading { level: 4; text: "Skills in this plugin" }
             Repeater {
@@ -145,6 +148,7 @@ QQC2.ScrollView {
         ColumnLayout {
             visible: detail.info !== null && detail.info.files.length > 0
             Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
             Layout.fillWidth: true
             Kirigami.Heading { level: 4; text: "Files" }
             Repeater {
@@ -155,6 +159,7 @@ QQC2.ScrollView {
         ColumnLayout {
             visible: detail.info !== null && detail.info.markdown !== ""
             Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
             Layout.fillWidth: true
             Kirigami.Heading { level: 4; text: detail.ext && detail.ext.kind === "plugin" ? "README" : "SKILL.md" }
             Rectangle {

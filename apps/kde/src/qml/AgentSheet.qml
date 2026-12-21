@@ -10,6 +10,8 @@ SyDialog {
     property var sourceItem: null
     readonly property bool sourced: sourceItem !== null && sourceItem !== undefined
     property bool busy: false
+    /// What the sandbox cannot cover for this agent (sentences). Hidden while empty. Core will supply it; see KnownGaps.qml.
+    property var knownGaps: []
     signal created(string id)
     title: sourced ? "Send to agent" : "New agent"
     preferredWidth: Kirigami.Units.gridUnit * 40
@@ -146,6 +148,8 @@ SyDialog {
                 enabled: sheet.sourced || prompt.text.trim() !== ""
             }
         }
+
+        KnownGaps { objectName: "sheetKnownGaps"; Layout.fillWidth: true; gaps: sheet.knownGaps }
 
         Kirigami.InlineMessage { id: error; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
 
