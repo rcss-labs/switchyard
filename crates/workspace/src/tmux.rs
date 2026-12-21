@@ -39,6 +39,26 @@ const INHERITED_ENV: &[&str] = &[
     "XDG_RUNTIME_DIR",
 ];
 
+/// What an agent keeps of the environment tmux gives it, besides what Core sets for it.
+const AGENT_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "COLORTERM",
+    "TMPDIR",
+    "XDG_RUNTIME_DIR",
+    "PWD",
+    "SHLVL",
+    "OLDPWD",
+    "_",
+];
+
 #[derive(Debug, Clone)]
 pub struct NewSession {
     /// `[A-Za-z0-9_-]+`.
@@ -270,7 +290,22 @@ impl Tmux {
             script.push_str(&format!(" -e {}", quote(&format!("{key}={value}"))?));
         }
         script.push_str(" --");
-        for arg in &spec.argv {
+        // The agent starts from a small environment of its own, whatever the tmux server holds
+        // (terminal variables, a parent agent's CLAUDE_CODE_*, tmux's own TMUX*): everything
+        // outside the allowlist and the names in `spec.env` is unset before the program runs.
+        // Only names go into the command line, never values.
+        let mut keep: Vec<&str> = AGENT_ENV.to_vec();
+        keep.extend(spec.env.keys().map(String::as_str));
+        let cleaner = format!(
+            "for v in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do case \" {} \" in *\" $v \"*) ;; *) unset \"$v\" ;; esac; done; exec \"$@\"",
+            keep.join(" ")
+        );
+        let argv: Vec<String> = ["/bin/sh", "-c", &cleaner, "sh"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain(spec.argv.iter().cloned())
+            .collect();
+        for arg in &argv {
             script.push(' ');
             script.push_str(&quote(arg)?);
         }
@@ -470,6 +505,52 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .subsec_nanos()
+    }
+
+    #[test]
+    fn the_agent_starts_from_a_small_environment_whatever_the_server_holds() {
+        let f = Fixture::new("env");
+        // A server started from a terminal full of terminal variables (as when a tmux server of
+        // that terminal was already running).
+        let mut start = Command::new(f.tmux.binary.clone());
+        start
+            .args(f.tmux.server_args())
+            .arg("start-server")
+            .env("ITERM_SESSION_ID", "w0t0p0")
+            .env("TERM_PROGRAM", "iTerm.app")
+            .env("TERM_SESSION_ID", "abc")
+            .env("LC_TERMINAL", "iTerm2")
+            .env("__CFBundleIdentifier", "com.googlecode.iterm2")
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_CODE_ENTRYPOINT", "cli");
+        assert!(start.status().unwrap().success());
+        f.tmux
+            .new_session(&f.sh(
+                "agent-env",
+                "env | sort > out.txt; echo done-env; sleep 30",
+                &[("SWITCHYARD_SOCKET", "/tmp/s.sock")],
+            ))
+            .unwrap();
+        f.wait_for("agent-env", "done-env");
+        let seen = std::fs::read_to_string(f.dir.path().join("out.txt")).unwrap();
+        for leaked in [
+            "ITERM_",
+            "TERM_PROGRAM",
+            "TERM_SESSION_ID",
+            "LC_TERMINAL",
+            "__CFBundleIdentifier",
+            "CLAUDECODE",
+            "CLAUDE_CODE_",
+            "TMUX",
+        ] {
+            assert!(
+                !seen.lines().any(|l| l.starts_with(leaked)),
+                "{leaked} reached the agent:\n{seen}"
+            );
+        }
+        assert!(seen.contains("SWITCHYARD_SOCKET=/tmp/s.sock"), "{seen}");
+        assert!(seen.lines().any(|l| l.starts_with("PATH=")), "{seen}");
+        assert!(seen.lines().any(|l| l.starts_with("HOME=")), "{seen}");
     }
 
     #[test]
