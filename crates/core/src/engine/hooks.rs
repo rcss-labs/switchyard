@@ -69,16 +69,12 @@ impl Engine {
         let profile_for_retry = profile.clone();
         let workspace = std::path::Path::new(&session.path);
         // The push URL recorded at creation, never what the agent may have written to `.git`.
-        let origin_url = if session.host == switchyard_proto::LOCAL_HOST {
+        let origin_url = {
             let (dir, id) = (self.cfg.data_dir.clone(), session.id.clone());
-            tokio::task::spawn_blocking(move || {
-                super::gitrec::GitRecord::load(&dir, &id).and_then(|r| r.push_url)
-            })
-            .await
-            .ok()
-            .flatten()
-        } else {
-            None
+            tokio::task::spawn_blocking(move || super::gitrec::GitRecord::origin_url(&dir, &id))
+                .await
+                .ok()
+                .flatten()
         };
         let evaluate = |grants: &[switchyard_policies::Grant]| {
             crate::policy::evaluate(

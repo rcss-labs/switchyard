@@ -185,3 +185,27 @@ fn ops_round_trip_through_the_exec_shape() {
         other => panic!("{other:?}"),
     }
 }
+
+#[tokio::test]
+async fn the_origin_url_of_a_checkout_is_read_for_remote_sessions() {
+    let f = fixture();
+    let root = f.dir.path().join("scratch");
+    let path =
+        f.ws.init_scratch(root.to_str().unwrap(), "o1")
+            .await
+            .unwrap();
+    assert_eq!(f.ws.origin_url(&path).await.unwrap(), None);
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(&path)
+            .status()
+            .unwrap()
+            .success())
+    };
+    git(&["remote", "add", "origin", "https://github.com/acme/app.git"]);
+    assert_eq!(
+        f.ws.origin_url(&path).await.unwrap().as_deref(),
+        Some("https://github.com/acme/app.git")
+    );
+}

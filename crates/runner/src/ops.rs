@@ -136,6 +136,11 @@ pub enum Op {
     ProjectScan {
         path: String,
     },
+    /// `remote.origin.url` of a checkout, read without running git (the config is parsed from a
+    /// private copy); `null` when there is none.
+    OriginUrl {
+        path: String,
+    },
     /// Does Claude have a transcript for this conversation under `~/.claude/projects`?
     HasTranscript {
         id: String,
@@ -398,6 +403,16 @@ impl LocalBackend {
                 json!(linked)
             }
             Op::ProjectScan { path } => json!(switchyard_workspace::project::scan(&p(&path))),
+            Op::OriginUrl { path } => {
+                use switchyard_workspace::safegit::Checkout;
+                let path = p(&path);
+                let checkout = Checkout::open_main(&path)
+                    .or_else(|_| Checkout::open_standalone(&path))
+                    .ok();
+                json!(checkout
+                    .and_then(|c| c.read_remote_url("origin").ok())
+                    .map(|u| u.as_str().to_string()))
+            }
             Op::HasTranscript { id } => {
                 let projects = self.home.join(".claude/projects");
                 let name = format!("{id}.jsonl");
@@ -658,6 +673,9 @@ impl Workspace {
         path: &str,
     ) -> OpResult<switchyard_workspace::project::ProjectScan> {
         self.typed(Op::ProjectScan { path: path.into() }).await
+    }
+    pub async fn origin_url(&self, path: &str) -> OpResult<Option<String>> {
+        self.typed(Op::OriginUrl { path: path.into() }).await
     }
     pub async fn has_transcript(&self, id: &str) -> OpResult<bool> {
         self.typed(Op::HasTranscript { id: id.into() }).await

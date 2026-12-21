@@ -293,6 +293,21 @@ impl Engine {
         Ok(())
     }
 
+    /// The private tmux server: its socket lives in a 0700 directory of Core's own.
+    pub(crate) fn local_tmux(&self, binary: &std::path::Path) -> Result<Tmux, RpcError> {
+        use std::os::unix::fs::DirBuilderExt;
+        if let Some(dir) = self.cfg.tmux_socket.parent() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(internal)?;
+        }
+        Ok(Tmux::new(self.cfg.tmux_server.clone())
+            .with_binary(binary.to_string_lossy())
+            .with_socket(self.cfg.tmux_socket.clone()))
+    }
+
     /// Workspace operations for the host a session runs on.
     pub(crate) fn workspace(&self, host: &str) -> Result<Workspace, RpcError> {
         if host == switchyard_proto::LOCAL_HOST {
@@ -301,8 +316,7 @@ impl Engine {
                 .tmux_binary
                 .clone()
                 .ok_or_else(|| internal("tmux was not found beside Core or on PATH"))?;
-            let tmux =
-                Tmux::new(self.cfg.tmux_server.clone()).with_binary(tmux_binary.to_string_lossy());
+            let tmux = self.local_tmux(&tmux_binary)?;
             let backend = LocalBackend::new(tmux, self.cfg.home.clone())
                 .with_agent_socket(self.cfg.socket_path.clone())
                 .with_yard(self.cfg.yard_binary.clone());

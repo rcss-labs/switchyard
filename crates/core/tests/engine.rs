@@ -107,6 +107,7 @@ fn config(root: &Path, server: &str) -> CoreConfig {
         agent_socket_dir: root.join("agents"),
         prompt_wait: Duration::from_millis(1500),
         secret_timeout: Duration::from_millis(800),
+        tmux_socket: root.join("tmux/server.sock"),
         once_retry_ttl: Duration::from_secs(2),
         monitor_interval: Duration::from_millis(150),
         usage_interval: Duration::from_secs(3600),
@@ -156,7 +157,9 @@ async fn rig() -> Rig {
     let runner = Arc::new(FakeRunner::default());
     let core = start_core(&cfg, store, runner.clone()).await;
     let client = Client::connect(&cfg.socket_path).await;
-    let tmux = Tmux::new(server).with_binary(tmux_binary().to_string_lossy());
+    let tmux = Tmux::new(server)
+        .with_binary(tmux_binary().to_string_lossy())
+        .with_socket(cfg.tmux_socket.clone());
     Rig {
         _dir: dir,
         root,
@@ -1042,7 +1045,7 @@ async fn attach_command_has_an_absolute_tmux_path() {
     let argv: Vec<String> = serde_json::from_value(argv).unwrap();
     assert!(Path::new(&argv[0]).is_absolute(), "{argv:?}");
     assert_eq!(argv[0], tmux_binary().to_string_lossy());
-    assert!(argv.contains(&"-L".to_string()) && argv.iter().any(|a| a.starts_with('=')));
+    assert!(argv.contains(&"-S".to_string()) && argv.iter().any(|a| a.starts_with('=')));
 }
 
 #[tokio::test]
@@ -1253,7 +1256,9 @@ async fn an_approval_answered_before_the_prompt_is_drawn_waits_for_it() {
     let id = s["id"].as_str().unwrap().to_string();
     let approval = rig.ask_bash(&id, "curl https://late.example/x").await;
     let name = Rig::tmux_name(&s);
-    let tmux = Tmux::new(rig.tmux_server()).with_binary(tmux_binary().to_string_lossy());
+    let tmux = Tmux::new(rig.tmux_server())
+        .with_binary(tmux_binary().to_string_lossy())
+        .with_socket(rig.cfg.tmux_socket.clone());
     let drawer = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(700)).await;
         tmux.send_text(&name, "prompt curl https://late.example/x")
@@ -1989,4 +1994,81 @@ async fn known_gaps_are_available_before_an_agent_exists() {
         switchyard_policies::SandboxPlatform::host(),
     );
     assert_eq!(gaps, json!(expected));
+}
+
+#[tokio::test]
+async fn the_tmux_socket_is_private_and_one_sessions_environment_is_not_visible_from_another() {
+    std::env::set_var("SWY_ENVTOK_VALUE", "sekrit-value-123");
+    let mut rig = rig().await;
+    let token = rig.unlock().await;
+    rig.ok(
+        1,
+        "credentials.save",
+        json!({"binding": {
+        "name": "envtok", "kind": "env", "reference": "SWY_ENVTOK_VALUE",
+        "ttl_seconds": 900, "visibility": "env_visible", "env_var": "B_TOKEN"},
+        "admin_token": token}),
+    )
+    .await;
+    let policies = rig.ok(2, "policies.list", Value::Null).await;
+    let mut with_env = policies
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "balanced")
+        .unwrap()
+        .clone();
+    with_env["name"] = json!("with-env");
+    with_env["credential_bindings"] = json!(["envtok"]);
+    rig.ok(
+        3,
+        "policies.save",
+        json!({"profile": with_env, "admin_token": token}),
+    )
+    .await;
+
+    let a = rig.scratch(json!({})).await;
+    let b = rig.scratch(json!({"policy": "with-env"})).await;
+    assert!(rig.screen_has(&Rig::tmux_name(&a), "agent ready").await);
+    assert!(rig.screen_has(&Rig::tmux_name(&b), "agent ready").await);
+    assert!(
+        Rig::file(&b, "env.log").contains("B_TOKEN=sekrit-value-123"),
+        "{}",
+        Rig::file(&b, "env.log").lines().count()
+    );
+    assert!(!Rig::file(&a, "env.log").contains("sekrit-value-123"));
+    // Nothing is put in the tmux server's own environment or in the other session's.
+    for target in [None, Some(Rig::tmux_name(&a))] {
+        let mut cmd = Command::new(tmux_binary());
+        cmd.arg("-S")
+            .arg(&rig.cfg.tmux_socket)
+            .arg("show-environment");
+        match &target {
+            Some(name) => cmd.args(["-t", &format!("={name}")]),
+            None => cmd.arg("-g"),
+        };
+        let out = cmd.output().unwrap();
+        assert!(
+            !String::from_utf8_lossy(&out.stdout).contains("sekrit-value-123"),
+            "{target:?}"
+        );
+    }
+
+    // The socket is in a 0700 directory of Core's own, and every sandbox hides that directory.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = rig.cfg.tmux_socket.parent().unwrap();
+    assert_eq!(
+        std::fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert!(rig.cfg.tmux_socket.exists());
+    let settings = std::fs::read_to_string(
+        rig.cfg
+            .data_dir
+            .join("sessions")
+            .join(a["id"].as_str().unwrap())
+            .join(".switchyard/claude-settings.json"),
+    )
+    .unwrap();
+    assert!(settings.contains(&dir.display().to_string()), "{settings}");
 }

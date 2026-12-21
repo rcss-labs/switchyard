@@ -261,6 +261,13 @@ impl Engine {
                 gitrec::GitRecord::capture(&data_dir, &snapshot, repo.as_deref())
             })
             .await;
+        } else if let Ok(Some(url)) = ws.origin_url(&path).await {
+            // A remote host: read on the host now, before the agent can change its config.
+            let (data_dir, id) = (self.cfg.data_dir.clone(), id.to_string());
+            let _ = tokio::task::spawn_blocking(move || {
+                gitrec::GitRecord::save_origin(&data_dir, &id, &url)
+            })
+            .await;
         }
 
         if let Some(item) = &source {
@@ -820,8 +827,8 @@ impl Engine {
                 .tmux_binary
                 .clone()
                 .ok_or_else(|| internal("tmux was not found beside Core or on PATH"))?;
-            let argv = Tmux::new(self.cfg.tmux_server.clone())
-                .with_binary(tmux.to_string_lossy())
+            let argv = self
+                .local_tmux(&tmux)?
                 .attach_argv(&session.tmux_target)
                 .map_err(internal)?;
             return Ok(json!({"argv": argv}));
@@ -1605,10 +1612,15 @@ impl Engine {
         // Core's private tmux server: whoever reaches its socket controls every agent.
         // SAFETY: getuid has no preconditions.
         let uid = unsafe { libc::getuid() };
-        let mut dirs = vec![
+        // Core's own server first: the directory its socket is in.
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Some(dir) = self.cfg.tmux_socket.parent() {
+            dirs.push(dir.to_path_buf());
+        }
+        dirs.extend([
             PathBuf::from(format!("/tmp/tmux-{uid}")),
             PathBuf::from(format!("/private/tmp/tmux-{uid}")),
-        ];
+        ]);
         if let Some(base) = std::env::var_os("TMUX_TMPDIR").filter(|s| !s.is_empty()) {
             dirs.push(PathBuf::from(base).join(format!("tmux-{uid}")));
         }
