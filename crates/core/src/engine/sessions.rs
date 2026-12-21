@@ -547,7 +547,7 @@ impl Engine {
             };
             let broker = self.broker.clone();
             let binding = b.clone();
-            let secret = tokio::task::spawn_blocking(move || broker.resolve(&binding))
+            let secret = super::blocking(self.cfg.secret_timeout, move || broker.resolve(&binding))
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("binding {}: {e}", b.name))?;

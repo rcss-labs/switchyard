@@ -106,6 +106,7 @@ fn config(root: &Path, server: &str) -> CoreConfig {
         user: "tester".into(),
         agent_socket_dir: root.join("agents"),
         prompt_wait: Duration::from_millis(1500),
+        secret_timeout: Duration::from_millis(800),
         once_retry_ttl: Duration::from_secs(2),
         monitor_interval: Duration::from_millis(150),
         usage_interval: Duration::from_secs(3600),

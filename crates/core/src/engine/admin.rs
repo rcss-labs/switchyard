@@ -175,7 +175,7 @@ impl Engine {
 
     pub(crate) async fn connectors_list(&self) -> ApiResult {
         let broker = self.broker.clone();
-        let list = tokio::task::spawn_blocking(move || {
+        let list = super::blocking(self.cfg.secret_timeout, move || {
             CONNECTORS
                 .iter()
                 .map(|name| {
@@ -202,7 +202,7 @@ impl Engine {
         let broker = self.broker.clone();
         let name = p.name.clone();
         let secret = Secret::new(p.token);
-        let result = tokio::task::spawn_blocking(move || match source_kind(&name) {
+        let result = super::blocking(self.cfg.secret_timeout, move || match source_kind(&name) {
             Some(kind) => broker.set_connector_token(kind, secret),
             None => broker.set_op_service_account_token(secret),
         })

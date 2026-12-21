@@ -49,10 +49,11 @@ impl Engine {
             session.id.clone(),
             self.cfg.user.clone(),
         );
-        let result =
-            tokio::task::spawn_blocking(move || broker.aws_credentials(&binding, &id, &user))
-                .await
-                .map_err(internal)?;
+        let result = super::blocking(self.cfg.secret_timeout, move || {
+            broker.aws_credentials(&binding, &id, &user)
+        })
+        .await
+        .map_err(internal)?;
         match result {
             Ok(creds) => {
                 self.credentials_ok(&session);
@@ -80,9 +81,11 @@ impl Engine {
         // Only this session's grants may answer, so the broker is built per call.
         let broker = self.broker.scoped_to_git_hosts(grants);
         let (operation, input) = (p.operation, p.input);
-        let result = tokio::task::spawn_blocking(move || broker.git_credential(&operation, &input))
-            .await
-            .map_err(internal)?;
+        let result = super::blocking(self.cfg.secret_timeout, move || {
+            broker.git_credential(&operation, &input)
+        })
+        .await
+        .map_err(internal)?;
         match result {
             Ok(output) => Ok(json!({"output": output})),
             Err(e) => Err(self.credentials_failed(&session, e)),

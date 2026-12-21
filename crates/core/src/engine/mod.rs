@@ -413,3 +413,28 @@ impl Api for Engine {
 pub(crate) fn empty() -> ApiResult {
     Ok(json!({}))
 }
+
+#[derive(Debug)]
+pub(crate) struct BlockingError(String);
+
+impl std::fmt::Display for BlockingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Runs blocking work (keychain, processes, files) off the async threads, with a time limit. The
+/// blocking thread is not interrupted, but nothing waits for it any longer.
+pub(crate) async fn blocking<T, F>(limit: std::time::Duration, f: F) -> Result<T, BlockingError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    match tokio::time::timeout(limit, tokio::task::spawn_blocking(f)).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(e)) => Err(BlockingError(e.to_string())),
+        Err(_) => Err(BlockingError(
+            "the secret store did not answer in time".into(),
+        )),
+    }
+}

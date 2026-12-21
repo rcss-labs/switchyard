@@ -22,6 +22,8 @@ pub struct CoreConfig {
     /// Private directory (0700, outside `data_dir`) holding the per-session agent sockets.
     pub agent_socket_dir: PathBuf,
     /// How long `approvals.decide` waits for the agent's prompt to be drawn.
+    /// How long a keychain, 1Password or credential-helper call may take.
+    pub secret_timeout: std::time::Duration,
     pub prompt_wait: Duration,
     /// How long an approved-once Codex call may wait for its single retry.
     pub once_retry_ttl: Duration,
@@ -70,6 +72,7 @@ impl CoreConfig {
                 .filter(|v| !v.is_empty()),
             user,
             agent_socket_dir: agent_socket_dir(),
+            secret_timeout: std::time::Duration::from_secs(20),
             prompt_wait: Duration::from_secs(5),
             once_retry_ttl: Duration::from_secs(600),
             monitor_interval: Duration::from_secs(2),
