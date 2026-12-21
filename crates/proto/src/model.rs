@@ -68,6 +68,32 @@ wire_enum!(
         TamperWithGuardrails,
     }
 );
+impl Capability {
+    /// The readable name the apps show (and the agent sees in a hook's reason).
+    pub fn label(self) -> &'static str {
+        match self {
+            Capability::WorkspaceFiles => "Workspace files",
+            Capability::LocalCommands => "Local commands",
+            Capability::FilesOutsideWorkspace => "Files outside workspace",
+            Capability::GitPushOwnBranch => "Git push, own branch",
+            Capability::OpenDraftPr => "Open draft PR",
+            Capability::MarkPrReady => "Mark PR ready",
+            Capability::PushProtectedOrMerge => "Push protected branch / merge",
+            Capability::AwsRead => "AWS read",
+            Capability::AwsWriteNonprod => "AWS write, non-prod",
+            Capability::AwsWriteProd => "AWS write, prod",
+            Capability::TerraformPlan => "Terraform plan",
+            Capability::TerraformApply => "Terraform apply",
+            Capability::UseCredentialHelpers => "Use credential helpers",
+            Capability::ReadRawSecrets => "Read raw secrets",
+            Capability::WriteBackComments => "Write back comments",
+            Capability::NetworkOutsideAllowlist => "Network outside allowlist",
+            Capability::InstallSystemPackages => "Install system packages",
+            Capability::TamperWithGuardrails => "Tamper with guardrails",
+        }
+    }
+}
+
 wire_enum!(ApprovalDecision {
     Once,
     Session,

@@ -193,6 +193,12 @@ pub enum Op {
         decision: ApprovalDecision,
         detail: Option<String>,
     },
+    /// Answers Claude's trust dialog with "Yes", but only when the screen shows exactly that
+    /// dialog naming exactly `path`. Returns whether a key was sent.
+    TmuxTrustFolder {
+        name: String,
+        path: String,
+    },
     /// Like `TmuxAnswer` but sends nothing: `Sent` means the answer would be sent.
     TmuxCheckPrompt {
         name: String,
@@ -499,6 +505,26 @@ impl LocalBackend {
                     AnswerPlan::DetailMismatch => Answered::DetailMismatch,
                 })
             }
+            Op::TmuxTrustFolder { name, path } => {
+                let screen = self.tmux.capture_pane(&name, 0)?;
+                let sent = match switchyard_workspace::state::detect_trust_prompt(&screen) {
+                    Some(prompt) => {
+                        let wanted = std::path::Path::new(&path);
+                        let shown = std::path::Path::new(&prompt.path);
+                        let same = shown == wanted
+                            || match (std::fs::canonicalize(shown), std::fs::canonicalize(wanted)) {
+                                (Ok(a), Ok(b)) => a == b,
+                                _ => false,
+                            };
+                        if same {
+                            self.tmux.send_text(&name, &prompt.yes_key)?;
+                        }
+                        same
+                    }
+                    None => false,
+                };
+                json!(sent)
+            }
             Op::TmuxAnswer {
                 name,
                 decision,
@@ -756,6 +782,13 @@ impl Workspace {
         })
         .await
         .map(|_| ())
+    }
+    pub async fn tmux_trust_folder(&self, name: &str, path: &str) -> OpResult<bool> {
+        self.typed(Op::TmuxTrustFolder {
+            name: name.into(),
+            path: path.into(),
+        })
+        .await
     }
     pub async fn tmux_check_prompt(
         &self,

@@ -68,7 +68,9 @@ impl Engine {
                 self.now(),
             )
             .map_err(store_err)?;
-        if d.decision == ApprovalDecision::Always {
+        let codex_network =
+            codex && approval.capability == switchyard_proto::Capability::NetworkOutsideAllowlist;
+        if d.decision == ApprovalDecision::Always && !codex_network {
             // Takes effect on the next hook.check, which reads the profile fresh.
             let mut profile = self.profile(&session.policy)?;
             if let Some(rule) = profile.rules.get_mut(&approval.capability) {
@@ -113,6 +115,10 @@ impl Engine {
         d: &DecideApproval,
     ) {
         use ApprovalDecision::*;
+        // Codex's own network proxy refuses a host that is not in its profile, whatever the hook
+        // said: open exactly the approved host(s) first.
+        self.open_approved_hosts(ws, session, approval, d.decision)
+            .await;
         let text = if d.decision == Deny {
             let note = d.note.as_deref().filter(|n| !n.trim().is_empty());
             format!(

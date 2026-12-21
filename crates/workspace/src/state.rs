@@ -49,13 +49,24 @@ const FOOTER_MARKERS: &[&str] = &[
     "enter to",
 ];
 const BOX_CHARS: &[char] = &[
-    '│', '┃', '╭', '╮', '╰', '╯', '─', '┌', '┐', '└', '┘', '║', '═',
+    '│', '┃', '╭', '╮', '╰', '╯', '─', '┌', '┐', '└', '┘', '║', '═', '╌', '┄', '━',
 ];
 const CURSOR_CHARS: &[char] = &['❯', '›', '>', '▶', '▸', '→'];
+
+/// A border or rule: a run of three or more box characters at the start of the line, whatever
+/// follows (Claude prints the session name inside the bottom border: `──── name ─`).
+fn is_border(line: &str) -> bool {
+    line.trim_start()
+        .chars()
+        .take_while(|c| BOX_CHARS.contains(c) && !matches!(c, '│' | '┃' | '║'))
+        .count()
+        >= 3
+}
 
 fn clean_lines(screen: &str) -> Vec<String> {
     screen
         .lines()
+        .filter(|l| !is_border(l))
         .map(|l| {
             l.trim_matches(|c: char| c.is_whitespace() || BOX_CHARS.contains(&c))
                 .to_string()
@@ -177,6 +188,113 @@ pub fn detect_prompt(screen: &str) -> Option<ApprovalPrompt> {
             .join("\n"),
         options,
     })
+}
+
+/// Claude's "Do you trust this folder?" dialog (shown in every folder it has not met).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustPrompt {
+    /// The folder the dialog names (soft-wrapped lines joined).
+    pub path: String,
+    /// Literal text that selects "Yes, I trust this folder".
+    pub yes_key: String,
+}
+
+/// Recognises exactly the trust dialog: the `Accessing workspace:` heading with a path, then
+/// two options, "Yes, I trust this folder" and "No, exit" (in either order), then only footer
+/// hints. Anything else is `None`, and no key is sent for it.
+pub fn detect_trust_prompt(screen: &str) -> Option<TrustPrompt> {
+    let lines = clean_lines(screen);
+    let start = lines.len().saturating_sub(40);
+    let lines = &lines[start..];
+    let mut end = lines.len();
+    while end > 0 {
+        let lower = lines[end - 1].to_lowercase();
+        if parse_option(&lines[end - 1]).is_none()
+            && FOOTER_MARKERS.iter().any(|m| lower.contains(m))
+        {
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+    let mut first = end;
+    while first > 0 && parse_option(&lines[first - 1]).is_some() {
+        first -= 1;
+    }
+    let options: Vec<(u32, String)> = lines[first..end]
+        .iter()
+        .filter_map(|l| parse_option(l))
+        .collect();
+    if options.len() != 2 || options[0].0 != 1 || options[1].0 != 2 {
+        return None;
+    }
+    let is_yes = |l: &str| l.eq_ignore_ascii_case("Yes, I trust this folder");
+    let is_no = |l: &str| l.eq_ignore_ascii_case("No, exit");
+    let yes = options.iter().find(|(_, l)| is_yes(l))?;
+    options.iter().find(|(_, l)| is_no(l))?;
+
+    let heading = (0..first).rev().find(|&i| {
+        lines[i]
+            .to_lowercase()
+            .trim_end_matches(':')
+            .trim()
+            .eq("accessing workspace")
+    })?;
+    let mut path = String::new();
+    for line in &lines[heading + 1..first] {
+        if line.to_lowercase().contains("safety check") {
+            break;
+        }
+        path.push_str(line.trim());
+    }
+    if !path.starts_with('/') {
+        return None;
+    }
+    Some(TrustPrompt {
+        path,
+        yes_key: yes.0.to_string(),
+    })
+}
+
+/// Is any "trust this folder" dialog on screen: Claude's (exactly recognised) or Codex's
+/// ("Trust and continue" / "Quit")? Nothing may be typed into the agent while one is.
+pub fn trust_dialog_on_screen(screen: &str) -> bool {
+    if detect_trust_prompt(screen).is_some() {
+        return true;
+    }
+    let lines = clean_lines(screen);
+    let start = lines.len().saturating_sub(25);
+    let labels: Vec<String> = lines[start..]
+        .iter()
+        .filter_map(|l| parse_option(l))
+        .map(|(_, label)| label.to_lowercase())
+        .collect();
+    labels.iter().any(|l| l.starts_with("trust and continue"))
+        && labels.iter().any(|l| l == "quit" || l.starts_with("quit "))
+}
+
+/// Does the agent's input box still hold `text`? The input box is the last line that starts with
+/// a cursor mark (`>`, `❯`, `›`); a submitted message moves up into the conversation and the box
+/// below it is empty again.
+pub fn input_box_holds(screen: &str, text: &str) -> bool {
+    let probe: String = text.chars().take(30).collect();
+    if probe.trim().is_empty() {
+        return false;
+    }
+    screen
+        .lines()
+        .map(|l| l.trim_matches(|c: char| c.is_whitespace() || BOX_CHARS.contains(&c)))
+        .rfind(|l| l.chars().next().is_some_and(|c| CURSOR_CHARS.contains(&c)))
+        .is_some_and(|l| l.contains(probe.as_str()))
+}
+
+/// Is the agent's input box on screen (a line starting with a cursor mark) and no trust dialog?
+pub fn input_box_ready(screen: &str) -> bool {
+    !trust_dialog_on_screen(screen)
+        && screen
+            .lines()
+            .map(|l| l.trim_matches(|c: char| c.is_whitespace() || BOX_CHARS.contains(&c)))
+            .any(|l| l.starts_with(['›', '❯']) && parse_option(l).is_none())
 }
 
 fn squash(text: &str) -> String {
@@ -303,6 +421,64 @@ pub fn infer_state(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trust_dialogs_and_the_input_box_are_recognised() {
+        let codex = " Do you trust the contents of this directory?\n\n ❯ 1. Trust and continue\n   2. Quit\n";
+        assert!(super::trust_dialog_on_screen(codex));
+        assert!(!super::trust_dialog_on_screen("❯ 1. Yes\n  2. No\n"));
+        let waiting = "output\n› Retry the same call now\n  ? for shortcuts\n";
+        assert!(super::input_box_holds(waiting, "Retry the same call now"));
+        let sent = "› Retry the same call now\nworking...\n› \n  ? for shortcuts\n";
+        assert!(!super::input_box_holds(sent, "Retry the same call now"));
+    }
+
+    #[test]
+    fn the_trust_dialog_is_recognised_exactly() {
+        let screen = "\n Accessing workspace:\n\n /tmp/x/scratch/abc\n\n Quick safety check: Is this a project you created or one you trust?\n\n ❯ 1. No, exit\n   2. Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n";
+        let t = super::detect_trust_prompt(screen).unwrap();
+        assert_eq!(
+            (t.path.as_str(), t.yes_key.as_str()),
+            ("/tmp/x/scratch/abc", "2")
+        );
+        // Other dialogs, an extra option, and a changed label are not the trust dialog.
+        assert!(super::detect_trust_prompt(
+            &screen.replace("Yes, I trust this folder", "Yes, always")
+        )
+        .is_none());
+        assert!(super::detect_trust_prompt(
+            &screen.replace("Accessing workspace:", "Something else:")
+        )
+        .is_none());
+        assert!(super::detect_trust_prompt(include_str!(
+            "../tests/fixtures/claude-real-approval.txt"
+        ))
+        .is_none());
+        assert!(
+            super::detect_prompt(screen).is_none(),
+            "it is not an approval dialog"
+        );
+    }
+
+    #[test]
+    fn the_real_claude_dialog_with_a_named_border_and_dashed_rules_is_recognised() {
+        let screen = include_str!("../tests/fixtures/claude-real-approval.txt");
+        let prompt = super::detect_prompt(screen).expect("the dialog is on screen");
+        assert_eq!(prompt.options.len(), 2);
+        assert!(prompt.body.contains("curl -sS"), "{}", prompt.body);
+        let plan = super::plan_answer(
+            screen,
+            switchyard_proto::ApprovalDecision::Once,
+            Some("curl -sS -o /dev/null -w '%{http_code}' https://example.com"),
+        );
+        assert_eq!(
+            plan,
+            super::AnswerPlan::Send {
+                key: "1".into(),
+                label: "Yes".into()
+            }
+        );
+    }
+
     use super::*;
 
     const CLAUDE_BASH: &str = "\

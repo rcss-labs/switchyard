@@ -288,9 +288,13 @@ impl Rig {
 
     async fn show_prompt(&self, s: &Value, command: &str) {
         let name = Rig::tmux_name(s);
+        // Like a person: wait until the agent (past its trust dialog) is ready for input.
+        assert!(self.screen_has(&name, "agent ready").await);
         self.tmux
             .send_text(&name, &format!("prompt {command}"))
             .unwrap();
+        // Like a person, not like a paste (Codex takes the latter for a paste).
+        tokio::time::sleep(Duration::from_millis(600)).await;
         self.tmux.send_key(&name, Key::Enter).unwrap();
         assert!(self.screen_has(&name, "Do you want to proceed?").await);
     }
@@ -1068,6 +1072,16 @@ async fn usage_summary_reports_unpriced_models_per_session() {
         json!(["mystery-model-9"])
     );
     assert_eq!(summary["by_session"][id]["estimated_cost_usd"], 0.0);
+    // The session itself carries its usage, in get and in list.
+    assert_eq!(rig.session(id).await["usage"]["input_tokens"], 12);
+    let listed = rig.ok(101, "sessions.list", Value::Null).await;
+    let mine = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == id)
+        .unwrap();
+    assert_eq!(mine["usage"]["output_tokens"], 3);
 }
 
 #[tokio::test]
@@ -1103,10 +1117,10 @@ async fn restart_recovers_live_sessions_resumes_lost_agents_and_fails_interrupte
         "running",
         "the live agent is picked up again"
     );
-    let lost = rig.session(&lose_id).await;
+    let lost = rig.wait_state(&lose_id, "waiting_on_me").await;
     assert_eq!(
-        lost["state"], "running",
-        "an agent that lost its tmux session is resumed"
+        lost["state"], "waiting_on_me",
+        "an agent that lost its tmux session is resumed, and waits for input"
     );
     assert!(rig.screen_has(&Rig::tmux_name(&lose), "agent ready").await);
     let int = rig.session("interrupted").await;
@@ -1127,6 +1141,7 @@ async fn an_agent_that_exits_cleanly_is_done_and_one_that_crashes_is_failed() {
     let s = rig.scratch(json!({})).await;
     let id = s["id"].as_str().unwrap().to_string();
     let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
     rig.tmux.send_text(&name, "exit").unwrap();
     rig.tmux.send_key(&name, Key::Enter).unwrap();
     rig.wait_state(&id, "done").await;
@@ -1423,6 +1438,7 @@ async fn the_plan_gate_stays_closed_until_the_plan_is_approved() {
     );
     // Typing into the terminal does not open it.
     let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
     rig.tmux.send_text(&name, "approved, go ahead").unwrap();
     rig.tmux.send_key(&name, Key::Enter).unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1503,7 +1519,11 @@ async fn an_agent_whose_tmux_server_dies_is_resumed_with_the_same_conversation()
         "{argv}"
     );
     let after = rig.session(&id).await;
-    assert_eq!(after["state"], "running");
+    assert_eq!(
+        after["state"], "waiting_on_me",
+        "a resumed agent waits for input"
+    );
+    assert_eq!(after["waiting_reason"], "question");
     assert_eq!(after["conversation_id"], id.as_str());
     assert_eq!(after["path"], s["path"]);
     // Scrollback is saved privately and goes with the session.
@@ -1980,7 +2000,7 @@ async fn consent_to_repository_hooks_is_asked_for_and_ends_when_the_hooks_change
         json!({"id": id, "trust_project_hooks": true}),
     )
     .await;
-    rig.wait_state(&id, "running").await;
+    rig.wait_state(&id, "waiting_on_me").await;
 }
 
 #[tokio::test]
@@ -2143,4 +2163,342 @@ async fn a_worktree_agent_that_ran_must_be_finished_not_discarded() {
             .contains("finish"),
         "{reply}"
     );
+}
+
+#[tokio::test]
+async fn a_new_agent_gets_its_trust_dialog_answered_for_exactly_its_own_folder() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    assert_eq!(Rig::file(&s, "trust-keys.log").trim(), "2");
+    assert!(Rig::file(&s, "trust-asked")
+        .trim()
+        .ends_with(s["path"].as_str().unwrap().trim_start_matches("/private")));
+}
+
+#[tokio::test]
+async fn a_repository_needing_consent_never_reaches_the_trust_dialog() {
+    let mut rig = rig().await;
+    let hooks = r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}"#;
+    let repo = repo_with(&rig.root, &[(".claude/settings.json", hooks)]);
+    let refused = rig
+        .create(
+            json!({"kind": "worktree", "repo_path": repo, "branch": "feat/t"}),
+            json!({}),
+        )
+        .await;
+    assert_eq!(refused["needs_project_consent"], true);
+    assert!(rig.tmux.list_sessions().unwrap_or_default().is_empty());
+}
+
+#[tokio::test]
+async fn an_approval_is_answered_even_when_the_dialog_is_drawn_late() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let approval = rig.ask_bash(&id, "curl https://slow.example/x").await;
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    rig.tmux
+        .send_text(&name, "prompt-slow curl https://slow.example/x")
+        .unwrap();
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    // Decided before the owner's slow second hook lets the dialog appear.
+    rig.ok(
+        30,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    assert!(Rig::file_has(&s, "keys.log", "1").await);
+}
+
+#[tokio::test]
+async fn typing_while_asked_does_not_settle_the_approval_until_the_dialog_is_gone() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let approval = rig.ask_bash(&id, "curl https://typed.example/x").await;
+    rig.show_prompt(&s, "curl https://typed.example/x").await;
+    let name = Rig::tmux_name(&s);
+    rig.tmux.send_text(&name, "hello").unwrap();
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    assert!(Rig::file_has(&s, "typed.log", "h").await);
+    rig.ok(
+        31,
+        "hook.event",
+        json!({"session_id": id, "event": "UserPromptSubmit", "payload": {}}),
+    )
+    .await;
+    assert_eq!(
+        rig.session(&id).await["waiting_reason"],
+        "approval",
+        "the dialog is still on screen"
+    );
+    rig.ok(
+        32,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    assert!(Rig::file_has(&s, "keys.log", "1").await);
+
+    // With the dialog gone from the screen the same event does settle (as a denial).
+    let second = rig.ask_bash(&id, "curl https://typed2.example/x").await;
+    rig.ok(
+        33,
+        "hook.event",
+        json!({"session_id": id, "event": "UserPromptSubmit", "payload": {}}),
+    )
+    .await;
+    let all = rig
+        .ok(34, "approvals.list", json!({"session_id": id}))
+        .await;
+    let decided = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == second)
+        .unwrap();
+    assert_eq!(decided["decision"], "deny", "{decided}");
+}
+
+#[tokio::test]
+async fn hook_reasons_use_the_readable_capability_names_of_the_apps() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let v = rig
+        .hook(&id, "Bash", json!({"command": "curl https://example.com"}))
+        .await;
+    let reason = v["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("Network outside allowlist: curl"),
+        "{reason}"
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_typed_into_a_screen_that_shows_a_trust_dialog() {
+    let mut rig = rig().await;
+    let s = rig
+        .scratch(json!({"first_prompt": "do it", "plan_first": true}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    rig.ok(
+        1,
+        "hook.event",
+        json!({"session_id": id, "event": "Stop", "payload": {"last_assistant_message": "# Plan"}}),
+    )
+    .await;
+    rig.wait_state(&id, "waiting_on_me").await;
+    rig.tmux.send_text(&name, "show-trust").unwrap();
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    assert!(rig.screen_has(&name, "I trust this folder").await);
+    let before = Rig::file(&s, "trust-keys.log");
+    assert_eq!(
+        rig.err(2, "sessions.approve_plan", json!({"id": id})).await,
+        error_code::CONFLICT
+    );
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(Rig::file(&s, "trust-keys.log"), before, "no key reached it");
+    assert!(!Rig::file(&s, "stdin.log").contains("approved"));
+}
+
+#[tokio::test]
+async fn codex_starts_in_a_folder_its_profile_already_trusts() {
+    let mut rig = rig().await;
+    let s = rig
+        .scratch(json!({"agent": "codex", "first_prompt": "go"}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    assert!(
+        Rig::file(&s, "codex-trust-shown").is_empty(),
+        "the dialog never showed: the profile trusts the folder"
+    );
+    let _ = id;
+}
+
+#[tokio::test]
+async fn trusting_a_folder_for_codex_needs_consent_when_it_carries_codex_project_files() {
+    let mut rig = rig().await;
+    let repo = repo_with(&rig.root, &[(".codex/config.toml", "model = \"x\"\n")]);
+    let refused = rig
+        .create(
+            json!({"kind": "worktree", "repo_path": repo, "branch": "feat/cx"}),
+            json!({"agent": "codex"}),
+        )
+        .await;
+    assert_eq!(refused["needs_project_consent"], true, "{refused}");
+    assert!(
+        refused["outside_policy"]
+            .to_string()
+            .contains(".codex/config.toml"),
+        "{refused}"
+    );
+    let id = refused["id"].as_str().unwrap().to_string();
+    rig.ok(
+        1,
+        "sessions.retry",
+        json!({"id": id, "trust_project_hooks": true}),
+    )
+    .await;
+    let running = rig.wait_state(&id, "running").await;
+    assert!(
+        rig.screen_has(&Rig::tmux_name(&running), "agent ready")
+            .await
+    );
+    assert!(Rig::file(&running, "codex-trust-shown").is_empty());
+}
+
+fn codex_profile_text(s: &Value) -> String {
+    let env = Rig::file(s, "env.log");
+    let home = env
+        .lines()
+        .find_map(|l| l.strip_prefix("CODEX_HOME="))
+        .expect("CODEX_HOME")
+        .to_string();
+    std::fs::read_dir(home)
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().ends_with(".config.toml"))
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .unwrap_or_default()
+}
+
+async fn wait_profile(s: &Value, needle: &str, present: bool) {
+    for _ in 0..100 {
+        if codex_profile_text(s).contains(needle) == present {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!(
+        "profile never {} {needle}:\n{}",
+        if present { "got" } else { "lost" },
+        codex_profile_text(s)
+    );
+}
+
+#[tokio::test]
+async fn approving_a_host_for_codex_opens_that_host_in_its_proxy_for_as_long_as_approved() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"agent": "codex"})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    let host_line = |h: &str| format!("\"{h}\" = \"allow\"");
+    // Codex tells Core its conversation id with its first hook event.
+    rig.ok(
+        90,
+        "hook.event",
+        json!({"session_id": id, "event": "UserPromptSubmit", "payload": {"session_id": "codex-conv-1"}}),
+    )
+    .await;
+
+    // Once: the host is opened (Codex restarted with its conversation), the call is retried,
+    // and when the turn ends the host is closed again.
+    let once = rig.ask_bash(&id, "curl https://once-host.example/x").await;
+    rig.ok(
+        1,
+        "approvals.decide",
+        json!({"id": once, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    wait_profile(&s, &host_line("once-host.example"), true).await;
+    assert!(
+        rig.screen_has(&name, "(resumed").await,
+        "restarted with resume: argv {:?} screen {:?}",
+        Rig::file(&s, "argv.log"),
+        rig.tmux.capture_pane(&name, 0)
+    );
+    assert!(Rig::file_has(&s, "stdin.log", "Retry the same call").await);
+    let retry = rig
+        .hook(
+            &id,
+            "Bash",
+            json!({"command": "curl https://once-host.example/x"}),
+        )
+        .await;
+    assert_eq!(retry["mode"], "allow", "{retry}");
+    rig.ok(2, "hook.event", json!({"session_id": id, "event": "Stop"}))
+        .await;
+    wait_profile(&s, &host_line("once-host.example"), false).await;
+
+    // Session: stays open after the turn.
+    let session = rig
+        .ask_bash(&id, "curl https://session-host.example/x")
+        .await;
+    rig.ok(
+        3,
+        "approvals.decide",
+        json!({"id": session, "decision": "session", "answered_from": "app"}),
+    )
+    .await;
+    wait_profile(&s, &host_line("session-host.example"), true).await;
+    rig.ok(4, "hook.event", json!({"session_id": id, "event": "Stop"}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(codex_profile_text(&s).contains(&host_line("session-host.example")));
+    assert!(!codex_profile_text(&s).contains("once-host.example"));
+
+    // Always (another session, admin): that host joins the profile's own allowlist; the rule
+    // itself is not opened up.
+    let s2 = rig.scratch(json!({"agent": "codex"})).await;
+    let id2 = s2["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&Rig::tmux_name(&s2), "agent ready").await);
+    rig.ok(
+        91,
+        "hook.event",
+        json!({"session_id": id2, "event": "UserPromptSubmit", "payload": {"session_id": "codex-conv-2"}}),
+    )
+    .await;
+    let token = rig.unlock().await;
+    let always = rig
+        .ask_bash(&id2, "curl https://always-host.example/x")
+        .await;
+    rig.ok(
+        5,
+        "approvals.decide",
+        json!({"id": always, "decision": "always", "answered_from": "app", "admin_token": token}),
+    )
+    .await;
+    wait_profile(&s2, &host_line("always-host.example"), true).await;
+    let policies = rig.ok(6, "policies.list", Value::Null).await;
+    let balanced = policies
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "balanced")
+        .unwrap();
+    assert!(balanced["network_allowlist"]
+        .to_string()
+        .contains("always-host.example"));
+    assert_eq!(
+        balanced["rules"]["network_outside_allowlist"]["mode"],
+        "ask"
+    );
+}
+
+#[tokio::test]
+async fn running_outside_the_sandbox_is_never_allowed_for_codex() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"agent": "codex"})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let v = rig
+        .hook(
+            &id,
+            "Bash",
+            json!({"command": "curl https://x.example", "sandbox_permissions": "require_escalated"}),
+        )
+        .await;
+    assert_eq!(v["mode"], "block", "{v}");
+    assert!(v["reason"]
+        .as_str()
+        .unwrap()
+        .contains("outside the sandbox"));
 }

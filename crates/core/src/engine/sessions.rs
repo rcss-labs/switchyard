@@ -296,17 +296,22 @@ impl Engine {
         };
         // The repository's own Claude hooks run outside the policy: the owner must accept exactly
         // what they say.
-        if session.agent == AgentKind::Claude && req.isolate_project != Some(true) {
+        // Codex: trusting the folder lets its `.codex` config, hooks and rules run, so the same
+        // consent applies (there is no isolating switch for Codex).
+        let claude = session.agent == AgentKind::Claude;
+        if !claude || req.isolate_project != Some(true) {
             let scan = self.scan_project(&session, &ws).await;
-            if !scan.hooks.is_empty() {
+            let (gated, detail) = scan.gated(claude);
+            if !gated.is_empty() {
+                let detail = detail.to_string();
                 if req.trust_project_hooks == Some(true) {
                     let _ = self.update_session(id, |s| {
-                        s.consented_hooks = Some(scan.hooks_detail.clone());
+                        s.consented_hooks = Some(detail.clone());
                         s.needs_project_consent = false;
                         true
                     });
                 } else {
-                    return Err(self.consent_needed(id, &scan));
+                    return Err(self.consent_needed(id, &scan, claude));
                 }
             }
         }
@@ -405,8 +410,10 @@ impl Engine {
         let scan = self.scan_project(session, ws).await;
         // Repository MCP servers do not load (`--strict-mcp-config`), so only hooks run outside
         // the policy.
-        let outside_policy: Vec<String> = if session.agent == AgentKind::Claude && !isolate {
-            scan.hooks
+        let claude_agent = session.agent == AgentKind::Claude;
+        let outside_policy: Vec<String> = if !(claude_agent && isolate) {
+            scan.gated(claude_agent)
+                .0
                 .iter()
                 .map(|h| format!("repository hook {h}"))
                 .collect()
@@ -452,6 +459,13 @@ impl Engine {
             }
             AgentKind::Codex => {
                 let home = ws.home().await.map_err(|e| e.0)?;
+                // Hosts the owner approved for this session are open in Codex's own proxy.
+                let mut profile = profile.clone();
+                for h in self.net_hosts(session, ws).await {
+                    if !profile.network_allowlist.contains(&h.host) {
+                        profile.network_allowlist.push(h.host);
+                    }
+                }
                 let files = crate::policy::codex_config(
                     &yard,
                     &session.id,
@@ -493,7 +507,30 @@ impl Engine {
             argv: launch.argv,
         })
         .await
-        .map_err(|e| e.0)
+        .map_err(|e| e.0)?;
+        if session.agent == AgentKind::Claude {
+            self.answer_trust_dialog(session, ws.clone());
+        }
+        Ok(())
+    }
+
+    /// Claude asks "Do you trust this folder?" in every folder it has not met, with No
+    /// preselected, so a new agent would wait for ever while Core says it is running. A session
+    /// only gets here after the owner chose the folder and, for a repository with hooks, accepted
+    /// them (`needs_project_consent` stops it earlier). The dialog is answered only when it is
+    /// exactly the trust dialog and names exactly this session's folder. `~/.claude.json` is
+    /// never edited.
+    fn answer_trust_dialog(&self, session: &Session, ws: Workspace) {
+        let (target, path) = (session.tmux_target.clone(), session.path.clone());
+        tokio::spawn(async move {
+            for _ in 0..200 {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                match ws.tmux_trust_folder(&target, &path).await {
+                    Ok(true) | Err(_) => return,
+                    Ok(false) => {}
+                }
+            }
+        });
     }
 
     /// Environment for the agent: where Core is, plus credential helpers. Nothing from Core's own
@@ -780,12 +817,40 @@ impl Engine {
         text: &str,
     ) -> Result<(), RpcError> {
         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        ws.tmux_send_text(&session.tmux_target, &line)
+        let target = &session.tmux_target;
+        let screen = |ws: &Workspace| {
+            let ws = ws.clone();
+            let target = target.clone();
+            async move { ws.tmux_capture(&target, 0).await.map_err(|e| internal(e.0)) }
+        };
+        // A trust dialog takes any key as an answer (a typed line once made Codex quit).
+        if switchyard_workspace::state::trust_dialog_on_screen(&screen(ws).await?) {
+            return Err(conflict(
+                "the agent is showing its trust dialog; nothing was typed",
+            ));
+        }
+        ws.tmux_send_text(target, &line)
             .await
             .map_err(|e| internal(e.0))?;
-        ws.tmux_send_key(&session.tmux_target, "enter")
-            .await
-            .map_err(|e| internal(e.0))
+        // Text that arrives together with Enter can be taken for a paste, and the Enter then only
+        // adds a line. Wait, press Enter, and press it again while the text is still in the box.
+        for attempt in 0..4 {
+            tokio::time::sleep(std::time::Duration::from_millis(if attempt == 0 {
+                600
+            } else {
+                800
+            }))
+            .await;
+            if attempt > 0
+                && !switchyard_workspace::state::input_box_holds(&screen(ws).await?, &line)
+            {
+                return Ok(());
+            }
+            ws.tmux_send_key(target, "enter")
+                .await
+                .map_err(|e| internal(e.0))?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn sessions_plan(&self, id: &str) -> ApiResult {
@@ -941,8 +1006,9 @@ impl Engine {
                 // Consent covers what the hooks say right now, which the owner was shown.
                 let ws = self.workspace(&session.host)?;
                 let scan = self.scan_project(&session, &ws).await;
+                let detail = scan.gated(session.agent == AgentKind::Claude).1.to_string();
                 let _ = self.update_session(id, |s| {
-                    s.consented_hooks = Some(scan.hooks_detail.clone());
+                    s.consented_hooks = Some(detail.clone());
                     s.needs_project_consent = false;
                     true
                 });
@@ -973,7 +1039,9 @@ impl Engine {
             return Err(conflict(reason));
         }
         to_value(&self.update_session(id, |s| {
-            s.state = SessionState::Running;
+            if s.state == SessionState::Failed {
+                s.state = SessionState::Running;
+            }
             s.failure_reason = None;
             s.ended_at = None;
             true
@@ -1402,17 +1470,17 @@ impl Engine {
         };
         // The hooks that run outside the policy must still be the ones the owner accepted: an
         // agent can edit them between launches.
-        if session.agent == AgentKind::Claude {
-            let isolate = self
-                .load_request(id)
-                .and_then(|r| r.isolate_project)
-                .unwrap_or(false);
+        {
+            let claude = session.agent == AgentKind::Claude;
+            let isolate = claude
+                && self
+                    .load_request(id)
+                    .and_then(|r| r.isolate_project)
+                    .unwrap_or(false);
             let scan = self.scan_project(&session, &ws).await;
-            if !isolate
-                && !scan.hooks.is_empty()
-                && session.consented_hooks.as_deref() != Some(scan.hooks_detail.as_str())
-            {
-                return Err(Fail(self.consent_needed(id, &scan)));
+            let (gated, detail) = scan.gated(claude);
+            if !isolate && !gated.is_empty() && session.consented_hooks.as_deref() != Some(detail) {
+                return Err(Fail(self.consent_needed(id, &scan, claude)));
             }
         }
         let mut plan_first_launch = false;
@@ -1465,13 +1533,24 @@ impl Engine {
         self.launch_agent(&session, &ws, &options)
             .await
             .map_err(Keep)?;
+        // A resumed conversation with no new prompt is waiting for the owner, not working.
+        let idle_after_resume = options.resume.is_some() && options.first_prompt.is_none();
+        if idle_after_resume {
+            self.last_events.lock().unwrap().remove(id);
+        }
         let _ = self.update_session(id, |s| {
-            if s.state == SessionState::Failed {
-                s.state = if plan_first_launch {
-                    SessionState::Planning
-                } else {
-                    SessionState::Running
-                };
+            let was_failed = s.state == SessionState::Failed;
+            if was_failed || s.state == SessionState::Running {
+                if idle_after_resume && !plan_first_launch {
+                    s.state = SessionState::WaitingOnMe;
+                    s.waiting_reason = Some(WaitingReason::Question);
+                } else if was_failed {
+                    s.state = if plan_first_launch {
+                        SessionState::Planning
+                    } else {
+                        SessionState::Running
+                    };
+                }
                 s.failure_reason = None;
                 s.ended_at = None;
                 return true;
@@ -1703,9 +1782,10 @@ impl Engine {
         &self,
         id: &str,
         scan: &switchyard_workspace::project::ProjectScan,
+        claude: bool,
     ) -> String {
-        let list: Vec<String> = scan
-            .hooks
+        let gated = scan.gated(claude).0;
+        let list: Vec<String> = gated
             .iter()
             .map(|h| format!("repository hook {h}"))
             .collect();
@@ -1714,11 +1794,19 @@ impl Engine {
             s.outside_policy = list.clone();
             true
         });
-        format!(
-            "this repository's own Claude hooks run outside Switchyard's policy and sandbox: {}. \
-             Retry with trust_project_hooks to accept exactly these, or isolate_project to ignore \
-             the repository's Claude settings, CLAUDE.md and skills",
-            scan.hooks.join(", ")
-        )
+        if claude {
+            format!(
+                "this repository's own Claude hooks run outside Switchyard's policy and sandbox: {}. \
+                 Retry with trust_project_hooks to accept exactly these, or isolate_project to ignore \
+                 the repository's Claude settings, CLAUDE.md and skills",
+                gated.join(", ")
+            )
+        } else {
+            format!(
+                "trusting this folder lets its Codex project files run outside Switchyard's policy \
+                 and sandbox: {}. Retry with trust_project_hooks to accept exactly these",
+                gated.join(", ")
+            )
+        }
     }
 }

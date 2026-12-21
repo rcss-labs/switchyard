@@ -80,7 +80,7 @@ pub fn evaluate(
     let items = p::classify(check, &ctx);
     let detail = items
         .iter()
-        .find(|c| verdict.reason == format!("{:?}: {}", c.capability, c.detail))
+        .find(|c| verdict.reason == format!("{}: {}", c.capability.label(), c.detail))
         .or_else(|| {
             items
                 .iter()

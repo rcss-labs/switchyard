@@ -1524,6 +1524,24 @@ fn claude_sandbox_can_be_switched_off_with_one_parameter() {
 }
 
 #[test]
+fn codex_config_trusts_exactly_the_session_folder() {
+    let launch = codex_config(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        Path::new("/Users/u"),
+        &sandbox_paths(SandboxPlatform::MacOs),
+    );
+    let toml = &launch.config_toml;
+    assert!(
+        toml.contains("[projects.\"/w/ws\"]\ntrust_level = \"trusted\""),
+        "{toml}"
+    );
+    assert_eq!(toml.matches("trust_level").count(), 1, "{toml}");
+}
+
+#[test]
 fn codex_config_reaches_the_same_bar() {
     let launch = codex_config(
         "/usr/local/bin/yard",
