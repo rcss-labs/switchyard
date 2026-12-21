@@ -113,7 +113,7 @@ pub fn evaluate(
     HookVerdict {
         mode: modes[best],
         capability: item.capability,
-        reason: format!("{:?}: {}", item.capability, item.detail),
+        reason: format!("{}: {}", item.capability.label(), item.detail),
         approval_id: None,
         also,
     }

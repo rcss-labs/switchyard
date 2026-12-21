@@ -52,6 +52,15 @@ impl Engine {
                     let _ = self.store.set_usage_total(&s.id, day, &usage);
                 }
             }
+            // The session carries its total over all days; observers hear when it changes.
+            if let Ok(total) = self.store.usage_for_session(&s.id) {
+                if total != s.usage {
+                    let _ = self.update_session(&s.id, |x| {
+                        x.usage = total.clone();
+                        true
+                    });
+                }
+            }
         }
     }
 

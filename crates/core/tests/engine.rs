@@ -1070,6 +1070,16 @@ async fn usage_summary_reports_unpriced_models_per_session() {
         json!(["mystery-model-9"])
     );
     assert_eq!(summary["by_session"][id]["estimated_cost_usd"], 0.0);
+    // The session itself carries its usage, in get and in list.
+    assert_eq!(rig.session(id).await["usage"]["input_tokens"], 12);
+    let listed = rig.ok(101, "sessions.list", Value::Null).await;
+    let mine = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == id)
+        .unwrap();
+    assert_eq!(mine["usage"]["output_tokens"], 3);
 }
 
 #[tokio::test]
@@ -2245,4 +2255,19 @@ async fn typing_while_asked_does_not_settle_the_approval_until_the_dialog_is_gon
         .find(|a| a["id"] == second)
         .unwrap();
     assert_eq!(decided["decision"], "deny", "{decided}");
+}
+
+#[tokio::test]
+async fn hook_reasons_use_the_readable_capability_names_of_the_apps() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let v = rig
+        .hook(&id, "Bash", json!({"command": "curl https://example.com"}))
+        .await;
+    let reason = v["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("Network outside allowlist: curl"),
+        "{reason}"
+    );
 }
