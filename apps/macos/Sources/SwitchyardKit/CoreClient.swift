@@ -1,0 +1,225 @@
+import Foundation
+
+public enum CoreError: Error, Equatable, Sendable, LocalizedError {
+    case notConnected
+    case connectFailed(String)
+    case timeout
+    case rpc(code: Int, message: String)
+    case decoding(String)
+    case cancelledByUser
+
+    public static let notFoundCode = -32001
+    public static let adminRequiredCode = -32002
+    public static let policyDeniedCode = -32003
+    public static let credentialsUnavailableCode = -32004
+    public static let conflictCode = -32005
+
+    public var isAdminRequired: Bool { if case .rpc(let c, _) = self { return c == Self.adminRequiredCode }; return false }
+    public var isConflict: Bool { if case .rpc(let c, _) = self { return c == Self.conflictCode }; return false }
+
+    public var errorDescription: String? {
+        switch self {
+        case .notConnected: return "Switchyard Core is not connected."
+        case .connectFailed(let m): return "Cannot reach Switchyard Core: \(m)"
+        case .timeout: return "Switchyard Core did not answer in time."
+        case .rpc(let code, let message):
+            switch code {
+            case Self.adminRequiredCode: return "Admin unlock required. \(message)"
+            case Self.conflictCode: return "Already decided. \(message)"
+            case Self.policyDeniedCode: return "Blocked by policy. \(message)"
+            case Self.credentialsUnavailableCode: return "Credentials unavailable. \(message)"
+            default: return message
+            }
+        case .decoding(let m): return "Unexpected reply from Core: \(m)"
+        case .cancelledByUser: return "Cancelled."
+        }
+    }
+}
+
+public enum ConnectionState: Equatable, Sendable {
+    case connecting
+    case connected
+    case disconnected(String)
+}
+
+public struct Empty: Codable, Sendable, Equatable { public init() {} }
+
+public struct ReconnectPolicy: Sendable {
+    public var initialDelay: Duration
+    public var maxDelay: Duration
+    public var requestTimeout: Duration
+    public init(initialDelay: Duration = .milliseconds(500), maxDelay: Duration = .seconds(10), requestTimeout: Duration = .seconds(30)) {
+        self.initialDelay = initialDelay; self.maxDelay = maxDelay; self.requestTimeout = requestTimeout
+    }
+}
+
+/// JSON-RPC 2.0 client for Switchyard Core. Connects, subscribes to events, and reconnects
+/// with backoff. After every (re)connect the state stream reports `.connected` and the owner
+/// is expected to re-list, since missed events are not replayed.
+public actor CoreClient {
+    public nonisolated let states: AsyncStream<ConnectionState>
+    public nonisolated let events: AsyncStream<Event>
+    private nonisolated let stateContinuation: AsyncStream<ConnectionState>.Continuation
+    private nonisolated let eventContinuation: AsyncStream<Event>.Continuation
+
+    public nonisolated let socketPath: String
+    private let policy: ReconnectPolicy
+    private var connection: SocketConnection?
+    private var ready = false
+    private var nextId: UInt64 = 1
+    private var pending: [UInt64: CheckedContinuation<Data, Error>] = [:]
+    private var runner: Task<Void, Never>?
+    private(set) public var state: ConnectionState = .connecting
+
+    public init(socketPath: String, policy: ReconnectPolicy = ReconnectPolicy()) {
+        self.socketPath = socketPath
+        self.policy = policy
+        (states, stateContinuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
+        (events, eventContinuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
+    }
+
+    /// Default socket path from docs/api.md.
+    public static func defaultSocketPath(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        if let p = environment["SWITCHYARD_SOCKET"], !p.isEmpty { return p }
+        return NSString(string: "~/Library/Application Support/Switchyard/core.sock").expandingTildeInPath
+    }
+
+    public func start() {
+        guard runner == nil else { return }
+        runner = Task { [weak self] in await self?.run() }
+    }
+
+    public func stop() {
+        runner?.cancel()
+        runner = nil
+        connection?.close()
+        failAll(CoreError.notConnected)
+        stateContinuation.finish()
+        eventContinuation.finish()
+    }
+
+    /// Drops the current connection (if any) and retries immediately.
+    public func reconnectNow() {
+        connection?.close()
+    }
+
+    private func setState(_ s: ConnectionState) {
+        state = s
+        stateContinuation.yield(s)
+    }
+
+    private func run() async {
+        var delay = policy.initialDelay
+        while !Task.isCancelled {
+            setState(.connecting)
+            var reason = "Core is not running"
+            do {
+                let conn = try SocketConnection.connect(path: socketPath)
+                connection = conn
+                let reader = Task { [weak self] in
+                    for await line in conn.lines { await self?.handle(line: line) }
+                }
+                do {
+                    _ = try await rawCall("events.subscribe", params: nil) as Empty
+                    ready = true
+                    delay = policy.initialDelay
+                    setState(.connected)
+                    await reader.value
+                    reason = "Connection to Core closed"
+                } catch {
+                    conn.close()
+                    reason = error.localizedDescription
+                    await reader.value
+                }
+                ready = false
+                connection = nil
+                failAll(CoreError.notConnected)
+            } catch let error as CoreError {
+                if case .connectFailed(let m) = error { reason = m }
+            } catch {
+                reason = error.localizedDescription
+            }
+            if Task.isCancelled { break }
+            setState(.disconnected(reason))
+            try? await Task.sleep(for: delay)
+            delay = min(delay * 2, policy.maxDelay)
+        }
+    }
+
+    // MARK: Calls
+
+    public func call<R: Decodable & Sendable>(_ method: String, params: JSONValue? = nil) async throws -> R {
+        guard ready else { throw CoreError.notConnected }
+        return try await rawCall(method, params: params)
+    }
+
+    public func call(_ method: String, params: JSONValue? = nil) async throws {
+        let _: Empty = try await call(method, params: params)
+    }
+
+    private struct RequestEnvelope: Encodable {
+        let jsonrpc = "2.0"
+        let id: UInt64
+        let method: String
+        let params: JSONValue?
+    }
+    private struct ErrorBody: Decodable { let code: Int; let message: String }
+    private struct ResponseEnvelope<R: Decodable>: Decodable {
+        let result: R?
+        let error: ErrorBody?
+    }
+    private struct Peek: Decodable { let id: UInt64?; let method: String? }
+    private struct EventEnvelope: Decodable { let params: Event }
+
+    private func rawCall<R: Decodable & Sendable>(_ method: String, params: JSONValue?) async throws -> R {
+        guard let conn = connection else { throw CoreError.notConnected }
+        let id = nextId
+        nextId += 1
+        let frame = try CoreJSON.encoder.encode(RequestEnvelope(id: id, method: method, params: params))
+        let timeout = policy.requestTimeout
+        let timer = Task { [weak self] in
+            try await Task.sleep(for: timeout)
+            await self?.fail(id: id, CoreError.timeout)
+        }
+        defer { timer.cancel() }
+        let data: Data = try await withCheckedThrowingContinuation { cont in
+            pending[id] = cont
+            do { try conn.send(frame) } catch {
+                pending[id] = nil
+                cont.resume(throwing: error)
+            }
+        }
+        do {
+            let envelope = try CoreJSON.decoder.decode(ResponseEnvelope<R>.self, from: data)
+            if let e = envelope.error { throw CoreError.rpc(code: e.code, message: e.message) }
+            if let result = envelope.result { return result }
+            if R.self == Empty.self { return Empty() as! R }
+            throw CoreError.decoding("missing result for \(method)")
+        } catch let e as CoreError {
+            throw e
+        } catch {
+            throw CoreError.decoding("\(method): \(error)")
+        }
+    }
+
+    private func fail(id: UInt64, _ error: Error) {
+        pending.removeValue(forKey: id)?.resume(throwing: error)
+    }
+
+    private func failAll(_ error: Error) {
+        let all = pending
+        pending = [:]
+        for (_, c) in all { c.resume(throwing: error) }
+    }
+
+    private func handle(line: Data) {
+        guard let peek = try? CoreJSON.decoder.decode(Peek.self, from: line) else { return }
+        if let id = peek.id, peek.method == nil {
+            pending.removeValue(forKey: id)?.resume(returning: line)
+        } else if peek.method == "event" {
+            if let env = try? CoreJSON.decoder.decode(EventEnvelope.self, from: line) {
+                eventContinuation.yield(env.params)
+            }
+        }
+    }
+}

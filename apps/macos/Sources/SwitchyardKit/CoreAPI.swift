@@ -1,0 +1,139 @@
+import Foundation
+
+public struct Markdown: Codable, Sendable, Equatable { public var markdown: String? }
+public struct DiffResult: Codable, Sendable, Equatable { public var base: String; public var patch: String }
+public struct FinishResult: Codable, Sendable, Equatable {
+    public var session: Session
+    public var warnings: [String]
+    public init(session: Session, warnings: [String]) { self.session = session; self.warnings = warnings }
+}
+public struct AdminGrant: Codable, Sendable, Equatable {
+    public var adminToken: String
+    public var expiresAt: Date
+    enum CodingKeys: String, CodingKey { case adminToken = "admin_token", expiresAt = "expires_at" }
+}
+public struct InboxRefreshResult: Codable, Sendable, Equatable { public var errors: [String] }
+public struct UsageSummary: Codable, Sendable, Equatable {
+    public var total: TokenUsage
+    public var bySession: [String: TokenUsage]
+    enum CodingKeys: String, CodingKey { case total, bySession = "by_session" }
+    public init(total: TokenUsage = .init(), bySession: [String: TokenUsage] = [:]) { self.total = total; self.bySession = bySession }
+}
+struct PathResult: Codable { var path: String }
+struct VersionResult: Codable { var version: String }
+
+extension JSONValue {
+    /// Encodes any Codable model into the generic JSON tree.
+    public init<T: Encodable>(encoding value: T) throws {
+        let data = try CoreJSON.encoder.encode(value)
+        self = try CoreJSON.decoder.decode(JSONValue.self, from: data)
+    }
+}
+
+/// Typed wrappers for every method in docs/api.md that the app uses.
+extension CoreClient {
+    private func idParams(_ id: String, _ extra: [String: JSONValue] = [:]) -> JSONValue {
+        var o = extra
+        o["id"] = .string(id)
+        return .object(o)
+    }
+
+    public func ping() async throws -> String { (try await call("system.ping") as VersionResult).version }
+    public func adminUnlock() async throws -> AdminGrant { try await call("admin.unlock") }
+
+    public func listSessions() async throws -> [Session] { try await call("sessions.list") }
+    public func getSession(_ id: String) async throws -> Session { try await call("sessions.get", params: idParams(id)) }
+    public func createSession(_ request: CreateSession) async throws -> Session {
+        try await call("sessions.create", params: try JSONValue(encoding: request))
+    }
+    public func attachCommand(_ id: String) async throws -> [String] {
+        struct R: Codable { var argv: [String] }
+        return (try await call("sessions.attach_command", params: idParams(id)) as R).argv
+    }
+    public func approvePlan(_ id: String) async throws -> Session { try await call("sessions.approve_plan", params: idParams(id)) }
+    public func requestPlanChanges(_ id: String, note: String) async throws -> Session {
+        try await call("sessions.request_plan_changes", params: idParams(id, ["note": .string(note)]))
+    }
+    public func retrySession(_ id: String) async throws -> Session { try await call("sessions.retry", params: idParams(id)) }
+    public func finishSession(_ id: String, steps: FinishSteps?) async throws -> FinishResult {
+        var extra: [String: JSONValue] = [:]
+        if let steps { extra["steps"] = try JSONValue(encoding: steps) }
+        return try await call("sessions.finish", params: idParams(id, extra))
+    }
+    public func graduateSession(_ id: String, destination: String?) async throws -> Session {
+        var extra: [String: JSONValue] = [:]
+        if let destination, !destination.isEmpty { extra["destination"] = .string(destination) }
+        return try await call("sessions.graduate", params: idParams(id, extra))
+    }
+    public func discardSession(_ id: String) async throws { try await call("sessions.discard", params: idParams(id)) }
+    public func linkSource(_ id: String, sourceItemId: String) async throws -> Session {
+        try await call("sessions.link_source", params: idParams(id, ["source_item_id": .string(sourceItemId)]))
+    }
+    public func setOverrides(_ id: String, overrides: CapabilityMap<RuleMode>) async throws -> Session {
+        try await call("sessions.set_overrides", params: idParams(id, ["overrides": try JSONValue(encoding: overrides)]))
+    }
+    public func brief(_ id: String) async throws -> String? { (try await call("sessions.brief", params: idParams(id)) as Markdown).markdown }
+    public func plan(_ id: String) async throws -> String? { (try await call("sessions.plan", params: idParams(id)) as Markdown).markdown }
+    public func diff(_ id: String) async throws -> DiffResult { try await call("sessions.diff", params: idParams(id)) }
+    public func rules(_ id: String) async throws -> [RuleFile] { try await call("sessions.rules", params: idParams(id)) }
+
+    public func listApprovals(sessionId: String? = nil, pendingOnly: Bool = false) async throws -> [Approval] {
+        var o: [String: JSONValue] = ["pending_only": .bool(pendingOnly)]
+        if let sessionId { o["session_id"] = .string(sessionId) }
+        return try await call("approvals.list", params: .object(o))
+    }
+    public func decide(_ request: DecideApproval) async throws -> Approval {
+        try await call("approvals.decide", params: try JSONValue(encoding: request))
+    }
+
+    public func listInbox(includeDismissed: Bool = false) async throws -> [SourceItem] {
+        try await call("inbox.list", params: ["include_dismissed": .bool(includeDismissed)])
+    }
+    public func refreshInbox() async throws -> [String] { (try await call("inbox.refresh") as InboxRefreshResult).errors }
+    public func markSeen(_ id: String) async throws -> SourceItem { try await call("inbox.mark_seen", params: idParams(id)) }
+    public func dismissItem(_ id: String) async throws -> SourceItem { try await call("inbox.dismiss", params: idParams(id)) }
+
+    public func listPolicies() async throws -> [PolicyProfile] { try await call("policies.list") }
+    public func savePolicy(_ profile: PolicyProfile, adminToken: String) async throws -> PolicyProfile {
+        try await call("policies.save", params: ["profile": try JSONValue(encoding: profile), "admin_token": .string(adminToken)])
+    }
+    public func deletePolicy(_ name: String, adminToken: String) async throws {
+        try await call("policies.delete", params: ["name": .string(name), "admin_token": .string(adminToken)])
+    }
+
+    public func getSettings() async throws -> CoreSettings { try await call("settings.get") }
+    public func saveSettings(_ settings: CoreSettings, adminToken: String) async throws -> CoreSettings {
+        try await call("settings.save", params: ["settings": try JSONValue(encoding: settings), "admin_token": .string(adminToken)])
+    }
+
+    public func listCredentials() async throws -> [CredentialBinding] { try await call("credentials.list") }
+    public func saveCredential(_ binding: CredentialBinding, adminToken: String) async throws -> CredentialBinding {
+        try await call("credentials.save", params: ["binding": try JSONValue(encoding: binding), "admin_token": .string(adminToken)])
+    }
+    public func deleteCredential(_ name: String, adminToken: String) async throws {
+        try await call("credentials.delete", params: ["name": .string(name), "admin_token": .string(adminToken)])
+    }
+
+    public func listHosts() async throws -> [AgentHost] { try await call("hosts.list") }
+    public func addHost(name: String, sshTarget: String, adminToken: String) async throws -> AgentHost {
+        try await call("hosts.add", params: ["name": .string(name), "ssh_target": .string(sshTarget), "admin_token": .string(adminToken)])
+    }
+    public func removeHost(_ name: String, adminToken: String) async throws {
+        try await call("hosts.remove", params: ["name": .string(name), "admin_token": .string(adminToken)])
+    }
+
+    public func listRepos() async throws -> [RepoConfig] { try await call("repos.list") }
+    public func saveRepo(_ repo: RepoConfig) async throws -> RepoConfig {
+        try await call("repos.save", params: ["repo": try JSONValue(encoding: repo)])
+    }
+
+    public func listNotes(sessionId: String) async throws -> [Note] {
+        try await call("notes.list", params: ["session_id": .string(sessionId)])
+    }
+    public func exportNotes(sessionId: String) async throws -> String {
+        (try await call("notes.export", params: ["session_id": .string(sessionId)]) as PathResult).path
+    }
+    public func usageSummary(day: String? = nil) async throws -> UsageSummary {
+        try await call("usage.summary", params: day.map { ["day": .string($0)] })
+    }
+}

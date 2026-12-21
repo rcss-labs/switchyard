@@ -1,0 +1,77 @@
+import Foundation
+import SwitchyardKit
+
+public let balancedProfile: PolicyProfile = {
+    func r(_ m: RuleMode, _ a: Bool = true) -> CapabilityRule { CapabilityRule(mode: m, approvable: a) }
+    let rules: [Capability: CapabilityRule] = [
+        .workspaceFiles: r(.allow), .localCommands: r(.allow), .filesOutsideWorkspace: r(.ask),
+        .gitPushOwnBranch: r(.allow), .openDraftPr: r(.allow), .markPrReady: r(.ask),
+        .pushProtectedOrMerge: r(.block, false), .awsRead: r(.allow), .awsWriteNonprod: r(.ask),
+        .awsWriteProd: r(.block, false), .terraformPlan: r(.allow), .terraformApply: r(.block, false),
+        .useCredentialHelpers: r(.allow), .readRawSecrets: r(.block, false), .writeBackComments: r(.ask),
+        .networkOutsideAllowlist: r(.ask), .installSystemPackages: r(.ask),
+    ]
+    return PolicyProfile(name: "balanced", rules: CapabilityMap(rules), networkAllowlist: ["github.com", "registry.npmjs.org"],
+                         protectedBranches: ["main", "master"], prodAwsProfiles: ["prod-admin"], credentialBindings: ["aws-dev-readonly"])
+}()
+
+extension FakeCoreState {
+    /// Sample workspace used by the FakeCore executable, the screenshots and the tests.
+    public static func sample(now: Date = Date()) -> FakeCoreState {
+        func ago(_ m: Double) -> Date { now.addingTimeInterval(-m * 60) }
+        func usage(_ i: UInt64, _ o: UInt64, _ c: Double) -> TokenUsage {
+            var u = TokenUsage(); u.inputTokens = i; u.outputTokens = o; u.cacheReadTokens = i * 4; u.estimatedCostUsd = c; return u
+        }
+        let infra = "/Users/me/IdeaProjects/infra"
+        let sessions = [
+            Session(id: "s1", name: "DO-4631 Move dev Mongo to DocumentDB", sourceItemId: "i1", agent: .claude,
+                    workspaceKind: .worktree, path: "\(infra)-wt/DO-4631", repoPath: infra, branch: "DO-4631-dev-mongo-to-docdb",
+                    baseBranch: "main", tmuxTarget: "sy-s1", state: .waitingOnMe, waitingReason: .approval, createdAt: ago(95), usage: usage(182_000, 24_000, 3.42)),
+            Session(id: "s2", name: "DO-4702 Rotate Jenkins agent certificates", sourceItemId: "i2", agent: .codex,
+                    workspaceKind: .worktree, path: "\(infra)-wt/DO-4702", repoPath: infra, branch: "DO-4702-jenkins-agent-certs",
+                    baseBranch: "main", tmuxTarget: "sy-s2", state: .waitingOnMe, waitingReason: .planReady, createdAt: ago(30), usage: usage(40_000, 6_000, 0.61)),
+            Session(id: "s3", name: "PR 212 Review retry logic", sourceItemId: "i3", agent: .claude,
+                    workspaceKind: .worktree, path: "\(infra)-wt/pr-212", repoPath: infra, branch: "pr-212-retries",
+                    baseBranch: "main", tmuxTarget: "sy-s3", state: .running, createdAt: ago(12), usage: usage(61_000, 9_000, 1.05)),
+            Session(id: "s4", name: "Try out a Rust CLI idea", agent: .claude, workspaceKind: .scratch,
+                    path: "~/switchyard/scratch/s4", tmuxTarget: "sy-s4", state: .running, createdAt: ago(8), usage: usage(12_000, 3_000, 0.2)),
+            Session(id: "s5", name: "DO-4580 Tag untagged EBS volumes", sourceItemId: "i4", agent: .claude,
+                    workspaceKind: .worktree, path: "\(infra)-wt/DO-4580", repoPath: infra, branch: "DO-4580-ebs-tags",
+                    baseBranch: "main", tmuxTarget: "sy-s5", state: .review, prUrl: "https://github.com/acme/infra/pull/198", createdAt: ago(600), usage: usage(220_000, 30_000, 4.8)),
+            Session(id: "s6", name: "DO-4501 Upgrade EKS add-ons", sourceItemId: "i5", agent: .codex,
+                    workspaceKind: .worktree, path: "\(infra)-wt/DO-4501", repoPath: infra, branch: "DO-4501-eks-addons",
+                    baseBranch: "main", tmuxTarget: "sy-s6", state: .done, createdAt: ago(2000), endedAt: ago(1500), usage: usage(90_000, 12_000, 1.6)),
+            Session(id: "s7", name: "Fix flaky Terraform lint job", agent: .claude, workspaceKind: .folder,
+                    path: "/Users/me/IdeaProjects/ci-tools", tmuxTarget: "sy-s7", state: .failed, createdAt: ago(200), usage: usage(30_000, 2_000, 0.4)),
+        ]
+        let approvals = [
+            Approval(id: "a1", sessionId: "s1", capability: .awsWriteNonprod, detail: "aws docdb create-db-cluster --profile dev --region eu-west-1", requestedAt: ago(2)),
+            Approval(id: "a0", sessionId: "s1", capability: .filesOutsideWorkspace, detail: "Read /Users/me/.aws/config", requestedAt: ago(40),
+                     decision: .once, answeredFrom: .terminal, decidedAt: ago(39)),
+        ]
+        let inbox = [
+            SourceItem(id: "i1", source: .jira, externalId: "DO-4631", url: "https://acme.atlassian.net/browse/DO-4631", title: "Move dev Mongo to DocumentDB", body: "Dev uses a self-hosted Mongo on EC2. Replace it with DocumentDB.\n\nAcceptance: dev reads from DocumentDB; prod untouched.", status: "In Progress", seen: true, sessionId: "s1", updatedAt: ago(90)),
+            SourceItem(id: "i6", source: .jira, externalId: "DO-4755", url: "https://acme.atlassian.net/browse/DO-4755", title: "Add alarm for NAT gateway port exhaustion", body: "We were surprised by port exhaustion last week. Add a CloudWatch alarm.", status: "To Do", changes: ["status: Backlog to To Do"], updatedAt: ago(15)),
+            SourceItem(id: "i7", source: .github, externalId: "acme/infra#231", url: "https://github.com/acme/infra/pull/231", title: "Bump terraform-aws-eks to 20.x", body: "Review requested. Breaking change in the node group variables.", status: "Review requested", updatedAt: ago(45)),
+            SourceItem(id: "i3", source: .github, externalId: "acme/infra#212", url: "https://github.com/acme/infra/pull/212", title: "Review retry logic", body: "Adds retries to the intake poller.", status: "Open", seen: true, sessionId: "s3", updatedAt: ago(20)),
+            SourceItem(id: "i8", source: .slack, externalId: "C04/1734.221", url: "https://acme.slack.com/archives/C04/p1734221", title: "Can someone look at the staging cert expiry?", body: "Marked with :robot_face: by you in #platform.", status: "Saved", updatedAt: ago(120)),
+            SourceItem(id: "i9", source: .jira, externalId: "DO-4300", url: "https://acme.atlassian.net/browse/DO-4300", title: "Old: remove unused IAM users", body: "Cleanup.", status: "To Do", seen: true, dismissed: true, updatedAt: ago(3000)),
+        ]
+        let hosts = [
+            AgentHost(name: localHostName, sshTarget: "", daemonVersion: "0.1.0", status: .connected),
+            AgentHost(name: "buildbox", sshTarget: "ci@buildbox.internal", daemonVersion: "0.1.0", status: .connected),
+            AgentHost(name: "gpu-lab", sshTarget: "dev@gpu-lab.internal", daemonVersion: nil, status: .disconnected),
+        ]
+        let creds = [
+            CredentialBinding(name: "aws-dev-readonly", kind: .awsRole, reference: "arn:aws:iam::111111111111:role/agent-readonly", ttlSeconds: 900, awsSourceProfile: "admin", awsRegion: "eu-west-1"),
+            CredentialBinding(name: "github-agent", kind: .onePassword, reference: "op://Agents/github-agent/token", ttlSeconds: 3600, visibility: .helperOnly),
+        ]
+        let repos = [RepoConfig(path: infra, defaultBaseBranch: "main", defaultAgent: .claude, defaultPolicy: "balanced", worktreeRoot: "\(infra)-wt")]
+        var settings = CoreSettings()
+        settings.enabledSources = [.jira, .github, .slack]
+        settings.jiraBaseUrl = "https://acme.atlassian.net"
+        settings.jiraEmail = "me@acme.example"
+        return FakeCoreState(sessions: sessions, approvals: approvals, inbox: inbox, policies: [balancedProfile],
+                             credentials: creds, hosts: hosts, repos: repos, settings: settings)
+    }
+}
