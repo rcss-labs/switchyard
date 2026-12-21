@@ -328,9 +328,30 @@ impl Engine {
         };
         let private = self.private_dir(session, ws).await?;
         let mut codex_home_env = None;
+        let workspace_path = Path::new(&session.path);
+        let sandbox_paths = crate::policy::SandboxPaths::new(
+            self.cfg.data_dir.clone(),
+            self.cfg.socket_path.clone(),
+            std::path::PathBuf::from(&socket),
+        );
+        // a worktree commits into the main repository, which the sandbox must be told about
+        let sandbox_paths = match session.host == LOCAL_HOST {
+            true => match switchyard_policies::git_common_dir(workspace_path) {
+                Some(dir) => sandbox_paths.with_git_common_dir(dir),
+                None => sandbox_paths,
+            },
+            false => sandbox_paths,
+        };
         match session.agent {
             AgentKind::Claude => {
-                let settings = crate::policy::claude_settings(&yard, &session.id, &profile);
+                let settings = crate::policy::claude_settings(
+                    &yard,
+                    &session.id,
+                    &profile,
+                    workspace_path,
+                    &sandbox_paths,
+                    true,
+                );
                 let path = format!("{private}/claude-settings.json");
                 let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
                 ws.write_file(&path, &text, 0o600).await.map_err(|e| e.0)?;
@@ -344,6 +365,7 @@ impl Engine {
                     &profile,
                     Path::new(&session.path),
                     Path::new(&home),
+                    &sandbox_paths,
                 );
                 let codex_home = private.clone();
                 ws.write_file(

@@ -102,8 +102,18 @@ pub fn validate_overrides(
     p::validate_overrides(profile, overrides).map_err(|e| format!("{e:?}"))
 }
 
-pub fn claude_settings(yard: &str, session_id: &str, profile: &PolicyProfile) -> Value {
-    p::claude_settings(yard, session_id, Path::new(""), profile)
+pub use p::SandboxPaths;
+
+/// Claude Code's settings for one session. The OS sandbox is on unless `sandbox` is false.
+pub fn claude_settings(
+    yard: &str,
+    session_id: &str,
+    profile: &PolicyProfile,
+    workspace: &Path,
+    paths: &SandboxPaths,
+    sandbox: bool,
+) -> Value {
+    p::claude_settings(yard, session_id, workspace, profile, paths, sandbox)
 }
 
 pub struct CodexFiles {
@@ -118,8 +128,9 @@ pub fn codex_config(
     profile: &PolicyProfile,
     workspace: &Path,
     home: &Path,
+    paths: &SandboxPaths,
 ) -> CodexFiles {
-    let launch = p::codex_config(yard, session_id, workspace, profile, home);
+    let launch = p::codex_config(yard, session_id, workspace, profile, home, paths);
     CodexFiles {
         args: launch.args,
         config_toml: launch.config_toml,
