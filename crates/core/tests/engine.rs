@@ -1008,6 +1008,7 @@ async fn scratch_sessions_can_be_discarded_and_graduated() {
     let mut rig = rig().await;
     let a = rig.scratch(json!({})).await;
     let path = PathBuf::from(a["path"].as_str().unwrap());
+    assert!(rig.screen_has(&Rig::tmux_name(&a), "agent ready").await);
     rig.ok(80, "sessions.discard", json!({"id": a["id"]})).await;
     assert!(!path.exists());
     assert_eq!(
@@ -2359,7 +2360,15 @@ async fn trusting_a_folder_for_codex_needs_consent_when_it_carries_codex_project
 }
 
 fn codex_profile_text(s: &Value) -> String {
-    let env = Rig::file(s, "env.log");
+    // the agent writes env.log a moment after it starts
+    let mut env = Rig::file(s, "env.log");
+    for _ in 0..50 {
+        if env.contains("CODEX_HOME=") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        env = Rig::file(s, "env.log");
+    }
     let home = env
         .lines()
         .find_map(|l| l.strip_prefix("CODEX_HOME="))
@@ -2678,4 +2687,68 @@ async fn codex_plans_with_a_read_only_profile_until_the_plan_is_approved() {
     assert!(codex_profile_text(&s).contains("extends = \":workspace\""));
     assert!(rig.screen_has(&name, "(resumed").await);
     assert!(Rig::file_has(&s, "stdin.log", "plan is approved").await);
+}
+
+#[tokio::test]
+async fn a_spent_once_host_closes_only_when_the_agent_is_idle_and_nothing_typed_is_lost() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    let approval = rig.ask_bash(&id, "curl https://idle-once.example/x").await;
+    rig.show_prompt(&s, "curl https://idle-once.example/x")
+        .await;
+    rig.ok(
+        91,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    for _ in 0..100 {
+        if claude_domains(&s, &rig.cfg).contains(&"idle-once.example".to_string())
+            && Rig::file_has(&s, "stdin.log", "Retry the same call").await
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // use the call, then the owner starts typing a message without sending it
+    let retry = rig
+        .hook(
+            &id,
+            "Bash",
+            json!({"command": "curl https://idle-once.example/x"}),
+        )
+        .await;
+    assert_eq!(retry["mode"], "allow", "{retry}");
+    let dir = std::path::Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+    std::fs::write(dir.join("draw-prompt"), "").unwrap();
+    rig.tmux.send_text(&name, "ping").unwrap();
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    assert!(rig.screen_has(&name, "❯").await);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    rig.tmux.send_text(&name, "half a sentence").unwrap();
+    assert!(rig.screen_has(&name, "❯ half a sentence").await);
+    rig.ok(92, "hook.event", json!({"session_id": id, "event": "Stop"}))
+        .await;
+
+    // the hook has returned, but unsent text is never thrown away by a restart
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(rig.screen_has(&name, "❯ half a sentence").await);
+    assert!(claude_domains(&s, &rig.cfg).contains(&"idle-once.example".to_string()));
+
+    // the next turn ends with the box empty: the host closes then at the latest
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    rig.ok(93, "hook.event", json!({"session_id": id, "event": "Stop"}))
+        .await;
+    for _ in 0..150 {
+        if !claude_domains(&s, &rig.cfg).contains(&"idle-once.example".to_string()) {
+            assert!(rig.screen_has(&name, "(resumed").await);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the once host was never closed");
 }

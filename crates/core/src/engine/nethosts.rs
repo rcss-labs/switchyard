@@ -130,7 +130,19 @@ impl Engine {
         let _ = self.restart_with_resume(&session.id).await;
     }
 
-    /// After a turn ends: close `once` hosts whose approved call is no longer armed.
+    /// Closes spent hosts in the background, so the Stop hook is answered first.
+    pub(crate) fn close_spent_hosts_later(&self, session: &Session) {
+        if let Some(engine) = self.me.upgrade() {
+            let session = session.clone();
+            tokio::spawn(async move { engine.close_spent_hosts(&session).await });
+        }
+    }
+
+    /// After a turn ends: close `once` hosts whose approved call is no longer armed. The restart
+    /// kills the agent, so it waits until the Stop hook that triggered it has returned and the
+    /// agent sits idle at an empty input box. Text the owner typed and has not sent is never
+    /// thrown away: after the time limit the closing is left to the next turn's Stop, which asks
+    /// again (the host stays recorded as `once` until it is actually closed).
     pub(crate) async fn close_spent_hosts(&self, session: &Session) {
         let Ok(ws) = self.workspace(&session.host) else {
             return;
@@ -149,9 +161,54 @@ impl Engine {
             .filter(|h| !h.once || armed.contains(&h.host))
             .cloned()
             .collect();
-        if keep.len() != current.len() && self.save_net_hosts(session, &ws, &keep).await.is_ok() {
-            let _ = self.restart_with_resume(&session.id).await;
+        if keep.len() == current.len() {
+            return;
         }
+        if !self.closing.lock().unwrap().insert(session.id.clone()) {
+            return;
+        }
+        let waited = self.wait_until_idle(&ws, session).await;
+        let closed = waited && self.close_if_still_spent(session, &ws).await;
+        self.closing.lock().unwrap().remove(&session.id);
+        let _ = closed;
+    }
+
+    async fn close_if_still_spent(&self, session: &Session, ws: &Workspace) -> bool {
+        // Re-read: a new approval may have armed the host again while we waited.
+        let current = self.net_hosts(session, ws).await;
+        let armed: Vec<String> = self
+            .armed
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| a.session_id == session.id)
+            .filter_map(|a| host_of_detail(&a.detail))
+            .collect();
+        let keep: Vec<NetHost> = current
+            .iter()
+            .filter(|h| !h.once || armed.contains(&h.host))
+            .cloned()
+            .collect();
+        if keep.len() == current.len() || self.save_net_hosts(session, ws, &keep).await.is_err() {
+            return false;
+        }
+        self.restart_with_resume(&session.id).await
+    }
+
+    /// Waits (up to a minute) for the Stop hook to have returned and the agent to be idle at an
+    /// empty input box. False when it never got there.
+    async fn wait_until_idle(&self, ws: &Workspace, session: &Session) -> bool {
+        // The hook that triggered this is still being answered: let it return first.
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        for _ in 0..120 {
+            if let Ok(screen) = ws.tmux_capture(&session.tmux_target, 0).await {
+                if switchyard_workspace::state::agent_idle_at_empty_box(&screen) {
+                    return true;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        false
     }
 
     /// Restarts the agent with its conversation so a changed profile takes effect, then waits for

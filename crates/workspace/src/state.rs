@@ -304,6 +304,33 @@ pub fn input_box_holds(screen: &str, text: &str) -> bool {
         .is_some_and(|l| l.contains(probe.as_str()))
 }
 
+/// What the owner has typed into the input box and not sent (empty when nothing; the agents'
+/// suggestion placeholders count as nothing). None when no input box is on screen.
+pub fn input_box_text(screen: &str) -> Option<String> {
+    let line = screen
+        .lines()
+        .map(|l| l.trim_matches(|c: char| c.is_whitespace() || BOX_CHARS.contains(&c)))
+        .rfind(|l| l.starts_with(CURSOR_CHARS) && parse_option(l).is_none())?;
+    let text = line
+        .trim_start_matches(|c: char| CURSOR_CHARS.contains(&c))
+        .trim();
+    // Both agents show a suggestion like `Try "fix lint errors"` in an untouched box.
+    if text.starts_with("Try \"") {
+        return Some(String::new());
+    }
+    Some(text.to_string())
+}
+
+/// Is the agent idle at an empty input box: nothing running, no hook still running, nothing typed?
+pub fn agent_idle_at_empty_box(screen: &str) -> bool {
+    let lower = screen.to_lowercase();
+    input_box_ready(screen)
+        && !lower.contains("esc to interrupt")
+        && !lower.contains("running stop hook")
+        && !lower.contains("running hook")
+        && input_box_text(screen).is_some_and(|t| t.is_empty())
+}
+
 /// Is the agent's input box on screen (a line starting with a cursor mark) and no trust dialog?
 pub fn input_box_ready(screen: &str) -> bool {
     !trust_dialog_on_screen(screen)
@@ -441,6 +468,23 @@ pub fn infer_state(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unsent_text_in_the_input_box_is_seen_and_placeholders_are_not() {
+        let empty = "done\n\n────\n❯ \n────\n";
+        assert_eq!(input_box_text(empty).as_deref(), Some(""));
+        assert!(agent_idle_at_empty_box(empty));
+        let typed = "done\n────\n❯ half a sentence\n────\n";
+        assert_eq!(input_box_text(typed).as_deref(), Some("half a sentence"));
+        assert!(!agent_idle_at_empty_box(typed));
+        let hint = "────\n❯ Try \"fix lint errors\"\n────\n";
+        assert!(agent_idle_at_empty_box(hint));
+        let hooking = "Running Stop hook...\n────\n❯ \n────\n";
+        assert!(!agent_idle_at_empty_box(hooking));
+        let busy = "working (esc to interrupt)\n────\n❯ \n────\n";
+        assert!(!agent_idle_at_empty_box(busy));
+        assert_eq!(input_box_text("no box here"), None);
+    }
+
     #[test]
     fn an_interrupted_claude_waits_for_the_owner() {
         use switchyard_proto::{SessionState, WaitingReason};

@@ -107,7 +107,10 @@ open(".switchyard/line.tmp", "w").write(buf)
   line="$(cat .switchyard/line.tmp)"
 }
 next_line() {
-  if [[ -n "$is_claude" ]]; then IFS= read -r line; else read_codex_line; fi
+  if [[ -n "$is_claude" ]]; then
+    # a test can ask for a live input box, so text typed and not sent shows after the cursor
+    [[ -f .switchyard/draw-prompt ]] && printf '\n❯ '
+    IFS= read -r line; else read_codex_line; fi
 }
 while next_line; do
   echo "$line" >> .switchyard/stdin.log

@@ -245,9 +245,9 @@ impl Engine {
             "Stop" if prompts_on_screen => {
                 self.resolve_pending(&session.id, ApprovalDecision::Deny);
                 // The turn is over: hosts opened for one call close again.
-                self.close_spent_hosts(&session).await;
+                self.close_spent_hosts_later(&session);
             }
-            "Stop" => self.close_spent_hosts(&session).await,
+            "Stop" => self.close_spent_hosts_later(&session),
             // Typing while a question is open queues the message and fires this event with the
             // dialog still up: only when the dialog is gone from the screen was it dismissed.
             "UserPromptSubmit" if prompts_on_screen => {
