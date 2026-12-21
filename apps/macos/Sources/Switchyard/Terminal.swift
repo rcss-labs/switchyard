@@ -27,7 +27,11 @@ final class AgentTerminal: NSObject, LocalProcessTerminalViewDelegate {
         launch()
     }
 
+    private var launchedAt = Date.distantPast
+    private var quickExits = 0
+
     func launch() {
+        launchedAt = Date()
         exited = false; exitCode = nil; failure = nil
         guard let yard = YardLocator.locate() else {
             failure = "The yard command was not found in the app bundle or on PATH."
@@ -41,6 +45,10 @@ final class AgentTerminal: NSObject, LocalProcessTerminalViewDelegate {
                           environment: environment.map { "\($0.key)=\($0.value)" }, execName: "yard")
     }
 
+    /// Attaches again if the attach command had ended, for example because it ran before Core had
+    /// started the agent's tmux session. A live terminal is left alone.
+    func relaunchIfDetached() { if exited { launch() } }
+
     func terminate() { if !exited && failure == nil { view.terminate() } }
 
     nonisolated func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
@@ -50,6 +58,15 @@ final class AgentTerminal: NSObject, LocalProcessTerminalViewDelegate {
         Task { @MainActor in
             self.exitCode = exitCode
             self.exited = true
+            // Core creates an agent before its tmux session exists, so an attach that fails at once
+            // is tried again a few times instead of leaving the owner on "Terminal detached".
+            if exitCode != 0, Date().timeIntervalSince(self.launchedAt) < 5, self.quickExits < 6 {
+                self.quickExits += 1
+                try? await Task.sleep(for: .seconds(1))
+                self.relaunchIfDetached()
+            } else if Date().timeIntervalSince(self.launchedAt) >= 5 {
+                self.quickExits = 0
+            }
         }
     }
     nonisolated func processFailedToStart(source: TerminalView, error: LocalProcessError) {

@@ -18,7 +18,7 @@ public let balancedProfile: PolicyProfile = {
 
 extension FakeCoreState {
     /// Sample workspace used by the FakeCore executable, the screenshots and the tests.
-    public static func sample(now: Date = Date(), connectors: Bool = true, extensions: Bool = true) -> FakeCoreState {
+    public static func sample(now: Date = Date(), connectors: Bool = true, extensions: Bool = true, knownGaps: Bool = true) -> FakeCoreState {
         func ago(_ m: Double) -> Date { now.addingTimeInterval(-m * 60) }
         func usage(_ i: UInt64, _ o: UInt64, _ c: Double) -> TokenUsage {
             var u = TokenUsage(); u.inputTokens = i; u.outputTokens = o; u.cacheReadTokens = i * 4; u.estimatedCostUsd = c; return u
@@ -27,7 +27,8 @@ extension FakeCoreState {
         let sessions = [
             Session(id: "s1", name: "DO-4631 Move dev Mongo to DocumentDB", sourceItemId: "i1", agent: .claude,
                     workspaceKind: .worktree, path: "\(infra)-wt/DO-4631", repoPath: infra, branch: "DO-4631-dev-mongo-to-docdb",
-                    baseBranch: "main", tmuxTarget: "sy-s1", state: .waitingOnMe, waitingReason: .approval, createdAt: ago(95), usage: usage(182_000, 24_000, 3.42)),
+                    baseBranch: "main", tmuxTarget: "sy-s1", state: .waitingOnMe, waitingReason: .approval, createdAt: ago(95), usage: usage(182_000, 24_000, 3.42),
+                    knownGaps: FakeCoreState.knownGaps(agent: "claude"), outsidePolicy: ["Hook PostToolUse: terraform fmt"], usesLfs: true),
             Session(id: "s2", name: "DO-4702 Rotate Jenkins agent certificates", sourceItemId: "i2", agent: .codex,
                     workspaceKind: .worktree, path: "\(infra)-wt/DO-4702", repoPath: infra, branch: "DO-4702-jenkins-agent-certs",
                     baseBranch: "main", tmuxTarget: "sy-s2", state: .waitingOnMe, waitingReason: .planReady, createdAt: ago(30), usage: usage(40_000, 6_000, 0.61)),
@@ -43,7 +44,13 @@ extension FakeCoreState {
                     workspaceKind: .worktree, path: "\(infra)-wt/DO-4501", repoPath: infra, branch: "DO-4501-eks-addons",
                     baseBranch: "main", tmuxTarget: "sy-s6", state: .done, createdAt: ago(2000), endedAt: ago(1500), usage: usage(90_000, 12_000, 1.6)),
             Session(id: "s7", name: "Fix flaky Terraform lint job", agent: .claude, workspaceKind: .folder,
-                    path: "/Users/me/IdeaProjects/ci-tools", tmuxTarget: "sy-s7", state: .failed, createdAt: ago(200), usage: usage(30_000, 2_000, 0.4)),
+                    path: "/Users/me/IdeaProjects/ci-tools", tmuxTarget: "sy-s7", state: .failed, createdAt: ago(200), usage: usage(30_000, 2_000, 0.4),
+                    failureReason: "The workspace could not be prepared: git worktree add failed because the branch ci-tools-lint-fix is already checked out in /Users/me/IdeaProjects/ci-tools-wt/lint-fix. Remove that worktree or choose another branch, then retry."),
+            Session(id: "s8", name: "Add release hooks to ci-tools", agent: .claude, workspaceKind: .worktree, path: "/Users/me/IdeaProjects/ci-tools-wt/release",
+                    repoPath: "/Users/me/IdeaProjects/ci-tools", branch: "release-hooks", baseBranch: "main", tmuxTarget: "sy-s8", state: .failed, createdAt: ago(10),
+                    failureReason: "This repository has Claude hooks and MCP servers that run outside the policy. Choose how to start.",
+                    outsidePolicy: ["Hook PreToolUse: ./scripts/audit.sh", "Hook SessionStart: make bootstrap", "MCP server: internal-search (npx internal-search-mcp)"],
+                    needsProjectConsent: true),
         ]
         let approvals = [
             Approval(id: "a1", sessionId: "s1", capability: .awsWriteNonprod, detail: "aws docdb create-db-cluster --profile dev --region eu-west-1", requestedAt: ago(2),
@@ -80,6 +87,7 @@ extension FakeCoreState {
                                   credentials: creds, hosts: hosts, repos: repos, settings: settings)
         state.connectorsEnabled = connectors
         state.extensionsEnabled = extensions
+        state.knownGapsEnabled = knownGaps
         func skill(_ id: String, _ agent: AgentKind, _ scope: ExtensionScope, _ name: String, _ desc: String, plugin: String? = nil, toggle: Bool = true, remove: Bool = true, path: String? = nil) -> Extension {
             Extension(id: id, kind: .skill, agent: agent, scope: scope, name: name, description: desc, path: path ?? "~/.\(agent.rawValue)/skills/\(name)",
                       canToggle: toggle, canRemove: remove, pluginId: plugin)

@@ -241,6 +241,16 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var createdAt: Date
     public var endedAt: Date?
     public var usage: TokenUsage = .init()
+    /// Why the agent is `failed`, in full.
+    public var failureReason: String?
+    /// What this agent's sandbox on this platform does not cover.
+    public var knownGaps: [String] = []
+    /// Repository hooks and MCP servers that run outside the policy.
+    public var outsidePolicy: [String] = []
+    /// Git LFS files are pointer placeholders in this workspace.
+    public var usesLfs = false
+    /// The repository has hooks that need the owner's consent before the agent starts.
+    public var needsProjectConsent = false
 
     public init(id: String, name: String, sourceItemId: String? = nil, agent: AgentKind = .claude,
                 host: String = localHostName, workspaceKind: WorkspaceKind = .worktree, path: String = "",
@@ -248,7 +258,10 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
                 graduatedTo: String? = nil, tmuxTarget: String = "", policy: String = "balanced",
                 overrides: CapabilityMap<RuleMode> = .init(), state: SessionState = .running,
                 waitingReason: WaitingReason? = nil, prUrl: String? = nil, createdAt: Date = Date(),
-                endedAt: Date? = nil, usage: TokenUsage = .init()) {
+                endedAt: Date? = nil, usage: TokenUsage = .init(), failureReason: String? = nil, knownGaps: [String] = [],
+                outsidePolicy: [String] = [], usesLfs: Bool = false, needsProjectConsent: Bool = false) {
+        self.failureReason = failureReason; self.knownGaps = knownGaps; self.outsidePolicy = outsidePolicy
+        self.usesLfs = usesLfs; self.needsProjectConsent = needsProjectConsent
         self.id = id; self.name = name; self.sourceItemId = sourceItemId; self.agent = agent; self.host = host
         self.workspaceKind = workspaceKind; self.path = path; self.repoPath = repoPath; self.branch = branch
         self.baseBranch = baseBranch; self.graduatedTo = graduatedTo; self.tmuxTarget = tmuxTarget
@@ -261,6 +274,8 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case repoPath = "repo_path", branch, baseBranch = "base_branch", graduatedTo = "graduated_to"
         case tmuxTarget = "tmux_target", policy, overrides, state, waitingReason = "waiting_reason"
         case prUrl = "pr_url", createdAt = "created_at", endedAt = "ended_at", usage
+        case failureReason = "failure_reason", knownGaps = "known_gaps", outsidePolicy = "outside_policy"
+        case usesLfs = "uses_lfs", needsProjectConsent = "needs_project_consent"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -284,6 +299,11 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
         usage = try c.decodeIfPresent(TokenUsage.self, forKey: .usage) ?? .init()
+        failureReason = (try? c.decodeIfPresent(String.self, forKey: .failureReason)) ?? nil
+        knownGaps = (try? c.decodeIfPresent([String].self, forKey: .knownGaps)) ?? []
+        outsidePolicy = (try? c.decodeIfPresent([String].self, forKey: .outsidePolicy)) ?? []
+        usesLfs = (try? c.decodeIfPresent(Bool.self, forKey: .usesLfs)) ?? false
+        needsProjectConsent = (try? c.decodeIfPresent(Bool.self, forKey: .needsProjectConsent)) ?? false
     }
 }
 

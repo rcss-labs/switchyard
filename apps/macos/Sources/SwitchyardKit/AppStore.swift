@@ -40,7 +40,7 @@ public enum Route: Hashable, Sendable {
     case hosts
     case settings
 
-    var saved: String {
+    public var saved: String {
         switch self {
         case .inbox: return "inbox"
         case .agent(let id): return "agent:\(id)"
@@ -49,7 +49,7 @@ public enum Route: Hashable, Sendable {
         case .settings: return "settings"
         }
     }
-    init(saved: String) {
+    public init(saved: String) {
         if saved.hasPrefix("agent:") { self = .agent(String(saved.dropFirst(6))) }
         else { self = [Route.extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
     }
@@ -239,7 +239,7 @@ public final class AppStore {
     }
 
     /// Short label for an agent: the ticket key when sourced, else the id.
-    public func key(for s: Session) -> String { sourceItem(s.sourceItemId)?.externalId ?? s.id.uppercased() }
+    public func key(for s: Session) -> String { sourceItem(s.sourceItemId)?.externalId ?? AgentKey.fallback(forId: s.id) }
 
     /// The agent's name without a leading copy of its key.
     public func title(for s: Session) -> String { AgentTitle.display(name: s.name, key: key(for: s)) }
@@ -443,7 +443,14 @@ public final class AppStore {
 
     public func approvePlan(_ id: String) async { apply(await run { try await client.approvePlan(id) }) }
     public func requestPlanChanges(_ id: String, note: String) async { apply(await run { try await client.requestPlanChanges(id, note: note) }) }
-    public func retry(_ id: String) async { apply(await run { try await client.retrySession(id) }) }
+    public func retry(_ id: String, trustProjectHooks: Bool = false, isolateProject: Bool = false) async {
+        apply(await run { try await client.retrySession(id, trustProjectHooks: trustProjectHooks, isolateProject: isolateProject) })
+    }
+
+    /// Gaps shown before an agent starts; empty when Core can't say.
+    public func knownGaps(agent: AgentKind, host: String?) async -> [String] {
+        (try? await client.knownGaps(agent: agent, host: host)) ?? []
+    }
     public func setOverrides(_ id: String, _ overrides: CapabilityMap<RuleMode>) async { apply(await run { try await client.setOverrides(id, overrides: overrides) }) }
     public func linkSource(_ id: String, itemId: String) async { apply(await run { try await client.linkSource(id, sourceItemId: itemId) }) }
     public func graduate(_ id: String, destination: String?) async -> Bool {

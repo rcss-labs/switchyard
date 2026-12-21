@@ -183,6 +183,7 @@ struct SendToAgentSheet: View {
                 Toggle("Plan first", isOn: $planFirst)
             }
             .formStyle(.grouped)
+            KnownGapsNote(agent: agent, host: host)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Brief preview").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ScrollView {
@@ -293,6 +294,7 @@ struct NewAgentSheet: View {
                 Toggle("Plan first", isOn: $planFirst).disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .formStyle(.grouped)
+            KnownGapsNote(agent: agent, host: host)
             VStack(alignment: .leading, spacing: 4) {
                 Text("First prompt (optional)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 TextEditor(text: $prompt).font(.body).frame(height: 80)

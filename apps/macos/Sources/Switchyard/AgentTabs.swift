@@ -141,7 +141,7 @@ struct DiffView: View {
         let removed = all.filter { $0.kind == .remove }.count
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Text("\(files) file\(files == 1 ? "" : "s") changed vs \(base)").font(.callout)
+                Text("\(files) file\(files == 1 ? "" : "s") changed vs \(DiffBase.display(base))").font(.callout)
                 Text("+\(added)").foregroundStyle(.green).monospacedDigit()
                 Text("-\(removed)").foregroundStyle(.red).monospacedDigit()
                 Spacer()
@@ -328,6 +328,7 @@ struct InfoTab: View {
         TabScroll {
             VStack(alignment: .leading, spacing: 20) {
                 details
+                sandboxNotes
                 credentialsInUse
                 overridesSection
                 usageSection
@@ -337,6 +338,33 @@ struct InfoTab: View {
         }
         .onAppear { overrides = session.overrides }
         .onChange(of: session.overrides) { _, new in overrides = new }
+    }
+
+    @ViewBuilder private var sandboxNotes: some View {
+        if !session.knownGaps.isEmpty || !session.outsidePolicy.isEmpty || session.usesLfs {
+            VStack(alignment: .leading, spacing: 14) {
+                if !session.knownGaps.isEmpty {
+                    infoList("What the sandbox does not cover", symbol: "info.circle", items: session.knownGaps)
+                }
+                if !session.outsidePolicy.isEmpty {
+                    infoList("Runs outside the policy", symbol: "exclamationmark.triangle.fill", items: session.outsidePolicy, mono: true, tint: Brand.orangeText)
+                }
+                if session.usesLfs {
+                    Label("This repository uses Git LFS. Large files are placeholder text files in this workspace, so tools that read them will see pointers, not the real content.", systemImage: "doc.badge.ellipsis")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func infoList(_ title: String, symbol: String, items: [String], mono: Bool = false, tint: Color = .secondary) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(title, systemImage: symbol).font(.headline).foregroundStyle(tint)
+            ForEach(items, id: \.self) {
+                Text($0).font(mono ? .system(.callout, design: .monospaced) : .callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+        }
     }
 
     private var details: some View {

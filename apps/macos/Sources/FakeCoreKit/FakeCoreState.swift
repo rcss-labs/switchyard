@@ -19,6 +19,16 @@ public final class FakeCoreState: @unchecked Sendable {
     private var counter = 100
     public var connectorsEnabled = true
     public var extensionsEnabled = true
+    public var knownGapsEnabled = true
+    public private(set) var lastRetryParams: [String: JSONValue] = [:]
+
+    static func knownGaps(agent: String?) -> [String] {
+        let everywhere = "Hooks, connected services (MCP) and the agent's own file tools run outside the sandbox. Only Switchyard's policy checks cover them."
+        if agent == "codex" {
+            return ["A script run by Codex can use Apple's `security` tool to read keychain items that trust it, such as the GitHub token saved by `gh`. Codex's sandbox can't block this; Switchyard only sees the command that starts the script.", everywhere]
+        }
+        return ["Apple's `security` tool is blocked, but a script can still ask macOS for keychain items directly. macOS asks you first unless the item already trusts that program.", everywhere]
+    }
     public private(set) var extensions: [Extension] = []
     public private(set) var marketplaces: [Marketplace] = [
         Marketplace(agent: .claude, name: "claude-plugins-official", source: "anthropics/claude-plugins-official"),
@@ -97,7 +107,16 @@ public final class FakeCoreState: @unchecked Sendable {
             let s = try mutate(try str("id")) { $0.state = .planning; $0.waitingReason = nil }
             schedulePlanReady(s.id)
             return try enc(s)
-        case "sessions.retry": return try enc(try mutate(try str("id")) { $0.state = .running })
+        case "sessions.retry":
+            lock.withLock { lastRetryParams = { if case .object(let o) = params { return o }; return [:] }() }
+            let consent = params["trust_project_hooks"] == .bool(true) || params["isolate_project"] == .bool(true)
+            return try enc(try mutate(try str("id")) {
+                if $0.needsProjectConsent && !consent { $0.state = .failed; return }
+                $0.needsProjectConsent = false; $0.failureReason = nil; $0.state = .running
+            })
+        case "policies.known_gaps":
+            guard knownGapsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
+            return try JSONValue(encoding: FakeCoreState.knownGaps(agent: params["agent"]?.stringValue))
         case "sessions.finish":
             let id = try str("id")
             let s = try mutate(id) { $0.state = $0.workspaceKind == .scratch ? .done : .review; if $0.state == .review { $0.prUrl = "https://github.com/acme/infra/pull/999" } }
@@ -125,7 +144,9 @@ public final class FakeCoreState: @unchecked Sendable {
             let s = try find(try str("id"))
             return s.state == .planning || s.state == .preparing ? ["markdown": nil] : ["markdown": "# Plan\n\n1. Inspect the current `mongo` module and its variables.\n2. Add a `docdb` module with the same outputs.\n3. Switch the dev stack and run `terraform plan` in TerraDuckTel.\n\n```hcl\nmodule \"docdb\" {\n  source = \"../modules/docdb\"\n}\n```\n\nRisk: connection string format differs."]
         case "sessions.diff":
-            return ["base": "main", "patch": .string(Self.samplePatch)]
+            // Like the real Core: a scratch folder diffs against git's empty tree, a repo against its base branch.
+            let scratch = (try? find(try str("id")))?.workspaceKind == .scratch
+            return ["base": scratch ? "4b825dc642cb6eb9a060e54bf8d69288fbee4904" : "main", "patch": .string(Self.samplePatch)]
         case "sessions.rules":
             let s = try find(try str("id"))
             return try enc([
@@ -346,7 +367,7 @@ public final class FakeCoreState: @unchecked Sendable {
 
     private func create(_ ws: WorkspaceRequest, params: JSONValue) throws -> JSONValue {
         let n = lock.withLock { counter += 1; return counter }
-        let id = "s\(n)"
+        let id = UUID().uuidString.lowercased()
         let name = params["name"]?.stringValue ?? "Untitled agent"
         var kind = WorkspaceKind.scratch
         var path = "~/switchyard/scratch/\(id)"
