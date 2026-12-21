@@ -466,6 +466,8 @@ pub fn claude_settings(
         deny.push(format!("Read(/{})", hidden.to_string_lossy()));
     }
     let mut settings = json!({
+        // a suggested next message would sit in the input box like typed text
+        "promptSuggestionEnabled": false,
         "hooks": {
             "PreToolUse": [{ "matcher": "*", "hooks": [hook_entry(yard_path, session_id, "check", true)] }],
             "PostToolUse": event,

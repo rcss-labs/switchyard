@@ -94,6 +94,8 @@ pub struct Engine {
     pub(crate) resuming: Mutex<std::collections::HashSet<String>>,
     /// Sessions whose spent once-hosts are being closed right now.
     pub(crate) closing: Mutex<std::collections::HashSet<String>>,
+    /// Hosts a session may not call because a spent once-host is being closed before its turn.
+    pub(crate) refusing: Mutex<std::collections::HashMap<String, Vec<String>>>,
     pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
     pub(crate) resume_notes: Mutex<HashMap<String, String>>,
     pub(crate) scrollback_saved: Mutex<HashMap<String, std::time::Instant>>,
@@ -133,6 +135,7 @@ impl Engine {
             armed: Mutex::new(Vec::new()),
             resuming: Mutex::new(Default::default()),
             closing: Mutex::new(Default::default()),
+            refusing: Mutex::new(Default::default()),
             resume_log: Mutex::new(HashMap::new()),
             resume_notes: Mutex::new(HashMap::new()),
             scrollback_saved: Mutex::new(HashMap::new()),

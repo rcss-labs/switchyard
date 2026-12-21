@@ -1257,6 +1257,21 @@ fn strings(v: &Value) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn claude_shows_no_prompt_suggestions_in_a_session() {
+    // A suggested next message sits in the input box like text; Switchyard must be able to tell an
+    // empty box from the owner's. Official setting `promptSuggestionEnabled`.
+    let s = claude_settings(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        &sandbox_paths(SandboxPlatform::MacOs),
+        true,
+    );
+    assert_eq!(s["promptSuggestionEnabled"], false);
+}
+
 fn sandbox_of(
     platform: SandboxPlatform,
     profile: &switchyard_proto::model::PolicyProfile,

@@ -73,7 +73,7 @@ if [[ -z "$is_claude" ]]; then
   fi
 fi
 echo "agent ready${resumed:+ (resumed $conv)}"
-[[ -n "$is_claude" ]] && printf '❯ \n'
+[[ -n "$is_claude" ]] && printf '❯ \0337\033[2mrun the curl again\033[0m\0338\n'
 # Codex treats text that arrives together with Enter as a paste: that Enter is a newline in the
 # input box, not a submit. The input line is drawn as "› <text>" like the real one.
 read_codex_line() {
@@ -83,7 +83,8 @@ fd = 0
 old = termios.tcgetattr(fd)
 tty.setcbreak(fd)
 buf, last = "", None
-sys.stdout.write("› "); sys.stdout.flush()
+# the empty box shows a dim placeholder, as the real Codex does
+sys.stdout.write("› \x1b7\x1b[2mAsk anything\x1b[0m\x1b8"); sys.stdout.flush()
 try:
     while True:
         data = os.read(fd, 1)
@@ -109,7 +110,7 @@ open(".switchyard/line.tmp", "w").write(buf)
 next_line() {
   if [[ -n "$is_claude" ]]; then
     # a test can ask for a live input box, so text typed and not sent shows after the cursor
-    [[ -f .switchyard/draw-prompt ]] && printf '\n❯ '
+    [[ -f .switchyard/draw-prompt ]] && printf '\n❯ \0337\033[2mrun the curl again\033[0m\0338'
     IFS= read -r line; else read_codex_line; fi
 }
 while next_line; do

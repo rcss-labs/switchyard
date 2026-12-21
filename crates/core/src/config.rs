@@ -27,6 +27,9 @@ pub struct CoreConfig {
     /// How long a keychain, 1Password or credential-helper call may take.
     pub secret_timeout: std::time::Duration,
     pub prompt_wait: Duration,
+    /// How long a spent once-host waits for the agent to be idle at an empty input box before it
+    /// is closed anyway (the owner's unsent text is put back after the restart).
+    pub close_idle_limit: Duration,
     /// How long an approved-once Codex call may wait for its single retry.
     pub once_retry_ttl: Duration,
     pub monitor_interval: Duration,
@@ -79,6 +82,7 @@ impl CoreConfig {
             secret_timeout: std::time::Duration::from_secs(20),
             // Another PreToolUse hook of the owner can delay the dialog by 15 s or more.
             prompt_wait: Duration::from_secs(45),
+            close_idle_limit: Duration::from_secs(60),
             once_retry_ttl: Duration::from_secs(600),
             monitor_interval: Duration::from_secs(2),
             usage_interval: Duration::from_secs(60),

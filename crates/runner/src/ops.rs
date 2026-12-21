@@ -54,6 +54,15 @@ pub struct TmuxNew {
     pub argv: Vec<String>,
 }
 
+/// The agent's input box: idle with nothing typed, and whatever the owner typed and did not send.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxState {
+    pub idle: bool,
+    /// Working, or a hook is running: nothing may restart it.
+    pub busy: bool,
+    pub typed: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaneInfo {
     pub dead: bool,
@@ -178,6 +187,10 @@ pub enum Op {
     TmuxCapture {
         name: String,
         history: u32,
+    },
+    /// Is the agent idle at an empty input box, and what is typed there unsent?
+    TmuxBox {
+        name: String,
     },
     TmuxStatus {
         name: String,
@@ -494,6 +507,14 @@ impl LocalBackend {
             Op::TmuxExists { name } => json!(self.tmux.exists(&name)?),
             Op::TmuxList => json!(self.tmux.list_sessions()?),
             Op::TmuxCapture { name, history } => json!(self.tmux.capture_pane(&name, history)?),
+            Op::TmuxBox { name } => {
+                let styled = self.tmux.capture_pane_styled(&name)?;
+                json!(BoxState {
+                    idle: switchyard_workspace::state::agent_idle_at_empty_box(&styled),
+                    busy: switchyard_workspace::state::agent_busy(&styled),
+                    typed: switchyard_workspace::state::input_box_text(&styled),
+                })
+            }
             Op::TmuxStatus { name } => {
                 if !self.tmux.exists(&name)? {
                     Value::Null
@@ -789,6 +810,9 @@ impl Workspace {
             history,
         })
         .await
+    }
+    pub async fn tmux_box(&self, name: &str) -> OpResult<BoxState> {
+        self.typed(Op::TmuxBox { name: name.into() }).await
     }
     pub async fn tmux_status(&self, name: &str) -> OpResult<Option<PaneInfo>> {
         self.typed(Op::TmuxStatus { name: name.into() }).await

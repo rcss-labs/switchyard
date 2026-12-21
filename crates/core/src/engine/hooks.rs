@@ -66,6 +66,16 @@ impl Engine {
                 "Running outside the sandbox (sandbox_permissions: require_escalated) is not allowed. If the owner approved a host, retry the same command without it.",
             );
         }
+        let refused = self.refused_hosts(&session.id);
+        if !refused.is_empty() {
+            let call = check.tool_input.to_string();
+            if let Some(host) = refused.iter().find(|h| call.contains(h.as_str())) {
+                return block(
+                    Capability::NetworkOutsideAllowlist,
+                    format!("{host} was approved for one call and is being closed again. Ask for approval again if the owner still wants it."),
+                );
+            }
+        }
         let profile = self.profile(&session.policy)?;
         let mine: Vec<Approval> = self
             .store
@@ -254,6 +264,13 @@ impl Engine {
                 if !self.dialog_on_screen(&session).await {
                     self.resolve_pending(&session.id, ApprovalDecision::Deny)
                 }
+                // A spent host must not serve this turn.
+                let prompt = event
+                    .payload
+                    .get("prompt")
+                    .and_then(|p| p.as_str())
+                    .map(str::to_string);
+                self.close_before_turn(&session, prompt).await;
             }
             _ => {}
         }

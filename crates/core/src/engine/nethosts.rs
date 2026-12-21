@@ -138,43 +138,9 @@ impl Engine {
         }
     }
 
-    /// After a turn ends: close `once` hosts whose approved call is no longer armed. The restart
-    /// kills the agent, so it waits until the Stop hook that triggered it has returned and the
-    /// agent sits idle at an empty input box. Text the owner typed and has not sent is never
-    /// thrown away: after the time limit the closing is left to the next turn's Stop, which asks
-    /// again (the host stays recorded as `once` until it is actually closed).
-    pub(crate) async fn close_spent_hosts(&self, session: &Session) {
-        let Ok(ws) = self.workspace(&session.host) else {
-            return;
-        };
-        let current = self.net_hosts(session, &ws).await;
-        let armed: Vec<String> = self
-            .armed
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|a| a.session_id == session.id)
-            .filter_map(|a| host_of_detail(&a.detail))
-            .collect();
-        let keep: Vec<NetHost> = current
-            .iter()
-            .filter(|h| !h.once || armed.contains(&h.host))
-            .cloned()
-            .collect();
-        if keep.len() == current.len() {
-            return;
-        }
-        if !self.closing.lock().unwrap().insert(session.id.clone()) {
-            return;
-        }
-        let waited = self.wait_until_idle(&ws, session).await;
-        let closed = waited && self.close_if_still_spent(session, &ws).await;
-        self.closing.lock().unwrap().remove(&session.id);
-        let _ = closed;
-    }
-
-    async fn close_if_still_spent(&self, session: &Session, ws: &Workspace) -> bool {
-        // Re-read: a new approval may have armed the host again while we waited.
+    /// The `once` hosts of this session that are open but whose approved call is used up or
+    /// expired.
+    async fn spent_hosts(&self, session: &Session, ws: &Workspace) -> (Vec<NetHost>, Vec<NetHost>) {
         let current = self.net_hosts(session, ws).await;
         let armed: Vec<String> = self
             .armed
@@ -189,26 +155,116 @@ impl Engine {
             .filter(|h| !h.once || armed.contains(&h.host))
             .cloned()
             .collect();
+        (current, keep)
+    }
+
+    /// A new turn starts while a spent `once` host is still open: no call to it is allowed from
+    /// now on, and as soon as the UserPromptSubmit hook has returned the agent is restarted with
+    /// the host closed and the submitted prompt typed again, so the turn never used the host.
+    pub(crate) async fn close_before_turn(&self, session: &Session, prompt: Option<String>) {
+        let Ok(ws) = self.workspace(&session.host) else {
+            return;
+        };
+        let (current, keep) = self.spent_hosts(session, &ws).await;
+        if keep.len() == current.len() {
+            return;
+        }
+        let spent: Vec<String> = current
+            .iter()
+            .filter(|h| !keep.iter().any(|k| k.host == h.host))
+            .map(|h| h.host.clone())
+            .collect();
+        self.refusing
+            .lock()
+            .unwrap()
+            .insert(session.id.clone(), spent);
+        if let Some(engine) = self.me.upgrade() {
+            let session = session.clone();
+            tokio::spawn(async move {
+                // The hook that told us is still being answered: let it return first.
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                if engine.closing.lock().unwrap().insert(session.id.clone()) {
+                    let ws = engine.workspace(&session.host);
+                    if let Ok(ws) = ws {
+                        if engine.close_if_still_spent(&session, &ws).await {
+                            if let Some(text) = prompt.filter(|p| !p.trim().is_empty()) {
+                                let _ = engine.type_into_agent(&ws, &session, &text).await;
+                            }
+                        }
+                    }
+                    engine.closing.lock().unwrap().remove(&session.id);
+                }
+                engine.refusing.lock().unwrap().remove(&session.id);
+            });
+        }
+    }
+
+    /// Hosts this session may not call right now because they are about to be closed.
+    pub(crate) fn refused_hosts(&self, session_id: &str) -> Vec<String> {
+        self.refusing
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// After a turn ends: close `once` hosts whose approved call is no longer armed. The restart
+    /// kills the agent, so it waits until the Stop hook that triggered it has returned and the
+    /// agent sits idle at an empty input box. If the owner is typing and the box has not been
+    /// empty for `close_idle_limit`, the host is closed anyway and the unsent text is put back
+    /// into the box after the restart. Nothing is closed while the agent works.
+    pub(crate) async fn close_spent_hosts(&self, session: &Session) {
+        let Ok(ws) = self.workspace(&session.host) else {
+            return;
+        };
+        let (current, keep) = self.spent_hosts(session, &ws).await;
+        if keep.len() == current.len() {
+            return;
+        }
+        if !self.closing.lock().unwrap().insert(session.id.clone()) {
+            return;
+        }
+        if let Some(restore) = self.wait_until_idle(&ws, session).await {
+            if self.close_if_still_spent(session, &ws).await && !restore.is_empty() {
+                let _ = ws.tmux_send_text(&session.tmux_target, &restore).await;
+            }
+        }
+        self.closing.lock().unwrap().remove(&session.id);
+    }
+
+    async fn close_if_still_spent(&self, session: &Session, ws: &Workspace) -> bool {
+        // Re-read: a new approval may have armed the host again while we waited.
+        let (current, keep) = self.spent_hosts(session, ws).await;
         if keep.len() == current.len() || self.save_net_hosts(session, ws, &keep).await.is_err() {
             return false;
         }
         self.restart_with_resume(&session.id).await
     }
 
-    /// Waits (up to a minute) for the Stop hook to have returned and the agent to be idle at an
-    /// empty input box. False when it never got there.
-    async fn wait_until_idle(&self, ws: &Workspace, session: &Session) -> bool {
-        // The hook that triggered this is still being answered: let it return first.
+    /// Waits for the Stop hook to have returned and the agent to be idle at an empty input box.
+    /// Returns the text to put back after the restart (empty when nothing was typed). After
+    /// `close_idle_limit` an agent that is not working but holds the owner's unsent text counts as
+    /// ready too; None when it never was (still working, or the screen cannot be read).
+    async fn wait_until_idle(&self, ws: &Workspace, session: &Session) -> Option<String> {
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-        for _ in 0..120 {
-            if let Ok(screen) = ws.tmux_capture(&session.tmux_target, 0).await {
-                if switchyard_workspace::state::agent_idle_at_empty_box(&screen) {
-                    return true;
+        let started = tokio::time::Instant::now();
+        loop {
+            if let Ok(state) = ws.tmux_box(&session.tmux_target).await {
+                if state.idle {
+                    return Some(String::new());
                 }
+                if !state.busy && started.elapsed() >= self.cfg.close_idle_limit {
+                    if let Some(typed) = state.typed.filter(|t| !t.is_empty()) {
+                        return Some(typed);
+                    }
+                }
+            }
+            if started.elapsed() >= self.cfg.close_idle_limit * 3 {
+                return None;
             }
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
-        false
     }
 
     /// Restarts the agent with its conversation so a changed profile takes effect, then waits for

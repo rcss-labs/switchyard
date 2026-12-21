@@ -106,6 +106,7 @@ fn config(root: &Path, server: &str) -> CoreConfig {
         user: "tester".into(),
         agent_socket_dir: root.join("agents"),
         prompt_wait: Duration::from_millis(1500),
+        close_idle_limit: Duration::from_secs(6),
         secret_timeout: Duration::from_millis(800),
         tmux_socket: root.join("tmux/server.sock"),
         once_retry_ttl: Duration::from_secs(2),
@@ -2687,6 +2688,91 @@ async fn codex_plans_with_a_read_only_profile_until_the_plan_is_approved() {
     assert!(codex_profile_text(&s).contains("extends = \":workspace\""));
     assert!(rig.screen_has(&name, "(resumed").await);
     assert!(Rig::file_has(&s, "stdin.log", "plan is approved").await);
+}
+
+/// Approves a Claude `once` host, waits for its restart and nudge, and uses the call up.
+async fn claude_once_host_spent(rig: &mut Rig, host: &str) -> (Value, String, String) {
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    let cmd = format!("curl https://{host}/x");
+    let approval = rig.ask_bash(&id, &cmd).await;
+    rig.show_prompt(&s, &cmd).await;
+    rig.ok(
+        91,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    for _ in 0..100 {
+        if claude_domains(&s, &rig.cfg).contains(&host.to_string())
+            && Rig::file_has(&s, "stdin.log", "Retry the same call").await
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let retry = rig.hook(&id, "Bash", json!({"command": cmd})).await;
+    assert_eq!(retry["mode"], "allow", "{retry}");
+    (s, id, name)
+}
+
+#[tokio::test]
+async fn a_new_turn_never_runs_with_a_spent_once_host_open() {
+    let mut rig = rig().await;
+    let (s, id, name) = claude_once_host_spent(&mut rig, "turn-once.example").await;
+    // the owner sends a message before any Stop closed the host
+    rig.ok(
+        94,
+        "hook.event",
+        json!({"session_id": id, "event": "UserPromptSubmit", "payload": {"prompt": "next please"}}),
+    )
+    .await;
+    let blocked = rig
+        .hook(
+            &id,
+            "Bash",
+            json!({"command": "curl https://turn-once.example/y"}),
+        )
+        .await;
+    assert_eq!(blocked["mode"], "block", "{blocked}");
+    for _ in 0..150 {
+        if !claude_domains(&s, &rig.cfg).contains(&"turn-once.example".to_string())
+            && Rig::file_has(&s, "stdin.log", "next please").await
+        {
+            assert!(rig.screen_has(&name, "(resumed").await);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the host was not closed with the prompt typed again");
+}
+
+#[tokio::test]
+async fn unsent_text_is_put_back_when_a_spent_host_is_closed_after_the_limit() {
+    let mut rig = rig().await;
+    let (s, id, name) = claude_once_host_spent(&mut rig, "limit-once.example").await;
+    let dir = std::path::Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+    std::fs::write(dir.join("draw-prompt"), "").unwrap();
+    rig.tmux.send_text(&name, "ping").unwrap();
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    rig.tmux.send_text(&name, "half a sentence").unwrap();
+    assert!(rig.screen_has(&name, "❯ half a sentence").await);
+    rig.ok(95, "hook.event", json!({"session_id": id, "event": "Stop"}))
+        .await;
+    for _ in 0..200 {
+        if !claude_domains(&s, &rig.cfg).contains(&"limit-once.example".to_string()) {
+            assert!(rig.screen_has(&name, "(resumed").await);
+            // the text is back in the box, not sent
+            assert!(rig.screen_has(&name, "half a sentence").await);
+            assert!(!Rig::file_has(&s, "stdin.log", "half a sentence").await);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the host never closed after the limit");
 }
 
 #[tokio::test]
