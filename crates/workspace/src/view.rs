@@ -20,13 +20,18 @@
 //! or diff driver, but nothing defines one, so nothing runs. Global and system
 //! config are disabled for local operations (the user's `filter.lfs.*` would
 //! otherwise run `git-lfs`). Hooks do not exist in the view and `core.hooksPath`
-//! is overridden anyway. Alternates and partial-clone settings are not carried
-//! over, so git never fetches lazily.
+//! is overridden anyway.
+//! Partial-clone settings are not carried over, so git never fetches lazily.
+//! `objects/info/alternates` *is* honoured, on purpose: `clone --shared` and
+//! `--reference` repositories cannot be read without it, and an alternate is a
+//! source of objects only (nothing in it can run). The agent can already read any
+//! file it can name, so a hostile alternate exposes nothing it could not read.
 //!
 //! The only agent-controlled inputs left are data: object files, the index, the
 //! work tree contents, exclude patterns.
 
 use crate::safegit::{base_command, Checkout};
+use crate::safeio::Dir;
 use crate::{refs, Result, WorkspaceError};
 use std::fs;
 use std::io::Read;
@@ -38,8 +43,9 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 pub const DEFAULT_MAX_OUTPUT: usize = 16 * 1024 * 1024;
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SMALL_FILE: u64 = 1024 * 1024;
+const MAX_INDEX_FILE: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct Out {
@@ -48,6 +54,10 @@ pub struct Out {
     pub stderr: Vec<u8>,
     /// Output hit the size cap or the command hit the time limit and was killed.
     pub truncated: bool,
+    /// The command was killed at the time limit: its result is unknown.
+    pub timed_out: bool,
+    /// Standard output hit the size cap: it is incomplete but non-empty.
+    pub over_cap: bool,
 }
 
 impl Out {
@@ -107,9 +117,12 @@ pub fn run_bounded(mut cmd: Command, max_output: usize, timeout: Duration) -> Re
     };
     let stdout = out_thread.join().unwrap_or_default();
     let stderr = err_thread.join().unwrap_or_default();
+    let over_cap = over.load(Ordering::Relaxed);
     Ok(Out {
         code: status.code().unwrap_or(-1),
-        truncated: killed || over.load(Ordering::Relaxed),
+        timed_out: killed && !over_cap,
+        over_cap,
+        truncated: killed || over_cap,
         stdout,
         stderr,
     })
@@ -133,7 +146,9 @@ fn scratch_dir() -> Result<TempDir> {
 pub fn snapshot_config(file: &Path) -> Result<Vec<(String, String)>> {
     let dir = scratch_dir()?;
     let copy = dir.path().join("config");
-    copy_small(file, &copy)?;
+    if !copy_small(file, &copy)? {
+        return Ok(Vec::new());
+    }
     let mut cmd = base_command(false);
     cmd.current_dir(dir.path())
         .args(["config", "--file"])
@@ -160,22 +175,25 @@ pub fn snapshot_config(file: &Path) -> Result<Vec<(String, String)>> {
         .collect())
 }
 
-/// Copies a regular, small file (never through a symlink).
+/// Copies a small regular file out of an agent-writable directory through a
+/// no-follow directory handle (see `safeio`). `Ok(false)` if it is absent.
 fn copy_small(from: &Path, to: &Path) -> Result<bool> {
-    match fs::symlink_metadata(from) {
-        Ok(m) if m.file_type().is_file() && m.len() <= MAX_SMALL_FILE => {
-            fs::copy(from, to)?;
-            Ok(true)
-        }
-        Ok(m) if m.file_type().is_file() => Err(WorkspaceError::Refused(
-            from.to_path_buf(),
-            "file too large".into(),
-        )),
-        Ok(_) => Err(WorkspaceError::Refused(
-            from.to_path_buf(),
-            "not a regular file".into(),
-        )),
-        Err(_) => Ok(false),
+    copy_capped(from, to, MAX_SMALL_FILE)
+}
+
+fn copy_capped(from: &Path, to: &Path, max: u64) -> Result<bool> {
+    let parent = from
+        .parent()
+        .ok_or_else(|| WorkspaceError::Refused(from.to_path_buf(), "no parent directory".into()))?;
+    let name = from
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| WorkspaceError::Refused(from.to_path_buf(), "unusable name".into()))?;
+    match Dir::open(parent) {
+        Ok(dir) => dir.copy_to(name, to, max),
+        // A missing parent directory (for instance no `info/`) means no file.
+        Err(WorkspaceError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -294,22 +312,12 @@ impl View {
             head_spec.as_deref(),
             network,
         )?;
+        reject_special_attribute_files(&checkout.path)?;
         for entry in fs::read_dir(&checkout.git_dir)? {
-            let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = entry?.file_name().to_string_lossy().into_owned();
             if name == "index" || name.starts_with("sharedindex.") {
-                let target = if name == "index" {
-                    view.index.clone()
-                } else {
-                    view.git_dir.join(&name)
-                };
-                if !fs::symlink_metadata(entry.path())?.file_type().is_file() {
-                    return Err(WorkspaceError::Refused(
-                        entry.path(),
-                        "index is not a regular file".into(),
-                    ));
-                }
-                fs::copy(entry.path(), target)?;
+                let target = view.git_dir.join(&name);
+                copy_capped(&checkout.git_dir.join(&name), &target, MAX_INDEX_FILE)?;
             }
         }
         Ok(view)
@@ -395,25 +403,44 @@ impl View {
         cmd
     }
 
+    /// Runs git; a timeout, a size-cap hit or a non-zero exit (other than
+    /// `ok_codes`) is an error, so no caller can mistake "unknown" for an answer.
     pub fn output(&self, args: &[&str], ok_codes: &[i32]) -> Result<Out> {
-        self.output_with(args, ok_codes, DEFAULT_MAX_OUTPUT, DEFAULT_TIMEOUT)
+        self.output_with(args, ok_codes, DEFAULT_MAX_OUTPUT, DEFAULT_TIMEOUT, false)
     }
 
+    /// Like [`View::output`] with limits. With `allow_over_cap`, hitting the
+    /// output cap is not an error (the caller must handle the incomplete output);
+    /// a timeout is always an error.
     pub fn output_with(
         &self,
         args: &[&str],
         ok_codes: &[i32],
         max_output: usize,
         timeout: Duration,
+        allow_over_cap: bool,
     ) -> Result<Out> {
         let mut cmd = self.command();
         cmd.args(args);
         let out = run_bounded(cmd, max_output, timeout)?;
-        if out.code == 0 || ok_codes.contains(&out.code) || out.truncated {
+        let program = format!("git {}", args.first().copied().unwrap_or(""));
+        if out.timed_out {
+            return Err(WorkspaceError::Command {
+                program,
+                message: format!("timed out after {timeout:?}; result unknown"),
+            });
+        }
+        if out.over_cap && !allow_over_cap {
+            return Err(WorkspaceError::Command {
+                program,
+                message: format!("output exceeded {max_output} bytes"),
+            });
+        }
+        if out.code == 0 || ok_codes.contains(&out.code) || (out.over_cap && allow_over_cap) {
             Ok(out)
         } else {
             Err(WorkspaceError::Command {
-                program: format!("git {}", args.first().copied().unwrap_or("")),
+                program,
                 message: String::from_utf8_lossy(&out.stderr).trim().to_string(),
             })
         }
@@ -426,9 +453,51 @@ impl View {
     /// Replaces `destination` with this view's index (atomic rename), so work done
     /// in the view (add, read-tree) is visible to the real repository.
     pub fn install_index(&self, destination: &Path) -> Result<()> {
-        let staging = destination.with_extension("switchyard-new");
-        fs::copy(&self.index, &staging)?;
-        fs::rename(&staging, destination)?;
-        Ok(())
+        let name = destination
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| WorkspaceError::Refused(destination.to_path_buf(), "bad name".into()))?;
+        let parent = destination.parent().ok_or_else(|| {
+            WorkspaceError::Refused(destination.to_path_buf(), "no parent".into())
+        })?;
+        let bytes = fs::read(&self.index)?;
+        Dir::open(parent)?.atomic_write(name, &bytes)
     }
+}
+
+/// `.gitignore` and `.gitattributes` files are read by git from the work tree; a
+/// FIFO or device there would make git block. Detect that up front (quickly)
+/// rather than waiting for the time limit. Symlinks are fine (git ignores them).
+fn reject_special_attribute_files(work_tree: &Path) -> Result<()> {
+    let mut stack = vec![work_tree.to_path_buf()];
+    let mut seen = 0usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > 500_000 {
+                return Ok(());
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name();
+            if kind.is_dir() {
+                if name != ".git" {
+                    stack.push(entry.path());
+                }
+            } else if (name == ".gitignore" || name == ".gitattributes")
+                && !kind.is_file()
+                && !kind.is_symlink()
+            {
+                return Err(WorkspaceError::Refused(
+                    entry.path(),
+                    "special file named like a git ignore or attributes file".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
 }

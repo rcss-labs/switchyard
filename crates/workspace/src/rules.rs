@@ -22,16 +22,12 @@ fn global_path(agent: AgentKind, home: &Path) -> PathBuf {
 }
 
 fn read(scope: RuleScope, agent: AgentKind, path: PathBuf) -> Option<RuleFile> {
-    let meta = fs::metadata(&path).ok()?; // follows symlinks; missing => None
-    if !meta.is_file() || meta.len() > MAX_RULE_BYTES {
-        return None;
-    }
-    let content = String::from_utf8_lossy(&fs::read(&path).ok()?).into_owned();
+    let bytes = crate::safeio::read_file_following_symlinks(&path, MAX_RULE_BYTES)?;
     Some(RuleFile {
         scope,
         path: path.to_string_lossy().into_owned(),
         agent,
-        content,
+        content: String::from_utf8_lossy(&bytes).into_owned(),
     })
 }
 
@@ -125,6 +121,29 @@ mod tests {
         let codex = discover(AgentKind::Codex, &home, &repo, &repo);
         assert_eq!(codex.len(), 1, "the other CLI's file is listed alongside");
         assert_eq!(codex[0].agent, AgentKind::Claude);
+    }
+
+    #[test]
+    fn a_fifo_rule_file_is_skipped_and_symlinked_rule_files_are_read() {
+        let tmp = TempDir::new().unwrap();
+        let (home, repo) = (tmp.path().join("home"), tmp.path().join("repo"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        assert!(std::process::Command::new("mkfifo")
+            .arg(repo.join("CLAUDE.md"))
+            .status()
+            .unwrap()
+            .success());
+        fs::write(repo.join("real.md"), "shared").unwrap();
+        std::os::unix::fs::symlink(repo.join("real.md"), repo.join("AGENTS.md")).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (h, r) = (home.clone(), repo.clone());
+        std::thread::spawn(move || tx.send(discover(AgentKind::Claude, &h, &r, &r)).unwrap());
+        let found = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("discover hung on a FIFO");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].content, "shared");
     }
 
     #[test]

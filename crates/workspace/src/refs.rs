@@ -4,10 +4,10 @@
 //! write it), so refs are resolved and updated here, from the files, by us.
 //! Only the files-based ref backend is supported; reftable is refused.
 
+use crate::safeio::Dir;
 use crate::{Result, WorkspaceError};
-use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 fn refused(path: &Path, why: &str) -> WorkspaceError {
     WorkspaceError::Refused(path.to_path_buf(), why.to_string())
@@ -25,12 +25,7 @@ pub enum Head {
 }
 
 fn read_small(path: &Path) -> Result<Option<String>> {
-    match fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_file() && m.len() <= 4096 => Ok(Some(fs::read_to_string(path)?)),
-        Ok(_) => Err(refused(path, "not a small regular file")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+    Ok(crate::safeio::read_file(path, 4096)?.map(|b| String::from_utf8_lossy(&b).into_owned()))
 }
 
 pub fn read_head(git_dir: &Path) -> Result<Head> {
@@ -79,12 +74,10 @@ fn reject_reftable(common_dir: &Path) -> Result<()> {
 
 fn packed(common_dir: &Path, name: &str) -> Result<Option<String>> {
     let path = common_dir.join("packed-refs");
-    match fs::symlink_metadata(&path) {
-        Ok(m) if m.file_type().is_file() && m.len() <= 64 * 1024 * 1024 => {}
-        Ok(_) => return Err(refused(&path, "not a regular file")),
-        Err(_) => return Ok(None),
-    }
-    for line in fs::read_to_string(&path)?.lines() {
+    let Some(bytes) = crate::safeio::read_file(&path, 64 * 1024 * 1024)? else {
+        return Ok(None);
+    };
+    for line in String::from_utf8_lossy(&bytes).lines() {
         if let Some((sha, refname)) = line.split_once(' ') {
             if refname == name && is_object_id(sha) {
                 return Ok(Some(sha.to_string()));
@@ -148,24 +141,22 @@ pub fn head_commit(git_dir: &Path, common_dir: &Path) -> Result<Option<String>> 
     }
 }
 
-/// Each directory between `base` and the ref file must be a real directory, or
-/// absent (then created), so a symlink planted in `refs/` cannot redirect a write.
-fn ensure_real_dirs(base: &Path, relative: &Path) -> Result<()> {
-    let mut current = base.to_path_buf();
-    for component in relative.components() {
-        current.push(component);
-        match fs::symlink_metadata(&current) {
-            Ok(m) if m.file_type().is_dir() => {}
-            Ok(_) => return Err(refused(&current, "not a real directory")),
-            Err(_) => fs::create_dir(&current)?,
-        }
+/// Opens the directory that holds `name`, creating missing directories, never
+/// through a symlink.
+fn parent_dir(common_dir: &Path, name: &str) -> Result<(Dir, String)> {
+    let mut dir = Dir::open(common_dir)?;
+    let mut parts: Vec<&str> = name.split('/').collect();
+    let leaf = parts.pop().unwrap_or_default().to_string();
+    for part in parts {
+        dir = dir.sub_or_create(part)?;
     }
-    Ok(())
+    Ok((dir, leaf))
 }
 
 /// Creates or updates `name` to `new`. With `expected_old = Some(None)` the ref
 /// must not exist; `Some(Some(sha))` must match; `None` skips the check.
-/// Uses git's own lock-file protocol (`<ref>.lock`, `O_EXCL`, rename).
+/// Uses git's lock-file protocol (`<ref>.lock`, `O_EXCL | O_NOFOLLOW`, rename)
+/// through a directory handle, so planted symlinks are never followed.
 pub fn write_ref(
     common_dir: &Path,
     name: &str,
@@ -180,50 +171,32 @@ pub fn write_ref(
             reason: new.to_string(),
         });
     }
-    let relative = Path::new(name);
-    ensure_real_dirs(common_dir, relative.parent().unwrap_or(Path::new("")))?;
-    let target: PathBuf = common_dir.join(name);
-    let lock = common_dir.join(format!("{name}.lock"));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&lock)
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                WorkspaceError::DestinationExists(lock.clone())
-            } else {
-                e.into()
-            }
-        })?;
+    let (dir, leaf) = parent_dir(common_dir, name)?;
+    let lock = format!("{leaf}.lock");
+    let mut file = dir.create_new(&lock)?;
     let outcome = (|| -> Result<()> {
         if let Some(expected) = expected_old {
             let current = resolve(common_dir, name)?;
             if current.as_deref() != expected {
                 return Err(refused(
-                    &target,
+                    &common_dir.join(name),
                     "ref changed concurrently or already exists",
                 ));
             }
         }
-        if fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(refused(&target, "ref is a symlink"));
-        }
         writeln!(file, "{new}")?;
         file.sync_all()?;
-        fs::rename(&lock, &target)?;
-        Ok(())
+        dir.rename(&lock, &leaf)
     })();
     if outcome.is_err() {
-        let _ = fs::remove_file(&lock);
+        let _ = dir.unlink(&lock);
     }
     outcome
 }
 
 pub fn delete_loose_ref(common_dir: &Path, name: &str) -> Result<()> {
     check_ref_name(name)?;
-    let target = common_dir.join(name);
-    if fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_file()) {
-        fs::remove_file(target)?;
-    }
+    let (dir, leaf) = parent_dir(common_dir, name)?;
+    let _ = dir.unlink(&leaf);
     Ok(())
 }

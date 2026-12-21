@@ -89,8 +89,7 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 }
 
 fn read_line(file: &Path) -> Result<String> {
-    let text = fs::read_to_string(file)?;
-    Ok(text.lines().next().unwrap_or("").trim().to_string())
+    crate::safeio::read_first_line(file)
 }
 
 fn resolve_against(base_dir: &Path, value: &str) -> PathBuf {
@@ -530,27 +529,34 @@ impl RemoteUrl {
             return Err(bad("contains whitespace or control characters"));
         }
         let lower = url.to_ascii_lowercase();
-        let host_part_ok = |rest: &str| {
-            let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-            !host.is_empty() && !host.starts_with('-')
+        // The user and host must not look like options (`-oProxyCommand=...`).
+        let authority_ok = |authority: &str| {
+            let (user, host) = match authority.rsplit_once('@') {
+                Some((user, host)) => (Some(user), host),
+                None => (None, authority),
+            };
+            let host = host.split(':').next().unwrap_or("");
+            !host.is_empty()
+                && !host.starts_with('-')
+                && user.is_none_or(|u| !u.starts_with('-') && !u.is_empty())
         };
         if let Some(rest) = lower
             .strip_prefix("https://")
             .or_else(|| lower.strip_prefix("ssh://"))
         {
-            return if host_part_ok(rest) {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            return if authority_ok(authority) {
                 Ok(Self(url.to_string()))
             } else {
-                Err(bad("missing host"))
+                Err(bad("missing host, or user/host starts with '-'"))
             };
         }
         if lower.contains("::") || lower.contains("://") {
             return Err(bad("unsupported transport"));
         }
         // scp-like: [user@]host:path with the colon before any slash.
-        if let Some((host, path)) = url.split_once(':') {
-            if !host.is_empty() && !host.contains('/') && !host.starts_with('-') && !path.is_empty()
-            {
+        if let Some((authority, path)) = url.split_once(':') {
+            if !authority.contains('/') && !path.is_empty() && authority_ok(authority) {
                 return Ok(Self(url.to_string()));
             }
         }

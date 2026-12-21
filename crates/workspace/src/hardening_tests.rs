@@ -1025,3 +1025,259 @@ fn graduate_leaves_a_repository_git_considers_clean_with_the_import_commit_on_ma
     assert_eq!(plain(&dest, &["branch", "--show-current"]), "main");
     assert!(plain(&dest, &["ls-files"]).contains("b.txt"));
 }
+
+// ------------------------------------------------------------ round 3: writes, FIFOs, limits
+
+fn mkfifo(path: &Path) {
+    let _ = fs::remove_file(path);
+    assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
+}
+
+/// Runs `f` on a thread and fails the test if it does not finish in `secs`.
+fn within<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(secs))
+        .unwrap_or_else(|_| panic!("operation hung for more than {secs}s"))
+}
+
+#[test]
+fn graduate_does_not_write_through_a_symlink_planted_where_it_stages_the_index() {
+    let tmp = TempDir::new().unwrap();
+    let victim = tmp.path().join("victim.txt");
+    fs::write(&victim, "PRECIOUS").unwrap();
+    let root = tmp.path().join("scratch");
+    let dir = init_scratch(&root, "s1").unwrap();
+    fs::write(dir.join("f.txt"), "x\n").unwrap();
+    for name in [
+        "index.switchyard-new",
+        "index.lock",
+        "index.tmp",
+        "HEAD.lock",
+        "config.lock",
+    ] {
+        std::os::unix::fs::symlink(&victim, dir.join(".git").join(name)).unwrap();
+    }
+    let _ = graduate(&root, &dir, &tmp.path().join("p"), "proj");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "PRECIOUS");
+}
+
+#[test]
+fn ref_and_admin_writes_refuse_symlinked_directories_and_files() {
+    let w = world();
+    let victim_dir = w.tmp.path().join("victim-dir");
+    fs::create_dir(&victim_dir).unwrap();
+    let victim = w.tmp.path().join("victim.txt");
+    fs::write(&victim, "PRECIOUS").unwrap();
+    // refs/heads/feature -> elsewhere; a branch under it must not be written there.
+    std::os::unix::fs::symlink(&victim_dir, w.repo.join(".git/refs/heads/feature")).unwrap();
+    assert!(
+        create_worktree_checkout(&w.repo, &w.tmp.path().join("wt"), "feature/x", "main").is_err()
+    );
+    assert!(fs::read_dir(&victim_dir).unwrap().next().is_none());
+    // A lock file that is a symlink is not followed.
+    std::os::unix::fs::symlink(&victim, w.repo.join(".git/refs/heads/locked.lock")).unwrap();
+    assert!(create_worktree_checkout(&w.repo, &w.tmp.path().join("wt"), "locked", "main").is_err());
+    // info/exclude and info are not written through.
+    fs::remove_file(w.repo.join(".git/info/exclude")).ok();
+    std::os::unix::fs::symlink(&victim, w.repo.join(".git/info/exclude")).unwrap();
+    let _ = ensure_switchyard_ignored(&w.checkout);
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "PRECIOUS");
+    // worktrees/ replaced by a symlink: no new worktree administration lands there.
+    fs::remove_file(w.repo.join(".git/info/exclude")).unwrap();
+    fs::rename(
+        w.repo.join(".git/worktrees"),
+        w.tmp.path().join("moved-worktrees"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&victim_dir, w.repo.join(".git/worktrees")).unwrap();
+    assert!(
+        create_worktree_checkout(&w.repo, &w.tmp.path().join("wt"), "another", "main").is_err()
+    );
+    assert!(fs::read_dir(&victim_dir).unwrap().next().is_none());
+}
+
+#[test]
+fn a_timed_out_or_over_cap_status_is_never_reported_clean() {
+    let w = world();
+    // Dirty tree, so "clean" would be a lie.
+    fs::write(w.checkout.path.join("new.txt"), "x\n").unwrap();
+    let timed_out = is_dirty_with_limits(
+        &w.checkout,
+        crate::view::DEFAULT_MAX_OUTPUT,
+        std::time::Duration::from_millis(1),
+    );
+    assert!(
+        timed_out.is_err(),
+        "a timeout must be unknown, got {timed_out:?}"
+    );
+    let capped = is_dirty_with_limits(&w.checkout, 1, std::time::Duration::from_secs(30));
+    assert!(
+        matches!(capped, Ok(true)),
+        "over-cap output means dirty, got {capped:?}"
+    );
+
+    // And removal without force does not delete when the check cannot answer.
+    let root = w.tmp.path().join("wt");
+    let main = Checkout::open_main(&w.repo).unwrap();
+    fs::write(w.checkout.path.join("precious.txt"), "uncommitted work").unwrap();
+    assert!(remove_worktree_checkout(&main, &w.checkout, &root, false).is_err());
+    assert!(w.checkout.path.join("precious.txt").exists());
+}
+
+#[test]
+fn fifos_in_place_of_git_metadata_files_never_hang_core() {
+    for target in [
+        "git_dir/commondir",
+        "git_dir/gitdir",
+        "git_dir/HEAD",
+        "git_dir/index",
+        "common/config",
+        "common/packed-refs",
+        "common/info/exclude",
+        "common/shallow",
+        "common/refs/heads/work",
+        "worktree/.git",
+        "worktree/.gitignore",
+        "worktree/.gitattributes",
+        "worktree/sub/.gitignore",
+    ] {
+        let w = world();
+        fs::create_dir_all(w.checkout.path.join("sub")).unwrap();
+        let path = match target.split_once('/').unwrap() {
+            ("git_dir", rest) => w.checkout.git_dir.join(rest),
+            ("common", rest) => w.repo.join(".git").join(rest),
+            (_, rest) => w.checkout.path.join(rest),
+        };
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        mkfifo(&path);
+        let checkout = w.checkout.clone();
+        let started = std::time::Instant::now();
+        within(8, move || {
+            let _ = is_dirty_checkout(&checkout);
+            let _ = diff_checkout_vs_base(&checkout, "main");
+            let _ = checkout.verify();
+        });
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(8),
+            "{target} took {:?}",
+            started.elapsed()
+        );
+    }
+}
+
+#[test]
+fn a_fifo_gitignore_is_detected_quickly_instead_of_waiting_for_the_timeout() {
+    let w = world();
+    mkfifo(&w.checkout.path.join(".gitignore"));
+    let checkout = w.checkout.clone();
+    let started = std::time::Instant::now();
+    let result = within(10, move || is_dirty_checkout(&checkout));
+    assert!(result.is_err(), "must be unknown, not clean: {result:?}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn an_in_tree_gitattributes_cannot_hide_changes_to_files_that_are_not_lfs_pointers() {
+    let w = world();
+    fs::write(w.checkout.path.join(".gitattributes"), "*.txt filter=lfs\n").unwrap();
+    fs::write(w.checkout.path.join("a.txt"), "changed\n").unwrap();
+    let patch = diff_checkout_vs_base(&w.checkout, "main").unwrap().patch;
+    assert!(patch.contains("+changed"), "{patch}");
+    assert!(!patch.contains("LFS object changed"), "{patch}");
+}
+
+#[test]
+fn reserved_branch_names_are_refused() {
+    let w = world();
+    for name in [
+        "HEAD",
+        "head",
+        "FETCH_HEAD",
+        "ORIG_HEAD",
+        "@",
+        "a/HEAD.lock",
+    ] {
+        assert!(
+            create_worktree_checkout(&w.repo, &w.tmp.path().join("wt"), name, "main").is_err(),
+            "{name}"
+        );
+    }
+    assert!(!w.repo.join(".git/refs/heads/HEAD").exists());
+}
+
+#[test]
+fn diff_works_in_repositories_without_a_main_branch() {
+    let tmp = TempDir::new().unwrap();
+    // Scratch with an unborn branch and an untracked file.
+    let root = tmp.path().join("scratch");
+    let fresh = init_scratch_checkout(&root, "fresh").unwrap();
+    fs::write(fresh.path.join("n.txt"), "new\n").unwrap();
+    let patch = diff_checkout_vs_base(&fresh, "main").unwrap().patch;
+    assert!(patch.contains("+new"), "{patch}");
+    // Scratch whose only branch is not called main.
+    let other = init_scratch_checkout(&root, "other").unwrap();
+    plain(&other.path, &["checkout", "-q", "-b", "trunk"]);
+    fs::write(other.path.join("t.txt"), "t\n").unwrap();
+    plain(&other.path, &["add", "."]);
+    plain(&other.path, &["commit", "-q", "-m", "t"]);
+    fs::write(other.path.join("u.txt"), "u\n").unwrap();
+    let patch = diff_checkout_vs_base(&other, "main").unwrap().patch;
+    assert!(patch.contains("+t") && patch.contains("+u"), "{patch}");
+}
+
+#[test]
+fn repositories_that_borrow_objects_through_alternates_work() {
+    // Alternates are honoured on purpose: `git clone --shared/--reference`
+    // repositories cannot be read without them, and an alternate is data only.
+    let tmp = TempDir::new().unwrap();
+    let origin = repo(tmp.path());
+    let clone = tmp.path().join("clone");
+    plain(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            "--shared",
+            origin.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let clone = fs::canonicalize(clone).unwrap();
+    assert!(clone.join(".git/objects/info/alternates").exists());
+    let checkout = create_worktree_checkout(&clone, &tmp.path().join("wt"), "w", "main").unwrap();
+    fs::write(checkout.path.join("a.txt"), "changed\n").unwrap();
+    assert!(diff_checkout_vs_base(&checkout, "main")
+        .unwrap()
+        .patch
+        .contains("+changed"));
+}
+
+#[test]
+fn remote_urls_with_option_like_users_or_hosts_are_refused() {
+    for bad in [
+        "ssh://x@-oProxyCommand=touch%20/tmp/x/y",
+        "ssh://-oProxyCommand=x@host/y",
+        "ssh://-host/y",
+        "https://-host/y",
+        "https://user@-host/y",
+        "-user@host:path",
+        "git@-host:path",
+        "ssh://host:22@-x/y",
+    ] {
+        assert!(RemoteUrl::parse(bad).is_err(), "{bad:?} must be rejected");
+    }
+    for ok in [
+        "ssh://git@github.com:22/o/r",
+        "https://user:pw@example.com/o/r",
+        "git@github.com:o/r",
+    ] {
+        RemoteUrl::parse(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+}

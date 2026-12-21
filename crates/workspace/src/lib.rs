@@ -9,6 +9,7 @@ pub mod launch;
 pub mod refs;
 pub mod rules;
 pub mod safegit;
+pub mod safeio;
 pub mod state;
 pub mod tmux;
 pub mod view;
