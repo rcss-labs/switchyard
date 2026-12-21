@@ -3,7 +3,6 @@
 
 use app_core::controller::Controller;
 use app_core::viewstate::ViewState;
-use switchyard_proto::AgentKind;
 use app_core::{RpcError, RpcResult};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -12,6 +11,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use switchyard_proto::AgentKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tab {

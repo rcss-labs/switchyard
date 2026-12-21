@@ -494,7 +494,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         }
         SESSIONS_DIFF => {
             let id = str_param(params, "id")?;
-            ok(json!({"base": "main", "patch": data.diffs.get(id).cloned().unwrap_or_default()}))
+            ok(
+                json!({"base": data.sessions.iter().find(|s| s.id == id).filter(|s| s.workspace_kind == WorkspaceKind::Scratch).map_or("main", |_| "4b825dc642cb6eb9a060e54bf8d69288fbee4904"), "patch": data.diffs.get(id).cloned().unwrap_or_default()}),
+            )
         }
         SESSIONS_RULES => ok(json!(data.rules)),
         APPROVALS_LIST => {

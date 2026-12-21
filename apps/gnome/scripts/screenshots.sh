@@ -61,6 +61,9 @@ for scheme in ${SCHEMES:-light dark}; do
     shot agent-rules "$scheme" "agent:ag-docdb:rules"
     shot agent-info "$scheme" "agent:ag-docdb:info" --unpriced gpt-9-codex
     shot agent-info-bottom "$scheme" "agent:ag-docdb:info:bottom"
+    shot agent-failed "$scheme" "agent:ag-failed:terminal"
+    shot agent-consent "$scheme" "agent:ag-consent:terminal"
+    shot consent-dialog "$scheme" "consent:ag-consent"
     shot agent-scratch "$scheme" "agent:ag-scratch:terminal"
     shot extensions "$scheme" "extensions:plugin:github-tools"
     shot extensions-skill "$scheme" "extensions:skill:code-review:review"

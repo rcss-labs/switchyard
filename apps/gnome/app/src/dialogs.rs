@@ -723,6 +723,7 @@ pub fn project_consent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Se
     list.set_xalign(0.0);
     list.add_css_class("sy-mono");
     list.set_margin_top(6);
+    list.select_region(0, 0);
     dialog.set_extra_child(Some(&list));
     dialog.add_responses(&[
         ("cancel", "Cancel"),

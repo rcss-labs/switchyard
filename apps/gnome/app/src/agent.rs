@@ -808,7 +808,7 @@ impl AgentView {
         }
         self.diff_summary.set_text(&format!(
             "Against {}: {}",
-            diff.base,
+            app_core::markdown::short_base(&diff.base),
             diff_summary(&diff.patch)
         ));
         for line in diff.patch.lines() {

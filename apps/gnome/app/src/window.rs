@@ -360,6 +360,13 @@ impl MainWindow {
                     self.extensions.select(id);
                 }
             }
+            Some("consent") => {
+                let id = parts.next().unwrap_or_default().to_string();
+                self.select(Selection::Agent(id.clone()), None);
+                if let Some(session) = self.ctx.controller.snapshot().agents.get(&id) {
+                    crate::dialogs::project_consent(&self.ctx, &self.window, session);
+                }
+            }
             Some("install") => {
                 self.select(Selection::Extensions, None);
                 crate::extensions::install_dialog(&self.ctx, &self.extensions.root);
