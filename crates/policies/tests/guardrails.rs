@@ -1786,7 +1786,8 @@ fn codex_config_confines_the_agent() {
         toml.contains("command = \"/usr/local/bin/yard hook check --agent codex --session s1\"")
     );
     assert!(launch.args.windows(2).any(|w| w == ["-p", "switchyard-s1"]));
-    assert!(launch.args.windows(2).any(|w| w == ["-C", "/w/ws"]));
+    // Codex exits with "cannot be used multiple times" when the launcher adds its own.
+    assert!(!launch.args.iter().any(|a| a == "-C" || a == "--cd"));
     assert!(launch
         .args
         .iter()

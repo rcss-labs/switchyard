@@ -657,11 +657,10 @@ pub fn codex_config(
             toml.push_str("statusMessage = \"Checking Switchyard policy\"\n");
         }
     }
+    // The launcher sets the working directory; Codex refuses a second `-C`.
     let args = vec![
         "-p".to_string(),
         profile_name.clone(),
-        "-C".to_string(),
-        workspace_root.to_string_lossy().to_string(),
         "--enable".to_string(),
         "network_proxy".to_string(),
         "--dangerously-bypass-hook-trust".to_string(),
