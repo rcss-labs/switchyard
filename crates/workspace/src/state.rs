@@ -92,9 +92,15 @@ fn parse_option(line: &str) -> Option<(u32, String)> {
 fn classify(label: &str) -> Option<PromptRole> {
     let lower = label.to_lowercase().replace('\u{2019}', "'");
     if lower.starts_with("yes") {
-        let remember = ["don't ask again", "allow all", "for this session", "always"]
-            .iter()
-            .any(|m| lower.contains(m));
+        let remember = [
+            "don't ask again",
+            "allow all",
+            "for this session",
+            "during this session",
+            "always",
+        ]
+        .iter()
+        .any(|m| lower.contains(m));
         Some(if remember {
             PromptRole::YesRemember
         } else {
@@ -331,33 +337,39 @@ pub enum AnswerPlan {
     DetailMismatch,
 }
 
-/// True when the screen shows `detail` as its own line (or consecutive wrapped lines), or shows
-/// a prefix of it that the CLI visibly cut off with an ellipsis. Matching whole lines matters:
-/// a shorter command that is merely contained in a longer one on screen is a different command.
-fn detail_is_on_screen(detail: &str, lines: &[String]) -> bool {
+/// True when the dialog's block is `detail` and nothing else, or a prefix of it that the CLI
+/// visibly cut off with an ellipsis. The whole block has to match: one harmless line of a longer
+/// command is a different command.
+fn block_is_detail(detail: &str, block: &[String]) -> bool {
     const MIN_PREFIX_CHARS: usize = 20;
-    const MAX_WRAPPED_LINES: usize = 12;
     if detail.is_empty() {
         return false;
     }
-    for start in 0..lines.len() {
-        for end in start + 1..=lines.len().min(start + MAX_WRAPPED_LINES) {
-            let joined = squash(&lines[start..end].join(" "));
-            if joined == detail {
-                return true;
-            }
-            if let Some(shown) = joined
-                .strip_suffix('…')
-                .or_else(|| joined.strip_suffix("..."))
-            {
-                let shown = shown.trim_end();
-                if shown.chars().count() >= MIN_PREFIX_CHARS && detail.starts_with(shown) {
-                    return true;
-                }
-            }
-        }
+    let shown = squash(&block.join(" "));
+    if shown == detail {
+        return true;
     }
-    false
+    shown
+        .strip_suffix('…')
+        .or_else(|| shown.strip_suffix("..."))
+        .map(str::trim_end)
+        .is_some_and(|cut| cut.chars().count() >= MIN_PREFIX_CHARS && detail.starts_with(cut))
+}
+
+/// What Claude's dialog is about, reduced to the text the hook saw. The dialog's title is drawn by
+/// Claude, not by the agent: a file read shows `Read(<path>)`, a fetch shows `url: <url>` followed
+/// by the agent's question about the page.
+fn target_of(title: &str, block: Vec<String>) -> Option<Vec<String>> {
+    if title == "Read file" {
+        let call = block.concat();
+        let path = call.strip_prefix("Read(")?.strip_suffix(')')?;
+        return Some(vec![path.to_string()]);
+    }
+    if title == "Fetch" || title.starts_with("Fetch ·") {
+        let url = block.first()?.strip_prefix("url: ")?;
+        return Some(vec![url.trim_end_matches('/').to_string()]);
+    }
+    Some(block)
 }
 
 /// A line of three or more dashes (`╌╌╌`): the rule Claude draws above and below the command.
@@ -413,7 +425,14 @@ fn command_block(screen: &str, prompt: &ApprovalPrompt) -> Option<Vec<String>> {
             .map(|l| strip_frame(l))
             .filter(|l| !l.is_empty())
             .collect();
-        return (!block.is_empty()).then_some(block);
+        if block.is_empty() {
+            return None;
+        }
+        let title = raw[frame + 1..top]
+            .iter()
+            .map(|l| l.trim())
+            .find(|l| !l.is_empty())?;
+        return target_of(title, block);
     }
     // Codex: the options follow the command paragraph.
     let first_option = raw[question..]
@@ -458,7 +477,11 @@ pub fn plan_answer(
         let Some(block) = command_block(screen, &prompt) else {
             return AnswerPlan::DetailMismatch;
         };
-        if !detail_is_on_screen(&squash(detail), &block) {
+        // Claude normalises a bare host to `https://host/`.
+        let detail = squash(detail);
+        let same_url =
+            detail.starts_with("http") && block_is_detail(detail.trim_end_matches('/'), &block);
+        if !same_url && !block_is_detail(&detail, &block) {
             return AnswerPlan::DetailMismatch;
         }
     }
@@ -596,6 +619,68 @@ mod tests {
         assert!(super::detect_trust_prompt(&no_cursor).is_none());
         assert!(super::trust_dialog_on_screen(screen));
         assert!(!super::input_box_ready(screen));
+    }
+
+    #[test]
+    fn real_read_and_fetch_dialogs_are_answered_for_exactly_their_target() {
+        let once = switchyard_proto::ApprovalDecision::Once;
+        let read = include_str!("../tests/fixtures/claude-real-read.txt");
+        let path = "/private/tmp/claude-501/s/200861554608/scratchpad/outside.txt";
+        let fetch = include_str!("../tests/fixtures/claude-real-webfetch.txt");
+        for (screen, detail) in [
+            (read, path),
+            (fetch, "https://www.gnu.org"),
+            (fetch, "https://www.gnu.org/"),
+        ] {
+            assert_eq!(
+                super::plan_answer(screen, once, Some(detail)),
+                super::AnswerPlan::Send {
+                    key: "1".into(),
+                    label: "Yes".into()
+                },
+                "{detail}"
+            );
+        }
+        for (screen, detail) in [
+            (read, "/private/tmp/claude-501/s/200861554608/scratchpad"),
+            (read, "outside.txt"),
+            (fetch, "https://www.gnu.org/licenses"),
+            (fetch, "https://www.gnu"),
+            // A shell command that only looks like the other kind of dialog.
+            (
+                include_str!("../tests/fixtures/claude-real-approval.txt"),
+                path,
+            ),
+        ] {
+            assert_eq!(
+                super::plan_answer(screen, once, Some(detail)),
+                super::AnswerPlan::DetailMismatch,
+                "{detail}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_line_of_a_longer_command_is_not_the_command() {
+        let real = include_str!("../tests/fixtures/claude-real-approval.txt");
+        let shown = real
+            .lines()
+            .find(|l| l.trim_start().starts_with("curl -sS"))
+            .unwrap();
+        let screen = real.replace(shown, " │ rm -rf x\n │ pip list");
+        let answer = |detail| {
+            super::plan_answer(
+                &screen,
+                switchyard_proto::ApprovalDecision::Once,
+                Some(detail),
+            )
+        };
+        assert_eq!(answer("pip list"), super::AnswerPlan::DetailMismatch);
+        assert_eq!(answer("rm -rf x"), super::AnswerPlan::DetailMismatch);
+        assert!(matches!(
+            answer("rm -rf x\npip list"),
+            super::AnswerPlan::Send { .. }
+        ));
     }
 
     #[test]
