@@ -1,0 +1,316 @@
+//! Minimal injectable HTTP layer. Tokens live only in request headers, and
+//! `Debug` output never prints header values.
+
+use crate::error::IntakeError;
+use async_trait::async_trait;
+use std::fmt;
+use std::sync::Mutex;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+#[derive(Clone)]
+pub struct HttpRequest {
+    pub method: Method,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+}
+
+impl HttpRequest {
+    pub fn get(url: impl Into<String>) -> Self {
+        Self {
+            method: Method::Get,
+            url: url.into(),
+            headers: Vec::new(),
+            body: None,
+        }
+    }
+
+    pub fn post_json(url: impl Into<String>, body: &serde_json::Value) -> Self {
+        Self {
+            method: Method::Post,
+            url: url.into(),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: Some(body.to_string().into_bytes()),
+        }
+    }
+
+    pub fn header(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.headers.push((name.to_string(), value.into()));
+        self
+    }
+
+    pub fn header_value(&self, name: &str) -> Option<&str> {
+        find_header(&self.headers, name)
+    }
+
+    pub fn body_json(&self) -> Option<serde_json::Value> {
+        serde_json::from_slice(self.body.as_deref()?).ok()
+    }
+}
+
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(n, _)| n.as_str()).collect();
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("header_names", &names)
+            .field("body_len", &self.body.as_ref().map(Vec::len))
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpResponse {
+    pub fn json(status: u16, body: &serde_json::Value) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            body: body.to_string().into_bytes(),
+        }
+    }
+
+    pub fn with_header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        find_header(&self.headers, name)
+    }
+
+    pub fn parse_json(&self, service: &'static str) -> Result<serde_json::Value, IntakeError> {
+        serde_json::from_slice(&self.body).map_err(|e| IntakeError::BadResponse {
+            service,
+            message: format!("invalid JSON: {e}"),
+        })
+    }
+}
+
+fn find_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+#[async_trait]
+pub trait HttpClient: Send + Sync {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, IntakeError>;
+}
+
+/// Production client on reqwest with rustls.
+pub struct ReqwestClient {
+    inner: reqwest::Client,
+}
+
+impl ReqwestClient {
+    pub fn new() -> Result<Self, IntakeError> {
+        let inner = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .user_agent("switchyard-intake")
+            .build()
+            .map_err(|e| IntakeError::Transport(e.without_url().to_string()))?;
+        Ok(Self { inner })
+    }
+}
+
+#[async_trait]
+impl HttpClient for ReqwestClient {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, IntakeError> {
+        let mut builder = match request.method {
+            Method::Get => self.inner.get(&request.url),
+            Method::Post => self.inner.post(&request.url),
+        };
+        for (name, value) in &request.headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        if let Some(body) = request.body {
+            builder = builder.body(body);
+        }
+        let response = builder
+            .send()
+            .await
+            .map_err(|e| IntakeError::Transport(e.without_url().to_string()))?;
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .filter_map(|(n, v)| Some((n.to_string(), v.to_str().ok()?.to_string())))
+            .collect();
+        let body = response
+            .bytes()
+            .await
+            .map_err(|e| IntakeError::Transport(e.without_url().to_string()))?
+            .to_vec();
+        Ok(HttpResponse {
+            status,
+            headers,
+            body,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RetryPolicy {
+    pub max_retries: u32,
+    /// Longest `Retry-After` the poller is willing to sleep through.
+    pub max_wait: Duration,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_retries: 3,
+            max_wait: Duration::from_secs(60),
+        }
+    }
+}
+
+/// Sends a request, honouring `Retry-After` on 429 and 503. Any other non-2xx
+/// answer becomes `IntakeError::Status`.
+pub async fn send_checked(
+    client: &dyn HttpClient,
+    service: &'static str,
+    request: HttpRequest,
+    policy: &RetryPolicy,
+) -> Result<HttpResponse, IntakeError> {
+    let mut attempt = 0;
+    loop {
+        let response = client.send(request.clone()).await?;
+        if (200..300).contains(&response.status) {
+            return Ok(response);
+        }
+        if response.status == 429 || response.status == 503 {
+            let retry_after = response
+                .header("retry-after")
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .map(Duration::from_secs)
+                .unwrap_or(Duration::from_secs(1));
+            if attempt < policy.max_retries && retry_after <= policy.max_wait {
+                attempt += 1;
+                tokio::time::sleep(retry_after).await;
+                continue;
+            }
+            return Err(IntakeError::RateLimited {
+                service,
+                retry_after,
+            });
+        }
+        return Err(IntakeError::Status {
+            service,
+            status: response.status,
+        });
+    }
+}
+
+/// Scripted fake for tests in this crate and in crates that embed it.
+pub struct FakeHttp {
+    handler: Box<dyn Fn(&HttpRequest) -> HttpResponse + Send + Sync>,
+    log: Mutex<Vec<HttpRequest>>,
+}
+
+impl FakeHttp {
+    pub fn new(handler: impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static) -> Self {
+        Self {
+            handler: Box::new(handler),
+            log: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn requests(&self) -> Vec<HttpRequest> {
+        self.log.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl HttpClient for FakeHttp {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, IntakeError> {
+        let response = (self.handler)(&request);
+        self.log.lock().unwrap().push(request);
+        Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn retries_after_retry_after_header_then_succeeds() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let seen = calls.clone();
+        let fake = FakeHttp::new(move |_| {
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                HttpResponse::json(429, &serde_json::json!({})).with_header("Retry-After", "0")
+            } else {
+                HttpResponse::json(200, &serde_json::json!({"ok": true}))
+            }
+        });
+        let response = send_checked(
+            &fake,
+            "test",
+            HttpRequest::get("https://x.test/"),
+            &RetryPolicy::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn gives_up_when_retry_after_exceeds_budget() {
+        let fake = FakeHttp::new(|_| {
+            HttpResponse::json(429, &serde_json::json!({})).with_header("retry-after", "3600")
+        });
+        let err = send_checked(
+            &fake,
+            "test",
+            HttpRequest::get("https://x.test/"),
+            &RetryPolicy::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, IntakeError::RateLimited { .. }));
+        assert_eq!(fake.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn stops_after_max_retries() {
+        let fake = FakeHttp::new(|_| {
+            HttpResponse::json(429, &serde_json::json!({})).with_header("Retry-After", "0")
+        });
+        let policy = RetryPolicy {
+            max_retries: 2,
+            ..RetryPolicy::default()
+        };
+        let err = send_checked(&fake, "test", HttpRequest::get("https://x.test/"), &policy)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, IntakeError::RateLimited { .. }));
+        assert_eq!(fake.requests().len(), 3);
+    }
+
+    #[test]
+    fn debug_output_hides_header_values() {
+        let request = HttpRequest::get("https://x.test/").header("Authorization", "Bearer s3cret");
+        let printed = format!("{request:?}");
+        assert!(!printed.contains("s3cret"));
+        assert!(printed.contains("Authorization"));
+    }
+}
