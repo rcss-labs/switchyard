@@ -20,6 +20,8 @@ pub struct TrayApproval {
     pub approval_id: String,
     pub session_id: String,
     pub text: String,
+    /// The approval carries a warning, so it is read in the app and cannot be allowed from here.
+    pub needs_reading: bool,
 }
 
 pub struct SwitchyardTray {
@@ -80,41 +82,46 @@ impl Tray for SwitchyardTray {
                 approval.approval_id.clone(),
                 approval.approval_id.clone(),
             );
+            let mut submenu: Vec<MenuItem<Self>> = vec![
+                StandardItem {
+                    label: "Allow once".into(),
+                    activate: Box::new(move |t: &mut Self| {
+                        send(
+                            &t.commands,
+                            TrayCommand::Decide(once.clone(), ApprovalDecision::Once),
+                        )
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "Deny".into(),
+                    activate: Box::new(move |t: &mut Self| {
+                        send(
+                            &t.commands,
+                            TrayCommand::Decide(deny.clone(), ApprovalDecision::Deny),
+                        )
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "Open agent".into(),
+                    activate: Box::new(move |t: &mut Self| {
+                        send(&t.commands, TrayCommand::OpenAgent(open.clone()))
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            ];
+            if approval.needs_reading {
+                // It has a warning to read first: only the app can allow it.
+                submenu.remove(0);
+            }
             items.push(
                 SubMenu {
                     label: approval.text.clone(),
-                    submenu: vec![
-                        StandardItem {
-                            label: "Allow once".into(),
-                            activate: Box::new(move |t: &mut Self| {
-                                send(
-                                    &t.commands,
-                                    TrayCommand::Decide(once.clone(), ApprovalDecision::Once),
-                                )
-                            }),
-                            ..Default::default()
-                        }
-                        .into(),
-                        StandardItem {
-                            label: "Deny".into(),
-                            activate: Box::new(move |t: &mut Self| {
-                                send(
-                                    &t.commands,
-                                    TrayCommand::Decide(deny.clone(), ApprovalDecision::Deny),
-                                )
-                            }),
-                            ..Default::default()
-                        }
-                        .into(),
-                        StandardItem {
-                            label: "Open agent".into(),
-                            activate: Box::new(move |t: &mut Self| {
-                                send(&t.commands, TrayCommand::OpenAgent(open.clone()))
-                            }),
-                            ..Default::default()
-                        }
-                        .into(),
-                    ],
+                    submenu,
                     ..Default::default()
                 }
                 .into(),
