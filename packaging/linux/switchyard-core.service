@@ -21,13 +21,12 @@ RestartSec=5
 KillMode=process
 
 # Hardening that keeps the daemon usable for its job: agents write to the home
-# directory, and git, ssh and tmux need the usual user environment.
-NoNewPrivileges=yes
+# directory, and git, ssh and tmux need the usual user environment. Agents inherit
+# these settings, so NoNewPrivileges is left out: it would break an approved sudo.
 ProtectSystem=full
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-RestrictSUIDSGID=yes
 LockPersonality=yes
 
 [Install]

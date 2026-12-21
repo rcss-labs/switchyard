@@ -1,0 +1,13 @@
+#!/bin/sh
+# Stops Core when the package is removed. Agents and user data are left alone.
+set -e
+
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    for runtime_dir in /run/user/*; do
+        uid="${runtime_dir##*/}"
+        [ -S "$runtime_dir/systemd/private" ] && [ "$uid" -ge 1000 ] || continue
+        systemctl --user -M "$uid@.host" stop switchyard-core.service || true
+    done
+    systemctl --global disable switchyard-core.service || true
+fi
+exit 0

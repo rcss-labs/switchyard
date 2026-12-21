@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+#
+# Installs a .deb in a throwaway container, checks it and removes it again.
+
+set -euo pipefail
+
+if [[ ${1:-} == --help || $# -ne 1 ]]; then
+    echo "Usage: test-deb.sh PACKAGE.deb   (container only: installs system packages)"
+    [[ ${1:-} == --help ]] && exit 0
+    exit 2
+fi
+if [[ $EUID -ne 0 || ${SWITCHYARD_DEB_TEST:-} != container ]]; then
+    echo "test-deb.sh: run as root in a container with SWITCHYARD_DEB_TEST=container" >&2
+    exit 1
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+package="$(realpath "$1")"
+apt-get update -q
+apt-get install -y -q --no-install-recommends systemd "$package"
+
+for program in switchyard switchyard-core yard tmux; do
+    command -v "$program"
+    if ldd "$(command -v "$program")" | grep "not found"; then
+        echo "test-deb.sh: $program has missing libraries" >&2
+        exit 1
+    fi
+done
+test -f /usr/share/applications/com.rcsslabs.switchyard.desktop
+XDG_RUNTIME_DIR="$(mktemp -d)"
+export XDG_RUNTIME_DIR
+systemd-analyze --user verify /usr/lib/systemd/user/switchyard-core.service
+
+apt-get remove -y -q switchyard
+if [[ -e /usr/bin/switchyard-core || -e /usr/lib/systemd/user/switchyard-core.service ]]; then
+    echo "test-deb.sh: files left behind after removal" >&2
+    exit 1
+fi
+echo "test-deb.sh: passed"
