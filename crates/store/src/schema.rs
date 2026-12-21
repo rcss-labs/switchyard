@@ -1,0 +1,49 @@
+//! Versioned migrations. `PRAGMA user_version` holds the number of applied entries.
+//! Append new entries; never edit an applied one.
+
+use crate::{Result, StoreError};
+use rusqlite::Connection;
+
+const MIGRATIONS: &[&str] = &[
+    // 1: initial schema. `data` holds the proto document; other columns are for lookup and ordering.
+    "CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
+     CREATE TABLE source_items (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL, external_id TEXT NOT NULL,
+        updated_at TEXT NOT NULL, data TEXT NOT NULL, UNIQUE (source, external_id));
+     CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, state TEXT NOT NULL, agent TEXT NOT NULL,
+        source_item_id TEXT, created_at TEXT NOT NULL, data TEXT NOT NULL);
+     CREATE INDEX sessions_state ON sessions (state);
+     CREATE TABLE policy_profiles (name TEXT PRIMARY KEY, data TEXT NOT NULL);
+     CREATE TABLE credentials (name TEXT PRIMARY KEY, data TEXT NOT NULL);
+     CREATE TABLE hosts (name TEXT PRIMARY KEY, data TEXT NOT NULL);
+     CREATE TABLE repos (path TEXT PRIMARY KEY, data TEXT NOT NULL);
+     CREATE TABLE notes (
+        id TEXT PRIMARY KEY, session_id TEXT NOT NULL, created_at TEXT NOT NULL, data TEXT NOT NULL);
+     CREATE INDEX notes_session ON notes (session_id);
+     CREATE TABLE approvals (
+        id TEXT PRIMARY KEY, session_id TEXT NOT NULL, decision TEXT,
+        requested_at TEXT NOT NULL, data TEXT NOT NULL);
+     CREATE INDEX approvals_session ON approvals (session_id);
+     CREATE TABLE usage (
+        session_id TEXT NOT NULL, day TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
+        cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
+        estimated_cost_usd REAL NOT NULL,
+        PRIMARY KEY (session_id, day));",
+];
+
+pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
+    let supported = MIGRATIONS.len() as i64;
+    let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if found > supported {
+        return Err(StoreError::SchemaTooNew { found, supported });
+    }
+    for (index, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", index as i64 + 1)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
