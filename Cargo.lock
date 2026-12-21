@@ -1434,6 +1434,7 @@ name = "switchyard-secrets"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "security-framework",
  "serde",
  "serde_json",
  "switchyard-proto",

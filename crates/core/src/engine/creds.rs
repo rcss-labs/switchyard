@@ -4,9 +4,8 @@
 use super::sessions::git_host_of;
 use super::*;
 use crate::call::{CredsAwsParams, CredsGitParams};
-use std::sync::Arc;
 use switchyard_proto::{CredentialKind, NoticeKind, SessionState, WaitingReason};
-use switchyard_secrets::{GitHostGrant, SecretsError, SystemRunner};
+use switchyard_secrets::{GitHostGrant, SecretsError};
 
 impl Engine {
     /// Session, profile and the bindings its policy grants, or the error to return.
@@ -79,7 +78,7 @@ impl Engine {
             })
             .collect();
         // Only this session's grants may answer, so the broker is built per call.
-        let broker = Broker::new(Arc::new(SystemRunner)).with_git_hosts(grants);
+        let broker = self.broker.scoped_to_git_hosts(grants);
         let (operation, input) = (p.operation, p.input);
         let result = tokio::task::spawn_blocking(move || broker.git_credential(&operation, &input))
             .await

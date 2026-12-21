@@ -10,8 +10,6 @@ const KWALLET: &str = "kdewallet";
 /// `security` exit code for "item not found".
 /// Account under which the 1Password service account token is stored.
 const OP_TOKEN_ACCOUNT: &str = "op-service-account";
-/// `security` exit code for "item not found".
-const SECURITY_NOT_FOUND: i32 = 44;
 
 fn source_name(source: SourceKind) -> &'static str {
     match source {
@@ -19,10 +17,6 @@ fn source_name(source: SourceKind) -> &'static str {
         SourceKind::Github => "github",
         SourceKind::Slack => "slack",
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn strip_newline(s: &str) -> Secret {
@@ -43,6 +37,13 @@ impl Store {
             Store::KWallet => "kwallet",
             Store::SecretService => "secret-service",
         }
+    }
+}
+
+fn keychain_unavailable(e: &crate::KeychainError) -> SecretsError {
+    SecretsError::StoreUnavailable {
+        store: Store::Keychain.name(),
+        detail: format!(": {}", e.0),
     }
 }
 
@@ -83,12 +84,15 @@ impl Broker {
         account: &str,
     ) -> Result<Option<Secret>, SecretsError> {
         check_plain_arg("item name", account)?;
+        if store == Store::Keychain {
+            return self
+                .keychain
+                .get(service, account)
+                .map_err(|e| keychain_unavailable(&e));
+        }
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let spec = match store {
-            Store::Keychain => CommandSpec::new(
-                "security",
-                args(&["find-generic-password", "-s", service, "-a", account, "-w"]),
-            ),
+            Store::Keychain => unreachable!("handled in process above"),
             Store::KWallet => CommandSpec::new(
                 "kwallet-query",
                 args(&["-f", service, "-r", account, KWALLET]),
@@ -100,13 +104,10 @@ impl Broker {
         };
         let out = self.run(&spec)?;
         match (store, out.code) {
-            (Store::Keychain, Some(0)) | (Store::KWallet, Some(0)) => {
-                Ok(Some(strip_newline(out.stdout.expose())))
-            }
+            (Store::KWallet, Some(0)) => Ok(Some(strip_newline(out.stdout.expose()))),
             (Store::SecretService, Some(0)) => {
                 Ok(Some(Secret::new(out.stdout.expose().to_string())))
             }
-            (Store::Keychain, Some(SECURITY_NOT_FOUND)) => Ok(None),
             // secret-tool exits 1 with no message both when nothing matches and when the
             // keyring is locked or missing, so the default collection is checked.
             (Store::SecretService, Some(1)) if out.stderr.trim().is_empty() => {
@@ -122,11 +123,6 @@ impl Broker {
                     "{}; set up KWallet or set SWITCHYARD_SECRET_STORE=secret-service",
                     truncated(&out.stderr)
                 ),
-            }),
-            (Store::Keychain, code) => Err(SecretsError::Command {
-                program: spec.program,
-                code: code.unwrap_or(-1),
-                detail: String::new(),
             }),
             (store, _) => Err(SecretsError::StoreUnavailable {
                 store: store.name(),
@@ -252,9 +248,8 @@ impl Broker {
 
     /// Stores a connector token without putting it in argv.
     ///
-    /// macOS: `security add-generic-password -w <value>` exposes the value in argv, and
-    /// `-w` as the last option prompts on the tty. Instead `security -i` reads the command
-    /// from stdin, with the value hex-encoded (`-X`) so any bytes are safe in the line.
+    /// macOS: in-process Keychain call (see the `keychain` module); the `security` CLI is
+    /// never used because items it creates trust that tool, and `-w` leaks via argv.
     /// Linux: `kwallet-query -w` reads the value from stdin.
     pub fn set_connector_token(
         &self,
@@ -269,10 +264,10 @@ impl Broker {
         let store = self.primary_store();
         let spec = match store {
             Store::Keychain => {
-                CommandSpec::new("security", vec!["-i".into()]).with_stdin(Secret::new(format!(
-                    "add-generic-password -U -s {CONNECTOR_SERVICE} -a {name} -X {}\n",
-                    hex(token.expose().as_bytes())
-                )))
+                return self
+                    .keychain
+                    .set(CONNECTOR_SERVICE, name, &token)
+                    .map_err(|e| keychain_unavailable(&e));
             }
             Store::KWallet => CommandSpec::new(
                 "kwallet-query",
@@ -295,22 +290,12 @@ impl Broker {
             .with_stdin(token),
         };
         let out = self.run(&spec)?;
-        // `security -i` can exit 0 even when the inner command fails, so check its output.
-        let inner_failed = store == Store::Keychain
-            && (out.stdout.expose().contains("security: ") || out.stderr.contains("security: "));
-        if out.success() && !inner_failed {
+        if out.success() {
             return Ok(());
         }
-        Err(match store {
-            Store::Keychain => SecretsError::Command {
-                program: spec.program,
-                code: out.code.unwrap_or(-1),
-                detail: String::new(),
-            },
-            _ => SecretsError::StoreUnavailable {
-                store: store.name(),
-                detail: truncated(&out.stderr),
-            },
+        Err(SecretsError::StoreUnavailable {
+            store: store.name(),
+            detail: truncated(&out.stderr),
         })
     }
 }

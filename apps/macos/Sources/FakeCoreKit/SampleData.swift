@@ -9,7 +9,7 @@ public let balancedProfile: PolicyProfile = {
         .pushProtectedOrMerge: r(.block, false), .awsRead: r(.allow), .awsWriteNonprod: r(.ask),
         .awsWriteProd: r(.block, false), .terraformPlan: r(.allow), .terraformApply: r(.block, false),
         .useCredentialHelpers: r(.allow), .readRawSecrets: r(.block, false), .writeBackComments: r(.ask),
-        .networkOutsideAllowlist: r(.ask), .installSystemPackages: r(.ask),
+        .networkOutsideAllowlist: r(.ask),     .installSystemPackages: r(.ask), .tamperWithGuardrails: r(.block, false),
     ]
     return PolicyProfile(name: "balanced", rules: CapabilityMap(rules), networkAllowlist: ["github.com", "registry.npmjs.org"],
                          protectedBranches: ["main", "master"], prodAwsProfiles: ["prod-admin"], credentialBindings: ["aws-dev-readonly"])
@@ -17,7 +17,7 @@ public let balancedProfile: PolicyProfile = {
 
 extension FakeCoreState {
     /// Sample workspace used by the FakeCore executable, the screenshots and the tests.
-    public static func sample(now: Date = Date(), connectors: Bool = true) -> FakeCoreState {
+    public static func sample(now: Date = Date(), connectors: Bool = true, extensions: Bool = true) -> FakeCoreState {
         func ago(_ m: Double) -> Date { now.addingTimeInterval(-m * 60) }
         func usage(_ i: UInt64, _ o: UInt64, _ c: Double) -> TokenUsage {
             var u = TokenUsage(); u.inputTokens = i; u.outputTokens = o; u.cacheReadTokens = i * 4; u.estimatedCostUsd = c; return u
@@ -77,6 +77,26 @@ extension FakeCoreState {
         let state = FakeCoreState(sessions: sessions, approvals: approvals, inbox: inbox, policies: [balancedProfile],
                                   credentials: creds, hosts: hosts, repos: repos, settings: settings)
         state.connectorsEnabled = connectors
+        state.extensionsEnabled = extensions
+        func skill(_ id: String, _ agent: AgentKind, _ scope: ExtensionScope, _ name: String, _ desc: String, plugin: String? = nil, toggle: Bool = true, remove: Bool = true, path: String? = nil) -> Extension {
+            Extension(id: id, kind: .skill, agent: agent, scope: scope, name: name, description: desc, path: path ?? "~/.\(agent.rawValue)/skills/\(name)",
+                      canToggle: toggle, canRemove: remove, pluginId: plugin)
+        }
+        state.setExtensions([
+            Extension(id: "claude-plugin-superpowers", kind: .plugin, agent: .claude, scope: .user, name: "superpowers", description: "Planning, test-driven development and review workflows.",
+                      version: "0.5.7", source: "claude-plugins-official", path: "~/.claude/plugins/superpowers", runsCode: ["hooks"]),
+            Extension(id: "claude-plugin-typesafe", kind: .plugin, agent: .claude, scope: .user, name: "typesafe", description: "Typed judgments for application code.",
+                      version: "0.5.7", source: "typesafe-ai", path: "~/.claude/plugins/typesafe", enabled: false, runsCode: ["mcp_servers", "hooks"]),
+            skill("claude-skill-brainstorming", .claude, .plugin, "brainstorming", "Explore intent and design before building.", plugin: "claude-plugin-superpowers", toggle: false, remove: false, path: "~/.claude/plugins/superpowers/skills/brainstorming"),
+            skill("claude-skill-writing-plans", .claude, .plugin, "writing-plans", "Turn a spec into an implementation plan.", plugin: "claude-plugin-superpowers", toggle: false, remove: false, path: "~/.claude/plugins/superpowers/skills/writing-plans"),
+            skill("claude-skill-obsidian", .claude, .user, "obsidian-vault", "Save and find notes in the vault."),
+            skill("claude-skill-run-tests", .claude, .project, "run-tests", "Run the repo's test suite the way CI does.", path: "/Users/me/IdeaProjects/infra/.claude/skills/run-tests"),
+            skill("claude-skill-init", .claude, .builtin, "init", "Initialize a CLAUDE.md file.", toggle: false, remove: false, path: "(built in)"),
+            skill("codex-skill-review", .codex, .user, "review-checklist", "Checklist for reviewing Terraform changes."),
+            skill("codex-skill-tf", .codex, .project, "terraform-style", "House style for Terraform modules.", path: "/Users/me/IdeaProjects/infra/.codex/skills/terraform-style"),
+            Extension(id: "codex-plugin-extras", kind: .plugin, agent: .codex, scope: .user, name: "codex-extras", description: "Extra tools for Codex.", version: "0.2.0",
+                      source: "codex-community", path: "~/.codex/plugins/codex-extras", canToggle: false),
+        ])
         state.unpricedModels = ["codex-next-preview"]
         return state
     }

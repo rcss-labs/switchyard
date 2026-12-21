@@ -24,6 +24,9 @@ public final class FakeCoreServer: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private var _received: [String] = []
+    /// Every method any client has called, in order.
+    public var receivedMethods: [String] { lock.withLock { _received } }
     private var _delays: [String: Duration] = [:]
     private var _override: (@Sendable (String, JSONValue) -> Result<JSONValue, RPCFailure>?)?
     private var listenFd: Int32 = -1
@@ -117,6 +120,7 @@ public final class FakeCoreServer: @unchecked Sendable {
             return
         }
         let params = req["params"] ?? .null
+        lock.withLock { _received.append(method) }
         if let d = delays[method] { try? await Task.sleep(for: d) }
         let outcome: Result<JSONValue, RPCFailure>
         if method == "events.subscribe" {

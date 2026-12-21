@@ -4,12 +4,19 @@ import SwitchyardKit
 struct RootView: View {
     @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model
+    @State private var idealSidebar: Double?
 
     var body: some View {
         @Bindable var store = store
         NavigationSplitView {
             SidebarView()
-                .navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 320)
+                .navigationSplitViewColumnWidth(min: 210, ideal: min(max(idealSidebar ?? store.sidebarWidth ?? 240, 210), 320), max: 320)
+                .background(GeometryReader { geo in
+                    Color.clear.onChange(of: geo.size.width) { _, w in
+                        if w > 100 { store.sidebarWidth = Double(w) }
+                    }
+                })
+                .onAppear { if idealSidebar == nil { idealSidebar = store.sidebarWidth ?? 240 } }
         } detail: {
             DetailView()
                 .safeAreaInset(edge: .top, spacing: 0) {
@@ -27,6 +34,7 @@ struct RootView: View {
                     .help("Start an agent with no ticket (Command-N)")
             }
         }
+        .background(WindowFrameAutosave())
         .sheet(isPresented: $store.showNewAgent) { NewAgentSheet() }
         .overlay(alignment: .bottomTrailing) { ToastView() }
         .onChange(of: store.sessions.map(\.id)) { _, ids in model.terminals.prune(keeping: Set(ids)) }
@@ -69,6 +77,7 @@ struct DetailView: View {
             case .agent(let id):
                 if let session = store.session(id) { AgentView(session: session) }
                 else { EmptyState(title: "Agent not found", symbol: "questionmark.folder", message: "It may have been discarded.") }
+            case .extensions: ExtensionsView()
             case .hosts: HostsView()
             case .settings: SettingsView()
             }
@@ -172,6 +181,7 @@ struct SidebarView: View {
             }
 
             Section {
+                Label("Skills & Plugins", systemImage: "puzzlepiece.extension").tag(Route.extensions)
                 Label("Hosts", systemImage: "server.rack").tag(Route.hosts)
                 Label("Settings", systemImage: "gearshape").tag(Route.settings)
             }
@@ -221,7 +231,7 @@ private struct AgentRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
-                Text(session.name).lineLimit(1)
+                Text(store.title(for: session)).lineLimit(1)
                 if session.workspaceKind == .scratch { Image(systemName: "pencil.and.scribble").font(.caption2).foregroundStyle(.secondary) }
             }
             HStack(spacing: 4) {
@@ -232,5 +242,17 @@ private struct AgentRow: View {
             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
         .padding(.vertical, 1)
+    }
+}
+
+/// Remembers the window position and size between launches (AppKit's own frame autosave).
+struct WindowFrameAutosave: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { Anchor() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+    private final class Anchor: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.setFrameAutosaveName("SwitchyardMainWindow")
+        }
     }
 }
