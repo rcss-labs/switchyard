@@ -34,6 +34,7 @@ struct MenuBarView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(store.session(approval.sessionId)?.name ?? approval.sessionId).font(.callout.weight(.semibold)).lineLimit(1)
                     Text("\(approval.capability.label): \(approval.detail)").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    if let warning = approval.warning { ApprovalWarning(text: warning) }
                     if !approval.also.isEmpty {
                         Text("Also: " + approval.also.map { $0.capability.label }.joined(separator: ", ")).font(.caption).foregroundStyle(Brand.orangeText).lineLimit(2)
                     }

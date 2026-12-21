@@ -37,6 +37,8 @@ enum Snapshotter {
                 Step(name: "agent-brief") { store.open(agent: "s1", tab: .brief) },
                 Step(name: "scratch-terminal") { store.open(agent: "s4") },
                 Step(name: "failed-agent") { store.open(agent: "s7") },
+                Step(name: "approval-warning-banner") { store.open(agent: "s3", tab: .info) },
+                Step(name: "approval-warning-card") { store.open(agent: "s3", tab: .approvals) },
                 Step(name: "project-consent") { store.open(agent: "s8") },
                 Step(name: "agent-info-gaps") { store.open(agent: "s1", tab: .info) },
                 Step(name: "agent-terminal-revisit") { store.open(agent: "s1") },
