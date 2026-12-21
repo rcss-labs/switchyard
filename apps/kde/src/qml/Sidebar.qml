@@ -38,6 +38,7 @@ Rectangle {
 
         QQC2.ItemDelegate {
             id: inboxRow
+            font: Kirigami.Theme.defaultFont
             Layout.fillWidth: true
             highlighted: sidebar.section === "inbox" && app.selectedAgentId === ""
             onClicked: sidebar.inboxRequested()
@@ -71,14 +72,14 @@ Rectangle {
                 QQC2.Label {
                     Layout.leftMargin: Kirigami.Units.smallSpacing
                     text: section + " (" + (app.groupCounts[section] || 0) + ")"
-                    font.bold: true
-                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    font: { const f = Kirigami.Theme.smallFont; f.bold = true; return f }
                     color: section === "Waiting on me" ? (Kirigami.Theme.backgroundColor.hslLightness < 0.5 ? Brand.signalOrange : Brand.orangeText)
                          : section === "Failed" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
                 }
             }
             delegate: QQC2.ItemDelegate {
                 id: row
+                font: Kirigami.Theme.defaultFont
                 required property string agentId
                 required property string name
                 required property string agent
@@ -110,7 +111,7 @@ Rectangle {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             opacity: 0.7
-                            font.pointSize: Kirigami.Theme.smallFont.pointSize
+                            font: Kirigami.Theme.smallFont
                             text: (row.agent === "codex" ? "Codex" : "Claude")
                                 + (row.host !== "local" ? " @ " + row.host : "")
                                 + (row.state === "failed" ? " - failed" : row.state === "preparing" ? " - preparing" : row.state === "planning" ? " - planning" : "")
@@ -130,6 +131,7 @@ Rectangle {
 
         Kirigami.Separator { Layout.fillWidth: true }
         QQC2.ItemDelegate {
+            font: Kirigami.Theme.defaultFont
             Layout.fillWidth: true
             onClicked: sidebar.settingsRequested("hosts")
             contentItem: RowLayout {
@@ -139,6 +141,7 @@ Rectangle {
             }
         }
         QQC2.ItemDelegate {
+            font: Kirigami.Theme.defaultFont
             Layout.fillWidth: true
             highlighted: sidebar.section === "settings" && app.selectedAgentId === ""
             onClicked: sidebar.settingsRequested("")
@@ -158,7 +161,7 @@ Rectangle {
             QQC2.Label {
                 Layout.fillWidth: true
                 elide: Text.ElideRight
-                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                font: Kirigami.Theme.smallFont
                 opacity: 0.7
                 text: app.connectionState === "connected" ? "Core " + app.coreVersion : app.connectionState === "connecting" ? "Connecting to Core..." : "Core not connected"
             }

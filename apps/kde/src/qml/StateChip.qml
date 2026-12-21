@@ -20,8 +20,7 @@ Rectangle {
         id: text
         anchors.centerIn: parent
         text: chip.label
-        font.pointSize: Kirigami.Theme.smallFont.pointSize
-        font.bold: true
+        font: { const f = Kirigami.Theme.smallFont; f.bold = true; return f }
         color: chip.waiting ? Brand.carbon : Kirigami.Theme.textColor
     }
 }

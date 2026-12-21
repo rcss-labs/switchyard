@@ -13,7 +13,6 @@ Rectangle {
         id: label
         anchors.centerIn: parent
         color: Brand.carbon
-        font.bold: true
-        font.pointSize: Kirigami.Theme.smallFont.pointSize
+        font: { const f = Kirigami.Theme.smallFont; f.bold = true; return f }
     }
 }

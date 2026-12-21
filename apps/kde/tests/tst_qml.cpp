@@ -18,6 +18,14 @@
 
 using namespace sy;
 
+// Every item below `root`, following the visual tree (findChildren only follows QObject parents).
+static QList<QQuickItem *> visualItems(QQuickItem *root)
+{
+    QList<QQuickItem *> out;
+    for (auto *child : root->childItems()) { out << child; out << visualItems(child); }
+    return out;
+}
+
 static QStringList g_qmlWarnings;
 static QtMessageHandler g_previous = nullptr;
 static void captureQmlWarnings(QtMsgType type, const QMessageLogContext &ctx, const QString &msg)
@@ -142,11 +150,13 @@ private slots:
     {
         Harness s;
         QVERIFY(s.waitConnected());
+        QVERIFY(QTest::qWaitFor([&] { return !s.controller.policyNames().isEmpty(); }, 3000));
         s.openSettings("policies");
+        s.settle(400);
         auto *root = s.window->quickWidget()->rootObject();
         int modes = 0, approvables = 0;
         bool tamperRow = false;
-        for (auto *item : root->findChildren<QQuickItem *>()) {
+        for (auto *item : visualItems(root)) {
             if (!item->isVisible()) continue;
             if (item->property("text").toString() == "Tamper with guardrails") tamperRow = true;
             const QString name = item->property("accessibleName").toString();
@@ -259,7 +269,7 @@ private slots:
         s.openSettings("sources");
         auto *root = s.window->quickWidget()->rootObject();
         QQuickItem *field = nullptr;
-        for (auto *item : root->findChildren<QQuickItem *>()) {
+        for (auto *item : visualItems(root)) {
             if (item->property("echoMode").isValid() && item->property("placeholderText").toString() == "Paste a new token") { field = item; break; }
         }
         QVERIFY(field);
