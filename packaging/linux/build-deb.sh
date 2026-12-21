@@ -49,7 +49,7 @@ while [[ $# -gt 0 ]]; do
 done
 case "$desktop" in
     gnome) other=kde summary="GNOME" store_tool=libsecret-tools ;;
-    kde) other=gnome summary="KDE" store_tool='' ;; # kwallet6 is in the app's own list
+    kde) other=gnome summary="KDE" store_tool=kwallet6 ;;
     *) usage >&2; exit 2 ;;
 esac
 if [[ -z $bin_dir || -z $runner_dir || -z $app_root || -z $out_dir ]]; then usage >&2; exit 2; fi
@@ -93,7 +93,7 @@ Version: $version
 Architecture: $arch
 Maintainer: RCSS Labs <rcss-labs@users.noreply.github.com>
 Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
-Depends: tmux, git, openssh-client, bubblewrap, socat, ${store_tool:+$store_tool, }$libraries${modules:+, $modules}
+Depends: tmux, git, openssh-client, bubblewrap, socat, $store_tool, $libraries${modules:+, $modules}
 Recommends: apparmor-profiles
 Provides: switchyard
 Conflicts: switchyard-$other
