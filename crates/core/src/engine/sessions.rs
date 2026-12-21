@@ -4,7 +4,7 @@
 use super::*;
 use std::collections::BTreeMap;
 use std::path::Path;
-use switchyard_intake::finish::{draft_pr, tagged_comment, DraftPr, SystemCommandRunner};
+use switchyard_intake::finish::{draft_pr_in_repo, tagged_comment, DraftPr, SystemCommandRunner};
 use switchyard_intake::{brief, obsidian};
 use switchyard_proto::{
     AgentKind, Capability, CreateSession, CredentialKind, CredentialVisibility, FinishSteps, Note,
@@ -237,6 +237,15 @@ impl Engine {
                 true
             })
             .map_err(|e| e.message)?;
+        if session.host == LOCAL_HOST {
+            // Pin the git layout and push URL now; the agent controls the workspace from here on.
+            let (data_dir, snapshot, repo) =
+                (self.cfg.data_dir.clone(), session.clone(), session.repo_path.clone());
+            let _ = tokio::task::spawn_blocking(move || {
+                gitrec::GitRecord::capture(&data_dir, &snapshot, repo.as_deref())
+            })
+            .await;
+        }
 
         if let Some(item) = &source {
             let text = brief::render(item, &[]);
@@ -765,6 +774,17 @@ impl Engine {
             return Err(conflict("the session has no workspace yet"));
         }
         let base = session.base_branch.clone().unwrap_or_else(|| "main".into());
+        if session.host == LOCAL_HOST {
+            if let Some(record) = gitrec::GitRecord::load(&self.cfg.data_dir, id) {
+                let diff = tokio::task::spawn_blocking(move || {
+                    switchyard_workspace::git::diff_checkout_vs_base(&record.checkout, &base)
+                })
+                .await
+                .map_err(internal)?
+                .map_err(internal)?;
+                return Ok(json!({"base": diff.base, "patch": diff.patch}));
+            }
+        }
         let ws = self.workspace(&session.host)?;
         let diff = ws
             .diff(&session.path, &base)
@@ -1022,37 +1042,37 @@ impl Engine {
     ) -> Result<String, String> {
         let branch = session.branch.clone().ok_or("no branch")?;
         let base = session.base_branch.clone().unwrap_or_else(|| "main".into());
-        let path = session.path.clone();
         let title = session.name.clone();
         let body = source
             .map(|s| format!("Source: {}", s.url))
             .unwrap_or_default();
+        if session.host != LOCAL_HOST {
+            return Err("pull requests are opened for local sessions only".into());
+        }
+        let record = gitrec::GitRecord::load(&self.cfg.data_dir, &session.id)
+            .ok_or("no git layout was recorded for this session")?;
+        let url = record.remote()?;
+        let private = PathBuf::from(format!(
+            "{}/sessions/{}/.switchyard",
+            self.cfg.data_dir.display(),
+            session.id
+        ));
+        let repo = gitrec::github_repo(url.as_str())
+            .ok_or("the origin remote is not a GitHub repository")?;
         tokio::task::spawn_blocking(move || {
+            // Pushes to the recorded URL only, with hooks off and a clean git environment.
+            record.checkout.push(&url, &branch).map_err(|e| e.to_string())?;
+            // gh runs from a directory the agent does not control and is told the repository, so
+            // it never reads the agent's git configuration.
             let runner = SystemCommandRunner;
-            let dir = Path::new(&path);
-            switchyard_intake::finish::CommandRunner::run(
-                &runner,
-                dir,
-                "git",
-                &[
-                    "push".into(),
-                    "--set-upstream".into(),
-                    "origin".into(),
-                    branch.clone(),
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-            draft_pr(
-                &runner,
-                &DraftPr {
-                    worktree: dir.to_path_buf(),
-                    title,
-                    body,
-                    base_branch: base,
-                    head_branch: branch,
-                },
-            )
-            .map_err(|e| e.to_string())
+            let pr = DraftPr {
+                worktree: private,
+                title,
+                body,
+                base_branch: base,
+                head_branch: branch,
+            };
+            draft_pr_in_repo(&runner, &pr, &repo).map_err(|e| e.to_string())
         })
         .await
         .map_err(|e| e.to_string())?

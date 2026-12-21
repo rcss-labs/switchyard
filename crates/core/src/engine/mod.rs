@@ -5,6 +5,7 @@ mod admin;
 mod approvals;
 mod creds;
 mod ext;
+mod gitrec;
 mod hooks;
 mod inbox;
 mod monitor;
