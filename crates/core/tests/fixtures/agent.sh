@@ -28,13 +28,29 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 rule() { printf '%*s\n' 120 '' | tr ' ' "$1"; }
 border() { printf '%s %s ─\n' "$(printf '%*s' 100 '' | sed 's/ /─/g')" "$name"; }
+# Claude's trust dialog: no numbers, "No, exit" preselected, arrows move, Enter confirms.
+trust_dialog() {
+  local on=no key rest
+  while true; do
+    printf '\033[H\033[2J Trust this folder?\n\n %s\n\n Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions\n\n' "$PWD"
+    if [[ $on == no ]]; then printf ' ❯ No, exit\n   Yes, I trust this folder\n'; else printf '   No, exit\n ❯ Yes, I trust this folder\n'; fi
+    printf '\n enter to confirm · esc to cancel\n'
+    IFS= read -rs -n1 key
+    if [[ $key == $'\033' ]]; then
+      IFS= read -rs -n2 rest
+      if [[ $on == no ]]; then on=yes; else on=no; fi
+    elif [[ -z $key ]]; then
+      TRUST_ANSWER=$on
+      return
+    fi
+  done
+}
 is_claude=""; for a in "${args[@]}"; do [[ "$a" == "--settings" ]] && is_claude=1; done
 if [[ -n "$is_claude" && ! -f .switchyard/trusted ]]; then
-  printf ' Accessing workspace:\n\n %s\n\n Quick safety check: Is this a project you created or one you trust?\n\n ❯ 1. No, exit\n   2. Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n' "$PWD"
   echo "$PWD" > .switchyard/trust-asked
-  IFS= read -r -n1 key
-  echo "$key" >> .switchyard/trust-keys.log
-  if [[ "$key" != "2" ]]; then exit 1; fi
+  trust_dialog
+  echo "$TRUST_ANSWER" >> .switchyard/trust-keys.log
+  if [[ "$TRUST_ANSWER" != yes ]]; then exit 1; fi
   touch .switchyard/trusted
 fi
 # Codex: the trust dialog is skipped only when the generated profile trusts this very folder
@@ -111,8 +127,7 @@ while next_line; do
     echo "key: $key"
   fi
   if [[ "$line" == show-trust ]]; then
-    printf ' Accessing workspace:\n\n %s\n\n Quick safety check: Is this a project you created or one you trust?\n\n ❯ 1. No, exit\n   2. Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n' "$PWD"
-    IFS= read -r -n1 key; echo "$key" >> .switchyard/trust-keys.log
+    trust_dialog; echo "$TRUST_ANSWER" >> .switchyard/trust-keys.log
   fi
   if [[ "$line" == exit ]]; then exit 0; fi
   if [[ "$line" == crash ]]; then exit 3; fi

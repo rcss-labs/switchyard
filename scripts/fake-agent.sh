@@ -43,12 +43,28 @@ print(shlex.join([h["command"]] + h.get("args", [])))
 if [[ -n "$conv" ]]; then
   mkdir -p "$HOME/.claude/projects/fake" && echo '{}' > "$HOME/.claude/projects/fake/$conv.jsonl"
 fi
+# Claude's trust dialog: no numbers, "No, exit" preselected, arrows move, Enter confirms.
+trust_dialog() {
+  local on=no key rest
+  while true; do
+    printf '\033[H\033[2J Trust this folder?\n\n %s\n\n Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions\n\n' "$PWD"
+    if [[ $on == no ]]; then printf ' ❯ No, exit\n   Yes, I trust this folder\n'; else printf '   No, exit\n ❯ Yes, I trust this folder\n'; fi
+    printf '\n enter to confirm · esc to cancel\n'
+    IFS= read -rs -n1 key
+    if [[ $key == $'\033' ]]; then
+      IFS= read -rs -n2 rest
+      if [[ $on == no ]]; then on=yes; else on=no; fi
+    elif [[ -z $key ]]; then
+      TRUST_ANSWER=$on
+      return
+    fi
+  done
+}
 # Like the real thing, a folder it has not met gets the trust dialog first (No preselected).
 if [[ ! -f .switchyard/trusted ]]; then
   mkdir -p .switchyard
-  printf ' Accessing workspace:\n\n %s\n\n Quick safety check: Is this a project you created or one you trust?\n\n ❯ 1. No, exit\n   2. Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n' "$PWD"
-  IFS= read -r -n1 trust_key
-  [[ "$trust_key" == "2" ]] || exit 1
+  trust_dialog
+  [[ "$TRUST_ANSWER" == yes ]] || exit 1
   touch .switchyard/trusted
 fi
 echo "fake agent ready${resumed:+ (resumed $conv)}"

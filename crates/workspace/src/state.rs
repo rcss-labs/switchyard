@@ -190,70 +190,86 @@ pub fn detect_prompt(screen: &str) -> Option<ApprovalPrompt> {
     })
 }
 
-/// Claude's "Do you trust this folder?" dialog (shown in every folder it has not met).
+/// How to choose "Yes, I trust this folder" in the dialog that is on screen now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrustYes {
+    /// Numbered options: this digit selects it.
+    Key(String),
+    /// The cursor is on it: Enter confirms.
+    Selected,
+    /// The cursor is on "No, exit" and has to move first.
+    Above,
+    Below,
+}
+
+/// Claude's "Trust this folder?" dialog (shown in every folder it has not met).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustPrompt {
     /// The folder the dialog names (soft-wrapped lines joined).
     pub path: String,
-    /// Literal text that selects "Yes, I trust this folder".
-    pub yes_key: String,
+    pub yes: TrustYes,
 }
 
-/// Recognises exactly the trust dialog: the `Accessing workspace:` heading with a path, then
-/// two options, "Yes, I trust this folder" and "No, exit" (in either order), then only footer
-/// hints. Anything else is `None`, and no key is sent for it.
+/// Recognises exactly the trust dialog: its heading ("Trust this folder?", or "Accessing
+/// workspace:" in older versions) with a path, then the two options "Yes, I trust this folder"
+/// and "No, exit" (in either order, numbered or not), then only footer hints. Anything else is
+/// `None`, and no key is sent for it.
 pub fn detect_trust_prompt(screen: &str) -> Option<TrustPrompt> {
     let lines = clean_lines(screen);
     let start = lines.len().saturating_sub(40);
     let lines = &lines[start..];
-    let mut end = lines.len();
-    while end > 0 {
-        let lower = lines[end - 1].to_lowercase();
-        if parse_option(&lines[end - 1]).is_none()
-            && FOOTER_MARKERS.iter().any(|m| lower.contains(m))
-        {
-            end -= 1;
-        } else {
-            break;
-        }
-    }
-    let mut first = end;
-    while first > 0 && parse_option(&lines[first - 1]).is_some() {
-        first -= 1;
-    }
-    let options: Vec<(u32, String)> = lines[first..end]
+    let is_footer = |l: &String| {
+        let lower = l.to_lowercase();
+        parse_option(l).is_none() && FOOTER_MARKERS.iter().any(|m| lower.contains(m))
+    };
+    let end = lines.iter().rposition(|l| !is_footer(l))? + 1;
+    let first = end.checked_sub(2)?;
+    let options = &lines[first..end];
+    let label = |l: &str| match parse_option(l) {
+        Some((_, label)) => label,
+        None => l
+            .trim_start_matches(|c: char| c.is_whitespace() || CURSOR_CHARS.contains(&c))
+            .to_string(),
+    };
+    let find = |wanted: &str| {
+        options
+            .iter()
+            .position(|l| label(l).eq_ignore_ascii_case(wanted))
+    };
+    let yes = find("Yes, I trust this folder")?;
+    let no = find("No, exit")?;
+    let numbers: Vec<Option<u32>> = options
         .iter()
-        .filter_map(|l| parse_option(l))
+        .map(|l| parse_option(l).map(|(n, _)| n))
         .collect();
-    if options.len() != 2 || options[0].0 != 1 || options[1].0 != 2 {
-        return None;
-    }
-    let is_yes = |l: &str| l.eq_ignore_ascii_case("Yes, I trust this folder");
-    let is_no = |l: &str| l.eq_ignore_ascii_case("No, exit");
-    let yes = options.iter().find(|(_, l)| is_yes(l))?;
-    options.iter().find(|(_, l)| is_no(l))?;
+    let has_cursor = |i: usize| options[i].starts_with(CURSOR_CHARS);
+    let yes = match numbers[..] {
+        [Some(1), Some(2)] => TrustYes::Key((yes + 1).to_string()),
+        [None, None] => match (has_cursor(yes), has_cursor(no)) {
+            (true, false) => TrustYes::Selected,
+            (false, true) if yes < no => TrustYes::Above,
+            (false, true) => TrustYes::Below,
+            _ => return None,
+        },
+        _ => return None,
+    };
 
-    let heading = (0..first).rev().find(|&i| {
-        lines[i]
-            .to_lowercase()
-            .trim_end_matches(':')
-            .trim()
-            .eq("accessing workspace")
+    let heading = lines[..first].iter().rposition(|l| {
+        let l = l.to_lowercase();
+        l == "trust this folder?" || l == "accessing workspace:"
     })?;
-    let mut path = String::new();
-    for line in &lines[heading + 1..first] {
-        if line.to_lowercase().contains("safety check") {
-            break;
-        }
-        path.push_str(line.trim());
-    }
+    let path: String = lines[heading + 1..first]
+        .iter()
+        .take_while(|l| {
+            let l = l.to_lowercase();
+            !l.contains("safety check") && !l.starts_with("files here can run code")
+        })
+        .map(|l| l.trim())
+        .collect();
     if !path.starts_with('/') {
         return None;
     }
-    Some(TrustPrompt {
-        path,
-        yes_key: yes.0.to_string(),
-    })
+    Some(TrustPrompt { path, yes })
 }
 
 /// Is any "trust this folder" dialog on screen: Claude's (exactly recognised) or Codex's
@@ -437,8 +453,8 @@ mod tests {
         let screen = "\n Accessing workspace:\n\n /tmp/x/scratch/abc\n\n Quick safety check: Is this a project you created or one you trust?\n\n ❯ 1. No, exit\n   2. Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n";
         let t = super::detect_trust_prompt(screen).unwrap();
         assert_eq!(
-            (t.path.as_str(), t.yes_key.as_str()),
-            ("/tmp/x/scratch/abc", "2")
+            (t.path.as_str(), t.yes),
+            ("/tmp/x/scratch/abc", super::TrustYes::Key("2".into()))
         );
         // Other dialogs, an extra option, and a changed label are not the trust dialog.
         assert!(super::detect_trust_prompt(
@@ -457,6 +473,29 @@ mod tests {
             super::detect_prompt(screen).is_none(),
             "it is not an approval dialog"
         );
+    }
+
+    #[test]
+    fn the_real_trust_dialog_without_numbers_is_recognised() {
+        let screen = include_str!("../tests/fixtures/claude-real-trust.txt");
+        let t = super::detect_trust_prompt(screen).expect("the dialog is on screen");
+        assert_eq!(
+            t.path,
+            "/private/tmp/sylv/scratch/11b41ac1-3d3e-4a24-8a1e-b9419256d535"
+        );
+        assert_eq!(t.yes, super::TrustYes::Below);
+        let moved = screen
+            .replace("❯ No, exit", "  No, exit")
+            .replace("  Yes, I trust", "❯ Yes, I trust");
+        assert_eq!(
+            super::detect_trust_prompt(&moved).unwrap().yes,
+            super::TrustYes::Selected
+        );
+        // Without a cursor we cannot tell what Enter would choose.
+        let no_cursor = screen.replace('❯', " ");
+        assert!(super::detect_trust_prompt(&no_cursor).is_none());
+        assert!(super::trust_dialog_on_screen(screen));
+        assert!(!super::input_box_ready(screen));
     }
 
     #[test]

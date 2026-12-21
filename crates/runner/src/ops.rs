@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use switchyard_proto::{error_code, AgentKind, ApprovalDecision, RpcError, RuleFile};
-use switchyard_workspace::state::{plan_answer, AnswerPlan};
+use switchyard_workspace::state::{
+    detect_trust_prompt, plan_answer, AnswerPlan, TrustPrompt, TrustYes,
+};
 use switchyard_workspace::tmux::{Key, NewSession, Tmux};
 use switchyard_workspace::{git, rules};
 
@@ -283,6 +285,33 @@ pub struct LocalBackend {
 }
 
 impl LocalBackend {
+    /// Selects "Yes" in the trust dialog. "No, exit" is preselected, so Enter is sent only once
+    /// the screen shows the cursor on "Yes" for the same folder.
+    fn choose_trust(&self, name: &str, prompt: &TrustPrompt) -> OpResult<bool> {
+        let arrow = match &prompt.yes {
+            TrustYes::Key(digit) => {
+                self.tmux.send_text(name, digit)?;
+                return Ok(true);
+            }
+            TrustYes::Selected => {
+                self.tmux.send_key(name, Key::Enter)?;
+                return Ok(true);
+            }
+            TrustYes::Above => Key::Up,
+            TrustYes::Below => Key::Down,
+        };
+        self.tmux.send_key(name, arrow)?;
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let now = detect_trust_prompt(&self.tmux.capture_pane(name, 0)?);
+            if now.is_some_and(|p| p.path == prompt.path && p.yes == TrustYes::Selected) {
+                self.tmux.send_key(name, Key::Enter)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn new(tmux: Tmux, home: PathBuf) -> Self {
         Self {
             tmux,
@@ -507,7 +536,7 @@ impl LocalBackend {
             }
             Op::TmuxTrustFolder { name, path } => {
                 let screen = self.tmux.capture_pane(&name, 0)?;
-                let sent = match switchyard_workspace::state::detect_trust_prompt(&screen) {
+                let sent = match detect_trust_prompt(&screen) {
                     Some(prompt) => {
                         let wanted = std::path::Path::new(&path);
                         let shown = std::path::Path::new(&prompt.path);
@@ -516,10 +545,7 @@ impl LocalBackend {
                                 (Ok(a), Ok(b)) => a == b,
                                 _ => false,
                             };
-                        if same {
-                            self.tmux.send_text(&name, &prompt.yes_key)?;
-                        }
-                        same
+                        same && self.choose_trust(&name, &prompt)?
                     }
                     None => false,
                 };

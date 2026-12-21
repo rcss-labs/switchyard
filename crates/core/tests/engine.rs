@@ -2170,7 +2170,7 @@ async fn a_new_agent_gets_its_trust_dialog_answered_for_exactly_its_own_folder()
     let mut rig = rig().await;
     let s = rig.scratch(json!({})).await;
     assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
-    assert_eq!(Rig::file(&s, "trust-keys.log").trim(), "2");
+    assert_eq!(Rig::file(&s, "trust-keys.log").trim(), "yes");
     assert!(Rig::file(&s, "trust-asked")
         .trim()
         .ends_with(s["path"].as_str().unwrap().trim_start_matches("/private")));
