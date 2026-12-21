@@ -212,7 +212,10 @@ fn detail_is_on_screen(detail: &str, lines: &[String]) -> bool {
             if joined == detail {
                 return true;
             }
-            if let Some(shown) = joined.strip_suffix('…').or_else(|| joined.strip_suffix("...")) {
+            if let Some(shown) = joined
+                .strip_suffix('…')
+                .or_else(|| joined.strip_suffix("..."))
+            {
                 let shown = shown.trim_end();
                 if shown.chars().count() >= MIN_PREFIX_CHARS && detail.starts_with(shown) {
                     return true;
@@ -468,11 +471,19 @@ mod tests {
     fn a_command_contained_in_a_longer_one_on_screen_is_a_different_command() {
         let screen = "Bash command\n\n  curl https://example.com/a-long-path-one-and-more\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n";
         assert_eq!(
-            plan_answer(screen, ApprovalDecision::Once, Some("curl https://example.com/a-long-path-one")),
+            plan_answer(
+                screen,
+                ApprovalDecision::Once,
+                Some("curl https://example.com/a-long-path-one")
+            ),
             AnswerPlan::DetailMismatch
         );
         assert!(matches!(
-            plan_answer(screen, ApprovalDecision::Once, Some("curl https://example.com/a-long-path-one-and-more")),
+            plan_answer(
+                screen,
+                ApprovalDecision::Once,
+                Some("curl https://example.com/a-long-path-one-and-more")
+            ),
             AnswerPlan::Send { .. }
         ));
     }
@@ -481,9 +492,8 @@ mod tests {
     fn a_detail_the_screen_truncates_matches_only_up_to_the_ellipsis() {
         let long = format!("echo {}", "x".repeat(200));
         let shown: String = long.chars().take(80).collect();
-        let screen = format!(
-            "Bash command\n\n  {shown}…\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n"
-        );
+        let screen =
+            format!("Bash command\n\n  {shown}…\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n");
         assert!(matches!(
             plan_answer(&screen, ApprovalDecision::Once, Some(&long)),
             AnswerPlan::Send { .. }

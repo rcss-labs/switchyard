@@ -4,7 +4,8 @@ use super::*;
 use crate::call::SetTokenParams;
 use switchyard_intake::obsidian;
 use switchyard_proto::{
-    ConnectorStatus, CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig, SessionState, SourceKind,
+    ConnectorStatus, CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig, SessionState,
+    SourceKind,
 };
 use switchyard_secrets::Secret;
 
@@ -13,7 +14,9 @@ const CONNECTORS: [&str; 4] = ["jira", "github", "slack", "onepassword"];
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
 }
 
 fn source_kind(name: &str) -> Option<SourceKind> {
@@ -30,7 +33,9 @@ impl Engine {
         if !valid_name(&profile.name) {
             return Err(invalid("profile name must be letters, digits and - _ . :"));
         }
-        self.store.upsert_policy_profile(&profile).map_err(store_err)?;
+        self.store
+            .upsert_policy_profile(&profile)
+            .map_err(store_err)?;
         to_value(&profile)
     }
 
@@ -38,9 +43,14 @@ impl Engine {
         if name == "balanced" {
             return Err(conflict("the balanced profile cannot be deleted"));
         }
-        let in_use = self.store.list_sessions().map_err(store_err)?.iter().any(|s| {
-            s.policy == name && !matches!(s.state, SessionState::Done | SessionState::Failed)
-        });
+        let in_use = self
+            .store
+            .list_sessions()
+            .map_err(store_err)?
+            .iter()
+            .any(|s| {
+                s.policy == name && !matches!(s.state, SessionState::Done | SessionState::Failed)
+            });
         if in_use {
             return Err(conflict("a running session uses this profile"));
         }
@@ -61,8 +71,12 @@ impl Engine {
         if !valid_name(&binding.name) || binding.reference.trim().is_empty() {
             return Err(invalid("a binding needs a valid name and a reference"));
         }
-        if binding.kind == CredentialKind::AwsRole && (binding.aws_source_profile.is_none() || binding.aws_region.is_none()) {
-            return Err(invalid("an AWS role binding needs aws_source_profile and aws_region"));
+        if binding.kind == CredentialKind::AwsRole
+            && (binding.aws_source_profile.is_none() || binding.aws_region.is_none())
+        {
+            return Err(invalid(
+                "an AWS role binding needs aws_source_profile and aws_region",
+            ));
         }
         // The reference names a secret (ARN, op:// path, keychain item); the value never passes through here.
         self.store.upsert_credential(&binding).map_err(store_err)?;
@@ -85,21 +99,42 @@ impl Engine {
         if self.store.get_host(name).map_err(store_err)?.is_some() {
             return Err(conflict("a host with this name exists"));
         }
-        let links = self.links().ok_or_else(|| internal("remote hosts are not available"))?;
-        links.add(name, ssh_target).map_err(|e| invalid(e.to_string()))?;
-        let host = Host { name: name.into(), ssh_target: ssh_target.into(), daemon_version: None, status: HostStatus::Connecting };
+        let links = self
+            .links()
+            .ok_or_else(|| internal("remote hosts are not available"))?;
+        links
+            .add(name, ssh_target)
+            .map_err(|e| invalid(e.to_string()))?;
+        let host = Host {
+            name: name.into(),
+            ssh_target: ssh_target.into(),
+            daemon_version: None,
+            status: HostStatus::Connecting,
+        };
         self.store.upsert_host(&host).map_err(store_err)?;
         to_value(&host)
     }
 
     pub(crate) fn hosts_remove(&self, name: &str) -> ApiResult {
-        let busy = self.store.list_sessions().map_err(store_err)?.iter().any(|s| {
-            s.host == name && matches!(s.state, SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe)
-        });
+        let busy = self
+            .store
+            .list_sessions()
+            .map_err(store_err)?
+            .iter()
+            .any(|s| {
+                s.host == name
+                    && matches!(
+                        s.state,
+                        SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
+                    )
+            });
         if busy {
             return Err(conflict("sessions are still running on this host"));
         }
-        self.store.get_host(name).map_err(store_err)?.ok_or_else(|| not_found("host"))?;
+        self.store
+            .get_host(name)
+            .map_err(store_err)?
+            .ok_or_else(|| not_found("host"))?;
         if let Some(links) = self.links() {
             links.remove(name);
         }
@@ -119,10 +154,18 @@ impl Engine {
     pub(crate) fn notes_export(&self, session_id: &str) -> ApiResult {
         let session = self.session(session_id)?;
         let notes = self.store.list_notes(session_id).map_err(store_err)?;
-        let source = session.source_item_id.as_deref().and_then(|s| self.store.get_source_item(s).ok().flatten());
+        let source = session
+            .source_item_id
+            .as_deref()
+            .and_then(|s| self.store.get_source_item(s).ok().flatten());
         let dir = self.settings().obsidian_export_dir;
-        let path = obsidian::export(std::path::Path::new(&dir), &session, &notes, source.as_ref())
-            .map_err(|e| invalid(e.to_string()))?;
+        let path = obsidian::export(
+            std::path::Path::new(&dir),
+            &session,
+            &notes,
+            source.as_ref(),
+        )
+        .map_err(|e| invalid(e.to_string()))?;
         for mut n in notes {
             n.exported = true;
             let _ = self.store.upsert_note(&n);
@@ -143,7 +186,10 @@ impl Engine {
                     .ok()
                     .flatten()
                     .is_some();
-                    ConnectorStatus { name: (*name).into(), is_set }
+                    ConnectorStatus {
+                        name: (*name).into(),
+                        is_set,
+                    }
                 })
                 .collect::<Vec<_>>()
         })

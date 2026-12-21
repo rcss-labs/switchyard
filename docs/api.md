@@ -15,9 +15,9 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `admin.unlock` | none | `{admin_token, expires_at}` (5 minutes) |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
-| `sessions.create` | `CreateSession` | `Session` (state `preparing`; progress arrives as events) |
-| `sessions.attach_command` | `{id}` | `{argv: string[]}` |
-| `sessions.approve_plan` | `{id}` | `Session` |
+| `sessions.create` | `CreateSession` | `Session` (state `preparing`, returned at once; Core prepares in the background and ends in `running`/`planning`, or `failed` with `failure_reason`) |
+| `sessions.attach_command` | `{id}` | `{argv: string[]}`; `argv[0]` is an absolute path (tmux beside Core, else on PATH; `ssh` for remote hosts) |
+| `sessions.approve_plan` | `{id}` | `Session` (-32005 unless `waiting_on_me`/`plan_ready`) |
 | `sessions.request_plan_changes` | `{id, note}` | `Session` |
 | `sessions.retry` | `{id}` | `Session` |
 | `sessions.finish` | `{id, steps?: FinishSteps}` | `{session, warnings: string[]}` |
@@ -52,7 +52,11 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `repos.save` | `{repo}` | `RepoConfig` |
 | `notes.list` | `{session_id}` | `Note[]` |
 | `notes.export` | `{session_id}` | `{path}` |
-| `usage.summary` | `{day?: "YYYY-MM-DD"}` | `{total: TokenUsage, by_session: {id: TokenUsage}}` |
+| `usage.summary` | `{day?: "YYYY-MM-DD"}` | `{total: TokenUsage, by_session: {id: TokenUsage}, unpriced_models: string[]}` |
+| `connectors.list` | none | `{name, is_set}[]` for `jira`, `github`, `slack`, `onepassword`; never values |
+| `connectors.set_token` (admin) | `{name, token}` | `{}`; stored in the platform secret store, never echoed or logged |
+
+New in this revision, all additive: `Session.failure_reason` (string or null, set when `state` is `failed`); `TokenUsage.unpriced_models` (models seen in the transcripts with no price; their cost counts as 0, so the total is a lower bound); `connectors.*`. Clients must ignore unknown fields and default these when absent.
 
 "Send to agent" is `sessions.create` with a `source_item_id`.
 
@@ -63,6 +67,36 @@ Agents run as the same user, so they can reach the socket. Hook policy treats `y
 ## Answering an approval
 
 1. The `PreToolUse` hook calls `hook.check`. For `ask`, Core records a pending Approval, emits `approval_requested` and returns `mode: ask`; the hook tells the CLI to show its own prompt.
-2. **Answered in the app:** Core records the decision and answers the prompt with tmux `send-keys`, but only after `capture-pane` confirms the prompt is still on screen.
+2. **Answered through Core** (the app or `yard approve`, whatever `answered_from` says): Core answers the prompt with tmux `send-keys`, but only when all of these hold. The approval is the session's newest pending one (an older one is only recorded, because its prompt is gone). `capture-pane` shows an approval prompt, retried for about 2 seconds while it is still being drawn. The command, path or URL of the approval is on screen as its own line, or as a prefix visibly cut off with an ellipsis; a shorter command that is merely contained in a longer one on screen does not match. If the prompt is absent or different, the call fails with -32005 and nothing is recorded or sent. A deny with a note sends the "No" key, then types the note.
 3. **Answered in the terminal:** the following `PostToolUse` event resolves the approval as allowed. A `Stop` or `UserPromptSubmit` event with it still pending resolves it as denied.
 4. If Core is unreachable the hook answers `deny`. It never fails open.
+
+Decisions and grants:
+
+- `once` allows this one call. `session` allows it for the rest of the session: an exact grant for the approved detail, plus a capability-wide grant unless the capability is `local_commands`, so an approved unknown command never becomes "every command". `always` (admin) sets the capability's rule to `allow` in the stored profile; it is refused (-32602) for `local_commands` and for non-approvable capabilities. Both take effect on the next `hook.check`, which reads the profile and approvals fresh. An `ask` floor (for example "command name not statically known") is lifted only by an exact-detail grant; a `block` floor is never lifted.
+- Codex hooks cannot ask. `yard hook check --agent codex` turns `ask` into a deny telling the agent to wait and retry, prints nothing for `allow`, and exits 2 on every error. Core still records the approval, types nothing into the terminal while it is pending, and ignores `Stop`/`UserPromptSubmit` for pending approvals (the agent stopped to wait). On `once` Core arms exactly one retry of that call; on any allow decision it types "retry the same call", on deny it types the reason. The armed retry is kept in memory only, so after a Core restart the retry asks again.
+
+## Plan first
+
+When a session starts with plan-first (the request, else the setting for sourced or blank sessions) it is `planning`. Claude's own plan mode is not used, because its exit prompt has several "Yes" options that cannot be answered reliably. Instead the prompt tells the agent to investigate read-only and reply with the full plan as its final message. While `planning`, Core's `hook.check` blocks every Claude tool except `Read`, `Glob`, `Grep`, `LS`, `NotebookRead`, `TodoWrite`, `WebSearch` and `WebFetch`. When the agent stops (`Stop` event, whose payload has `last_assistant_message` or a `transcript_path`; otherwise the terminal tail) Core stores the plan as a `plan` Note and the session becomes `waiting_on_me`/`plan_ready`. `sessions.approve_plan` types an approval line and resumes (`running`); `sessions.request_plan_changes` types `Revise the plan: <note>` (newlines become spaces) and returns to `planning`. Codex has no gate, only the prompt.
+
+## Credentials
+
+Per-session files are written outside the worktree, in Core's data directory (`<data>/sessions/<id>/.switchyard/`, or `~/.local/share/switchyard/sessions/<id>/.switchyard/` on a remote host): the Claude settings (passed with `--settings`), the Codex profile (`CODEX_HOME` points there, with a link to the user's `auth.json`) and `aws-config`. The agent environment has `SWITCHYARD_SOCKET`, `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE=/dev/null`, `AWS_PROFILE`, `AWS_EC2_METADATA_DISABLED`, `GIT_TERMINAL_PROMPT=0` and a git credential helper for `git:<host>` bindings. tmux starts from a scrubbed environment, so `AWS_*` and personal tokens in Core's environment never reach the agent. Only bindings with `visibility: env_visible` are injected as variables.
+
+`creds.aws` and `creds.git` fail unless the session is live (-32004 otherwise), the binding is in the session's policy `credential_bindings` (-32003 otherwise) and `use_credential_helpers` is `allow` after the session's overrides (-32003). A binding named `git:<host>` grants the git helper for that host (username `x-access-token`). An expired AWS SSO login is -32004, the session becomes `waiting_on_me`/`credentials_unavailable` and a `sso_login_needed` notice is emitted.
+
+## Environment and tools
+
+| Variable | Meaning |
+|---|---|
+| `SWITCHYARD_SOCKET` | Core socket |
+| `SWITCHYARD_DATA_DIR` | Core data directory (database, per-session files) |
+| `SWITCHYARD_TMUX_SERVER` | tmux server name (`-L`), default `switchyard` |
+| `SWITCHYARD_CLAUDE`, `SWITCHYARD_CODEX` | agent executables (for tests) |
+| `SWITCHYARD_RUNNER_DIR` | on a remote host, the Runner's socket directory; on the Mac or Linux client running `yard host add`, where to look first for `switchyard-runner-linux-{amd64,arm64}` (then `../Resources/runner/` beside `yard`, then `/usr/lib/switchyard/runner/`) |
+| `SWITCHYARD_SSH`, `SWITCHYARD_SCP` | override the ssh and scp programs `yard host add` runs |
+
+Core and `yard` look for `tmux`, `yard` and `ssh` next to their own executable first (`Switchyard.app/Contents/Helpers`, `/usr/lib/switchyard`), then in the absolute entries of `PATH`.
+
+`yard host add <name> <user@host>` checks the host over ssh (`BatchMode=yes`, `StrictHostKeyChecking=yes`, never relaxed), requires Linux with `tmux` and `git`, copies the matching Runner to `~/.local/bin/switchyard-runner`, links `~/.local/bin/yard` to it (the Runner binary is multi-call: invoked as `yard` it is the CLI, so remote agents call hooks through it), installs and starts the systemd user unit `switchyard-runner.service`, and only then registers the host with Core. `--no-install` only registers. `yard connector set <name>` reads a token from a no-echo prompt (or one line of stdin when piped), unlocks and calls `connectors.set_token`; `yard connector list` shows which are set.

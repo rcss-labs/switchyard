@@ -18,7 +18,11 @@ pub(super) async fn usage_loop(engine: Arc<Engine>) {
 /// `<projects>/<project-dir>/<session-id>.jsonl`; Claude names the file after `--session-id`.
 fn find_transcript(projects: &std::path::Path, session_id: &str) -> Option<PathBuf> {
     let file = format!("{session_id}.jsonl");
-    std::fs::read_dir(projects).ok()?.flatten().map(|d| d.path().join(&file)).find(|p| p.is_file())
+    std::fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .map(|d| d.path().join(&file))
+        .find(|p| p.is_file())
 }
 
 impl Engine {
@@ -28,7 +32,9 @@ impl Engine {
         let projects = self.cfg.home.join(".claude/projects");
         let today = self.now().date_naive();
         let days = [today, today.pred_opt().unwrap_or(today)];
-        let Ok(sessions) = self.store.list_sessions() else { return };
+        let Ok(sessions) = self.store.list_sessions() else {
+            return;
+        };
         for s in sessions {
             if s.agent != switchyard_proto::AgentKind::Claude
                 || s.host != switchyard_proto::LOCAL_HOST
@@ -36,7 +42,9 @@ impl Engine {
             {
                 continue;
             }
-            let Some(path) = find_transcript(&projects, &s.id) else { continue };
+            let Some(path) = find_transcript(&projects, &s.id) else {
+                continue;
+            };
             for day in days {
                 if let Ok(report) = parse_claude_file(&path, Some(day), &self.prices) {
                     let mut usage = report.usage;
@@ -49,12 +57,20 @@ impl Engine {
 
     pub(crate) fn usage_summary(&self, day: Option<&str>) -> ApiResult {
         let day = match day {
-            Some(d) => NaiveDate::parse_from_str(d, "%Y-%m-%d").map_err(|_| invalid("day must be YYYY-MM-DD"))?,
+            Some(d) => NaiveDate::parse_from_str(d, "%Y-%m-%d")
+                .map_err(|_| invalid("day must be YYYY-MM-DD"))?,
             None => self.now().date_naive(),
         };
         let total = self.store.usage_for_day(day).map_err(store_err)?;
-        let by_session = self.store.usage_by_session_for_day(day).map_err(store_err)?;
+        let by_session = self
+            .store
+            .usage_by_session_for_day(day)
+            .map_err(store_err)?;
         let unpriced_models = total.unpriced_models.clone();
-        to_value(&UsageSummary { total, by_session, unpriced_models })
+        to_value(&UsageSummary {
+            total,
+            by_session,
+            unpriced_models,
+        })
     }
 }

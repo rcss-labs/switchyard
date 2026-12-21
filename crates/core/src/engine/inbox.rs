@@ -40,11 +40,19 @@ impl Engine {
         let http = self.http.clone();
         Ok(match kind {
             SourceKind::Jira => Box::new(
-                JiraSource::new(http, &settings.jira_base_url, &settings.jira_email, token, &settings.jira_jql)
-                    .map_err(|e| format!("jira: {e}"))?,
+                JiraSource::new(
+                    http,
+                    &settings.jira_base_url,
+                    &settings.jira_email,
+                    token,
+                    &settings.jira_jql,
+                )
+                .map_err(|e| format!("jira: {e}"))?,
             ),
             SourceKind::Github => Box::new(GithubSource::new(http, token)),
-            SourceKind::Slack => Box::new(SlackSource::new(http, token, &settings.slack_trigger_emoji)),
+            SourceKind::Slack => {
+                Box::new(SlackSource::new(http, token, &settings.slack_trigger_emoji))
+            }
         })
     }
 
@@ -60,8 +68,16 @@ impl Engine {
         to_value(&items)
     }
 
-    pub(crate) fn inbox_flags(&self, id: &str, seen: Option<bool>, dismissed: Option<bool>) -> ApiResult {
-        let item = self.store.set_source_item_flags(id, seen, dismissed).map_err(store_err)?;
+    pub(crate) fn inbox_flags(
+        &self,
+        id: &str,
+        seen: Option<bool>,
+        dismissed: Option<bool>,
+    ) -> ApiResult {
+        let item = self
+            .store
+            .set_source_item_flags(id, seen, dismissed)
+            .map_err(store_err)?;
         self.publish_unseen();
         to_value(&item)
     }

@@ -12,20 +12,34 @@ fn is_executable_file(path: &Path) -> bool {
 
 /// Absolute path of `name`: beside `exe_dir` first, then each `$PATH` entry. Names with a
 /// slash are refused so a caller cannot smuggle in a relative path.
-pub fn locate_in(name: &str, exe_dir: Option<&Path>, path_var: Option<OsString>) -> Option<PathBuf> {
+pub fn locate_in(
+    name: &str,
+    exe_dir: Option<&Path>,
+    path_var: Option<OsString>,
+) -> Option<PathBuf> {
     if name.is_empty() || name.contains('/') {
         return None;
     }
     let mut candidates: Vec<PathBuf> = exe_dir.map(|d| d.join(name)).into_iter().collect();
     if let Some(path) = path_var {
-        candidates.extend(std::env::split_paths(&path).filter(|d| d.is_absolute()).map(|d| d.join(name)));
+        candidates.extend(
+            std::env::split_paths(&path)
+                .filter(|d| d.is_absolute())
+                .map(|d| d.join(name)),
+        );
     }
     candidates.into_iter().find(|c| is_executable_file(c))
 }
 
 pub fn locate(name: &str) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok().and_then(|e| std::fs::canonicalize(e).ok());
-    locate_in(name, exe.as_deref().and_then(Path::parent), std::env::var_os("PATH"))
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|e| std::fs::canonicalize(e).ok());
+    locate_in(
+        name,
+        exe.as_deref().and_then(Path::parent),
+        std::env::var_os("PATH"),
+    )
 }
 
 #[cfg(test)]
@@ -58,7 +72,10 @@ mod tests {
         let on_path = tool(bin.path(), "tmux");
         let got = locate_in("tmux", Some(helpers.path()), Some(bin.path().into()));
         assert_eq!(got, Some(on_path));
-        assert_eq!(locate_in("absent", Some(helpers.path()), Some(bin.path().into())), None);
+        assert_eq!(
+            locate_in("absent", Some(helpers.path()), Some(bin.path().into())),
+            None
+        );
     }
 
     #[test]

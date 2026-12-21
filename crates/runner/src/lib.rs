@@ -9,8 +9,8 @@ pub mod ops;
 pub mod peer;
 pub mod secure_socket;
 pub mod server;
-pub mod tools;
 pub mod ssh;
+pub mod tools;
 pub mod wire;
 
 /// Version of the Core <-> Runner link protocol.

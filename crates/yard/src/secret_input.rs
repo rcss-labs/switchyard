@@ -18,7 +18,10 @@ pub fn read_secret(prompt: &str) -> Result<String, String> {
         line
     } else {
         let mut line = String::new();
-        stdin.lock().read_line(&mut line).map_err(|e| format!("cannot read the token: {e}"))?;
+        stdin
+            .lock()
+            .read_line(&mut line)
+            .map_err(|e| format!("cannot read the token: {e}"))?;
         line
     };
     let token = line.trim_end_matches(['\n', '\r']).to_string();
@@ -47,7 +50,9 @@ impl EchoOff {
             let original = term;
             term.c_lflag &= !libc::ECHO;
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &term);
-            Self { original: Some(original) }
+            Self {
+                original: Some(original),
+            }
         }
     }
 }

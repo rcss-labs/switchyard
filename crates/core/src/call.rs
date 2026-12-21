@@ -295,7 +295,10 @@ impl Call {
                 if !matches!(t.name.as_str(), "jira" | "github" | "slack" | "onepassword") {
                     return bad("name must be jira, github, slack or onepassword");
                 }
-                if t.token.trim().is_empty() || t.token.len() > 8192 || t.token.chars().any(char::is_control) {
+                if t.token.trim().is_empty()
+                    || t.token.len() > 8192
+                    || t.token.chars().any(char::is_control)
+                {
                     return bad("token must be 1 to 8192 printable characters");
                 }
                 Ok(())
@@ -394,7 +397,10 @@ mod tests {
             ("notes.export", json!({"session_id": "s"})),
             ("usage.summary", Value::Null),
             ("connectors.list", Value::Null),
-            ("connectors.set_token", json!({"name": "github", "token": "t"})),
+            (
+                "connectors.set_token",
+                json!({"name": "github", "token": "t"}),
+            ),
         ];
         for (method, params) in cases {
             let call = Call::parse(method, &params).unwrap_or_else(|e| panic!("{method}: {e:?}"));
@@ -489,8 +495,14 @@ mod tests {
                 json!({"session_id": "s", "operation": "rm", "input": ""}),
             ),
             ("usage.summary", json!({"day": "yesterday"})),
-            ("connectors.set_token", json!({"name": "dropbox", "token": "t"})),
-            ("connectors.set_token", json!({"name": "github", "token": " "})),
+            (
+                "connectors.set_token",
+                json!({"name": "dropbox", "token": "t"}),
+            ),
+            (
+                "connectors.set_token",
+                json!({"name": "github", "token": " "}),
+            ),
         ];
         for (m, p) in bad {
             let call = Call::parse(m, &p).unwrap();
@@ -504,7 +516,11 @@ mod tests {
 
     #[test]
     fn connector_tokens_never_appear_in_debug_output() {
-        let call = Call::parse("connectors.set_token", &json!({"name": "github", "token": "ghp_supersecret"})).unwrap();
+        let call = Call::parse(
+            "connectors.set_token",
+            &json!({"name": "github", "token": "ghp_supersecret"}),
+        )
+        .unwrap();
         assert!(!format!("{call:?}").contains("ghp_supersecret"));
     }
 

@@ -16,7 +16,10 @@ fn tmux() -> Tmux {
 }
 
 fn rand() -> u32 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos()
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos()
 }
 
 struct Fixture {
@@ -36,19 +39,32 @@ fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let tmux = tmux();
     let backend = Arc::new(LocalBackend::new(tmux.clone(), dir.path().join("home")));
-    Fixture { ws: Workspace(backend.clone()), executor: OpExecutor(backend), tmux, dir }
+    Fixture {
+        ws: Workspace(backend.clone()),
+        executor: OpExecutor(backend),
+        tmux,
+        dir,
+    }
 }
 
 #[tokio::test]
 async fn scratch_folders_are_created_and_discarded() {
     let f = fixture();
     let root = f.dir.path().join("scratch");
-    let path = f.ws.init_scratch(root.to_str().unwrap(), "abc").await.unwrap();
+    let path =
+        f.ws.init_scratch(root.to_str().unwrap(), "abc")
+            .await
+            .unwrap();
     assert!(std::path::Path::new(&path).join(".git").is_dir());
-    f.ws.discard_scratch(root.to_str().unwrap(), &path).await.unwrap();
+    f.ws.discard_scratch(root.to_str().unwrap(), &path)
+        .await
+        .unwrap();
     assert!(!std::path::Path::new(&path).exists());
     // Discarding something outside the scratch root is refused.
-    let err = f.ws.discard_scratch(root.to_str().unwrap(), f.dir.path().to_str().unwrap()).await.unwrap_err();
+    let err =
+        f.ws.discard_scratch(root.to_str().unwrap(), f.dir.path().to_str().unwrap())
+            .await
+            .unwrap_err();
     assert!(!err.0.is_empty());
 }
 
@@ -56,18 +72,43 @@ async fn scratch_folders_are_created_and_discarded() {
 async fn files_are_only_written_inside_a_switchyard_directory() {
     let f = fixture();
     let ok = f.dir.path().join("w/.switchyard/plan.md");
-    f.ws.write_file(ok.to_str().unwrap(), "# plan", 0o600).await.unwrap();
-    assert_eq!(f.ws.read_file(ok.to_str().unwrap()).await.unwrap().as_deref(), Some("# plan"));
-    assert_eq!(f.ws.read_file(f.dir.path().join("w/.switchyard/none").to_str().unwrap()).await.unwrap(), None);
+    f.ws.write_file(ok.to_str().unwrap(), "# plan", 0o600)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.ws.read_file(ok.to_str().unwrap())
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("# plan")
+    );
+    assert_eq!(
+        f.ws.read_file(f.dir.path().join("w/.switchyard/none").to_str().unwrap())
+            .await
+            .unwrap(),
+        None
+    );
     for bad in [
         f.dir.path().join("w/evil.txt"),
         f.dir.path().join("w/.switchyard/../evil.txt"),
         f.dir.path().join("w/.switchyard/sub/deep.txt"),
     ] {
-        assert!(f.ws.write_file(bad.to_str().unwrap(), "x", 0o600).await.is_err(), "{bad:?}");
-        assert!(f.ws.read_file(bad.to_str().unwrap()).await.is_err(), "{bad:?}");
+        assert!(
+            f.ws.write_file(bad.to_str().unwrap(), "x", 0o600)
+                .await
+                .is_err(),
+            "{bad:?}"
+        );
+        assert!(
+            f.ws.read_file(bad.to_str().unwrap()).await.is_err(),
+            "{bad:?}"
+        );
     }
-    assert!(f.ws.write_file("relative/.switchyard/x", "x", 0o600).await.is_err());
+    assert!(f
+        .ws
+        .write_file("relative/.switchyard/x", "x", 0o600)
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -90,8 +131,16 @@ async fn tmux_sessions_run_report_and_die() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert!(screen.contains("hello"), "{screen}");
-    assert_eq!(f.ws.tmux_status("sy-t1").await.unwrap().map(|s| s.dead), Some(false));
-    assert!(f.ws.tmux_list().await.unwrap().contains(&"sy-t1".to_string()));
+    assert_eq!(
+        f.ws.tmux_status("sy-t1").await.unwrap().map(|s| s.dead),
+        Some(false)
+    );
+    assert!(f
+        .ws
+        .tmux_list()
+        .await
+        .unwrap()
+        .contains(&"sy-t1".to_string()));
     f.ws.tmux_kill("sy-t1").await.unwrap();
     assert_eq!(f.ws.tmux_status("sy-t1").await.unwrap(), None);
 }
@@ -106,13 +155,25 @@ async fn the_runner_executor_runs_ops_by_name() {
 
     let err = f.executor.execute("rm_rf", json!({})).await.unwrap_err();
     assert_eq!(err.code, switchyard_proto::error_code::INVALID_PARAMS);
-    let err = f.executor.execute("tmux_kill", Value::Null).await.unwrap_err();
-    assert_eq!(err.code, switchyard_proto::error_code::INVALID_PARAMS, "missing fields are invalid params");
+    let err = f
+        .executor
+        .execute("tmux_kill", Value::Null)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.code,
+        switchyard_proto::error_code::INVALID_PARAMS,
+        "missing fields are invalid params"
+    );
 }
 
 #[test]
 fn ops_round_trip_through_the_exec_shape() {
-    let op = Op::TmuxAnswer { name: "n".into(), decision: switchyard_proto::ApprovalDecision::Once, detail: Some("d".into()) };
+    let op = Op::TmuxAnswer {
+        name: "n".into(),
+        decision: switchyard_proto::ApprovalDecision::Once,
+        detail: Some("d".into()),
+    };
     let (name, args) = op.to_exec();
     assert_eq!(name, "tmux_answer");
     assert!(args.get("op").is_none());

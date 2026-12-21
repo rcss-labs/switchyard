@@ -33,7 +33,10 @@ use tokio::sync::watch;
 pub type ApiResult = Result<Value, RpcError>;
 
 pub(crate) fn rpc(code: i64, message: impl Into<String>) -> RpcError {
-    RpcError { code, message: message.into() }
+    RpcError {
+        code,
+        message: message.into(),
+    }
 }
 pub(crate) fn internal(e: impl std::fmt::Display) -> RpcError {
     rpc(error_code::INTERNAL, e.to_string())
@@ -141,7 +144,8 @@ impl Engine {
 
     fn seed(&self) -> Result<(), StoreError> {
         if self.store.get_policy_profile("balanced")?.is_none() {
-            self.store.upsert_policy_profile(&crate::policy::balanced_profile())?;
+            self.store
+                .upsert_policy_profile(&crate::policy::balanced_profile())?;
         }
         if self.store.get_settings()?.is_none() {
             self.store.put_settings(&Settings::default())?;
@@ -165,7 +169,10 @@ impl Engine {
     }
 
     pub(crate) fn session(&self, id: &str) -> Result<Session, RpcError> {
-        self.store.get_session(id).map_err(store_err)?.ok_or_else(|| not_found("session"))
+        self.store
+            .get_session(id)
+            .map_err(store_err)?
+            .ok_or_else(|| not_found("session"))
     }
 
     pub(crate) fn emit_session(&self, session: &Session) {
@@ -202,13 +209,17 @@ impl Engine {
                 .tmux_binary
                 .clone()
                 .ok_or_else(|| internal("tmux was not found beside Core or on PATH"))?;
-            let tmux = Tmux::new(self.cfg.tmux_server.clone()).with_binary(tmux_binary.to_string_lossy());
+            let tmux =
+                Tmux::new(self.cfg.tmux_server.clone()).with_binary(tmux_binary.to_string_lossy());
             let backend = LocalBackend::new(tmux, self.cfg.home.clone())
                 .with_agent_socket(self.cfg.socket_path.clone())
                 .with_yard(self.cfg.yard_binary.clone());
             return Ok(Workspace(Arc::new(backend) as Arc<dyn Backend>));
         }
-        let links = self.links.get().ok_or_else(|| internal("remote hosts are not available"))?;
+        let links = self
+            .links
+            .get()
+            .ok_or_else(|| internal("remote hosts are not available"))?;
         let caller = HostCaller::new(links.clone(), host);
         Ok(Workspace(Arc::new(RemoteBackend(Arc::new(caller)))))
     }
@@ -232,7 +243,9 @@ impl Api for Engine {
             Call::SessionsCreate(req) => self.sessions_create(req).await,
             Call::SessionsAttachCommand(p) => self.sessions_attach_command(&p.id),
             Call::SessionsApprovePlan(p) => self.sessions_approve_plan(&p.id).await,
-            Call::SessionsRequestPlanChanges(p) => self.sessions_request_plan_changes(&p.id, &p.note).await,
+            Call::SessionsRequestPlanChanges(p) => {
+                self.sessions_request_plan_changes(&p.id, &p.note).await
+            }
             Call::SessionsRetry(p) => self.sessions_retry(&p.id).await,
             Call::SessionsFinish(p) => self.sessions_finish(&p.id, p.steps).await,
             Call::SessionsGraduate(p) => self.sessions_graduate(&p.id, p.destination).await,
@@ -266,17 +279,25 @@ impl Api for Engine {
             Call::HostsRemove(p) => self.hosts_remove(&p.name),
             Call::ReposList => to_value(&self.store.list_repos().map_err(store_err)?),
             Call::ReposSave(p) => self.repos_save(p.repo),
-            Call::NotesList(p) => to_value(&self.store.list_notes(&p.session_id).map_err(store_err)?),
+            Call::NotesList(p) => {
+                to_value(&self.store.list_notes(&p.session_id).map_err(store_err)?)
+            }
             Call::NotesExport(p) => self.notes_export(&p.session_id),
             Call::UsageSummary(p) => self.usage_summary(p.day.as_deref()),
             Call::ConnectorsList => self.connectors_list().await,
             Call::ConnectorsSetToken(p) => self.connectors_set_token(p).await,
-            Call::SystemPing | Call::EventsSubscribe | Call::AdminUnlock => Err(internal("handled by the dispatcher")),
+            Call::SystemPing | Call::EventsSubscribe | Call::AdminUnlock => {
+                Err(internal("handled by the dispatcher"))
+            }
         }
     }
 
     async fn session_host(&self, session_id: &str) -> Option<String> {
-        self.store.get_session(session_id).ok().flatten().map(|s| s.host)
+        self.store
+            .get_session(session_id)
+            .ok()
+            .flatten()
+            .map(|s| s.host)
     }
 
     async fn shutdown(&self) {

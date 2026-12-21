@@ -140,23 +140,45 @@ fn hook_check_maps_each_verdict_and_sends_the_right_request() {
 
 #[test]
 fn codex_hook_check_allows_silently_denies_asks_and_exits_2_on_every_error() {
-    for (mode, silent, wants) in [("allow", true, ""), ("ask", false, "retry"), ("block", false, "nope")] {
-        let core = fake_core(move |_| Reply::Result(json!({"mode": mode, "capability": "local_commands", "reason": "nope"})));
-        let out = yard(&core.socket, &["hook", "check", "--agent", "codex", "--session", "s"], HOOK_STDIN, &[]);
+    for (mode, silent, wants) in [
+        ("allow", true, ""),
+        ("ask", false, "retry"),
+        ("block", false, "nope"),
+    ] {
+        let core = fake_core(move |_| {
+            Reply::Result(json!({"mode": mode, "capability": "local_commands", "reason": "nope"}))
+        });
+        let out = yard(
+            &core.socket,
+            &["hook", "check", "--agent", "codex", "--session", "s"],
+            HOOK_STDIN,
+            &[],
+        );
         assert_eq!(out.status.code(), Some(0), "{mode}");
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert_eq!(stdout.trim().is_empty(), silent, "{mode}: {stdout}");
         if !silent {
             let v: Value = serde_json::from_str(stdout.trim()).unwrap();
             assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
-            assert!(v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains(wants));
+            assert!(v["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap()
+                .contains(wants));
         }
     }
     // Unreachable Core, bad stdin and a missing session all exit 2 with nothing on stdout.
     let gone = PathBuf::from("/tmp/yd-no-such-socket");
     let cases: [(&PathBuf, &[&str], &str); 3] = [
-        (&gone, &["hook", "check", "--agent", "codex", "--session", "s"], HOOK_STDIN),
-        (&gone, &["hook", "check", "--agent", "codex", "--session", "s"], "not json"),
+        (
+            &gone,
+            &["hook", "check", "--agent", "codex", "--session", "s"],
+            HOOK_STDIN,
+        ),
+        (
+            &gone,
+            &["hook", "check", "--agent", "codex", "--session", "s"],
+            "not json",
+        ),
         (&gone, &["hook", "check", "--agent", "codex"], HOOK_STDIN),
     ];
     for (socket, args, stdin) in cases {
@@ -542,7 +564,12 @@ fn host_add_unlocks_then_sends_the_token() {
         }
         _ => Reply::Result(json!({"name": "box", "ssh_target": "u@box", "status": "connecting"})),
     });
-    let out = yard(&core.socket, &["host", "add", "box", "u@box", "--no-install"], "", &[]);
+    let out = yard(
+        &core.socket,
+        &["host", "add", "box", "u@box", "--no-install"],
+        "",
+        &[],
+    );
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -611,11 +638,23 @@ fn connector_set_reads_the_token_from_stdin_and_never_from_argv() {
         "connectors.set_token" => Reply::Result(json!({})),
         _ => Reply::Error(-32603, "unexpected"),
     });
-    let out = yard(&core.socket, &["connector", "set", "github"], "ghp_secretvalue\n", &[]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = yard(
+        &core.socket,
+        &["connector", "set", "github"],
+        "ghp_secretvalue\n",
+        &[],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let requests = core.requests.lock().unwrap();
     assert_eq!(requests[1]["method"], "connectors.set_token");
-    assert_eq!(requests[1]["params"], json!({"name": "github", "token": "ghp_secretvalue", "admin_token": "adm"}));
+    assert_eq!(
+        requests[1]["params"],
+        json!({"name": "github", "token": "ghp_secretvalue", "admin_token": "adm"})
+    );
     assert!(!String::from_utf8_lossy(&out.stdout).contains("ghp_secretvalue"));
     assert!(!String::from_utf8_lossy(&out.stderr).contains("ghp_secretvalue"));
 }
@@ -635,7 +674,10 @@ struct FakeSsh {
 /// `ssh` and `scp` stand-ins that log their argv (and stdin) and answer `uname`.
 fn fake_ssh(machine: &str) -> FakeSsh {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::Builder::new().prefix("fs").tempdir_in("/tmp").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("fs")
+        .tempdir_in("/tmp")
+        .unwrap();
     let log = dir.path().join("calls.log");
     let write = |name: &str, body: String| {
         let p = dir.path().join(name);
@@ -658,7 +700,10 @@ fn fake_ssh(machine: &str) -> FakeSsh {
         ),
     );
     std::fs::create_dir(dir.path().join("runners")).unwrap();
-    for f in ["switchyard-runner-linux-amd64", "switchyard-runner-linux-arm64"] {
+    for f in [
+        "switchyard-runner-linux-amd64",
+        "switchyard-runner-linux-arm64",
+    ] {
         if machine == "x86_64" && f.ends_with("arm64") {
             continue;
         }
@@ -690,7 +735,9 @@ fn host_add(core: &FakeCore, fake: &FakeSsh, args: &[&str]) -> Output {
 fn host_core() -> FakeCore {
     fake_core(|req| match req["method"].as_str().unwrap() {
         "admin.unlock" => Reply::Result(json!({"admin_token": "adm"})),
-        "hosts.add" => Reply::Result(json!({"name": "dev", "ssh_target": "me@dev", "status": "connecting"})),
+        "hosts.add" => {
+            Reply::Result(json!({"name": "dev", "ssh_target": "me@dev", "status": "connecting"}))
+        }
         _ => Reply::Error(-32603, "unexpected"),
     })
 }
@@ -700,44 +747,77 @@ fn host_add_installs_the_runner_with_strict_ssh_then_registers_the_host() {
     let fake = fake_ssh("x86_64");
     let core = host_core();
     let out = host_add(&core, &fake, &["host", "add", "dev", "me@dev"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let log = fake.log();
     let lines: Vec<&str> = log.lines().collect();
     assert!(lines.len() >= 6, "{log}");
     for line in &lines {
-        assert!(line.contains("[BatchMode=yes]") && line.contains("[StrictHostKeyChecking=yes]"), "{line}");
+        assert!(
+            line.contains("[BatchMode=yes]") && line.contains("[StrictHostKeyChecking=yes]"),
+            "{line}"
+        );
         assert!(!line.contains("StrictHostKeyChecking=no"));
         let dashes = line.find("[--]").expect("-- before the target");
         assert!(line.find("[me@dev").unwrap() > dashes);
     }
     let scp = lines.iter().find(|l| l.starts_with("scp")).unwrap();
-    assert!(scp.contains("switchyard-runner-linux-amd64") && scp.contains("[me@dev:.local/bin/switchyard-runner.new]"), "{scp}");
+    assert!(
+        scp.contains("switchyard-runner-linux-amd64")
+            && scp.contains("[me@dev:.local/bin/switchyard-runner.new]"),
+        "{scp}"
+    );
     assert!(log.contains("ln -sf switchyard-runner .local/bin/yard"));
     assert!(log.contains("systemctl --user"));
     let unit = std::fs::read_to_string(fake.dir.path().join("calls.log.stdin")).unwrap();
     assert!(unit.contains("ExecStart=%h/.local/bin/switchyard-runner serve"));
-    let methods: Vec<String> = core.requests.lock().unwrap().iter().map(|r| r["method"].as_str().unwrap().to_string()).collect();
-    assert_eq!(methods, ["admin.unlock", "hosts.add"], "registered only after the install");
+    let methods: Vec<String> = core
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r["method"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        methods,
+        ["admin.unlock", "hosts.add"],
+        "registered only after the install"
+    );
 }
 
 #[test]
 fn host_add_picks_the_arm64_runner_for_aarch64() {
     let fake = fake_ssh("aarch64");
     let out = host_add(&host_core(), &fake, &["host", "add", "dev", "me@dev"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(fake.log().contains("switchyard-runner-linux-arm64"));
 }
 
 #[test]
 fn host_add_stops_without_registering_when_the_runner_for_the_arch_is_missing() {
     let fake = fake_ssh("x86_64");
-    std::fs::remove_file(fake.dir.path().join("runners/switchyard-runner-linux-amd64")).unwrap();
+    std::fs::remove_file(
+        fake.dir
+            .path()
+            .join("runners/switchyard-runner-linux-amd64"),
+    )
+    .unwrap();
     let core = host_core();
     let out = host_add(&core, &fake, &["host", "add", "dev", "me@dev"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("switchyard-runner-linux-amd64"));
     assert!(!fake.log().contains("scp"), "nothing was copied");
-    assert!(core.requests.lock().unwrap().is_empty(), "the host was not registered");
+    assert!(
+        core.requests.lock().unwrap().is_empty(),
+        "the host was not registered"
+    );
 }
 
 #[test]
@@ -753,7 +833,11 @@ fn host_add_refuses_a_target_that_looks_like_an_ssh_option() {
 fn host_add_no_install_only_registers() {
     let fake = fake_ssh("x86_64");
     let core = host_core();
-    let out = host_add(&core, &fake, &["host", "add", "dev", "me@dev", "--no-install"]);
+    let out = host_add(
+        &core,
+        &fake,
+        &["host", "add", "dev", "me@dev", "--no-install"],
+    );
     assert!(out.status.success());
     assert!(fake.log().is_empty());
 }

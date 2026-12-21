@@ -12,12 +12,21 @@ impl Engine {
     /// Session, profile and the bindings its policy grants, or the error to return.
     fn credential_context(&self, session_id: &str) -> Result<(Session, PolicyProfile), RpcError> {
         let session = self.session(session_id)?;
-        if !matches!(session.state, SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe) {
-            return Err(rpc(error_code::CREDENTIALS_UNAVAILABLE, "session is not running"));
+        if !matches!(
+            session.state,
+            SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
+        ) {
+            return Err(rpc(
+                error_code::CREDENTIALS_UNAVAILABLE,
+                "session is not running",
+            ));
         }
         let profile = self.profile(&session.policy)?;
         if !self.helpers_allowed(&session, &profile) {
-            return Err(rpc(error_code::POLICY_DENIED, "credential helpers are not allowed for this session"));
+            return Err(rpc(
+                error_code::POLICY_DENIED,
+                "credential helpers are not allowed for this session",
+            ));
         }
         Ok((session, profile))
     }
@@ -25,7 +34,10 @@ impl Engine {
     pub(crate) async fn creds_aws(&self, _scope: &Scope, p: CredsAwsParams) -> ApiResult {
         let (session, profile) = self.credential_context(&p.session_id)?;
         if !profile.credential_bindings.contains(&p.binding) {
-            return Err(rpc(error_code::POLICY_DENIED, "binding is not granted by this session's policy"));
+            return Err(rpc(
+                error_code::POLICY_DENIED,
+                "binding is not granted by this session's policy",
+            ));
         }
         let binding = self
             .store
@@ -33,10 +45,15 @@ impl Engine {
             .map_err(store_err)?
             .filter(|b| b.kind == CredentialKind::AwsRole)
             .ok_or_else(|| not_found("binding"))?;
-        let (broker, id, user) = (self.broker.clone(), session.id.clone(), self.cfg.user.clone());
-        let result = tokio::task::spawn_blocking(move || broker.aws_credentials(&binding, &id, &user))
-            .await
-            .map_err(internal)?;
+        let (broker, id, user) = (
+            self.broker.clone(),
+            session.id.clone(),
+            self.cfg.user.clone(),
+        );
+        let result =
+            tokio::task::spawn_blocking(move || broker.aws_credentials(&binding, &id, &user))
+                .await
+                .map_err(internal)?;
         match result {
             Ok(creds) => {
                 self.credentials_ok(&session);
@@ -74,7 +91,9 @@ impl Engine {
     }
 
     fn credentials_ok(&self, session: &Session) {
-        if session.state == SessionState::WaitingOnMe && session.waiting_reason == Some(WaitingReason::CredentialsUnavailable) {
+        if session.state == SessionState::WaitingOnMe
+            && session.waiting_reason == Some(WaitingReason::CredentialsUnavailable)
+        {
             let _ = self.update_session(&session.id, |s| {
                 s.state = SessionState::Running;
                 s.waiting_reason = None;
@@ -95,7 +114,12 @@ impl Engine {
                     false
                 }
             }) {
-                self.notice(NoticeKind::SsoLoginNeeded, &s, "AWS login needed", "Run `aws sso login` to continue.");
+                self.notice(
+                    NoticeKind::SsoLoginNeeded,
+                    &s,
+                    "AWS login needed",
+                    "Run `aws sso login` to continue.",
+                );
             }
         }
         rpc(error_code::CREDENTIALS_UNAVAILABLE, error.to_string())

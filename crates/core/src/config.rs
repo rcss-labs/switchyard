@@ -35,24 +35,33 @@ impl CoreConfig {
             .ok_or("cannot work out the socket path; set SWITCHYARD_SOCKET")?;
         let data_dir = match std::env::var_os("SWITCHYARD_DATA_DIR").filter(|d| !d.is_empty()) {
             Some(d) => PathBuf::from(d),
-            None if cfg!(target_os = "macos") => home.join("Library/Application Support/Switchyard"),
+            None if cfg!(target_os = "macos") => {
+                home.join("Library/Application Support/Switchyard")
+            }
             None => std::env::var_os("XDG_DATA_HOME")
                 .filter(|d| !d.is_empty())
                 .map(|d| PathBuf::from(d).join("switchyard"))
                 .unwrap_or_else(|| home.join(".local/share/switchyard")),
         };
-        let user = std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_else(|_| "user".into());
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .unwrap_or_else(|_| "user".into());
         let locate = switchyard_runner::tools::locate;
         Ok(Self {
             home,
             data_dir,
             socket_path,
-            tmux_server: std::env::var("SWITCHYARD_TMUX_SERVER").unwrap_or_else(|_| "switchyard".into()),
+            tmux_server: std::env::var("SWITCHYARD_TMUX_SERVER")
+                .unwrap_or_else(|_| "switchyard".into()),
             tmux_binary: locate("tmux"),
             yard_binary: locate("yard").unwrap_or_else(|| PathBuf::from("yard")),
             ssh_binary: locate("ssh").unwrap_or_else(|| PathBuf::from("/usr/bin/ssh")),
-            claude_executable: std::env::var("SWITCHYARD_CLAUDE").ok().filter(|v| !v.is_empty()),
-            codex_executable: std::env::var("SWITCHYARD_CODEX").ok().filter(|v| !v.is_empty()),
+            claude_executable: std::env::var("SWITCHYARD_CLAUDE")
+                .ok()
+                .filter(|v| !v.is_empty()),
+            codex_executable: std::env::var("SWITCHYARD_CODEX")
+                .ok()
+                .filter(|v| !v.is_empty()),
             user,
             monitor_interval: Duration::from_secs(2),
             usage_interval: Duration::from_secs(60),

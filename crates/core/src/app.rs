@@ -43,12 +43,28 @@ pub async fn start(
 ) -> Result<CoreHandle, String> {
     let bus = EventBus::new();
     let engine = Engine::new(config.clone(), store, broker, http, bus.clone());
-    let server = Server::bind(ServerConfig::new(config.socket_path.clone()), engine.clone(), bus.clone())
-        .map_err(|e| e.to_string())?;
-    let ssh = SshOptions { program: config.ssh_binary.to_string_lossy().into_owned(), ..SshOptions::default() };
-    engine.set_links(Arc::new(HostLinks::new(server.dispatcher(), LinkTimings::default(), ssh)));
+    let server = Server::bind(
+        ServerConfig::new(config.socket_path.clone()),
+        engine.clone(),
+        bus.clone(),
+    )
+    .map_err(|e| e.to_string())?;
+    let ssh = SshOptions {
+        program: config.ssh_binary.to_string_lossy().into_owned(),
+        ..SshOptions::default()
+    };
+    engine.set_links(Arc::new(HostLinks::new(
+        server.dispatcher(),
+        LinkTimings::default(),
+        ssh,
+    )));
     engine.start().await.map_err(|e| e.message)?;
     let shutdown = server.shutdown_handle();
     let task = tokio::spawn(server.run());
-    Ok(CoreHandle { engine, bus, shutdown, task })
+    Ok(CoreHandle {
+        engine,
+        bus,
+        shutdown,
+        task,
+    })
 }

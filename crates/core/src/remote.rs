@@ -165,13 +165,18 @@ pub struct HostCaller {
 
 impl HostCaller {
     pub fn new(links: Arc<HostLinks>, host: &str) -> Self {
-        Self { links, host: host.to_string() }
+        Self {
+            links,
+            host: host.to_string(),
+        }
     }
 }
 
 #[async_trait::async_trait]
 impl switchyard_runner::ops::OpCaller for HostCaller {
     async fn exec(&self, op: &str, args: Value) -> Result<Value, RpcError> {
-        self.links.exec(&self.host, op, args, Duration::from_secs(60)).await
+        self.links
+            .exec(&self.host, op, args, Duration::from_secs(60))
+            .await
     }
 }

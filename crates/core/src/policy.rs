@@ -5,7 +5,9 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 use switchyard_policies as p;
-use switchyard_proto::{Approval, ApprovalDecision, Capability, HookCheck, HookVerdict, PolicyProfile, RuleMode};
+use switchyard_proto::{
+    Approval, ApprovalDecision, Capability, HookCheck, HookVerdict, PolicyProfile, RuleMode,
+};
 
 pub fn balanced_profile() -> PolicyProfile {
     p::balanced_profile()
@@ -27,13 +29,22 @@ pub fn grants_from(approvals: &[Approval]) -> Vec<p::Grant> {
     for a in approvals {
         match a.decision {
             Some(ApprovalDecision::Session) => {
-                grants.push(p::Grant { capability: a.capability, detail: Some(a.detail.clone()) });
+                grants.push(p::Grant {
+                    capability: a.capability,
+                    detail: Some(a.detail.clone()),
+                });
                 if a.capability != Capability::LocalCommands {
-                    grants.push(p::Grant { capability: a.capability, detail: None });
+                    grants.push(p::Grant {
+                        capability: a.capability,
+                        detail: None,
+                    });
                 }
             }
             Some(ApprovalDecision::Always) => {
-                grants.push(p::Grant { capability: a.capability, detail: Some(a.detail.clone()) });
+                grants.push(p::Grant {
+                    capability: a.capability,
+                    detail: Some(a.detail.clone()),
+                });
             }
             _ => {}
         }
@@ -42,7 +53,10 @@ pub fn grants_from(approvals: &[Approval]) -> Vec<p::Grant> {
 }
 
 pub fn exact_grant(capability: Capability, detail: &str) -> p::Grant {
-    p::Grant { capability, detail: Some(detail.to_string()) }
+    p::Grant {
+        capability,
+        detail: Some(detail.to_string()),
+    }
 }
 
 pub fn evaluate(
@@ -60,7 +74,11 @@ pub fn evaluate(
     let detail = items
         .iter()
         .find(|c| verdict.reason == format!("{:?}: {}", c.capability, c.detail))
-        .or_else(|| items.iter().find(|c| c.capability == verdict.capability && !c.detail.is_empty()))
+        .or_else(|| {
+            items
+                .iter()
+                .find(|c| c.capability == verdict.capability && !c.detail.is_empty())
+        })
         .cloned()
         .map(|c| c.detail)
         .unwrap_or_else(|| fallback_detail(check));
@@ -77,7 +95,10 @@ pub fn fallback_detail(check: &HookCheck) -> String {
     check.tool_name.clone()
 }
 
-pub fn validate_overrides(profile: &PolicyProfile, overrides: &BTreeMap<Capability, RuleMode>) -> Result<(), String> {
+pub fn validate_overrides(
+    profile: &PolicyProfile,
+    overrides: &BTreeMap<Capability, RuleMode>,
+) -> Result<(), String> {
     p::validate_overrides(profile, overrides).map_err(|e| format!("{e:?}"))
 }
 
@@ -91,7 +112,17 @@ pub struct CodexFiles {
     pub profile_name: String,
 }
 
-pub fn codex_config(yard: &str, session_id: &str, profile: &PolicyProfile, workspace: &Path, home: &Path) -> CodexFiles {
+pub fn codex_config(
+    yard: &str,
+    session_id: &str,
+    profile: &PolicyProfile,
+    workspace: &Path,
+    home: &Path,
+) -> CodexFiles {
     let launch = p::codex_config(yard, session_id, workspace, profile, home);
-    CodexFiles { args: launch.args, config_toml: launch.config_toml, profile_name: launch.profile_name }
+    CodexFiles {
+        args: launch.args,
+        config_toml: launch.config_toml,
+        profile_name: launch.profile_name,
+    }
 }

@@ -8,9 +8,14 @@ pub(super) async fn monitor_loop(engine: Arc<Engine>) {
     let mut ticker = tokio::time::interval(engine.cfg.monitor_interval);
     loop {
         ticker.tick().await;
-        let Ok(sessions) = engine.store.list_sessions() else { continue };
+        let Ok(sessions) = engine.store.list_sessions() else {
+            continue;
+        };
         for s in sessions {
-            if matches!(s.state, SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe) {
+            if matches!(
+                s.state,
+                SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
+            ) {
                 engine.refresh_session(&s.id).await;
             }
         }
@@ -20,23 +25,32 @@ pub(super) async fn monitor_loop(engine: Arc<Engine>) {
 impl Engine {
     fn host_connected(&self, host: &str) -> bool {
         host == switchyard_proto::LOCAL_HOST
-            || self
-                .links()
-                .is_some_and(|l| l.hosts().iter().any(|h| h.name == host && h.status == switchyard_proto::HostStatus::Connected))
+            || self.links().is_some_and(|l| {
+                l.hosts()
+                    .iter()
+                    .any(|h| h.name == host && h.status == switchyard_proto::HostStatus::Connected)
+            })
     }
 
     /// Looks at one agent's pane and updates its state. Remote sessions are left alone while
     /// their host is disconnected: the agent is still running, only Core cannot see it.
     pub(crate) async fn refresh_session(&self, id: &str) {
         let Ok(s) = self.session(id) else { return };
-        if !matches!(s.state, SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe) {
+        if !matches!(
+            s.state,
+            SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
+        ) {
             return;
         }
         if !self.host_connected(&s.host) {
             return;
         }
-        let Ok(ws) = self.workspace(&s.host) else { return };
-        let Ok(status) = ws.tmux_status(&s.tmux_target).await else { return };
+        let Ok(ws) = self.workspace(&s.host) else {
+            return;
+        };
+        let Ok(status) = ws.tmux_status(&s.tmux_target).await else {
+            return;
+        };
         let Some(pane) = status else {
             self.fail_session(id, "the agent's tmux session ended unexpectedly");
             return;
@@ -49,25 +63,44 @@ impl Engine {
             }
             return;
         }
-        let Ok(screen) = ws.tmux_capture(&s.tmux_target, 0).await else { return };
+        let Ok(screen) = ws.tmux_capture(&s.tmux_target, 0).await else {
+            return;
+        };
         let last = self.last_events.lock().unwrap().get(id).cloned();
-        let Some((state, reason)) = infer_state(&screen, last.as_deref(), false) else { return };
+        let Some((state, reason)) = infer_state(&screen, last.as_deref(), false) else {
+            return;
+        };
         self.apply_inferred(&s, state, reason).await;
     }
 
-    async fn apply_inferred(&self, s: &Session, state: SessionState, reason: Option<WaitingReason>) {
+    async fn apply_inferred(
+        &self,
+        s: &Session,
+        state: SessionState,
+        reason: Option<WaitingReason>,
+    ) {
         use SessionState::*;
         match (s.state, s.waiting_reason, state, reason) {
             // A stopped planner has a plan to show.
-            (Planning, _, WaitingOnMe, Some(WaitingReason::Question)) => self.plan_ready(&s.id, None).await,
+            (Planning, _, WaitingOnMe, Some(WaitingReason::Question)) => {
+                self.plan_ready(&s.id, None).await
+            }
             (Planning, ..) => {}
             // These wait for the user, not for the agent's screen.
-            (WaitingOnMe, Some(WaitingReason::PlanReady | WaitingReason::CredentialsUnavailable), ..) => {}
+            (
+                WaitingOnMe,
+                Some(WaitingReason::PlanReady | WaitingReason::CredentialsUnavailable),
+                ..,
+            ) => {}
             (_, _, WaitingOnMe, Some(WaitingReason::Approval)) => {
                 self.set_waiting(&s.id, WaitingReason::Approval, None);
             }
             (_, _, WaitingOnMe, Some(WaitingReason::Question)) if s.state == Running => {
-                self.set_waiting(&s.id, WaitingReason::Question, Some((NoticeKind::AgentFinished, "waiting for you")));
+                self.set_waiting(
+                    &s.id,
+                    WaitingReason::Question,
+                    Some((NoticeKind::AgentFinished, "waiting for you")),
+                );
             }
             (WaitingOnMe, ..) if state == Running && self.pending_for(&s.id).is_empty() => {
                 let _ = self.update_session(&s.id, |x| {
@@ -104,7 +137,12 @@ impl Engine {
             s.ended_at = Some(self.now());
             true
         }) {
-            self.notice(NoticeKind::AgentFinished, &s, "finished", "The agent exited.");
+            self.notice(
+                NoticeKind::AgentFinished,
+                &s,
+                "finished",
+                "The agent exited.",
+            );
         }
     }
 }

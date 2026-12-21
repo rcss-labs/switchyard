@@ -25,8 +25,17 @@ struct FakeRunner {
 
 impl CommandRunner for FakeRunner {
     fn run(&self, spec: &CommandSpec) -> std::io::Result<CommandOutput> {
-        self.calls.lock().unwrap().push((spec.program.clone(), spec.args.clone()));
-        let ok = |out: &str| Ok(CommandOutput { code: Some(0), stdout: Secret::new(out.into()), stderr: String::new() });
+        self.calls
+            .lock()
+            .unwrap()
+            .push((spec.program.clone(), spec.args.clone()));
+        let ok = |out: &str| {
+            Ok(CommandOutput {
+                code: Some(0),
+                stdout: Secret::new(out.into()),
+                stderr: String::new(),
+            })
+        };
         match spec.program.as_str() {
             "aws" if spec.args.iter().any(|a| a == "assume-role") => ok(
                 r#"{"Credentials":{"AccessKeyId":"AKIATEST","SecretAccessKey":"sekrit","SessionToken":"tok","Expiration":"2099-01-01T00:00:00Z"}}"#,
@@ -36,7 +45,11 @@ impl CommandRunner for FakeRunner {
                 ok("")
             }
             "security" if *self.stored.lock().unwrap() => ok("stored-token\n"),
-            _ => Ok(CommandOutput { code: Some(44), stdout: Secret::new(String::new()), stderr: String::new() }),
+            _ => Ok(CommandOutput {
+                code: Some(44),
+                stdout: Secret::new(String::new()),
+                stderr: String::new(),
+            }),
         }
     }
 }
@@ -62,13 +75,20 @@ impl Drop for Rig {
 }
 
 fn agent_script() -> String {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agent.sh").display().to_string()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/agent.sh")
+        .display()
+        .to_string()
 }
 
 fn config(root: &Path, server: &str) -> CoreConfig {
     let sock_dir = root.join("run");
     std::fs::create_dir_all(&sock_dir).unwrap();
-    std::fs::set_permissions(&sock_dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(
+        &sock_dir,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     CoreConfig {
         home: root.join("home"),
         data_dir: root.join("data"),
@@ -95,7 +115,11 @@ async fn rig() -> Rig {
     let dir = private_tempdir();
     let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join("home")).unwrap();
-    let server = format!("swy-core-{}-{}", std::process::id(), root.file_name().unwrap().to_string_lossy());
+    let server = format!(
+        "swy-core-{}-{}",
+        std::process::id(),
+        root.file_name().unwrap().to_string_lossy()
+    );
     let cfg = config(&root, &server);
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
     let store = Arc::new(Store::open(cfg.data_dir.join("switchyard.db")).unwrap());
@@ -103,7 +127,15 @@ async fn rig() -> Rig {
     let core = start_core(&cfg, store, runner.clone()).await;
     let client = Client::connect(&cfg.socket_path).await;
     let tmux = Tmux::new(server).with_binary(tmux_binary().to_string_lossy());
-    Rig { _dir: dir, root, cfg, core: Some(core), client, tmux, runner }
+    Rig {
+        _dir: dir,
+        root,
+        cfg,
+        core: Some(core),
+        client,
+        tmux,
+        runner,
+    }
 }
 
 impl Rig {
@@ -115,7 +147,9 @@ impl Rig {
 
     async fn err(&mut self, id: u64, method: &str, params: Value) -> i64 {
         let r = self.client.call(id, method, params).await;
-        r["error"]["code"].as_i64().unwrap_or_else(|| panic!("{method} should fail: {r}"))
+        r["error"]["code"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{method} should fail: {r}"))
     }
 
     async fn session(&mut self, id: &str) -> Value {
@@ -156,7 +190,10 @@ impl Rig {
     }
 
     async fn unlock(&mut self) -> String {
-        self.ok(2, "admin.unlock", Value::Null).await["admin_token"].as_str().unwrap().to_string()
+        self.ok(2, "admin.unlock", Value::Null).await["admin_token"]
+            .as_str()
+            .unwrap()
+            .to_string()
     }
 
     fn tmux_name(s: &Value) -> String {
@@ -165,7 +202,12 @@ impl Rig {
 
     async fn screen_has(&self, name: &str, needle: &str) -> bool {
         for _ in 0..60 {
-            if self.tmux.capture_pane(name, 0).map(|s| s.contains(needle)).unwrap_or(false) {
+            if self
+                .tmux
+                .capture_pane(name, 0)
+                .map(|s| s.contains(needle))
+                .unwrap_or(false)
+            {
                 return true;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -174,7 +216,12 @@ impl Rig {
     }
 
     fn file(s: &Value, name: &str) -> String {
-        std::fs::read_to_string(Path::new(s["path"].as_str().unwrap()).join(".switchyard").join(name)).unwrap_or_default()
+        std::fs::read_to_string(
+            Path::new(s["path"].as_str().unwrap())
+                .join(".switchyard")
+                .join(name),
+        )
+        .unwrap_or_default()
     }
 
     async fn file_has(s: &Value, name: &str, needle: &str) -> bool {
@@ -188,7 +235,12 @@ impl Rig {
     }
 
     async fn hook(&mut self, id: &str, tool: &str, input: Value) -> Value {
-        self.ok(10, "hook.check", json!({"session_id": id, "tool_name": tool, "tool_input": input})).await
+        self.ok(
+            10,
+            "hook.check",
+            json!({"session_id": id, "tool_name": tool, "tool_input": input}),
+        )
+        .await
     }
 
     async fn ask_bash(&mut self, id: &str, command: &str) -> String {
@@ -199,15 +251,25 @@ impl Rig {
 
     async fn show_prompt(&self, s: &Value, command: &str) {
         let name = Rig::tmux_name(s);
-        self.tmux.send_text(&name, &format!("prompt {command}")).unwrap();
+        self.tmux
+            .send_text(&name, &format!("prompt {command}"))
+            .unwrap();
         self.tmux.send_key(&name, Key::Enter).unwrap();
         assert!(self.screen_has(&name, "Do you want to proceed?").await);
     }
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 fn make_repo(root: &Path) -> PathBuf {
@@ -226,16 +288,28 @@ fn make_repo(root: &Path) -> PathBuf {
 async fn create_returns_at_once_and_preparation_finishes_in_the_background() {
     let mut rig = rig().await;
     let started = std::time::Instant::now();
-    let s = rig.ok(1, "sessions.create", json!({"workspace": {"kind": "scratch"}, "name": "first"})).await;
+    let s = rig
+        .ok(
+            1,
+            "sessions.create",
+            json!({"workspace": {"kind": "scratch"}, "name": "first"}),
+        )
+        .await;
     assert_eq!(s["state"], "preparing");
     assert!(started.elapsed() < Duration::from_secs(1));
     let id = s["id"].as_str().unwrap().to_string();
     let running = rig.wait_state(&id, "running").await;
-    assert!(Path::new(running["path"].as_str().unwrap()).join(".git").is_dir());
+    assert!(Path::new(running["path"].as_str().unwrap())
+        .join(".git")
+        .is_dir());
     assert!(rig.tmux.exists(&Rig::tmux_name(&running)).unwrap());
     // Defaults were seeded on first start.
     let policies = rig.ok(3, "policies.list", Value::Null).await;
-    assert!(policies.as_array().unwrap().iter().any(|p| p["name"] == "balanced"));
+    assert!(policies
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "balanced"));
     assert!(rig.ok(4, "settings.get", Value::Null).await["poll_interval_seconds"].is_number());
 }
 
@@ -250,8 +324,17 @@ async fn the_agent_environment_has_no_aws_variables_or_personal_tokens() {
     let env = Rig::file(&s, "env.log");
     assert!(env.contains("SWITCHYARD_SESSION_ID="), "{env}");
     assert!(env.contains("SWITCHYARD_SOCKET="));
-    for leaked in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "AKIA-LEAK", "ghp_leak"] {
-        assert!(!env.contains(leaked), "{leaked} leaked into the agent environment");
+    for leaked in [
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "GITHUB_TOKEN",
+        "AKIA-LEAK",
+        "ghp_leak",
+    ] {
+        assert!(
+            !env.contains(leaked),
+            "{leaked} leaked into the agent environment"
+        );
     }
 }
 
@@ -261,13 +344,26 @@ async fn claude_settings_live_outside_the_worktree_and_are_passed_with_settings(
     let s = rig.scratch(json!({})).await;
     assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
     let argv = Rig::file(&s, "argv.log");
-    let path = argv.lines().skip_while(|l| *l != "--settings").nth(1).expect("--settings was passed").to_string();
-    assert!(path.starts_with(&rig.cfg.data_dir.display().to_string()), "{path}");
-    assert!(!path.starts_with(s["path"].as_str().unwrap()), "settings must not be inside the worktree");
+    let path = argv
+        .lines()
+        .skip_while(|l| *l != "--settings")
+        .nth(1)
+        .expect("--settings was passed")
+        .to_string();
+    assert!(
+        path.starts_with(&rig.cfg.data_dir.display().to_string()),
+        "{path}"
+    );
+    assert!(
+        !path.starts_with(s["path"].as_str().unwrap()),
+        "settings must not be inside the worktree"
+    );
     let settings: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let hook = &settings["hooks"]["PreToolUse"][0]["hooks"][0];
     assert_eq!(hook["onFailure"], "block", "{settings}");
-    assert!(!Path::new(s["path"].as_str().unwrap()).join(".switchyard/claude-settings.json").exists());
+    assert!(!Path::new(s["path"].as_str().unwrap())
+        .join(".switchyard/claude-settings.json")
+        .exists());
 }
 
 #[tokio::test]
@@ -276,21 +372,43 @@ async fn a_failed_preparation_ends_in_failed_with_a_reason_and_leaves_nothing() 
     // A worktree of something that is not a repository.
     let not_repo = rig.root.join("plain");
     std::fs::create_dir_all(&not_repo).unwrap();
-    let failed = rig.create(json!({"kind": "worktree", "repo_path": not_repo}), json!({})).await;
+    let failed = rig
+        .create(
+            json!({"kind": "worktree", "repo_path": not_repo}),
+            json!({}),
+        )
+        .await;
     assert_eq!(failed["state"], "failed");
-    assert!(!failed["failure_reason"].as_str().unwrap_or("").is_empty(), "{failed}");
+    assert!(
+        !failed["failure_reason"].as_str().unwrap_or("").is_empty(),
+        "{failed}"
+    );
     assert!(rig.tmux.list_sessions().unwrap_or_default().is_empty());
 
     // A folder that does not exist is refused and not created.
     let ghost = rig.root.join("ghost");
-    let failed = rig.create(json!({"kind": "folder", "path": ghost}), json!({})).await;
+    let failed = rig
+        .create(json!({"kind": "folder", "path": ghost}), json!({}))
+        .await;
     assert_eq!(failed["state"], "failed");
-    assert!(failed["failure_reason"].as_str().unwrap().contains("does not exist"));
+    assert!(failed["failure_reason"]
+        .as_str()
+        .unwrap()
+        .contains("does not exist"));
     assert!(!ghost.exists());
 
     // An unknown policy is refused up front.
-    let code = rig.err(3, "sessions.create", json!({"workspace": {"kind": "scratch"}, "policy": "nope"})).await;
-    assert!(code == error_code::INVALID_PARAMS || code == error_code::NOT_FOUND, "{code}");
+    let code = rig
+        .err(
+            3,
+            "sessions.create",
+            json!({"workspace": {"kind": "scratch"}, "policy": "nope"}),
+        )
+        .await;
+    assert!(
+        code == error_code::INVALID_PARAMS || code == error_code::NOT_FOUND,
+        "{code}"
+    );
 
     // A failure after the worktree exists removes it and its branch again.
     let repo = make_repo(&rig.root);
@@ -300,7 +418,12 @@ async fn a_failed_preparation_ends_in_failed_with_a_reason_and_leaves_nothing() 
     let store = Arc::new(Store::open(broken.data_dir.join("switchyard.db")).unwrap());
     rig.core = Some(start_core(&broken, store, rig.runner.clone()).await);
     rig.client = Client::connect(&broken.socket_path).await;
-    let failed = rig.create(json!({"kind": "worktree", "repo_path": repo, "branch": "feat/leftover"}), json!({})).await;
+    let failed = rig
+        .create(
+            json!({"kind": "worktree", "repo_path": repo, "branch": "feat/leftover"}),
+            json!({}),
+        )
+        .await;
     // tmux starts the missing program and the pane dies at once; the monitor then fails the session.
     let id = failed["id"].as_str().unwrap().to_string();
     let failed = rig.wait_state(&id, "failed").await;
@@ -311,11 +434,20 @@ async fn a_failed_preparation_ends_in_failed_with_a_reason_and_leaves_nothing() 
 async fn worktree_sessions_get_a_branch_and_a_diff() {
     let mut rig = rig().await;
     let repo = make_repo(&rig.root);
-    let s = rig.create(json!({"kind": "worktree", "repo_path": repo, "branch": "feat/x"}), json!({})).await;
+    let s = rig
+        .create(
+            json!({"kind": "worktree", "repo_path": repo, "branch": "feat/x"}),
+            json!({}),
+        )
+        .await;
     assert_eq!(s["state"], "running", "{s}");
     assert_eq!(s["branch"], "feat/x");
     assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
-    std::fs::write(Path::new(s["path"].as_str().unwrap()).join("new.txt"), "hello\n").unwrap();
+    std::fs::write(
+        Path::new(s["path"].as_str().unwrap()).join("new.txt"),
+        "hello\n",
+    )
+    .unwrap();
     let diff = rig.ok(5, "sessions.diff", json!({"id": s["id"]})).await;
     assert!(diff["patch"].as_str().unwrap().contains("new.txt"));
     assert!(!diff["patch"].as_str().unwrap().contains(".switchyard"));
@@ -324,23 +456,43 @@ async fn worktree_sessions_get_a_branch_and_a_diff() {
 #[tokio::test]
 async fn plan_first_gates_claude_captures_the_plan_and_resumes_on_approval() {
     let mut rig = rig().await;
-    let s = rig.scratch(json!({"first_prompt": "add a feature", "plan_first": true})).await;
+    let s = rig
+        .scratch(json!({"first_prompt": "add a feature", "plan_first": true}))
+        .await;
     assert_eq!(s["state"], "planning");
     let id = s["id"].as_str().unwrap().to_string();
     assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
     let argv = Rig::file(&s, "argv.log");
-    assert!(argv.contains("Plan first"), "plan-first goes through the prompt: {argv}");
-    assert!(!argv.contains("permission-mode"), "Claude's plan mode dialog is not used");
+    assert!(
+        argv.contains("Plan first"),
+        "plan-first goes through the prompt: {argv}"
+    );
+    assert!(
+        !argv.contains("permission-mode"),
+        "Claude's plan mode dialog is not used"
+    );
 
     // Only reads until the plan is approved.
-    assert_eq!(rig.hook(&id, "Read", json!({"file_path": "x"})).await["mode"], "allow");
-    for (tool, input) in [("Bash", json!({"command": "ls"})), ("Write", json!({"file_path": "a"})), ("ExitPlanMode", json!({"plan": "x"}))] {
+    assert_eq!(
+        rig.hook(&id, "Read", json!({"file_path": "x"})).await["mode"],
+        "allow"
+    );
+    for (tool, input) in [
+        ("Bash", json!({"command": "ls"})),
+        ("Write", json!({"file_path": "a"})),
+        ("ExitPlanMode", json!({"plan": "x"})),
+    ] {
         assert_eq!(rig.hook(&id, tool, input).await["mode"], "block", "{tool}");
     }
 
     // The agent stops: its last message is the plan, and the user is asked.
-    rig.ok(6, "hook.event", json!({"session_id": id, "event": "Stop",
-        "payload": {"last_assistant_message": "# Plan\n1. do the thing"}})).await;
+    rig.ok(
+        6,
+        "hook.event",
+        json!({"session_id": id, "event": "Stop",
+        "payload": {"last_assistant_message": "# Plan\n1. do the thing"}}),
+    )
+    .await;
     let waiting = rig.wait_state(&id, "waiting_on_me").await;
     assert_eq!(waiting["waiting_reason"], "plan_ready");
     let plan = rig.ok(7, "sessions.plan", json!({"id": id})).await;
@@ -349,7 +501,12 @@ async fn plan_first_gates_claude_captures_the_plan_and_resumes_on_approval() {
     assert_eq!(notes[0]["kind"], "plan");
 
     // Changes go back to the agent as one typed line and planning resumes.
-    rig.ok(9, "sessions.request_plan_changes", json!({"id": id, "note": "also\nadd tests"})).await;
+    rig.ok(
+        9,
+        "sessions.request_plan_changes",
+        json!({"id": id, "note": "also\nadd tests"}),
+    )
+    .await;
     assert_eq!(rig.session(&id).await["state"], "planning");
     assert!(Rig::file_has(&s, "stdin.log", "Revise the plan: also add tests").await);
 
@@ -358,8 +515,15 @@ async fn plan_first_gates_claude_captures_the_plan_and_resumes_on_approval() {
     let approved = rig.ok(12, "sessions.approve_plan", json!({"id": id})).await;
     assert_eq!(approved["state"], "running");
     assert!(Rig::file_has(&s, "stdin.log", "plan is approved").await);
-    assert_eq!(rig.hook(&id, "Bash", json!({"command": "ls"})).await["mode"], "allow");
-    assert_eq!(rig.err(13, "sessions.approve_plan", json!({"id": id})).await, error_code::CONFLICT);
+    assert_eq!(
+        rig.hook(&id, "Bash", json!({"command": "ls"})).await["mode"],
+        "allow"
+    );
+    assert_eq!(
+        rig.err(13, "sessions.approve_plan", json!({"id": id}))
+            .await,
+        error_code::CONFLICT
+    );
 }
 
 #[tokio::test]
@@ -371,10 +535,25 @@ async fn approving_in_the_app_answers_the_prompt_that_is_on_screen() {
     assert_eq!(rig.session(&id).await["waiting_reason"], "approval");
     rig.show_prompt(&s, "curl https://one.example/x").await;
 
-    let decided = rig.ok(20, "approvals.decide", json!({"id": approval, "decision": "once", "answered_from": "app"})).await;
+    let decided = rig
+        .ok(
+            20,
+            "approvals.decide",
+            json!({"id": approval, "decision": "once", "answered_from": "app"}),
+        )
+        .await;
     assert_eq!(decided["decision"], "once");
-    assert!(Rig::file_has(&s, "keys.log", "1").await, "the Yes option was selected");
-    let again = rig.err(21, "approvals.decide", json!({"id": approval, "decision": "deny", "answered_from": "app"})).await;
+    assert!(
+        Rig::file_has(&s, "keys.log", "1").await,
+        "the Yes option was selected"
+    );
+    let again = rig
+        .err(
+            21,
+            "approvals.decide",
+            json!({"id": approval, "decision": "deny", "answered_from": "app"}),
+        )
+        .await;
     assert_eq!(again, error_code::CONFLICT);
 }
 
@@ -386,10 +565,22 @@ async fn nothing_is_sent_when_the_prompt_on_screen_is_not_the_approvals() {
     let prefix = "curl https://some-very-long-host-name-that-goes-on-and-on.example/a/very/long/path/that/keeps/going/and/going";
     let asked = rig.ask_bash(&id, &format!("{prefix}-one")).await;
     rig.show_prompt(&s, &format!("{prefix}-one-and-more")).await;
-    let code = rig.err(22, "approvals.decide", json!({"id": asked, "decision": "once", "answered_from": "app"})).await;
+    let code = rig
+        .err(
+            22,
+            "approvals.decide",
+            json!({"id": asked, "decision": "once", "answered_from": "app"}),
+        )
+        .await;
     assert_eq!(code, error_code::CONFLICT);
     assert!(Rig::file(&s, "keys.log").is_empty(), "no key may be sent");
-    let pending = rig.ok(23, "approvals.list", json!({"session_id": id, "pending_only": true})).await;
+    let pending = rig
+        .ok(
+            23,
+            "approvals.list",
+            json!({"session_id": id, "pending_only": true}),
+        )
+        .await;
     assert_eq!(pending.as_array().unwrap().len(), 1, "still pending");
 }
 
@@ -401,10 +592,23 @@ async fn only_the_newest_pending_approval_is_answered_on_screen() {
     let older = rig.ask_bash(&id, "curl https://older.example/x").await;
     let newer = rig.ask_bash(&id, "curl https://newer.example/x").await;
     rig.show_prompt(&s, "curl https://newer.example/x").await;
-    rig.ok(24, "approvals.decide", json!({"id": older, "decision": "deny", "answered_from": "app"})).await;
+    rig.ok(
+        24,
+        "approvals.decide",
+        json!({"id": older, "decision": "deny", "answered_from": "app"}),
+    )
+    .await;
     tokio::time::sleep(Duration::from_millis(400)).await;
-    assert!(Rig::file(&s, "keys.log").is_empty(), "deciding an older approval sends nothing");
-    rig.ok(25, "approvals.decide", json!({"id": newer, "decision": "once", "answered_from": "app"})).await;
+    assert!(
+        Rig::file(&s, "keys.log").is_empty(),
+        "deciding an older approval sends nothing"
+    );
+    rig.ok(
+        25,
+        "approvals.decide",
+        json!({"id": newer, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
     assert!(Rig::file_has(&s, "keys.log", "1").await);
 }
 
@@ -413,15 +617,36 @@ async fn session_grants_are_exact_for_local_commands_and_always_is_refused_for_t
     let mut rig = rig().await;
     let a = rig.scratch(json!({})).await;
     let b = rig.scratch(json!({})).await;
-    let (ida, idb) = (a["id"].as_str().unwrap().to_string(), b["id"].as_str().unwrap().to_string());
+    let (ida, idb) = (
+        a["id"].as_str().unwrap().to_string(),
+        b["id"].as_str().unwrap().to_string(),
+    );
 
     // An unknown command is asked about, and "session" covers only that exact command.
     let approval = rig.ask_bash(&ida, "frobnicate | sh").await;
     rig.show_prompt(&a, "frobnicate | sh").await;
-    rig.ok(30, "approvals.decide", json!({"id": approval, "decision": "session", "answered_from": "app"})).await;
-    assert_eq!(rig.hook(&ida, "Bash", json!({"command": "frobnicate | sh"})).await["mode"], "allow");
-    assert_eq!(rig.hook(&ida, "Bash", json!({"command": "$FOO bar"})).await["mode"], "ask", "not a blanket grant");
-    assert_eq!(rig.hook(&idb, "Bash", json!({"command": "frobnicate | sh"})).await["mode"], "ask", "other sessions are unaffected");
+    rig.ok(
+        30,
+        "approvals.decide",
+        json!({"id": approval, "decision": "session", "answered_from": "app"}),
+    )
+    .await;
+    assert_eq!(
+        rig.hook(&ida, "Bash", json!({"command": "frobnicate | sh"}))
+            .await["mode"],
+        "allow"
+    );
+    assert_eq!(
+        rig.hook(&ida, "Bash", json!({"command": "$FOO bar"})).await["mode"],
+        "ask",
+        "not a blanket grant"
+    );
+    assert_eq!(
+        rig.hook(&idb, "Bash", json!({"command": "frobnicate | sh"}))
+            .await["mode"],
+        "ask",
+        "other sessions are unaffected"
+    );
 
     // "always" for local commands would allow every unknown command: refused.
     let other = rig.ask_bash(&idb, "$FOO baz").await;
@@ -436,24 +661,53 @@ async fn session_and_always_decisions_apply_to_the_next_check_for_a_rule_based_a
     let a = rig.scratch(json!({})).await;
     let b = rig.scratch(json!({})).await;
     let c = rig.scratch(json!({})).await;
-    let ids: Vec<String> = [&a, &b, &c].iter().map(|s| s["id"].as_str().unwrap().to_string()).collect();
+    let ids: Vec<String> = [&a, &b, &c]
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_string())
+        .collect();
     let curl = |host: &str| json!({"command": format!("curl https://{host}/x")});
 
     // "session": the capability is allowed for this session only, from the very next check.
     let approval = rig.ask_bash(&ids[0], "curl https://one.example/x").await;
     rig.show_prompt(&a, "curl https://one.example/x").await;
-    rig.ok(33, "approvals.decide", json!({"id": approval, "decision": "session", "answered_from": "app"})).await;
-    assert_eq!(rig.hook(&ids[0], "Bash", curl("two.example")).await["mode"], "allow");
-    assert_eq!(rig.hook(&ids[1], "Bash", curl("two.example")).await["mode"], "ask", "other sessions are unaffected");
+    rig.ok(
+        33,
+        "approvals.decide",
+        json!({"id": approval, "decision": "session", "answered_from": "app"}),
+    )
+    .await;
+    assert_eq!(
+        rig.hook(&ids[0], "Bash", curl("two.example")).await["mode"],
+        "allow"
+    );
+    assert_eq!(
+        rig.hook(&ids[1], "Bash", curl("two.example")).await["mode"],
+        "ask",
+        "other sessions are unaffected"
+    );
 
     // "always" needs an admin token and changes the profile for everyone, at once.
     let approval = rig.ask_bash(&ids[1], "curl https://three.example/x").await;
-    let denied = rig.err(34, "approvals.decide", json!({"id": approval, "decision": "always", "answered_from": "app"})).await;
+    let denied = rig
+        .err(
+            34,
+            "approvals.decide",
+            json!({"id": approval, "decision": "always", "answered_from": "app"}),
+        )
+        .await;
     assert_eq!(denied, error_code::ADMIN_REQUIRED);
     rig.show_prompt(&b, "curl https://three.example/x").await;
     let token = rig.unlock().await;
-    rig.ok(35, "approvals.decide", json!({"id": approval, "decision": "always", "answered_from": "app", "admin_token": token})).await;
-    assert_eq!(rig.hook(&ids[2], "Bash", curl("four.example")).await["mode"], "allow");
+    rig.ok(
+        35,
+        "approvals.decide",
+        json!({"id": approval, "decision": "always", "answered_from": "app", "admin_token": token}),
+    )
+    .await;
+    assert_eq!(
+        rig.hook(&ids[2], "Bash", curl("four.example")).await["mode"],
+        "allow"
+    );
 }
 
 #[tokio::test]
@@ -462,12 +716,27 @@ async fn answering_in_the_terminal_resolves_the_approval_from_hook_events() {
     let s = rig.scratch(json!({})).await;
     let id = s["id"].as_str().unwrap().to_string();
     let ran = rig.ask_bash(&id, "curl https://ran.example/x").await;
-    rig.ok(40, "hook.event", json!({"session_id": id, "event": "PostToolUse",
-        "payload": {"tool_name": "Bash", "tool_input": {"command": "curl https://ran.example/x"}}})).await;
+    rig.ok(
+        40,
+        "hook.event",
+        json!({"session_id": id, "event": "PostToolUse",
+        "payload": {"tool_name": "Bash", "tool_input": {"command": "curl https://ran.example/x"}}}),
+    )
+    .await;
     let abandoned = rig.ask_bash(&id, "curl https://abandoned.example/x").await;
-    rig.ok(41, "hook.event", json!({"session_id": id, "event": "Stop"})).await;
-    let all = rig.ok(42, "approvals.list", json!({"session_id": id})).await;
-    let decision = |approval: &str| all.as_array().unwrap().iter().find(|a| a["id"] == approval).unwrap()["decision"].clone();
+    rig.ok(41, "hook.event", json!({"session_id": id, "event": "Stop"}))
+        .await;
+    let all = rig
+        .ok(42, "approvals.list", json!({"session_id": id}))
+        .await;
+    let decision = |approval: &str| {
+        all.as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == approval)
+            .unwrap()["decision"]
+            .clone()
+    };
     assert_eq!(decision(&ran), "once");
     assert_eq!(decision(&abandoned), "deny");
 }
@@ -481,22 +750,68 @@ async fn codex_asks_are_recorded_without_typing_and_once_is_used_up_by_one_retry
     let id = s["id"].as_str().unwrap().to_string();
     // The profile lives in a private CODEX_HOME, not in the worktree.
     let env = Rig::file(&s, "env.log");
-    let codex_home = env.lines().find_map(|l| l.strip_prefix("CODEX_HOME=")).expect("CODEX_HOME").to_string();
-    assert!(codex_home.starts_with(&rig.cfg.data_dir.display().to_string()), "{codex_home}");
-    assert!(std::fs::read_dir(&codex_home).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".config.toml")));
+    let codex_home = env
+        .lines()
+        .find_map(|l| l.strip_prefix("CODEX_HOME="))
+        .expect("CODEX_HOME")
+        .to_string();
+    assert!(
+        codex_home.starts_with(&rig.cfg.data_dir.display().to_string()),
+        "{codex_home}"
+    );
+    assert!(std::fs::read_dir(&codex_home)
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().ends_with(".config.toml")));
 
     let approval = rig.ask_bash(&id, "curl https://codex.example/x").await;
     // A Stop while the approval is pending does not abandon it for Codex.
-    rig.ok(50, "hook.event", json!({"session_id": id, "event": "Stop"})).await;
-    let pending = rig.ok(51, "approvals.list", json!({"session_id": id, "pending_only": true})).await;
+    rig.ok(50, "hook.event", json!({"session_id": id, "event": "Stop"}))
+        .await;
+    let pending = rig
+        .ok(
+            51,
+            "approvals.list",
+            json!({"session_id": id, "pending_only": true}),
+        )
+        .await;
     assert_eq!(pending.as_array().unwrap().len(), 1);
-    assert!(Rig::file(&s, "stdin.log").is_empty(), "nothing is typed while the approval is pending");
+    assert!(
+        Rig::file(&s, "stdin.log").is_empty(),
+        "nothing is typed while the approval is pending"
+    );
 
-    rig.ok(52, "approvals.decide", json!({"id": approval, "decision": "once", "answered_from": "app"})).await;
-    assert!(Rig::file_has(&s, "stdin.log", "Retry the same call").await, "the agent is nudged to retry");
+    rig.ok(
+        52,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    assert!(
+        Rig::file_has(&s, "stdin.log", "Retry the same call").await,
+        "the agent is nudged to retry"
+    );
     assert!(Rig::file(&s, "keys.log").is_empty());
-    assert_eq!(rig.hook(&id, "Bash", json!({"command": "curl https://codex.example/x"})).await["mode"], "allow", "the retry passes");
-    assert_eq!(rig.hook(&id, "Bash", json!({"command": "curl https://codex.example/x"})).await["mode"], "ask", "and is used up");
+    assert_eq!(
+        rig.hook(
+            &id,
+            "Bash",
+            json!({"command": "curl https://codex.example/x"})
+        )
+        .await["mode"],
+        "allow",
+        "the retry passes"
+    );
+    assert_eq!(
+        rig.hook(
+            &id,
+            "Bash",
+            json!({"command": "curl https://codex.example/x"})
+        )
+        .await["mode"],
+        "ask",
+        "and is used up"
+    );
 }
 
 #[tokio::test]
@@ -508,27 +823,68 @@ async fn credential_calls_check_session_binding_and_policy() {
         "ttl_seconds": 900, "visibility": "helper_only", "aws_source_profile": "sso-dev", "aws_region": "eu-west-1"},
         "admin_token": token})).await;
     let policies = rig.ok(51, "policies.list", Value::Null).await;
-    let mut balanced = policies.as_array().unwrap().iter().find(|p| p["name"] == "balanced").unwrap().clone();
+    let mut balanced = policies
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "balanced")
+        .unwrap()
+        .clone();
     let s = rig.scratch(json!({})).await;
     let id = s["id"].as_str().unwrap().to_string();
     let call = json!({"session_id": id, "binding": "agent-ro"});
 
-    assert_eq!(rig.err(52, "creds.aws", call.clone()).await, error_code::POLICY_DENIED, "not granted by the policy yet");
+    assert_eq!(
+        rig.err(52, "creds.aws", call.clone()).await,
+        error_code::POLICY_DENIED,
+        "not granted by the policy yet"
+    );
 
     balanced["credential_bindings"] = json!(["agent-ro"]);
-    rig.ok(53, "policies.save", json!({"profile": balanced, "admin_token": token})).await;
+    rig.ok(
+        53,
+        "policies.save",
+        json!({"profile": balanced, "admin_token": token}),
+    )
+    .await;
     let creds = rig.ok(54, "creds.aws", call.clone()).await;
     assert_eq!(creds["Version"], 1);
     assert_eq!(creds["AccessKeyId"], "AKIATEST");
 
-    rig.ok(55, "sessions.set_overrides", json!({"id": id, "overrides": {"use_credential_helpers": "block"}})).await;
-    assert_eq!(rig.err(56, "creds.aws", call.clone()).await, error_code::POLICY_DENIED, "an override that turns helpers off wins");
-    rig.ok(57, "sessions.set_overrides", json!({"id": id, "overrides": {}})).await;
+    rig.ok(
+        55,
+        "sessions.set_overrides",
+        json!({"id": id, "overrides": {"use_credential_helpers": "block"}}),
+    )
+    .await;
+    assert_eq!(
+        rig.err(56, "creds.aws", call.clone()).await,
+        error_code::POLICY_DENIED,
+        "an override that turns helpers off wins"
+    );
+    rig.ok(
+        57,
+        "sessions.set_overrides",
+        json!({"id": id, "overrides": {}}),
+    )
+    .await;
     rig.ok(58, "creds.aws", call.clone()).await;
 
-    assert_eq!(rig.err(59, "creds.aws", json!({"session_id": "nope", "binding": "agent-ro"})).await, error_code::NOT_FOUND);
+    assert_eq!(
+        rig.err(
+            59,
+            "creds.aws",
+            json!({"session_id": "nope", "binding": "agent-ro"})
+        )
+        .await,
+        error_code::NOT_FOUND
+    );
     rig.ok(60, "sessions.discard", json!({"id": id})).await;
-    assert_eq!(rig.err(61, "creds.aws", call).await, error_code::CREDENTIALS_UNAVAILABLE, "ended sessions get nothing");
+    assert_eq!(
+        rig.err(61, "creds.aws", call).await,
+        error_code::CREDENTIALS_UNAVAILABLE,
+        "ended sessions get nothing"
+    );
 
     let s2 = rig.scratch(json!({})).await;
     assert!(rig.screen_has(&Rig::tmux_name(&s2), "agent ready").await);
@@ -536,29 +892,71 @@ async fn credential_calls_check_session_binding_and_policy() {
     assert!(env.contains("AWS_CONFIG_FILE="), "{env}");
     assert!(env.contains("AWS_PROFILE=agent-ro"));
     assert!(!env.contains("AWS_ACCESS_KEY_ID"));
-    let config_path = env.lines().find_map(|l| l.strip_prefix("AWS_CONFIG_FILE=")).unwrap();
-    assert!(!config_path.starts_with(s2["path"].as_str().unwrap()), "outside the worktree");
+    let config_path = env
+        .lines()
+        .find_map(|l| l.strip_prefix("AWS_CONFIG_FILE="))
+        .unwrap();
+    assert!(
+        !config_path.starts_with(s2["path"].as_str().unwrap()),
+        "outside the worktree"
+    );
     let config = std::fs::read_to_string(config_path).unwrap();
-    assert!(config.contains("credential_process") && config.contains("--binding agent-ro"), "{config}");
-    assert!(!config.contains("sso-dev"), "the personal SSO profile must not be in the agent's config");
+    assert!(
+        config.contains("credential_process") && config.contains("--binding agent-ro"),
+        "{config}"
+    );
+    assert!(
+        !config.contains("sso-dev"),
+        "the personal SSO profile must not be in the agent's config"
+    );
 }
 
 #[tokio::test]
 async fn connector_tokens_are_stored_but_never_returned() {
     let mut rig = rig().await;
     let listed = rig.ok(70, "connectors.list", Value::Null).await;
-    assert!(listed.as_array().unwrap().iter().all(|c| c["is_set"] == false));
-    assert_eq!(rig.err(71, "connectors.set_token", json!({"name": "github", "token": "ghp_x"})).await, error_code::ADMIN_REQUIRED);
+    assert!(listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["is_set"] == false));
+    assert_eq!(
+        rig.err(
+            71,
+            "connectors.set_token",
+            json!({"name": "github", "token": "ghp_x"})
+        )
+        .await,
+        error_code::ADMIN_REQUIRED
+    );
     let token = rig.unlock().await;
-    let r = rig.client.call(72, "connectors.set_token", json!({"name": "github", "token": "ghp_secretvalue", "admin_token": token})).await;
+    let r = rig
+        .client
+        .call(
+            72,
+            "connectors.set_token",
+            json!({"name": "github", "token": "ghp_secretvalue", "admin_token": token}),
+        )
+        .await;
     assert!(r.get("error").is_none(), "{r}");
     assert!(!r.to_string().contains("ghp_secretvalue"));
     let listed = rig.ok(73, "connectors.list", Value::Null).await;
-    let github = listed.as_array().unwrap().iter().find(|c| c["name"] == "github").unwrap().clone();
+    let github = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "github")
+        .unwrap()
+        .clone();
     assert_eq!(github["is_set"], true);
     assert!(!listed.to_string().contains("ghp_secretvalue"));
     let calls = rig.runner.calls.lock().unwrap();
-    assert!(calls.iter().all(|(_, args)| !args.iter().any(|a| a.contains("ghp_secretvalue"))), "never in argv");
+    assert!(
+        calls
+            .iter()
+            .all(|(_, args)| !args.iter().any(|a| a.contains("ghp_secretvalue"))),
+        "never in argv"
+    );
 }
 
 #[tokio::test]
@@ -568,23 +966,45 @@ async fn scratch_sessions_can_be_discarded_and_graduated() {
     let path = PathBuf::from(a["path"].as_str().unwrap());
     rig.ok(80, "sessions.discard", json!({"id": a["id"]})).await;
     assert!(!path.exists());
-    assert_eq!(rig.session(a["id"].as_str().unwrap()).await["state"], "done");
+    assert_eq!(
+        rig.session(a["id"].as_str().unwrap()).await["state"],
+        "done"
+    );
 
     let b = rig.scratch(json!({"name": "Idea One"})).await;
     std::fs::write(Path::new(b["path"].as_str().unwrap()).join("code.txt"), "x").unwrap();
     let dest = rig.root.join("projects");
-    let graduated = rig.ok(81, "sessions.graduate", json!({"id": b["id"], "destination": dest})).await;
-    assert!(graduated["graduated_to"].as_str().unwrap().ends_with("projects/idea-one"), "{graduated}");
+    let graduated = rig
+        .ok(
+            81,
+            "sessions.graduate",
+            json!({"id": b["id"], "destination": dest}),
+        )
+        .await;
+    assert!(
+        graduated["graduated_to"]
+            .as_str()
+            .unwrap()
+            .ends_with("projects/idea-one"),
+        "{graduated}"
+    );
     assert!(dest.join("idea-one/code.txt").exists());
     assert!(!Path::new(b["path"].as_str().unwrap()).exists());
-    assert_eq!(rig.err(82, "sessions.discard", json!({"id": b["id"]})).await, error_code::CONFLICT);
+    assert_eq!(
+        rig.err(82, "sessions.discard", json!({"id": b["id"]}))
+            .await,
+        error_code::CONFLICT
+    );
 }
 
 #[tokio::test]
 async fn attach_command_has_an_absolute_tmux_path() {
     let mut rig = rig().await;
     let s = rig.scratch(json!({})).await;
-    let argv = rig.ok(90, "sessions.attach_command", json!({"id": s["id"]})).await["argv"].clone();
+    let argv = rig
+        .ok(90, "sessions.attach_command", json!({"id": s["id"]}))
+        .await["argv"]
+        .clone();
     let argv: Vec<String> = serde_json::from_value(argv).unwrap();
     assert!(Path::new(&argv[0]).is_absolute(), "{argv:?}");
     assert_eq!(argv[0], tmux_binary().to_string_lossy());
@@ -606,7 +1026,10 @@ async fn usage_summary_reports_unpriced_models_per_session() {
     let summary = rig.ok(100, "usage.summary", Value::Null).await;
     assert_eq!(summary["total"]["input_tokens"], 12);
     assert_eq!(summary["unpriced_models"], json!(["mystery-model-9"]));
-    assert_eq!(summary["by_session"][id]["unpriced_models"], json!(["mystery-model-9"]));
+    assert_eq!(
+        summary["by_session"][id]["unpriced_models"],
+        json!(["mystery-model-9"])
+    );
     assert_eq!(summary["by_session"][id]["estimated_cost_usd"], 0.0);
 }
 
@@ -615,7 +1038,10 @@ async fn restart_recovers_live_sessions_and_fails_the_ones_that_lost_their_agent
     let mut rig = rig().await;
     let keep = rig.scratch(json!({"name": "keep"})).await;
     let lose = rig.scratch(json!({"name": "lose"})).await;
-    let (keep_id, lose_id) = (keep["id"].as_str().unwrap().to_string(), lose["id"].as_str().unwrap().to_string());
+    let (keep_id, lose_id) = (
+        keep["id"].as_str().unwrap().to_string(),
+        lose["id"].as_str().unwrap().to_string(),
+    );
 
     // A session whose preparation was interrupted by the restart, with a half-made workspace.
     let half = rig.cfg.home.join("switchyard/scratch/half");
@@ -635,14 +1061,24 @@ async fn restart_recovers_live_sessions_and_fails_the_ones_that_lost_their_agent
     rig.core = Some(start_core(&rig.cfg, store, rig.runner.clone()).await);
     rig.client = Client::connect(&rig.cfg.socket_path).await;
 
-    assert_eq!(rig.session(&keep_id).await["state"], "running", "the live agent is picked up again");
+    assert_eq!(
+        rig.session(&keep_id).await["state"],
+        "running",
+        "the live agent is picked up again"
+    );
     let lost = rig.session(&lose_id).await;
     assert_eq!(lost["state"], "failed");
     assert!(lost["failure_reason"].as_str().unwrap().contains("tmux"));
     let int = rig.session("interrupted").await;
     assert_eq!(int["state"], "failed");
-    assert!(int["failure_reason"].as_str().unwrap().contains("restarted"));
-    assert!(!half.exists(), "leftovers of the interrupted preparation are removed");
+    assert!(int["failure_reason"]
+        .as_str()
+        .unwrap()
+        .contains("restarted"));
+    assert!(
+        !half.exists(),
+        "leftovers of the interrupted preparation are removed"
+    );
 }
 
 #[tokio::test]
@@ -661,5 +1097,8 @@ async fn an_agent_that_exits_cleanly_is_done_and_one_that_crashes_is_failed() {
     rig.tmux.send_text(&Rig::tmux_name(&s), "crash").unwrap();
     rig.tmux.send_key(&Rig::tmux_name(&s), Key::Enter).unwrap();
     let failed = rig.wait_state(&id, "failed").await;
-    assert!(failed["failure_reason"].as_str().unwrap().contains("exited with code 3"));
+    assert!(failed["failure_reason"]
+        .as_str()
+        .unwrap()
+        .contains("exited with code 3"));
 }

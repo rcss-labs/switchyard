@@ -1,7 +1,7 @@
 //! Command definitions and their implementations.
 
 use crate::client::{self, CallError};
-use crate::{install, secret_input, hook, paths};
+use crate::{hook, install, paths, secret_input};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{json, Value};
 use std::io::{IsTerminal, Read, Write};
@@ -314,7 +314,9 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
             timeout_secs,
             agent,
         }) => hook_check(Some(ctx.socket), session, timeout_secs, agent, out),
-        Command::Hook(HookCommand::Event { event, session, .. }) => hook_event(&ctx, event, session),
+        Command::Hook(HookCommand::Event { event, session, .. }) => {
+            hook_event(&ctx, event, session)
+        }
         Command::Creds(CredsCommand::Aws { session, binding }) => {
             creds_aws(&ctx, session, binding, out)
         }
@@ -502,10 +504,15 @@ fn decide(
 
 fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Failure> {
     match command {
-        HostCommand::Add { name, ssh_target, no_install } => {
+        HostCommand::Add {
+            name,
+            ssh_target,
+            no_install,
+        } => {
             if !no_install {
                 let env = install::InstallEnv::from_env().map_err(Failure::new)?;
-                install::install_runner(&env, &ssh_target, &mut |m| eprintln!("yard: {m}")).map_err(Failure::new)?;
+                install::install_runner(&env, &ssh_target, &mut |m| eprintln!("yard: {m}"))
+                    .map_err(Failure::new)?;
             }
             let token = ctx.admin_token()?;
             let host = ctx.call(
@@ -556,14 +563,19 @@ fn connector(ctx: &Ctx, command: ConnectorCommand, out: &mut dyn Write) -> Resul
             for c in list.as_array().into_iter().flatten() {
                 let name = c.get("name").and_then(Value::as_str).unwrap_or("?");
                 let set = c.get("is_set").and_then(Value::as_bool).unwrap_or(false);
-                writeln!(out, "{:<14} {}", name, if set { "set" } else { "not set" }).map_err(io_failure)?;
+                writeln!(out, "{:<14} {}", name, if set { "set" } else { "not set" })
+                    .map_err(io_failure)?;
             }
             Ok(())
         }
         ConnectorCommand::Set { name } => {
-            let token = secret_input::read_secret(&format!("Token for {name}: ")).map_err(Failure::new)?;
+            let token =
+                secret_input::read_secret(&format!("Token for {name}: ")).map_err(Failure::new)?;
             let admin = ctx.admin_token()?;
-            ctx.call(method::CONNECTORS_SET_TOKEN, json!({"name": name, "token": token, "admin_token": admin}))?;
+            ctx.call(
+                method::CONNECTORS_SET_TOKEN,
+                json!({"name": name, "token": token, "admin_token": admin}),
+            )?;
             writeln!(out, "{name} token stored").map_err(io_failure)
         }
     }

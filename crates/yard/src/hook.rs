@@ -99,7 +99,13 @@ pub fn decide(
         cwd: input.cwd,
     };
     let params = serde_json::to_value(&request).unwrap_or(Value::Null);
-    match client::call(socket, method::HOOK_CHECK, params, timeout, MAX_VERDICT_BYTES) {
+    match client::call(
+        socket,
+        method::HOOK_CHECK,
+        params,
+        timeout,
+        MAX_VERDICT_BYTES,
+    ) {
         Ok(result) => serde_json::from_value::<HookVerdict>(result)
             .map_err(|_| "Core returned an unreadable verdict".to_string()),
         Err(CallError::Timeout) => Err("Core did not answer in time".into()),

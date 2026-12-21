@@ -34,11 +34,14 @@ async fn main() {
     let store = Arc::new(Store::open(config.db_path()).unwrap_or_else(|e| fatal(e)));
     let broker = Arc::new(Broker::new(Arc::new(SystemRunner)));
     let http = Arc::new(ReqwestClient::new().unwrap_or_else(|e| fatal(e)));
-    let handle = switchyard_core::app::start(config.clone(), store, broker, http).await.unwrap_or_else(|e| fatal(e));
+    let handle = switchyard_core::app::start(config.clone(), store, broker, http)
+        .await
+        .unwrap_or_else(|e| fatal(e));
     tracing::info!(socket = %config.socket_path.display(), "listening");
     let stop = handle.shutdown_handle();
     tokio::spawn(async move {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        let mut term =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
             _ = async { match term.as_mut() { Some(t) => { t.recv().await; } None => std::future::pending().await } } => {}

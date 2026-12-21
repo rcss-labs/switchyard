@@ -442,6 +442,10 @@ fn usage_by_session_for_a_day_keeps_unpriced_models() {
         store.usage_for_day(day(1)).unwrap().unpriced_models,
         vec!["mystery-1", "other"]
     );
-    assert!(store.usage_for_day(day(2)).unwrap().unpriced_models.is_empty());
+    assert!(store
+        .usage_for_day(day(2))
+        .unwrap()
+        .unpriced_models
+        .is_empty());
     assert!(store.usage_by_session_for_day(day(9)).unwrap().is_empty());
 }

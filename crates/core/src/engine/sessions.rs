@@ -7,8 +7,9 @@ use std::path::Path;
 use switchyard_intake::finish::{draft_pr, tagged_comment, DraftPr, SystemCommandRunner};
 use switchyard_intake::{brief, obsidian};
 use switchyard_proto::{
-    AgentKind, Capability, CreateSession, CredentialKind, CredentialVisibility, FinishSteps, Note, NoteKind,
-    NoticeKind, RuleMode, SessionState, SourceItem, WaitingReason, WorkspaceKind, WorkspaceRequest, LOCAL_HOST,
+    AgentKind, Capability, CreateSession, CredentialKind, CredentialVisibility, FinishSteps, Note,
+    NoteKind, NoticeKind, RuleMode, SessionState, SourceItem, WaitingReason, WorkspaceKind,
+    WorkspaceRequest, LOCAL_HOST,
 };
 use switchyard_runner::ops::TmuxNew;
 use switchyard_workspace::launch::{self, LaunchSpec};
@@ -46,13 +47,17 @@ impl Engine {
         let settings = self.settings();
         let host = req.host.clone().unwrap_or_else(|| LOCAL_HOST.to_string());
         if host != LOCAL_HOST {
-            let known = self.links().is_some_and(|l| l.hosts().iter().any(|h| h.name == host));
+            let known = self
+                .links()
+                .is_some_and(|l| l.hosts().iter().any(|h| h.name == host));
             if !known {
                 return Err(invalid(format!("unknown host {host}")));
             }
         }
         let repo_cfg = match &req.workspace {
-            WorkspaceRequest::Worktree { repo_path, .. } => self.store.get_repo(repo_path).map_err(store_err)?,
+            WorkspaceRequest::Worktree { repo_path, .. } => {
+                self.store.get_repo(repo_path).map_err(store_err)?
+            }
             _ => None,
         };
         let policy = req
@@ -63,10 +68,18 @@ impl Engine {
         let profile = self.profile(&policy)?;
         crate::policy::validate_overrides(&profile, &req.overrides).map_err(invalid)?;
         let source = match &req.source_item_id {
-            Some(id) => Some(self.store.get_source_item(id).map_err(store_err)?.ok_or_else(|| not_found("inbox item"))?),
+            Some(id) => Some(
+                self.store
+                    .get_source_item(id)
+                    .map_err(store_err)?
+                    .ok_or_else(|| not_found("inbox item"))?,
+            ),
             None => None,
         };
-        let agent = req.agent.or(repo_cfg.as_ref().map(|r| r.default_agent)).unwrap_or(settings.default_agent);
+        let agent = req
+            .agent
+            .or(repo_cfg.as_ref().map(|r| r.default_agent))
+            .unwrap_or(settings.default_agent);
         let id = uuid::Uuid::new_v4().to_string();
         let name = req
             .name
@@ -139,7 +152,12 @@ impl Engine {
         }
     }
 
-    async fn prepare_inner(&self, id: &str, req: &CreateSession, created: &mut Created) -> Result<(), String> {
+    async fn prepare_inner(
+        &self,
+        id: &str,
+        req: &CreateSession,
+        created: &mut Created,
+    ) -> Result<(), String> {
         let session = self.session(id).map_err(|e| e.message)?;
         let settings = self.settings();
         let ws = self.workspace(&session.host).map_err(|e| e.message)?;
@@ -151,7 +169,11 @@ impl Engine {
         };
 
         let (path, branch, base) = match &req.workspace {
-            WorkspaceRequest::Worktree { repo_path, branch, base_branch } => {
+            WorkspaceRequest::Worktree {
+                repo_path,
+                branch,
+                base_branch,
+            } => {
                 let repo_cfg = self.store.get_repo(repo_path).ok().flatten();
                 let base = base_branch
                     .clone()
@@ -162,17 +184,29 @@ impl Engine {
                     (None, Some(item)) => git::branch_name(&item.external_id, &item.title),
                     (None, None) => {
                         let day = self.now().format("%Y-%m-%d").to_string();
-                        ws.next_scratch_branch(repo_path, &day).await.map_err(|e| e.0)?
+                        ws.next_scratch_branch(repo_path, &day)
+                            .await
+                            .map_err(|e| e.0)?
                     }
                 };
-                let root = match repo_cfg.as_ref().map(|r| r.worktree_root.clone()).filter(|r| !r.is_empty()) {
+                let root = match repo_cfg
+                    .as_ref()
+                    .map(|r| r.worktree_root.clone())
+                    .filter(|r| !r.is_empty())
+                {
                     Some(r) => expand_tilde(&r, home_path).to_string_lossy().into_owned(),
                     None => {
-                        let repo_name = Path::new(repo_path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let repo_name = Path::new(repo_path)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
                         format!("{home}/switchyard/worktrees/{repo_name}")
                     }
                 };
-                let path = ws.create_worktree(repo_path, &root, &branch, &base).await.map_err(|e| e.0)?;
+                let path = ws
+                    .create_worktree(repo_path, &root, &branch, &base)
+                    .await
+                    .map_err(|e| e.0)?;
                 created.worktree = Some((repo_path.clone(), root, path.clone()));
                 (path, Some(branch), Some(base))
             }
@@ -184,7 +218,9 @@ impl Engine {
                 (expanded, None, None)
             }
             WorkspaceRequest::Scratch => {
-                let root = expand_tilde(&settings.scratch_root, home_path).to_string_lossy().into_owned();
+                let root = expand_tilde(&settings.scratch_root, home_path)
+                    .to_string_lossy()
+                    .into_owned();
                 let path = ws.init_scratch(&root, id).await.map_err(|e| e.0)?;
                 created.scratch = Some((root, path.clone()));
                 (path, None, None)
@@ -201,19 +237,36 @@ impl Engine {
 
         if let Some(item) = &source {
             let text = brief::render(item, &[]);
-            ws.write_file(&state_path(&session, "brief.md"), &text, 0o600).await.map_err(|e| e.0)?;
+            ws.write_file(&state_path(&session, "brief.md"), &text, 0o600)
+                .await
+                .map_err(|e| e.0)?;
         }
 
-        let plan_first = req
-            .plan_first
-            .unwrap_or(if source.is_some() { settings.plan_first_sourced } else { settings.plan_first_blank })
-            && (source.is_some() || req.first_prompt.as_deref().is_some_and(|p| !p.trim().is_empty()));
-        let options = LaunchOptions { first_prompt: self.compose_prompt(source.as_ref(), req.first_prompt.as_deref(), plan_first) };
+        let plan_first = req.plan_first.unwrap_or(if source.is_some() {
+            settings.plan_first_sourced
+        } else {
+            settings.plan_first_blank
+        }) && (source.is_some()
+            || req
+                .first_prompt
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty()));
+        let options = LaunchOptions {
+            first_prompt: self.compose_prompt(
+                source.as_ref(),
+                req.first_prompt.as_deref(),
+                plan_first,
+            ),
+        };
         created.tmux = true;
         self.launch_agent(&session, &ws, &options).await?;
 
         self.update_session(id, |s| {
-            s.state = if plan_first { SessionState::Planning } else { SessionState::Running };
+            s.state = if plan_first {
+                SessionState::Planning
+            } else {
+                SessionState::Running
+            };
             s.waiting_reason = None;
             true
         })
@@ -221,7 +274,12 @@ impl Engine {
         Ok(())
     }
 
-    fn compose_prompt(&self, source: Option<&SourceItem>, first: Option<&str>, plan_first: bool) -> Option<String> {
+    fn compose_prompt(
+        &self,
+        source: Option<&SourceItem>,
+        first: Option<&str>,
+        plan_first: bool,
+    ) -> Option<String> {
         let mut parts = Vec::new();
         if source.is_some() {
             parts.push(
@@ -239,7 +297,12 @@ impl Engine {
     }
 
     /// Writes the per-session files on the session's host and starts the agent in tmux.
-    pub(crate) async fn launch_agent(&self, session: &Session, ws: &Workspace, options: &LaunchOptions) -> Result<(), String> {
+    pub(crate) async fn launch_agent(
+        &self,
+        session: &Session,
+        ws: &Workspace,
+        options: &LaunchOptions,
+    ) -> Result<(), String> {
         let profile = self.profile(&session.policy).map_err(|e| e.message)?;
         let yard = if session.host == LOCAL_HOST {
             self.cfg.yard_binary.to_string_lossy().into_owned()
@@ -267,18 +330,35 @@ impl Engine {
             }
             AgentKind::Codex => {
                 let home = ws.home().await.map_err(|e| e.0)?;
-                let files = crate::policy::codex_config(&yard, &session.id, &profile, Path::new(&session.path), Path::new(&home));
+                let files = crate::policy::codex_config(
+                    &yard,
+                    &session.id,
+                    &profile,
+                    Path::new(&session.path),
+                    Path::new(&home),
+                );
                 let codex_home = private.clone();
-                ws.write_file(&format!("{codex_home}/{}.config.toml", files.profile_name), &files.config_toml, 0o600)
-                    .await
-                    .map_err(|e| e.0)?;
+                ws.write_file(
+                    &format!("{codex_home}/{}.config.toml", files.profile_name),
+                    &files.config_toml,
+                    0o600,
+                )
+                .await
+                .map_err(|e| e.0)?;
                 // The profile lives in a private CODEX_HOME; keep the user's login usable there.
-                let _ = ws.link_file(&format!("{home}/.codex/auth.json"), &format!("{codex_home}/auth.json")).await;
+                let _ = ws
+                    .link_file(
+                        &format!("{home}/.codex/auth.json"),
+                        &format!("{codex_home}/auth.json"),
+                    )
+                    .await;
                 spec.codex_args = files.args;
                 codex_home_env = Some(codex_home);
             }
         }
-        spec.env = self.session_env(session, &profile, &yard, &socket, ws, &private).await?;
+        spec.env = self
+            .session_env(session, &profile, &yard, &socket, ws, &private)
+            .await?;
         if let Some(h) = codex_home_env {
             spec.env.insert("CODEX_HOME".into(), h);
         }
@@ -317,11 +397,18 @@ impl Engine {
             .filter_map(|n| self.store.get_credential(n).ok().flatten())
             .collect();
 
-        let aws: Vec<_> = bindings.iter().filter(|b| b.kind == CredentialKind::AwsRole).cloned().collect();
+        let aws: Vec<_> = bindings
+            .iter()
+            .filter(|b| b.kind == CredentialKind::AwsRole)
+            .cloned()
+            .collect();
         if let Some(first) = aws.iter().map(|b| b.name.clone()).min() {
-            let config = switchyard_secrets::aws_config_file(&aws, Path::new(yard), &session.id).map_err(|e| e.to_string())?;
+            let config = switchyard_secrets::aws_config_file(&aws, Path::new(yard), &session.id)
+                .map_err(|e| e.to_string())?;
             let path = format!("{private}/aws-config");
-            ws.write_file(&path, &config, 0o600).await.map_err(|e| e.0)?;
+            ws.write_file(&path, &config, 0o600)
+                .await
+                .map_err(|e| e.0)?;
             env.insert("AWS_CONFIG_FILE".into(), path);
             env.insert("AWS_SHARED_CREDENTIALS_FILE".into(), "/dev/null".into());
             env.insert("AWS_PROFILE".into(), first);
@@ -338,8 +425,12 @@ impl Engine {
             env.insert("GIT_CONFIG_VALUE_1".into(), format!("!{quoted} creds git"));
         }
 
-        for b in bindings.iter().filter(|b| b.kind != CredentialKind::AwsRole && b.visibility == CredentialVisibility::EnvVisible) {
-            let Some(var) = b.env_var.as_deref().filter(|v| valid_env_name(v)) else { continue };
+        for b in bindings.iter().filter(|b| {
+            b.kind != CredentialKind::AwsRole && b.visibility == CredentialVisibility::EnvVisible
+        }) {
+            let Some(var) = b.env_var.as_deref().filter(|v| valid_env_name(v)) else {
+                continue;
+            };
             let broker = self.broker.clone();
             let binding = b.clone();
             let secret = tokio::task::spawn_blocking(move || broker.resolve(&binding))
@@ -354,7 +445,11 @@ impl Engine {
     /// `use_credential_helpers` as allowed by the profile and the session's overrides; `ask` counts
     /// as not allowed because a helper process cannot wait for an approval.
     pub(crate) fn helpers_allowed(&self, session: &Session, profile: &PolicyProfile) -> bool {
-        let base = profile.rules.get(&Capability::UseCredentialHelpers).map(|r| r.mode).unwrap_or(RuleMode::Block);
+        let base = profile
+            .rules
+            .get(&Capability::UseCredentialHelpers)
+            .map(|r| r.mode)
+            .unwrap_or(RuleMode::Block);
         let mode = match session.overrides.get(&Capability::UseCredentialHelpers) {
             Some(o) if strictness(*o) > strictness(base) => *o,
             _ => base,
@@ -363,17 +458,32 @@ impl Engine {
     }
 
     /// Per-session files the agent must not be able to edit live outside its workspace.
-    pub(crate) async fn private_dir(&self, session: &Session, ws: &Workspace) -> Result<String, String> {
+    pub(crate) async fn private_dir(
+        &self,
+        session: &Session,
+        ws: &Workspace,
+    ) -> Result<String, String> {
         if session.host == LOCAL_HOST {
-            return Ok(format!("{}/sessions/{}/.switchyard", self.cfg.data_dir.display(), session.id));
+            return Ok(format!(
+                "{}/sessions/{}/.switchyard",
+                self.cfg.data_dir.display(),
+                session.id
+            ));
         }
         let home = ws.home().await.map_err(|e| e.0)?;
-        Ok(format!("{home}/.local/share/switchyard/sessions/{}/.switchyard", session.id))
+        Ok(format!(
+            "{home}/.local/share/switchyard/sessions/{}/.switchyard",
+            session.id
+        ))
     }
 
     async fn cleanup(&self, id: &str, created: &Created) {
-        let Ok(session) = self.session(id) else { return };
-        let Ok(ws) = self.workspace(&session.host) else { return };
+        let Ok(session) = self.session(id) else {
+            return;
+        };
+        let Ok(ws) = self.workspace(&session.host) else {
+            return;
+        };
         if created.tmux {
             let _ = ws.tmux_kill(&session.tmux_target).await;
         }
@@ -418,7 +528,11 @@ impl Engine {
 
     /// The plan: what the agent said when it stopped (hook payload or transcript), else the
     /// tail of the terminal.
-    pub(crate) async fn capture_plan(&self, session: &Session, payload: Option<&serde_json::Value>) -> Option<String> {
+    pub(crate) async fn capture_plan(
+        &self,
+        session: &Session,
+        payload: Option<&serde_json::Value>,
+    ) -> Option<String> {
         if let Some(text) = payload.and_then(plan_from_payload) {
             return Some(text);
         }
@@ -431,7 +545,9 @@ impl Engine {
 
     /// Called when a planning agent stops: stores the plan and asks the user.
     pub(crate) async fn plan_ready(&self, id: &str, payload: Option<&serde_json::Value>) {
-        let Ok(session) = self.session(id) else { return };
+        let Ok(session) = self.session(id) else {
+            return;
+        };
         if session.state != SessionState::Planning {
             return;
         }
@@ -455,17 +571,25 @@ impl Engine {
                 false
             }
         }) {
-            self.notice(NoticeKind::PlanReady, &s, "plan ready", "Review the plan and approve it or ask for changes.");
+            self.notice(
+                NoticeKind::PlanReady,
+                &s,
+                "plan ready",
+                "Review the plan and approve it or ask for changes.",
+            );
         }
     }
 
     pub(crate) async fn sessions_approve_plan(&self, id: &str) -> ApiResult {
         let session = self.session(id)?;
-        if !(session.state == SessionState::WaitingOnMe && session.waiting_reason == Some(WaitingReason::PlanReady)) {
+        if !(session.state == SessionState::WaitingOnMe
+            && session.waiting_reason == Some(WaitingReason::PlanReady))
+        {
             return Err(conflict("the session has no plan waiting for approval"));
         }
         let ws = self.workspace(&session.host)?;
-        self.type_into_agent(&ws, &session, "The plan is approved. Implement it now.").await?;
+        self.type_into_agent(&ws, &session, "The plan is approved. Implement it now.")
+            .await?;
         let updated = self.update_session(id, |s| {
             s.state = SessionState::Running;
             s.waiting_reason = None;
@@ -476,7 +600,9 @@ impl Engine {
 
     pub(crate) async fn sessions_request_plan_changes(&self, id: &str, note: &str) -> ApiResult {
         let session = self.session(id)?;
-        if !(session.state == SessionState::WaitingOnMe && session.waiting_reason == Some(WaitingReason::PlanReady)) {
+        if !(session.state == SessionState::WaitingOnMe
+            && session.waiting_reason == Some(WaitingReason::PlanReady))
+        {
             return Err(conflict("the session has no plan waiting for review"));
         }
         let ws = self.workspace(&session.host)?;
@@ -491,10 +617,19 @@ impl Engine {
     }
 
     /// Types one line into the agent. Newlines would submit early, so they become spaces.
-    pub(crate) async fn type_into_agent(&self, ws: &Workspace, session: &Session, text: &str) -> Result<(), RpcError> {
+    pub(crate) async fn type_into_agent(
+        &self,
+        ws: &Workspace,
+        session: &Session,
+        text: &str,
+    ) -> Result<(), RpcError> {
         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        ws.tmux_send_text(&session.tmux_target, &line).await.map_err(|e| internal(e.0))?;
-        ws.tmux_send_key(&session.tmux_target, "enter").await.map_err(|e| internal(e.0))
+        ws.tmux_send_text(&session.tmux_target, &line)
+            .await
+            .map_err(|e| internal(e.0))?;
+        ws.tmux_send_key(&session.tmux_target, "enter")
+            .await
+            .map_err(|e| internal(e.0))
     }
 
     pub(crate) async fn sessions_plan(&self, id: &str) -> ApiResult {
@@ -516,7 +651,10 @@ impl Engine {
             return Ok(json!({"markdown": null}));
         }
         let ws = self.workspace(&session.host)?;
-        let text = ws.read_file(&state_path(&session, file)).await.map_err(|e| internal(e.0))?;
+        let text = ws
+            .read_file(&state_path(&session, file))
+            .await
+            .map_err(|e| internal(e.0))?;
         Ok(json!({"markdown": text}))
     }
 
@@ -528,11 +666,15 @@ impl Engine {
             return Err(conflict("the session is still preparing"));
         }
         if session.host == LOCAL_HOST {
-            let tmux = self.cfg.tmux_binary.clone().ok_or_else(|| internal("tmux was not found beside Core or on PATH"))?;
+            let tmux = self
+                .cfg
+                .tmux_binary
+                .clone()
+                .ok_or_else(|| internal("tmux was not found beside Core or on PATH"))?;
             let argv = Tmux::new(self.cfg.tmux_server.clone())
                 .with_binary(tmux.to_string_lossy())
                 .attach_argv(&session.tmux_target)
-                .map_err(|e| internal(e))?;
+                .map_err(internal)?;
             return Ok(json!({"argv": argv}));
         }
         let target = self
@@ -564,7 +706,10 @@ impl Engine {
         }
         let base = session.base_branch.clone().unwrap_or_else(|| "main".into());
         let ws = self.workspace(&session.host)?;
-        let diff = ws.diff(&session.path, &base).await.map_err(|e| internal(e.0))?;
+        let diff = ws
+            .diff(&session.path, &base)
+            .await
+            .map_err(|e| internal(e.0))?;
         Ok(json!({"base": diff.base, "patch": diff.patch}))
     }
 
@@ -574,11 +719,18 @@ impl Engine {
             return to_value(&Vec::<switchyard_proto::RuleFile>::new());
         }
         let ws = self.workspace(&session.host)?;
-        let files = ws.rules(session.agent, &session.path, &session.path).await.map_err(|e| internal(e.0))?;
+        let files = ws
+            .rules(session.agent, &session.path, &session.path)
+            .await
+            .map_err(|e| internal(e.0))?;
         to_value(&files)
     }
 
-    pub(crate) fn sessions_set_overrides(&self, id: &str, overrides: BTreeMap<Capability, RuleMode>) -> ApiResult {
+    pub(crate) fn sessions_set_overrides(
+        &self,
+        id: &str,
+        overrides: BTreeMap<Capability, RuleMode>,
+    ) -> ApiResult {
         let session = self.session(id)?;
         let profile = self.profile(&session.policy)?;
         crate::policy::validate_overrides(&profile, &overrides).map_err(invalid)?;
@@ -590,7 +742,9 @@ impl Engine {
 
     pub(crate) fn sessions_link_source(&self, id: &str, item_id: &str) -> ApiResult {
         self.session(id)?;
-        self.store.set_source_item_session(item_id, Some(id)).map_err(store_err)?;
+        self.store
+            .set_source_item_session(item_id, Some(id))
+            .map_err(store_err)?;
         to_value(&self.update_session(id, |s| {
             s.source_item_id = Some(item_id.to_string());
             true
@@ -606,7 +760,9 @@ impl Engine {
         }
         if session.path.is_empty() {
             // Preparation never finished and its leftovers were removed: run it again.
-            let req = self.load_request(id).ok_or_else(|| conflict("the original request is gone; create a new session"))?;
+            let req = self
+                .load_request(id)
+                .ok_or_else(|| conflict("the original request is gone; create a new session"))?;
             let updated = self.update_session(id, |s| {
                 s.state = SessionState::Preparing;
                 s.failure_reason = None;
@@ -620,10 +776,17 @@ impl Engine {
         }
         let ws = self.workspace(&session.host)?;
         let _ = ws.tmux_kill(&session.tmux_target).await;
-        let prompt = Some("Continue the previous task. Check the state of the workspace first.".to_string());
-        self.launch_agent(&session, &ws, &LaunchOptions { first_prompt: prompt })
-            .await
-            .map_err(internal)?;
+        let prompt =
+            Some("Continue the previous task. Check the state of the workspace first.".to_string());
+        self.launch_agent(
+            &session,
+            &ws,
+            &LaunchOptions {
+                first_prompt: prompt,
+            },
+        )
+        .await
+        .map_err(internal)?;
         to_value(&self.update_session(id, |s| {
             s.state = SessionState::Running;
             s.failure_reason = None;
@@ -641,7 +804,9 @@ impl Engine {
         let _ = ws.tmux_kill(&session.tmux_target).await;
         if !session.path.is_empty() {
             let root = self.scratch_root(&ws).await?;
-            ws.discard_scratch(&root, &session.path).await.map_err(|e| internal(e.0))?;
+            ws.discard_scratch(&root, &session.path)
+                .await
+                .map_err(|e| internal(e.0))?;
         }
         self.update_session(id, |s| {
             s.state = SessionState::Done;
@@ -654,26 +819,41 @@ impl Engine {
 
     async fn scratch_root(&self, ws: &Workspace) -> Result<String, RpcError> {
         let home = ws.home().await.map_err(|e| internal(e.0))?;
-        Ok(expand_tilde(&self.settings().scratch_root, Path::new(&home)).to_string_lossy().into_owned())
+        Ok(
+            expand_tilde(&self.settings().scratch_root, Path::new(&home))
+                .to_string_lossy()
+                .into_owned(),
+        )
     }
 
-    pub(crate) async fn sessions_graduate(&self, id: &str, destination: Option<String>) -> ApiResult {
+    pub(crate) async fn sessions_graduate(
+        &self,
+        id: &str,
+        destination: Option<String>,
+    ) -> ApiResult {
         let session = self.session(id)?;
         if session.workspace_kind != WorkspaceKind::Scratch || session.graduated_to.is_some() {
             return Err(conflict("only a scratch session can graduate"));
         }
         if session.host != LOCAL_HOST {
-            return Err(conflict("graduating is only supported for local scratch sessions"));
+            return Err(conflict(
+                "graduating is only supported for local scratch sessions",
+            ));
         }
         let ws = self.workspace(&session.host)?;
         let settings = self.settings();
         let home = ws.home().await.map_err(|e| internal(e.0))?;
         let scratch_root = self.scratch_root(&ws).await?;
         let dest_root = destination.unwrap_or(settings.graduate_root.clone());
-        let dest_root = expand_tilde(&dest_root, Path::new(&home)).to_string_lossy().into_owned();
+        let dest_root = expand_tilde(&dest_root, Path::new(&home))
+            .to_string_lossy()
+            .into_owned();
         // The folder moves, so the running agent's working directory disappears: stop it first.
         let _ = ws.tmux_kill(&session.tmux_target).await;
-        let new_path = ws.graduate(&scratch_root, &session.path, &dest_root, &session.name).await.map_err(|e| internal(e.0))?;
+        let new_path = ws
+            .graduate(&scratch_root, &session.path, &dest_root, &session.name)
+            .await
+            .map_err(|e| internal(e.0))?;
         let moved = self.update_session(id, |s| {
             s.path = new_path.clone();
             s.repo_path = Some(new_path.clone());
@@ -682,24 +862,38 @@ impl Engine {
             s.base_branch = Some("main".into());
             true
         })?;
-        let prompt = Some(format!("This folder moved to {new_path}. Continue the previous task."));
-        self.launch_agent(&moved, &ws, &LaunchOptions { first_prompt: prompt })
-            .await
-            .map_err(internal)?;
+        let prompt = Some(format!(
+            "This folder moved to {new_path}. Continue the previous task."
+        ));
+        self.launch_agent(
+            &moved,
+            &ws,
+            &LaunchOptions {
+                first_prompt: prompt,
+            },
+        )
+        .await
+        .map_err(internal)?;
         to_value(&moved)
     }
 
     pub(crate) async fn sessions_finish(&self, id: &str, steps: Option<FinishSteps>) -> ApiResult {
         let session = self.session(id)?;
         if matches!(session.state, SessionState::Preparing | SessionState::Done) {
-            return Err(conflict("the session cannot be finished in its current state"));
+            return Err(conflict(
+                "the session cannot be finished in its current state",
+            ));
         }
         let steps = steps.unwrap_or_else(|| self.settings().finish_defaults);
         let ws = self.workspace(&session.host)?;
         let mut warnings: Vec<String> = Vec::new();
         let mut pr_url = session.pr_url.clone();
-        let source = session.source_item_id.as_deref().and_then(|s| self.store.get_source_item(s).ok().flatten());
-        let has_branch = session.workspace_kind == WorkspaceKind::Worktree && session.branch.is_some();
+        let source = session
+            .source_item_id
+            .as_deref()
+            .and_then(|s| self.store.get_source_item(s).ok().flatten());
+        let has_branch =
+            session.workspace_kind == WorkspaceKind::Worktree && session.branch.is_some();
 
         if steps.open_draft_pr {
             if !has_branch {
@@ -741,14 +935,21 @@ impl Engine {
         let _ = ws.tmux_kill(&session.tmux_target).await;
         if steps.remove_worktree && has_branch {
             if let Some(repo) = &session.repo_path {
-                let root = Path::new(&session.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                let root = Path::new(&session.path)
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 if let Err(e) = ws.remove_worktree(repo, &root, &session.path, false).await {
                     warnings.push(format!("worktree kept: {}", e.0));
                 }
             }
         }
         let finished = self.update_session(id, |s| {
-            s.state = if pr_url.is_some() { SessionState::Review } else { SessionState::Done };
+            s.state = if pr_url.is_some() {
+                SessionState::Review
+            } else {
+                SessionState::Done
+            };
             s.waiting_reason = None;
             s.pr_url = pr_url.clone();
             s.ended_at = Some(self.now());
@@ -757,12 +958,18 @@ impl Engine {
         Ok(json!({"session": finished, "warnings": warnings}))
     }
 
-    async fn open_draft_pr(&self, session: &Session, source: Option<&SourceItem>) -> Result<String, String> {
+    async fn open_draft_pr(
+        &self,
+        session: &Session,
+        source: Option<&SourceItem>,
+    ) -> Result<String, String> {
         let branch = session.branch.clone().ok_or("no branch")?;
         let base = session.base_branch.clone().unwrap_or_else(|| "main".into());
         let path = session.path.clone();
         let title = session.name.clone();
-        let body = source.map(|s| format!("Source: {}", s.url)).unwrap_or_default();
+        let body = source
+            .map(|s| format!("Source: {}", s.url))
+            .unwrap_or_default();
         tokio::task::spawn_blocking(move || {
             let runner = SystemCommandRunner;
             let dir = Path::new(&path);
@@ -770,11 +977,25 @@ impl Engine {
                 &runner,
                 dir,
                 "git",
-                &["push".into(), "--set-upstream".into(), "origin".into(), branch.clone()],
+                &[
+                    "push".into(),
+                    "--set-upstream".into(),
+                    "origin".into(),
+                    branch.clone(),
+                ],
             )
             .map_err(|e| e.to_string())?;
-            draft_pr(&runner, &DraftPr { worktree: dir.to_path_buf(), title, body, base_branch: base, head_branch: branch })
-                .map_err(|e| e.to_string())
+            draft_pr(
+                &runner,
+                &DraftPr {
+                    worktree: dir.to_path_buf(),
+                    title,
+                    body,
+                    base_branch: base,
+                    head_branch: branch,
+                },
+            )
+            .map_err(|e| e.to_string())
         })
         .await
         .map_err(|e| e.to_string())?
@@ -785,16 +1006,25 @@ impl Engine {
     /// Reconciles stored sessions with what is actually running. tmux sessions survive a Core
     /// restart, so a live one is simply picked up again by the monitor.
     pub(crate) async fn recover(&self) {
-        let Ok(sessions) = self.store.list_sessions() else { return };
+        let Ok(sessions) = self.store.list_sessions() else {
+            return;
+        };
         for session in sessions {
             match session.state {
                 SessionState::Preparing => {
                     // The task that was preparing it died with Core: undo and fail visibly.
                     let created = Created {
-                        worktree: match (&session.repo_path, session.workspace_kind, session.path.is_empty()) {
+                        worktree: match (
+                            &session.repo_path,
+                            session.workspace_kind,
+                            session.path.is_empty(),
+                        ) {
                             (Some(repo), WorkspaceKind::Worktree, false) => Some((
                                 repo.clone(),
-                                Path::new(&session.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+                                Path::new(&session.path)
+                                    .parent()
+                                    .map(|p| p.to_string_lossy().into_owned())
+                                    .unwrap_or_default(),
                                 session.path.clone(),
                             )),
                             _ => None,
@@ -803,7 +1033,8 @@ impl Engine {
                         tmux: true,
                     };
                     let mut created = created;
-                    if session.workspace_kind == WorkspaceKind::Scratch && !session.path.is_empty() {
+                    if session.workspace_kind == WorkspaceKind::Scratch && !session.path.is_empty()
+                    {
                         if let Ok(ws) = self.workspace(&session.host) {
                             if let Ok(root) = self.scratch_root(&ws).await {
                                 created.scratch = Some((root, session.path.clone()));
@@ -816,15 +1047,23 @@ impl Engine {
                         true
                     })
                     .ok();
-                    self.fail_session(&session.id, "Core restarted while the session was being prepared");
+                    self.fail_session(
+                        &session.id,
+                        "Core restarted while the session was being prepared",
+                    );
                 }
                 SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe => {
                     if session.host != LOCAL_HOST {
                         continue; // checked by the monitor once the host link is up
                     }
-                    let Ok(ws) = self.workspace(&session.host) else { continue };
+                    let Ok(ws) = self.workspace(&session.host) else {
+                        continue;
+                    };
                     if let Ok(None) = ws.tmux_status(&session.tmux_target).await {
-                        self.fail_session(&session.id, "the agent's tmux session no longer exists (restart or crash)");
+                        self.fail_session(
+                            &session.id,
+                            "the agent's tmux session no longer exists (restart or crash)",
+                        );
                     }
                 }
                 _ => {}
@@ -848,13 +1087,20 @@ pub(crate) fn git_host_of(binding_name: &str) -> Option<&str> {
 
 fn valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Claude and Codex Stop hooks carry the final message (`last_assistant_message`); older Claude
 /// versions only a `transcript_path` whose last assistant entry is the answer.
 fn plan_from_payload(payload: &serde_json::Value) -> Option<String> {
-    if let Some(t) = payload.get("last_assistant_message").and_then(|v| v.as_str()).filter(|t| !t.trim().is_empty()) {
+    if let Some(t) = payload
+        .get("last_assistant_message")
+        .and_then(|v| v.as_str())
+        .filter(|t| !t.trim().is_empty())
+    {
         return Some(t.to_string());
     }
     let path = payload.get("transcript_path").and_then(|v| v.as_str())?;
@@ -865,7 +1111,10 @@ fn plan_from_payload(payload: &serde_json::Value) -> Option<String> {
             return None;
         }
         let parts = v.pointer("/message/content")?.as_array()?;
-        let joined: Vec<&str> = parts.iter().filter_map(|p| p.get("text").and_then(|t| t.as_str())).collect();
+        let joined: Vec<&str> = parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+            .collect();
         (!joined.is_empty()).then(|| joined.join("\n"))
     })
 }
