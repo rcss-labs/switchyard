@@ -1,12 +1,14 @@
 #include <KAboutData>
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QIcon>
 #include <QQuickStyle>
 #include <QQmlEngine>
 
 #include "adminauth.h"
 #include "appcontroller.h"
 #include "mainwindow.h"
+#include "viewstate.h"
 #include "terminalslot.h"
 
 int main(int argc, char **argv)
@@ -32,11 +34,16 @@ int main(int argc, char **argv)
     parser.addOption(socketOption);
     parser.process(app);
 
+    // Plasma sets the icon theme. Elsewhere (a plain GNOME or minimal session) fall back to Breeze, which ships
+    // with this package's dependencies, so icons never silently disappear.
+    QIcon::setFallbackThemeName(QStringLiteral("breeze"));
     registerSwitchyardQmlTypes();
 
     KWalletAuthenticator authenticator;
     AppController controller;
     controller.setAuthenticator(&authenticator);
+    ViewState viewState(ViewState::defaultPath());
+    controller.setViewState(&viewState);
     MainWindow window(&controller, &authenticator);
     window.show();
     controller.connectToCore(parser.value(socketOption));

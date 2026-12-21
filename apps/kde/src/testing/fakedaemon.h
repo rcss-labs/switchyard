@@ -33,6 +33,10 @@ public:
     QMap<QString, QString> receivedTokens; // what Core would have stored; tests assert the app sent it once
     QStringList unpricedModels;
     bool refuseAdminUnlock = false;
+    // Skills and plugins (docs/api.md "Skills and plugins"). Plain JSON, shaped like proto::Extension etc.
+    QList<QJsonObject> extensions, availablePlugins, marketplaces;
+    QMap<QString, QString> extensionMarkdown;
+    QMap<QString, QStringList> extensionFiles;
 
     /// Change a session and push `session_changed`.
     void setState(const QString &id, sy::SessionState state, std::optional<sy::WaitingReason> reason = std::nullopt);

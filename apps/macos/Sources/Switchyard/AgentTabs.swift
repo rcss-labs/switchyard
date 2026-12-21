@@ -235,6 +235,18 @@ struct PendingApprovalCard: View {
             Text(approval.detail).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
+            if !approval.also.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Allow also covers \(approval.also.count == 1 ? "this other part" : "these other parts") of the same command")
+                        .font(.caption.weight(.semibold)).foregroundStyle(Brand.orangeText)
+                    ForEach(Array(approval.also.enumerated()), id: \.offset) { _, part in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Badge(text: part.capability.label)
+                            if !part.detail.isEmpty { Text(part.detail).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled) }
+                        }
+                    }
+                }
+            }
             TextField("Optional note sent back to the agent when denying", text: $note).textFieldStyle(.roundedBorder)
             HStack {
                 Button("Allow once") { decide(.once) }.buttonStyle(SignalButtonStyle())

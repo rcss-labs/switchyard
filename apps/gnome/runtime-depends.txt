@@ -1,0 +1,5 @@
+# Runtime packages that dpkg-shlibdeps cannot discover from the binary's linked libraries.
+# One Debian package per line. Library packages (GTK 4, libadwaita, VTE) are computed.
+polkitd
+systemd
+adwaita-icon-theme

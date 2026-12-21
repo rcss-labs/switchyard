@@ -17,15 +17,27 @@ QQC2.ScrollView {
     property var notes: []
     property string notesError: ""
     property string exportMessage: ""
+    property var seenExtensions: []      // what this agent sees (extensions.list with session_id)
+    property string seenError: ""
+    function loadSeenExtensions() {
+        if (!agent.id) return
+        const id = agent.id
+        app.call("extensions.list", { session_id: id }, function(ok, r, m) {
+            if (tab.agent.id !== id) return
+            seenError = ok ? "" : (m || "")
+            if (ok) seenExtensions = r
+        })
+    }
+    Connections { target: app; function onExtensionsChanged() { tab.loadSeenExtensions() } }
 
     function resetDraft() { draftOverrides = Object.assign({}, agent.overrides || {}); saveMessage = "" }
     function loadNotes() {
         if (!agent.id) return
         app.call("notes.list", { session_id: agent.id }, function(ok, r, m) { notesError = ok ? "" : m; if (ok) notes = r })
     }
-    onAgentChanged: if (draftOverrides === undefined || lastId !== agent.id) { lastId = agent.id || ""; resetDraft(); loadNotes() }
+    onAgentChanged: if (draftOverrides === undefined || lastId !== agent.id) { lastId = agent.id || ""; resetDraft(); loadNotes(); loadSeenExtensions() }
     property string lastId: ""
-    Component.onCompleted: { resetDraft(); loadNotes() }
+    Component.onCompleted: { resetDraft(); loadNotes(); loadSeenExtensions() }
 
     function ruleFor(cap) { return policy && policy.rules ? policy.rules[cap] : null }
     function locked(cap) { const r = ruleFor(cap); return r ? r.approvable === false : false }
@@ -60,6 +72,34 @@ QQC2.ScrollView {
                 Kirigami.FormData.label: "Bindings:"
                 text: tab.policy && tab.policy.credential_bindings && tab.policy.credential_bindings.length > 0 ? tab.policy.credential_bindings.join(", ") : "None granted by this policy"
                 wrapMode: Text.Wrap
+            }
+        }
+
+        Kirigami.Heading { level: 4; text: "Skills and plugins this agent sees"; Layout.leftMargin: Kirigami.Units.largeSpacing }
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
+            visible: tab.seenError !== "" && app.extensionsSupported
+            type: Kirigami.MessageType.Error
+            text: "Could not load them: " + tab.seenError
+            actions: Kirigami.Action { text: "Retry"; onTriggered: tab.loadSeenExtensions() }
+        }
+        QQC2.Label {
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            visible: !app.extensionsSupported || (tab.seenError === "" && tab.seenExtensions.length === 0)
+            opacity: 0.7
+            text: app.extensionsSupported ? "None. Turn skills or plugins on under Skills & Plugins." : "This Switchyard Core does not report skills and plugins."
+        }
+        Flow {
+            objectName: "seenExtensions"
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
+            Layout.fillWidth: true
+            spacing: Kirigami.Units.smallSpacing
+            Repeater {
+                model: tab.seenExtensions
+                Chip { required property var modelData; text: modelData.name + (modelData.kind === "plugin" ? " (plugin)" : ""); iconName: modelData.kind === "plugin" ? "plugins" : "tools-wizard" }
             }
         }
 

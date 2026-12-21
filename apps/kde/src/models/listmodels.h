@@ -94,6 +94,9 @@ QString stateLabel(SessionState state);
 QString stateGroup(SessionState state);
 int groupOrder(const QString &group);
 QString capabilityLabel(Capability capability);
+QString humanizedCapability(const QString &wire);
+/// Label for an approval's capability, also for capabilities this client does not know.
+QString approvalCapabilityLabel(const Approval &approval);
 QString ruleModeLabel(RuleMode mode);
 
 struct AgentTraits {

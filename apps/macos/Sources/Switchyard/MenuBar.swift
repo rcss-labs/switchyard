@@ -34,6 +34,9 @@ struct MenuBarView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(store.session(approval.sessionId)?.name ?? approval.sessionId).font(.callout.weight(.semibold)).lineLimit(1)
                     Text("\(approval.capability.label): \(approval.detail)").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    if !approval.also.isEmpty {
+                        Text("Also: " + approval.also.map { $0.capability.label }.joined(separator: ", ")).font(.caption).foregroundStyle(Brand.orangeText).lineLimit(2)
+                    }
                     HStack {
                         Button("Allow once") { Task { await store.decide(approvalId: approval.id, decision: .once) } }.buttonStyle(SignalButtonStyle(compact: true))
                         Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }

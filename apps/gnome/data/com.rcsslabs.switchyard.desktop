@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Switchyard
+GenericName=AI Agent Manager
+Comment=Coordinate AI coding agents and keep them inside guardrails
+Exec=switchyard
+Icon=com.rcsslabs.switchyard
+Terminal=false
+Categories=Development;
+Keywords=AI;agents;Claude;Codex;terminal;
+StartupNotify=true
+StartupWMClass=com.rcsslabs.switchyard
+X-GNOME-UsesNotifications=true

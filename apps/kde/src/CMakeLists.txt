@@ -1,6 +1,6 @@
 # Wire types, socket client and models. Depends on Qt Core/Network/Gui only, so it is testable without KDE.
 add_library(switchyard_client STATIC
-    client/wire.cpp
+    client/wire.cpp client/markdown.cpp client/markdown.h
     client/wire.h
     client/coreclient.cpp
     client/coreclient.h
@@ -22,6 +22,7 @@ endif()
 # Qt Widgets + KDE Frameworks layer: terminals, tray, notifications, wallet.
 add_library(switchyard_kde STATIC
     app/terminalhost.cpp app/terminalhost.h
+    app/viewstate.cpp app/viewstate.h
     app/appcontroller.cpp app/appcontroller.h
     app/adminauth.cpp app/adminauth.h
     app/terminalbridge.cpp app/terminalbridge.h
@@ -43,10 +44,19 @@ endforeach()
 qt_add_qml_module(switchyard_ui
     STATIC
     URI Switchyard
+    NO_CACHEGEN # AOT-compiled QML links Qt private symbols and pins the package to one exact Qt build
     VERSION 1.0
     RESOURCE_PREFIX /qt/qml
     QML_FILES
         qml/AgentBanner.qml
+        qml/Badge.qml
+        qml/TextBlock.qml
+        qml/MarkdownView.qml
+        qml/ExtensionDetail.qml
+        qml/ExtensionConfirmDialog.qml
+        qml/MarketplacesDialog.qml
+        qml/InstallPluginDialog.qml
+        qml/SkillsPage.qml
         qml/AgentHeader.qml
         qml/AgentPage.qml
         qml/AgentSheet.qml

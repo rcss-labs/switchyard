@@ -24,5 +24,12 @@ metainfo="$stage/usr/share/metainfo/com.rcsslabs.switchyard.metainfo.xml"
 appstreamcli validate --no-net "$metainfo"
 # runtime-depends.txt: one package per line, no blanks or comments
 grep -Eqv '^[a-z0-9][a-z0-9+.-]+$' runtime-depends.txt && fail "runtime-depends.txt has malformed lines" || true
+# The binary must not need Qt private ABI packages: they pin one exact Qt build and would make the .deb
+# uninstallable after any Qt security update. dpkg-shlibdeps reports them as "*-private-abi (= x.y.z)".
+shlib=/tmp/sy-shlibdeps
+rm -rf "$shlib"; mkdir -p "$shlib/debian"
+printf 'Source: switchyard-kde\n\nPackage: switchyard-kde\nArchitecture: any\n' > "$shlib/debian/control"
+deps=$(cd "$shlib" && dpkg-shlibdeps -O -e"$stage/usr/bin/switchyard" 2>&1) || { echo "$deps" >&2; fail "dpkg-shlibdeps failed"; }
+echo "$deps" | grep -q 'private-abi' && { echo "$deps" >&2; fail "binary depends on Qt private ABI"; }
 echo "install contract OK"
 (cd "$stage" && find . -type f | sort)

@@ -33,7 +33,8 @@ enum class RuleMode { Allow, Ask, Block };
 enum class Capability {
     WorkspaceFiles, LocalCommands, FilesOutsideWorkspace, GitPushOwnBranch, OpenDraftPr, MarkPrReady,
     PushProtectedOrMerge, AwsRead, AwsWriteNonprod, AwsWriteProd, TerraformPlan, TerraformApply,
-    UseCredentialHelpers, ReadRawSecrets, WriteBackComments, NetworkOutsideAllowlist, InstallSystemPackages
+    UseCredentialHelpers, ReadRawSecrets, WriteBackComments, NetworkOutsideAllowlist, InstallSystemPackages,
+    TamperWithGuardrails
 };
 enum class ApprovalDecision { Once, Session, Always, Deny };
 enum class AnsweredFrom { App, Terminal };
@@ -53,7 +54,7 @@ SY_WIRE_ENUM(RuleMode, "allow", "ask", "block")
 SY_WIRE_ENUM(Capability, "workspace_files", "local_commands", "files_outside_workspace", "git_push_own_branch",
              "open_draft_pr", "mark_pr_ready", "push_protected_or_merge", "aws_read", "aws_write_nonprod",
              "aws_write_prod", "terraform_plan", "terraform_apply", "use_credential_helpers", "read_raw_secrets",
-             "write_back_comments", "network_outside_allowlist", "install_system_packages")
+             "write_back_comments", "network_outside_allowlist", "install_system_packages", "tamper_with_guardrails")
 SY_WIRE_ENUM(ApprovalDecision, "once", "session", "always", "deny")
 SY_WIRE_ENUM(AnsweredFrom, "app", "terminal")
 SY_WIRE_ENUM(CredentialKind, "aws_role", "one_password", "keychain", "kwallet", "env", "secret_service")
@@ -126,14 +127,23 @@ struct CapabilityRule {
 struct PolicyProfile {
     QString name;
     QMap<Capability, CapabilityRule> rules;
+    QStringList mcpAllowlist; // exact MCP tool names, or a server prefix ending in *
+    QJsonObject unknownRules; // capabilities a newer Core knows and this client does not; kept so saving never drops them
     QStringList networkAllowlist, protectedBranches, prodAwsProfiles, credentialBindings;
     static std::optional<PolicyProfile> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
 
+/// Another gated part of the same command. Allowing the approval allows all of them.
+struct ApprovalPart {
+    QString capability, detail;
+};
+
 struct Approval {
     QString id, sessionId;
     Capability capability = Capability::WorkspaceFiles;
+    QList<ApprovalPart> also; // other gated parts of the same command
+    QString capabilityName; // raw wire value, also set for capabilities this client does not know
     QString detail;
     QDateTime requestedAt;
     std::optional<ApprovalDecision> decision;
@@ -215,6 +225,14 @@ struct Settings {
 // ---- rpc.rs ----------------------------------------------------------------------------------------
 
 namespace method {
+inline constexpr auto ExtensionsList = "extensions.list";
+inline constexpr auto ExtensionsSetEnabled = "extensions.set_enabled";
+inline constexpr auto ExtensionsInstall = "extensions.install";
+inline constexpr auto ExtensionsUpdate = "extensions.update";
+inline constexpr auto ExtensionsRemove = "extensions.remove";
+inline constexpr auto MarketplacesList = "marketplaces.list";
+inline constexpr auto MarketplacesAdd = "marketplaces.add";
+inline constexpr auto MarketplacesRemove = "marketplaces.remove";
 inline constexpr auto SystemPing = "system.ping";
 inline constexpr auto EventsSubscribe = "events.subscribe";
 inline constexpr auto AdminUnlock = "admin.unlock";
@@ -272,7 +290,7 @@ inline constexpr int Disconnected = -1;
 bool isAdminMethod(const QString &method);
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, ApprovalRequested, ApprovalDecided, InboxChanged, HostChanged, Notice };
+    enum class Type { SessionChanged, SessionRemoved, ApprovalRequested, ApprovalDecided, InboxChanged, HostChanged, Notice, ExtensionsChanged };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Approval approval;   // ApprovalRequested, ApprovalDecided

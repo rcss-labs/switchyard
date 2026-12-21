@@ -90,6 +90,19 @@ func freshDefaults() -> UserDefaults {
         #expect(!store.marketplaces.contains { $0.source == "acme/plugins" })
     }
 
+    @Test func savingAPolicyKeepsItsMcpAllowlist() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        try server.start(); defer { server.stop() }
+        let store = makeStore(server: server, viewState: nil)
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+        var profile = try #require(store.policies.first { $0.name == "balanced" })
+        #expect(profile.mcpAllowlist == ["github__get_issue", "slack__*"])
+        profile.networkAllowlist.append("example.com")
+        #expect(await store.savePolicy(profile))
+        #expect(server.state.policies.first { $0.name == "balanced" }?.mcpAllowlist == ["github__get_issue", "slack__*"])
+    }
+
     @Test func extensionsChangedEventRelists() async throws {
         let server = FakeCoreServer(socketPath: tempSocketPath())
         try server.start(); defer { server.stop() }

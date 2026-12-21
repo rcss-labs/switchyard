@@ -36,6 +36,23 @@ enum Snapshotter {
                 Step(name: "agent-terminal-revisit") { store.open(agent: "s1") },
                 Step(name: "skills-plugins") { store.route = .extensions },
                 Step(name: "skills-plugin-detail") { store.route = .extensions; store.showSkillsSelection = "claude-plugin-typesafe" },
+                // Skills & Plugins changes, in the order an owner would make them.
+                Step(name: "ext-marketplaces-sheet") { store.route = .extensions; store.showMarketplacesSheet = true },
+                Step(name: "ext-marketplace-added") { Task { _ = await store.addMarketplace(agent: .claude, source: "acme/plugins") } },
+                Step(name: "ext-marketplace-removed") {
+                    Task { if let m = store.marketplaces.first(where: { $0.source == "acme/plugins" }) { _ = await store.removeMarketplace(m) } }
+                },
+                Step(name: "ext-install-unknown-code") { store.showMarketplacesSheet = false; store.showInstallSheet = true; store.installCandidateId = "claude:claude-plugins-official:code-review"; store.confirmInstall = true },
+                Step(name: "ext-install-lists-parts") { store.confirmInstall = false; store.installCandidateId = "claude:claude-plugins-official:frontend-design"; store.confirmInstall = true },
+                Step(name: "ext-install-no-warning") { store.confirmInstall = false; store.installCandidateId = "codex:codex-community:terraform-tools"; store.confirmInstall = true },
+                Step(name: "ext-install-done") {
+                    store.confirmInstall = false; store.installCandidateId = "claude:claude-plugins-official:code-review"
+                    Task { if let p = (try? await store.client.availablePlugins())?.first(where: { $0.name == "code-review" }) { _ = await store.installPlugin(p) }
+                           store.showInstallSheet = false; store.installCandidateId = nil
+                           store.showSkillsSelection = "claude-plugin-code-review" }
+                },
+                Step(name: "ext-updated") { Task { if let e = store.extensions.first(where: { $0.id == "claude-plugin-code-review" }) { _ = await store.updateExtension(e) } } },
+                Step(name: "ext-removed") { Task { if let e = store.extensions.first(where: { $0.id == "claude-plugin-code-review" }) { _ = await store.removeExtension(e) }; store.showSkillsSelection = nil } },
                 Step(name: "hosts") { store.route = .hosts },
                 Step(name: "settings-general") { pane("General"); store.route = .settings },
                 Step(name: "settings-sources") { pane("Sources") },

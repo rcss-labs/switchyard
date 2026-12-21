@@ -315,9 +315,123 @@ void FakeDaemon::install()
             return FakeReply::ok();
         });
     });
+    // ---- skills and plugins ----
+    auto findExt = [this](const QString &id) -> QJsonObject * {
+        for (auto &e : extensions) if (e.value("id").toString() == id) return &e;
+        return nullptr;
+    };
+    auto changed = [this] { m_server.pushEvent({{"type", "extensions_changed"}, {"data", QJsonObject()}}); };
+    s.setHandler("extensions.list", [this](const QJsonObject &p) {
+        QJsonArray out;
+        QString agent = p.value("agent").toString();
+        const QString sid = p.value("session_id").toString();
+        if (!sid.isEmpty()) {
+            if (!sessions.contains(sid)) return FakeReply::error(error_code::NotFound, "no such agent");
+            agent = toWire(sessions.value(sid).agent);
+        }
+        for (const auto &e : extensions) {
+            if (!agent.isEmpty() && e.value("agent").toString() != agent) continue;
+            if (!sid.isEmpty() && !e.value("enabled").toBool()) continue; // an agent only sees what is on
+            out.append(e);
+        }
+        return FakeReply::ok(out);
+    });
+    s.setHandler("extensions.get", [this, findExt](const QJsonObject &p) {
+        const QString id = p.value("id").toString();
+        const auto *e = findExt(id);
+        if (!e) return FakeReply::error(error_code::NotFound, "no such skill or plugin");
+        QJsonArray skills;
+        for (const auto &x : extensions) if (x.value("plugin_id").toString() == id) skills.append(x);
+        QJsonArray files;
+        for (const auto &f : extensionFiles.value(id)) files.append(f);
+        return FakeReply::ok(QJsonObject{{"extension", *e}, {"markdown", extensionMarkdown.value(id)}, {"files", files}, {"skills", skills}});
+    });
+    s.setHandler("extensions.set_enabled", [this, findExt, changed](const QJsonObject &p) {
+        return requireAdmin(p, [this, p, findExt, changed] {
+            auto *e = findExt(p.value("id").toString());
+            if (!e) return FakeReply::error(error_code::NotFound, "no such skill or plugin");
+            if (!e->value("can_toggle").toBool()) return FakeReply::error(error_code::Conflict, "this cannot be switched on or off");
+            (*e)["enabled"] = p.value("enabled").toBool();
+            changed();
+            return FakeReply::ok(*e);
+        });
+    });
+    s.setHandler("extensions.available", [this](const QJsonObject &p) {
+        QJsonArray out;
+        const QString agent = p.value("agent").toString(), query = p.value("query").toString();
+        for (const auto &a : availablePlugins) {
+            if (!agent.isEmpty() && a.value("agent").toString() != agent) continue;
+            if (!query.isEmpty() && !a.value("name").toString().contains(query, Qt::CaseInsensitive)
+                && !a.value("description").toString().contains(query, Qt::CaseInsensitive)) continue;
+            out.append(a);
+        }
+        return FakeReply::ok(out);
+    });
+    s.setHandler("extensions.install", [this, changed](const QJsonObject &p) {
+        return requireAdmin(p, [this, p, changed] {
+            const QString name = p.value("name").toString(), market = p.value("marketplace").toString(), agent = p.value("agent").toString();
+            for (auto &a : availablePlugins) {
+                if (a.value("name").toString() != name || a.value("marketplace").toString() != market || a.value("agent").toString() != agent) continue;
+                if (a.value("installed").toBool()) return FakeReply::error(error_code::Conflict, "already installed");
+                a["installed"] = true;
+                QJsonObject e{{"id", agent + ":plugin:" + name}, {"kind", "plugin"}, {"agent", agent}, {"scope", "user"}, {"name", name},
+                              {"description", a.value("description")}, {"version", a.value("version")}, {"source", market},
+                              {"path", "/home/pavel/." + agent + "/plugins/" + name}, {"enabled", true}, {"can_toggle", true},
+                              {"can_remove", true}, {"runs_code", a.value("runs_code").isArray() ? a.value("runs_code") : QJsonValue(QJsonArray())}};
+                extensions.append(e);
+                extensionMarkdown.insert(e.value("id").toString(), "# " + name + "\n\n" + a.value("description").toString());
+                changed();
+                return FakeReply::ok(e);
+            }
+            return FakeReply::error(error_code::NotFound, "no such plugin in that marketplace");
+        });
+    });
+    s.setHandler("extensions.update", [this, findExt, changed](const QJsonObject &p) {
+        return requireAdmin(p, [this, p, findExt, changed] {
+            auto *e = findExt(p.value("id").toString());
+            if (!e) return FakeReply::error(error_code::NotFound, "no such skill or plugin");
+            (*e)["version"] = "9.9.9";
+            changed();
+            return FakeReply::ok(*e);
+        });
+    });
+    s.setHandler("extensions.remove", [this, findExt, changed](const QJsonObject &p) {
+        return requireAdmin(p, [this, p, findExt, changed] {
+            const QString id = p.value("id").toString();
+            auto *e = findExt(id);
+            if (!e) return FakeReply::error(error_code::NotFound, "no such skill or plugin");
+            if (!e->value("can_remove").toBool()) return FakeReply::error(error_code::Conflict, "this cannot be removed");
+            const QString name = e->value("name").toString();
+            extensions.removeIf([&](const QJsonObject &x) { return x.value("id").toString() == id || x.value("plugin_id").toString() == id; });
+            for (auto &a : availablePlugins) if (a.value("name").toString() == name) a["installed"] = false;
+            changed();
+            return FakeReply::ok();
+        });
+    });
+    s.setHandler("marketplaces.list", [this](const QJsonObject &) { QJsonArray a; for (const auto &m : marketplaces) a.append(m); return FakeReply::ok(a); });
+    s.setHandler("marketplaces.add", [this, changed](const QJsonObject &p) {
+        return requireAdmin(p, [this, p, changed] {
+            const QString source = p.value("source").toString();
+            if (source.trimmed().isEmpty()) return FakeReply::error(error_code::InvalidParams, "source is empty");
+            QJsonObject m{{"agent", p.value("agent")}, {"name", source.section('/', -1)}, {"source", source}};
+            marketplaces.append(m);
+            changed();
+            return FakeReply::ok(m);
+        });
+    });
+    s.setHandler("marketplaces.remove", [this, changed](const QJsonObject &p) {
+        return requireAdmin(p, [this, p, changed] {
+            const int before = marketplaces.size();
+            marketplaces.removeIf([&](const QJsonObject &m) { return m.value("name") == p.value("name") && m.value("agent") == p.value("agent"); });
+            if (marketplaces.size() == before) return FakeReply::error(error_code::NotFound, "no such marketplace");
+            changed();
+            return FakeReply::ok();
+        });
+    });
 }
 
 void FakeDaemon::seedDemo()
+
 {
     const auto now = QDateTime::currentDateTimeUtc();
     auto make = [&](const QString &id, const QString &name, SessionState st, AgentKind agent, WorkspaceKind kind,
@@ -365,8 +479,9 @@ void FakeDaemon::seedDemo()
     ap.id = "ap1"; ap.sessionId = "s2"; ap.capability = Capability::AwsWriteNonprod;
     ap.detail = "aws elbv2 modify-target-group --target-group-arn arn:aws:...:dev-api --health-check-path /healthz";
     ap.requestedAt = now.addSecs(-120);
+    ap.also = {{"network_outside_allowlist", "elasticloadbalancing.eu-west-1.amazonaws.com"}, {"aws_read", "aws elbv2 describe-target-groups"}};
     approvals.insert(ap.id, ap);
-    Approval old = ap; old.id = "ap0"; old.sessionId = "s2"; old.capability = Capability::InstallSystemPackages; old.detail = "apt-get install jq";
+    Approval old = ap; old.also.clear(); old.id = "ap0"; old.sessionId = "s2"; old.capability = Capability::InstallSystemPackages; old.detail = "apt-get install jq";
     old.requestedAt = now.addSecs(-900); old.decision = ApprovalDecision::Once; old.answeredFrom = AnsweredFrom::Terminal; old.decidedAt = now.addSecs(-880);
     approvals.insert(old.id, old);
 
@@ -389,4 +504,34 @@ void FakeDaemon::seedDemo()
     settings.enabledSources = {SourceKind::Jira, SourceKind::Github};
     settings.jiraBaseUrl = "https://example.atlassian.net";
     settings.jiraEmail = "pavel@example.com";
+    auto ext = [&](const QString &id, const QString &kind, const QString &agent, const QString &scope, const QString &name, const QString &desc,
+                   const QString &version, const QString &source, bool enabled, bool toggle, bool remove, const QString &plugin, const QStringList &runs) {
+        QJsonObject e{{"id", id}, {"kind", kind}, {"agent", agent}, {"scope", scope}, {"name", name}, {"description", desc},
+                      {"path", "/home/pavel/." + agent + "/" + name}, {"enabled", enabled}, {"can_toggle", toggle}, {"can_remove", remove}};
+        if (!version.isEmpty()) e["version"] = version;
+        if (!source.isEmpty()) e["source"] = source;
+        if (!plugin.isEmpty()) e["plugin_id"] = plugin;
+        e["runs_code"] = QJsonArray::fromStringList(runs);
+        extensions.append(e);
+    };
+    ext("claude:plugin:superpowers", "plugin", "claude", "user", "superpowers", "Planning, TDD and review workflows", "5.0.7", "superpowers-marketplace", true, true, true, "", {"hooks"});
+    ext("claude:plugin:terraform-helper", "plugin", "claude", "user", "terraform-helper", "Terraform review helpers", "1.2.0", "infra-marketplace", false, true, true, "", {"hooks", "mcp_servers"});
+    ext("claude:skill:brainstorming", "skill", "claude", "plugin", "brainstorming", "Explore intent and design before building", "5.0.7", "superpowers-marketplace", true, false, false, "claude:plugin:superpowers", {});
+    ext("claude:skill:writing-plans", "skill", "claude", "plugin", "writing-plans", "Turn a spec into an implementation plan", "5.0.7", "superpowers-marketplace", true, false, false, "claude:plugin:superpowers", {});
+    ext("claude:skill:release-notes", "skill", "claude", "user", "release-notes", "Draft release notes from merged PRs", "", "", true, true, true, "", {});
+    ext("claude:skill:repo-conventions", "skill", "claude", "project", "repo-conventions", "This repository's commit and branch rules", "", "", true, true, false, "", {});
+    ext("codex:skill:code-review", "skill", "codex", "builtin", "code-review", "Review a diff for correctness", "", "", true, false, false, "", {});
+    ext("codex:plugin:aws-tools", "plugin", "codex", "user", "aws-tools", "AWS CLI helpers", "0.4.1", "codex-community", true, true, true, "", {"mcp_servers"});
+    extensionMarkdown["claude:plugin:superpowers"] = "# Superpowers\n\nA library of workflows.\n\n![tracker](https://tracker.example.com/pixel.png)\n\nSee [the docs](https://example.com/docs).\n\n<script>alert(1)</script>\n\n- brainstorming\n- writing-plans\n";
+    extensionFiles["claude:plugin:superpowers"] = {"README.md", "hooks/session-start.sh", "skills/brainstorming/SKILL.md", "skills/writing-plans/SKILL.md"};
+    extensionMarkdown["claude:skill:brainstorming"] = "# Brainstorming\n\nUse before any creative work.\n\n**Always** ask one question at a time.\n";
+    extensionFiles["claude:skill:brainstorming"] = {"SKILL.md"};
+    extensionMarkdown["claude:plugin:terraform-helper"] = "# Terraform helper\n\nAdds plan review hooks and an MCP server.\n";
+    extensionFiles["claude:plugin:terraform-helper"] = {"README.md", "hooks/pre-plan.sh", ".mcp.json"};
+    availablePlugins.append({{"agent", "claude"}, {"name", "sql-tools"}, {"marketplace", "infra-marketplace"}, {"description", "SQL review and migration helpers"}, {"version", "0.9.0"}, {"installed", false}, {"runs_code", QJsonArray{"mcp_servers"}}});
+    availablePlugins.append({{"agent", "claude"}, {"name", "terraform-helper"}, {"marketplace", "infra-marketplace"}, {"description", "Terraform review helpers"}, {"version", "1.2.0"}, {"installed", true}});
+    availablePlugins.append({{"agent", "codex"}, {"name", "k8s-tools"}, {"marketplace", "codex-community"}, {"description", "kubectl helpers"}, {"version", "0.2.0"}, {"installed", false}, {"runs_code", QJsonValue(QJsonValue::Null)}});
+    marketplaces.append({{"agent", "claude"}, {"name", "superpowers-marketplace"}, {"source", "obra/superpowers-marketplace"}});
+    marketplaces.append({{"agent", "claude"}, {"name", "infra-marketplace"}, {"source", "example/infra-marketplace"}});
+    marketplaces.append({{"agent", "codex"}, {"name", "codex-community"}, {"source", "example/codex-community"}});
 }

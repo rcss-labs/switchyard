@@ -1,0 +1,43 @@
+// What the user was looking at, so quitting and reopening the app puts everything back: the open agent or page,
+// the tab of each agent, filters, sidebar width and window geometry. Stored in a small INI file in the user's
+// config directory. It holds no secrets and nothing about agents beyond their ids.
+#pragma once
+
+#include <QByteArray>
+#include <QSettings>
+#include <QString>
+#include <QVariantMap>
+
+class ViewState {
+public:
+    explicit ViewState(const QString &filePath);
+
+    QString section() const;                 // "inbox", "settings" or "skills"
+    void setSection(const QString &section);
+    QString settingsSection() const;
+    void setSettingsSection(const QString &section);
+    QString selectedAgent() const;           // empty when a page (inbox, settings, skills) was open
+    void setSelectedAgent(const QString &id);
+
+    QString tabFor(const QString &agentId) const;
+    void setTab(const QString &agentId, const QString &tab);
+    void forgetAgent(const QString &agentId);
+
+    QVariantMap inboxFilter() const;         // source, unseenOnly, showDismissed
+    void setInboxFilter(const QString &source, bool unseenOnly, bool showDismissed);
+    QString agentSearch() const;
+    void setAgentSearch(const QString &text);
+    QVariantMap skillFilters() const;        // cli, kind, scope, text
+    void setSkillFilters(const QVariantMap &filters);
+
+    int sidebarWidth() const;                // 0 when never set
+    void setSidebarWidth(int width);
+    QByteArray windowGeometry() const;
+    void setWindowGeometry(const QByteArray &geometry);
+    void sync() { m_settings.sync(); }
+
+    static QString defaultPath();
+
+private:
+    mutable QSettings m_settings;
+};

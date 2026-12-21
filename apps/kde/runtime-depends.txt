@@ -13,4 +13,4 @@ qml6-module-org-kde-breeze
 qt6-svg-plugins
 qt6-wayland
 breeze
-breeze-icon-theme
+kf6-breeze-icon-theme

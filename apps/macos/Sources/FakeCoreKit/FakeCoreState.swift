@@ -26,9 +26,9 @@ public final class FakeCoreState: @unchecked Sendable {
     ]
     public private(set) var availablePlugins: [AvailablePlugin] = [
         AvailablePlugin(agent: .claude, name: "superpowers", marketplace: "claude-plugins-official", description: "Planning, TDD and review workflows", version: "0.5.7", installed: true),
-        AvailablePlugin(agent: .claude, name: "frontend-design", marketplace: "claude-plugins-official", description: "Guidance for distinctive UI", version: "1.2.0"),
+        AvailablePlugin(agent: .claude, name: "frontend-design", marketplace: "claude-plugins-official", description: "Guidance for distinctive UI", version: "1.2.0", runsCode: ["hooks", "mcp_servers"]),
         AvailablePlugin(agent: .claude, name: "code-review", marketplace: "claude-plugins-official", description: "Review a pull request", version: "0.9.1"),
-        AvailablePlugin(agent: .codex, name: "terraform-tools", marketplace: "codex-community", description: "Terraform helpers", version: "0.3.0"),
+        AvailablePlugin(agent: .codex, name: "terraform-tools", marketplace: "codex-community", description: "Terraform helpers", version: "0.3.0", runsCode: []),
     ]
 
     public func addExtension(_ e: Extension) { lock.withLock { extensions.append(e) } }

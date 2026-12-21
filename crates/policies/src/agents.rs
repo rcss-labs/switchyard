@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use switchyard_proto::model::{Capability, PolicyProfile, RuleMode};
+use switchyard_proto::model::{AgentKind, Capability, PolicyProfile, RuleMode};
 
 use crate::profile::effective_rule_mode;
 use switchyard_proto::rpc::HookVerdict;
@@ -438,6 +438,7 @@ pub fn claude_settings(
 ) -> Value {
     let event =
         json!([{ "matcher": "*", "hooks": [hook_entry(yard_path, session_id, "event", false)] }]);
+    // Checked live with Claude Code 2.1.353: these patterns ignore letter case.
     let mut deny: Vec<String> = Vec::new();
     for (path, is_file) in HOME_SECRET_PATHS {
         deny.push(if *is_file {
@@ -448,12 +449,12 @@ pub fn claude_settings(
     }
     deny.extend(
         [
-            "Read(**/.env)",
-            "Read(**/.env.local)",
-            "Read(**/.env.production)",
-            "Read(**/.env.development)",
+            "**/.env",
+            "**/.env.local",
+            "**/.env.production",
+            "**/.env.development",
         ]
-        .map(String::from),
+        .map(|pattern| format!("Read({pattern})")),
     );
     for guarded in [
         ".claude/settings*.json",
@@ -730,4 +731,45 @@ pub fn codex_unavailable_output(why: &str) -> HookOutput {
         ),
         exit_code: 0,
     }
+}
+
+/// What the sandbox for this agent on this platform does not cover. Core and the apps show it
+/// when a session starts, so the owner knows what only the hook (and the owner) stand behind.
+pub fn known_gaps(agent: AgentKind, platform: SandboxPlatform) -> Vec<String> {
+    let mut gaps: Vec<String> = Vec::new();
+    match (agent, platform) {
+        (AgentKind::Codex, SandboxPlatform::MacOs) => {
+            gaps.push(
+                "A script run by Codex can use Apple's `security` tool to read keychain items that \
+                 trust it, such as the GitHub token saved by `gh`. Codex's sandbox can't block \
+                 this; Switchyard only sees the command that starts the script."
+                    .into(),
+            );
+        }
+        (AgentKind::Claude, SandboxPlatform::MacOs) => {
+            gaps.push(
+                "Apple's `security` tool is blocked, but a script can still ask macOS for keychain \
+                 items directly. macOS asks you first unless the item already trusts that program."
+                    .into(),
+            );
+        }
+        (AgentKind::Claude, SandboxPlatform::Linux) => {
+            gaps.push(
+                "Hiding secrets and connections on Linux has not been fully tested. A keyring in an \
+                 unusual location is not hidden."
+                    .into(),
+            );
+        }
+        (AgentKind::Codex, SandboxPlatform::Linux) => {
+            gaps.push(
+                "Hiding secrets and connections from Codex has not been tested on Linux.".into(),
+            );
+        }
+    }
+    gaps.push(
+        "Hooks, connected services (MCP) and the agent's own file tools run outside the \
+         sandbox. Only Switchyard's policy checks cover them."
+            .into(),
+    );
+    gaps
 }

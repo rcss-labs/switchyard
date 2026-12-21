@@ -1,0 +1,24 @@
+[package]
+name = "switchyard-gnome"
+description = "Switchyard for GNOME: native GTK 4 and libadwaita front end for Switchyard Core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "switchyard"
+path = "src/main.rs"
+
+[dependencies]
+switchyard-app-core = { path = "../core" }
+switchyard-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+async-channel = "2"
+# Oldest supported release is Ubuntu 24.04: GTK 4.14, libadwaita 1.5, VTE 0.76. Never enable a newer feature.
+gtk = { package = "gtk4", version = "0.9", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.7", features = ["v1_5"] }
+vte = { package = "vte4", version = "0.8", features = ["v0_76"] }
+ksni = { version = "0.3", features = ["blocking"] }

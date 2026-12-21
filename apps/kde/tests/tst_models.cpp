@@ -40,12 +40,17 @@ private slots:
         QCOMPARE(model.index(4, 0).data(group).toString(), QString("Done"));
     }
 
-    void preparingPlanningAndFailedCountAsRunning()
+    void preparingAndPlanningCountAsRunningAndFailedHasItsOwnGroupAfterDone()
     {
         AgentModel model;
-        model.setAll({agent("a", SessionState::Preparing, 1), agent("b", SessionState::Planning, 2), agent("c", SessionState::Failed, 3)});
+        QAbstractItemModelTester tester(&model);
+        model.setAll({agent("a", SessionState::Preparing, 1), agent("b", SessionState::Planning, 2), agent("c", SessionState::Failed, 3),
+                      agent("d", SessionState::Done, 4)});
         const int group = model.roleNames().key("group");
-        for (int i = 0; i < 3; ++i) QCOMPARE(model.index(i, 0).data(group).toString(), QString("Running"));
+        QCOMPARE(ids(&model), QStringList({"b", "a", "d", "c"}));
+        QCOMPARE(model.index(0, 0).data(group).toString(), QString("Running"));
+        QCOMPARE(model.index(1, 0).data(group).toString(), QString("Running"));
+        QCOMPARE(model.index(3, 0).data(group).toString(), QString("Failed"));
     }
 
     void upsertMovesAnAgentBetweenGroupsWithoutDuplicating()

@@ -6,7 +6,7 @@ import org.kde.kirigami as Kirigami
 Rectangle {
     property alias text: label.text
     property alias iconName: icon.source
-    implicitHeight: Kirigami.Units.gridUnit * 1.3
+    implicitHeight: Math.max(Kirigami.Units.iconSizes.small, label.implicitHeight) + Kirigami.Units.smallSpacing
     implicitWidth: row.implicitWidth + Kirigami.Units.largeSpacing
     radius: Kirigami.Units.cornerRadius
     color: Kirigami.Theme.alternateBackgroundColor
@@ -17,6 +17,6 @@ Rectangle {
         anchors.centerIn: parent
         spacing: Kirigami.Units.smallSpacing
         Kirigami.Icon { id: icon; visible: source != ""; width: Kirigami.Units.iconSizes.small; height: width; anchors.verticalCenter: parent.verticalCenter }
-        QQC2.Label { id: label; font.pixelSize: Kirigami.Theme.smallFont.pixelSize; anchors.verticalCenter: parent.verticalCenter }
+        QQC2.Label { id: label; font: Kirigami.Theme.smallFont; anchors.verticalCenter: parent.verticalCenter }
     }
 }

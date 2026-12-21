@@ -12,7 +12,8 @@ public let balancedProfile: PolicyProfile = {
         .networkOutsideAllowlist: r(.ask),     .installSystemPackages: r(.ask), .tamperWithGuardrails: r(.block, false),
     ]
     return PolicyProfile(name: "balanced", rules: CapabilityMap(rules), networkAllowlist: ["github.com", "registry.npmjs.org"],
-                         protectedBranches: ["main", "master"], prodAwsProfiles: ["prod-admin"], credentialBindings: ["aws-dev-readonly"])
+                         protectedBranches: ["main", "master"], prodAwsProfiles: ["prod-admin"], credentialBindings: ["aws-dev-readonly"],
+                         mcpAllowlist: ["github__get_issue", "slack__*"])
 }()
 
 extension FakeCoreState {
@@ -45,7 +46,8 @@ extension FakeCoreState {
                     path: "/Users/me/IdeaProjects/ci-tools", tmuxTarget: "sy-s7", state: .failed, createdAt: ago(200), usage: usage(30_000, 2_000, 0.4)),
         ]
         let approvals = [
-            Approval(id: "a1", sessionId: "s1", capability: .awsWriteNonprod, detail: "aws docdb create-db-cluster --profile dev --region eu-west-1", requestedAt: ago(2)),
+            Approval(id: "a1", sessionId: "s1", capability: .awsWriteNonprod, detail: "aws docdb create-db-cluster --profile dev --region eu-west-1", requestedAt: ago(2),
+                     also: [AlsoGated(capability: .networkOutsideAllowlist, detail: "curl https://example.com/seed.json"), AlsoGated(capability: .filesOutsideWorkspace, detail: "Write /tmp/docdb-seed.json")]),
             Approval(id: "a0", sessionId: "s1", capability: .filesOutsideWorkspace, detail: "Read /Users/me/.aws/config", requestedAt: ago(40),
                      decision: .once, answeredFrom: .terminal, decidedAt: ago(39)),
         ]
