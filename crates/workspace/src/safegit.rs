@@ -1,35 +1,30 @@
-//! The one way this crate (and Core, for pushing) runs git.
+//! Pinned checkouts and hardened git commands.
 //!
 //! Core runs git inside directories an agent controls, with the owner's
-//! credentials. Anything in the repository that can make git execute a program
-//! (hooks, `core.fsmonitor`, filter and diff drivers, credential helpers, ssh
-//! commands, ...) would run as the unsandboxed daemon. Three layers prevent that:
+//! credentials. Anything in a repository that git loads (config, attributes,
+//! hooks, `.git` pointers) can make git execute a program, and the agent can
+//! rewrite all of it at any moment, so checking before running is a race.
 //!
-//! 1. **Pinned repository.** A [`Checkout`] records the canonical work tree, git
-//!    directory and common directory when the session is created. Before every
-//!    operation the pointers between them (`.git` file, `commondir`, `gitdir`) are
-//!    re-verified, and git is given `GIT_DIR`, `GIT_COMMON_DIR` and `GIT_WORK_TREE`
-//!    explicitly, so a rewritten `.git` file cannot redirect it to another repository.
-//! 2. **Config allowlist.** Before git runs, `git config --list` (which executes
-//!    nothing) lists every key from repository-controlled files, including
-//!    includes and `config.worktree`. A key outside a small allowlist of inert
-//!    settings makes the operation fail, naming the key but never its value.
-//!    This is what covers arbitrarily named drivers (`filter.<any>.clean`,
-//!    `diff.<any>.textconv`, `merge.<any>.driver`, `credential.<url>.helper`,
-//!    `include.path`, `url.<any>.insteadOf`, `http.extraheader`, ...): a denylist
-//!    of `-c` flags cannot enumerate them, an allowlist can. Only the standard
-//!    git-lfs filter definition is accepted, by exact value.
-//! 3. **Command-line overrides and a clean environment.** The commands that can
-//!    run programs without any config key (hooks, fsmonitor, attributes file, gc,
-//!    gpg, ext/fd transports) are neutralised with `-c`, which beats file config.
-//!    git starts with an allowlisted environment, so `GIT_EXTERNAL_DIFF`,
-//!    `GIT_SSH_COMMAND`, `GIT_ASKPASS` and the like from the daemon are not seen.
+//! **Core's own operations therefore never load that configuration.** They run in
+//! a private view ([`crate::view`]) with Core-owned config, and refs and worktree
+//! administration are handled by [`crate::refs`] and `git.rs`. What this module
+//! provides for that:
 //!
-//! Residual risk: layers 1 and 2 are checked just before the command starts, so
-//! an agent that edits config in the milliseconds between check and exec can still
-//! define a filter or diff driver for that one run. Layer 3 covers every other
-//! vector in that window (the diff paths additionally use `--no-ext-diff` and
-//! `--no-textconv`).
+//! - [`Checkout`]: work tree, git dir and common dir pinned (with the git dir's
+//!   inode) at creation and re-verified before use. Data-only inputs (objects,
+//!   index, refs) are read from these pinned paths.
+//! - [`RemoteUrl`] and [`Checkout::push`]: push to a URL recorded at creation,
+//!   from the private view, by explicit SHA.
+//! - [`base_command`]: `git` with an allowlisted environment, command-line
+//!   overrides for hooks, fsmonitor, attributes, gc, gpg and ext/fd transports, and
+//!   no global or system config (local operations).
+//! - [`Git`] (`Checkout::git()`): the *live* handle, for callers that must run
+//!   an arbitrary git command in the real repository. Because that loads agent-
+//!   writable config, it refuses repositories whose config has keys outside an
+//!   allowlist of inert settings (so arbitrary filter, diff, merge and credential
+//!   drivers, includes, aliases and URL rewrites are refused). That check is a race
+//!   against an agent rewriting config between check and exec: use it only when
+//!   no agent is running, and prefer the private-view operations in `git.rs`.
 
 use crate::{Result, WorkspaceError};
 use serde::{Deserialize, Serialize};
@@ -351,6 +346,7 @@ pub(crate) fn base_command(network: bool) -> Command {
             cmd.env("GIT_ALLOW_PROTOCOL", "https:ssh");
         } else {
             cmd.env("GIT_CONFIG_NOSYSTEM", "1");
+            cmd.env("GIT_CONFIG_GLOBAL", "/dev/null");
             cmd.env("GIT_ALLOW_PROTOCOL", "");
         }
         cmd.env("LC_ALL", "C")
@@ -573,7 +569,8 @@ impl RemoteUrl {
 }
 
 impl Checkout {
-    /// Reads `remote.<name>.url` for recording when the session is created.
+    /// Reads `remote.<name>.url` for recording when the session is created. The
+    /// config file is parsed from a private copy (nothing is loaded or run).
     /// Rejected unless it is a [`RemoteUrl`]. Never call this later to decide where
     /// to push: the agent can edit the config; use the recorded value.
     pub fn read_remote_url(&self, name: &str) -> Result<RemoteUrl> {
@@ -586,14 +583,26 @@ impl Checkout {
                 reason: name.to_string(),
             });
         }
-        let git = self.git()?;
-        let key = format!("remote.{name}.url");
-        RemoteUrl::parse(&git.run(&["config", "--get", &key])?)
+        self.verify()?;
+        let wanted = format!("remote.{name}.url");
+        let value = crate::view::snapshot_config(&self.common_dir.join("config"))?
+            .into_iter()
+            .rev()
+            .find(|(k, _)| *k == wanted)
+            .map(|(_, v)| v)
+            .ok_or_else(|| WorkspaceError::Invalid {
+                what: "remote name",
+                reason: format!("{name} has no url"),
+            })?;
+        RemoteUrl::parse(&value)
     }
 
     /// Pushes `branch` to the recorded `url` as the same branch name, fast-forward
-    /// only, with hooks disabled (no pre-push, so no git-lfs pre-push upload) and
-    /// no remote name, so `remote.*`, `pushurl` and `url.*.insteadOf` are not used.
+    /// only. It reads the branch's SHA from the ref files and pushes
+    /// `<sha>:refs/heads/<branch>` from a private view: the repository's config
+    /// (remotes, `pushurl`, `url.*.insteadOf`, credential helpers, ssh command)
+    /// and hooks (so no git-lfs pre-push upload) are never loaded. Only the
+    /// owner's own system and global git config applies, for credentials.
     pub fn push(&self, url: &RemoteUrl, branch: &str) -> Result<String> {
         self.push_with_protocols(url, branch, "https:ssh")
     }
@@ -610,23 +619,30 @@ impl Checkout {
                 reason: "empty, starts with '-' or contains ':'".into(),
             });
         }
-        let git = self.network_git()?;
-        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
-        let mut cmd = git.command();
+        self.verify()?;
+        let ref_name = format!("refs/heads/{branch}");
+        let sha = crate::refs::resolve(&self.common_dir, &ref_name)?.ok_or_else(|| {
+            WorkspaceError::Invalid {
+                what: "branch",
+                reason: format!("{branch} has no commits"),
+            }
+        })?;
+        let view = crate::view::View::for_repo(&self.common_dir, Some(&sha), true)?;
+        let refspec = format!("{sha}:{ref_name}");
+        let mut cmd = view.command();
         cmd.env("GIT_ALLOW_PROTOCOL", protocols);
-        let out = cmd
-            .args([
-                "push",
-                "--no-verify",
-                "--no-recurse-submodules",
-                "--porcelain",
-                "--",
-                url.as_str(),
-                &refspec,
-            ])
-            .output()?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+        cmd.args([
+            "push",
+            "--no-verify",
+            "--no-recurse-submodules",
+            "--porcelain",
+            "--",
+            url.as_str(),
+            &refspec,
+        ]);
+        let out = crate::view::run_bounded(cmd, 1024 * 1024, std::time::Duration::from_secs(600))?;
+        if out.code == 0 && !out.truncated {
+            Ok(out.text())
         } else {
             Err(WorkspaceError::Command {
                 program: "git push".into(),
