@@ -256,6 +256,38 @@ pub fn detect_trust_prompt(screen: &str) -> Option<TrustPrompt> {
     })
 }
 
+/// Is any "trust this folder" dialog on screen: Claude's (exactly recognised) or Codex's
+/// ("Trust and continue" / "Quit")? Nothing may be typed into the agent while one is.
+pub fn trust_dialog_on_screen(screen: &str) -> bool {
+    if detect_trust_prompt(screen).is_some() {
+        return true;
+    }
+    let lines = clean_lines(screen);
+    let start = lines.len().saturating_sub(25);
+    let labels: Vec<String> = lines[start..]
+        .iter()
+        .filter_map(|l| parse_option(l))
+        .map(|(_, label)| label.to_lowercase())
+        .collect();
+    labels.iter().any(|l| l.starts_with("trust and continue"))
+        && labels.iter().any(|l| l == "quit" || l.starts_with("quit "))
+}
+
+/// Does the agent's input box still hold `text`? The input box is the last line that starts with
+/// a cursor mark (`>`, `❯`, `›`); a submitted message moves up into the conversation and the box
+/// below it is empty again.
+pub fn input_box_holds(screen: &str, text: &str) -> bool {
+    let probe: String = text.chars().take(30).collect();
+    if probe.trim().is_empty() {
+        return false;
+    }
+    screen
+        .lines()
+        .map(|l| l.trim_matches(|c: char| c.is_whitespace() || BOX_CHARS.contains(&c)))
+        .rfind(|l| l.chars().next().is_some_and(|c| CURSOR_CHARS.contains(&c)))
+        .is_some_and(|l| l.contains(probe.as_str()))
+}
+
 fn squash(text: &str) -> String {
     clean_lines(text)
         .join(" ")
@@ -380,6 +412,17 @@ pub fn infer_state(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trust_dialogs_and_the_input_box_are_recognised() {
+        let codex = " Do you trust the contents of this directory?\n\n ❯ 1. Trust and continue\n   2. Quit\n";
+        assert!(super::trust_dialog_on_screen(codex));
+        assert!(!super::trust_dialog_on_screen("❯ 1. Yes\n  2. No\n"));
+        let waiting = "output\n› Retry the same call now\n  ? for shortcuts\n";
+        assert!(super::input_box_holds(waiting, "Retry the same call now"));
+        let sent = "› Retry the same call now\nworking...\n› \n  ? for shortcuts\n";
+        assert!(!super::input_box_holds(sent, "Retry the same call now"));
+    }
+
     #[test]
     fn the_trust_dialog_is_recognised_exactly() {
         let screen = "\n Accessing workspace:\n\n /tmp/x/scratch/abc\n\n Quick safety check: Is this a project you created or one you trust?\n\n ❯ 1. No, exit\n   2. Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n";

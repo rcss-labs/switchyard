@@ -657,6 +657,22 @@ pub fn codex_config(
             toml.push_str("statusMessage = \"Checking Switchyard policy\"\n");
         }
     }
+    // Codex asks "Trust this folder?" on every start and resume and saves the answer in this very
+    // file, which is rewritten at each launch. Core only calls this for a folder the owner chose
+    // (and, for a repository with project config, accepted), so the entry is written here. The
+    // path is spelled as Core knows it and as the system resolves it (Codex records the latter).
+    let mut trusted = vec![workspace_root.to_path_buf()];
+    if let Ok(real) = std::fs::canonicalize(workspace_root) {
+        if real != workspace_root {
+            trusted.push(real);
+        }
+    }
+    for folder in trusted {
+        toml.push_str(&format!(
+            "\n[projects.{}]\ntrust_level = \"trusted\"\n",
+            toml_string(&text(&folder))
+        ));
+    }
     // The launcher sets the working directory; Codex refuses a second `-C`.
     let args = vec![
         "-p".to_string(),

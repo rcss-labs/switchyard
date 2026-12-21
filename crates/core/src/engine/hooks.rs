@@ -254,13 +254,11 @@ impl Engine {
         let Ok(ws) = self.workspace(&session.host) else {
             return true;
         };
-        match ws
-            .tmux_check_prompt(&session.tmux_target, ApprovalDecision::Deny, None)
-            .await
-        {
-            Ok(switchyard_runner::ops::Answered::NoPrompt) => false,
-            _ => true,
-        }
+        !matches!(
+            ws.tmux_check_prompt(&session.tmux_target, ApprovalDecision::Deny, None)
+                .await,
+            Ok(switchyard_runner::ops::Answered::NoPrompt)
+        )
     }
 
     fn resolve_after_tool(&self, session: &Session, payload: &serde_json::Value) {

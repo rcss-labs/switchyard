@@ -36,8 +36,45 @@ if [[ -n "$is_claude" && ! -f .switchyard/trusted ]]; then
   if [[ "$key" != "2" ]]; then exit 1; fi
   touch .switchyard/trusted
 fi
+# Codex: the trust dialog is skipped only when the generated profile trusts this very folder
+# (Codex saves its own answer into that file, so Core writes the entry on every launch).
+if [[ -z "$is_claude" ]]; then
+  profile=""
+  for ((i = 0; i < ${#args[@]}; i++)); do [[ "${args[i]}" == "-p" ]] && profile="${args[i+1]}"; done
+  trusted=""
+  if [[ -n "$profile" && -f "${CODEX_HOME:-/nonexistent}/$profile.config.toml" ]]; then
+    for p in "$PWD" "$(pwd -P)"; do
+      grep -qF "[projects.\"$p\"]" "$CODEX_HOME/$profile.config.toml" && trusted=1
+    done
+  fi
+  if [[ -z "$trusted" ]]; then
+    printf ' Do you trust the contents of this directory? Working with untrusted contents comes with higher risk of prompt injection.\n\n %s\n\n ❯ 1. Trust and continue\n   2. Quit\n\n Press enter to continue\n' "$PWD"
+    echo shown >> .switchyard/codex-trust-shown
+    IFS= read -r -n1 key
+    echo "$key" >> .switchyard/trust-keys.log
+    if [[ "$key" != "1" ]]; then exit 0; fi
+  fi
+fi
 echo "agent ready${resumed:+ (resumed $conv)}"
-while IFS= read -r line; do
+# Codex treats text that arrives together with Enter as a paste: that Enter is a newline in the
+# input box, not a submit. The input line is drawn as "› <text>" like the real one.
+read_codex_line() {
+  buf=""; fast=0
+  printf '› '
+  IFS= read -r -n1 ch || return 1
+  while :; do
+    if [[ -z "$ch" ]]; then
+      if (( fast )); then buf+=" "; else line="$buf"; return 0; fi
+    else
+      buf+="$ch"
+    fi
+    if IFS= read -r -n1 -t 0.4 ch; then fast=1; else fast=0; IFS= read -r -n1 ch || return 1; fi
+  done
+}
+next_line() {
+  if [[ -n "$is_claude" ]]; then IFS= read -r line; else read_codex_line; fi
+}
+while next_line; do
   echo "$line" >> .switchyard/stdin.log
   if [[ "$line" == "prompt "* || "$line" == "prompt-slow "* ]]; then
     # A second PreToolUse hook of the owner can delay the dialog: "prompt-slow" waits 1 s.
@@ -54,6 +91,10 @@ while IFS= read -r line; do
     stty echo 2>/dev/null
     echo "$key" >> .switchyard/keys.log
     echo "key: $key"
+  fi
+  if [[ "$line" == show-trust ]]; then
+    printf ' Accessing workspace:\n\n %s\n\n Quick safety check: Is this a project you created or one you trust?\n\n ❯ 1. No, exit\n   2. Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n' "$PWD"
+    IFS= read -r -n1 key; echo "$key" >> .switchyard/trust-keys.log
   fi
   if [[ "$line" == exit ]]; then exit 0; fi
   if [[ "$line" == crash ]]; then exit 3; fi
