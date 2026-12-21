@@ -66,6 +66,11 @@ pub struct Cmd {
     pub assigns: Vec<(String, Word)>,
     pub words: Vec<Word>,
     pub redirects: Vec<Redirect>,
+    /// Directly follows `&&`: it only runs if the previous command succeeded.
+    pub after_and: bool,
+    /// Every connector between the start of this `;`-separated chain and here is `&&`, so it
+    /// runs only if everything before it in the chain succeeded.
+    pub and_only: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -123,12 +128,17 @@ struct Parser {
     err: Option<String>,
     cur: Cmd,
     conditional: bool,
+    pending_and: bool,
+    pure_and: bool,
     depth: u32,
     discard_words: bool,
     in_dbl_bracket: bool,
     nesting: u32,
     /// `for NAME in WORDS`: the name, the words seen so far, and whether `in` was seen.
     for_capture: Option<(String, Vec<Word>, bool)>,
+    /// Command substitutions seen since the current `for` began, and how many of them were a
+    /// plain `ls` of paths (whose output is a list of names, never of paths).
+    for_substs: (usize, usize),
     /// Loop variables whose values are the (statically known) words of their list.
     loop_vars: std::collections::HashSet<String>,
 }
@@ -154,11 +164,14 @@ impl Parser {
             err: None,
             cur: Cmd::default(),
             conditional: false,
+            pending_and: false,
+            pure_and: true,
             depth: 0,
             discard_words: false,
             in_dbl_bracket: false,
             nesting: 0,
             for_capture: None,
+            for_substs: (0, 0),
             loop_vars: Default::default(),
         }
     }
@@ -195,12 +208,14 @@ impl Parser {
     }
 
     fn finish_cmd(&mut self) {
-        let cmd = std::mem::take(&mut self.cur);
+        let mut cmd = std::mem::take(&mut self.cur);
         self.discard_words = false;
         self.finish_for_list();
         if cmd.words.is_empty() && cmd.assigns.is_empty() && cmd.redirects.is_empty() {
             return;
         }
+        cmd.after_and = std::mem::take(&mut self.pending_and);
+        cmd.and_only = self.pure_and;
         let name = cmd.words.first().map(|w| w.text.as_str()).unwrap_or("");
         if cmd.words.is_empty() {
             for (n, v) in &cmd.assigns {
@@ -273,6 +288,7 @@ impl Parser {
                 '\n' => {
                     self.i += 1;
                     self.finish_cmd();
+                    self.pure_and = true;
                     self.read_pending_heredocs();
                 }
                 ';' => {
@@ -282,12 +298,18 @@ impl Parser {
                     }
                     self.i += 1;
                     self.finish_cmd();
+                    self.pure_and = true;
                 }
                 '&' if self.peek_at(1) == Some('>') => self.parse_redirect(),
                 '&' => {
-                    self.i += if self.peek_at(1) == Some('&') { 2 } else { 1 };
+                    let is_and = self.peek_at(1) == Some('&');
+                    self.i += if is_and { 2 } else { 1 };
                     self.finish_cmd();
                     self.conditional = true;
+                    self.pending_and = is_and;
+                    if !is_and {
+                        self.pure_and = false;
+                    }
                 }
                 '|' => {
                     self.i += if matches!(self.peek_at(1), Some('|') | Some('&')) {
@@ -297,6 +319,7 @@ impl Parser {
                     };
                     self.finish_cmd();
                     self.conditional = true;
+                    self.pure_and = false;
                 }
                 '(' if self.peek_at(1) != Some('(') && !self.cur.words.is_empty() => {
                     self.fail("function definition");
@@ -409,6 +432,18 @@ impl Parser {
         let Some((name, list, _)) = self.for_capture.take() else {
             return;
         };
+        // `for f in $(ls dir)`: every item is a file name, so `dir/$f` stays inside `dir`
+        let (substs, plain_ls) = self.for_substs;
+        if list.len() == 1
+            && list[0].unresolved
+            && list[0].text.is_empty()
+            && substs > 0
+            && substs == plain_ls
+        {
+            self.env.insert(name.clone(), "_item_".to_string());
+            self.loop_vars.insert(name);
+            return;
+        }
         let known = !list.is_empty()
             && list
                 .iter()
@@ -471,6 +506,7 @@ impl Parser {
                     let name = self.read_word();
                     if is_name(&name.text) {
                         self.env.remove(&name.text);
+                        self.for_substs = (0, 0);
                         self.for_capture = Some((name.text.clone(), Vec::new(), false));
                     } else {
                         self.i = save;
@@ -818,7 +854,17 @@ impl Parser {
                 let saved_discard = std::mem::replace(&mut self.discard_words, false);
                 let saved_cond = self.conditional;
                 let saved_bracket = std::mem::replace(&mut self.in_dbl_bracket, false);
+                let before = self.out.len();
+                // the substitution's own commands must not end the enclosing `for` list
+                let saved_for = self.for_capture.take();
+                let saved_substs = self.for_substs;
                 self.parse_commands(true);
+                self.for_capture = saved_for;
+                self.for_substs = saved_substs;
+                self.for_substs.0 += 1;
+                if self.err.is_none() && is_plain_ls(&self.out[before..]) {
+                    self.for_substs.1 += 1;
+                }
                 self.in_dbl_bracket = saved_bracket;
                 self.cur = saved_cur;
                 self.discard_words = saved_discard;
@@ -955,4 +1001,16 @@ pub fn split_assignment(word: &Word) -> Option<(String, Word)> {
             quoted: word.quoted,
         },
     ))
+}
+
+/// A substitution that is exactly `ls` or `ls -1` of literal paths: its output is names only
+/// (hidden files and recursion would need other flags).
+fn is_plain_ls(cmds: &[Cmd]) -> bool {
+    let [cmd] = cmds else { return false };
+    cmd.assigns.is_empty()
+        && cmd.redirects.is_empty()
+        && cmd.words.first().is_some_and(|w| w.text == "ls")
+        && cmd.words[1..]
+            .iter()
+            .all(|w| w.is_literal() && (w.text == "-1" || !w.text.starts_with('-')))
 }

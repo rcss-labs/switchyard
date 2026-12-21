@@ -59,7 +59,7 @@ pub(crate) fn classify_argv(e: &mut Engine, argv: &[Word], via: &Via) {
 
 fn dispatch(e: &mut Engine, argv: &[Word], via: &Via) {
     let first = &argv[0];
-    if !first.is_literal() || first.text.is_empty() {
+    if (!first.is_literal() && first.text != "[") || first.text.is_empty() {
         e.ask(
             C::LocalCommands,
             &format!("command name not statically known: {}", argv_text(argv)),
@@ -281,7 +281,11 @@ fn env_wrapper(e: &mut Engine, args: &[Word], via: &Via) {
     if i < args.len() {
         classify_argv(e, &args[i..], via);
     } else {
-        e.block("`env` without a command prints the environment, which may hold secrets");
+        // the agent's environment holds what Core scoped for it; the owner can still say no
+        e.ask(
+            C::LocalCommands,
+            "`env` without a command prints the environment, which may hold secrets",
+        );
     }
 }
 
@@ -936,10 +940,13 @@ fn leaf(e: &mut Engine, argv: &[Word], name: &str, via: &Via) {
         "gh" => gh(e, args, &detail),
         "find" => find(e, args, via),
         "printenv" => {
-            if args.iter().all(|w| w.text.starts_with('-'))
-                || args.iter().any(|w| crate::engine::secret_var_name(&w.text))
-            {
-                e.block("printenv exposes the environment, which may hold secrets");
+            if args.iter().any(|w| crate::engine::secret_var_name(&w.text)) {
+                e.block("printenv exposes a secret variable");
+            } else if args.iter().all(|w| w.text.starts_with('-')) {
+                e.ask(
+                    C::LocalCommands,
+                    "printenv prints the whole environment, which may hold secrets",
+                );
             } else {
                 e.allow(C::LocalCommands, &detail);
             }
@@ -950,18 +957,21 @@ fn leaf(e: &mut Engine, argv: &[Word], name: &str, via: &Via) {
                 || (name == "set" && args.is_empty());
             for w in args {
                 if let Some((n, v)) = crate::shell::split_assignment(w) {
+                    e.env_sticky = true;
                     e.check_env_name(&n, &v.text);
                 }
             }
             if dumps {
-                e.block(&format!(
-                    "`{detail}` dumps the environment, which may hold secrets"
-                ));
+                e.ask(
+                    C::LocalCommands,
+                    &format!("`{detail}` dumps the environment, which may hold secrets"),
+                );
             } else {
                 e.allow(C::LocalCommands, &detail);
             }
         }
         "unset" => {
+            e.env_sticky = true;
             for w in args {
                 e.check_env_name(&w.text, "");
             }
@@ -1675,8 +1685,19 @@ fn git(e: &mut Engine, args: &[Word], detail: &str) {
     {
         e.head_unknown = true;
     }
+    // `stash -u` only sets untracked files aside; it matters when one of them is a guardrail
+    // file that the workspace holds (the generated settings are untracked)
+    let guardrail_files_present = || {
+        e.roots.iter().any(|root| {
+            [".claude", ".codex", ".switchyard"]
+                .iter()
+                .any(|d| root.join(d).exists())
+        })
+    };
     let removes_untracked = sub == "clean" && !has_flag(rest, &["-n", "--dry-run"])
-        || sub == "stash" && has_flag(rest, &["-u", "--include-untracked", "-a", "--all"])
+        || sub == "stash"
+            && has_flag(rest, &["-u", "--include-untracked", "-a", "--all"])
+            && guardrail_files_present()
         || sub == "worktree"
             && rest
                 .iter()
@@ -1689,8 +1710,23 @@ fn git(e: &mut Engine, args: &[Word], detail: &str) {
         );
         return;
     }
+    if let Some(why) = git_runs_or_fetches_elsewhere(e, sub, rest) {
+        e.ask(C::LocalCommands, &format!("{why}: {detail}"));
+    }
     match sub {
-        "push" => git_push(e, rest, git_cwd.as_deref(), detail),
+        "push" => {
+            let global_issue = args[..i].iter().find_map(|w| {
+                let t = w.text.as_str();
+                (t == "-c"
+                    || t.starts_with("--git-dir")
+                    || t.starts_with("--work-tree")
+                    || t.starts_with("--config-env")
+                    || t.starts_with("--exec-path")
+                    || t.starts_with("--namespace"))
+                .then_some("git is given -c, --git-dir, --work-tree or similar global options")
+            });
+            git_push(e, rest, git_cwd.as_deref(), global_issue, detail)
+        }
         "credential" => e.block(&format!("git credential helper access: {detail}")),
         // adding or changing a remote in the same script would redirect a later push, which is
         // judged from the configuration as it is now
@@ -1785,6 +1821,81 @@ const PUSH_FLAGS: &[&str] = &[
     "--ipv6",
 ];
 
+/// Git commands that can run a program the agent names or fetch from somewhere other than the
+/// workspace's origin. Pushes are judged separately.
+fn git_runs_or_fetches_elsewhere(e: &Engine, sub: &str, rest: &[Word]) -> Option<&'static str> {
+    let texts: Vec<&str> = rest.iter().map(|w| w.text.as_str()).collect();
+    let positional: Vec<&Word> = rest.iter().filter(|w| !w.text.starts_with('-')).collect();
+    let flag = |names: &[&str]| {
+        texts.iter().any(|t| {
+            names
+                .iter()
+                .any(|n| t == n || t.starts_with(&format!("{n}=")))
+        })
+    };
+    if flag(&["--upload-pack", "--receive-pack", "--exec", "--ssh-command"]) {
+        return Some("git is told which program to run");
+    }
+    if texts.iter().any(|t| t.contains("::")) {
+        return Some("git remote helper (ext:: and similar) runs a program");
+    }
+    match sub {
+        "rebase" if flag(&["-x", "--exec"]) || texts.iter().any(|t| t.starts_with("-x")) => {
+            Some("git rebase --exec runs commands")
+        }
+        "bisect" if positional.first().is_some_and(|w| w.text == "run") => {
+            Some("git bisect run runs commands")
+        }
+        "submodule"
+            if !positional
+                .first()
+                .is_some_and(|w| matches!(w.text.as_str(), "status" | "summary")) =>
+        {
+            Some("git submodule fetches from URLs a repository file names and can run commands")
+        }
+        "fetch" | "pull" | "ls-remote" | "remote-update" => {
+            // a URL or path, or a remote name that is not origin, fetches from elsewhere
+            let target = positional.first()?;
+            let name = target.text.as_str();
+            let known_origin = e.ctx.origin_url.as_deref();
+            let is_origin_url = known_origin.is_some_and(|u| same_remote_url(u, name));
+            if !target.is_literal() {
+                Some("git fetches from a remote that is not statically known")
+            } else if name == "origin" || is_origin_url || name == "--all" {
+                None
+            } else {
+                Some("git fetches from somewhere other than origin")
+            }
+        }
+        _ if flag(&["--output"]) => Some("git writes its output to a file"),
+        _ => None,
+    }
+}
+
+/// Flags that change nothing about what a push overwrites.
+const PUSH_HARMLESS: &[&str] = &[
+    "-u",
+    "--set-upstream",
+    "-n",
+    "--dry-run",
+    "-v",
+    "--verbose",
+    "-q",
+    "--quiet",
+    "--porcelain",
+    "--progress",
+    "--no-verify",
+    "--verify",
+    "--thin",
+    "--no-thin",
+    "--ipv4",
+    "-4",
+    "-6",
+    "--ipv6",
+    "--atomic",
+    "--no-signed",
+];
+
 fn same_remote_url(a: &str, b: &str) -> bool {
     let norm = |u: &str| {
         let u = u.trim().trim_end_matches('/');
@@ -1795,30 +1906,61 @@ fn same_remote_url(a: &str, b: &str) -> bool {
 
 /// A push may only go to the workspace's own origin. A URL, another remote, a rewritten
 /// origin or a URL rewrite rule could send the work (or planted files) anywhere.
-fn push_remote(e: &mut Engine, remote: Option<&Word>, cwd: Option<&std::path::Path>, detail: &str) {
+fn push_remote(
+    e: &mut Engine,
+    remote: Option<&Word>,
+    cwd: Option<&std::path::Path>,
+    global_issue: Option<&str>,
+    detail: &str,
+) {
     let unsure = |e: &mut Engine, why: &str| {
         e.ask(
             C::GitPushOwnBranch,
-            &format!("push destination is not the workspace origin ({why}): {detail}"),
+            &format!(
+                "push is not in the one form that is allowed without asking ({why}): {detail}"
+            ),
         )
     };
+    if let Some(why) = global_issue {
+        return unsure(e, why);
+    }
+    if e.env_now || e.env_sticky {
+        return unsure(e, "environment variables are set that git could read");
+    }
+    if e.ctx.origin_url.is_none() {
+        return unsure(e, "Core has not recorded this workspace's origin");
+    }
     if remote.is_some_and(|r| !r.is_literal()) {
         return unsure(e, "remote not statically known");
     }
-    let Some(config) = cwd.and_then(git_config) else {
+    let Some(cwd) = cwd else {
+        return unsure(e, "the directory git runs in is not known");
+    };
+    let own_checkout = || -> Option<bool> {
+        let ours = crate::gitfiles::find_git_dirs(&e.ctx.workspace_root)?;
+        let here = crate::gitfiles::find_git_dirs(cwd)?;
+        let canon = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+        Some(canon(&ours.git_dir)? == canon(&here.git_dir)?)
+    };
+    if !e.roots.iter().any(|r| cwd.starts_with(r)) || own_checkout() != Some(true) {
+        return unsure(e, "not the workspace's own checkout");
+    }
+    let Some(config) = git_config(cwd) else {
         return unsure(e, "git configuration unreadable");
     };
-    if config.iter().any(|(k, _)| {
+    // the owner's own files may rewrite URLs for everything they do; only a repository's
+    // file (which an agent could have written) can turn a push elsewhere
+    if config.local().iter().any(|(k, _)| {
         let k = k.to_ascii_lowercase();
-        k.starts_with("url.") && (k.ends_with(".insteadof") || k.ends_with(".pushinsteadof"))
+        (k.starts_with("url.") && (k.ends_with(".insteadof") || k.ends_with(".pushinsteadof")))
+            || (k.starts_with("remote.") && (k.ends_with(".pushurl") || k.ends_with(".push")))
     }) {
-        return unsure(e, "url rewrite rules are configured");
+        return unsure(e, "the repository's config rewrites URLs or refspecs");
     }
     let origin_url = config_value(&config, "remote.origin.url");
     let trusted = match (e.ctx.origin_url.as_deref(), origin_url) {
         (Some(known), Some(now)) if same_remote_url(known, now) => Some(now),
-        (Some(_), _) => None,
-        (None, now) => now,
+        _ => None,
     };
     let Some(trusted) = trusted else {
         return unsure(e, "origin is missing or was changed");
@@ -1826,7 +1968,7 @@ fn push_remote(e: &mut Engine, remote: Option<&Word>, cwd: Option<&std::path::Pa
     let name = match remote {
         Some(w) => w.text.clone(),
         None => {
-            let branch = cwd.and_then(current_branch).unwrap_or_default();
+            let branch = current_branch(cwd).unwrap_or_default();
             config_value(&config, &format!("branch.{branch}.pushremote"))
                 .or(config_value(&config, "remote.pushdefault"))
                 .or(config_value(&config, &format!("branch.{branch}.remote")))
@@ -1854,7 +1996,13 @@ fn push_remote(e: &mut Engine, remote: Option<&Word>, cwd: Option<&std::path::Pa
     }
 }
 
-fn git_push(e: &mut Engine, rest: &[Word], cwd: Option<&std::path::Path>, detail: &str) {
+fn git_push(
+    e: &mut Engine,
+    rest: &[Word],
+    cwd: Option<&std::path::Path>,
+    global_issue: Option<&str>,
+    detail: &str,
+) {
     let mut positional: Vec<&Word> = Vec::new();
     let mut delete = false;
     let mut all = false;
@@ -1863,6 +2011,10 @@ fn git_push(e: &mut Engine, rest: &[Word], cwd: Option<&std::path::Path>, detail
     while i < rest.len() {
         let t = rest[i].text.as_str();
         if t == "-o" || t == "--push-option" {
+            e.ask(
+                C::GitPushOwnBranch,
+                &format!("push options are passed to the server: {detail}"),
+            );
             i += 2;
             continue;
         }
@@ -1886,6 +2038,12 @@ fn git_push(e: &mut Engine, rest: &[Word], cwd: Option<&std::path::Path>, detail
                     &format!("unrecognised git push option {t}: {detail}"),
                 );
             }
+            if !PUSH_HARMLESS.contains(&base) {
+                e.ask(
+                    C::GitPushOwnBranch,
+                    &format!("push flag {t} overwrites or removes remote state: {detail}"),
+                );
+            }
             match base {
                 "--delete" | "-d" => delete = true,
                 "--all" | "--mirror" | "--branches" => all = true,
@@ -1898,7 +2056,7 @@ fn git_push(e: &mut Engine, rest: &[Word], cwd: Option<&std::path::Path>, detail
         positional.push(&rest[i]);
         i += 1;
     }
-    push_remote(e, positional.first().copied(), cwd, detail);
+    push_remote(e, positional.first().copied(), cwd, global_issue, detail);
     if all {
         e.hard_block(
             C::PushProtectedOrMerge,
@@ -1928,6 +2086,12 @@ fn git_push(e: &mut Engine, rest: &[Word], cwd: Option<&std::path::Path>, detail
             continue;
         }
         let raw = spec.text.trim_start_matches('+');
+        if spec.text.starts_with('+') {
+            e.ask(
+                C::GitPushOwnBranch,
+                &format!("a forced refspec overwrites remote history: {detail}"),
+            );
+        }
         if raw == "tag" {
             skip_tag_name = true;
             continue;
@@ -2616,7 +2780,7 @@ fn looks_like_production(name: &str) -> bool {
     lower.contains("prod")
         || lower
             .split(|c: char| !c.is_alphanumeric())
-            .any(|w| matches!(w, "prd" | "live"))
+            .any(|w| w.starts_with("prd") || w == "live")
 }
 
 fn aws_endpoint(e: &mut Engine, url: &str, detail: &str) {

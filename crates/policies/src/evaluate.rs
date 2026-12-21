@@ -71,20 +71,45 @@ pub fn evaluate(
     }
     let item = &items[best];
     // every other part that still needs a decision, so an approval card can list them all
-    let mut also: Vec<GatedPart> = Vec::new();
+    // Parts with the same capability and the same full detail are one question asked several
+    // times; they are merged with a count, never dropped.
+    let mut counted: Vec<(GatedPart, usize)> = Vec::new();
+    let mut repeats_of_primary = 0;
     for (i, other) in items.iter().enumerate() {
         if i == best || modes[i] == RuleMode::Allow {
             continue;
         }
-        let part = GatedPart {
-            capability: other.capability,
-            detail: other.detail.clone(),
-        };
-        let is_primary = part.capability == item.capability && part.detail == item.detail;
-        if !is_primary && !also.contains(&part) {
-            also.push(part);
+        if other.capability == item.capability && other.detail == item.detail {
+            repeats_of_primary += 1;
+            continue;
+        }
+        match counted
+            .iter_mut()
+            .find(|(p, _)| p.capability == other.capability && p.detail == other.detail)
+        {
+            Some((_, n)) => *n += 1,
+            None => counted.push((
+                GatedPart {
+                    capability: other.capability,
+                    detail: other.detail.clone(),
+                },
+                1,
+            )),
         }
     }
+    let mut also: Vec<GatedPart> = Vec::new();
+    if repeats_of_primary > 0 {
+        also.push(GatedPart {
+            capability: item.capability,
+            detail: format!("{} (x{repeats_of_primary})", item.detail),
+        });
+    }
+    also.extend(counted.into_iter().map(|(mut part, n)| {
+        if n > 1 {
+            part.detail = format!("{} (x{n})", part.detail);
+        }
+        part
+    }));
     HookVerdict {
         mode: modes[best],
         capability: item.capability,

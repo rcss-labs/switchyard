@@ -147,3 +147,33 @@ inside an outer profile that Switchyard generates (as Claude's `srt` does); that
 filesystem and network rule out of Codex and still leaves in-process Security framework calls, so it
 was not built. `known_gaps(agent, platform)` in the policies API returns the text to show when a
 session starts.
+
+## What actually stops a script from pushing to main
+
+Short answer: today, only the host. The hook judges the command line it is shown. A script the
+agent runs (`sh build.sh`, `python tool.py`, `make`) can call `git push origin HEAD:main`, or
+`curl` the GitHub API, and the hook never sees that inner command. Inside the sandbox the network is
+scoped by host (`github.com` is allowed, so it passes) and by nothing finer: no repository, no
+branch. The credentials come from the git credential helper (the keychain helper on macOS, a
+stored token on Linux), which the sandbox does not hide from git; only direct reads of the token
+files are denied. So with the agent's normal git credentials, a script can push to a protected branch.
+
+Exact push forms the hook allows without asking (everything else asks and says why): plain
+`git push [known harmless flags] [origin] [<own-branch>]` from the workspace's own checkout, with the
+origin URL Core recorded (`Context.origin_url`), a statically known non-protected destination, no
+environment assignment or export before it, no `-c`, `--git-dir`, `--work-tree` or `-C` outside the
+checkout, and no repository config that rewrites URLs or refspecs. The owner's own git config
+(includes, `includeIf`, continuation lines, `insteadOf`) is read properly and does not cause asks;
+only the repository's agent-writable config does. Forced pushes, push options, other remotes, URLs,
+`ext::`, `rebase --exec`, `bisect run`, `--upload-pack`, `submodule`, and fetches from anywhere but
+origin also ask.
+
+What would actually stop it, none of which Switchyard can do from the hook:
+- Server-side branch protection on `main` (and other protected branches). This is the real guard.
+- A repository-scoped, short-lived token or a deploy key for the agent identity, without write
+  access to protected branches, handed out by a Switchyard credential helper instead of the
+  owner's keychain login.
+- Removing the owner's own git credentials from the agent's reach (credential helper outside the
+  sandbox, per-session helper with a branch-scoped token).
+- A pre-push hook installed by the owner outside the workspace (`core.hooksPath` set by Core, not
+  writable by the sandbox) that refuses protected branches. Not built.
