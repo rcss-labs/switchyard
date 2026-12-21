@@ -81,15 +81,24 @@ pub fn current_branch(cwd: &Path) -> Option<String> {
 /// the name lowercased and the subsection kept as written.
 pub type ConfigEntry = (String, String);
 
-fn parse_config(text: &str, out: &mut Vec<ConfigEntry>) -> Option<()> {
+/// Where a file came from decides how much of it can be trusted: the owner's own files
+/// (system, global, XDG) cannot be written by an agent, the repository's can.
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    dir: &'a Path,
+    /// The owner's file: includes are followed.
+    owner: bool,
+    depth: u32,
+}
+
+fn parse_config(text: &str, out: &mut Vec<ConfigEntry>, src: Source) -> Option<()> {
+    // a backslash at the end of a line continues it
+    let text = text.replace("\\\r\n", "").replace("\\\n", "");
     let mut section = String::new();
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
-        }
-        if line.ends_with('\\') {
-            return None;
         }
         if let Some(rest) = line.strip_prefix('[') {
             let close = rest.find(']')?;
@@ -106,7 +115,8 @@ fn parse_config(text: &str, out: &mut Vec<ConfigEntry>) -> Option<()> {
                     None => (header.to_ascii_lowercase(), None),
                 },
             };
-            if name == "include" || name == "includeif" {
+            if (name == "include" || name == "includeif") && !src.owner {
+                // the repository's own file must not pull in another one
                 return None;
             }
             section = match sub {
@@ -114,20 +124,55 @@ fn parse_config(text: &str, out: &mut Vec<ConfigEntry>) -> Option<()> {
                 None => name,
             };
             if !after.is_empty() && !after.starts_with('#') && !after.starts_with(';') {
-                // an entry on the header line
-                parse_entry(&section, after, out)?;
+                parse_entry(&section, after, out, src)?;
             }
             continue;
         }
         if section.is_empty() {
             return None;
         }
-        parse_entry(&section, line, out)?;
+        parse_entry(&section, line, out, src)?;
     }
     Some(())
 }
 
-fn parse_entry(section: &str, line: &str, out: &mut Vec<ConfigEntry>) -> Option<()> {
+/// Follows an include of the owner's file. A condition (`includeIf`) is not evaluated: the
+/// file counts as included, which can only add rules, never hide one.
+fn follow_include(path_value: &str, out: &mut Vec<ConfigEntry>, src: Source) -> Option<()> {
+    if src.depth >= 10 {
+        return None;
+    }
+    let path = match path_value.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
+        None => {
+            let p = PathBuf::from(path_value);
+            if p.is_absolute() {
+                p
+            } else {
+                src.dir.join(p)
+            }
+        }
+    };
+    match std::fs::metadata(&path) {
+        Ok(_) => {
+            let text = read_small(&path)?;
+            let dir = path.parent().unwrap_or(Path::new("/")).to_path_buf();
+            parse_config(
+                &text,
+                out,
+                Source {
+                    dir: &dir,
+                    owner: true,
+                    depth: src.depth + 1,
+                },
+            )
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(()),
+        Err(_) => None,
+    }
+}
+
+fn parse_entry(section: &str, line: &str, out: &mut Vec<ConfigEntry>, src: Source) -> Option<()> {
     let (key, value) = match line.split_once('=') {
         Some((k, v)) => (k.trim(), unquote(v.trim())?),
         None => (line.trim(), String::new()),
@@ -135,7 +180,11 @@ fn parse_entry(section: &str, line: &str, out: &mut Vec<ConfigEntry>) -> Option<
     if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return None;
     }
-    out.push((format!("{section}.{}", key.to_ascii_lowercase()), value));
+    let key = key.to_ascii_lowercase();
+    if src.owner && key == "path" && (section == "include" || section.starts_with("includeif.")) {
+        return follow_include(&value, out, src);
+    }
+    out.push((format!("{section}.{key}"), value));
     Some(())
 }
 
@@ -165,36 +214,76 @@ fn unquote(value: &str) -> Option<String> {
     Some(out.trim_end().to_string())
 }
 
-/// The effective configuration (system, global, repository, worktree), in order, so the last
-/// value of a key wins. `None` when anything cannot be read with certainty.
-pub fn git_config(cwd: &Path) -> Option<Vec<ConfigEntry>> {
+/// The effective configuration in order (the last value of a key wins), with a marker for
+/// where the repository's own, agent-writable files begin.
+pub struct GitConfig {
+    entries: Vec<ConfigEntry>,
+    local_from: usize,
+}
+
+impl std::ops::Deref for GitConfig {
+    type Target = [ConfigEntry];
+    fn deref(&self) -> &[ConfigEntry] {
+        &self.entries
+    }
+}
+
+impl GitConfig {
+    /// Entries from the repository's config files only. These can redirect pushes and an
+    /// agent could have written them; the owner's files cannot be.
+    pub fn local(&self) -> &[ConfigEntry] {
+        &self.entries[self.local_from..]
+    }
+}
+
+/// `None` when anything cannot be read with certainty.
+pub fn git_config(cwd: &Path) -> Option<GitConfig> {
     let dirs = find_git_dirs(cwd)?;
     // the same environment switches git itself honours (set by Core, never by the agent)
-    let mut files: Vec<PathBuf> = Vec::new();
+    let mut owner_files: Vec<PathBuf> = Vec::new();
     if std::env::var_os("GIT_CONFIG_NOSYSTEM").is_none() {
-        files.push(PathBuf::from("/etc/gitconfig"));
+        owner_files.push(PathBuf::from("/etc/gitconfig"));
     }
     if let Some(global) = std::env::var_os("GIT_CONFIG_GLOBAL") {
-        files.push(PathBuf::from(global));
+        owner_files.push(PathBuf::from(global));
     } else if let Some(home) = std::env::var_os("HOME") {
         let home = PathBuf::from(home);
-        files.push(home.join(".gitconfig"));
+        owner_files.push(home.join(".gitconfig"));
         match std::env::var_os("XDG_CONFIG_HOME") {
-            Some(x) if !x.is_empty() => files.push(PathBuf::from(x).join("git/config")),
-            _ => files.push(home.join(".config/git/config")),
+            Some(x) if !x.is_empty() => owner_files.push(PathBuf::from(x).join("git/config")),
+            _ => owner_files.push(home.join(".config/git/config")),
         }
     }
-    files.push(dirs.common_dir.join("config"));
-    files.push(dirs.git_dir.join("config.worktree"));
+    let local_files = [
+        dirs.common_dir.join("config"),
+        dirs.git_dir.join("config.worktree"),
+    ];
     let mut entries = Vec::new();
-    for file in files {
-        match std::fs::metadata(&file) {
-            Ok(_) => parse_config(&read_small(&file)?, &mut entries)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return None,
+    let mut local_from = 0;
+    for (owner, files) in [(true, &owner_files[..]), (false, &local_files[..])] {
+        if !owner {
+            local_from = entries.len();
+        }
+        for file in files {
+            match std::fs::metadata(file) {
+                Ok(_) => {
+                    let dir = file.parent().unwrap_or(Path::new("/"));
+                    let src = Source {
+                        dir,
+                        owner,
+                        depth: 0,
+                    };
+                    parse_config(&read_small(file)?, &mut entries, src)?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
         }
     }
-    Some(entries)
+    Some(GitConfig {
+        entries,
+        local_from,
+    })
 }
 
 /// The last value of a key.

@@ -267,6 +267,18 @@ pub fn also_lines(also: &[GatedPart]) -> Vec<String> {
         .collect()
 }
 
+/// What the sandbox cannot cover, one short sentence each, as Core reports it (`known_gaps`).
+/// Blank entries and repeats are dropped so the note is hidden when there is nothing to say.
+pub fn known_gaps_lines(gaps: &[String]) -> Vec<String> {
+    let mut lines: Vec<String> = vec![];
+    for gap in gaps.iter().map(|g| g.trim()).filter(|g| !g.is_empty()) {
+        if !lines.iter().any(|l| l == gap) {
+            lines.push(gap.to_string());
+        }
+    }
+    lines
+}
+
 pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
     let mut pending = state.pending_for(&session.id);
     if let Some(first) = pending.next() {
@@ -453,6 +465,20 @@ mod tests {
             .unwrap();
         let banner = banner_for(&state.agents[&waiting], &state).unwrap();
         assert!(matches!(banner, Banner::Approval { .. }));
+    }
+
+    #[test]
+    fn known_gaps_drop_blanks_and_repeats_so_an_empty_list_hides_the_note() {
+        assert!(known_gaps_lines(&[]).is_empty());
+        let gaps = vec![
+            " ".to_string(),
+            "Outbound traffic is not filtered.".to_string(),
+            "Outbound traffic is not filtered.".to_string(),
+        ];
+        assert_eq!(
+            known_gaps_lines(&gaps),
+            vec!["Outbound traffic is not filtered.".to_string()]
+        );
     }
 
     #[test]

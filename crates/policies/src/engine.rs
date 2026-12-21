@@ -28,6 +28,17 @@ pub(crate) struct Engine<'a> {
     pub cwd_unknown: bool,
     /// Something earlier in the same script may have changed the checked-out branch.
     pub head_unknown: bool,
+    /// The command being classified runs with environment variables set for it (a prefix
+    /// assignment or `env X=1`), including those of an enclosing command.
+    pub env_now: bool,
+    /// Something earlier in the script set, exported or unset a variable that later commands
+    /// (git among them) may read.
+    pub env_sticky: bool,
+    /// Where the latest `cd` went, for the command that follows it on `&&` (it only runs if
+    /// the `cd` worked, so it runs there and nowhere else).
+    pub last_cd: Option<Vec<PathBuf>>,
+    /// The command being classified is part of a pure `&&` chain.
+    pub cur_and_only: bool,
     /// Branch names an earlier `checkout`/`switch` in the same script may have moved HEAD to.
     pub head_hints: Vec<String>,
     /// A virtualenv inside the workspace was activated earlier in the same script.
@@ -123,6 +134,10 @@ impl<'a> Engine<'a> {
             cwds: vec![cwd],
             cwd_unknown: false,
             head_unknown: false,
+            env_now: false,
+            env_sticky: false,
+            last_cd: None,
+            cur_and_only: false,
             head_hints: Vec::new(),
             venv_active: false,
             items: Vec::new(),
@@ -483,17 +498,27 @@ impl<'a> Engine<'a> {
             self.branch_write(branch.as_deref(), &detail);
             return;
         }
-        if has_any(&[
-            "comment", "comments", "reply", "post", "send", "message", "respond",
-        ]) && !has_any(&["get", "list", "read", "search"])
-        {
+        // a tool that sends or changes something is never a lookup, whatever else its name says
+        // ("search_send" sends). Only an exact entry in the profile lets such a tool through.
+        const CHANGES: &[&str] = &[
+            "send", "post", "reply", "respond", "forward", "publish", "share", "invite", "upload",
+            "write", "create", "update", "edit", "set", "add", "put", "modify", "append", "insert",
+            "patch", "rename", "move", "copy", "import", "submit", "approve", "assign", "label",
+            "unlabel", "star", "unstar", "follow", "mark", "trash", "restore", "run", "execute",
+            "exec", "invoke", "call", "start", "stop", "enable", "install", "deploy", "trigger",
+            "schedule", "cancel", "book", "pay", "navigate", "click", "type", "fill", "press",
+            "download",
+        ];
+        let writes_messages = has_any(&["comment", "comments", "message", "messages"])
+            && !has_any(&["get", "list", "read", "search", "find", "fetch", "count"]);
+        if has_any(CHANGES) || writes_messages {
             if cleared == McpClearance::Tool {
                 self.allow(Capability::WriteBackComments, &detail);
             } else {
-                // clearing a whole server does not clear sending messages through it
+                // clearing a whole server does not clear sending or changing things through it
                 self.push(
                     Capability::WriteBackComments,
-                    &format!("MCP tool writes messages: {detail}"),
+                    &format!("MCP tool sends or changes something: {detail}"),
                     Floor::Ask,
                 );
             }
@@ -676,6 +701,37 @@ impl<'a> Engine<'a> {
     }
 
     fn classify_cmd(&mut self, cmd: &Cmd, parsed: &Parsed) {
+        let outer_env = self.env_now;
+        let prior_cd = self.last_cd.take();
+        let before = self.cwds.clone();
+        let outer_and_only = self.cur_and_only;
+        self.cur_and_only = cmd.and_only;
+        let narrowed = match (cmd.after_and && cmd.and_only, prior_cd) {
+            (true, Some(targets)) if !self.cwd_unknown => {
+                self.cwds = targets;
+                true
+            }
+            _ => false,
+        };
+        self.classify_cmd_inner(cmd, parsed);
+        if narrowed {
+            // later commands may run in the old directories or the new ones
+            let mut union = before;
+            for dir in std::mem::take(&mut self.cwds) {
+                if !union.contains(&dir) {
+                    union.push(dir);
+                }
+            }
+            self.cwds = union;
+        }
+        self.env_now = outer_env;
+        self.cur_and_only = outer_and_only;
+    }
+
+    fn classify_cmd_inner(&mut self, cmd: &Cmd, parsed: &Parsed) {
+        if cmd.words.is_empty() && !cmd.assigns.is_empty() {
+            self.env_sticky = true;
+        }
         for (name, value) in &cmd.assigns {
             self.check_env_name(name, value.text.as_str());
         }
@@ -691,7 +747,9 @@ impl<'a> Engine<'a> {
             // an assignment the parser could not resolve still counts as an environment change
             self.check_env_name(&var, value.text.as_str());
         }
-        if !name.is_literal() || name.text.is_empty() {
+        // `[` is the test command; the parser reads its bracket as the start of a glob
+        let is_test_bracket = name.text == "[";
+        if (!name.is_literal() && !is_test_bracket) || name.text.is_empty() {
             self.ask(
                 Capability::LocalCommands,
                 &format!(
@@ -740,6 +798,7 @@ impl<'a> Engine<'a> {
 
     /// Environment variables that undo the agent's scoping or hijack execution.
     pub fn check_env_name(&mut self, name: &str, value: &str) {
+        self.env_now = true;
         let upper = name.to_ascii_uppercase();
         const AWS_SCOPE: &[&str] = &[
             "AWS_PROFILE",
@@ -816,6 +875,9 @@ impl<'a> Engine<'a> {
             Some(w) if w.is_literal() && !w.text.is_empty() && w.text != "-" => {
                 match self.resolve_text(&w.text) {
                     Some(resolved) => {
+                        if self.cur_and_only {
+                            self.last_cd = Some(resolved.clone());
+                        }
                         for p in resolved {
                             if !self.cwds.contains(&p) {
                                 self.cwds.push(p);

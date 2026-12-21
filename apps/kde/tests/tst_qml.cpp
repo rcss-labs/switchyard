@@ -289,6 +289,23 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void knownGapsShowOnTheInfoTabOnlyWhenThereAreSome()
+    {
+        Harness s(false); // seeded below so the gap is there from the first list
+        s.daemon.seedDemo();
+        s.daemon.sessions["s2"].knownGaps = {"The sandbox cannot limit network access on this host."};
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s1", "info");
+        s.settle(500);
+        QVERIFY(s.itemNamed("infoKnownGaps"));
+        QVERIFY(!s.itemNamed("infoKnownGaps")->isVisible());
+        s.controller.openAgent("s2", "info");
+        s.settle(500);
+        QVERIFY(s.itemNamed("infoKnownGaps")->isVisible());
+        s.shot("09d-agent-info-known-gaps");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void anOldCoreShowsThatSkillsAreNotSupported()
     {
         Harness s;
@@ -433,7 +450,7 @@ private slots:
 
 int main(int argc, char **argv)
 {
-    qputenv("QT_QUICK_BACKEND", "software");
+    if (!qEnvironmentVariableIsSet("QT_QUICK_BACKEND")) qputenv("QT_QUICK_BACKEND", "software");
     // SY_COLOR_SCHEME=light|dark: apply the real Breeze colour scheme and icon theme the way a Plasma session
     // would, so screenshots show what users see. The offscreen platform ships neither.
     QTemporaryDir config;

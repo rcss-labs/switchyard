@@ -9,9 +9,14 @@ rust-version.workspace = true
 [lib]
 name = "app_core"
 
+[features]
+# Fake Core and sample data, for tests and screenshots. Off in release builds.
+testing = []
+
 [[bin]]
 name = "switchyard-fake-core"
 path = "src/bin/fake_core.rs"
+required-features = ["testing"]
 
 [dependencies]
 serde.workspace = true
@@ -21,4 +26,5 @@ thiserror.workspace = true
 switchyard-proto.workspace = true
 
 [dev-dependencies]
+switchyard-app-core = { path = ".", features = ["testing"] }
 tempfile = "3"

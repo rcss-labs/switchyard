@@ -10,6 +10,8 @@ pub mod forms;
 pub mod markdown;
 pub mod secret;
 pub mod state;
+/// Fake Core and sample data. Only for tests and screenshots; the shipped binary builds without it.
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod viewmodel;
 pub mod viewstate;

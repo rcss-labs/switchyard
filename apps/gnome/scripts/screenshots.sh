@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Takes Xvfb screenshots of every screen, in light and dark, against the fake Core.
 # Runs inside the toolchain image after `cargo build`:
+#   cargo build --workspace --features switchyard-app-core/testing   (the fake Core is behind a feature)
 #   scripts/dev-run.sh ./scripts/screenshots.sh OUTDIR
 set -euo pipefail
 
@@ -59,6 +60,7 @@ for scheme in ${SCHEMES:-light dark}; do
     shot agent-approvals "$scheme" "agent:ag-docdb:approvals"
     shot agent-rules "$scheme" "agent:ag-docdb:rules"
     shot agent-info "$scheme" "agent:ag-docdb:info" --unpriced gpt-9-codex
+    shot agent-info-bottom "$scheme" "agent:ag-docdb:info:bottom"
     shot agent-scratch "$scheme" "agent:ag-scratch:terminal"
     shot extensions "$scheme" "extensions:plugin:github-tools"
     shot extensions-skill "$scheme" "extensions:skill:code-review:review"

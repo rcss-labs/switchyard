@@ -106,14 +106,10 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     let warning = label("The agent edits this folder directly. There is no worktree to discard.");
     warning.set_wrap(true);
     warning.add_css_class("warning");
-    warning.set_margin_start(12);
-    warning.set_margin_end(12);
     let scratch_hint = dim_label(
         "A new folder under the scratch root, with git initialised so the Diff tab works.",
     );
     scratch_hint.set_wrap(true);
-    scratch_hint.set_margin_start(12);
-    scratch_hint.set_margin_end(12);
     basics.add(&repo);
     if let Some(picker) = &picker {
         basics.add(picker);
@@ -154,6 +150,9 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     plan_first.set_active(defaults.plan_first);
     prompt_group.add(&plan_first);
     content.append(&prompt_group);
+    // Filled from the create flow's `known_gaps` once Core sends them; hidden while empty.
+    let gaps_note = KnownGapsNote::new();
+    content.append(&gaps_note.root);
 
     let update_visibility = {
         let (workspace, repo, picker, branch, folder, warning, scratch_hint) = (

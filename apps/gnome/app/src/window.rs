@@ -345,6 +345,13 @@ impl MainWindow {
                 let id = parts.next().unwrap_or_default().to_string();
                 let tab = parts.next().and_then(Tab::from_name);
                 self.select(Selection::Agent(id), tab);
+                if parts.next() == Some("bottom") {
+                    let agent = self.agent.clone();
+                    gtk::glib::timeout_add_local_once(
+                        std::time::Duration::from_secs(3),
+                        move || agent.scroll_info_to_end(),
+                    );
+                }
             }
             Some("extensions") => {
                 self.select(Selection::Extensions, None);

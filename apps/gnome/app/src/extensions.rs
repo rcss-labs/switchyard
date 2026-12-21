@@ -597,8 +597,6 @@ impl ExtensionsView {
 
 pub fn install_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    content.set_margin_start(12);
-    content.set_margin_end(12);
     let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let cli = gtk::DropDown::from_strings(&["All CLIs", "Claude Code", "Codex"]);
     let query = gtk::SearchEntry::new();
@@ -610,7 +608,7 @@ pub fn install_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
     let results = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&results);
     let dialog = form_dialog("Install a plugin", "Done", &content, 560, 560);
-    dialog.primary.remove_css_class("suggested-action");
+    dialog.cancel.set_visible(false);
     let dlg = dialog.dialog.clone();
     dialog.primary.connect_clicked(move |_| {
         dlg.close();
@@ -658,7 +656,19 @@ pub fn install_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
                 for p in list {
                     let row = adw::ActionRow::new();
                     row.set_title(&escape(&p.name));
-                    row.set_subtitle(&escape(&format!("{} - {} - {}", agent_kind_label(p.agent), p.marketplace, p.description)));
+                    let mut subtitle = format!("{} - {} - {}", agent_kind_label(p.agent), p.marketplace, p.description);
+                    // The warning is shown before the click, not only in the confirmation.
+                    if !p.installed {
+                        if let Some(warning) = install_warning(p.runs_code.as_deref()) {
+                            subtitle.push('\n');
+                            subtitle.push_str(&warning);
+                            let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+                            icon.set_tooltip_text(Some("Runs code outside the agent's sandbox"));
+                            row.add_prefix(&icon);
+                        }
+                    }
+                    row.set_subtitle(&escape(&subtitle));
+                    row.set_subtitle_lines(0);
                     if p.installed {
                         row.add_suffix(&dim_label("Installed"));
                     } else {
@@ -718,8 +728,6 @@ pub fn install_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
 
 fn marketplace_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.set_margin_start(12);
-    content.set_margin_end(12);
     let state = ctx.controller.snapshot();
     let list = group(
         "Marketplaces",
@@ -739,10 +747,7 @@ fn marketplace_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
             agent_kind_label(m.agent),
             m.source
         )));
-        let remove = gtk::Button::from_icon_name("user-trash-symbolic");
-        remove.add_css_class("flat");
-        remove.set_valign(gtk::Align::Center);
-        remove.set_tooltip_text(Some("Remove this marketplace"));
+        let remove = icon_button("user-trash-symbolic", "Remove this marketplace");
         let (ctx, m, slot) = (ctx.clone(), m.clone(), dialog_slot.clone());
         remove.connect_clicked(move |_| {
             let (ctx2, slot) = (ctx.clone(), slot.clone());

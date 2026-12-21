@@ -144,6 +144,7 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.createdAt = parseTime(o.value("created_at"));
     s.endedAt = parseTime(o.value("ended_at"));
     s.usage = TokenUsage::fromJson(o.value("usage").toObject());
+    for (const auto &g : o.value("known_gaps").toArray()) if (g.isString() && !g.toString().trimmed().isEmpty()) s.knownGaps << g.toString();
     return s;
 }
 QJsonObject Session::toJson() const
@@ -161,6 +162,7 @@ QJsonObject Session::toJson() const
     if (waitingReason) o.insert("waiting_reason", toWire(*waitingReason));
     putTime(o, "created_at", createdAt);
     putTime(o, "ended_at", endedAt);
+    if (!knownGaps.isEmpty()) o.insert("known_gaps", QJsonArray::fromStringList(knownGaps));
     return o;
 }
 

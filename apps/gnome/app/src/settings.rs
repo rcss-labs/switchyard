@@ -761,10 +761,7 @@ impl SettingsView {
             edit.set_valign(gtk::Align::Center);
             let (ctx, root, b) = (self.ctx.clone(), self.root.clone(), binding.clone());
             edit.connect_clicked(move |_| binding_dialog(&ctx, &root, Some(&b)));
-            let remove = gtk::Button::from_icon_name("user-trash-symbolic");
-            remove.add_css_class("flat");
-            remove.set_valign(gtk::Align::Center);
-            remove.set_tooltip_text(Some("Delete this binding"));
+            let remove = icon_button("user-trash-symbolic", "Delete this binding");
             let (ctx, name) = (self.ctx.clone(), binding.name.clone());
             remove.connect_clicked(move |_| {
                 let ctx2 = ctx.clone();
@@ -824,10 +821,7 @@ impl SettingsView {
             };
             row.add_suffix(&chip(host_status_label(host.status), css));
             if host.name != LOCAL_HOST {
-                let remove = gtk::Button::from_icon_name("user-trash-symbolic");
-                remove.add_css_class("flat");
-                remove.set_valign(gtk::Align::Center);
-                remove.set_tooltip_text(Some("Remove this host"));
+                let remove = icon_button("user-trash-symbolic", "Remove this host");
                 let (ctx, name) = (self.ctx.clone(), host.name.clone());
                 remove.connect_clicked(move |_| {
                     let ctx2 = ctx.clone();
