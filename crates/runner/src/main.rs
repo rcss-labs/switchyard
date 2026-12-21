@@ -1,5 +1,7 @@
 use std::sync::Arc;
-use switchyard_runner::server::{default_dir, NotIntegrated, Runner, RunnerConfig};
+use switchyard_runner::ops::{LocalBackend, OpExecutor};
+use switchyard_runner::server::{default_dir, Runner, RunnerConfig};
+use switchyard_workspace::tmux::Tmux;
 use tokio::sync::watch;
 
 const USAGE: &str = "switchyard-runner: remote execution component for Switchyard Core
@@ -12,8 +14,21 @@ Usage:
 Sockets live in $SWITCHYARD_RUNNER_DIR, else $XDG_RUNTIME_DIR/switchyard-runner.
 Agents on this host reach Core through agent.sock; set SWITCHYARD_SOCKET to it.";
 
+fn main() {
+    // Invoked through a symlink named `yard`: behave as the CLI (hooks and credential
+    // helpers on a remote host).
+    let invoked_as_yard = std::env::args_os()
+        .next()
+        .and_then(|a| std::path::Path::new(&a).file_name().map(|n| n == "yard"))
+        .unwrap_or(false);
+    if invoked_as_yard {
+        yard::cli_main();
+    }
+    run();
+}
+
 #[tokio::main]
-async fn main() {
+async fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -45,7 +60,21 @@ async fn main() {
 
 async fn serve() -> i32 {
     let config = RunnerConfig::in_dir(&default_dir());
-    let runner = match Runner::bind(config, Arc::new(NotIntegrated)) {
+    let server_name =
+        std::env::var("SWITCHYARD_TMUX_SERVER").unwrap_or_else(|_| "switchyard".into());
+    let mut tmux = Tmux::new(server_name);
+    if let Some(path) = switchyard_runner::tools::locate("tmux") {
+        tmux = tmux.with_binary(path.to_string_lossy());
+    }
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    let yard = home.join(".local/bin/yard");
+    let backend = LocalBackend::new(tmux, home)
+        .with_agent_socket(config.agent_socket.clone())
+        .with_yard(yard);
+    let executor = Arc::new(OpExecutor(Arc::new(backend)));
+    let runner = match Runner::bind(config, executor) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("switchyard-runner: {e}");

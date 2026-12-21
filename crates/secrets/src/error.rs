@@ -18,6 +18,9 @@ pub enum SecretsError {
     Parse(&'static str),
     #[error("unsupported: {0}")]
     Unsupported(String),
+    /// The secret store is locked, not running or unreachable (as opposed to "no such entry").
+    #[error("secret store `{store}` unavailable{detail}")]
+    StoreUnavailable { store: &'static str, detail: String },
     #[error("not configured: {0}")]
     NotConfigured(String),
     #[error("secret not found")]

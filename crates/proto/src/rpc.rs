@@ -94,6 +94,8 @@ pub enum Event {
         unseen: u32,
     },
     HostChanged(Host),
+    /// Skills, plugins or marketplaces changed; clients re-list.
+    ExtensionsChanged {},
     /// Something to show as a native notification.
     Notice {
         kind: NoticeKind,
@@ -157,9 +159,21 @@ pub mod method {
     pub const HOSTS_REMOVE: &str = "hosts.remove";
     pub const REPOS_LIST: &str = "repos.list";
     pub const REPOS_SAVE: &str = "repos.save";
+    pub const EXTENSIONS_LIST: &str = "extensions.list";
+    pub const EXTENSIONS_GET: &str = "extensions.get";
+    pub const EXTENSIONS_SET_ENABLED: &str = "extensions.set_enabled";
+    pub const EXTENSIONS_AVAILABLE: &str = "extensions.available";
+    pub const EXTENSIONS_INSTALL: &str = "extensions.install";
+    pub const EXTENSIONS_UPDATE: &str = "extensions.update";
+    pub const EXTENSIONS_REMOVE: &str = "extensions.remove";
+    pub const MARKETPLACES_LIST: &str = "marketplaces.list";
+    pub const MARKETPLACES_ADD: &str = "marketplaces.add";
+    pub const MARKETPLACES_REMOVE: &str = "marketplaces.remove";
     pub const NOTES_LIST: &str = "notes.list";
     pub const NOTES_EXPORT: &str = "notes.export";
     pub const USAGE_SUMMARY: &str = "usage.summary";
+    pub const CONNECTORS_LIST: &str = "connectors.list";
+    pub const CONNECTORS_SET_TOKEN: &str = "connectors.set_token";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -245,6 +259,19 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn older_payloads_without_the_new_fields_still_parse() {
+        let usage: TokenUsage = serde_json::from_value(json!({
+            "input_tokens": 1, "output_tokens": 2, "cache_read_tokens": 3,
+            "cache_write_tokens": 4, "estimated_cost_usd": 0.5
+        }))
+        .unwrap();
+        assert!(usage.unpriced_models.is_empty());
+        let summary: UsageSummary =
+            serde_json::from_value(json!({"total": usage, "by_session": {}})).unwrap();
+        assert!(summary.unpriced_models.is_empty());
+    }
+
+    #[test]
     fn create_session_accepts_the_minimal_scratch_request() {
         let parsed: CreateSession =
             serde_json::from_value(json!({"workspace": {"kind": "scratch"}})).unwrap();
@@ -261,6 +288,12 @@ mod tests {
             serde_json::from_value::<BTreeMap<Capability, RuleMode>>(encoded).unwrap(),
             rules
         );
+    }
+
+    #[test]
+    fn tamper_capability_uses_its_wire_name() {
+        let encoded = serde_json::to_value(Capability::TamperWithGuardrails).unwrap();
+        assert_eq!(encoded, json!("tamper_with_guardrails"));
     }
 
     #[test]

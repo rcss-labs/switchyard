@@ -1362,6 +1362,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchyard-extensions"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "switchyard-proto",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "switchyard-intake"
 version = "0.1.0"
 dependencies = [
@@ -1404,6 +1415,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "chrono",
  "libc",
  "serde",
  "serde_json",
@@ -1414,6 +1426,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "yard",
 ]
 
 [[package]]

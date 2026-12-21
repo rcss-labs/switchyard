@@ -1,0 +1,67 @@
+import SwiftUI
+import SwitchyardKit
+
+struct MenuBarLabel: View {
+    @Environment(AppStore.self) private var store
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: store.waitingCount > 0 ? "tray.full.fill" : "tray")
+            if store.waitingCount > 0 { Text("\(store.waitingCount)") }
+        }
+    }
+}
+
+/// Menu bar popover: how many agents wait on me, and pending approvals with Allow and Deny.
+struct MenuBarView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Waiting on me").font(.headline)
+                Spacer()
+                CountBadge(count: store.waitingCount, highlighted: store.waitingCount > 0)
+            }
+            if case .disconnected = store.connection {
+                Label("Core is offline. Counts are from the last connection.", systemImage: "bolt.slash.fill").font(.callout).foregroundStyle(.red)
+            }
+            let pending = store.pendingApprovals
+            if pending.isEmpty && store.waitingCount == 0 {
+                Text("Nothing is waiting.").foregroundStyle(.secondary)
+            }
+            ForEach(pending) { approval in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(store.session(approval.sessionId)?.name ?? approval.sessionId).font(.callout.weight(.semibold)).lineLimit(1)
+                    Text("\(approval.capability.label): \(approval.detail)").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    HStack {
+                        Button("Allow once") { Task { await store.decide(approvalId: approval.id, decision: .once) } }.buttonStyle(SignalButtonStyle(compact: true))
+                        Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }
+                        Spacer()
+                        Button("Open") { show(approval.sessionId, .approvals) }.buttonStyle(.link)
+                    }.controlSize(.small)
+                }
+                Divider()
+            }
+            ForEach(store.sessions.filter { $0.state == .waitingOnMe && store.pendingApprovals(for: $0.id).isEmpty }) { s in
+                Button { show(s.id, s.waitingReason == .planReady ? .plan : .terminal) } label: {
+                    HStack { Text(s.name).lineLimit(1); Spacer(); Text(s.waitingReason?.label ?? "").foregroundStyle(.secondary) }
+                }.buttonStyle(.plain)
+            }
+            Divider()
+            HStack {
+                Button("Open Switchyard") { NSApp.activate(); openWindow(id: "main") }
+                Spacer()
+                Button("Quit") { NSApp.terminate(nil) }
+            }
+        }
+        .padding(12)
+        .frame(width: 340)
+    }
+
+    private func show(_ id: String, _ tab: AgentTab) {
+        store.open(agent: id, tab: tab)
+        NSApp.activate()
+        openWindow(id: "main")
+    }
+}

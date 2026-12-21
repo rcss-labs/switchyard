@@ -23,6 +23,7 @@ Environment:
   NOTARY_PROFILE           notarytool keychain profile; needs both identities
   SWITCHYARD_APP           Use this prebuilt Switchyard.app
   SWITCHYARD_BIN_SOURCE    Use yard and switchyard-core from this directory
+  SWITCHYARD_RUNNER_SOURCE Use prebuilt Linux Runner binaries from this directory
 
 Without both identities, other Macs show a Gatekeeper warning on opening it.
 
@@ -86,6 +87,13 @@ ditto "$app_source" "$app"
 mkdir -p "$app/Contents/Helpers" "$app/Contents/Resources/Licenses"
 install -m 0755 "$bin_source/yard" "$bin_source/switchyard-core" "$tmux_dir/tmux" "$app/Contents/Helpers/"
 install -m 0644 "$tmux_dir/tmux-LICENSE" "$tmux_dir/libevent-LICENSE" "$app/Contents/Resources/Licenses/"
+runner_dir="${SWITCHYARD_RUNNER_SOURCE:-}"
+if [[ -z $runner_dir ]]; then
+    runner_dir="$repo_root/target/runner"
+    "$script_dir/../build-runner.sh" "$runner_dir"
+fi
+mkdir -p "$app/Contents/Resources/runner"
+install -m 0755 "$runner_dir"/switchyard-runner-linux-{amd64,arm64} "$app/Contents/Resources/runner/"
 install -m 0755 "$script_dir/uninstall.sh" "$app/Contents/Resources/uninstall.sh"
 install -m 0644 "$script_dir/pkg/com.rcsslabs.switchyard.core.plist" "$root/Library/LaunchAgents/"
 

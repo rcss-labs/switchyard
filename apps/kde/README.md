@@ -1,0 +1,85 @@
+# Switchyard for KDE (`apps/kde`)
+
+Native Qt 6 / QML / Kirigami client of Switchyard Core for Kubuntu. It holds no state of its own: it talks
+JSON-RPC to the Core socket (`docs/api.md`), mirrors `crates/proto` by hand (`src/client/wire.*`) and embeds
+each agent's live terminal with the Konsole KPart. UI text says "agent", never "session".
+
+## Terminal approach (the spike) and why
+
+The Konsole KPart is a `QWidget`; it cannot be a QML item. The options were:
+
+| Option | Verdict |
+|---|---|
+| qmltermwidget for Qt 6 | Rejected. A QML-native terminal, but not packaged for Qt 6 in Ubuntu 26.04, and it is a different emulator from the user's Konsole (profiles, fonts, colours, key bindings). |
+| Pure QML app, terminal as a separate window | Rejected. Violates "the terminal takes most of the window". |
+| **QWidget shell: one `QQuickWidget` for all chrome, and a `QStackedWidget` of Konsole KPart widgets placed over a QML placeholder** | **Chosen.** Works on Qt 6.10 / KF6 6.24 / Konsole 25.12, which are the Ubuntu 26.04 packages. |
+
+How it works: the whole Kirigami UI is one `QQuickWidget` (`Kirigami.ApplicationItem`). The agent page contains a
+`TerminalSlot` (a paint-nothing `QQuickItem`) that reports its window rectangle. `MainWindow` moves `TerminalHost`
+(a sibling widget above the `QQuickWidget`) to exactly that rectangle. `TerminalHost` keeps **one Konsole part per
+agent** and only switches the visible page, so switching agents never kills or restarts a terminal. The part runs
+the argv from `sessions.attach_command` (`yard attach ...`, so the agent itself lives in tmux and survives the app).
+
+Consequences, all handled:
+- A widget draws above QML, so while any dialog is open (`Brand.overlayCount`) or another tab is showing, the
+  widget is hidden, not closed.
+- Konsole deletes its part when the program exits; `TerminalHost` holds a `QPointer`, notices, and the UI shows a
+  one-row "terminal ended, Reattach" bar.
+- `kde_terminal_interface.h` ships with `libkf6parts-dev`; the part is loaded with `KParts::PartLoader`.
+- If `konsole-kpart` is missing the Terminal tab says so (a real error state), nothing crashes.
+
+Tests that prove it: `tst_terminal` (programs run inside the part, switching keeps the same pids) and `tst_qml`
+(terminal occupies more than 70% of window height and 75% of its width; two agents attach once each).
+
+## Layout
+
+Sidebar (New agent, search, Inbox, agents grouped Waiting on me / Running / Review / Done, Hosts, Settings, Core
+status) and a focus pane. The agent page is: one header row, at most one banner row (approval, plan ready,
+question, credentials, failed, preparing, review), one row of tabs plus branch and source, then the terminal.
+Failed agents are grouped under Running so they stay visible. Primary buttons are Signal Orange with Carbon
+Black text (`PrimaryButton.qml`); orange is never used with white text.
+
+All screens of design 12.4 exist and are wired: Inbox, Send-to-agent sheet, New-agent sheet (repo, existing
+folder, scratch), Agent (all seven tabs), approvals (banner, tab, tray menu, notification actions), Settings
+(General, Sources, Agents, Policies, Credentials, Hosts, Finish defaults, Obsidian export). Each screen has
+disconnected, empty and error states. When Core is unreachable the app offers "Start Switchyard Core"
+(`systemctl --user start switchyard-core.service`, argv, no shell) and shows the error output if it fails.
+
+Admin methods ask KWallet to unlock first (`KWalletAuthenticator`), then call `admin.unlock`, cache the token
+until it expires and retry once on -32002. Connector tokens (`connectors.set_token`) go through a masked,
+write-only field that is cleared on send and never read back or logged. Older Cores without `connectors.*` are
+handled (feature shown as unsupported, no error).
+
+## Build and test (container only; the Mac has no Qt)
+
+```sh
+docker build -f apps/kde/Dockerfile.build -t switchyard-kde-build --target toolchain .
+apps/kde/scripts/in-container.sh ./scripts/container-test.sh          # build + all tests, offscreen
+SY_SCREENSHOT_DIR=/src/apps/kde/screenshots apps/kde/scripts/in-container.sh ./scripts/container-test.sh
+apps/kde/scripts/in-container.sh ./scripts/check-install.sh           # install contract for packaging/linux
+docker build -f apps/kde/Dockerfile.build --target verify .           # one-shot build + tests
+```
+
+The image is pinned to `ubuntu:26.04` (digest too). The build tree lives in the named volume
+`switchyard-kde-build-cache`, because Docker on macOS bind-mounts a case-insensitive filesystem where the QML
+module directory `Switchyard` collides with the `switchyard` executable.
+
+Tests: `tst_wire` (serde-shaped JSON), `tst_client` (socket client vs a fake server), `tst_models`,
+`tst_controller` (controller vs a stateful fake Core, `src/testing/fakedaemon.*`), `tst_terminal`,
+`tst_qml` (compiles every QML file, tours every screen and tab, and fails on any QML warning).
+`build/bin/switchyard-fake-core <socket>` serves demo data so the app can be tried without the Rust daemon:
+`switchyard --socket <socket>`.
+
+## Packaging contract
+
+`cmake -S apps/kde -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF` then
+`DESTDIR=... cmake --install build` installs `/usr/bin/switchyard`, the desktop file
+`com.rcsslabs.switchyard.desktop`, the scalable icon, `switchyard.notifyrc` (DesktopEntry matches the desktop id)
+and AppStream metainfo. `runtime-depends.txt` lists the runtime packages `dpkg-shlibdeps` cannot discover.
+Both this app (`switchyard-kde`) and the GNOME app own `/usr/bin/switchyard`; install one.
+
+## Not verified on a real desktop
+
+Konsole colours/profile, KWallet prompt, KStatusNotifierItem and KNotification rendering on Plasma, Wayland
+behaviour, icon theme rendering (the container has no icon theme, so chip icons are blank in screenshots) and the
+real Core are untested here.

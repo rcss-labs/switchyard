@@ -1,0 +1,138 @@
+import AppKit
+import Observation
+import SwiftTerm
+import SwiftUI
+import SwitchyardKit
+
+/// One live terminal per agent, running `yard attach <id>`. The view and its process are owned
+/// by the registry, not by SwiftUI, so switching agents or tabs never restarts a terminal.
+@MainActor @Observable
+final class AgentTerminal: NSObject, LocalProcessTerminalViewDelegate {
+    let agentId: String
+    let view: LocalProcessTerminalView
+    private(set) var exitCode: Int32?
+    private(set) var exited = false
+    private(set) var failure: String?
+
+    init(agentId: String) {
+        self.agentId = agentId
+        view = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        super.init()
+        view.processDelegate = self
+        view.nativeBackgroundColor = Brand.nsCarbon
+        view.nativeForegroundColor = Brand.nsOffWhite
+        view.caretColor = Brand.nsOrange
+        view.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        view.setAccessibilityLabel("Agent terminal")
+        launch()
+    }
+
+    func launch() {
+        exited = false; exitCode = nil; failure = nil
+        guard let yard = YardLocator.locate() else {
+            failure = "The yard command was not found in the app bundle or on PATH."
+            return
+        }
+        var environment = ProcessInfo.processInfo.environment
+        environment["TERM"] = "xterm-256color"
+        environment["COLORTERM"] = "truecolor"
+        environment["SWITCHYARD_SOCKET"] = CoreClient.defaultSocketPath()
+        view.startProcess(executable: yard, args: ["attach", agentId],
+                          environment: environment.map { "\($0.key)=\($0.value)" }, execName: "yard")
+    }
+
+    func terminate() { if !exited && failure == nil { view.terminate() } }
+
+    nonisolated func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
+    nonisolated func setTerminalTitle(source: LocalProcessTerminalView, title: String) {}
+    nonisolated func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    nonisolated func processTerminated(source: TerminalView, exitCode: Int32?) {
+        Task { @MainActor in
+            self.exitCode = exitCode
+            self.exited = true
+        }
+    }
+    nonisolated func processFailedToStart(source: TerminalView, error: LocalProcessError) {
+        Task { @MainActor in
+            self.failure = "Could not start yard: \(error)"
+        }
+    }
+}
+
+@MainActor
+final class TerminalRegistry {
+    private var terminals: [String: AgentTerminal] = [:]
+
+    func terminal(for id: String) -> AgentTerminal {
+        if let t = terminals[id] { return t }
+        let t = AgentTerminal(agentId: id)
+        terminals[id] = t
+        return t
+    }
+
+    /// Ends the attach client of agents that no longer exist. The agents themselves live in tmux.
+    func prune(keeping ids: Set<String>) {
+        for (id, t) in terminals where !ids.contains(id) {
+            t.terminate()
+            terminals[id] = nil
+        }
+    }
+}
+
+/// Hosts an already-running terminal view. Updating swaps which terminal is shown; the previous
+/// one is only detached, never closed.
+struct TerminalHost: NSViewRepresentable {
+    let terminal: AgentTerminal
+    let focus: Bool
+
+    func makeNSView(context: Context) -> NSView {
+        let container = NSView()
+        container.wantsLayer = true
+        container.layer?.backgroundColor = Brand.nsCarbon.cgColor
+        return container
+    }
+
+    func updateNSView(_ container: NSView, context: Context) {
+        let view = terminal.view
+        if view.superview !== container {
+            container.subviews.forEach { $0.removeFromSuperview() }
+            view.frame = container.bounds
+            view.autoresizingMask = [.width, .height]
+            container.addSubview(view)
+        }
+        if focus {
+            DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+        }
+    }
+}
+
+/// The terminal plus an overlay for the cases where there is nothing to attach to.
+struct TerminalPane: View {
+    let terminal: AgentTerminal
+    let session: Session
+
+    var body: some View {
+        ZStack {
+            TerminalHost(terminal: terminal, focus: true)
+            if let failure = terminal.failure {
+                notice(icon: "exclamationmark.triangle", title: "Cannot open the agent terminal", detail: failure, action: nil)
+            } else if terminal.exited {
+                notice(icon: "bolt.slash", title: "Terminal detached",
+                       detail: "The attach command exited (status \(terminal.exitCode.map(String.init) ?? "unknown")). The agent keeps running in its own session; reattach to continue.",
+                       action: ("Reattach", { terminal.launch() }))
+            }
+        }
+        .background(Brand.carbonBlack)
+    }
+
+    private func notice(icon: String, title: String, detail: String, action: (String, () -> Void)?) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon).font(.largeTitle).foregroundStyle(Brand.signalOrange)
+            Text(title).font(.headline).foregroundStyle(Brand.offWhite)
+            Text(detail).font(.callout).foregroundStyle(Brand.offWhite.opacity(0.75)).multilineTextAlignment(.center).frame(maxWidth: 420)
+            if let action { Button(action.0, action: action.1).buttonStyle(SignalButtonStyle()) }
+        }
+        .padding(24)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Brand.graphite))
+    }
+}

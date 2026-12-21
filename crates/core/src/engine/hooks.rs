@@ -1,0 +1,249 @@
+//! `hook.check` and `hook.event`: policy evaluation, approvals and state transitions driven by
+//! the agent's own hooks.
+
+use super::*;
+use switchyard_proto::{
+    AgentKind, AnsweredFrom, Approval, ApprovalDecision, Capability, HookCheck, HookEvent,
+    HookVerdict, NoticeKind, RuleMode, SessionState, WaitingReason,
+};
+
+/// Tools Claude may use while its plan is not approved: nothing that changes anything.
+const READ_ONLY_TOOLS: &[&str] = &[
+    "Read",
+    "Glob",
+    "Grep",
+    "LS",
+    "NotebookRead",
+    "TodoWrite",
+    "WebSearch",
+    "WebFetch",
+];
+
+fn live(state: SessionState) -> bool {
+    matches!(
+        state,
+        SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
+    )
+}
+
+fn block(capability: Capability, reason: impl Into<String>) -> ApiResult {
+    to_value(&HookVerdict {
+        mode: RuleMode::Block,
+        capability,
+        reason: reason.into(),
+        approval_id: None,
+    })
+}
+
+impl Engine {
+    pub(crate) async fn hook_check(&self, check: HookCheck) -> ApiResult {
+        let session = self.session(&check.session_id)?;
+        if !live(session.state) {
+            return block(Capability::LocalCommands, "this session is not running");
+        }
+        // Core's own plan mode for Claude (its built-in one ends in a dialog with several "Yes"
+        // options that cannot be answered reliably). Codex gets plan-first through its prompt.
+        if session.state == SessionState::Planning
+            && session.agent == AgentKind::Claude
+            && !READ_ONLY_TOOLS.contains(&check.tool_name.as_str())
+        {
+            return block(
+                Capability::WorkspaceFiles,
+                "The plan is not approved yet. Reply with your plan as a message and stop to wait for approval.",
+            );
+        }
+        let profile = self.profile(&session.policy)?;
+        let mine: Vec<Approval> = self
+            .store
+            .list_approvals()
+            .map_err(store_err)?
+            .into_iter()
+            .filter(|a| a.session_id == session.id)
+            .collect();
+        let mut grants = crate::policy::grants_from(&mine);
+        let armed: Vec<(Capability, String)> = self
+            .armed
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(s, ..)| *s == session.id)
+            .map(|(_, c, d)| (*c, d.clone()))
+            .collect();
+        grants.extend(armed.iter().map(|(c, d)| crate::policy::exact_grant(*c, d)));
+        let eval = crate::policy::evaluate(
+            &check,
+            std::path::Path::new(&session.path),
+            session.branch.clone(),
+            profile,
+            &session.overrides,
+            &grants,
+        );
+        let mut verdict = eval.verdict;
+        if verdict.mode == RuleMode::Allow {
+            // An approved-once call is used up by its retry.
+            self.armed.lock().unwrap().retain(|(s, c, d)| {
+                !(*s == session.id && *c == verdict.capability && *d == eval.detail)
+            });
+        }
+        if verdict.mode == RuleMode::Ask {
+            let existing = mine.iter().find(|a| {
+                a.decision.is_none()
+                    && a.capability == verdict.capability
+                    && a.detail == eval.detail
+            });
+            let approval = match existing {
+                Some(a) => a.clone(),
+                None => {
+                    let approval = Approval {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        session_id: session.id.clone(),
+                        capability: verdict.capability,
+                        detail: eval.detail.clone(),
+                        requested_at: self.now(),
+                        decision: None,
+                        answered_from: None,
+                        note: None,
+                        decided_at: None,
+                    };
+                    self.store.upsert_approval(&approval).map_err(store_err)?;
+                    self.screen_text
+                        .lock()
+                        .unwrap()
+                        .insert(approval.id.clone(), crate::policy::fallback_detail(&check));
+                    self.bus
+                        .publish(&Event::ApprovalRequested(approval.clone()));
+                    if let Ok(s) = self.update_session(&session.id, |s| {
+                        s.state = SessionState::WaitingOnMe;
+                        s.waiting_reason = Some(WaitingReason::Approval);
+                        true
+                    }) {
+                        self.notice(
+                            NoticeKind::ApprovalNeeded,
+                            &s,
+                            "approval needed",
+                            &eval.detail,
+                        );
+                    }
+                    approval
+                }
+            };
+            verdict.approval_id = Some(approval.id);
+        } else if session.state == SessionState::WaitingOnMe
+            && matches!(
+                session.waiting_reason,
+                Some(WaitingReason::Question | WaitingReason::Approval)
+            )
+            && self.pending_for(&session.id).is_empty()
+        {
+            let _ = self.update_session(&session.id, |s| {
+                s.state = SessionState::Running;
+                s.waiting_reason = None;
+                true
+            });
+        }
+        to_value(&verdict)
+    }
+
+    /// What the agent's own prompt shows for this approval.
+    pub(crate) fn shown_text(&self, approval: &Approval) -> String {
+        self.screen_text
+            .lock()
+            .unwrap()
+            .get(&approval.id)
+            .cloned()
+            .unwrap_or_else(|| approval.detail.clone())
+    }
+
+    pub(crate) fn pending_for(&self, session_id: &str) -> Vec<Approval> {
+        let mut pending: Vec<Approval> = self
+            .store
+            .list_pending_approvals()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| a.session_id == session_id)
+            .collect();
+        pending.sort_by_key(|a| a.requested_at);
+        pending
+    }
+
+    pub(crate) async fn hook_event(&self, event: HookEvent) -> ApiResult {
+        let session = self.session(&event.session_id)?;
+        self.last_events
+            .lock()
+            .unwrap()
+            .insert(session.id.clone(), event.event.clone());
+        // Codex cannot ask: it is denied and told to wait, so it stops with the approval still
+        // pending. Only Claude's events say anything about its pending prompts.
+        let prompts_on_screen = session.agent == AgentKind::Claude;
+        match event.event.as_str() {
+            "PostToolUse" => self.resolve_after_tool(&session, &event.payload),
+            "Stop" | "UserPromptSubmit" if prompts_on_screen => {
+                self.resolve_pending(&session.id, ApprovalDecision::Deny)
+            }
+            _ => {}
+        }
+        if event.event == "Stop" && session.state == SessionState::Planning {
+            self.plan_ready(&session.id, Some(&event.payload)).await;
+        } else {
+            self.refresh_session(&session.id).await;
+        }
+        empty()
+    }
+
+    fn resolve_after_tool(&self, session: &Session, payload: &serde_json::Value) {
+        let check = HookCheck {
+            session_id: session.id.clone(),
+            tool_name: payload
+                .get("tool_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            tool_input: payload.get("tool_input").cloned().unwrap_or_default(),
+            cwd: None,
+        };
+        let ran = crate::policy::fallback_detail(&check);
+        for approval in self.pending_for(&session.id) {
+            if self.shown_text(&approval) == ran {
+                self.settle(&approval.id, ApprovalDecision::Once);
+                break;
+            }
+        }
+        self.reset_state_if_idle(&session.id);
+    }
+
+    fn resolve_pending(&self, session_id: &str, decision: ApprovalDecision) {
+        for approval in self.pending_for(session_id) {
+            self.settle(&approval.id, decision);
+        }
+        self.reset_state_if_idle(session_id);
+    }
+
+    /// Records a decision made in the agent's own prompt.
+    fn settle(&self, approval_id: &str, decision: ApprovalDecision) {
+        if let Ok(done) = self.store.decide_approval(
+            approval_id,
+            decision,
+            AnsweredFrom::Terminal,
+            None,
+            self.now(),
+        ) {
+            self.bus.publish(&Event::ApprovalDecided(done));
+        }
+    }
+
+    pub(crate) fn reset_state_if_idle(&self, session_id: &str) {
+        if self.pending_for(session_id).is_empty() {
+            let _ = self.update_session(session_id, |s| {
+                if s.state == SessionState::WaitingOnMe
+                    && s.waiting_reason == Some(WaitingReason::Approval)
+                {
+                    s.state = SessionState::Running;
+                    s.waiting_reason = None;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+    }
+}

@@ -612,7 +612,7 @@ fn set_connector_token_hex_encoding_handles_newlines() {
 #[test]
 fn connector_token_linux_uses_kwallet_with_stdin_write() {
     let (fake, broker, _) = setup();
-    let broker = broker.with_platform(Platform::Linux);
+    let broker = broker.with_platform(Platform::KWallet);
     fake.reply(0, &format!("{SECRET_TOKEN}\n"), "");
     assert!(broker.connector_token(SourceKind::Jira).unwrap().is_some());
     assert_eq!(
@@ -660,4 +660,220 @@ fn system_runner_sets_and_removes_env() {
     let out = SystemRunner.run(&spec).unwrap();
     assert!(out.stdout.expose().contains("SWY_TEST_SET=injected"));
     assert!(!out.stdout.expose().contains("SWY_TEST_STRIP_ME"));
+}
+
+// ---- Linux store selection and Secret Service ----
+
+#[test]
+fn linux_platform_detection() {
+    let kde = Some("KDE");
+    assert_eq!(Platform::detect_linux(kde, true), Platform::KWallet);
+    assert_eq!(
+        Platform::detect_linux(Some("plasma:KDE"), true),
+        Platform::KWallet
+    );
+    assert_eq!(Platform::detect_linux(Some("kde"), true), Platform::KWallet);
+    assert_eq!(Platform::detect_linux(kde, false), Platform::SecretService);
+    assert_eq!(
+        Platform::detect_linux(Some("ubuntu:GNOME"), true),
+        Platform::SecretService
+    );
+    assert_eq!(
+        Platform::detect_linux(Some("KDEish"), true),
+        Platform::SecretService
+    );
+    assert_eq!(Platform::detect_linux(None, true), Platform::SecretService);
+}
+
+fn ss_broker() -> (Arc<Fake>, Broker) {
+    let (fake, broker, _) = setup();
+    (fake, broker.with_platform(Platform::SecretService))
+}
+
+#[test]
+fn secret_service_lookup_and_not_found() {
+    let (fake, broker) = ss_broker();
+    fake.reply(0, SECRET_TOKEN, "");
+    let t = broker.connector_token(SourceKind::Jira).unwrap().unwrap();
+    assert_eq!(t.expose(), SECRET_TOKEN);
+    let c = &fake.calls()[0];
+    assert_eq!(c.program, "secret-tool");
+    assert_eq!(
+        c.args,
+        [
+            "lookup",
+            "service",
+            "switchyard-connector",
+            "account",
+            "jira"
+        ]
+    );
+    // no match: exit 1 with nothing on stderr; fallback store is also asked and misses
+    fake.reply(1, "", "");
+    fake.reply(0, "b false\n", ""); // default collection exists and is unlocked
+    fake.reply(1, "", ""); // fallback store (kwallet) also has nothing
+    assert!(broker.connector_token(SourceKind::Slack).unwrap().is_none());
+    let calls = fake.calls();
+    assert_eq!(calls[2].program, "busctl");
+    assert_eq!(
+        calls[2].args,
+        [
+            "--user",
+            "get-property",
+            "org.freedesktop.secrets",
+            "/org/freedesktop/secrets/aliases/default",
+            "org.freedesktop.Secret.Collection",
+            "Locked"
+        ]
+    );
+}
+
+#[test]
+fn secret_service_locked_or_missing_store_is_an_error_not_not_found() {
+    let (fake, broker) = ss_broker();
+    fake.reply(
+        1,
+        "",
+        "secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY",
+    );
+    let err = broker.connector_token(SourceKind::Jira).unwrap_err();
+    assert!(
+        matches!(err, SecretsError::StoreUnavailable { .. }),
+        "{err:?}"
+    );
+    assert_eq!(
+        fake.calls().len(),
+        1,
+        "no fallback after an unavailable primary store"
+    );
+}
+
+#[test]
+fn secret_service_store_keeps_value_on_stdin_only() {
+    let (fake, broker) = ss_broker();
+    fake.reply(0, "", "");
+    broker
+        .set_connector_token(SourceKind::Github, Secret::new(SECRET_TOKEN.into()))
+        .unwrap();
+    let c = &fake.calls()[0];
+    assert_eq!(c.program, "secret-tool");
+    assert_eq!(
+        c.args,
+        [
+            "store",
+            "--label=Switchyard github",
+            "service",
+            "switchyard-connector",
+            "account",
+            "github"
+        ]
+    );
+    assert_eq!(c.stdin.as_ref().unwrap().expose(), SECRET_TOKEN);
+    assert!(c.args.iter().all(|a| !a.contains(SECRET_TOKEN)));
+    fake.reply(
+        1,
+        "",
+        "secret-tool: Cannot create an item in a locked collection",
+    );
+    let err = broker
+        .set_connector_token(SourceKind::Github, Secret::new(SECRET_TOKEN.into()))
+        .unwrap_err();
+    assert!(matches!(err, SecretsError::StoreUnavailable { .. }));
+    assert!(!err.to_string().contains(SECRET_TOKEN));
+}
+
+#[test]
+fn reads_fall_back_to_the_other_linux_store_when_primary_has_no_entry() {
+    let (fake, broker) = ss_broker();
+    fake.reply(1, "", ""); // secret-service: no match
+    fake.reply(0, "b false\n", ""); // collection unlocked
+    fake.reply(0, &format!("{SECRET_TOKEN}\n"), ""); // kwallet: has it
+    let t = broker.connector_token(SourceKind::Jira).unwrap().unwrap();
+    assert_eq!(t.expose(), SECRET_TOKEN);
+    let calls = fake.calls();
+    assert_eq!(calls[0].program, "secret-tool");
+    assert_eq!(calls[2].program, "kwallet-query");
+}
+
+#[test]
+fn resolve_secret_service_kind_ignores_platform() {
+    let (fake, broker, _) = setup(); // MacOs platform
+    fake.reply(0, SECRET_TOKEN, "");
+    let s = broker
+        .resolve(&binding(CredentialKind::SecretService, "my-item"))
+        .unwrap();
+    assert_eq!(s.expose(), SECRET_TOKEN);
+    assert_eq!(
+        fake.calls()[0].args,
+        ["lookup", "service", "switchyard", "account", "my-item"]
+    );
+    fake.reply(1, "", "");
+    fake.reply(0, "b false\n", "");
+    let err = broker
+        .resolve(&binding(CredentialKind::SecretService, "missing"))
+        .unwrap_err();
+    assert!(matches!(err, SecretsError::NotFound));
+}
+
+#[test]
+fn secret_service_kind_wire_value() {
+    assert_eq!(
+        serde_json::to_string(&CredentialKind::SecretService).unwrap(),
+        "\"secret_service\""
+    );
+}
+
+#[test]
+fn secret_service_no_entry_in_locked_collection_is_unavailable() {
+    let (fake, broker) = ss_broker();
+    fake.reply(1, "", "");
+    fake.reply(0, "b true\n", "");
+    let err = broker.connector_token(SourceKind::Jira).unwrap_err();
+    match err {
+        SecretsError::StoreUnavailable { store, detail } => {
+            assert_eq!(store, "secret-service");
+            assert!(detail.contains("locked"), "{detail}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        fake.calls().len(),
+        2,
+        "no fallback for an unavailable store"
+    );
+}
+
+#[test]
+fn secret_service_no_entry_without_default_collection_is_unavailable() {
+    let (fake, broker) = ss_broker();
+    fake.reply(1, "", "");
+    fake.reply(
+        1,
+        "",
+        "Failed to get property Locked: Object does not exist",
+    );
+    let err = broker.connector_token(SourceKind::Jira).unwrap_err();
+    match err {
+        SecretsError::StoreUnavailable { detail, .. } => {
+            assert!(detail.contains("default keyring"), "{detail}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn kwallet_missing_wallet_is_unavailable_with_hint() {
+    let (fake, broker, _) = setup();
+    let broker = broker.with_platform(Platform::KWallet);
+    fake.reply(1, "", "Wallet kdewallet not found");
+    match broker.connector_token(SourceKind::Jira).unwrap_err() {
+        SecretsError::StoreUnavailable { store, detail } => {
+            assert_eq!(store, "kwallet");
+            assert!(
+                detail.contains("SWITCHYARD_SECRET_STORE=secret-service"),
+                "{detail}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
 }

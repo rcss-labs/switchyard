@@ -197,6 +197,35 @@ pub enum AnswerPlan {
     DetailMismatch,
 }
 
+/// True when the screen shows `detail` as its own line (or consecutive wrapped lines), or shows
+/// a prefix of it that the CLI visibly cut off with an ellipsis. Matching whole lines matters:
+/// a shorter command that is merely contained in a longer one on screen is a different command.
+fn detail_is_on_screen(detail: &str, lines: &[String]) -> bool {
+    const MIN_PREFIX_CHARS: usize = 20;
+    const MAX_WRAPPED_LINES: usize = 12;
+    if detail.is_empty() {
+        return false;
+    }
+    for start in 0..lines.len() {
+        for end in start + 1..=lines.len().min(start + MAX_WRAPPED_LINES) {
+            let joined = squash(&lines[start..end].join(" "));
+            if joined == detail {
+                return true;
+            }
+            if let Some(shown) = joined
+                .strip_suffix('…')
+                .or_else(|| joined.strip_suffix("..."))
+            {
+                let shown = shown.trim_end();
+                if shown.chars().count() >= MIN_PREFIX_CHARS && detail.starts_with(shown) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Decides which key (if any) answers the prompt currently on screen.
 ///
 /// `Once`, `Session` and `Always` all select the plain "Yes" option: remembering
@@ -214,9 +243,8 @@ pub fn plan_answer(
         return AnswerPlan::NoPrompt;
     };
     if let Some(detail) = expected_detail {
-        let needle: String = squash(detail).chars().take(60).collect();
-        let haystack = squash(&format!("{} {}", prompt.question, prompt.body));
-        if needle.is_empty() || !haystack.contains(&needle) {
+        let lines = clean_lines(&format!("{}\n{}", prompt.question, prompt.body));
+        if !detail_is_on_screen(&squash(detail), &lines) {
             return AnswerPlan::DetailMismatch;
         }
     }
@@ -418,5 +446,65 @@ mod tests {
         );
         assert_eq!(infer_state("> \n", None, false), None);
         assert_eq!(infer_state("> \n", Some("SessionStart"), false), None);
+    }
+
+    #[test]
+    fn commands_sharing_a_long_prefix_are_not_confused() {
+        let prefix = "aws s3 sync ./build s3://example-bucket/releases/2026/12/21/build-artifacts --exclude '*.map' ";
+        let on_screen = format!("{prefix}--delete");
+        let screen = format!(
+            "Bash command\n\n  {on_screen}\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n"
+        );
+        // Same first 60+ characters, different tail: must not match.
+        let other = format!("{prefix}--dryrun");
+        assert_eq!(
+            plan_answer(&screen, ApprovalDecision::Once, Some(&other)),
+            AnswerPlan::DetailMismatch
+        );
+        assert!(matches!(
+            plan_answer(&screen, ApprovalDecision::Once, Some(&on_screen)),
+            AnswerPlan::Send { .. }
+        ));
+    }
+
+    #[test]
+    fn a_command_contained_in_a_longer_one_on_screen_is_a_different_command() {
+        let screen = "Bash command\n\n  curl https://example.com/a-long-path-one-and-more\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n";
+        assert_eq!(
+            plan_answer(
+                screen,
+                ApprovalDecision::Once,
+                Some("curl https://example.com/a-long-path-one")
+            ),
+            AnswerPlan::DetailMismatch
+        );
+        assert!(matches!(
+            plan_answer(
+                screen,
+                ApprovalDecision::Once,
+                Some("curl https://example.com/a-long-path-one-and-more")
+            ),
+            AnswerPlan::Send { .. }
+        ));
+    }
+
+    #[test]
+    fn a_detail_the_screen_truncates_matches_only_up_to_the_ellipsis() {
+        let long = format!("echo {}", "x".repeat(200));
+        let shown: String = long.chars().take(80).collect();
+        let screen =
+            format!("Bash command\n\n  {shown}…\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n");
+        assert!(matches!(
+            plan_answer(&screen, ApprovalDecision::Once, Some(&long)),
+            AnswerPlan::Send { .. }
+        ));
+        let different = format!("echo {}y", "x".repeat(200));
+        let _ = different;
+        // A command that diverges inside the visible part is refused.
+        let diverging = format!("echo {}y{}", "x".repeat(30), "x".repeat(170));
+        assert_eq!(
+            plan_answer(&screen, ApprovalDecision::Once, Some(&diverging)),
+            AnswerPlan::DetailMismatch
+        );
     }
 }

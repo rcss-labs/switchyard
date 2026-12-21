@@ -2,6 +2,18 @@
 # Enables Core for every user and starts it for those already logged in.
 set -e
 
+# Agents run in a bubblewrap sandbox. Ubuntu blocks that for unprivileged users
+# unless its own bwrap profile is active: 26.04 enables it, 24.04 only ships it.
+# The file keeps Ubuntu's name, so a later release takes it over cleanly.
+profile=bwrap-userns-restrict
+if [ "$1" = configure ] && [ ! -e "/etc/apparmor.d/$profile" ] \
+    && [ -e "/usr/share/apparmor/extra-profiles/$profile" ] \
+    && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+    cp "/usr/share/apparmor/extra-profiles/$profile" "/etc/apparmor.d/$profile"
+    apparmor_parser -r "/etc/apparmor.d/$profile" \
+        || echo "switchyard: could not load the bwrap AppArmor profile; it loads at the next boot"
+fi
+
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
     # Enable on first install only, so an upgrade keeps an administrator's choice.
     if [ -z "$2" ]; then

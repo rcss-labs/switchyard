@@ -64,6 +64,11 @@ Covers M1 to M7 of [design.md](design.md). [api.md](api.md) and `crates/proto` a
 - Client, store and view models are a library without GTK, tested against a fake socket server.
 - Builds and tests in a container on Ubuntu 24.04, the oldest supported release, committed as `apps/gnome/Dockerfile.build`.
 
+### T11 `crates/extensions`
+- `Extensions` with an injectable command runner: list, detail, available, install, update, remove, toggle, marketplaces, for Claude Code and Codex.
+- Reads files for display and uses the CLIs' own commands for every change. Never edits their config files by hand when a command exists.
+- Names, sources and ids are validated before they reach argv. Removal goes through the CLI, or is limited to a skill's own folder.
+
 ### T8 `packaging`, `.github`
 - launchd plist, systemd user units for Core and Runner, `.deb` metadata, Homebrew cask template, install script. CI: Rust on macOS and Linux, Swift build and test, KDE container build.
 

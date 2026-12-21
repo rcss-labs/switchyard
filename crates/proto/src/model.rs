@@ -62,6 +62,10 @@ wire_enum!(
         WriteBackComments,
         NetworkOutsideAllowlist,
         InstallSystemPackages,
+        // Not a row of the design table: attempts to disable or bypass the guardrails
+        // (control surface, hook settings, terminal multiplexers, services, nested agents
+        // without their sandbox). Block and never approvable.
+        TamperWithGuardrails,
     }
 );
 wire_enum!(ApprovalDecision {
@@ -76,6 +80,7 @@ wire_enum!(CredentialKind {
     OnePassword,
     Keychain,
     Kwallet,
+    SecretService,
     Env
 });
 wire_enum!(CredentialVisibility {
@@ -87,6 +92,11 @@ wire_enum!(HostStatus {
     Connecting,
     Disconnected
 });
+wire_enum!(ExtensionKind { Plugin, Skill });
+wire_enum!(
+    /// Where an extension comes from. `Plugin` means it is part of a plugin.
+    ExtensionScope { User, Project, Local, Plugin, Builtin }
+);
 wire_enum!(NoteKind {
     Plan,
     Decision,
@@ -128,6 +138,10 @@ pub struct TokenUsage {
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
     pub estimated_cost_usd: f64,
+    /// Models whose tokens could not be priced (their cost counts as zero).
+    /// Sorted and deduplicated; `<unknown>` means the log named no model.
+    #[serde(default)]
+    pub unpriced_models: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -157,6 +171,9 @@ pub struct Session {
     pub waiting_reason: Option<WaitingReason>,
     #[serde(default)]
     pub pr_url: Option<String>,
+    /// Why the session is `failed`; absent otherwise.
+    #[serde(default)]
+    pub failure_reason: Option<String>,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub ended_at: Option<DateTime<Utc>>,
@@ -250,6 +267,65 @@ pub struct Note {
     pub created_at: DateTime<Utc>,
 }
 
+/// A skill or plugin installed for one of the agent CLIs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Extension {
+    /// Stable identifier, unique across CLIs, kinds and scopes. Opaque to clients.
+    pub id: String,
+    pub kind: ExtensionKind,
+    pub agent: AgentKind,
+    pub scope: ExtensionScope,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    /// Marketplace or repository it was installed from.
+    #[serde(default)]
+    pub source: Option<String>,
+    pub path: String,
+    pub enabled: bool,
+    /// False when the CLI offers no way to switch it on or off.
+    pub can_toggle: bool,
+    pub can_remove: bool,
+    /// Id of the plugin that provides this skill.
+    #[serde(default)]
+    pub plugin_id: Option<String>,
+    /// Parts that run code outside the agent's sandbox: `hooks`, `mcp_servers`, ...
+    #[serde(default)]
+    pub runs_code: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtensionDetail {
+    pub extension: Extension,
+    /// SKILL.md or the plugin's README.
+    pub markdown: String,
+    /// File paths relative to `extension.path`.
+    pub files: Vec<String>,
+    /// Skills provided by a plugin.
+    #[serde(default)]
+    pub skills: Vec<Extension>,
+}
+
+/// A plugin offered by a configured marketplace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AvailablePlugin {
+    pub agent: AgentKind,
+    pub name: String,
+    pub marketplace: String,
+    pub description: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Marketplace {
+    pub agent: AgentKind,
+    pub name: String,
+    pub source: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuleFile {
     pub scope: RuleScope,
@@ -317,4 +393,22 @@ impl Default for Settings {
             obsidian_export_dir: String::new(),
         }
     }
+}
+
+/// One connector credential slot. The value is never returned.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectorStatus {
+    /// `jira`, `github`, `slack` or `onepassword`.
+    pub name: String,
+    pub is_set: bool,
+}
+
+/// Result of `usage.summary`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UsageSummary {
+    pub total: TokenUsage,
+    pub by_session: BTreeMap<String, TokenUsage>,
+    /// Union of the unpriced models of all sessions in the summary.
+    #[serde(default)]
+    pub unpriced_models: Vec<String>,
 }
