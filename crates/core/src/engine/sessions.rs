@@ -113,6 +113,7 @@ impl Engine {
             waiting_reason: None,
             pr_url: None,
             failure_reason: None,
+            conversation_id: (agent == AgentKind::Claude).then(|| id.clone()),
             created_at: self.now(),
             ended_at: None,
             usage: Default::default(),

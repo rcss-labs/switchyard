@@ -182,6 +182,7 @@ mod tests {
             waiting_reason: None,
             pr_url: Some("https://github.com/o/r/pull/9".into()),
             failure_reason: None,
+            conversation_id: None,
             created_at: Utc.with_ymd_and_hms(2026, 3, 4, 10, 0, 0).unwrap(),
             ended_at: None,
             usage: TokenUsage::default(),

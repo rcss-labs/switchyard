@@ -28,6 +28,8 @@ pub struct LaunchSpec {
     pub codex_args: Vec<String>,
     /// Extra environment, e.g. `AWS_CONFIG_FILE` or env-visible bindings. May hold secrets.
     pub env: BTreeMap<String, String>,
+    /// Resume this conversation instead of starting one (`claude --resume`, `codex resume`).
+    pub resume: Option<String>,
     /// Override the executable (defaults to `claude` / `codex` on PATH).
     pub executable: Option<String>,
 }
@@ -45,6 +47,7 @@ impl LaunchSpec {
             claude_settings_path: None,
             codex_args: Vec::new(),
             env: BTreeMap::new(),
+            resume: None,
             executable: None,
         }
     }
@@ -73,7 +76,10 @@ pub fn build(spec: &LaunchSpec) -> Result<Launch> {
                 reason: "Claude's --session-id needs a UUID".into(),
             })?;
             argv.push(spec.executable.clone().unwrap_or_else(|| "claude".into()));
-            argv.extend(["--session-id".into(), spec.session_id.clone()]);
+            match &spec.resume {
+                Some(id) => argv.extend(["--resume".into(), id.clone()]),
+                None => argv.extend(["--session-id".into(), spec.session_id.clone()]),
+            }
             argv.extend(["-n".into(), spec.name.clone()]);
             if let Some(path) = &spec.claude_settings_path {
                 argv.extend(["--settings".into(), path.to_string_lossy().into_owned()]);
@@ -92,6 +98,9 @@ pub fn build(spec: &LaunchSpec) -> Result<Launch> {
                 argv.extend(["-m".into(), model.clone()]);
             }
             argv.extend(spec.codex_args.iter().cloned());
+            if let Some(id) = &spec.resume {
+                argv.extend(["resume".into(), id.clone()]);
+            }
         }
     }
     if let Some(prompt) = prompt {
@@ -111,6 +120,21 @@ mod tests {
     use super::*;
 
     const UUID: &str = "6f1c0a52-5d9e-4c1b-9a53-0d4f7e2b8c11";
+
+    #[test]
+    fn resuming_swaps_the_session_flag_and_codex_gets_a_resume_subcommand() {
+        let mut spec = LaunchSpec::new(AgentKind::Claude, "/w", UUID);
+        spec.resume = Some(UUID.into());
+        let argv = build(&spec).unwrap().argv;
+        assert!(argv.windows(2).any(|w| w == ["--resume", UUID]), "{argv:?}");
+        assert!(!argv.contains(&"--session-id".to_string()));
+
+        let mut codex = LaunchSpec::new(AgentKind::Codex, "/w", "any");
+        codex.codex_args = vec!["-p".into(), "prof".into()];
+        codex.resume = Some("conv-1".into());
+        let argv = build(&codex).unwrap().argv;
+        assert_eq!(&argv[argv.len() - 2..], ["resume", "conv-1"], "{argv:?}");
+    }
 
     #[test]
     fn claude_launch_uses_session_id_name_settings_and_plan_mode() {

@@ -122,9 +122,11 @@ pub enum Op {
     ReadFile {
         path: String,
     },
-    IsDir {
-        path: String,
-    },
+    IsDir { path: String },
+    /// Does Claude have a transcript for this conversation under `~/.claude/projects`?
+    HasTranscript { id: String },
+    /// Removes a file directly inside a `.switchyard` directory; absent is fine.
+    RemoveFile { path: String },
     /// Symlink `link` (inside a `.switchyard` dir) to an existing absolute `target`; skipped if the target is absent.
     LinkFile {
         target: String,
@@ -355,6 +357,22 @@ impl LocalBackend {
                 }
                 json!(linked)
             }
+            Op::HasTranscript { id } => {
+                let projects = self.home.join(".claude/projects");
+                let name = format!("{id}.jsonl");
+                let found = id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                    && std::fs::read_dir(projects)
+                        .map(|d| d.flatten().any(|e| e.path().join(&name).is_file()))
+                        .unwrap_or(false);
+                json!(found)
+            }
+            Op::RemoveFile { path } => {
+                let path = checked_state_path(&path)?;
+                match std::fs::remove_file(path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => json!({}),
+                }
+            }
             Op::IsDir { path } => json!(Path::new(&path).is_dir()),
             Op::Rules { agent, repo, cwd } => {
                 json!(rules::discover(agent, &self.home, &p(&repo), &p(&cwd)))
@@ -579,6 +597,12 @@ impl Workspace {
             link: link.into(),
         })
         .await
+    }
+    pub async fn has_transcript(&self, id: &str) -> OpResult<bool> {
+        self.typed(Op::HasTranscript { id: id.into() }).await
+    }
+    pub async fn remove_file(&self, path: &str) -> OpResult<()> {
+        self.typed::<Value>(Op::RemoveFile { path: path.into() }).await.map(|_| ())
     }
     pub async fn is_dir(&self, path: &str) -> OpResult<bool> {
         self.typed(Op::IsDir { path: path.into() }).await
