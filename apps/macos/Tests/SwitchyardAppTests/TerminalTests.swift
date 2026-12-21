@@ -118,3 +118,55 @@ private let fakeYard: String = {
         #expect(!terminal.exited)
     }
 }
+
+/// Approving a network approval replaces the agent's tmux session with a restarted agent, so the
+/// attach client ends. The terminal has to attach to the new one without a click.
+@MainActor @Suite(.serialized) struct TerminalRestartTests {
+    @Test func theTerminalReattachesByItselfWhenTheAgentRestarts() async throws {
+        let dir = NSTemporaryDirectory() + "sy-restart-\(getpid())"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        // First attach: lives a while, then ends like a killed tmux session (status 0).
+        // Later attaches: show the restarted agent.
+        let script = dir + "/yard"
+        try """
+        #!/bin/sh
+        n=$(cat "\(dir)/count" 2>/dev/null || echo 0)
+        echo $((n + 1)) > "\(dir)/count"
+        if [ "$n" = "0" ]; then echo first agent; sleep 2; exit 0; fi
+        echo restarted agent; sleep 30
+        """.write(toFile: script, atomically: true, encoding: .utf8)
+        chmod(script, 0o755)
+
+        let terminal = AgentTerminal(agentId: "s1", yardOverride: script)
+        defer { terminal.terminate() }
+        func buffer() -> String { terminal.view.selectAll(); return terminal.view.getSelection() ?? "" }
+        for _ in 0..<60 where !buffer().contains("first agent") { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(buffer().contains("first agent"))
+
+        terminal.expectRestart()
+        // The first attach now ends by itself after two seconds, as it does when tmux kills the old session.
+        var text = ""
+        for _ in 0..<150 {
+            try await Task.sleep(for: .milliseconds(100))
+            text = buffer()
+            if text.contains("restarted agent") { break }
+        }
+        #expect(text.contains("restarted agent"), "buffer: \(text.prefix(120))")
+        #expect(!terminal.exited)
+    }
+
+    @Test func anEndedTerminalIsNotRevivedWithoutARestart() async throws {
+        let dir = NSTemporaryDirectory() + "sy-norestart-\(getpid())"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let script = dir + "/yard"
+        try "#!/bin/sh\necho once\nsleep 1\nexit 0\n".write(toFile: script, atomically: true, encoding: .utf8)
+        chmod(script, 0o755)
+        let terminal = AgentTerminal(agentId: "s1", yardOverride: script)
+        defer { terminal.terminate() }
+        for _ in 0..<100 where !terminal.exited { try await Task.sleep(for: .milliseconds(50)) }
+        try await Task.sleep(for: .seconds(2))
+        #expect(terminal.exited)
+    }
+}

@@ -18,7 +18,7 @@ while let arg = args.popFirst() {
     }
 }
 try FileManager.default.createDirectory(atPath: (socketPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-let server = FakeCoreServer(socketPath: socketPath, state: empty ? .empty() : .sample())
+let server = FakeCoreServer(socketPath: socketPath, state: empty ? .empty() : .sample(warnedApproval: true))
 do { try server.start() } catch {
     FileHandle.standardError.write(Data("FakeCore: cannot listen on \(socketPath): \(error)\n".utf8))
     exit(1)

@@ -235,6 +235,7 @@ struct PendingApprovalCard: View {
             Text(approval.detail).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
+            if let warning = approval.warning { ApprovalWarning(text: warning) }
             if !approval.also.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Allow also covers \(approval.also.count == 1 ? "this other part" : "these other parts") of the same command")

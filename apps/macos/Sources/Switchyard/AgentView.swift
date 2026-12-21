@@ -85,6 +85,7 @@ private struct BannerRow: View {
     var body: some View {
         if let approval = store.pendingApprovals(for: session.id).first {
             let more = store.pendingApprovals(for: session.id).count - 1
+            VStack(spacing: 0) {
             row(tint: Brand.signalOrange, icon: "hand.raised.fill") {
                 Text("Approval needed").fontWeight(.semibold)
                 Text("\(approval.capability.label): \(approval.detail)").lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
@@ -95,6 +96,10 @@ private struct BannerRow: View {
                 Button("Allow for this agent") { Task { await store.decide(approvalId: approval.id, decision: .session) } }
                 Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }
                 Button("Details") { store.tab = .approvals }
+            }
+            if let warning = approval.warning {
+                ApprovalWarning(text: warning).padding(.horizontal, 12).padding(.vertical, 4)
+            }
             }
         } else if session.state == .waitingOnMe, session.waitingReason == .planReady {
             row(tint: .blue, icon: "list.bullet.clipboard") {

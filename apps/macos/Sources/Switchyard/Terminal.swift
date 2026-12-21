@@ -14,8 +14,12 @@ final class AgentTerminal: NSObject, LocalProcessTerminalViewDelegate {
     private(set) var exited = false
     private(set) var failure: String?
 
-    init(agentId: String) {
+    /// Tests give each terminal its own yard instead of sharing the environment variable.
+    private let yardOverride: String?
+
+    init(agentId: String, yardOverride: String? = nil) {
         self.agentId = agentId
+        self.yardOverride = yardOverride
         view = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         super.init()
         view.processDelegate = self
@@ -33,7 +37,7 @@ final class AgentTerminal: NSObject, LocalProcessTerminalViewDelegate {
     func launch() {
         launchedAt = Date()
         exited = false; exitCode = nil; failure = nil
-        guard let yard = YardLocator.locate() else {
+        guard let yard = yardOverride ?? YardLocator.locate() else {
             failure = "The yard command was not found in the app bundle or on PATH."
             return
         }
@@ -43,6 +47,15 @@ final class AgentTerminal: NSObject, LocalProcessTerminalViewDelegate {
         environment["SWITCHYARD_SOCKET"] = CoreClient.defaultSocketPath()
         view.startProcess(executable: yard, args: ["attach", agentId],
                           environment: environment.map { "\($0.key)=\($0.value)" }, execName: "yard")
+    }
+
+    private var restartDeadline = Date.distantPast
+
+    /// The agent is about to be replaced by a restarted one in a new tmux session (approving a
+    /// network approval does this). For the next while, whenever the attach ends it attaches again.
+    func expectRestart() {
+        restartDeadline = Date().addingTimeInterval(30)
+        if exited { Task { try? await Task.sleep(for: .seconds(1)); self.relaunchIfDetached() } }
     }
 
     /// Attaches again if the attach command had ended, for example because it ran before Core had
@@ -60,7 +73,10 @@ final class AgentTerminal: NSObject, LocalProcessTerminalViewDelegate {
             self.exited = true
             // Core creates an agent before its tmux session exists, so an attach that fails at once
             // is tried again a few times instead of leaving the owner on "Terminal detached".
-            if exitCode != 0, Date().timeIntervalSince(self.launchedAt) < 5, self.quickExits < 6 {
+            if Date() < self.restartDeadline {
+                try? await Task.sleep(for: .seconds(1))
+                self.relaunchIfDetached()
+            } else if exitCode != 0, Date().timeIntervalSince(self.launchedAt) < 5, self.quickExits < 6 {
                 self.quickExits += 1
                 try? await Task.sleep(for: .seconds(1))
                 self.relaunchIfDetached()
@@ -79,6 +95,8 @@ final class AgentTerminal: NSObject, LocalProcessTerminalViewDelegate {
 @MainActor
 final class TerminalRegistry {
     private var terminals: [String: AgentTerminal] = [:]
+
+    func existing(_ id: String) -> AgentTerminal? { terminals[id] }
 
     func terminal(for id: String) -> AgentTerminal {
         if let t = terminals[id] { return t }
