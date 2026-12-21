@@ -111,7 +111,19 @@ fn config(root: &Path, server: &str) -> CoreConfig {
 async fn start_core(cfg: &CoreConfig, store: Arc<Store>, runner: Arc<FakeRunner>) -> CoreHandle {
     let broker = Arc::new(Broker::new(runner).with_platform(Platform::MacOs));
     let http = Arc::new(FakeHttp::new(|_| HttpResponse::json(200, &json!({}))));
-    app::start(cfg.clone(), store, broker, http).await.unwrap()
+    // A just-stopped Core's socket lock can take a moment to be released under load.
+    let mut attempt = 0;
+    loop {
+        match app::start(cfg.clone(), store.clone(), broker.clone(), http.clone()).await {
+            Ok(core) => return core,
+            Err(e) if attempt < 10 => {
+                eprintln!("start retry: {e}");
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
 }
 
 async fn rig() -> Rig {
