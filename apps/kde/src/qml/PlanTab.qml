@@ -1,0 +1,45 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+Item {
+    id: tab
+    property var agent: ({})
+    readonly property bool reviewable: agent.waitingReason === "plan_ready"
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.smallSpacing
+            QQC2.Label {
+                Layout.fillWidth: true
+                text: tab.reviewable ? "The agent is waiting for you to approve this plan." : "The agent's plan"
+                opacity: 0.8
+            }
+            QQC2.Button { enabled: tab.reviewable; text: "Request changes..."; onClicked: changes.open() }
+            PrimaryButton {
+                enabled: tab.reviewable
+                text: "Approve plan"
+                icon.name: "dialog-ok"
+                onClicked: app.call("sessions.approve_plan", { id: tab.agent.id }, function(ok, r, m) { err.text = ok ? "" : m })
+            }
+        }
+        Kirigami.InlineMessage { id: err; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
+        Kirigami.Separator { Layout.fillWidth: true }
+        RemoteText {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            method: "sessions.plan"
+            agentId: tab.agent.id || ""
+            reloadKey: tab.agent.state + "|" + tab.agent.waitingReason
+            emptyTitle: "No plan yet"
+            emptyText: "Agents that start plan-first write their plan here. This one has not produced one."
+            isEmpty: function(r) { return !r || !r.markdown }
+            delegate: MarkdownPane {}
+        }
+    }
+    RequestChangesDialog { id: changes; agent: tab.agent }
+}

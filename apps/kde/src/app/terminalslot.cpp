@@ -1,0 +1,44 @@
+#include "terminalslot.h"
+
+#include "terminalbridge.h"
+
+#include <QtQml/qqml.h>
+
+TerminalSlot::TerminalSlot(QQuickItem *parent) : QQuickItem(parent) {}
+
+TerminalSlot::~TerminalSlot()
+{
+    if (s_bridge) s_bridge->setSlot({}, false);
+}
+
+void TerminalSlot::setActive(bool active)
+{
+    if (m_active == active) return;
+    m_active = active;
+    Q_EMIT activeChanged();
+    report();
+}
+
+void TerminalSlot::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry)
+{
+    QQuickItem::geometryChange(newGeometry, oldGeometry);
+    report();
+}
+
+void TerminalSlot::itemChange(ItemChange change, const ItemChangeData &value)
+{
+    QQuickItem::itemChange(change, value);
+    if (change == ItemVisibleHasChanged || change == ItemSceneChange) report();
+}
+
+void TerminalSlot::report()
+{
+    if (!s_bridge) return;
+    const QRectF scene = mapRectToScene(QRectF(0, 0, width(), height()));
+    s_bridge->setSlot(scene.toAlignedRect(), m_active && isVisible() && window() && width() > 8 && height() > 8);
+}
+
+void registerSwitchyardQmlTypes()
+{
+    qmlRegisterType<TerminalSlot>("Switchyard.Native", 1, 0, "TerminalSlot");
+}

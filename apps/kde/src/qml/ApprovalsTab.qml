@@ -1,0 +1,89 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+/// Pending and past approval requests for this agent (design 8.3).
+Item {
+    id: tab
+    property var agent: ({})
+    property string error: ""
+
+    function decide(id, decision, note) {
+        app.decideApproval(id, decision, note || "", function(ok, r, m) { tab.error = ok ? "" : m })
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+        Kirigami.InlineMessage { Layout.fillWidth: true; visible: tab.error !== ""; type: Kirigami.MessageType.Error; text: tab.error }
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: app.loadErrors.approvals !== undefined
+            type: Kirigami.MessageType.Error
+            text: "Could not load approvals: " + app.loadErrors.approvals
+            actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshAll() }
+        }
+        ListView {
+            id: list
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            model: app.agentApprovals
+            spacing: Kirigami.Units.smallSpacing
+            topMargin: Kirigami.Units.smallSpacing
+            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+            delegate: Rectangle {
+                id: card
+                required property string approvalId
+                required property string capabilityLabel
+                required property string detail
+                required property var requestedAt
+                required property string decision
+                required property string answeredFrom
+                required property string note
+                required property bool pending
+                width: ListView.view.width - Kirigami.Units.largeSpacing * 2
+                x: Kirigami.Units.largeSpacing
+                implicitHeight: col.implicitHeight + Kirigami.Units.largeSpacing * 2
+                height: implicitHeight
+                radius: Kirigami.Units.cornerRadius
+                color: pending ? Qt.rgba(Brand.signalOrange.r, Brand.signalOrange.g, Brand.signalOrange.b, 0.16) : Kirigami.Theme.alternateBackgroundColor
+                border.width: pending ? 2 : 0
+                border.color: Brand.signalOrange
+                ColumnLayout {
+                    id: col
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: Kirigami.Units.largeSpacing }
+                    spacing: Kirigami.Units.smallSpacing
+                    RowLayout {
+                        QQC2.Label { text: card.capabilityLabel; font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
+                        QQC2.Label {
+                            opacity: 0.8
+                            text: card.pending ? "Pending, " + app.formatTime(card.requestedAt)
+                                : (card.decision === "once" ? "Allowed once" : card.decision === "session" ? "Allowed for this agent" : card.decision === "always" ? "Always allowed" : "Denied")
+                                  + " from the " + (card.answeredFrom === "terminal" ? "terminal" : "app") + ", " + app.formatTime(card.requestedAt)
+                        }
+                    }
+                    QQC2.Label { text: card.detail; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+                    QQC2.Label { visible: card.note !== ""; text: "Note: " + card.note; opacity: 0.8; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                    RowLayout {
+                        visible: card.pending
+                        QQC2.Button { text: "Allow once"; onClicked: tab.decide(card.approvalId, "once") }
+                        QQC2.Button { text: "Allow for this agent"; onClicked: tab.decide(card.approvalId, "session") }
+                        QQC2.Button { text: "Always"; onClicked: tab.decide(card.approvalId, "always") }
+                        QQC2.Button { text: "Deny..."; onClicked: { deny.approvalId = card.approvalId; deny.open() } }
+                    }
+                }
+            }
+            Kirigami.PlaceholderMessage {
+                anchors.centerIn: parent
+                width: parent.width - Kirigami.Units.gridUnit * 4
+                visible: list.count === 0
+                icon.name: "security-high"
+                text: "No approval requests"
+                explanation: "When this agent hits an action its policy gates, the request appears here and in a banner above."
+            }
+        }
+    }
+    DenyDialog { id: deny; property string approvalId; onDenied: (note) => tab.decide(approvalId, "deny", note) }
+}

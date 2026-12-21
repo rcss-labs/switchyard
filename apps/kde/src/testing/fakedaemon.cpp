@@ -299,7 +299,21 @@ void FakeDaemon::install()
             total.estimatedCostUsd += x.usage.estimatedCostUsd;
             by.insert(x.id, x.usage.toJson());
         }
-        return FakeReply::ok(QJsonObject{{"total", total.toJson()}, {"by_session", by}});
+        return FakeReply::ok(QJsonObject{{"total", total.toJson()}, {"by_session", by}, {"unpriced_models", QJsonArray::fromStringList(unpricedModels)}});
+    });
+    s.setHandler("connectors.list", [this](const QJsonObject &) {
+        QJsonArray out;
+        for (auto it = connectors.cbegin(); it != connectors.cend(); ++it) out.append(QJsonObject{{"name", it.key()}, {"configured", it.value()}});
+        return FakeReply::ok(out);
+    });
+    s.setHandler("connectors.set_token", [this](const QJsonObject &p) {
+        return requireAdmin(p, [this, p] {
+            const QString name = p.value("name").toString();
+            if (!connectors.contains(name)) return FakeReply::error(error_code::InvalidParams, "unknown connector");
+            receivedTokens.insert(name, p.value("token").toString());
+            connectors[name] = true;
+            return FakeReply::ok();
+        });
     });
 }
 

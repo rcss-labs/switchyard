@@ -37,7 +37,7 @@ enum class Capability {
 };
 enum class ApprovalDecision { Once, Session, Always, Deny };
 enum class AnsweredFrom { App, Terminal };
-enum class CredentialKind { AwsRole, OnePassword, Keychain, Kwallet, Env };
+enum class CredentialKind { AwsRole, OnePassword, Keychain, Kwallet, Env, SecretService };
 enum class CredentialVisibility { HelperOnly, EnvVisible };
 enum class HostStatus { Connected, Connecting, Disconnected };
 enum class NoteKind { Plan, Decision, Summary };
@@ -56,7 +56,7 @@ SY_WIRE_ENUM(Capability, "workspace_files", "local_commands", "files_outside_wor
              "write_back_comments", "network_outside_allowlist", "install_system_packages")
 SY_WIRE_ENUM(ApprovalDecision, "once", "session", "always", "deny")
 SY_WIRE_ENUM(AnsweredFrom, "app", "terminal")
-SY_WIRE_ENUM(CredentialKind, "aws_role", "one_password", "keychain", "kwallet", "env")
+SY_WIRE_ENUM(CredentialKind, "aws_role", "one_password", "keychain", "kwallet", "env", "secret_service")
 SY_WIRE_ENUM(CredentialVisibility, "helper_only", "env_visible")
 SY_WIRE_ENUM(HostStatus, "connected", "connecting", "disconnected")
 SY_WIRE_ENUM(NoteKind, "plan", "decision", "summary")
@@ -256,6 +256,8 @@ inline constexpr auto ReposSave = "repos.save";
 inline constexpr auto NotesList = "notes.list";
 inline constexpr auto NotesExport = "notes.export";
 inline constexpr auto UsageSummary = "usage.summary";
+inline constexpr auto ConnectorsList = "connectors.list";
+inline constexpr auto ConnectorsSetToken = "connectors.set_token";
 } // namespace method
 
 namespace error_code {

@@ -22,7 +22,7 @@ RUN apt-get update \
       qml6-module-qttest qml6-module-qtquick-dialogs qml6-module-org-kde-breeze \
       libkf6qqc2desktopstyle-data qml6-module-org-kde-desktop \
       breeze breeze-icon-theme fonts-noto-core fonts-hack \
-      xvfb xauth dbus dbus-x11 tmux imagemagick \
+      xvfb xauth dbus dbus-x11 tmux imagemagick desktop-file-utils appstream \
  && rm -rf /var/lib/apt/lists/*
 
 # The app is a normal desktop client: never run it, or the tests, as root.

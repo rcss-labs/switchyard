@@ -29,6 +29,9 @@ public:
     QList<sy::RuleFile> rules;
     QStringList attachArgv{"sh", "-c", "echo fake agent; exec sleep 100000"};
     QStringList inboxRefreshErrors;
+    QMap<QString, bool> connectors{{"jira", false}, {"github", false}, {"slack", false}, {"op-service-account", false}};
+    QMap<QString, QString> receivedTokens; // what Core would have stored; tests assert the app sent it once
+    QStringList unpricedModels;
     bool refuseAdminUnlock = false;
 
     /// Change a session and push `session_changed`.

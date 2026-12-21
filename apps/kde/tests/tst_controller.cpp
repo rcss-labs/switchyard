@@ -274,6 +274,48 @@ private slots:
         QVERIFY(!c.coreStartError().isEmpty());
     }
 
+    void connectorsAreListedAndATokenIsSentThroughAnAdminCall()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.connectorsSupported() && env.controller.connectors().size() == 4; }));
+        QCOMPARE(env.controller.connectors().at(0).toMap().value("configured").toBool(), false);
+        std::optional<RpcResult> r;
+        env.controller.callRpc("connectors.set_token", {{"name", "jira"}, {"token", "s3cret-value"}}, [&](const RpcResult &x) { r = x; });
+        QVERIFY(QTest::qWaitFor([&] { return r.has_value(); }));
+        QVERIFY(r->ok);
+        QCOMPARE(env.daemon.receivedTokens.value("jira"), QString("s3cret-value"));
+        QCOMPARE(env.auth.calls, 1);
+        // The list is reloaded and shows the connector as configured, without the token value anywhere.
+        QVERIFY(QTest::qWaitFor([&] { for (const auto &c : env.controller.connectors()) if (c.toMap().value("name") == "jira") return c.toMap().value("configured").toBool(); return false; }));
+        for (const auto &c : env.controller.connectors()) QVERIFY(!QJsonDocument::fromVariant(c).toJson().contains("s3cret"));
+    }
+
+    void coresWithoutConnectorsAreHandledGracefully()
+    {
+        QTemporaryDir dir;
+        FakeServer server(dir.filePath("core.sock"));
+        FakeDaemon daemon(server);
+        daemon.seedDemo();
+        server.removeHandler("connectors.list"); // older Core: method not found
+        QVERIFY(server.listen());
+        AppController controller;
+        controller.connectToCore(server.socketPath());
+        QVERIFY(QTest::qWaitFor([&] { return controller.agentCount() > 0 && server.countOf("connectors.list") == 1; }, 4000));
+        QTest::qWait(100);
+        QVERIFY(!controller.connectorsSupported());
+        QVERIFY(!controller.loadErrors().contains("connectors"));
+    }
+
+    void unpricedModelsAreReportedInsteadOfAZeroCost()
+    {
+        Env env;
+        env.daemon.unpricedModels = {"claude-new-1", "gpt-x"};
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.usageToday().value("unpricedModels").toStringList().size() == 2; }));
+        QCOMPARE(env.controller.usageToday().value("unpricedModels").toStringList().first(), QString("claude-new-1"));
+    }
+
     void inboxFilterHidesDismissedByDefault()
     {
         Env env;

@@ -29,6 +29,7 @@ public:
     void close();
     QString socketPath() const { return m_path; }
     void setHandler(const QString &method, Handler handler) { m_handlers.insert(method, std::move(handler)); }
+    void removeHandler(const QString &method) { m_handlers.remove(method); }
     /// Answer the oldest deferred request for `method`.
     bool release(const QString &method, const FakeReply &reply);
     void pushEvent(const QJsonObject &event);

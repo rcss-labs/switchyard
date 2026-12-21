@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# Run a command inside the pinned build image with the repo mounted. Only touches the container it starts (--rm).
+# Run a command inside the pinned build image with the repo mounted. Only touches the containers it starts (--rm).
+# The build tree lives in a named volume, not the bind mount: Docker on macOS mounts a case-insensitive
+# filesystem, where the QML module directory `Switchyard` collides with the executable `switchyard`.
 # usage: apps/kde/scripts/in-container.sh <command...>
 set -euo pipefail
 if [ $# -eq 0 ]; then echo "usage: $0 <command...>" >&2; exit 2; fi
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
-docker run --rm -v "$root":/src -w /src/apps/kde \
-  -e QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}" -e BUILD_DIR="${BUILD_DIR:-/src/apps/kde/.build}" \
-  switchyard-kde-build "$@"
+image="${SY_BUILD_IMAGE:-switchyard-kde-build}"
+volume="${SY_BUILD_VOLUME:-switchyard-kde-build-cache}"
+docker volume create "$volume" >/dev/null
+docker run --rm -u root -v "$volume":/build "$image" chown builder:builder /build
+docker run --rm -v "$root":/src -v "$volume":/build -w /src/apps/kde \
+  -e QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}" -e SY_SCREENSHOT_DIR="${SY_SCREENSHOT_DIR:-}" -e BUILD_DIR="${BUILD_DIR:-/build/main}" \
+  "$image" "$@"

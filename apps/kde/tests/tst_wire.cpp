@@ -108,12 +108,21 @@ private slots:
         QCOMPARE(PolicyProfile::fromJson(in)->toJson(), in);
     }
 
+    void secretServiceCredentialKindParsesAndUnknownKindsDoNotBreakBindings()
+    {
+        const auto known = CredentialBinding::fromJson(obj(R"({"name":"gh","kind":"secret_service","reference":"item","ttl_seconds":60,"visibility":"helper_only"})"));
+        QCOMPARE(known->kind, CredentialKind::SecretService);
+        const auto future = CredentialBinding::fromJson(obj(R"({"name":"x","kind":"hardware_key","reference":"r","ttl_seconds":60,"visibility":"helper_only"})"));
+        QVERIFY(future); // still listed; falls back to a default kind instead of dropping the row
+    }
+
     void adminMethodsMatchTheApiTable()
     {
         for (const char *m : {"policies.save", "policies.delete", "settings.save", "credentials.save",
-                              "credentials.delete", "hosts.add", "hosts.remove"})
+                              "credentials.delete", "hosts.add", "hosts.remove", "connectors.set_token"})
             QVERIFY2(isAdminMethod(m), m);
         QVERIFY(!isAdminMethod("repos.save"));
+        QVERIFY(!isAdminMethod("connectors.list"));
         QVERIFY(!isAdminMethod("approvals.decide"));
     }
 };

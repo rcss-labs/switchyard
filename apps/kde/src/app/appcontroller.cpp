@@ -118,14 +118,38 @@ void AppController::refreshAll()
         for (const auto &x : v.toArray()) if (const auto c = CredentialBinding::fromJson(x.toObject())) m_credentials.insert(c->name, *c);
         Q_EMIT configChanged();
     });
+    refreshConnectors();
     load(method::SettingsGet, "settings", {}, [this](const QJsonValue &v) {
         m_settings = Settings::fromJson(v.toObject());
         Q_EMIT settingsChanged();
     });
     load(method::UsageSummary, "usage", {}, [this](const QJsonValue &v) {
         const auto total = TokenUsage::fromJson(v.toObject().value("total").toObject());
+        QStringList unpriced;
+        for (const auto &m : v.toObject().value("unpriced_models").toArray()) unpriced << m.toString();
         m_usage = {{"inputTokens", double(total.inputTokens)}, {"outputTokens", double(total.outputTokens)},
-                   {"cacheReadTokens", double(total.cacheReadTokens)}, {"costUsd", total.estimatedCostUsd}};
+                   {"cacheReadTokens", double(total.cacheReadTokens)}, {"costUsd", total.estimatedCostUsd},
+                   {"unpricedModels", unpriced}};
+        Q_EMIT configChanged();
+    });
+}
+
+void AppController::refreshConnectors()
+{
+    // Older Cores do not have connectors.*: answer method-not-found means "not supported", not an error.
+    m_client.call(QLatin1String(method::ConnectorsList), {}, this, [this](const RpcResult &r) {
+        if (!r.ok) {
+            m_connectorsSupported = r.errorCode != error_code::MethodNotFound ? m_connectorsSupported : false;
+            if (r.errorCode != error_code::MethodNotFound) setLoadError(QStringLiteral("connectors"), r.errorMessage);
+            m_connectors.clear();
+            Q_EMIT configChanged();
+            return;
+        }
+        setLoadError(QStringLiteral("connectors"), {});
+        m_connectorsSupported = true;
+        m_connectors.clear();
+        for (const auto &x : r.result.toArray())
+            m_connectors << QVariantMap{{"name", x.toObject().value("name").toString()}, {"configured", x.toObject().value("configured").toBool()}};
         Q_EMIT configChanged();
     });
 }
@@ -142,6 +166,16 @@ void AppController::refreshInbox(const QJSValue &callback)
 }
 
 void AppController::emitCounts() { Q_EMIT countsChanged(); }
+
+QVariantMap AppController::groupCounts() const
+{
+    QVariantMap counts;
+    for (const auto &s : m_agents.all()) {
+        const QString g = stateGroup(s.state);
+        counts[g] = counts.value(g).toInt() + 1;
+    }
+    return counts;
+}
 
 // ---- events -------------------------------------------------------------------------------------------
 
@@ -311,6 +345,8 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
             m_hosts.setAll(list);
             Q_EMIT configChanged();
         });
+    } else if (method == QLatin1String(method::ConnectorsSetToken)) {
+        refreshConnectors();
     } else if (method == QLatin1String(method::ReposSave)) {
         if (const auto r = RepoConfig::fromJson(result.toObject())) { m_repos.insert(r->path, *r); Q_EMIT configChanged(); }
     }
@@ -467,9 +503,9 @@ QVariantList AppController::credentials() const
 }
 QStringList AppController::hostNames() const
 {
-    QStringList out;
-    for (const auto &h : m_hosts.all()) out << h.name;
-    if (!out.contains(QStringLiteral("local"))) out.prepend(QStringLiteral("local"));
+    // "local" first: it is the default host for new agents.
+    QStringList out{QStringLiteral("local")};
+    for (const auto &h : m_hosts.all()) if (h.name != QLatin1String("local")) out << h.name;
     return out;
 }
 
@@ -489,7 +525,9 @@ QString AppController::capabilityLabel(const QString &wire) const
 QVariantMap AppController::inboxItem(const QString &id) const
 {
     const auto i = m_inbox.find(id);
-    return i ? i->toJson().toVariantMap() : QVariantMap();
+    if (!i) return {};
+    return {{"id", i->id}, {"source", toWire(i->source)}, {"externalId", i->externalId}, {"url", i->url}, {"title", i->title},
+            {"body", i->body}, {"status", i->status}, {"seen", i->seen}, {"dismissed", i->dismissed}, {"sessionId", i->sessionId}};
 }
 
 void AppController::setInboxFilter(const QString &source, bool unseenOnly, bool showDismissed)

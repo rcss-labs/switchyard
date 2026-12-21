@@ -69,7 +69,7 @@ bool isAdminMethod(const QString &m)
 {
     static const QSet<QString> admin{method::PoliciesSave, method::PoliciesDelete, method::SettingsSave,
                                      method::CredentialsSave, method::CredentialsDelete, method::HostsAdd,
-                                     method::HostsRemove};
+                                     method::HostsRemove, method::ConnectorsSetToken};
     return admin.contains(m);
 }
 

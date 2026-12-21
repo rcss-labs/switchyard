@@ -39,6 +39,10 @@ class AppController : public QObject {
     Q_PROPERTY(QVariantMap loadErrors READ loadErrors NOTIFY loadErrorsChanged)
     Q_PROPERTY(bool adminUnlocked READ adminUnlocked NOTIFY adminChanged)
     Q_PROPERTY(QVariantMap usageToday READ usageToday NOTIFY configChanged)
+    Q_PROPERTY(int hostCount READ hostCount NOTIFY configChanged)
+    Q_PROPERTY(QVariantList connectors READ connectors NOTIFY configChanged)
+    Q_PROPERTY(bool connectorsSupported READ connectorsSupported NOTIFY configChanged)
+    Q_PROPERTY(QVariantMap groupCounts READ groupCounts NOTIFY countsChanged)
     Q_PROPERTY(bool coreStarting READ coreStarting NOTIFY coreStartChanged)
     Q_PROPERTY(QString coreStartError READ coreStartError NOTIFY coreStartChanged)
 
@@ -79,6 +83,10 @@ public:
     QVariantMap loadErrors() const { return m_loadErrors; }
     bool adminUnlocked() const;
     QVariantMap usageToday() const { return m_usage; }
+    int hostCount() const { return m_hosts.rowCount(); }
+    QVariantList connectors() const { return m_connectors; }
+    bool connectorsSupported() const { return m_connectorsSupported; }
+    QVariantMap groupCounts() const;
     bool coreStarting() const { return m_coreStarting; }
     QString coreStartError() const { return m_coreStartError; }
 
@@ -94,6 +102,7 @@ public:
     Q_INVOKABLE void createAgent(const QVariantMap &request, const QJSValue &callback = {});
     Q_INVOKABLE void unlockAdmin(const QJSValue &callback = {});
     Q_INVOKABLE void refreshAll();
+    Q_INVOKABLE void refreshConnectors();
     Q_INVOKABLE void refreshInbox(const QJSValue &callback = {});
     Q_INVOKABLE void startCore();
     Q_INVOKABLE QVariantList capabilities() const;
@@ -142,6 +151,8 @@ private:
     QMap<QString, sy::RepoConfig> m_repos;
     QMap<QString, sy::CredentialBinding> m_credentials;
     QVariantMap m_usage, m_loadErrors;
+    QVariantList m_connectors;
+    bool m_connectorsSupported = true;
     QString m_selected, m_requestedTab;
     AdminAuthenticator *m_authenticator = nullptr;
     QString m_adminToken;

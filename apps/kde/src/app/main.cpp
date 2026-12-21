@@ -1,0 +1,44 @@
+#include <KAboutData>
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QQuickStyle>
+#include <QQmlEngine>
+
+#include "adminauth.h"
+#include "appcontroller.h"
+#include "mainwindow.h"
+#include "terminalslot.h"
+
+int main(int argc, char **argv)
+{
+    QApplication app(argc, argv);
+    QApplication::setOrganizationName(QStringLiteral("RCSS Labs"));
+    QApplication::setApplicationName(QStringLiteral("switchyard"));
+    QApplication::setApplicationDisplayName(QStringLiteral("Switchyard"));
+    QApplication::setDesktopFileName(QStringLiteral("com.rcsslabs.switchyard"));
+    QApplication::setApplicationVersion(QStringLiteral(SWITCHYARD_VERSION));
+    if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) QQuickStyle::setStyle(QStringLiteral("org.kde.desktop"));
+
+    KAboutData about(QStringLiteral("switchyard"), QStringLiteral("Switchyard"), QStringLiteral(SWITCHYARD_VERSION),
+                     QStringLiteral("Native desktop for working with AI coding agents"), KAboutLicense::MIT);
+    about.setDesktopFileName(QStringLiteral("com.rcsslabs.switchyard"));
+    KAboutData::setApplicationData(about);
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(about.shortDescription());
+    parser.addHelpOption();
+    parser.addVersionOption();
+    QCommandLineOption socketOption({QStringLiteral("s"), QStringLiteral("socket")}, QStringLiteral("Core socket path (default: $SWITCHYARD_SOCKET or $XDG_RUNTIME_DIR/switchyard.sock)"), QStringLiteral("path"));
+    parser.addOption(socketOption);
+    parser.process(app);
+
+    registerSwitchyardQmlTypes();
+
+    KWalletAuthenticator authenticator;
+    AppController controller;
+    controller.setAuthenticator(&authenticator);
+    MainWindow window(&controller, &authenticator);
+    window.show();
+    controller.connectToCore(parser.value(socketOption));
+    return app.exec();
+}
