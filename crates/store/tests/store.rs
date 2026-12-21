@@ -48,6 +48,8 @@ fn session(id: &str, state: SessionState) -> Session {
         conversation_id: None,
         known_gaps: Vec::new(),
         agent_started: false,
+        needs_project_consent: false,
+        consented_hooks: None,
         outside_policy: Vec::new(),
         uses_lfs: false,
         created_at: ts(),

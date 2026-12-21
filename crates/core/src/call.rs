@@ -116,6 +116,19 @@ pub struct RetryParams {
     /// Run the original first prompt again in a fresh agent, giving up the old conversation.
     #[serde(default)]
     pub start_over: bool,
+    /// As in `sessions.create`; stored for later resumes too.
+    #[serde(default)]
+    pub trust_project_hooks: Option<bool>,
+    #[serde(default)]
+    pub isolate_project: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct KnownGapsParams {
+    pub agent: switchyard_proto::AgentKind,
+    /// `local` (default) or a host name.
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -246,6 +259,7 @@ calls! {
         UsageSummary(UsageParams) = "usage.summary",
         ConnectorsSetToken(SetTokenParams) = "connectors.set_token",
         ExtensionsList(ExtensionsListParams) = "extensions.list",
+        PoliciesKnownGaps(KnownGapsParams) = "policies.known_gaps",
         ExtensionsGet(IdParams) = "extensions.get",
         ExtensionsSetEnabled(ExtensionEnableParams) = "extensions.set_enabled",
         ExtensionsAvailable(ExtensionsAvailableParams) = "extensions.available",

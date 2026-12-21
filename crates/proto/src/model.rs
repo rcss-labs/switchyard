@@ -185,6 +185,14 @@ pub struct Session {
     /// replaced by a fresh one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_started: bool,
+    /// The session failed because the repository has its own Claude hooks and the owner has not
+    /// accepted them (or they changed since). `outside_policy` lists them; retry with
+    /// `trust_project_hooks` or `isolate_project`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_project_consent: bool,
+    /// The exact hook definitions the owner accepted; consent ends when they change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consented_hooks: Option<String>,
     /// Things in the repository that run outside the policy: its Claude hooks and MCP servers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outside_policy: Vec<String>,

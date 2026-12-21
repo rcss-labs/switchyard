@@ -328,7 +328,17 @@ impl Api for Engine {
             Call::SessionsRequestPlanChanges(p) => {
                 self.sessions_request_plan_changes(&p.id, &p.note).await
             }
-            Call::SessionsRetry(p) => self.sessions_retry(&p.id, p.start_over).await,
+            Call::SessionsRetry(p) => self.sessions_retry(p).await,
+            Call::PoliciesKnownGaps(p) => {
+                let platform = match p.host.as_deref() {
+                    None | Some(switchyard_proto::LOCAL_HOST) => {
+                        switchyard_policies::SandboxPlatform::host()
+                    }
+                    // Remote hosts run the Linux Runner.
+                    Some(_) => switchyard_policies::SandboxPlatform::Linux,
+                };
+                to_value(&switchyard_policies::known_gaps(p.agent, platform))
+            }
             Call::SessionsFinish(p) => self.sessions_finish(&p.id, p.steps).await,
             Call::SessionsGraduate(p) => self.sessions_graduate(&p.id, p.destination).await,
             Call::SessionsDiscard(p) => self.sessions_discard(&p.id).await,

@@ -118,6 +118,8 @@ impl Engine {
             conversation_id: (agent == AgentKind::Claude).then(|| id.clone()),
             known_gaps: Vec::new(),
             agent_started: false,
+            needs_project_consent: false,
+            consented_hooks: None,
             outside_policy: Vec::new(),
             uses_lfs: false,
             created_at: self.now(),
@@ -154,7 +156,14 @@ impl Engine {
     pub(crate) async fn prepare(self: Arc<Self>, id: String, req: CreateSession) {
         let mut created = Created::default();
         if let Err(reason) = self.prepare_inner(&id, &req, &mut created).await {
-            self.cleanup(&id, &created).await;
+            // A session waiting for the owner's consent keeps its workspace: the retry reuses it.
+            let waits_for_consent = self
+                .session(&id)
+                .map(|s| s.needs_project_consent)
+                .unwrap_or(false);
+            if !waits_for_consent {
+                self.cleanup(&id, &created).await;
+            }
             self.fail_session(&id, &reason);
         }
     }
@@ -278,16 +287,20 @@ impl Engine {
                 plan_first,
             ),
         };
-        // The repository's own Claude hooks run outside the policy: the owner must accept that.
+        // The repository's own Claude hooks run outside the policy: the owner must accept exactly
+        // what they say.
         if session.agent == AgentKind::Claude && req.isolate_project != Some(true) {
             let scan = self.scan_project(&session, &ws).await;
-            if !scan.hooks.is_empty() && req.trust_project_hooks != Some(true) {
-                return Err(format!(
-                    "this repository's own Claude hooks run outside Switchyard's policy and sandbox: {}. \
-                     Create the session again with trust_project_hooks to allow them, or isolate_project \
-                     to ignore the repository's Claude settings, CLAUDE.md and skills",
-                    scan.hooks.join(", ")
-                ));
+            if !scan.hooks.is_empty() {
+                if req.trust_project_hooks == Some(true) {
+                    let _ = self.update_session(id, |s| {
+                        s.consented_hooks = Some(scan.hooks_detail.clone());
+                        s.needs_project_consent = false;
+                        true
+                    });
+                } else {
+                    return Err(self.consent_needed(id, &scan));
+                }
             }
         }
         created.tmux = true;
@@ -383,15 +396,12 @@ impl Engine {
             .and_then(|r| r.isolate_project)
             .unwrap_or(false);
         let scan = self.scan_project(session, ws).await;
+        // Repository MCP servers do not load (`--strict-mcp-config`), so only hooks run outside
+        // the policy.
         let outside_policy: Vec<String> = if session.agent == AgentKind::Claude && !isolate {
             scan.hooks
                 .iter()
                 .map(|h| format!("repository hook {h}"))
-                .chain(
-                    scan.mcp_servers
-                        .iter()
-                        .map(|m| format!("repository MCP server {m} (not loaded unless allowed)")),
-                )
                 .collect()
         } else {
             Vec::new()
@@ -608,7 +618,15 @@ impl Engine {
         if let Some((root, path)) = &created.scratch {
             let _ = ws.discard_scratch(root, path).await;
         }
-        let _ = std::fs::remove_file(self.cfg.requests_dir().join(format!("{id}.json")));
+        if created.worktree.is_some() || created.scratch.is_some() {
+            // What was made is gone, so a retry prepares it again from the stored request.
+            let _ = self.update_session(id, |s| {
+                s.path.clear();
+                s.branch = None;
+                s.base_branch = None;
+                true
+            });
+        }
     }
 
     pub(crate) fn fail_session(&self, id: &str, reason: &str) {
@@ -895,10 +913,33 @@ impl Engine {
 
     // ---- retry, discard, graduate, finish ----
 
-    pub(crate) async fn sessions_retry(&self, id: &str, start_over: bool) -> ApiResult {
+    pub(crate) async fn sessions_retry(&self, p: crate::call::RetryParams) -> ApiResult {
+        let (id, start_over) = (p.id.as_str(), p.start_over);
         let session = self.session(id)?;
         if session.state != SessionState::Failed {
             return Err(conflict("only a failed session can be retried"));
+        }
+        // The owner's answer about the repository's hooks is kept for later resumes.
+        if p.trust_project_hooks.is_some() || p.isolate_project.is_some() {
+            if let Some(mut req) = self.load_request(id) {
+                if p.trust_project_hooks.is_some() {
+                    req.trust_project_hooks = p.trust_project_hooks;
+                }
+                if p.isolate_project.is_some() {
+                    req.isolate_project = p.isolate_project;
+                }
+                self.persist_request(id, &req);
+            }
+            if p.trust_project_hooks == Some(true) && !session.path.is_empty() {
+                // Consent covers what the hooks say right now, which the owner was shown.
+                let ws = self.workspace(&session.host)?;
+                let scan = self.scan_project(&session, &ws).await;
+                let _ = self.update_session(id, |s| {
+                    s.consented_hooks = Some(scan.hooks_detail.clone());
+                    s.needs_project_consent = false;
+                    true
+                });
+            }
         }
         if session.path.is_empty() {
             // Preparation never finished and its leftovers were removed: run it again.
@@ -1328,6 +1369,22 @@ impl Engine {
             (Some(conv), AgentKind::Codex) => Some(conv.clone()),
             (None, _) => None,
         };
+        // The hooks that run outside the policy must still be the ones the owner accepted: an
+        // agent can edit them between launches.
+        if session.agent == AgentKind::Claude {
+            let isolate = self
+                .load_request(id)
+                .and_then(|r| r.isolate_project)
+                .unwrap_or(false);
+            let scan = self.scan_project(&session, &ws).await;
+            if !isolate
+                && !scan.hooks.is_empty()
+                && session.consented_hooks.as_deref() != Some(scan.hooks_detail.as_str())
+            {
+                return Err(Fail(self.consent_needed(id, &scan)));
+            }
+        }
+        let mut plan_first_launch = false;
         let options = match conversation {
             Some(conv) if !start_over => LaunchOptions {
                 resume: Some(conv),
@@ -1348,7 +1405,10 @@ impl Engine {
                     .source_item_id
                     .as_deref()
                     .and_then(|s| self.store.get_source_item(s).ok().flatten());
-                let planning = session.state == SessionState::Planning;
+                let planning = session.state == SessionState::Planning
+                    || (!session.agent_started
+                        && req.as_ref().and_then(|r| r.plan_first) == Some(true));
+                plan_first_launch = planning;
                 LaunchOptions {
                     resume: None,
                     first_prompt: self.compose_prompt(
@@ -1376,7 +1436,11 @@ impl Engine {
             .map_err(Keep)?;
         let _ = self.update_session(id, |s| {
             if s.state == SessionState::Failed {
-                s.state = SessionState::Running;
+                s.state = if plan_first_launch {
+                    SessionState::Planning
+                } else {
+                    SessionState::Running
+                };
                 s.failure_reason = None;
                 s.ended_at = None;
                 return true;
@@ -1593,5 +1657,32 @@ impl ResumeFailure {
         match self {
             ResumeFailure::Keep(r) | ResumeFailure::Fail(r) => r,
         }
+    }
+}
+
+impl Engine {
+    /// Marks the session as waiting for the owner's consent to the repository's hooks and
+    /// returns the failure reason.
+    fn consent_needed(
+        &self,
+        id: &str,
+        scan: &switchyard_workspace::project::ProjectScan,
+    ) -> String {
+        let list: Vec<String> = scan
+            .hooks
+            .iter()
+            .map(|h| format!("repository hook {h}"))
+            .collect();
+        let _ = self.update_session(id, |s| {
+            s.needs_project_consent = true;
+            s.outside_policy = list.clone();
+            true
+        });
+        format!(
+            "this repository's own Claude hooks run outside Switchyard's policy and sandbox: {}. \
+             Retry with trust_project_hooks to accept exactly these, or isolate_project to ignore \
+             the repository's Claude settings, CLAUDE.md and skills",
+            scan.hooks.join(", ")
+        )
     }
 }
