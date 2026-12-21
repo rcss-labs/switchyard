@@ -65,6 +65,9 @@ Agents already write the code well. What is missing is the layer around them: in
 | GNOME toolkit | GTK 4 + libadwaita + VTE in Rust, sharing the daemon's API types | **(call)** |
 | Installers | macOS `.pkg`, Linux `.deb` | owner |
 | Linux packages | Two self-contained packages, `switchyard-gnome` and `switchyard-kde`; one is installed at a time | **(call)** |
+| Skills and plugins | View and manage them from Switchyard | owner |
+| Agents keep state | Closing and reopening the app, or rebooting, restores every open agent | owner |
+| Resume behaviour | A resumed agent keeps its conversation and waits for input | **(call)** |
 | Core | Shared Rust daemon; all GUIs are clients | owner |
 | Terminals | Embedded and interactive inside the app | owner |
 | Pains to solve | Parallel agents, task setup, credentials & guardrails, intake | owner |
@@ -157,6 +160,8 @@ Every agent runs inside a tmux session on a private tmux server (`tmux -L switch
 The embedded terminal shows the agent's own terminal UI exactly as it runs: Claude Code's or Codex's own prompt box, tool-call output and permission prompts. Switchyard draws nothing inside the terminal and adds no input field of its own. A gated action can be answered in two places: in the agent's own permission prompt in the terminal, or in the app's approval banner, notification or menu bar / tray. Both go through the daemon, which records the decision.
 
 The daemon reads pane state (`tmux capture-pane`, pane activity) and the agents' own hook events to work out whether an agent is running, idle or waiting on input.
+
+**Reopening.** Closing the app leaves every agent running. After a reboot or crash, Core resumes unfinished agents with the CLI's own resume feature (`claude --resume`, `codex resume`) in the same workspace and under the same policy. The app reopens on the agent and tab that were last open.
 
 ### 4.3 IPC (call)
 
@@ -357,6 +362,7 @@ Both apps have the same structure and differ only in platform conventions.
     - Running
     - Review
     - Done
+  - Skills & Plugins
   - Hosts
   - Settings
 - **Toolbar**: search, **New agent**.
@@ -405,6 +411,14 @@ Both apps have the same structure and differ only in platform conventions.
 3. Agent — header row, banner when needed, tabs as above; terminal fills the rest.
 4. Approval — one-row banner in the agent, the agent's own prompt in the terminal, a native notification, and the menu bar / tray popover.
 5. Settings — General, Sources, Agents, Policies (admin), Credentials (admin), Hosts, Finish defaults, Obsidian export.
+
+### 12.6 Skills & Plugins
+
+- One list of skills and plugins for Claude Code and Codex, filtered by CLI, kind, scope and text.
+- Detail: description, version, source, path, files, rendered SKILL.md or README, and which plugin a skill belongs to.
+- Turn on or off, install from a marketplace, update, remove; add and remove marketplaces. Changes need admin unlock.
+- Anything that runs code outside the sandbox (hooks, MCP servers) is flagged before install or enable.
+- Each agent's Info tab lists the skills and plugins it sees.
 
 ## 13. Notifications
 

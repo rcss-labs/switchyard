@@ -92,6 +92,11 @@ wire_enum!(HostStatus {
     Connecting,
     Disconnected
 });
+wire_enum!(ExtensionKind { Plugin, Skill });
+wire_enum!(
+    /// Where an extension comes from. `Plugin` means it is part of a plugin.
+    ExtensionScope { User, Project, Local, Plugin, Builtin }
+);
 wire_enum!(NoteKind {
     Plan,
     Decision,
@@ -260,6 +265,65 @@ pub struct Note {
     pub body: String,
     pub exported: bool,
     pub created_at: DateTime<Utc>,
+}
+
+/// A skill or plugin installed for one of the agent CLIs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Extension {
+    /// Stable identifier, unique across CLIs, kinds and scopes. Opaque to clients.
+    pub id: String,
+    pub kind: ExtensionKind,
+    pub agent: AgentKind,
+    pub scope: ExtensionScope,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    /// Marketplace or repository it was installed from.
+    #[serde(default)]
+    pub source: Option<String>,
+    pub path: String,
+    pub enabled: bool,
+    /// False when the CLI offers no way to switch it on or off.
+    pub can_toggle: bool,
+    pub can_remove: bool,
+    /// Id of the plugin that provides this skill.
+    #[serde(default)]
+    pub plugin_id: Option<String>,
+    /// Parts that run code outside the agent's sandbox: `hooks`, `mcp_servers`, ...
+    #[serde(default)]
+    pub runs_code: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtensionDetail {
+    pub extension: Extension,
+    /// SKILL.md or the plugin's README.
+    pub markdown: String,
+    /// File paths relative to `extension.path`.
+    pub files: Vec<String>,
+    /// Skills provided by a plugin.
+    #[serde(default)]
+    pub skills: Vec<Extension>,
+}
+
+/// A plugin offered by a configured marketplace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AvailablePlugin {
+    pub agent: AgentKind,
+    pub name: String,
+    pub marketplace: String,
+    pub description: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Marketplace {
+    pub agent: AgentKind,
+    pub name: String,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

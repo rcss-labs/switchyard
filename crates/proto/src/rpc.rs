@@ -94,6 +94,8 @@ pub enum Event {
         unseen: u32,
     },
     HostChanged(Host),
+    /// Skills, plugins or marketplaces changed; clients re-list.
+    ExtensionsChanged {},
     /// Something to show as a native notification.
     Notice {
         kind: NoticeKind,
@@ -157,6 +159,16 @@ pub mod method {
     pub const HOSTS_REMOVE: &str = "hosts.remove";
     pub const REPOS_LIST: &str = "repos.list";
     pub const REPOS_SAVE: &str = "repos.save";
+    pub const EXTENSIONS_LIST: &str = "extensions.list";
+    pub const EXTENSIONS_GET: &str = "extensions.get";
+    pub const EXTENSIONS_SET_ENABLED: &str = "extensions.set_enabled";
+    pub const EXTENSIONS_AVAILABLE: &str = "extensions.available";
+    pub const EXTENSIONS_INSTALL: &str = "extensions.install";
+    pub const EXTENSIONS_UPDATE: &str = "extensions.update";
+    pub const EXTENSIONS_REMOVE: &str = "extensions.remove";
+    pub const MARKETPLACES_LIST: &str = "marketplaces.list";
+    pub const MARKETPLACES_ADD: &str = "marketplaces.add";
+    pub const MARKETPLACES_REMOVE: &str = "marketplaces.remove";
     pub const NOTES_LIST: &str = "notes.list";
     pub const NOTES_EXPORT: &str = "notes.export";
     pub const USAGE_SUMMARY: &str = "usage.summary";

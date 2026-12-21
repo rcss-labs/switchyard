@@ -50,6 +50,16 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `hosts.remove` (admin) | `{name}` | `{}` |
 | `repos.list` | none | `RepoConfig[]` |
 | `repos.save` | `{repo}` | `RepoConfig` |
+| `extensions.list` | `{agent?, repo_path?, session_id?}` | `Extension[]`; with `session_id`, what that agent sees |
+| `extensions.get` | `{id}` | `ExtensionDetail` |
+| `extensions.set_enabled` (admin) | `{id, enabled}` | `Extension` |
+| `extensions.available` | `{agent?, query?}` | `AvailablePlugin[]` |
+| `extensions.install` (admin) | `{agent, name, marketplace}` | `Extension` |
+| `extensions.update` (admin) | `{id}` | `Extension` |
+| `extensions.remove` (admin) | `{id}` | `{}` |
+| `marketplaces.list` | none | `Marketplace[]` |
+| `marketplaces.add` (admin) | `{agent, source}` | `Marketplace` |
+| `marketplaces.remove` (admin) | `{agent, name}` | `{}` |
 | `notes.list` | `{session_id}` | `Note[]` |
 | `notes.export` | `{session_id}` | `{path}` |
 | `usage.summary` | `{day?: "YYYY-MM-DD"}` | `{total: TokenUsage, by_session: {id: TokenUsage}, unpriced_models: string[]}` |
@@ -100,3 +110,13 @@ Per-session files are written outside the worktree, in Core's data directory (`<
 Core and `yard` look for `tmux`, `yard` and `ssh` next to their own executable first (`Switchyard.app/Contents/Helpers`, `/usr/lib/switchyard`), then in the absolute entries of `PATH`.
 
 `yard host add <name> <user@host>` checks the host over ssh (`BatchMode=yes`, `StrictHostKeyChecking=yes`, never relaxed), requires Linux with `tmux` and `git`, copies the matching Runner to `~/.local/bin/switchyard-runner`, links `~/.local/bin/yard` to it (the Runner binary is multi-call: invoked as `yard` it is the CLI, so remote agents call hooks through it), installs and starts the systemd user unit `switchyard-runner.service`, and only then registers the host with Core. `--no-install` only registers. `yard connector set <name>` reads a token from a no-echo prompt (or one line of stdin when piped), unlocks and calls `connectors.set_token`; `yard connector list` shows which are set.
+
+## Skills and plugins
+
+Core uses each CLI's own plugin commands, so changes also apply outside Switchyard. Running agents pick them up after a restart. Hooks and MCP servers in a plugin run outside the agent's sandbox with the owner's access, so clients show `runs_code` before an install or enable is confirmed.
+
+## Agents keep their state
+
+Agents run in tmux, so closing a client never affects them. When tmux itself is gone (reboot, crash, logout), Core resumes each unfinished agent in the same workspace, with the same policy and the same conversation. A resumed agent waits for input; it does not continue on its own. Pending approvals from before the interruption are closed as denied, because the prompt no longer exists. An agent becomes `failed` only if it can't be resumed, and `sessions.retry` tries again.
+
+Clients save their own view state: selected agent, tab per agent, filters, sidebar and window size.
