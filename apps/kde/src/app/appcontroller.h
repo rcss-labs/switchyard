@@ -1,0 +1,156 @@
+// The QML-facing facade over Core: holds the models, applies events, wraps admin unlock, and exposes
+// every API call the screens need through `call()`.
+#pragma once
+
+#include <QJSValue>
+#include <QObject>
+#include <QProcess>
+#include <QTimer>
+#include <QVariantMap>
+#include <memory>
+
+#include "adminauth.h"
+#include "client/coreclient.h"
+#include "models/listmodels.h"
+
+class AppController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString connectionState READ connectionState NOTIFY connectionStateChanged)
+    Q_PROPERTY(QString connectionError READ connectionError NOTIFY connectionStateChanged)
+    Q_PROPERTY(QString socketPath READ socketPath CONSTANT)
+    Q_PROPERTY(QString coreVersion READ coreVersion NOTIFY connectionStateChanged)
+    Q_PROPERTY(sy::ListFilterModel *agents READ agents CONSTANT)
+    Q_PROPERTY(sy::ListFilterModel *inbox READ inbox CONSTANT)
+    Q_PROPERTY(sy::ListFilterModel *agentApprovals READ agentApprovals CONSTANT)
+    Q_PROPERTY(sy::HostModel *hosts READ hosts CONSTANT)
+    Q_PROPERTY(int waitingCount READ waitingCount NOTIFY countsChanged)
+    Q_PROPERTY(int inboxUnseen READ inboxUnseen NOTIFY countsChanged)
+    Q_PROPERTY(int agentCount READ agentCount NOTIFY countsChanged)
+    Q_PROPERTY(int pendingApprovalCount READ pendingApprovalCount NOTIFY countsChanged)
+    Q_PROPERTY(QString selectedAgentId READ selectedAgentId NOTIFY selectedAgentChanged)
+    Q_PROPERTY(QVariantMap selectedAgent READ selectedAgent NOTIFY selectedAgentChanged)
+    Q_PROPERTY(QString requestedTab READ requestedTab NOTIFY tabRequested)
+    Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
+    Q_PROPERTY(QVariantList policies READ policies NOTIFY configChanged)
+    Q_PROPERTY(QStringList policyNames READ policyNames NOTIFY configChanged)
+    Q_PROPERTY(QVariantList repos READ repos NOTIFY configChanged)
+    Q_PROPERTY(QVariantList credentials READ credentials NOTIFY configChanged)
+    Q_PROPERTY(QStringList hostNames READ hostNames NOTIFY configChanged)
+    Q_PROPERTY(QVariantMap loadErrors READ loadErrors NOTIFY loadErrorsChanged)
+    Q_PROPERTY(bool adminUnlocked READ adminUnlocked NOTIFY adminChanged)
+    Q_PROPERTY(QVariantMap usageToday READ usageToday NOTIFY configChanged)
+    Q_PROPERTY(bool coreStarting READ coreStarting NOTIFY coreStartChanged)
+    Q_PROPERTY(QString coreStartError READ coreStartError NOTIFY coreStartChanged)
+
+public:
+    explicit AppController(QObject *parent = nullptr);
+    ~AppController() override;
+
+    void setAuthenticator(AdminAuthenticator *authenticator);
+    sy::CoreClient *client() { return &m_client; }
+    /// Command used by startCore(); defaults to `systemctl --user start switchyard-core.service`.
+    void setCoreStartCommand(const QStringList &argv) { m_coreStartCommand = argv; }
+    void connectToCore(const QString &socketPath = {});
+
+    QString connectionState() const;
+    QString connectionError() const { return m_client.lastError(); }
+    QString socketPath() const { return m_client.socketPath(); }
+    QString coreVersion() const { return m_client.coreVersion(); }
+    sy::ListFilterModel *agents() { return &m_agentsFiltered; }
+    sy::ListFilterModel *inbox() { return &m_inboxFiltered; }
+    sy::ListFilterModel *agentApprovals() { return &m_approvalsFiltered; }
+    sy::HostModel *hosts() { return &m_hosts; }
+    sy::AgentModel *agentModel() { return &m_agents; }
+    sy::ApprovalModel *approvalModel() { return &m_approvals; }
+    sy::InboxModel *inboxModel() { return &m_inbox; }
+    int waitingCount() const { return m_agents.waitingCount(); }
+    int inboxUnseen() const { return m_inbox.unseenCount(); }
+    int agentCount() const { return m_agents.rowCount(); }
+    int pendingApprovalCount() const { return m_approvals.pendingCount(); }
+    QString selectedAgentId() const { return m_selected; }
+    QVariantMap selectedAgent() const;
+    QString requestedTab() const { return m_requestedTab; }
+    QVariantMap settings() const { return m_settings.toJson().toVariantMap(); }
+    QVariantList policies() const;
+    QStringList policyNames() const { return m_policies.keys(); }
+    QVariantList repos() const;
+    QVariantList credentials() const;
+    QStringList hostNames() const;
+    QVariantMap loadErrors() const { return m_loadErrors; }
+    bool adminUnlocked() const;
+    QVariantMap usageToday() const { return m_usage; }
+    bool coreStarting() const { return m_coreStarting; }
+    QString coreStartError() const { return m_coreStartError; }
+
+    /// Low-level call used by the typed helpers and the tests. Adds the admin token when the method needs it.
+    void callRpc(const QString &method, QJsonObject params, std::function<void(const sy::RpcResult &)> done);
+
+    // QML entry points. Callbacks are `function(ok, result, errorMessage)`.
+    Q_INVOKABLE void call(const QString &method, const QVariantMap &params, const QJSValue &callback = {});
+    Q_INVOKABLE void selectAgent(const QString &id);
+    Q_INVOKABLE void openAgent(const QString &id, const QString &tab);
+    Q_INVOKABLE void showInbox();
+    Q_INVOKABLE void decideApproval(const QString &approvalId, const QString &decision, const QString &note, const QJSValue &callback = {});
+    Q_INVOKABLE void createAgent(const QVariantMap &request, const QJSValue &callback = {});
+    Q_INVOKABLE void unlockAdmin(const QJSValue &callback = {});
+    Q_INVOKABLE void refreshAll();
+    Q_INVOKABLE void refreshInbox(const QJSValue &callback = {});
+    Q_INVOKABLE void startCore();
+    Q_INVOKABLE QVariantList capabilities() const;
+    Q_INVOKABLE QString capabilityLabel(const QString &wire) const;
+    Q_INVOKABLE QVariantMap inboxItem(const QString &id) const;
+    Q_INVOKABLE void setInboxFilter(const QString &source, bool unseenOnly, bool showDismissed);
+    Q_INVOKABLE void setAgentSearch(const QString &text);
+    Q_INVOKABLE QString formatTime(const QVariant &time) const;
+    Q_INVOKABLE QString formatTokens(double count) const;
+
+Q_SIGNALS:
+    void connectionStateChanged();
+    void countsChanged();
+    void selectedAgentChanged();
+    void tabRequested();
+    void settingsChanged();
+    void configChanged();
+    void loadErrorsChanged();
+    void adminChanged();
+    void coreStartChanged();
+    /// A native notification should be shown. `approvalId` is set for approval requests.
+    void notify(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &approvalId);
+    void agentRemoved(const QString &id);
+    /// Something went wrong that the user should see, outside any one screen.
+    void errorMessage(const QString &text);
+
+private:
+    void onReady();
+    void onEvent(const sy::Event &event);
+    void load(const char *method, const QString &area, QJsonObject params, std::function<void(const QJsonValue &)> apply);
+    void applyResult(const QString &method, const QJsonObject &params, const QJsonValue &result);
+    void withAdminToken(std::function<void(bool, const QString &)> done);
+    void emitCounts();
+    QVariantMap agentMap(const sy::Session &session) const;
+    void setLoadError(const QString &area, const QString &message);
+    static QJsonObject objectFromVariant(const QVariantMap &map);
+
+    sy::CoreClient m_client;
+    sy::AgentModel m_agents;
+    sy::InboxModel m_inbox;
+    sy::ApprovalModel m_approvals;
+    sy::HostModel m_hosts;
+    sy::ListFilterModel m_agentsFiltered, m_inboxFiltered, m_approvalsFiltered;
+    sy::Settings m_settings;
+    QMap<QString, sy::PolicyProfile> m_policies;
+    QMap<QString, sy::RepoConfig> m_repos;
+    QMap<QString, sy::CredentialBinding> m_credentials;
+    QVariantMap m_usage, m_loadErrors;
+    QString m_selected, m_requestedTab;
+    AdminAuthenticator *m_authenticator = nullptr;
+    QString m_adminToken;
+    QDateTime m_adminExpiry;
+    QTimer m_adminTimer;
+    QList<std::function<void(bool, const QString &)>> m_unlockWaiters;
+    bool m_unlocking = false;
+    QStringList m_coreStartCommand{QStringLiteral("systemctl"), QStringLiteral("--user"), QStringLiteral("start"), QStringLiteral("switchyard-core.service")};
+    std::unique_ptr<QProcess> m_coreProcess;
+    bool m_coreStarting = false;
+    QString m_coreStartError;
+};

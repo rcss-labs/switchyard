@@ -1,0 +1,293 @@
+#include <QCoreApplication>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include "app/appcontroller.h"
+#include "testing/fakedaemon.h"
+
+using namespace sy;
+
+class FakeAuthenticator : public AdminAuthenticator {
+public:
+    int calls = 0;
+    bool allow = true;
+    void authenticate(Done done) override
+    {
+        ++calls;
+        done(allow, allow ? QString() : QStringLiteral("unlock cancelled"));
+    }
+};
+
+struct Env {
+    QTemporaryDir dir;
+    FakeServer server{dir.filePath("core.sock")};
+    FakeDaemon daemon{server};
+    FakeAuthenticator auth;
+    AppController controller;
+    Env()
+    {
+        daemon.seedDemo();
+        QVERIFY(server.listen());
+        controller.setAuthenticator(&auth);
+        controller.client()->setReconnectDelays(20, 100);
+        controller.connectToCore(server.socketPath());
+    }
+    bool connected() { return QTest::qWaitFor([&] { return controller.connectionState() == "connected" && controller.agentCount() > 0; }, 4000); }
+};
+
+static RpcResult call(AppController &c, const QString &method, const QJsonObject &params)
+{
+    std::optional<RpcResult> got;
+    c.callRpc(method, params, [&](const RpcResult &r) { got = r; });
+    QTest::qWaitFor([&] { return got.has_value(); }, 3000);
+    return got.value_or(RpcResult{});
+}
+
+class TstController : public QObject {
+    Q_OBJECT
+private slots:
+    void connectingLoadsAgentsInboxHostsAndConfiguration()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QCOMPARE(env.controller.agentCount(), 7);
+        QCOMPARE(env.controller.waitingCount(), 2);
+        QCOMPARE(env.controller.inboxUnseen(), 2);
+        QCOMPARE(env.controller.hosts()->rowCount(), 2);
+        QVERIFY(env.controller.policyNames().contains("balanced"));
+        QCOMPARE(env.controller.repos().size(), 1);
+        QCOMPARE(env.controller.settings().value("default_policy").toString(), QString("balanced"));
+        QVERIFY(env.controller.loadErrors().isEmpty());
+    }
+
+    void aSessionChangedEventUpdatesTheSidebarCounts()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QSignalSpy counts(&env.controller, &AppController::countsChanged);
+        env.daemon.setState("s3", SessionState::WaitingOnMe, WaitingReason::Question);
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.waitingCount() == 3; }));
+        QVERIFY(counts.count() >= 1);
+    }
+
+    void aRemovedAgentLeavesTheListAndTheSelection()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.controller.selectAgent("s4");
+        QSignalSpy removed(&env.controller, &AppController::agentRemoved);
+        std::optional<RpcResult> r;
+        env.controller.callRpc("sessions.discard", {{"id", "s4"}}, [&](const RpcResult &x) { r = x; });
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.agentCount() == 6; }));
+        QCOMPARE(removed.count(), 1);
+        QCOMPARE(env.controller.selectedAgentId(), QString());
+    }
+
+    void approvalRequestsRaiseANotificationAndMoveTheAgentToWaiting()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QSignalSpy notify(&env.controller, &AppController::notify);
+        Approval a;
+        a.id = "ap9"; a.sessionId = "s3"; a.capability = Capability::TerraformApply; a.detail = "terraform apply"; a.requestedAt = QDateTime::currentDateTimeUtc();
+        env.daemon.addApproval(a);
+        QVERIFY(QTest::qWaitFor([&] { return notify.count() == 1; }));
+        QCOMPARE(notify.at(0).at(0).toString(), QString("approval_needed"));
+        QCOMPARE(notify.at(0).at(3).toString(), QString("s3"));
+        QCOMPARE(notify.at(0).at(4).toString(), QString("ap9"));
+        QCOMPARE(env.controller.pendingApprovalCount(), 2);
+    }
+
+    void decidingAnApprovalInTheAppRecordsItAsAnsweredFromTheApp()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.controller.decideApproval("ap1", "once", "");
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.pendingApprovalCount() == 0; }));
+        QCOMPARE(env.daemon.approvals.value("ap1").answeredFrom, std::optional(AnsweredFrom::App));
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.waitingCount() == 1; })); // s2 is running again
+    }
+
+    void alwaysNeedsAdminUnlockAndPassesTheToken()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.controller.decideApproval("ap1", "always", "");
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.pendingApprovalCount() == 0; }));
+        QCOMPARE(env.auth.calls, 1);
+        QCOMPARE(env.daemon.approvals.value("ap1").decision, std::optional(ApprovalDecision::Always));
+    }
+
+    void adminCallsUnlockOnceAndReuseTheToken()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QVERIFY(!env.controller.adminUnlocked());
+        auto first = call(env.controller, "hosts.add", {{"name", "h1"}, {"ssh_target", "me@h1"}});
+        QVERIFY2(first.ok, qPrintable(first.errorMessage));
+        auto second = call(env.controller, "hosts.add", {{"name", "h2"}, {"ssh_target", "me@h2"}});
+        QVERIFY(second.ok);
+        QCOMPARE(env.auth.calls, 1);
+        QVERIFY(env.controller.adminUnlocked());
+        QCOMPARE(env.server.countOf("admin.unlock"), 1);
+    }
+
+    void aCancelledUnlockFailsTheAdminCallWithoutSendingIt()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.auth.allow = false;
+        auto r = call(env.controller, "policies.delete", {{"name", "balanced"}});
+        QVERIFY(!r.ok);
+        QVERIFY(r.errorMessage.contains("cancelled"));
+        QCOMPARE(env.server.countOf("policies.delete"), 0);
+        QVERIFY(env.daemon.policies.contains("balanced"));
+    }
+
+    void anExpiredTokenIsReplacedAndTheCallRetriedOnce()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QVERIFY(call(env.controller, "hosts.add", {{"name", "h1"}, {"ssh_target", "x"}}).ok);
+        // The daemon forgets the token (restart): the next admin call gets -32002, unlocks again and retries.
+        int seen = 0;
+        env.server.setHandler("hosts.remove", [&](const QJsonObject &p) {
+            return ++seen == 1 ? FakeReply::error(error_code::AdminRequired, "admin token required") : FakeReply::ok();
+        });
+        auto r = call(env.controller, "hosts.remove", {{"name", "h1"}});
+        QVERIFY(r.ok);
+        QCOMPARE(seen, 2);
+        QCOMPARE(env.auth.calls, 2);
+    }
+
+    void savingAPolicyRefreshesThePolicyList()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        PolicyProfile p; p.name = "strict";
+        p.rules.insert(Capability::AwsRead, {RuleMode::Ask, true});
+        QVERIFY(call(env.controller, "policies.save", {{"profile", p.toJson()}}).ok);
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.policyNames().contains("strict"); }));
+    }
+
+    void createAgentSelectsTheNewAgentAndSendsTheSheetFields()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QVariantMap request{{"name", "Try things"}, {"workspace", "scratch"}, {"agent", "codex"}, {"policy", "balanced"},
+                            {"host", "local"}, {"firstPrompt", "hello"}, {"planFirst", false}};
+        env.controller.createAgent(request);
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.agentCount() == 8 && !env.controller.selectedAgentId().isEmpty(); }));
+        const auto sent = env.server.requests().last().second;
+        for (const auto &r : env.server.requests()) if (r.first == "sessions.create") {
+            QCOMPARE(r.second.value("first_prompt").toString(), QString("hello"));
+            QCOMPARE(r.second.value("plan_first").toBool(true), false);
+            QCOMPARE(r.second.value("agent").toString(), QString("codex"));
+            QCOMPARE(r.second.value("workspace").toObject().value("kind").toString(), QString("scratch"));
+        }
+        QCOMPARE(env.controller.selectedAgent().value("name").toString(), QString("Try things"));
+    }
+
+    void sourcedAgentsLinkTheInboxItem()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.controller.createAgent({{"workspace", "worktree"}, {"repoPath", "/repo"}, {"sourceItemId", "i2"}, {"name", "Review"}});
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.agentCount() == 8; }));
+        for (const auto &r : env.server.requests()) if (r.first == "sessions.create") {
+            QCOMPARE(r.second.value("source_item_id").toString(), QString("i2"));
+            QCOMPARE(r.second.value("workspace").toObject().value("repo_path").toString(), QString("/repo"));
+        }
+    }
+
+    void selectedAgentCarriesDerivedFieldsForTheHeader()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.controller.selectAgent("s1");
+        const auto a = env.controller.selectedAgent();
+        QCOMPARE(a.value("stateLabel").toString(), QString("Waiting on me"));
+        QCOMPARE(a.value("sourceTitle").toString(), QString("Move dev Mongo to DocumentDB"));
+        QCOMPARE(a.value("isScratch").toBool(), false);
+        env.controller.selectAgent("s2");
+        QCOMPARE(env.controller.selectedAgent().value("pendingApprovalCount").toInt(), 1);
+        QCOMPARE(env.controller.selectedAgent().value("firstApprovalId").toString(), QString("ap1"));
+    }
+
+    void openAgentSelectsItAndRequestsATab()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QSignalSpy tab(&env.controller, &AppController::tabRequested);
+        env.controller.openAgent("s2", "approvals");
+        QCOMPARE(env.controller.selectedAgentId(), QString("s2"));
+        QCOMPARE(env.controller.requestedTab(), QString("approvals"));
+        QCOMPARE(tab.count(), 1);
+    }
+
+    void losingTheDaemonShowsDisconnectedAndReconnectingReloads()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.server.dropClients();
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.connectionState() != "connected"; }));
+        env.daemon.sessions.remove("s7");
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.connectionState() == "connected" && env.controller.agentCount() == 6; }, 4000));
+    }
+
+    void aFailedListShowsALoadErrorForThatArea()
+    {
+        Env env;
+        env.server.setHandler("inbox.list", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "jira token rejected"); });
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.loadErrors().contains("inbox"); }, 4000));
+        QVERIFY(env.controller.loadErrors().value("inbox").toString().contains("jira token rejected"));
+        QVERIFY(!env.controller.loadErrors().contains("agents"));
+    }
+
+    void startCoreRunsTheCommandAndReportsItsErrorOutput()
+    {
+        AppController c;
+        c.setCoreStartCommand({"sh", "-c", "echo 'Unit switchyard-core.service not found.' >&2; exit 5"});
+        QSignalSpy changed(&c, &AppController::coreStartChanged);
+        c.startCore();
+        QVERIFY(c.coreStarting());
+        QVERIFY(QTest::qWaitFor([&] { return !c.coreStarting(); }));
+        QVERIFY(c.coreStartError().contains("not found"));
+    }
+
+    void startCoreClearsTheErrorOnSuccess()
+    {
+        AppController c;
+        c.setCoreStartCommand({"sh", "-c", "exit 0"});
+        c.startCore();
+        QVERIFY(QTest::qWaitFor([&] { return !c.coreStarting(); }));
+        QVERIFY(c.coreStartError().isEmpty());
+    }
+
+    void startCoreReportsAMissingProgram()
+    {
+        AppController c;
+        c.setCoreStartCommand({"/nonexistent/systemctl", "--user", "start", "x"});
+        c.startCore();
+        QVERIFY(QTest::qWaitFor([&] { return !c.coreStarting(); }));
+        QVERIFY(!c.coreStartError().isEmpty());
+    }
+
+    void inboxFilterHidesDismissedByDefault()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QCOMPARE(env.controller.inbox()->rowCount(), 3);
+        std::optional<RpcResult> r;
+        env.controller.callRpc("inbox.dismiss", {{"id", "i3"}}, [&](const RpcResult &x) { r = x; });
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.inbox()->rowCount() == 2; }));
+        env.controller.setInboxFilter("", false, true);
+        QCOMPARE(env.controller.inbox()->rowCount(), 3);
+        env.controller.setInboxFilter("github", false, false);
+        QCOMPARE(env.controller.inbox()->rowCount(), 1);
+    }
+};
+
+QTEST_MAIN(TstController)
+#include "tst_controller.moc"
