@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use switchyard_proto::model::{Capability, RuleMode};
+use switchyard_proto::model::{Capability, GatedPart, RuleMode};
 use switchyard_proto::rpc::{HookCheck, HookVerdict};
 
 use crate::classify::{classify, Classified, Context, Floor};
@@ -56,24 +56,40 @@ pub fn evaluate(
             capability: Capability::LocalCommands,
             reason: "nothing to check".into(),
             approval_id: None,
+            also: Vec::new(),
         };
     }
-    let mut best: Option<(RuleMode, &Classified)> = None;
-    for item in &items {
-        let mode = item_mode(item, ctx, overrides, session_grants);
-        let better = match &best {
-            None => true,
-            Some((m, _)) => strictness(mode) > strictness(*m),
-        };
-        if better {
-            best = Some((mode, item));
+    let modes: Vec<RuleMode> = items
+        .iter()
+        .map(|item| item_mode(item, ctx, overrides, session_grants))
+        .collect();
+    let mut best = 0;
+    for (i, mode) in modes.iter().enumerate() {
+        if strictness(*mode) > strictness(modes[best]) {
+            best = i;
         }
     }
-    let (mode, item) = best.expect("items is not empty");
+    let item = &items[best];
+    // every other part that still needs a decision, so an approval card can list them all
+    let mut also: Vec<GatedPart> = Vec::new();
+    for (i, other) in items.iter().enumerate() {
+        if i == best || modes[i] == RuleMode::Allow {
+            continue;
+        }
+        let part = GatedPart {
+            capability: other.capability,
+            detail: other.detail.clone(),
+        };
+        let is_primary = part.capability == item.capability && part.detail == item.detail;
+        if !is_primary && !also.contains(&part) {
+            also.push(part);
+        }
+    }
     HookVerdict {
-        mode,
+        mode: modes[best],
         capability: item.capability,
         reason: format!("{:?}: {}", item.capability, item.detail),
         approval_id: None,
+        also,
     }
 }

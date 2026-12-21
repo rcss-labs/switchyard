@@ -11,6 +11,15 @@ use crate::shell::{self, Cmd, Parsed, Redirect, Word};
 
 pub(crate) const MAX_DEPTH: u32 = 10;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum McpClearance {
+    No,
+    /// Matched a `server__*` entry.
+    Server,
+    /// Named exactly.
+    Tool,
+}
+
 pub(crate) struct Engine<'a> {
     pub ctx: &'a Context,
     pub roots: Vec<PathBuf>,
@@ -51,8 +60,33 @@ pub(crate) fn digest(text: &str) -> u64 {
     h
 }
 
+/// Replaces `user:password@` in URLs so a token never reaches an approval card or a log.
+pub(crate) fn redact_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        let end = tail
+            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'' | '?' | '#'))
+            .unwrap_or(tail.len());
+        let authority = &tail[..end];
+        match authority.rfind('@') {
+            Some(i) => {
+                out.push_str("***@");
+                out.push_str(&authority[i + 1..]);
+            }
+            None => out.push_str(authority),
+        }
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 pub(crate) fn short(text: &str) -> String {
     const MAX: usize = 120;
+    let text = &redact_credentials(text);
     let flat: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -356,6 +390,21 @@ impl<'a> Engine<'a> {
 
     // ---------- MCP ----------
 
+    fn mcp_clearance(&self, tool_name: &str) -> McpClearance {
+        let mut best = McpClearance::No;
+        for entry in &self.ctx.profile.mcp_allowlist {
+            if entry == tool_name {
+                return McpClearance::Tool;
+            }
+            if let Some(prefix) = entry.strip_suffix('*') {
+                if !prefix.is_empty() && tool_name.starts_with(prefix) {
+                    best = McpClearance::Server;
+                }
+            }
+        }
+        best
+    }
+
     pub fn mcp_tool(&mut self, tool_name: &str, input: &Value) {
         let tool = tool_name.rsplit("__").next().unwrap_or(tool_name);
         let words = split_words(tool);
@@ -377,6 +426,23 @@ impl<'a> Engine<'a> {
             self.block(&format!("MCP tool deals in credentials: {detail}"));
             return;
         }
+        if has("merge") {
+            self.hard_block(
+                Capability::PushProtectedOrMerge,
+                &format!("MCP merge: {detail}"),
+            );
+            return;
+        }
+        // Every MCP tool asks unless the profile clears it: a name never says what a tool does
+        // with its arguments (a "query" tool can drop tables, a "fetch" tool can send data out).
+        let cleared = self.mcp_clearance(tool_name);
+        if cleared == McpClearance::No {
+            self.ask(
+                Capability::LocalCommands,
+                &format!("MCP tool not cleared by the profile: {detail}"),
+            );
+            return;
+        }
         if has_any(&[
             "delete",
             "remove",
@@ -395,13 +461,6 @@ impl<'a> Engine<'a> {
             self.ask(
                 Capability::LocalCommands,
                 &format!("destructive MCP tool: {detail}"),
-            );
-            return;
-        }
-        if has("merge") {
-            self.hard_block(
-                Capability::PushProtectedOrMerge,
-                &format!("MCP merge: {detail}"),
             );
             return;
         }
@@ -428,7 +487,16 @@ impl<'a> Engine<'a> {
             "comment", "comments", "reply", "post", "send", "message", "respond",
         ]) && !has_any(&["get", "list", "read", "search"])
         {
-            self.allow(Capability::WriteBackComments, &detail);
+            if cleared == McpClearance::Tool {
+                self.allow(Capability::WriteBackComments, &detail);
+            } else {
+                // clearing a whole server does not clear sending messages through it
+                self.push(
+                    Capability::WriteBackComments,
+                    &format!("MCP tool writes messages: {detail}"),
+                    Floor::Ask,
+                );
+            }
             return;
         }
         let first = words.first().map(String::as_str).unwrap_or("");
@@ -465,6 +533,14 @@ impl<'a> Engine<'a> {
             if self.items.len() == before {
                 self.allow(Capability::LocalCommands, &format!("MCP lookup: {detail}"));
             }
+            return;
+        }
+        if cleared == McpClearance::Tool {
+            // the owner named this exact tool
+            self.allow(
+                Capability::LocalCommands,
+                &format!("cleared MCP tool: {detail}"),
+            );
             return;
         }
         self.ask(

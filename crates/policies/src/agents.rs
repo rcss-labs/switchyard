@@ -10,7 +10,6 @@
 //!   need trust (`--dangerously-bypass-hook-trust` for automation); there is no fail-closed setting.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{json, Value};
 use switchyard_proto::model::{Capability, PolicyProfile, RuleMode};
@@ -161,18 +160,7 @@ impl SandboxPaths {
 /// The shared `.git` directory of the repository that contains `workspace` (the main
 /// repository's for a linked worktree). `None` outside a repository or without git.
 pub fn git_common_dir(workspace: &Path) -> Option<PathBuf> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(workspace)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8(out.stdout).ok()?;
-    let dir = PathBuf::from(text.trim());
-    dir.is_absolute().then_some(dir)
+    crate::gitfiles::common_dir(workspace)
 }
 
 /// The owner of the home directory is the user running Core.
@@ -397,6 +385,44 @@ fn hook_entry(yard: &str, session: &str, verb: &str, fail_closed: bool) -> Value
     hook
 }
 
+/// Whether the repository's own Claude Code configuration is loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectConfig {
+    /// Load user, project and local settings (project CLAUDE.md and skills included). A
+    /// repository's own hooks then run too, outside the sandbox: that is the price of keeping
+    /// CLAUDE.md and skills, because Claude Code has one `project` source for all of them.
+    #[default]
+    Keep,
+    /// Load only user settings and the generated file: no project hooks, but also no project
+    /// CLAUDE.md, rules or skills.
+    Isolate,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ClaudeLaunchOptions {
+    /// An MCP config file the owner approved (for example the Switchyard-managed servers). Every
+    /// other configured MCP server is ignored.
+    pub mcp_config: Option<PathBuf>,
+    pub project: ProjectConfig,
+}
+
+/// Command-line arguments that go with [`claude_settings`]. They matter as much as the file:
+/// `--permission-mode` beats the owner's `defaultMode`, `--strict-mcp-config` stops project and
+/// user MCP servers from loading.
+pub fn claude_launch_args(options: &ClaudeLaunchOptions) -> Vec<String> {
+    let mut args: Vec<String> = ["--permission-mode", "default", "--strict-mcp-config"]
+        .map(String::from)
+        .to_vec();
+    if let Some(config) = &options.mcp_config {
+        args.push("--mcp-config".into());
+        args.push(config.to_string_lossy().into_owned());
+    }
+    if options.project == ProjectConfig::Isolate {
+        args.extend(["--setting-sources", "user"].map(String::from));
+    }
+    args
+}
+
 /// Settings for `claude --settings <file>` (or `.claude/settings.local.json`) of one session.
 ///
 /// `PreToolUse` covers every tool, MCP tools included, and fails closed. It pre-approves nothing:
@@ -453,10 +479,17 @@ pub fn claude_settings(
             "Notification": [{ "hooks": [hook_entry(yard_path, session_id, "event", false)] }],
         },
         "permissions": {
+            // the owner may use auto or bypass mode every day; a session must not inherit it,
+            // or the guardrail's own `ask` would be answered by a classifier or skipped
             "defaultMode": "default",
+            "disableBypassPermissionsMode": "disable",
+            "disableAutoMode": "disable",
             "deny": deny,
             "blockWritesOutsideWorkingDirectories": true,
         },
+        "disableAutoMode": "disable",
+        // a repository's `.mcp.json` servers are not trusted just because it asks
+        "enableAllProjectMcpServers": false,
     });
     if sandbox {
         settings["sandbox"] = claude_sandbox(workspace_root, profile, paths);

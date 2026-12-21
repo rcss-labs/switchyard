@@ -145,7 +145,7 @@ fn which(program: &str) -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map_or(false, |s| s.success())
+        .is_ok_and(|s| s.success())
 }
 
 #[test]
@@ -205,6 +205,7 @@ fn codex_sandbox_hides_bait_files_and_sockets() {
         text(&ok)
     );
     for secret in [
+        bait.home.join(".AWS/CREDENTIALS"),
         bait.home.join(".aws/credentials"),
         bait.data.join("cred.txt"),
     ] {
