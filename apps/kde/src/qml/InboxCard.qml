@@ -43,8 +43,7 @@ Rectangle {
             QQC2.Label { text: card.externalId; font.family: "monospace"; opacity: 0.8 }
             QQC2.Label { text: card.status; opacity: 0.8; Layout.fillWidth: true }
             QQC2.Label { text: app.formatTime(card.updatedAt); opacity: 0.6 }
-            Rectangle { visible: !card.seen; implicitWidth: Kirigami.Units.gridUnit * 2.2; implicitHeight: Kirigami.Units.gridUnit * 1.2; radius: height / 2; color: Brand.signalOrange
-                QQC2.Label { anchors.centerIn: parent; text: "New"; color: Brand.carbon; font.bold: true; font.pixelSize: Kirigami.Theme.smallFont.pixelSize } }
+            Badge { visible: !card.seen; text: "New" }
         }
         QQC2.Label {
             Layout.fillWidth: true

@@ -2,6 +2,7 @@
 // every API call the screens need through `call()`.
 #pragma once
 
+#include "viewstate.h"
 #include <QJSValue>
 #include <QObject>
 #include <QProcess>
@@ -45,6 +46,17 @@ class AppController : public QObject {
     Q_PROPERTY(QVariantMap groupCounts READ groupCounts NOTIFY countsChanged)
     Q_PROPERTY(bool coreStarting READ coreStarting NOTIFY coreStartChanged)
     Q_PROPERTY(QString coreStartError READ coreStartError NOTIFY coreStartChanged)
+    // Restored view (see ViewState). Without a ViewState these still work, they just are not saved.
+    Q_PROPERTY(QString section READ section WRITE setSection NOTIFY viewChanged)
+    Q_PROPERTY(QString settingsSection READ settingsSection WRITE setSettingsSection NOTIFY viewChanged)
+    Q_PROPERTY(int sidebarWidth READ sidebarWidth WRITE setSidebarWidth NOTIFY viewChanged)
+    Q_PROPERTY(QVariantMap inboxFilter READ inboxFilter NOTIFY viewChanged)
+    Q_PROPERTY(QString agentSearch READ agentSearch NOTIFY viewChanged)
+    Q_PROPERTY(QVariantMap skillFilters READ skillFilters WRITE setSkillFilters NOTIFY viewChanged)
+    // Skills and plugins: JSON objects shaped like proto::Extension, Marketplace.
+    Q_PROPERTY(QVariantList extensions READ extensions NOTIFY extensionsChanged)
+    Q_PROPERTY(QVariantList marketplaces READ marketplaces NOTIFY extensionsChanged)
+    Q_PROPERTY(bool extensionsSupported READ extensionsSupported NOTIFY extensionsChanged)
 
 public:
     explicit AppController(QObject *parent = nullptr);
@@ -55,6 +67,22 @@ public:
     /// Command used by startCore(); defaults to `systemctl --user start switchyard-core.service`.
     void setCoreStartCommand(const QStringList &argv) { m_coreStartCommand = argv; }
     void connectToCore(const QString &socketPath = {});
+    /// Not owned. Call before connectToCore so the saved view is applied once the agents are known.
+    void setViewState(ViewState *state);
+    ViewState *viewState() const { return m_view; }
+    QString section() const { return m_section; }
+    void setSection(const QString &section);
+    QString settingsSection() const { return m_settingsSection; }
+    void setSettingsSection(const QString &section);
+    int sidebarWidth() const { return m_sidebarWidth; }
+    void setSidebarWidth(int width);
+    QVariantMap inboxFilter() const { return m_inboxFilterState; }
+    QString agentSearch() const { return m_agentSearch; }
+    QVariantMap skillFilters() const { return m_skillFilters; }
+    void setSkillFilters(const QVariantMap &filters);
+    QVariantList extensions() const { return m_extensions; }
+    QVariantList marketplaces() const { return m_marketplaces; }
+    bool extensionsSupported() const { return m_extensionsSupported; }
 
     QString connectionState() const;
     QString connectionError() const { return m_client.lastError(); }
@@ -105,6 +133,13 @@ public:
     Q_INVOKABLE void refreshConnectors();
     Q_INVOKABLE void refreshInbox(const QJSValue &callback = {});
     Q_INVOKABLE void startCore();
+    Q_INVOKABLE void refreshExtensions();
+    Q_INVOKABLE QString tabFor(const QString &agentId) const;
+    Q_INVOKABLE void setTab(const QString &agentId, const QString &tab);
+    /// Opens http, https and mailto links only. Anything else from third-party text is refused.
+    Q_INVOKABLE bool openLink(const QString &url) const;
+    /// Third-party Markdown with remote images and HTML removed, safe for a Text item.
+    Q_INVOKABLE QString safeMarkdown(const QString &markdown) const;
     Q_INVOKABLE QVariantList capabilities() const;
     Q_INVOKABLE QString capabilityLabel(const QString &wire) const;
     Q_INVOKABLE QVariantMap inboxItem(const QString &id) const;
@@ -123,6 +158,8 @@ Q_SIGNALS:
     void loadErrorsChanged();
     void adminChanged();
     void coreStartChanged();
+    void viewChanged();
+    void extensionsChanged();
     /// A native notification should be shown. `approvalId` is set for approval requests.
     void notify(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &approvalId);
     void agentRemoved(const QString &id);
@@ -131,6 +168,7 @@ Q_SIGNALS:
 
 private:
     void onReady();
+    void restoreView();
     void onEvent(const sy::Event &event);
     void load(const char *method, const QString &area, QJsonObject params, std::function<void(const QJsonValue &)> apply);
     void applyResult(const QString &method, const QJsonObject &params, const QJsonValue &result);
@@ -138,6 +176,7 @@ private:
     void emitCounts();
     QVariantMap agentMap(const sy::Session &session) const;
     void setLoadError(const QString &area, const QString &message);
+    static QVariantList approvalAlso(const sy::Approval &approval);
     static QJsonObject objectFromVariant(const QVariantMap &map);
 
     sy::CoreClient m_client;
@@ -154,6 +193,14 @@ private:
     QVariantList m_connectors;
     bool m_connectorsSupported = true;
     QString m_selected, m_requestedTab;
+    ViewState *m_view = nullptr;
+    bool m_restored = false;
+    QString m_section = QStringLiteral("inbox"), m_settingsSection = QStringLiteral("general"), m_agentSearch;
+    int m_sidebarWidth = 0;
+    QVariantMap m_inboxFilterState, m_skillFilters;
+    QVariantList m_extensions, m_marketplaces;
+    bool m_extensionsSupported = true;
+    QMap<QString, QString> m_tabs; // used when no ViewState is set
     AdminAuthenticator *m_authenticator = nullptr;
     QString m_adminToken;
     QDateTime m_adminExpiry;

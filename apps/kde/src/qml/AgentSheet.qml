@@ -123,22 +123,20 @@ SyDialog {
             QQC2.ComboBox { id: policyBox; Kirigami.FormData.label: "Policy:"; model: app.policyNames }
             QQC2.ComboBox { id: hostBox; Kirigami.FormData.label: "Host:"; model: app.hostNames }
 
-            QQC2.TextArea {
+            TextBlock {
                 visible: sheet.sourced
                 Kirigami.FormData.label: "Brief preview:"
                 Layout.fillWidth: true
-                Layout.preferredHeight: Kirigami.Units.gridUnit * 7
+                rows: 7
                 readOnly: true
-                wrapMode: TextEdit.Wrap
                 text: sheet.sourced ? sheet.sourceItem.title + "\n" + sheet.sourceItem.url + "\n\n(source text, treated as untrusted)\n" + sheet.sourceItem.body : ""
             }
-            QQC2.TextArea {
+            TextBlock {
                 id: prompt
                 visible: !sheet.sourced
                 Kirigami.FormData.label: "First prompt:"
                 Layout.fillWidth: true
-                Layout.preferredHeight: Kirigami.Units.gridUnit * 5
-                wrapMode: TextEdit.Wrap
+                rows: 5
                 placeholderText: "Optional. Empty starts the agent at a blank terminal."
             }
             QQC2.CheckBox {

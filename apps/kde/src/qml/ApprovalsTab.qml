@@ -43,6 +43,7 @@ Item {
                 required property string answeredFrom
                 required property string note
                 required property bool pending
+                required property var also
                 width: ListView.view.width - Kirigami.Units.largeSpacing * 2
                 x: Kirigami.Units.largeSpacing
                 implicitHeight: col.implicitHeight + Kirigami.Units.largeSpacing * 2
@@ -65,6 +66,23 @@ Item {
                         }
                     }
                     QQC2.Label { text: card.detail; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+                    // Allowing covers the whole command, so every other gated part is listed too.
+                    ColumnLayout {
+                        objectName: "alsoParts"
+                        visible: card.also.length > 0
+                        Layout.fillWidth: true
+                        spacing: 0
+                        QQC2.Label { text: "Allowing this also covers:"; font.bold: true; Layout.fillWidth: true }
+                        Repeater {
+                            model: card.also
+                            RowLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                QQC2.Label { text: modelData.capabilityLabel; Layout.preferredWidth: Kirigami.Units.gridUnit * 14; elide: Text.ElideRight }
+                                QQC2.Label { text: modelData.detail; font.family: "monospace"; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+                            }
+                        }
+                    }
                     QQC2.Label { visible: card.note !== ""; text: "Note: " + card.note; opacity: 0.8; Layout.fillWidth: true; wrapMode: Text.Wrap }
                     RowLayout {
                         visible: card.pending

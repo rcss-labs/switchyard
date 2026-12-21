@@ -23,15 +23,28 @@ SettingsPane {
         isNew = true
         const rules = {}
         for (const c of app.capabilities()) rules[c.id] = { mode: "ask", approvable: true }
-        draft = { name: "", rules: rules, network_allowlist: [], protected_branches: ["main"], prod_aws_profiles: [], credential_bindings: [] }
+        draft = { name: "", rules: rules, network_allowlist: [], protected_branches: ["main"], prod_aws_profiles: [], mcp_allowlist: [], credential_bindings: [] }
         message = ""
         loadFields()
     }
+    /// Every capability this client knows, then any extra ones the Core sent (shown by a readable name).
+    function capabilityRows() {
+        const rows = app.capabilities()
+        const known = rows.map(c => c.id)
+        if (draft) for (const id of Object.keys(draft.rules)) if (known.indexOf(id) < 0) rows.push({ id: id, label: app.capabilityLabel(id) })
+        return rows
+    }
+    function selectFirstIfNone() {
+        if (draft === null && !isNew && app.policies.length > 0) select(app.policies[0])
+    }
+    Component.onCompleted: selectFirstIfNone()
+    Connections { target: app; function onConfigChanged() { pane.selectFirstIfNone() } }
     function loadFields() {
         nameField.text = draft.name
         network.text = (draft.network_allowlist || []).join("\n")
         branches.text = (draft.protected_branches || []).join("\n")
         prod.text = (draft.prod_aws_profiles || []).join("\n")
+        mcp.text = (draft.mcp_allowlist || []).join("\n")
     }
     function setRule(cap, key, value) {
         const next = JSON.parse(JSON.stringify(draft))
@@ -52,6 +65,7 @@ SettingsPane {
         profile.network_allowlist = lines(network.text)
         profile.protected_branches = lines(branches.text)
         profile.prod_aws_profiles = lines(prod.text)
+        profile.mcp_allowlist = lines(mcp.text)
         if (profile.name === "") { report(false, "Give the profile a name"); return }
         saving = true
         app.call("policies.save", { profile: profile }, function(ok, r, m) {
@@ -94,40 +108,38 @@ SettingsPane {
         QQC2.TextField { id: nameField; Layout.fillWidth: true; placeholderText: "Profile name (lowercase, hyphens)"; readOnly: !pane.isNew }
         QQC2.Label { text: "Blocked rows that are not approvable cannot be loosened by an approval or a per-agent override."; opacity: 0.75; wrapMode: Text.Wrap; Layout.fillWidth: true }
 
-        GridLayout {
+        ColumnLayout {
             Layout.fillWidth: true
-            columns: 3
-            columnSpacing: Kirigami.Units.largeSpacing
-            QQC2.Label { text: "Capability"; font.bold: true; Layout.fillWidth: true }
-            QQC2.Label { text: "Mode"; font.bold: true }
-            QQC2.Label { text: "Approvable"; font.bold: true }
+            spacing: 0
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.largeSpacing
+                QQC2.Label { text: "Capability"; font.bold: true; Layout.fillWidth: true }
+                QQC2.Label { text: "Mode"; font.bold: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 7 }
+                QQC2.Label { text: "Approvable"; font.bold: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 5 }
+            }
+            Kirigami.Separator { Layout.fillWidth: true }
             Repeater {
-                model: pane.draft ? app.capabilities() : []
-                delegate: Item {
+                model: pane.draft ? pane.capabilityRows() : []
+                delegate: RowLayout {
+                    id: crow
                     required property var modelData
-                    required property int index
-                    Layout.columnSpan: 3
-                    Layout.fillWidth: true
-                    implicitHeight: crow.implicitHeight
                     readonly property var rule: pane.draft && pane.draft.rules[modelData.id] ? pane.draft.rules[modelData.id] : { mode: "ask", approvable: true }
-                    RowLayout {
-                        id: crow
-                        anchors.fill: parent
-                        spacing: Kirigami.Units.largeSpacing
-                        QQC2.Label { text: modelData.label; Layout.fillWidth: true; elide: Text.ElideRight }
-                        QQC2.ComboBox {
-                            Layout.preferredWidth: Kirigami.Units.gridUnit * 7
-                            model: ["allow", "ask", "block"]
-                            currentIndex: Math.max(0, model.indexOf(rule.mode))
-                            onActivated: pane.setRule(modelData.id, "mode", currentText)
-                            Accessible.name: modelData.label + " mode"
-                        }
-                        QQC2.CheckBox {
-                            checked: rule.approvable !== false
-                            onToggled: pane.setRule(modelData.id, "approvable", checked)
-                            Layout.preferredWidth: Kirigami.Units.gridUnit * 5
-                            Accessible.name: modelData.label + " approvable"
-                        }
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.largeSpacing
+                    QQC2.Label { text: crow.modelData.label; Layout.fillWidth: true; elide: Text.ElideRight }
+                    QQC2.ComboBox {
+                        Layout.preferredWidth: Kirigami.Units.gridUnit * 7
+                        model: ["allow", "ask", "block"]
+                        currentIndex: Math.max(0, model.indexOf(crow.rule.mode))
+                        onActivated: pane.setRule(crow.modelData.id, "mode", currentText)
+                        Accessible.name: crow.modelData.label + " mode"
+                    }
+                    QQC2.CheckBox {
+                        checked: crow.rule.approvable !== false
+                        onToggled: pane.setRule(crow.modelData.id, "approvable", checked)
+                        Layout.preferredWidth: Kirigami.Units.gridUnit * 5
+                        Accessible.name: crow.modelData.label + " approvable"
                     }
                 }
             }
@@ -135,9 +147,10 @@ SettingsPane {
 
         Kirigami.FormLayout {
             Layout.fillWidth: true
-            QQC2.TextArea { id: network; Kirigami.FormData.label: "Network allowlist:"; Layout.fillWidth: true; Layout.preferredHeight: Kirigami.Units.gridUnit * 4; placeholderText: "One host per line"; font.family: "monospace" }
-            QQC2.TextArea { id: branches; Kirigami.FormData.label: "Protected branches:"; Layout.fillWidth: true; Layout.preferredHeight: Kirigami.Units.gridUnit * 3; placeholderText: "One branch per line"; font.family: "monospace" }
-            QQC2.TextArea { id: prod; Kirigami.FormData.label: "Prod AWS profiles:"; Layout.fillWidth: true; Layout.preferredHeight: Kirigami.Units.gridUnit * 3; placeholderText: "One profile per line"; font.family: "monospace" }
+            TextBlock { id: network; Kirigami.FormData.label: "Network allowlist:"; Layout.fillWidth: true; rows: 4; placeholderText: "One host per line"; monospace: "monospace" }
+            TextBlock { id: branches; Kirigami.FormData.label: "Protected branches:"; Layout.fillWidth: true; rows: 3; placeholderText: "One branch per line"; monospace: "monospace" }
+            TextBlock { id: prod; Kirigami.FormData.label: "Prod AWS profiles:"; Layout.fillWidth: true; rows: 3; placeholderText: "One profile per line"; monospace: "monospace" }
+            TextBlock { id: mcp; objectName: "mcpAllowlist"; Kirigami.FormData.label: "MCP allowlist:"; Layout.fillWidth: true; rows: 3; placeholderText: "One tool name per line, or a server prefix ending in *"; monospace: "monospace" }
             ColumnLayout {
                 Kirigami.FormData.label: "Credential bindings:"
                 Repeater {

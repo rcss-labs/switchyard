@@ -7,14 +7,16 @@ import org.kde.kirigami as Kirigami
 Item {
     id: view
     objectName: "mainView"
-    /// "inbox" or "settings" when no agent is selected.
-    property string section: "inbox"
-    property string settingsSection: "general"
+    /// "inbox", "settings" or "skills" when no agent is selected. Kept in the controller so it is restored on restart.
+    readonly property string section: app.section
+    readonly property string settingsSection: app.settingsSection
     readonly property bool agentSelected: app.selectedAgentId !== ""
     readonly property bool connected: app.connectionState === "connected"
 
-    function openSettings(name) { settingsSection = name || settingsSection; app.selectAgent(""); section = "settings" }
-    function openInbox() { app.selectAgent(""); section = "inbox" }
+    function openSettings(name) { if (name) app.settingsSection = name; app.selectAgent(""); app.section = "settings" }
+    function openInbox() { app.selectAgent(""); app.section = "inbox" }
+    function openSkills() { app.selectAgent(""); app.section = "skills" }
+    function closeSheets() { agentSheet.close(); skills.closeDialogs() }
     function newAgent(item) { agentSheet.sourceItem = item || null; agentSheet.open() }
 
     Shortcut { sequence: "Ctrl+N"; onActivated: view.newAgent(null) }
@@ -26,14 +28,33 @@ Item {
 
         Sidebar {
             id: sidebar
-            Layout.preferredWidth: Kirigami.Units.gridUnit * 16
+            Layout.preferredWidth: app.sidebarWidth > 0 ? app.sidebarWidth : Kirigami.Units.gridUnit * 16
             Layout.fillHeight: true
             section: view.section
             onInboxRequested: view.openInbox()
+            onSkillsRequested: view.openSkills()
             onSettingsRequested: (name) => view.openSettings(name)
             onNewAgentRequested: view.newAgent(null)
         }
-        Kirigami.Separator { Layout.fillHeight: true }
+        // Drag the divider to resize the sidebar; the width is remembered.
+        Item {
+            Layout.fillHeight: true
+            Layout.preferredWidth: Kirigami.Units.smallSpacing
+            Kirigami.Separator { anchors { top: parent.top; bottom: parent.bottom; horizontalCenter: parent.horizontalCenter } }
+            MouseArea {
+                objectName: "sidebarHandle"
+                anchors.fill: parent
+                cursorShape: Qt.SplitHCursor
+                property real startX: 0
+                property real startWidth: 0
+                onPressed: (mouse) => { startX = mapToItem(view, mouse.x, 0).x; startWidth = sidebar.width }
+                onPositionChanged: (mouse) => {
+                    if (!pressed) return
+                    const dx = mapToItem(view, mouse.x, 0).x - startX
+                    app.sidebarWidth = Math.round(Math.max(Kirigami.Units.gridUnit * 12, Math.min(Kirigami.Units.gridUnit * 32, startWidth + dx)))
+                }
+            }
+        }
 
         Item {
             Layout.fillWidth: true
@@ -48,11 +69,16 @@ Item {
                 onSendToAgent: (item) => view.newAgent(item)
                 onOpenSettings: (name) => view.openSettings(name)
             }
+            SkillsPage {
+                id: skills
+                anchors.fill: parent
+                visible: view.connected && !view.agentSelected && view.section === "skills"
+            }
             SettingsPage {
                 anchors.fill: parent
                 visible: view.connected && !view.agentSelected && view.section === "settings"
                 section: view.settingsSection
-                onSectionChanged: view.settingsSection = section
+                onSectionChanged: app.settingsSection = section
             }
             AgentPage {
                 anchors.fill: parent
@@ -65,13 +91,13 @@ Item {
 
     AgentSheet {
         id: agentSheet
-        onCreated: (id) => view.section = "inbox"
+        onCreated: (id) => app.section = "inbox"
     }
     LinkTicketDialog { id: linkDialog; agent: app.selectedAgent }
 
     // Opening an agent from a notification or the tray lands on its tab.
     Connections {
         target: app
-        function onSelectedAgentChanged() { if (app.selectedAgentId !== "") view.section = "inbox" }
+        function onSelectedAgentChanged() { if (app.selectedAgentId !== "") app.section = "inbox" }
     }
 }
