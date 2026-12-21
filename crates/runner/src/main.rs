@@ -14,8 +14,21 @@ Usage:
 Sockets live in $SWITCHYARD_RUNNER_DIR, else $XDG_RUNTIME_DIR/switchyard-runner.
 Agents on this host reach Core through agent.sock; set SWITCHYARD_SOCKET to it.";
 
+fn main() {
+    // Invoked through a symlink named `yard`: behave as the CLI (hooks and credential
+    // helpers on a remote host).
+    let invoked_as_yard = std::env::args_os()
+        .next()
+        .and_then(|a| std::path::Path::new(&a).file_name().map(|n| n == "yard"))
+        .unwrap_or(false);
+    if invoked_as_yard {
+        yard::cli_main();
+    }
+    run();
+}
+
 #[tokio::main]
-async fn main() {
+async fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -53,7 +66,11 @@ async fn serve() -> i32 {
         tmux = tmux.with_binary(path.to_string_lossy());
     }
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-    let executor = Arc::new(OpExecutor(Arc::new(LocalBackend::new(tmux, home))));
+    let yard = home.join(".local/bin/yard");
+    let backend = LocalBackend::new(tmux, home)
+        .with_agent_socket(config.agent_socket.clone())
+        .with_yard(yard);
+    let executor = Arc::new(OpExecutor(Arc::new(backend)));
     let runner = match Runner::bind(config, executor) {
         Ok(r) => r,
         Err(e) => {

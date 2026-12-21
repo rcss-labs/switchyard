@@ -5,10 +5,14 @@
 //! binary uses [`api::NotIntegrated`].
 
 pub mod admin;
+pub mod app;
 pub mod api;
 pub mod bus;
 pub mod call;
+pub mod config;
 pub mod dispatch;
+pub mod engine;
 pub mod paths;
+pub mod policy;
 pub mod remote;
 pub mod server;

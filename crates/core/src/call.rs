@@ -94,6 +94,22 @@ pub struct HostsAddParams {
 pub struct SaveRepoParams {
     pub repo: RepoConfig,
 }
+/// Never prints the token.
+#[derive(Clone, Deserialize)]
+pub struct SetTokenParams {
+    pub name: String,
+    pub token: String,
+}
+
+impl std::fmt::Debug for SetTokenParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetTokenParams")
+            .field("name", &self.name)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct UsageParams {
     #[serde(default)]
@@ -142,6 +158,7 @@ calls! {
         CredentialsList = "credentials.list",
         HostsList = "hosts.list",
         ReposList = "repos.list",
+        ConnectorsList = "connectors.list",
     }
     typed {
         SessionsGet(IdParams) = "sessions.get",
@@ -179,6 +196,7 @@ calls! {
         NotesList(SessionIdParams) = "notes.list",
         NotesExport(SessionIdParams) = "notes.export",
         UsageSummary(UsageParams) = "usage.summary",
+        ConnectorsSetToken(SetTokenParams) = "connectors.set_token",
     }
 }
 
@@ -212,7 +230,8 @@ impl Call {
             | Call::CredentialsSave(_)
             | Call::CredentialsDelete(_)
             | Call::HostsAdd(_)
-            | Call::HostsRemove(_) => true,
+            | Call::HostsRemove(_)
+            | Call::ConnectorsSetToken(_) => true,
             Call::ApprovalsDecide(d) => d.decision == switchyard_proto::ApprovalDecision::Always,
             _ => false,
         }
@@ -271,6 +290,15 @@ impl Call {
                 }
                 switchyard_runner::ssh::validate_target(&h.ssh_target)
                     .map_err(|e| err(error_code::INVALID_PARAMS, e.to_string()))
+            }
+            Call::ConnectorsSetToken(t) => {
+                if !matches!(t.name.as_str(), "jira" | "github" | "slack" | "onepassword") {
+                    return bad("name must be jira, github, slack or onepassword");
+                }
+                if t.token.trim().is_empty() || t.token.len() > 8192 || t.token.chars().any(char::is_control) {
+                    return bad("token must be 1 to 8192 printable characters");
+                }
+                Ok(())
             }
             Call::UsageSummary(u) => match &u.day {
                 Some(day) if chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_err() => {
@@ -365,6 +393,8 @@ mod tests {
             ("notes.list", json!({"session_id": "s"})),
             ("notes.export", json!({"session_id": "s"})),
             ("usage.summary", Value::Null),
+            ("connectors.list", Value::Null),
+            ("connectors.set_token", json!({"name": "github", "token": "t"})),
         ];
         for (method, params) in cases {
             let call = Call::parse(method, &params).unwrap_or_else(|e| panic!("{method}: {e:?}"));
@@ -459,6 +489,8 @@ mod tests {
                 json!({"session_id": "s", "operation": "rm", "input": ""}),
             ),
             ("usage.summary", json!({"day": "yesterday"})),
+            ("connectors.set_token", json!({"name": "dropbox", "token": "t"})),
+            ("connectors.set_token", json!({"name": "github", "token": " "})),
         ];
         for (m, p) in bad {
             let call = Call::parse(m, &p).unwrap();
@@ -468,6 +500,12 @@ mod tests {
                 "{m} {p}"
             );
         }
+    }
+
+    #[test]
+    fn connector_tokens_never_appear_in_debug_output() {
+        let call = Call::parse("connectors.set_token", &json!({"name": "github", "token": "ghp_supersecret"})).unwrap();
+        assert!(!format!("{call:?}").contains("ghp_supersecret"));
     }
 
     #[test]

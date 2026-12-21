@@ -76,6 +76,10 @@ pub struct DiffResult {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     Home,
+    /// Where `yard` on that host finds Core (the Runner's agent socket for remote hosts).
+    AgentSocket,
+    /// Absolute path of the `yard` executable on that host.
+    YardPath,
     CreateWorktree { repo: String, root: String, branch: String, base: String },
     RemoveWorktree { repo: String, root: String, path: String, force: bool },
     NextScratchBranch { repo: String, day: String },
@@ -85,6 +89,7 @@ pub enum Op {
     Diff { path: String, base: String },
     WriteFile { path: String, content: String, mode: u32 },
     ReadFile { path: String },
+    IsDir { path: String },
     Rules { agent: AgentKind, repo: String, cwd: String },
     TmuxNew(TmuxNew),
     TmuxKill { name: String },
@@ -95,6 +100,8 @@ pub enum Op {
     TmuxSendText { name: String, text: String },
     TmuxSendKey { name: String, key: String },
     TmuxAnswer { name: String, decision: ApprovalDecision, detail: Option<String> },
+    /// Like `TmuxAnswer` but sends nothing: `Sent` means the answer would be sent.
+    TmuxCheckPrompt { name: String, decision: ApprovalDecision, detail: Option<String> },
 }
 
 impl Op {
@@ -161,17 +168,36 @@ fn checked_state_path(raw: &str) -> OpResult<PathBuf> {
 pub struct LocalBackend {
     tmux: Tmux,
     home: PathBuf,
+    agent_socket: PathBuf,
+    yard: PathBuf,
 }
 
 impl LocalBackend {
     pub fn new(tmux: Tmux, home: PathBuf) -> Self {
-        Self { tmux, home }
+        Self {
+            tmux,
+            home,
+            agent_socket: PathBuf::new(),
+            yard: PathBuf::from("yard"),
+        }
+    }
+
+    pub fn with_agent_socket(mut self, path: PathBuf) -> Self {
+        self.agent_socket = path;
+        self
+    }
+
+    pub fn with_yard(mut self, path: PathBuf) -> Self {
+        self.yard = path;
+        self
     }
 
     fn execute(&self, op: Op) -> OpResult<Value> {
         let p = |s: &str| PathBuf::from(s);
         Ok(match op {
             Op::Home => json!(self.home.to_string_lossy()),
+            Op::AgentSocket => json!(self.agent_socket.to_string_lossy()),
+            Op::YardPath => json!(self.yard.to_string_lossy()),
             Op::CreateWorktree { repo, root, branch, base } => {
                 json!(git::create_worktree(&p(&repo), &p(&root), &branch, &base)?.to_string_lossy())
             }
@@ -226,6 +252,7 @@ impl LocalBackend {
                     Err(e) => return Err(e.into()),
                 }
             }
+            Op::IsDir { path } => json!(Path::new(&path).is_dir()),
             Op::Rules { agent, repo, cwd } => {
                 json!(rules::discover(agent, &self.home, &p(&repo), &p(&cwd)))
             }
@@ -266,6 +293,14 @@ impl LocalBackend {
                 };
                 self.tmux.send_key(&name, key)?;
                 json!({})
+            }
+            Op::TmuxCheckPrompt { name, decision, detail } => {
+                let screen = self.tmux.capture_pane(&name, 0)?;
+                json!(match plan_answer(&screen, decision, detail.as_deref()) {
+                    AnswerPlan::Send { label, .. } => Answered::Sent { label },
+                    AnswerPlan::NoPrompt => Answered::NoPrompt,
+                    AnswerPlan::DetailMismatch => Answered::DetailMismatch,
+                })
             }
             Op::TmuxAnswer { name, decision, detail } => {
                 let screen = self.tmux.capture_pane(&name, 0)?;
@@ -328,6 +363,12 @@ impl Workspace {
     pub async fn home(&self) -> OpResult<String> {
         self.typed(Op::Home).await
     }
+    pub async fn agent_socket(&self) -> OpResult<String> {
+        self.typed(Op::AgentSocket).await
+    }
+    pub async fn yard_path(&self) -> OpResult<String> {
+        self.typed(Op::YardPath).await
+    }
     pub async fn create_worktree(&self, repo: &str, root: &str, branch: &str, base: &str) -> OpResult<String> {
         self.typed(Op::CreateWorktree { repo: repo.into(), root: root.into(), branch: branch.into(), base: base.into() }).await
     }
@@ -355,6 +396,9 @@ impl Workspace {
     pub async fn read_file(&self, path: &str) -> OpResult<Option<String>> {
         self.typed(Op::ReadFile { path: path.into() }).await
     }
+    pub async fn is_dir(&self, path: &str) -> OpResult<bool> {
+        self.typed(Op::IsDir { path: path.into() }).await
+    }
     pub async fn rules(&self, agent: AgentKind, repo: &str, cwd: &str) -> OpResult<Vec<RuleFile>> {
         self.typed(Op::Rules { agent, repo: repo.into(), cwd: cwd.into() }).await
     }
@@ -381,6 +425,9 @@ impl Workspace {
     }
     pub async fn tmux_send_key(&self, name: &str, key: &str) -> OpResult<()> {
         self.typed::<Value>(Op::TmuxSendKey { name: name.into(), key: key.into() }).await.map(|_| ())
+    }
+    pub async fn tmux_check_prompt(&self, name: &str, decision: ApprovalDecision, detail: Option<&str>) -> OpResult<Answered> {
+        self.typed(Op::TmuxCheckPrompt { name: name.into(), decision, detail: detail.map(str::to_string) }).await
     }
     pub async fn tmux_answer(&self, name: &str, decision: ApprovalDecision, detail: Option<&str>) -> OpResult<Answered> {
         self.typed(Op::TmuxAnswer { name: name.into(), decision, detail: detail.map(str::to_string) }).await

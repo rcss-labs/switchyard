@@ -23,6 +23,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 switchyard-workspace.workspace = true
 async-trait = "0.1"
+yard = { path = "../yard" }
 chrono.workspace = true
 libc = "0.2"
 
