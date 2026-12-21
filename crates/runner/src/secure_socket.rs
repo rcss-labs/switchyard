@@ -17,6 +17,8 @@ pub enum BindError {
     PathTooLong(usize),
     #[error("another daemon is already listening on {0}")]
     AlreadyRunning(PathBuf),
+    #[error("another process holds the lock of {0}")]
+    LockHeld(PathBuf),
     #[error("parent directory {0} must be owned by the current user and closed to others")]
     InsecureParent(PathBuf),
     #[error("{0} exists and is not a socket")]
@@ -37,17 +39,50 @@ pub fn peer_uid_matches(stream: &UnixStream, expected_uid: u32) -> bool {
     matches!(stream.peer_cred(), Ok(cred) if cred.uid() == expected_uid)
 }
 
+/// Sockets this process holds. A POSIX lock only separates processes, so this separates two
+/// daemons started inside one process (tests, embedding).
+fn held_here() -> &'static std::sync::Mutex<std::collections::HashSet<PathBuf>> {
+    static HELD: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    HELD.get_or_init(Default::default)
+}
+
 /// Removes the socket file on drop, only if this process created it. Holds the lock.
 #[derive(Debug)]
 pub struct SocketGuard {
     path: PathBuf,
     _lock: File,
+    _registration: Registration,
 }
 
 impl Drop for SocketGuard {
     fn drop(&mut self) {
+        // Fields drop after this, so the lock outlives the file's removal.
         let _ = fs::remove_file(&self.path);
     }
+}
+
+/// An entry in `held_here`, removed when dropped.
+#[derive(Debug)]
+struct Registration(PathBuf);
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        held_here().lock().unwrap().remove(&self.0);
+    }
+}
+
+/// Takes the daemon lock. A `fcntl` lock rather than `flock`: a `flock` belongs to the open
+/// file, and every process forked while it is open holds it too until it runs exec. A child that
+/// another thread starts at the wrong moment would then keep the lock of a daemon that already
+/// stopped, and refuse its replacement. `fcntl` locks are not inherited.
+fn lock_exclusive(file: &File) -> bool {
+    // SAFETY: a zeroed flock is valid; the fields below fully describe a whole-file write lock.
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = libc::F_WRLCK as _;
+    lock.l_whence = libc::SEEK_SET as _;
+    // SAFETY: valid fd owned by `file`; `lock` is a valid flock.
+    unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) == 0 }
 }
 
 fn lock_path(path: &Path) -> PathBuf {
@@ -93,9 +128,12 @@ pub fn bind_secure(path: &Path) -> Result<(UnixListener, SocketGuard), BindError
         .write(true)
         .mode(0o600)
         .open(lock_path(path))?;
-    // SAFETY: valid fd owned by `lock`.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(BindError::AlreadyRunning(path.to_path_buf()));
+    if !held_here().lock().unwrap().insert(path.to_path_buf()) {
+        return Err(BindError::LockHeld(path.to_path_buf()));
+    }
+    let registration = Registration(path.to_path_buf());
+    if !lock_exclusive(&lock) {
+        return Err(BindError::LockHeld(path.to_path_buf()));
     }
 
     match fs::symlink_metadata(path) {
@@ -120,6 +158,7 @@ pub fn bind_secure(path: &Path) -> Result<(UnixListener, SocketGuard), BindError
         SocketGuard {
             path: path.to_path_buf(),
             _lock: lock,
+            _registration: registration,
         },
     ))
 }
@@ -184,6 +223,30 @@ mod tests {
         assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
     }
 
+    /// A process forked while the daemon runs (before it execs something) must not keep the lock
+    /// of a daemon that has stopped.
+    #[tokio::test]
+    async fn a_forked_child_does_not_keep_the_lock_of_a_stopped_daemon() {
+        let dir = private_dir();
+        let path = dir.path().join("a.sock");
+        let first = bind_secure(&path).unwrap();
+        // SAFETY: the child only calls async-signal-safe functions and never returns.
+        let child = unsafe {
+            let pid = libc::fork();
+            if pid == 0 {
+                libc::usleep(1_500_000);
+                libc::_exit(0);
+            }
+            pid
+        };
+        assert!(child > 0);
+        drop(first);
+        let again = bind_secure(&path);
+        // SAFETY: reaping the child made above.
+        unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
+        assert!(again.is_ok(), "{:?}", again.err());
+    }
+
     #[tokio::test]
     async fn second_daemon_is_refused_while_the_first_holds_the_lock() {
         let dir = private_dir();
@@ -191,7 +254,7 @@ mod tests {
         let first = bind_secure(&path).unwrap();
         assert!(matches!(
             bind_secure(&path).unwrap_err(),
-            BindError::AlreadyRunning(_)
+            BindError::LockHeld(_)
         ));
         drop(first);
         assert!(bind_secure(&path).is_ok());

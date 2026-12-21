@@ -19,7 +19,10 @@ pub(crate) struct GitRecord {
 
 impl GitRecord {
     fn file(data_dir: &Path, id: &str) -> PathBuf {
-        data_dir.join("sessions").join(id).join(".switchyard/git.json")
+        data_dir
+            .join("sessions")
+            .join(id)
+            .join(".switchyard/git.json")
     }
 
     /// Records the checkout of a freshly created local workspace. A folder that is not a git
@@ -58,8 +61,12 @@ impl GitRecord {
     }
 
     pub(crate) fn remote(&self) -> Result<RemoteUrl, String> {
-        RemoteUrl::parse(self.push_url.as_deref().ok_or("the repository had no origin remote")?)
-            .map_err(|e| e.to_string())
+        RemoteUrl::parse(
+            self.push_url
+                .as_deref()
+                .ok_or("the repository had no origin remote")?,
+        )
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -86,7 +93,9 @@ pub(crate) fn github_repo(url: &str) -> Option<String> {
     let mut parts = rest.split('/');
     let (owner, name) = (parts.next()?, parts.next()?);
     let ok = |s: &str| {
-        !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
     };
     (parts.next().is_none() && ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
 }
@@ -97,8 +106,14 @@ mod tests {
 
     #[test]
     fn github_urls_become_owner_slash_name_and_other_hosts_do_not() {
-        assert_eq!(github_repo("https://github.com/acme/app.git").as_deref(), Some("acme/app"));
-        assert_eq!(github_repo("git@github.com:acme/app.git").as_deref(), Some("acme/app"));
+        assert_eq!(
+            github_repo("https://github.com/acme/app.git").as_deref(),
+            Some("acme/app")
+        );
+        assert_eq!(
+            github_repo("git@github.com:acme/app.git").as_deref(),
+            Some("acme/app")
+        );
         assert_eq!(github_repo("https://example.com/acme/app"), None);
         assert_eq!(github_repo("https://github.com/acme/app/extra"), None);
     }

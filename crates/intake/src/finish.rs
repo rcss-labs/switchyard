@@ -15,7 +15,10 @@ pub struct SystemCommandRunner;
 
 impl CommandRunner for SystemCommandRunner {
     fn run(&self, cwd: &Path, program: &str, args: &[String]) -> Result<String, IntakeError> {
-        let output = Command::new(program).args(args).current_dir(cwd).output()?;
+        let mut command = Command::new(program);
+        command.args(args).current_dir(cwd);
+        switchyard_proto::process::close_inherited_fds(&mut command);
+        let output = command.output()?;
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         } else {

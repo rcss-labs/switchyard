@@ -135,19 +135,9 @@ async fn start_core(cfg: &CoreConfig, store: Arc<Store>, runner: Arc<FakeRunner>
             .with_keychain(Arc::new(MemoryKeychain::default())),
     );
     let http = Arc::new(FakeHttp::new(|_| HttpResponse::json(200, &json!({}))));
-    // A just-stopped Core's socket lock can take a moment to be released under load.
-    let mut attempt = 0;
-    loop {
-        match app::start(cfg.clone(), store.clone(), broker.clone(), http.clone()).await {
-            Ok(core) => return core,
-            Err(e) if attempt < 10 => {
-                eprintln!("start retry: {e}");
-                attempt += 1;
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            Err(e) => panic!("{e}"),
-        }
-    }
+    app::start(cfg.clone(), store.clone(), broker.clone(), http.clone())
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
 async fn rig() -> Rig {
@@ -303,11 +293,11 @@ impl Rig {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .unwrap();
+    // Like Core's own children, it must not hold on to the test's lock and socket descriptors.
+    let mut command = Command::new("git");
+    command.current_dir(dir).args(args);
+    switchyard_proto::process::close_inherited_fds(&mut command);
+    let out = command.output().unwrap();
     assert!(
         out.status.success(),
         "git {args:?}: {}",

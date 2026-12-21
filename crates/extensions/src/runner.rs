@@ -65,6 +65,7 @@ impl CommandRunner for SystemRunner {
         if let Some(cwd) = &spec.cwd {
             command.current_dir(cwd);
         }
+        switchyard_proto::process::close_inherited_fds(&mut command);
         let mut child = command
             .spawn()
             .map_err(|_| RunError::Spawn(spec.program.clone()))?;

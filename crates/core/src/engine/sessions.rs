@@ -239,8 +239,11 @@ impl Engine {
             .map_err(|e| e.message)?;
         if session.host == LOCAL_HOST {
             // Pin the git layout and push URL now; the agent controls the workspace from here on.
-            let (data_dir, snapshot, repo) =
-                (self.cfg.data_dir.clone(), session.clone(), session.repo_path.clone());
+            let (data_dir, snapshot, repo) = (
+                self.cfg.data_dir.clone(),
+                session.clone(),
+                session.repo_path.clone(),
+            );
             let _ = tokio::task::spawn_blocking(move || {
                 gitrec::GitRecord::capture(&data_dir, &snapshot, repo.as_deref())
             })
@@ -1061,7 +1064,10 @@ impl Engine {
             .ok_or("the origin remote is not a GitHub repository")?;
         tokio::task::spawn_blocking(move || {
             // Pushes to the recorded URL only, with hooks off and a clean git environment.
-            record.checkout.push(&url, &branch).map_err(|e| e.to_string())?;
+            record
+                .checkout
+                .push(&url, &branch)
+                .map_err(|e| e.to_string())?;
             // gh runs from a directory the agent does not control and is told the repository, so
             // it never reads the agent's git configuration.
             let runner = SystemCommandRunner;

@@ -174,6 +174,8 @@ impl Tmux {
             }
         }
         cmd.arg("-L").arg(&self.server).stdin(Stdio::null());
+        // The tmux server outlives Core: it must not keep any of Core's descriptors.
+        switchyard_proto::process::close_inherited_fds(&mut cmd);
         cmd
     }
 
