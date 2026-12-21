@@ -109,7 +109,7 @@ sleep 1
 app() { # app <screen args...>; leaves the app running in the background, pid in $app_pid
   dbus-run-session -- "$gnome_bin" "$@" >"$work/app.log" 2>&1 &
   app_pid=$!
-  pids+=($app_pid)
+  pids+=("$app_pid")
 }
 
 step "the app shows the approval banner for the agent"
