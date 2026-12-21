@@ -34,24 +34,123 @@ enum Snapshotter {
                 Step(name: "scratch-terminal") { store.open(agent: "s4") },
                 Step(name: "failed-agent") { store.open(agent: "s7") },
                 Step(name: "agent-terminal-revisit") { store.open(agent: "s1") },
+                Step(name: "skills-plugins") { store.route = .extensions },
+                Step(name: "skills-plugin-detail") { store.route = .extensions; store.showSkillsSelection = "claude-plugin-typesafe" },
                 Step(name: "hosts") { store.route = .hosts },
                 Step(name: "settings-general") { pane("General"); store.route = .settings },
                 Step(name: "settings-sources") { pane("Sources") },
                 Step(name: "settings-policies") { pane("Policies") },
                 Step(name: "settings-credentials") { pane("Credentials") },
                 Step(name: "settings-agents") { pane("Agents") },
+                Step(name: "send-to-agent-sheet") { store.route = .inbox; store.sendItemId = "i6" },
                 Step(name: "new-agent-sheet") { store.route = .inbox; store.showNewAgent = true },
             ]
         } else {
             steps = [Step(name: "disconnected") {}]
         }
+        if store.hasLoaded { await checkToolbar(store: store, into: dir) }
         for step in steps {
             step.apply()
             try? await Task.sleep(for: .milliseconds(1800))
             capture(name: step.name, into: dir)
+            if case .agent(let id) = store.route, store.tab == .terminal {
+                let v = model.terminals.terminal(for: id).view
+                let line = "\(step.name): terminal frame \(v.frame) in superview bounds \(v.superview?.bounds ?? .zero), window \(v.window?.frame.size ?? .zero)\n"
+                if let h = FileHandle(forWritingAtPath: "\(dir)/terminal-frames.txt") ?? { FileManager.default.createFile(atPath: "\(dir)/terminal-frames.txt", contents: nil); return FileHandle(forWritingAtPath: "\(dir)/terminal-frames.txt") }() {
+                    h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
+                }
+            }
+            if store.sendItemId != nil { store.sendItemId = nil; try? await Task.sleep(for: .milliseconds(400)) }
             if store.showNewAgent { store.showNewAgent = false; try? await Task.sleep(for: .milliseconds(400)) }
         }
+        if store.hasLoaded {
+            let host = NSHostingView(rootView: MenuBarView().environment(model).environment(store).background(Color(nsColor: .windowBackgroundColor)))
+            let size = host.fittingSize
+            host.frame = NSRect(origin: .zero, size: size)
+            let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(500))
+            write(host, to: "\(dir)/menubar-popover.png")
+        }
         NSApp.terminate(nil)
+    }
+
+    /// Dumps the toolbar and exercises search, the New agent button and Command-N.
+    private static func checkToolbar(store: AppStore, into dir: String) async {
+        guard let window = NSApp.windows.first(where: { $0.toolbar != nil && $0.isVisible }) else {
+            try? "no window with a toolbar\n".write(toFile: "\(dir)/toolbar-check.txt", atomically: true, encoding: .utf8); return
+        }
+        var out = ""
+        let items = window.toolbar?.items ?? []
+        for i in items { out += "item id=\(i.itemIdentifier.rawValue) label=\"\(i.label)\" class=\(type(of: i)) enabled=\(i.isEnabled)\n" }
+
+        // Search field: type into the real field editor so SwiftUI sees the change.
+        if let search = items.compactMap({ $0 as? NSSearchToolbarItem }).first {
+            out += "search field present, placeholder=\"\(search.searchField.placeholderString ?? "")\"\n"
+            window.makeFirstResponder(search.searchField)
+            (search.searchField.currentEditor() as? NSTextView)?.insertText("jenkins", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try? await Task.sleep(for: .milliseconds(500))
+            out += "after typing 'jenkins': store.searchText=\"\(store.searchText)\", waiting agents=\(store.agents(in: .waitingOnMe).count), running agents=\(store.agents(in: .running).count)\n"
+            search.searchField.stringValue = ""
+            (search.searchField.currentEditor() as? NSTextView)?.string = ""
+            store.searchText = ""
+            window.makeFirstResponder(nil)
+        } else { out += "NO search toolbar item\n" }
+
+        // New agent button, pressed through accessibility.
+        store.showNewAgent = false
+        if let item = items.first(where: { $0.label.lowercased().contains("new agent") }), let view = item.view {
+            out += "New agent item view accessibility tree:\n" + axDump(view, depth: 1)
+            if let button = findButton(in: view, label: "New agent") {
+                out += "pressing AX button role=\(button.accessibilityRole()?.rawValue ?? "?") label=\(button.accessibilityLabel() ?? "?")\n"
+                _ = button.accessibilityPerformPress()
+                try? await Task.sleep(for: .milliseconds(500))
+                out += "after pressing New agent: showNewAgent=\(store.showNewAgent)\n"
+            } else {
+                // The toolbar item exposes only a group, so click its centre with real mouse events.
+                let centre = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+                out += "no AX button; clicking at \(centre) in window\n"
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let ev = NSEvent.mouseEvent(with: type, location: centre, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                        window.sendEvent(ev)
+                    }
+                    try? await Task.sleep(for: .milliseconds(80))
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+                out += "after clicking New agent: showNewAgent=\(store.showNewAgent)\n"
+            }
+        } else { out += "NO New agent toolbar item\n" }
+        store.showNewAgent = false
+        try? await Task.sleep(for: .milliseconds(400))
+
+        // Command-N through the main menu.
+        let menuItem = NSApp.mainMenu?.items.flatMap { $0.submenu?.items ?? [] }.first { $0.title == "New Agent" }
+        out += "menu item 'New Agent': key=\"\(menuItem?.keyEquivalent ?? "none")\" mask=\(menuItem?.keyEquivalentModifierMask.rawValue ?? 0) enabled=\(menuItem?.isEnabled ?? false)\n"
+        if let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+                                     context: nil, characters: "n", charactersIgnoringModifiers: "n", isARepeat: false, keyCode: 45) {
+            let handled = NSApp.mainMenu?.performKeyEquivalent(with: ev) ?? false
+            try? await Task.sleep(for: .milliseconds(400))
+            out += "Command-N handled=\(handled) showNewAgent=\(store.showNewAgent)\n"
+        }
+        store.showNewAgent = false
+        try? await Task.sleep(for: .milliseconds(400))
+        try? out.write(toFile: "\(dir)/toolbar-check.txt", atomically: true, encoding: .utf8)
+    }
+
+    private static func axDump(_ element: Any, depth: Int) -> String {
+        guard let ax = element as? NSAccessibilityProtocol else { return "" }
+        var out = String(repeating: "  ", count: depth) + "\(ax.accessibilityRole()?.rawValue ?? "?") \"\(ax.accessibilityLabel() ?? "")\"\n"
+        if depth < 6 { for c in ax.accessibilityChildren() ?? [] { out += axDump(c, depth: depth + 1) } }
+        return out
+    }
+
+    private static func findButton(in root: Any, label: String) -> NSAccessibilityProtocol? {
+        guard let ax = root as? NSAccessibilityProtocol else { return nil }
+        if ax.accessibilityRole() == .button, (ax.accessibilityLabel() ?? "").contains(label) { return ax }
+        for c in ax.accessibilityChildren() ?? [] { if let f = findButton(in: c, label: label) { return f } }
+        return nil
     }
 
     private static func capture(name: String, into dir: String) {

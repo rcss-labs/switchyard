@@ -72,29 +72,7 @@ extension AgentKind {
     var label: String { self == .claude ? "Claude Code" : "Codex" }
 }
 
-extension Capability {
-    var label: String {
-        switch self {
-        case .workspaceFiles: return "Workspace files"
-        case .localCommands: return "Local commands"
-        case .filesOutsideWorkspace: return "Files outside workspace"
-        case .gitPushOwnBranch: return "Git push, own branch"
-        case .openDraftPr: return "Open draft PR"
-        case .markPrReady: return "Mark PR ready"
-        case .pushProtectedOrMerge: return "Push protected branch / merge"
-        case .awsRead: return "AWS read"
-        case .awsWriteNonprod: return "AWS write, non-prod"
-        case .awsWriteProd: return "AWS write, prod"
-        case .terraformPlan: return "Terraform plan"
-        case .terraformApply: return "Terraform apply"
-        case .useCredentialHelpers: return "Use credential helpers"
-        case .readRawSecrets: return "Read raw secrets"
-        case .writeBackComments: return "Write back comments"
-        case .networkOutsideAllowlist: return "Network outside allowlist"
-        case .installSystemPackages: return "Install system packages"
-        }
-    }
-}
+extension Capability { var label: String { displayName } }
 
 extension RuleMode { var label: String { rawValue.capitalized } }
 extension SourceKind {

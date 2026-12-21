@@ -70,6 +70,9 @@ final class TerminalRegistry {
         return t
     }
 
+    /// Ends every attach client. Agents live in their own sessions, so this never ends an agent.
+    func detachAll() { terminals.values.forEach { $0.terminate() } }
+
     /// Ends the attach client of agents that no longer exist. The agents themselves live in tmux.
     func prune(keeping ids: Set<String>) {
         for (id, t) in terminals where !ids.contains(id) {
@@ -79,29 +82,44 @@ final class TerminalRegistry {
     }
 }
 
+/// Keeps the hosted terminal exactly the size of its area, including when the area is resized
+/// from zero (autoresizing masks cannot grow a view that started with no size).
+final class TerminalContainerView: NSView {
+    var hosted: NSView? {
+        didSet {
+            guard hosted !== oldValue else { return }
+            oldValue?.removeFromSuperview()
+            if let hosted {
+                hosted.autoresizingMask = []
+                addSubview(hosted)
+                needsLayout = true
+            }
+        }
+    }
+    override func layout() {
+        super.layout()
+        hosted?.frame = bounds
+    }
+}
+
 /// Hosts an already-running terminal view. Updating swaps which terminal is shown; the previous
 /// one is only detached, never closed.
 struct TerminalHost: NSViewRepresentable {
     let terminal: AgentTerminal
     let focus: Bool
 
-    func makeNSView(context: Context) -> NSView {
-        let container = NSView()
+    func makeNSView(context: Context) -> TerminalContainerView {
+        let container = TerminalContainerView()
         container.wantsLayer = true
         container.layer?.backgroundColor = Brand.nsCarbon.cgColor
         return container
     }
 
-    func updateNSView(_ container: NSView, context: Context) {
-        let view = terminal.view
-        if view.superview !== container {
-            container.subviews.forEach { $0.removeFromSuperview() }
-            view.frame = container.bounds
-            view.autoresizingMask = [.width, .height]
-            container.addSubview(view)
-        }
+    func updateNSView(_ container: TerminalContainerView, context: Context) {
+        container.hosted = terminal.view
+        container.layoutSubtreeIfNeeded()
         if focus {
-            DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+            DispatchQueue.main.async { terminal.view.window?.makeFirstResponder(terminal.view) }
         }
     }
 }
