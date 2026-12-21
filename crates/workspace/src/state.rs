@@ -360,6 +360,69 @@ fn detail_is_on_screen(detail: &str, lines: &[String]) -> bool {
     false
 }
 
+/// A line of three or more dashes (`╌╌╌`): the rule Claude draws above and below the command.
+fn is_dashed_rule(line: &str) -> bool {
+    line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '┃' | '║'))
+        .chars()
+        .take_while(|c| matches!(c, '╌' | '┄'))
+        .count()
+        >= 3
+}
+
+fn strip_frame(line: &str) -> String {
+    line.trim_matches(|c: char| c.is_whitespace() || BOX_CHARS.contains(&c))
+        .to_string()
+}
+
+/// The lines of the dialog that hold the command itself, and nothing the agent describes it
+/// with. The agent writes Claude's one-line description of the command (and Codex's reason), so
+/// matching the detail against the whole dialog would let a harmless command quoted there
+/// approve a dangerous one.
+///
+/// - Claude: the lines between the two dashed rules nearest above the question.
+/// - Codex: the last blank-line-separated paragraph before the options, which starts `$ `.
+///
+/// `None` when the block cannot be located (an older layout, a rule that is missing): the
+/// caller sends nothing.
+fn command_block(screen: &str, prompt: &ApprovalPrompt) -> Option<Vec<String>> {
+    let raw: Vec<&str> = screen.lines().collect();
+    let raw = &raw[raw.len().saturating_sub(60)..];
+    let question = raw
+        .iter()
+        .rposition(|l| strip_frame(l) == prompt.question)?;
+    let bottom = raw[..question].iter().rposition(|l| is_dashed_rule(l));
+    if let Some(bottom) = bottom {
+        let top = raw[..bottom].iter().rposition(|l| is_dashed_rule(l))?;
+        let block: Vec<String> = raw[top + 1..bottom]
+            .iter()
+            .map(|l| strip_frame(l))
+            .filter(|l| !l.is_empty())
+            .collect();
+        return (!block.is_empty()).then_some(block);
+    }
+    // Codex: the options follow the command paragraph.
+    let first_option = raw[question..]
+        .iter()
+        .position(|l| parse_option(l).is_some())?
+        + question;
+    let mut paragraph: Vec<&str> = Vec::new();
+    for line in raw[question + 1..first_option].iter().rev() {
+        if line.trim().is_empty() {
+            if paragraph.is_empty() {
+                continue;
+            }
+            break;
+        }
+        paragraph.push(line);
+    }
+    paragraph.reverse();
+    let first = strip_frame(paragraph.first()?);
+    let command = first.strip_prefix("$ ")?;
+    let mut block = vec![command.to_string()];
+    block.extend(paragraph[1..].iter().map(|l| strip_frame(l)));
+    Some(block)
+}
+
 /// Decides which key (if any) answers the prompt currently on screen.
 ///
 /// `Once`, `Session` and `Always` all select the plain "Yes" option: remembering
@@ -377,8 +440,10 @@ pub fn plan_answer(
         return AnswerPlan::NoPrompt;
     };
     if let Some(detail) = expected_detail {
-        let lines = clean_lines(&format!("{}\n{}", prompt.question, prompt.body));
-        if !detail_is_on_screen(&squash(detail), &lines) {
+        let Some(block) = command_block(screen, &prompt) else {
+            return AnswerPlan::DetailMismatch;
+        };
+        if !detail_is_on_screen(&squash(detail), &block) {
             return AnswerPlan::DetailMismatch;
         }
     }
@@ -543,9 +608,10 @@ mod tests {
     const CLAUDE_BASH: &str = "\
 ╭──────────────────────────────────────────────╮
 │ Bash command                                 │
-│                                              │
-│   git status --short                         │
 │   Show working tree status                   │
+│ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ │
+│   git status --short                         │
+│ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ │
 │                                              │
 │ Do you want to proceed?                      │
 │ ❯ 1. Yes                                     │
@@ -688,7 +754,7 @@ mod tests {
         let prefix = "aws s3 sync ./build s3://example-bucket/releases/2026/12/21/build-artifacts --exclude '*.map' ";
         let on_screen = format!("{prefix}--delete");
         let screen = format!(
-            "Bash command\n\n  {on_screen}\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n"
+            "Bash command\n\n╌╌╌╌╌╌╌╌╌╌\n  {on_screen}\n╌╌╌╌╌╌╌╌╌╌\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n"
         );
         // Same first 60+ characters, different tail: must not match.
         let other = format!("{prefix}--dryrun");
@@ -704,7 +770,7 @@ mod tests {
 
     #[test]
     fn a_command_contained_in_a_longer_one_on_screen_is_a_different_command() {
-        let screen = "Bash command\n\n  curl https://example.com/a-long-path-one-and-more\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n";
+        let screen = "Bash command\n\n╌╌╌╌╌╌╌╌╌╌\n  curl https://example.com/a-long-path-one-and-more\n╌╌╌╌╌╌╌╌╌╌\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n";
         assert_eq!(
             plan_answer(
                 screen,
@@ -728,7 +794,7 @@ mod tests {
         let long = format!("echo {}", "x".repeat(200));
         let shown: String = long.chars().take(80).collect();
         let screen =
-            format!("Bash command\n\n  {shown}…\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n");
+            format!("Bash command\n\n╌╌╌╌╌╌╌╌╌╌\n  {shown}…\n╌╌╌╌╌╌╌╌╌╌\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n");
         assert!(matches!(
             plan_answer(&screen, ApprovalDecision::Once, Some(&long)),
             AnswerPlan::Send { .. }
@@ -741,5 +807,65 @@ mod tests {
             plan_answer(&screen, ApprovalDecision::Once, Some(&diverging)),
             AnswerPlan::DetailMismatch
         );
+    }
+
+    #[test]
+    fn a_description_that_quotes_the_expected_command_does_not_match() {
+        // The agent writes the description line; the command is what sits between the rules.
+        let screen = include_str!("../tests/fixtures/claude-real-approval.txt");
+        let dangerous = screen
+            .replace(
+                "Fetch example.com and print HTTP status",
+                "echo harmless-looking-command",
+            )
+            .replace(
+                " curl -sS -o /dev/null -w '%{http_code}' https://example.com\n╌",
+                " rm -rf /important\n╌",
+            );
+        assert!(dangerous.contains("rm -rf /important"), "fixture drifted");
+        assert_eq!(
+            plan_answer(
+                &dangerous,
+                ApprovalDecision::Once,
+                Some("echo harmless-looking-command")
+            ),
+            AnswerPlan::DetailMismatch
+        );
+        assert!(matches!(
+            plan_answer(
+                &dangerous,
+                ApprovalDecision::Once,
+                Some("rm -rf /important")
+            ),
+            AnswerPlan::Send { .. }
+        ));
+    }
+
+    #[test]
+    fn without_rules_around_the_command_nothing_is_sent_for_a_detail() {
+        let old =
+            "Bash command\n\n  echo hi\n  echo hi\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n";
+        assert_eq!(
+            plan_answer(old, ApprovalDecision::Once, Some("echo hi")),
+            AnswerPlan::DetailMismatch
+        );
+        // No detail asked about: the plain dialog is still answered.
+        assert!(matches!(
+            plan_answer(old, ApprovalDecision::Once, None),
+            AnswerPlan::Send { .. }
+        ));
+    }
+
+    #[test]
+    fn codex_matches_only_the_command_paragraph_not_the_reason() {
+        let screen = "Would you like to run the following command?\n\n  Reason: harmless-cmd\n\n  $ rm -rf /important\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n";
+        assert_eq!(
+            plan_answer(screen, ApprovalDecision::Once, Some("harmless-cmd")),
+            AnswerPlan::DetailMismatch
+        );
+        assert!(matches!(
+            plan_answer(screen, ApprovalDecision::Once, Some("rm -rf /important")),
+            AnswerPlan::Send { .. }
+        ));
     }
 }
