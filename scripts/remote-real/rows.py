@@ -629,6 +629,20 @@ def sandbox(lab, agent):
     return summary + f"a script is refused all {len(MUST_REFUSE)} places; own agent socket: {got['own agent socket'][:40]}"
 
 
+@row("worktree-commit")
+def worktree_commit(lab, agent):
+    sid = lab.session(agent, "hello commit", workspace={"kind": "worktree", "repo_path": "/home/dev/repo"})
+    t = lab.term(sid, until="ok: ", timeout=90)
+    path = lab.get(sid)["path"]
+    head = lambda: on_host(f"git -C '{path}' log -1 --format=%s")[1].strip()
+    asked = run_in_agent(lab, sid, t, "echo two >> a.txt; git add a.txt && git commit -m by-the-agent > commit.log 2>&1 || git status >> commit.log 2>&1", lambda: head() == "by-the-agent", 45)
+    expect(head() == "by-the-agent", f"the commit failed (asked {asked}): {host_text(path + '/commit.log')[-500:]}; known gaps {lab.get(sid).get('known_gaps')}\n" + t.text()[-500:])
+    # what a commit needs is writable, what runs code later is not
+    run_in_agent(lab, sid, t, "touch $(git rev-parse --git-common-dir)/hooks/probe", lambda: False, 12)
+    expect(not file_on_host("~/repo/.git/hooks/probe"), "the agent could write a git hook of the repository")
+    return f"`git add` and `git commit` from the sandbox in a linked worktree work (asked {asked}); a file in the repository's hooks folder was not made"
+
+
 @row("network-host")
 def network_host(lab, agent):
     sid, t = idle_session(lab, agent)

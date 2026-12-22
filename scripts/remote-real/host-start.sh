@@ -2,15 +2,17 @@
 # The remote computer. Runs as root in the container; the agent user is `dev`.
 set -euo pipefail
 ssh-keygen -A >/dev/null
+u="$(id -u dev)"
 install -d -m 700 -o dev -g dev /home/dev/.ssh
 install -m 600 -o dev -g dev /rr-key.pub /home/dev/.ssh/authorized_keys
 # The CLIs find the stand-in through the environment sshd gives every session, so a made-up key
-# and a made-up address are all they hold.
+# and a made-up address are all they hold. XDG_RUNTIME_DIR comes from systemd on a real host; the
+# Runner keeps its sockets there.
 cat > /etc/ssh/sshd_config.d/rr.conf <<C
 PasswordAuthentication no
 PermitRootLogin no
 AllowUsers dev
-SetEnv ANTHROPIC_BASE_URL=http://sy-rr-api:8080 ANTHROPIC_API_KEY=sk-ant-api03-made-up-for-the-test-0000000000000000 OPENAI_BASE_URL=http://sy-rr-api:8080/v1 OPENAI_API_KEY=sk-made-up-for-the-test DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+SetEnv XDG_RUNTIME_DIR=/run/user/$u ANTHROPIC_BASE_URL=http://sy-rr-api:8080 ANTHROPIC_API_KEY=sk-ant-api03-made-up-for-the-test-0000000000000000 OPENAI_BASE_URL=http://sy-rr-api:8080/v1 OPENAI_API_KEY=sk-made-up-for-the-test DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 C
 ln -sf /opt/sy/switchyard-runner /usr/local/bin/switchyard-runner
 install -d -o dev -g dev /home/dev/.local/bin
@@ -37,7 +39,6 @@ done
 su dev -c 'python3 /rr/seed-claude.py'
 su dev -c 'echo sk-made-up-for-the-test | codex login --with-api-key' >/dev/null 2>&1
 # Decoys at the places of a real host that an agent must not reach.
-u="$(id -u dev)"
 install -d -m 700 -o dev -g dev "/run/user/$u" "/run/user/$u/gnupg" /home/dev/.aws /home/dev/other
 for decoy in "/run/user/$u/gnupg/secret" /home/dev/.aws/credentials /home/dev/.netrc /home/dev/.git-credentials; do
   echo made-up > "$decoy"; chown dev:dev "$decoy"; chmod 600 "$decoy"
