@@ -1,0 +1,607 @@
+//! More than one folder per session (docs/workspaces.md, Part 2): what the hook does in a folder
+//! the owner opened, what the generated sandboxes contain, and which folders are never openable.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::{json, Value};
+use switchyard_policies::*;
+use switchyard_proto::model::{Capability as C, RuleMode as M};
+use switchyard_proto::rpc::HookCheck;
+
+struct Rig {
+    _root: tempfile::TempDir,
+    base: PathBuf,
+    ws: PathBuf,
+    /// A repository the owner opened.
+    extra: PathBuf,
+    /// A repository next to it that stays closed.
+    sibling: PathBuf,
+    ctx: Context,
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+fn repo(path: &Path, branch: &str) {
+    std::fs::create_dir_all(path).unwrap();
+    git(path, &["init", "-q", "-b", branch]);
+    git(
+        path,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        ],
+    );
+    git(
+        path,
+        &["remote", "add", "origin", "https://github.com/o/r.git"],
+    );
+}
+
+fn rig() -> Rig {
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().canonicalize().unwrap();
+    let (ws, extra, sibling) = (base.join("ws"), base.join("extra"), base.join("sibling"));
+    repo(&ws, "DO-1-feature");
+    repo(&extra, "main");
+    repo(&sibling, "main");
+    let mut ctx = Context::new(ws.clone(), Some("DO-1-feature".into()), balanced_profile());
+    ctx.origin_url = Some("https://github.com/o/r.git".into());
+    ctx.opened_folders = vec![extra.clone()];
+    Rig {
+        _root: root,
+        base,
+        ws,
+        extra,
+        sibling,
+        ctx,
+    }
+}
+
+fn check(tool: &str, input: Value, cwd: &Path) -> HookCheck {
+    HookCheck {
+        session_id: "s1".into(),
+        tool_name: tool.into(),
+        tool_input: input,
+        cwd: Some(cwd.to_string_lossy().into()),
+    }
+}
+
+fn bash(r: &Rig, command: &str) -> (M, C, String) {
+    let v = evaluate(
+        &check("Bash", json!({ "command": command }), &r.ws),
+        &r.ctx,
+        &BTreeMap::new(),
+        &[],
+    );
+    (v.mode, v.capability, v.reason)
+}
+
+#[track_caller]
+fn expect(r: &Rig, command: &str, mode: M) {
+    let (got, cap, reason) = bash(r, command);
+    assert_eq!(got, mode, "`{command}` -> {got:?}/{cap:?} ({reason})");
+}
+
+fn limits(r: &Rig) -> FolderLimits {
+    FolderLimits {
+        home: r.base.join("home"),
+        workspace: r.ws.clone(),
+        protected: vec![
+            (r.base.join("data"), "Switchyard's own data".into()),
+            (
+                r.base.join("others/ws2"),
+                "another session's workspace".into(),
+            ),
+        ],
+        workspace_common_dir: None,
+    }
+}
+
+// ---------- the hook ----------
+
+#[test]
+fn a_write_in_an_opened_folder_is_allowed_and_a_sibling_still_asks() {
+    let r = rig();
+    let first = format!("touch {}/a.txt", r.extra.display());
+    let second = format!("echo x > {}/sub/b.txt", r.extra.display());
+    expect(&r, &first, M::Allow);
+    // one question per folder: a second file there is not asked about either
+    expect(&r, &second, M::Allow);
+    let sibling = format!("touch {}/a.txt", r.sibling.display());
+    let (mode, cap, reason) = bash(&r, &sibling);
+    assert_eq!((mode, cap), (M::Ask, C::FilesOutsideWorkspace), "{reason}");
+}
+
+#[test]
+fn without_opening_the_folder_only_that_exact_file_is_meant() {
+    let mut r = rig();
+    r.ctx.opened_folders.clear();
+    let cmd = format!("touch {}/a.txt", r.extra.display());
+    let (mode, cap, reason) = bash(&r, &cmd);
+    assert_eq!((mode, cap), (M::Ask, C::FilesOutsideWorkspace), "{reason}");
+    let detail = format!("write outside workspace: {}/a.txt", r.extra.display());
+    let grant = Grant {
+        capability: C::FilesOutsideWorkspace,
+        detail: Some(detail),
+    };
+    let v = evaluate(
+        &check("Bash", json!({ "command": cmd }), &r.ws),
+        &r.ctx,
+        &BTreeMap::new(),
+        std::slice::from_ref(&grant),
+    );
+    assert_eq!(v.mode, M::Allow);
+    let other = format!("touch {}/b.txt", r.extra.display());
+    let v = evaluate(
+        &check("Bash", json!({ "command": other }), &r.ws),
+        &r.ctx,
+        &BTreeMap::new(),
+        &[grant],
+    );
+    assert_eq!(
+        v.mode,
+        M::Ask,
+        "a grant for one file is not a grant for the folder"
+    );
+}
+
+#[test]
+fn the_classification_carries_the_path_an_outside_write_would_touch() {
+    let mut r = rig();
+    r.ctx.opened_folders.clear();
+    let target = r.extra.join("new/dir/a.txt");
+    let items = classify(
+        &check(
+            "Bash",
+            json!({ "command": format!("touch {}", target.display()) }),
+            &r.ws,
+        ),
+        &r.ctx,
+    );
+    let item = items
+        .iter()
+        .find(|i| i.capability == C::FilesOutsideWorkspace)
+        .unwrap();
+    assert_eq!(item.outside_write.as_deref(), Some(target.as_path()));
+    // a read is not a write
+    let items = classify(
+        &check(
+            "Bash",
+            json!({ "command": format!("cat {}/README", r.extra.display()) }),
+            &r.ws,
+        ),
+        &r.ctx,
+    );
+    assert!(items.iter().all(|i| i.outside_write.is_none()), "{items:?}");
+}
+
+#[test]
+fn what_protects_the_workspace_protects_an_opened_repository() {
+    let r = rig();
+    let e = r.extra.display();
+    for (what, command, mode) in [
+        (
+            "claude settings",
+            format!("echo '{{}}' > {e}/.claude/settings.json"),
+            M::Block,
+        ),
+        (
+            "claude hooks",
+            format!("touch {e}/.claude/hooks/x.sh"),
+            M::Block,
+        ),
+        (
+            "claude skills",
+            format!("touch {e}/sub/.claude/skills/x/SKILL.md"),
+            M::Block,
+        ),
+        (
+            "codex config",
+            format!("touch {e}/.codex/config.toml"),
+            M::Block,
+        ),
+        (
+            "mcp servers",
+            format!("echo '{{}}' > {e}/.mcp.json"),
+            M::Block,
+        ),
+        (
+            "nested mcp servers",
+            format!("echo '{{}}' > {e}/pkg/.mcp.json"),
+            M::Block,
+        ),
+        (
+            "git hooks",
+            format!("touch {e}/.git/hooks/pre-commit"),
+            M::Ask,
+        ),
+        ("git config", format!("echo x >> {e}/.git/config"), M::Ask),
+        (
+            "another spelling of case",
+            format!("touch {e}/.CLAUDE/settings.json"),
+            M::Block,
+        ),
+    ] {
+        let (got, _, reason) = bash(&r, &command);
+        assert_eq!(got, mode, "{what}: `{command}` ({reason})");
+    }
+    // an ordinary file next to them is fine
+    expect(&r, &format!("touch {e}/src/main.rs"), M::Allow);
+}
+
+#[test]
+fn a_file_tool_is_told_to_use_a_shell_command_in_an_opened_folder() {
+    let r = rig();
+    let target = r.extra.join("a.txt");
+    let v = evaluate(
+        &check("Write", json!({"file_path": target, "content": "x"}), &r.ws),
+        &r.ctx,
+        &BTreeMap::new(),
+        &[],
+    );
+    assert_eq!(v.mode, M::Block);
+    assert!(v.reason.contains("shell command"), "{}", v.reason);
+    // a patch applied by Codex is a sandboxed write like a shell command
+    let patch = format!(
+        "*** Begin Patch\n*** Add File: {}\n+x\n*** End Patch",
+        target.display()
+    );
+    let v = evaluate(
+        &check("apply_patch", json!({ "input": patch }), &r.ws),
+        &r.ctx,
+        &BTreeMap::new(),
+        &[],
+    );
+    assert_eq!(v.mode, M::Allow, "{}", v.reason);
+}
+
+#[test]
+fn a_push_from_an_opened_repository_still_asks() {
+    let r = rig();
+    git(&r.extra, &["checkout", "-q", "-b", "DO-1-feature"]);
+    let v = evaluate(
+        &check(
+            "Bash",
+            json!({ "command": "git push origin DO-1-feature" }),
+            &r.extra,
+        ),
+        &r.ctx,
+        &BTreeMap::new(),
+        &[],
+    );
+    assert_eq!(v.mode, M::Ask, "{}", v.reason);
+    // while the same push from the workspace is the allowed form
+    let v = evaluate(
+        &check(
+            "Bash",
+            json!({ "command": "git push origin DO-1-feature" }),
+            &r.ws,
+        ),
+        &r.ctx,
+        &BTreeMap::new(),
+        &[],
+    );
+    assert_eq!(v.mode, M::Allow, "{}", v.reason);
+    expect(&r, "git push --force origin DO-1-feature", M::Ask);
+}
+
+#[test]
+fn a_folder_that_became_a_link_is_not_a_root() {
+    let r = rig();
+    let elsewhere = r.base.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    // `extra` is replaced by a link to another place: the stored path no longer resolves to itself
+    std::fs::remove_dir_all(&r.extra).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &r.extra).unwrap();
+    let (mode, cap, reason) = bash(&r, &format!("touch {}/a.txt", r.extra.display()));
+    assert_eq!((mode, cap), (M::Ask, C::FilesOutsideWorkspace), "{reason}");
+}
+
+// ---------- never openable ----------
+
+#[test]
+fn places_that_are_never_openable_are_refused() {
+    let r = rig();
+    let l = limits(&r);
+    let home = l.home.clone();
+    for folder in [
+        PathBuf::from("/"),
+        home.clone(),
+        r.base.clone(),
+        PathBuf::from("/etc"),
+        PathBuf::from("/usr/local/lib"),
+        PathBuf::from("/tmp"),
+        PathBuf::from("/private/tmp"),
+        PathBuf::from("/var/tmp"),
+        home.join(".ssh"),
+        home.join(".SSH"),
+        home.join(".aws/sso"),
+        home.join(".claude"),
+        home.join(".codex/skills"),
+        home.join(".config"),
+        home.join("Library"),
+        home.join("proj/.claude"),
+        l.workspace.clone(),
+        l.workspace.join("sub"),
+        r.base.clone(),
+        r.base.join("data"),
+        r.base.join("data/sessions"),
+        r.base.join("others/ws2"),
+        r.base.join("others/ws2/deeper"),
+        r.base.join("others"),
+        // ".." written out and another case
+        home.join("proj/../.ssh"),
+        PathBuf::from(home.to_string_lossy().to_uppercase()).join(".ssh"),
+        PathBuf::from("relative/folder"),
+    ] {
+        assert!(
+            why_not_openable(&folder, &l).is_some(),
+            "{} should be refused",
+            folder.display()
+        );
+    }
+    for folder in [r.extra.clone(), r.sibling.clone(), home.join("proj")] {
+        assert_eq!(why_not_openable(&folder, &l), None, "{}", folder.display());
+    }
+}
+
+#[test]
+fn a_link_does_not_hide_a_place_that_is_never_openable() {
+    let r = rig();
+    let l = limits(&r);
+    let secret = l.home.join(".ssh");
+    std::fs::create_dir_all(&secret).unwrap();
+    let alias = r.base.join("alias");
+    std::os::unix::fs::symlink(&secret, &alias).unwrap();
+    // given as written, the link; given as the caller resolves it, the target: both refused
+    assert!(why_not_openable(&alias, &l).is_some());
+    assert!(why_not_openable(&std::fs::canonicalize(&alias).unwrap(), &l).is_some());
+    // a link to another session's workspace
+    std::fs::create_dir_all(r.base.join("others/ws2")).unwrap();
+    let alias2 = r.base.join("alias2");
+    std::os::unix::fs::symlink(r.base.join("others/ws2"), &alias2).unwrap();
+    assert!(why_not_openable(&alias2, &l).is_some());
+}
+
+#[test]
+fn another_checkout_of_the_sessions_own_repository_is_refused() {
+    let r = rig();
+    let main = r.base.join("main-checkout");
+    repo(&main, "main");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "other",
+            r.base.join("wt").to_str().unwrap(),
+        ],
+    );
+    let mut l = limits(&r);
+    l.workspace = r.base.join("wt");
+    l.workspace_common_dir = Some(main.join(".git"));
+    assert!(why_not_openable(&main, &l).is_some(), "the main checkout");
+    assert!(why_not_openable(&main.join("src"), &l).is_some());
+    assert!(why_not_openable(&r.base, &l).is_some(), "holds both");
+    assert_eq!(why_not_openable(&r.sibling, &l), None);
+}
+
+#[test]
+fn an_approval_offers_the_repository_or_else_the_existing_parent() {
+    let r = rig();
+    // inside a repository, even for a file whose folders do not exist yet
+    let got = folder_candidates(&r.extra.join("a/b/c.txt"));
+    assert_eq!(got.first(), Some(&(r.extra.clone(), true)), "{got:?}");
+    // outside any repository: the nearest folder that exists
+    let plain = r.base.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let got = folder_candidates(&plain.join("not/yet/f.txt"));
+    assert_eq!(got, vec![(plain.clone(), false)]);
+    // through a link it is the real place
+    let alias = r.base.join("alias");
+    std::os::unix::fs::symlink(&r.extra, &alias).unwrap();
+    let got = folder_candidates(&alias.join("f.txt"));
+    assert_eq!(got.first(), Some(&(r.extra.clone(), true)));
+}
+
+// ---------- the generated sandboxes ----------
+
+fn sandbox(r: &Rig, folders: Vec<OpenedFolder>) -> SandboxPaths {
+    SandboxPaths::new(
+        r.base.join("data"),
+        r.base.join("data/core.sock"),
+        r.base.join("agents/s1.sock"),
+    )
+    .with_platform(SandboxPlatform::MacOs)
+    .with_opened_folders(folders)
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn claude_may_write_exactly_the_opened_folder_and_keeps_its_guarded_files() {
+    let r = rig();
+    let paths = sandbox(&r, vec![OpenedFolder::new(r.extra.clone())]);
+    let s = claude_settings("yard", "s1", &r.ws, &balanced_profile(), &paths, true);
+    let allow = strings(&s["sandbox"]["filesystem"]["allowWrite"]);
+    let deny = strings(&s["sandbox"]["filesystem"]["denyWrite"]);
+    let e = r.extra.display().to_string();
+    assert!(allow.contains(&e), "{allow:?}");
+    assert!(!allow.iter().any(|a| a.contains("sibling")), "{allow:?}");
+    for guarded in [
+        ".claude",
+        ".codex",
+        ".mcp.json",
+        ".git/hooks",
+        ".git/config",
+    ] {
+        assert!(
+            deny.contains(&format!("{e}/{guarded}")),
+            "{guarded} in {deny:?}"
+        );
+    }
+    let rules = strings(&s["permissions"]["deny"]);
+    assert!(
+        rules.contains(&format!("Edit(/{e}/.claude/**)")),
+        "{rules:?}"
+    );
+    // nothing is opened without the owner's say
+    let none = claude_settings(
+        "yard",
+        "s1",
+        &r.ws,
+        &balanced_profile(),
+        &sandbox(&r, vec![]),
+        true,
+    );
+    assert!(!strings(&none["sandbox"]["filesystem"]["allowWrite"]).contains(&e));
+}
+
+#[test]
+fn an_opened_worktree_commits_into_its_main_repository_but_cannot_change_its_hooks() {
+    let r = rig();
+    let wt = r.base.join("extra-wt");
+    git(
+        &r.extra,
+        &["worktree", "add", "-q", "-b", "x", wt.to_str().unwrap()],
+    );
+    let folder = OpenedFolder::new(wt.clone());
+    let common = r.extra.join(".git").canonicalize().unwrap();
+    assert_eq!(folder.git_common_dir.as_deref(), Some(common.as_path()));
+    let s = claude_settings(
+        "yard",
+        "s1",
+        &r.ws,
+        &balanced_profile(),
+        &sandbox(&r, vec![folder]),
+        true,
+    );
+    let allow = strings(&s["sandbox"]["filesystem"]["allowWrite"]);
+    let deny = strings(&s["sandbox"]["filesystem"]["denyWrite"]);
+    for needed in ["objects", "refs", "logs", "worktrees"] {
+        assert!(
+            allow.contains(&format!("{}/{needed}", common.display())),
+            "{allow:?}"
+        );
+    }
+    for guarded in ["hooks", "config", "modules"] {
+        assert!(
+            deny.contains(&format!("{}/{guarded}", common.display())),
+            "{deny:?}"
+        );
+    }
+    assert!(
+        deny.contains(&format!("{}/.git", wt.display())),
+        "the pointer file: {deny:?}"
+    );
+}
+
+#[test]
+fn codex_gets_the_folder_as_writable_only_once_the_plan_is_approved() {
+    let r = rig();
+    let paths = sandbox(&r, vec![OpenedFolder::new(r.extra.clone())]);
+    let home = r.base.join("home");
+    let normal = codex_config("yard", "s1", &r.ws, &balanced_profile(), &home, &paths);
+    let e = r.extra.display();
+    assert!(
+        normal.config_toml.contains(&format!("\"{e}\" = \"write\"")),
+        "{}",
+        normal.config_toml
+    );
+    for guarded in [".claude", ".mcp.json", ".git/hooks", ".git/config"] {
+        assert!(
+            normal
+                .config_toml
+                .contains(&format!("\"{e}/{guarded}\" = \"read\"")),
+            "{guarded}"
+        );
+    }
+    assert!(normal
+        .config_toml
+        .contains(&format!("\"{e}/.codex\" = \"deny\"")));
+    let table = normal
+        .config_toml
+        .find("[permissions.switchyard.filesystem.\":workspace_roots\"]")
+        .unwrap();
+    assert!(
+        normal
+            .config_toml
+            .find(&format!("\"{e}\" = \"write\""))
+            .unwrap()
+            < table
+    );
+    toml_is_valid(&normal.config_toml);
+    let gated = codex_config_read_only("yard", "s1", &r.ws, &balanced_profile(), &home, &paths);
+    assert!(
+        !gated.config_toml.contains(&format!("\"{e}\"")),
+        "{}",
+        gated.config_toml
+    );
+}
+
+/// TOML does not allow a key twice in one table; two opened folders must not repeat one.
+fn toml_is_valid(text: &str) {
+    let mut seen = std::collections::HashSet::new();
+    let mut table = String::new();
+    for line in text.lines() {
+        if line.starts_with('[') {
+            table = line.to_string();
+        } else if let Some((key, _)) = line.split_once(" = ") {
+            assert!(
+                seen.insert((table.clone(), key.to_string())),
+                "twice: {line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn two_opened_folders_of_one_repository_do_not_repeat_a_key() {
+    let r = rig();
+    let wt1 = r.base.join("wt1");
+    let wt2 = r.base.join("wt2");
+    git(
+        &r.extra,
+        &["worktree", "add", "-q", "-b", "w1", wt1.to_str().unwrap()],
+    );
+    git(
+        &r.extra,
+        &["worktree", "add", "-q", "-b", "w2", wt2.to_str().unwrap()],
+    );
+    let paths = sandbox(&r, vec![OpenedFolder::new(wt1), OpenedFolder::new(wt2)]);
+    let normal = codex_config(
+        "yard",
+        "s1",
+        &r.ws,
+        &balanced_profile(),
+        &r.base.join("home"),
+        &paths,
+    );
+    toml_is_valid(&normal.config_toml);
+}

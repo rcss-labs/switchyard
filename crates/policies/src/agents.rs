@@ -105,6 +105,66 @@ pub struct SandboxPaths {
     /// `protected_link_targets`). The lexical `~/.claude` and `~/.codex` are denied by name, but
     /// a sandbox sees the real path, so the targets of owner-made links are denied too.
     pub protected_links: Vec<PathBuf>,
+    /// Folders the owner opened for this session. They are writable like the workspace, and the
+    /// files that protect the workspace protect them the same way. Not `extra_dirs`: those are
+    /// folders to protect.
+    pub opened_folders: Vec<OpenedFolder>,
+}
+
+/// A folder the owner opened for one session, with the shared `.git` of the repository around it
+/// (elsewhere when the folder is itself a git worktree).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenedFolder {
+    pub path: PathBuf,
+    pub git_common_dir: Option<PathBuf>,
+}
+
+impl OpenedFolder {
+    /// Reads the repository layout from the folder's own files; runs no git.
+    pub fn new(path: PathBuf) -> Self {
+        let git_common_dir = crate::gitfiles::common_dir(&path);
+        Self {
+            path,
+            git_common_dir,
+        }
+    }
+
+    /// What a sandboxed command may write in the folder (Claude: `allowWrite`, Codex: `write`):
+    /// the folder, and what a commit needs of a shared `.git` that lies outside it.
+    fn writable(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.path.clone()];
+        if let Some(common) = self.outside_common_dir() {
+            for needed in ["objects", "refs", "logs", "worktrees"] {
+                out.push(common.join(needed));
+            }
+        }
+        out
+    }
+
+    /// What stays read-only inside and around the folder: the tool configuration that runs code
+    /// later, and the hooks and configuration of its repository.
+    fn guarded(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = [".claude", ".codex", ".switchyard", ".mcp.json"]
+            .iter()
+            .map(|g| self.path.join(g))
+            .collect();
+        if let Some(common) = &self.git_common_dir {
+            for guarded in ["hooks", "config", "config.worktree", "modules"] {
+                out.push(common.join(guarded));
+            }
+            // a worktree's `.git` is a file that points at the main repository's directory
+            if !self.path.join(".git").starts_with(common) {
+                out.push(self.path.join(".git"));
+            }
+        }
+        out
+    }
+
+    fn outside_common_dir(&self) -> Option<&PathBuf> {
+        self.git_common_dir
+            .as_ref()
+            .filter(|common| !common.starts_with(&self.path))
+    }
 }
 
 impl SandboxPaths {
@@ -145,7 +205,12 @@ impl SandboxPaths {
             tmux_dirs,
             extra_dirs: Vec::new(),
             protected_links: Vec::new(),
+            opened_folders: Vec::new(),
         }
+    }
+    pub fn with_opened_folders(mut self, folders: Vec<OpenedFolder>) -> Self {
+        self.opened_folders = folders;
+        self
     }
     pub fn with_runtime_dir(mut self, dir: PathBuf) -> Self {
         self.runtime_dir = Some(dir);
@@ -320,8 +385,6 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
             deny_read.push(text(&workspace.join(env_file)));
         }
     }
-    let deny_read = dedupe(deny_read);
-
     let mut deny_write: Vec<String> = Vec::new();
     let mut allow_write: Vec<String> = Vec::new();
     if !workspace.as_os_str().is_empty() {
@@ -354,6 +417,17 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
             allow_write.push(text(&common.join(needed)));
         }
     }
+
+    for folder in &paths.opened_folders {
+        for env_file in [".env", ".env.local", ".env.production", ".env.development"] {
+            deny_read.push(text(&folder.path.join(env_file)));
+        }
+        allow_write.extend(folder.writable().iter().map(|p| text(p)));
+        deny_write.extend(folder.guarded().iter().map(|p| text(p)));
+    }
+    let deny_read = dedupe(deny_read);
+    let allow_write = dedupe(allow_write);
+    let deny_write = dedupe(deny_write);
 
     let mut network = json!({ "allowedDomains": network_domains(profile) });
     match paths.platform {
@@ -550,6 +624,18 @@ pub fn claude_settings(
     for dir in protected_extra_dirs(workspace_root, profile, paths) {
         // permission rules spell an absolute path with a leading `//`
         deny.push(format!("Edit(/{}/**)", dir.to_string_lossy()));
+    }
+    for folder in &paths.opened_folders {
+        for guarded in [".claude", ".codex", ".switchyard"] {
+            deny.push(format!(
+                "Edit(/{}/**)",
+                folder.path.join(guarded).to_string_lossy()
+            ));
+        }
+        deny.push(format!(
+            "Edit(/{})",
+            folder.path.join(".mcp.json").to_string_lossy()
+        ));
     }
     for hidden in [&paths.data_dir, &paths.main_socket] {
         // permission rules spell an absolute path with a leading `//`
@@ -769,6 +855,27 @@ fn codex_config_mode(
             toml.push_str(&format!("{line}\"read\"\n"));
         }
     }
+    // Folders the owner opened: writable like the workspace, with what runs code later kept
+    // read-only. Nothing is opened while the plan is not approved. Written after the entries
+    // above and before the sub-table below.
+    if !read_only {
+        for folder in &paths.opened_folders {
+            for writable in folder.writable() {
+                push_filesystem_entry(&mut toml, &writable, "write");
+            }
+            for env_file in [".env", ".env.local", ".env.production", ".env.development"] {
+                push_filesystem_entry(&mut toml, &folder.path.join(env_file), "deny");
+            }
+            for guarded in folder.guarded() {
+                let value = if guarded.ends_with(".codex") || guarded.ends_with(".switchyard") {
+                    "deny"
+                } else {
+                    "read"
+                };
+                push_filesystem_entry(&mut toml, &guarded, value);
+            }
+        }
+    }
     toml.push_str("\n[permissions.switchyard.filesystem.\":workspace_roots\"]\n");
     for pattern in [
         "**/.env",
@@ -838,6 +945,15 @@ fn codex_config_mode(
         args,
         config_toml: toml,
         profile_name,
+    }
+}
+
+/// One `"path" = "access"` line of the Codex profile. The first entry for a path stands: TOML
+/// keys must be unique.
+fn push_filesystem_entry(toml: &mut String, path: &Path, access: &str) {
+    let key = format!("{} = ", toml_string(&text(path)));
+    if !toml.contains(&format!("\n{key}")) {
+        toml.push_str(&format!("{key}\"{access}\"\n"));
     }
 }
 

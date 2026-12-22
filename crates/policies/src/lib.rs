@@ -9,6 +9,7 @@ mod classify;
 mod commands;
 mod engine;
 mod evaluate;
+mod folders;
 mod gitfiles;
 mod paths;
 mod profile;
@@ -17,10 +18,11 @@ mod shell;
 pub use agents::{
     claude_hook_output, claude_launch_args, claude_settings, claude_unavailable_output,
     codex_config, codex_config_read_only, codex_hook_output, codex_unavailable_output,
-    git_common_dir, known_gaps, ClaudeLaunchOptions, CodexLaunch, HookOutput, ProjectConfig,
-    SandboxPaths, SandboxPlatform, UNPINNABLE_CLAUDE_KEYS,
+    git_common_dir, known_gaps, ClaudeLaunchOptions, CodexLaunch, HookOutput, OpenedFolder,
+    ProjectConfig, SandboxPaths, SandboxPlatform, UNPINNABLE_CLAUDE_KEYS,
 };
 pub use classify::{classify, Classified, Context, Floor};
 pub use evaluate::{evaluate, Grant};
+pub use folders::{folder_candidates, why_not_openable, FolderLimits};
 pub use paths::protected_link_targets;
 pub use profile::{balanced_profile, validate_overrides, PolicyError};

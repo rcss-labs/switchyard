@@ -55,6 +55,7 @@ fn session(id: &str, state: SessionState) -> Session {
         outside_policy: Vec::new(),
         unreviewable_files: Vec::new(),
         uses_lfs: false,
+        extra_folders: Vec::new(),
         created_at: ts(),
         ended_at: None,
         usage: TokenUsage::default(),
@@ -75,6 +76,7 @@ fn approval(id: &str) -> Approval {
         decided_at: None,
         also: vec![],
         warning: None,
+        folder: None,
     }
 }
 
