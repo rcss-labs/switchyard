@@ -310,6 +310,12 @@ install_service() {
 </plist>
 XML
     launchctl bootout "gui/$(id -u)/$SERVICE" 2>/dev/null || true
+    # It ends in the background, and starting it before that fails.
+    local _
+    for _ in $(seq 1 60); do
+        if ! launchctl print "gui/$(id -u)/$SERVICE" >/dev/null 2>&1; then break; fi
+        sleep 1
+    done
     launchctl bootstrap "gui/$(id -u)" "$PLIST"
     log "installed; stop it with '$0 uninstall'"
 }
