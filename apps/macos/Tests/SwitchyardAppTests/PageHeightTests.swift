@@ -84,6 +84,16 @@ import FakeCoreKit
         }
     }
 
+    /// "Open in GitHub" broke into two lines in the inbox at the smallest window (the item column is 340 wide at least).
+    @Test func theInboxItemHeaderStaysOnOneLineInTheNarrowestColumn() async throws {
+        let item = SourceItem(id: "g1", source: .github, externalId: "rcss-labs/switchyard#1234", url: "https://github.com/rcss-labs/switchyard/pull/1234",
+                              title: "t", body: "", status: "Open")
+        let oneLine = NSHostingView(rootView: Label("Open in GitHub", systemImage: "arrow.up.right.square").lineLimit(1).fixedSize()).fittingSize.height
+        let header = NSHostingView(rootView: InboxDetailHeader(item: item, jiraBaseUrl: "").frame(width: 360))
+        let size = header.fittingSize
+        #expect(size.height <= oneLine + 8, "the header is \(size.height) high, one line is \(oneLine)")
+    }
+
     @Test func aCardThatDoesNotFitScrollsToItsButton() async throws {
         let text = String(repeating: "Every word of this can be read. ", count: 40)
         let view = NSHostingView(rootView: PaneCard(icon: "hourglass", text: text, button: "Start", action: {}))

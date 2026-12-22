@@ -121,6 +121,24 @@ private struct InboxRow: View {
     }
 }
 
+/// Kind, number, status and the link of an item. Never taller than one line, even in the narrowest column.
+struct InboxDetailHeader: View {
+    let item: SourceItem
+    let jiraBaseUrl: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: item.source.symbol)
+            Text("\(item.source.label) \(item.externalId)").font(.callout.monospaced()).lineLimit(1).truncationMode(.middle).help(item.externalId)
+            Badge(text: item.status)
+            Spacer()
+            if let link = ExternalLinks.link(for: item, jiraBaseUrl: jiraBaseUrl) {
+                Link(destination: link.url) { Label(link.label, systemImage: "arrow.up.right.square") }.lineLimit(1).fixedSize()
+            }
+        }
+    }
+}
+
 private struct InboxDetail: View {
     @Environment(AppStore.self) private var store
     let item: SourceItem
@@ -129,15 +147,7 @@ private struct InboxDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 6) {
-                    Image(systemName: item.source.symbol)
-                    Text("\(item.source.label) \(item.externalId)").font(.callout.monospaced())
-                    Badge(text: item.status)
-                    Spacer()
-                    if let link = ExternalLinks.link(for: item, jiraBaseUrl: store.settings.jiraBaseUrl) {
-                        Link(destination: link.url) { Label(link.label, systemImage: "arrow.up.right.square") }
-                    }
-                }
+                InboxDetailHeader(item: item, jiraBaseUrl: store.settings.jiraBaseUrl)
                 Text(item.title).font(.title2.weight(.semibold))
                 if !item.changes.isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
