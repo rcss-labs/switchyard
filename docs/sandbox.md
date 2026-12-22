@@ -114,7 +114,14 @@ and the configuration themselves.
   directory there, and an empty `config.worktree` when the repository uses
   `extensions.worktreeConfig`. Git, libgit2, gitoxide, JGit and dulwich read such a repository as
   before. One visible difference: `git rev-parse --git-common-dir` prints an absolute path.
-  `commondir` is removed when the last agent in the repository ends.
+  `commondir` is removed when the last agent in the repository ends. If Core stopped before it could
+  do that, it does so at its next start: only a file with exactly the content Core writes, only in a
+  recorded main checkout, and only when no agent process runs there. If that cannot be told, the
+  file stays.
+- `worktrees` and `config.worktree` stay, also when they are empty. Core does not record that it made
+  them, so it cannot prove that they are not the owner's. Git ignores an empty one of either, and
+  the owner's own git may start to use them at any moment. Git itself removes an empty `worktrees`
+  when it removes the last worktree.
 - A `commondir` that leads elsewhere is replaced in a scratch repository. In the owner's repository
   it is left alone, made read-only and named in `known_gaps`.
 - **Codex** keeps a repository's own `.git` read-only by itself; on Linux a commit from the sandbox
