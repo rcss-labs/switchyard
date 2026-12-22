@@ -526,9 +526,8 @@ type Bucket<'a> = dyn Fn(&Value) -> Option<NaiveDate> + 'a;
 fn utc_bucket(day: Option<NaiveDate>) -> impl Fn(&Value) -> Option<NaiveDate> {
     move |line| match day {
         None => Some(NaiveDate::default()),
-        Some(day) => timestamp(line)
-            .filter(|t| t.date_naive() == day)
-            .map(|_| day),
+        // Every line keeps its own day; the caller picks the one it wants after the dedup.
+        Some(_) => timestamp(line).map(|t| t.date_naive()),
     }
 }
 
@@ -541,7 +540,8 @@ fn claude_by(
     bucket: &Bucket<'_>,
     prices: &PriceTable,
 ) -> BTreeMap<NaiveDate, UsageReport> {
-    let mut responses: HashMap<(NaiveDate, String), Turn> = HashMap::new();
+    // One entry per response id: the day and turn of its last line.
+    let mut responses: HashMap<String, (NaiveDate, Turn)> = HashMap::new();
     let mut order = Vec::new();
     for (index, raw) in text.lines().enumerate() {
         let Ok(line) = serde_json::from_str::<Value>(raw) else {
@@ -582,15 +582,14 @@ fn claude_by(
             fast: usage["speed"].as_str() == Some("fast"),
             prompt_tokens: None,
         };
-        let key = (day, key);
-        if responses.insert(key.clone(), turn).is_none() {
+        if responses.insert(key.clone(), (day, turn)).is_none() {
             order.push(key);
         }
     }
     let mut by_day: BTreeMap<NaiveDate, Vec<Turn>> = BTreeMap::new();
     for key in order {
-        if let Some(turn) = responses.remove(&key) {
-            by_day.entry(key.0).or_default().push(turn);
+        if let Some((day, turn)) = responses.remove(&key) {
+            by_day.entry(day).or_default().push(turn);
         }
     }
     by_day
@@ -1117,8 +1116,9 @@ mod tests {
         ]
         .join("\n");
         let days = parse_claude_days(&text, &ahead(), &PriceTable::builtin());
-        assert_eq!(days[&day(3, 4)].usage.output_tokens, 5);
+        assert!(!days.contains_key(&day(3, 4)));
         assert_eq!(days[&day(3, 5)].usage.output_tokens, 50);
+        assert_eq!(days[&day(3, 5)].usage.input_tokens, 100);
     }
 
     #[test]
