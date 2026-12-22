@@ -590,10 +590,21 @@ impl Engine {
                     &sandbox_paths,
                     read_only,
                 );
+                // A remote host's own file is not read: its agents start with Codex's defaults.
+                let config_toml = if session.host == LOCAL_HOST {
+                    let own = Path::new(&home).join(".codex/config.toml");
+                    super::codexlook::with_owners_look(
+                        &files.config_toml,
+                        &own,
+                        spec.model.is_some(),
+                    )
+                } else {
+                    files.config_toml
+                };
                 let codex_home = private.clone();
                 ws.write_file(
                     &format!("{codex_home}/{}.config.toml", files.profile_name),
-                    &files.config_toml,
+                    &config_toml,
                     0o600,
                 )
                 .await

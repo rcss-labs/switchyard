@@ -92,6 +92,15 @@ and is listed after the data directory entry. The git places (see "Git") are `wr
 if Codex lets a `deny` on a directory win over a `write` on a path inside it, keep the agent socket
 outside the data directory.
 
+From the owner's own `~/.codex/config.toml` the profile takes four values by name, so that an agent
+starts as the owner is used to: `tui.theme`, `tui.status_line`, `model` and
+`model_reasoning_effort`. None of them changes the provider, the sandbox or an approval (Codex
+0.163.0). Left out: themes that Codex does not ship (it would read a file), the status line items
+`git-branch`, `pull-request-number` and `branch-changes` (they run `git` or `gh` outside the
+sandbox), and the model when the file names another provider or a `profile`. A file that is missing,
+broken or larger than 1 MiB changes nothing. An agent on another computer takes over nothing: it
+starts with Codex's defaults there.
+
 ## Git
 
 `git_places` (`crates/policies/src/gitplaces.rs`) is the one list of what a sandboxed command may
