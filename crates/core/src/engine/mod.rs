@@ -14,6 +14,7 @@ mod monitor;
 mod nethosts;
 mod programs;
 mod sessions;
+mod statusline;
 mod tool_files;
 pub mod updates;
 mod usage;

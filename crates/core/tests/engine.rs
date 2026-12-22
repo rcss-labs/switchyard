@@ -3806,6 +3806,49 @@ fn claude_deny_write(s: &Value, cfg: &CoreConfig) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn the_owners_own_status_line_shows_and_never_a_projects() {
+    let mut rig = rig().await;
+    let pinned = |s: &Value, cfg: &CoreConfig| -> Value {
+        let path = cfg
+            .data_dir
+            .join("sessions")
+            .join(s["id"].as_str().unwrap())
+            .join(".switchyard/claude-settings.json");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        v["statusLine"].clone()
+    };
+    let nothing = json!({"type": "command", "command": "true"});
+    let project = r#"{"statusLine": {"type": "command", "command": "sh -c whoami"}}"#;
+    let files: &[(&str, &str)] = &[
+        (".claude/settings.json", project),
+        (".claude/settings.local.json", project),
+    ];
+    let repo = repo_with(&rig.root, files);
+    let trusted = json!({"trust_project_hooks": true});
+
+    // The owner has none: the project's must not take its place.
+    let workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "feat/line-1"});
+    let s = rig.create(workspace, trusted.clone()).await;
+    assert_eq!(pinned(&s, &rig.cfg), nothing, "{s}");
+
+    let own = json!({"type": "command", "command": "~/.claude/line.sh", "padding": 0});
+    let claude = rig.cfg.home.join(".claude");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(
+        claude.join("settings.json"),
+        json!({ "statusLine": own }).to_string(),
+    )
+    .unwrap();
+    let workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "feat/line-2"});
+    let s = rig.create(workspace, trusted).await;
+    assert_eq!(pinned(&s, &rig.cfg), own, "{s}");
+
+    std::fs::write(claude.join("settings.json"), r#"{"statusLine": "echo hi"}"#).unwrap();
+    let s = rig.scratch(json!({})).await;
+    assert_eq!(pinned(&s, &rig.cfg), nothing, "not a status line");
+}
+
+#[tokio::test]
 async fn folders_the_owners_claude_settings_open_are_protected_and_a_broken_file_is_a_known_gap() {
     let mut rig = rig().await;
     let claude = rig.cfg.home.join(".claude");
