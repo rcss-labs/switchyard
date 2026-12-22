@@ -719,15 +719,34 @@ impl AgentView {
             row.set_subtitle_lines(0);
             row.set_subtitle_selectable(true);
             let when = relative_time(approval.requested_at, now);
+            let mut folder_buttons: Option<gtk::FlowBox> = None;
             match approval.decision {
                 None => {
                     row.add_suffix(&chip(&format!("Waiting, {when}"), "state-waiting"));
+                    // With a folder the buttons carry a long name, so they get their own wrapping line
+                    // under the text; without one they stay beside it as before.
+                    let below = approval.folder.is_some().then(|| {
+                        let flow = gtk::FlowBox::new();
+                        flow.set_selection_mode(gtk::SelectionMode::None);
+                        flow.set_homogeneous(false);
+                        flow.set_column_spacing(6);
+                        flow.set_row_spacing(6);
+                        flow.set_max_children_per_line(6);
+                        flow.set_margin_start(12);
+                        flow.set_margin_end(12);
+                        flow.set_margin_bottom(12);
+                        flow
+                    });
+                    let place = |b: &gtk::Button| match &below {
+                        Some(flow) => flow.append(b),
+                        None => row.add_suffix(b),
+                    };
                     for choice in approval_tab_buttons(approval.folder.as_ref()) {
                         let b = gtk::Button::with_label(&choice.label);
                         b.set_valign(gtk::Align::Center);
                         if let Some(label) = b.child().and_downcast::<gtk::Label>() {
                             label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-                            label.set_max_width_chars(32);
+                            label.set_max_width_chars(40);
                         }
                         if choice.main {
                             b.add_css_class("suggested-action");
@@ -740,14 +759,15 @@ impl AgentView {
                         b.connect_clicked(move |_| {
                             dialogs::decide_opening(&ctx, &id, decision, None, open_folder)
                         });
-                        row.add_suffix(&b);
+                        place(&b);
                     }
                     let deny = gtk::Button::with_label("Deny...");
                     deny.set_valign(gtk::Align::Center);
                     let (ctx, id, root) =
                         (self.ctx.clone(), approval.id.clone(), self.root.clone());
                     deny.connect_clicked(move |_| dialogs::deny(&ctx, &root, &id));
-                    row.add_suffix(&deny);
+                    place(&deny);
+                    folder_buttons = below;
                 }
                 Some(decision) => {
                     let from = approval
@@ -764,6 +784,13 @@ impl AgentView {
                 }
             }
             rows.append(&row);
+            if let Some(flow) = folder_buttons {
+                let line = gtk::ListBoxRow::new();
+                line.set_activatable(false);
+                line.set_selectable(false);
+                line.set_child(Some(&flow));
+                rows.append(&line);
+            }
         }
         self.approvals.append(&rows);
     }
