@@ -11,7 +11,9 @@ permissions:
 jobs:
   framework:
     name: Terminal library
-    runs-on: macos-latest
+    # GitHub's Apple silicon Macs are often not available for many minutes; its Intel Macs are, and
+    # the library is built for both processors on either.
+    runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
       - name: Check out
