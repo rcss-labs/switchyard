@@ -1051,6 +1051,42 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void everyPageOfAFreshInstallIsLaidOutFromTheTop()
+    {
+        Harness s(false, true);
+        s.daemon.settings.enabledSources.clear();
+        s.daemon.hosts.clear();
+        s.daemon.policies.clear();
+        s.daemon.credentials.clear();
+        s.daemon.repos.clear();
+        s.daemon.extensions.clear();
+        s.daemon.availablePlugins.clear();
+        s.daemon.marketplaces.clear();
+        QVERIFY(s.waitConnected());
+        s.settle(500);
+        s.shot("60-fresh-inbox-no-sources");
+        // The filter row sits at the top at its natural height; the empty message takes the space below it.
+        QQuickItem *inboxSearch = nullptr;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->isVisible() && item->property("placeholderText").toString() == "Search inbox") inboxSearch = item;
+        QVERIFY(inboxSearch);
+        QVERIFY(inboxSearch->mapToScene(QPointF(0, inboxSearch->height())).y() < s.window->height() * 0.1);
+        s.daemon.settings.enabledSources = {SourceKind::Jira, SourceKind::Github};
+        s.controller.refreshAll();
+        s.settle(500);
+        s.shot("61-fresh-inbox-sources-no-items");
+        for (const QString name : {"general", "sources", "agents", "policies", "credentials", "hosts", "finish", "obsidian"}) {
+            s.openSettings(name);
+            s.shot("62-fresh-settings-" + name);
+        }
+        s.openSkills();
+        s.shot("63-fresh-skills");
+        s.newAgent();
+        s.shot("64-fresh-new-agent");
+        s.closeSheets();
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void loadErrorsAreShownNotSwallowed()
     {
         Harness s;
