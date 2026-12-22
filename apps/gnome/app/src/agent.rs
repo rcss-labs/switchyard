@@ -242,7 +242,9 @@ impl AgentView {
         let weak = Rc::downgrade(&view);
         let for_pane = weak.clone();
         view.terminals.set_on_pane_changed(move |id| {
-            let Some(view) = for_pane.upgrade() else { return };
+            let Some(view) = for_pane.upgrade() else {
+                return;
+            };
             if view.current_id().as_deref() != Some(id) {
                 return;
             }
@@ -615,6 +617,7 @@ impl AgentView {
                 if let Some(note) = &also_note {
                     words.append(note);
                 }
+                // One line of buttons that the row puts beside the text or under it, never stretched.
                 let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                 actions.set_halign(gtk::Align::End);
                 actions.set_valign(gtk::Align::Center);
@@ -623,7 +626,7 @@ impl AgentView {
                     // A long name from outside is cut in the middle of the row, never the buttons beside it.
                     if let Some(label) = b.child().and_downcast::<gtk::Label>() {
                         label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-                        label.set_max_width_chars(40);
+                        label.set_max_width_chars(28);
                     }
                     if choice.main {
                         b.add_css_class("suggested-action");

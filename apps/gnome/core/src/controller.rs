@@ -297,8 +297,13 @@ impl Controller {
                 }
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
                 let reload_extensions = matches!(event, Event::ExtensionsChanged {});
+                let was_replaced = self.snapshot().being_replaced();
                 let notice = self.inner.state.lock().unwrap().apply_event(event);
                 self.emit(Change::State);
+                // An install that ended without a newer Core: this app stays and hosts terminals again.
+                if was_replaced && !self.snapshot().being_replaced() {
+                    self.register_terminals();
+                }
                 if let Some(notice) = notice {
                     self.emit(Change::Notice(notice));
                 }

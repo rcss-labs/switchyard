@@ -44,10 +44,12 @@ struct TermPage {
     wanted_since: Cell<Option<std::time::Instant>>,
 }
 
+type PaneChanged = Box<dyn Fn(&str)>;
+
 pub struct Terminals {
     pub root: gtk::Stack,
     /// Told when what an agent's page shows changed (the banner offers Continue only when the page does not).
-    on_pane_changed: RefCell<Option<Box<dyn Fn(&str)>>>,
+    on_pane_changed: RefCell<Option<PaneChanged>>,
     pages: RefCell<HashMap<String, Rc<TermPage>>>,
     ctx: Rc<Ctx>,
     /// Which agents have a terminal here, and whether their `yard run` is going (direct terminal).
@@ -393,10 +395,11 @@ impl Terminals {
         page.spinner.set_visible(false);
         page.status.set_icon_name(Some(icon));
         page.status.set_title(title);
+        let escaped = gtk::glib::markup_escape_text(description);
         page.status.set_description(if description.is_empty() {
             None
         } else {
-            Some(&gtk::glib::markup_escape_text(description))
+            Some(&escaped)
         });
         match button {
             Some(text) => {
@@ -422,7 +425,11 @@ impl Terminals {
     /// The button of a status page.
     fn run_action(self: &Rc<Self>, id: &str, action: PageAction) {
         if action == PageAction::Continue {
-            let (ctx, controller, id) = (self.ctx.clone(), self.ctx.controller.clone(), id.to_string());
+            let (ctx, controller, id) = (
+                self.ctx.clone(),
+                self.ctx.controller.clone(),
+                id.to_string(),
+            );
             crate::ctx::on_main(
                 move |done| controller.continue_agent(&id, done),
                 move |r| ctx.handle(r, |_| ctx.toast("Continuing")),
@@ -579,13 +586,7 @@ impl Terminals {
                 }
             }
             TerminalView::CoreTooOld { text } => {
-                self.show_status(
-                    page,
-                    "software-update-available-symbolic",
-                    &text,
-                    "",
-                    None,
-                );
+                self.show_status(page, "software-update-available-symbolic", &text, "", None);
             }
             TerminalView::Preparing => {
                 page.status.set_icon_name(None);
@@ -604,23 +605,15 @@ impl Terminals {
                     page.spinner.set_spinning(true);
                 }
             }
-            TerminalView::Asleep { text } => self.show_status(
-                page,
-                "weather-clear-night-symbolic",
-                &text,
-                "",
-                caption,
-            ),
+            TerminalView::Asleep { text } => {
+                self.show_status(page, "weather-clear-night-symbolic", &text, "", caption)
+            }
             TerminalView::Elsewhere { text } => {
                 self.show_status(page, "window-new-symbolic", &text, "", caption)
             }
-            TerminalView::Interrupted { text } => self.show_status(
-                page,
-                "media-playback-pause-symbolic",
-                &text,
-                "",
-                caption,
-            ),
+            TerminalView::Interrupted { text } => {
+                self.show_status(page, "media-playback-pause-symbolic", &text, "", caption)
+            }
             TerminalView::NoTerminal { text } => {
                 self.show_status(page, "utilities-terminal-symbolic", &text, "", None)
             }
@@ -639,6 +632,23 @@ impl Terminals {
         let offered = page.stack.visible_child_name().as_deref() == Some("status")
             && page.action.get().is_some();
         offered.then(|| page.retry.clone())
+    }
+
+    /// Runs `argv` in the agent's terminal as if Core had asked for it.
+    #[cfg(test)]
+    pub fn run_for_test(self: &Rc<Self>, id: &str, argv: Vec<String>) {
+        let page = self.pages.borrow().get(id).cloned().expect("a page");
+        self.host.borrow_mut().begin(id);
+        self.spawn_run(id, &page, argv);
+    }
+
+    /// The text of the bar under a terminal whose program ended, while it is shown.
+    #[cfg(test)]
+    pub fn ended_bar_text(&self, id: &str) -> Option<String> {
+        let page = self.pages.borrow().get(id).cloned()?;
+        page.ended_bar
+            .is_visible()
+            .then(|| page.ended_text.text().to_string())
     }
 
     #[cfg(test)]
