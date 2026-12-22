@@ -64,8 +64,9 @@ struct Harness {
     FakeAuthenticator auth;
     AppController controller;
     std::unique_ptr<MainWindow> window;
-    explicit Harness(bool seed = true, bool listen = true)
+    explicit Harness(bool seed = true, bool listen = true, bool direct = false)
     {
+        if (direct) daemon.capabilities = {"direct_terminal"}; // Core with the direct terminal from the first connection
         if (seed) daemon.seedDemo();
         daemon.attachArgv = {"sh", "-c", "printf '\\033[1;38;5;208m* Claude Code\\033[0m  fake terminal for the layout check\\n\\n> ' ; exec sleep 100000"};
         if (listen) server.listen();
@@ -107,6 +108,13 @@ struct Harness {
     void closeSheets() { QMetaObject::invokeMethod(mainView(), "closeSheets"); settle(300); }
     void newAgent() { QMetaObject::invokeMethod(mainView(), "newAgent", Q_ARG(QVariant, QVariant())); settle(500); }
 };
+
+static QStringList hostArgv(Harness &s, const QString &id) { return s.window->terminalHost()->argvOf(id); }
+static bool shown(Harness &s, const char *name)
+{
+    auto *item = s.itemNamed(name);
+    return item && item->isVisible();
+}
 
 class TstQml : public QObject {
     Q_OBJECT
@@ -164,7 +172,7 @@ private slots:
         s.shot("07-agent-failed");
 
         // Sheets and settings.
-        s.controller.showInbox();
+        s.openInbox();
         s.newAgent();
         s.shot("08-new-agent-sheet");
         QMetaObject::invokeMethod(s.mainView(), "newAgent", Q_ARG(QVariant, s.controller.inboxItem("i1")));
@@ -335,7 +343,7 @@ private slots:
     {
         Harness s;
         QVERIFY(s.waitConnected());
-        s.controller.showInbox();
+        s.openInbox();
         s.newAgent();
         auto *box = s.itemNamed("sheetKnownGaps");
         QVERIFY(box);
@@ -353,7 +361,7 @@ private slots:
         Harness s;
         s.daemon.knownGapsMethod = false;
         QVERIFY(s.waitConnected());
-        s.controller.showInbox();
+        s.openInbox();
         s.newAgent();
         s.settle(600);
         QVERIFY(!s.itemNamed("sheetKnownGaps")->isVisible());
@@ -1064,7 +1072,7 @@ private slots:
         s.shot("15-policies-empty-pick");
         s.daemon.settings.enabledSources = {SourceKind::Jira};
         s.controller.refreshAll();
-        s.controller.showInbox();
+        s.openInbox();
         s.settle(500);
         QMetaObject::invokeMethod(s.mainView(), "openInbox");
         s.settle(300);
@@ -1293,6 +1301,167 @@ private slots:
         files->setText(files->text() + "\nedited");
         s.settle(200);
         QVERIFY(files->dirty());
+    }
+
+    // ---- direct terminal: terminals made for agents, interruptions, quitting ----
+
+
+    void aTerminalIsMadeOncePerWantedSessionWhileNothingIsOnScreen()
+    {
+        Harness s(true, true, true);
+        QVERIFY(s.waitConnected());
+        s.openInbox(); // no agent page: nothing is shown
+        s.daemon.wantTerminal("s3");
+        QVERIFY2(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 5000), "no terminal for a wanted session");
+        s.daemon.wantTerminal("s3"); // asked again: still one
+        s.daemon.wantTerminal("s4");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s4"); }, 5000));
+        s.settle(300);
+        QCOMPARE(s.window->terminalHost()->agents().size(), 2);
+        QVERIFY(!s.window->terminalHost()->isVisible()); // made, not shown
+        // yard run is told which client it runs for, so Core can tell this terminal from one in another window.
+        const auto argv = hostArgv(s, "s3");
+        QVERIFY(argv.size() >= 2);
+        QCOMPARE(argv.mid(argv.size() - 2), QStringList({"--client-id", s.controller.clientId()}));
+        QVERIFY(!argv.contains("--take-over"));
+    }
+
+    void anOlderCoreMakesNoTerminalOfItsOwnAndKeepsTheOldBar()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        s.settle(300);
+        QCOMPARE(s.window->terminalHost()->agents().size(), 0);
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 8000));
+        QVERIFY(!hostArgv(s, "s3").contains("--client-id")); // exactly the attach command of today
+        s.window->terminalHost()->dropTerminal("s3");
+        s.window->terminalBridge()->reattach();
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 8000));
+    }
+
+    void aSessionWaitingForItsTerminalSaysSo()
+    {
+        Harness s(true, true, true);
+        QVERIFY(s.waitConnected());
+        auto x = s.daemon.sessions.value("s3");
+        x.terminal = TerminalStatus::Wanted; // offered, nobody has claimed it yet, and no event was sent to this window
+        s.daemon.pushSession(x);
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "terminalWaiting"); }, 3000));
+        QVERIFY(s.itemNamed("terminalWaiting")->property("text").toString().startsWith("Waiting to start"));
+        QVERIFY(!s.window->terminalHost()->hasTerminal("s3")); // it does not start a run by itself
+        s.shot("70-terminal-waiting-to-start");
+        s.daemon.wantTerminal("s3"); // now Core asks this window
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 5000));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anAgentRunningInAnotherWindowOffersToBringItHere()
+    {
+        Harness s(true, true, true);
+        QVERIFY(s.waitConnected());
+        auto x = s.daemon.sessions.value("s3");
+        x.terminal = TerminalStatus::Elsewhere;
+        s.daemon.pushSession(x);
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "terminalElsewhere"); }, 3000));
+        QVERIFY(s.itemNamed("terminalElsewhere")->property("text").toString().startsWith("Open in another window"));
+        QVERIFY(!s.window->terminalHost()->hasTerminal("s3")); // starting one would take the agent away without being asked
+        s.shot("71-terminal-in-another-window");
+        QVERIFY(shown(s, "bringHereButton"));
+        QMetaObject::invokeMethod(s.itemNamed("bringHereButton"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 5000));
+        QVERIFY(hostArgv(s, "s3").contains("--take-over"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anInterruptedAgentShowsContinueAndContinueCallsCore()
+    {
+        Harness s(true, true, true);
+        QVERIFY(s.waitConnected());
+        auto x = s.daemon.sessions.value("s3");
+        x.state = SessionState::WaitingOnMe;
+        x.waitingReason = WaitingReason::Interrupted;
+        x.interruption = Interruption{"app_quit", true, QDateTime::currentDateTimeUtc()};
+        s.daemon.pushSession(x);
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "continueButton"); }, 3000));
+        QVERIFY(s.itemNamed("bannerMessage")->property("text").toString().startsWith("Stopped in the middle of its work"));
+        s.shot("72-agent-interrupted-continue");
+        QMetaObject::invokeMethod(s.itemNamed("continueButton"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return s.daemon.continueCalls.size() == 1; }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return !shown(s, "continueButton"); }, 3000));
+    }
+
+    void anOlderCoreNeverShowsContinueOrTheNewWaitingTexts()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        auto x = s.daemon.sessions.value("s3");
+        x.state = SessionState::WaitingOnMe;
+        x.waitingReason = WaitingReason::Interrupted; // cannot happen from an older Core; the app still shows nothing new
+        s.daemon.pushSession(x);
+        s.controller.openAgent("s3", "terminal");
+        s.settle(500);
+        QVERIFY(!shown(s, "continueButton"));
+    }
+
+    void quittingWithWorkingAgentsAsksNamesThemAndOnlyQuitStopsThem()
+    {
+        Harness s(true, true, true);
+        QVERIFY(s.waitConnected());
+        int quits = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.window->requestQuit();
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "quitMessage"); }, 3000));
+        const QString text = s.itemNamed("quitMessage")->property("text").toString();
+        QVERIFY(text.contains("2 agents are working"));
+        QVERIFY(text.contains("stops them now") && text.contains("come back with their conversation"));
+        QVERIFY(s.itemNamed("quitAgents")->property("text").toString().contains("Jenkins agent image"));
+        QVERIFY(s.itemNamed("quitAgents")->property("text").toString().contains("Scratch: parse CloudTrail"));
+        s.shot("73-quit-dialog");
+        // Cancel: nothing stops, the app stays.
+        QMetaObject::invokeMethod(s.itemNamed("quitCancel"), "clicked");
+        s.settle(300);
+        QCOMPARE(quits, 0);
+        QCOMPARE(s.daemon.stopAllCalls.size(), 0);
+        // A dialog that closes by itself (Escape, the window manager) is Cancel too, and it can be asked again.
+        s.window->requestQuit();
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "quitMessage"); }, 3000));
+        QMetaObject::invokeMethod(s.window->quickWidget()->rootObject()->findChild<QObject *>("quitDialog"), "close");
+        s.settle(400);
+        QCOMPARE(quits, 0);
+        QCOMPARE(s.daemon.stopAllCalls.size(), 0);
+        s.window->requestQuit();
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "quitMessage"); }, 3000));
+        QMetaObject::invokeMethod(s.itemNamed("quitConfirm"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return quits == 1; }, 3000));
+        QCOMPARE(s.daemon.stopAllCalls.size(), 1);
+        QCOMPARE(s.daemon.stopAllCalls.at(0).value("reason").toString(), QString("app_quit"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void closingTheWindowHidesItWhenThereIsATrayAndFollowsTheQuitPathWhenThereIsNone()
+    {
+        Harness s(true, true, true);
+        QVERIFY(s.waitConnected());
+        int quits = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.window->setTrayAvailable([] { return true; });
+        s.window->close();
+        s.settle(300);
+        QVERIFY(!s.window->isVisible()); // in the tray: the agents keep working
+        QCOMPARE(s.daemon.stopAllCalls.size(), 0);
+        QVERIFY(!shown(s, "quitMessage"));
+        s.window->showMainWindow();
+        s.window->setTrayAvailable([] { return false; });
+        s.window->close();
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "quitMessage"); }, 3000)); // the owner is asked, nothing is hidden
+        QCOMPARE(quits, 0);
+        QMetaObject::invokeMethod(s.itemNamed("quitConfirm"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return quits == 1; }, 3000));
     }
 
     void everyWayOutOfTheAppAsksAboutUnsavedGlobalFileEditsFirst()

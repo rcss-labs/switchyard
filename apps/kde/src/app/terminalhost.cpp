@@ -58,7 +58,7 @@ QString TerminalHost::ensureTerminal(const QString &agentId, const QStringList &
     addWidget(page);
     // Konsole expects argv[0] again as the first argument.
     terminal->startProgram(argv.first(), argv);
-    m_terminals.insert(agentId, {page, loaded.plugin, terminal->terminalProcessId(), false});
+    m_terminals.insert(agentId, {page, loaded.plugin, terminal->terminalProcessId(), false, argv});
     if (m_current.isEmpty()) showTerminal(agentId);
     return {};
 }

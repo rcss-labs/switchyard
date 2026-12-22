@@ -147,6 +147,36 @@ private slots:
         QVERIFY(Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"aws_read","detail":"d","also":"nope"})"))->also.isEmpty());
     }
 
+    void aSessionKnowsWhereItsTerminalIsAndHowItWasInterrupted()
+    {
+        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","tmux_target":"",
+            "policy":"balanced","overrides":{},"state":"waiting_on_me","usage":{})";
+        const auto s = Session::fromJson(obj((base + R"(,"waiting_reason":"interrupted","terminal":"elsewhere","last_message":"Step 1 is done.",
+            "last_event_at":"2026-12-22T10:00:00Z","interruption":{"cause":"app_quit","was_working":true,"at":"2026-12-22T09:59:00Z"}})").constData()));
+        QCOMPARE(*s->waitingReason, WaitingReason::Interrupted);
+        QCOMPARE(s->terminal, TerminalStatus::Elsewhere);
+        QCOMPARE(s->lastMessage, QString("Step 1 is done."));
+        QVERIFY(s->lastEventAt.isValid());
+        QCOMPARE(s->interruption->cause, QString("app_quit"));
+        QVERIFY(s->interruption->wasWorking);
+        QCOMPARE(*Session::fromJson(obj((base + R"(,"waiting_reason":"terminal"})").constData()))->waitingReason, WaitingReason::Terminal);
+        // An older Core sends none of it; a newer one may send values this app does not know.
+        const auto old = Session::fromJson(obj((base + "}").constData()));
+        QCOMPARE(old->terminal, TerminalStatus::None);
+        QVERIFY(!old->interruption && old->lastMessage.isEmpty() && !old->lastEventAt.isValid());
+        QCOMPARE(Session::fromJson(obj((base + R"(,"terminal":"hovering"})").constData()))->terminal, TerminalStatus::None);
+        QVERIFY(!Session::fromJson(obj((base + R"(,"waiting_reason":"future_reason"})").constData()))->waitingReason); // plain "waiting"
+    }
+
+    void terminalWantedIsAnEventWithASessionId()
+    {
+        const auto e = Event::fromJson(obj(R"({"type":"terminal_wanted","data":{"session_id":"s9"}})"));
+        QVERIFY(e);
+        QCOMPARE(e->type, Event::Type::TerminalWanted);
+        QCOMPARE(e->id, QString("s9"));
+        QVERIFY(!Event::fromJson(obj(R"({"type":"terminal_wanted","data":{}})"))); // nothing to start
+    }
+
     void knownGapsAreReadLeniently()
     {
         const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","tmux_target":"t",

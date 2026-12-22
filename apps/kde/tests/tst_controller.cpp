@@ -28,8 +28,9 @@ struct Env {
     FakeDaemon daemon{server};
     FakeAuthenticator auth;
     AppController controller;
-    Env()
+    explicit Env(bool direct = false)
     {
+        if (direct) daemon.capabilities = {"direct_terminal"};
         daemon.seedDemo();
         QVERIFY(server.listen());
         controller.setAuthenticator(&auth);
@@ -130,6 +131,172 @@ private slots:
         QVERIFY(!env.controller.restartExpected("s3"));
         env.controller.decideApproval("ap10", "once", "");
         QVERIFY(env.controller.restartExpected("s3")); // the agent is about to be replaced
+    }
+
+    // ---- direct terminal (docs/api.md "Direct terminal") ----
+
+    void theAppRegistersAsATerminalHostAndTellsWhichAgentIsOnScreen()
+    {
+        Env env(true);
+        QVERIFY(env.connected());
+        QVERIFY(env.controller.directTerminal());
+        QTRY_COMPARE(env.daemon.registered.size(), 1);
+        const QString clientId = env.daemon.registered.last().value("client_id").toString();
+        QVERIFY(!clientId.isEmpty());
+        QCOMPARE(clientId, env.controller.clientId());
+        env.controller.selectAgent("s3");
+        QTRY_COMPARE(env.daemon.registered.size(), 2); // registering again only updates what is on screen
+        QCOMPARE(env.daemon.registered.last().value("client_id").toString(), clientId);
+        QCOMPARE(env.daemon.registered.last().value("on_screen").toString(), QString("s3"));
+    }
+
+    void anOlderCoreWithoutTheCapabilityIsNeverAskedForTerminals()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QVERIFY(!env.controller.directTerminal());
+        env.controller.selectAgent("s3");
+        QTest::qWait(150);
+        QCOMPARE(env.server.countOf("terminals.register"), 0);
+    }
+
+    void terminalWantedIsPassedOnPerSession()
+    {
+        Env env(true);
+        QVERIFY(env.connected());
+        QSignalSpy wanted(&env.controller, &AppController::terminalWanted);
+        env.daemon.wantTerminal("s3");
+        QTRY_COMPARE(wanted.size(), 1);
+        QCOMPARE(wanted.at(0).at(0).toString(), QString("s3"));
+        QCOMPARE(env.controller.agentModel()->find("s3")->terminal, TerminalStatus::Wanted);
+    }
+
+    void quitWithWorkingAgentsAsksAndNamesThem()
+    {
+        Env env(true);
+        QVERIFY(env.connected());
+        QSignalSpy asked(&env.controller, &AppController::quitAsked);
+        bool proceeded = false, cancelled = false;
+        env.controller.askQuit([&] { proceeded = true; }, [&] { cancelled = true; });
+        QCOMPARE(asked.size(), 1);
+        const auto names = asked.at(0).at(0).toStringList();
+        QVERIFY(names.contains("Jenkins agent image") && names.contains("Scratch: parse CloudTrail")); // the running agents of the demo
+        QVERIFY(!names.contains("Terraform state move")); // failed, not working
+        QVERIFY(!names.contains("Tune ALB health checks")); // waiting on the owner, not working
+        QVERIFY(!proceeded);
+        QCOMPARE(env.daemon.stopAllCalls.size(), 0); // nothing stops before the owner says so
+        env.controller.confirmQuit();
+        QTRY_VERIFY(proceeded);
+        QCOMPARE(env.daemon.stopAllCalls.size(), 1);
+        QCOMPARE(env.daemon.stopAllCalls.at(0).value("reason").toString(), QString("app_quit"));
+        QVERIFY(!cancelled);
+    }
+
+    void cancellingTheQuitStopsNothing()
+    {
+        Env env(true);
+        QVERIFY(env.connected());
+        bool proceeded = false, cancelled = false;
+        env.controller.askQuit([&] { proceeded = true; }, [&] { cancelled = true; });
+        env.controller.cancelQuit();
+        QVERIFY(cancelled && !proceeded);
+        QTest::qWait(100);
+        QCOMPARE(env.daemon.stopAllCalls.size(), 0);
+        env.controller.confirmQuit(); // an answer with no question changes nothing
+        QTest::qWait(100);
+        QVERIFY(!proceeded);
+    }
+
+    void quitWithNobodyWorkingStopsTheRunsWithoutAskingAndThenGoes()
+    {
+        Env env(true);
+        QVERIFY(env.connected());
+        for (const QString id : {"s3", "s4"}) env.daemon.setState(id, SessionState::Done);
+        QTRY_VERIFY(env.controller.agentModel()->find("s3")->state == SessionState::Done && env.controller.agentModel()->find("s4")->state == SessionState::Done);
+        QSignalSpy asked(&env.controller, &AppController::quitAsked);
+        bool proceeded = false;
+        env.controller.askQuit([&] { proceeded = true; });
+        QTRY_VERIFY(proceeded);
+        QCOMPARE(asked.size(), 0);
+        QCOMPARE(env.daemon.stopAllCalls.size(), 1);
+    }
+
+    void quitWaitsForStopAllAtMostTenSeconds()
+    {
+        Env env(true);
+        QVERIFY(env.connected());
+        env.daemon.stopAllDefer = true; // Core never answers
+        env.controller.setQuitWaitMs(200); // the real limit is 10000
+        bool proceeded = false;
+        env.controller.askQuit([&] { proceeded = true; });
+        env.controller.confirmQuit();
+        QTest::qWait(100);
+        QVERIFY(!proceeded); // still waiting for Core
+        QTRY_VERIFY_WITH_TIMEOUT(proceeded, 2000);
+        QCOMPARE(AppController::kQuitWaitMs, 10000);
+    }
+
+    void anOlderCoreQuitsAsItAlwaysDid()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QSignalSpy asked(&env.controller, &AppController::quitAsked);
+        bool proceeded = false;
+        env.controller.askQuit([&] { proceeded = true; });
+        QVERIFY(proceeded); // at once: no question, no call
+        QCOMPARE(asked.size(), 0);
+        QCOMPARE(env.server.countOf("runs.stop_all"), 0);
+    }
+
+    void updatingWithWorkingAgentsAsksFirstAndThenInstallsWithStopAgents()
+    {
+        Env env(true);
+        QVERIFY(env.connected());
+        env.daemon.offerUpdate("0.2.0");
+        QTRY_VERIFY(env.controller.updateInfo().value("canInstall").toBool());
+        QSignalSpy asked(&env.controller, &AppController::quitAsked);
+        env.controller.installUpdate();
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(asked.at(0).at(1).toString(), QString("update"));
+        QCOMPARE(env.server.countOf("updates.install"), 0);
+        env.controller.cancelQuit();
+        QTest::qWait(100);
+        QCOMPARE(env.server.countOf("updates.install"), 0);
+        env.controller.installUpdate();
+        env.controller.confirmQuit();
+        QTRY_COMPARE(env.server.countOf("updates.install"), 1);
+        QCOMPARE(env.daemon.lastInstallParams.value("stop_agents").toBool(), true);
+    }
+
+    void updatingWithAnOlderCoreSendsTheInstallAsBefore()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.offerUpdate("0.2.0");
+        QTRY_VERIFY(env.controller.updateInfo().value("canInstall").toBool());
+        QSignalSpy asked(&env.controller, &AppController::quitAsked);
+        env.controller.installUpdate();
+        QTRY_COMPARE(env.server.countOf("updates.install"), 1);
+        QCOMPARE(asked.size(), 0);
+        QVERIFY(!env.daemon.lastInstallParams.contains("stop_agents"));
+    }
+
+    void interruptedAgentsShowAReasonAndContinueCallsCore()
+    {
+        Env env(true);
+        QVERIFY(env.connected());
+        auto s = env.daemon.sessions.value("s3");
+        s.state = SessionState::WaitingOnMe;
+        s.waitingReason = WaitingReason::Interrupted;
+        s.interruption = Interruption{"app_quit", true, QDateTime::currentDateTimeUtc()};
+        env.daemon.pushSession(s);
+        env.controller.selectAgent("s3");
+        QTRY_COMPARE(env.controller.selectedAgent().value("waitingReason").toString(), QString("interrupted"));
+        QCOMPARE(env.controller.selectedAgent().value("interruptedWhileWorking").toBool(), true);
+        env.controller.continueAgent("s3", {});
+        QTRY_COMPARE(env.daemon.continueCalls.size(), 1);
+        QCOMPARE(env.daemon.continueCalls.at(0).value("id").toString(), QString("s3"));
+        QTRY_COMPARE(env.controller.agentModel()->find("s3")->state, SessionState::Running);
     }
 
     void thePlanGateAndUnreviewableFilesReachTheAgentMap()

@@ -60,6 +60,14 @@ void FakeDaemon::setState(const QString &id, SessionState state, std::optional<W
     pushSession(s);
 }
 
+void FakeDaemon::wantTerminal(const QString &sessionId)
+{
+    auto s = sessions.value(sessionId);
+    s.terminal = TerminalStatus::Wanted;
+    pushSession(s);
+    m_server.pushEvent({{"type", "terminal_wanted"}, {"data", QJsonObject{{"session_id", sessionId}}}});
+}
+
 void FakeDaemon::addApproval(const Approval &approval)
 {
     approvals.insert(approval.id, approval);
@@ -139,8 +147,31 @@ FakeReply FakeDaemon::withSession(const QJsonObject &params, const std::function
 void FakeDaemon::install()
 {
     auto &s = m_server;
-    s.setHandler("system.ping", [](const QJsonObject &) { return FakeReply::ok(QJsonObject{{"version", "0.1.0-fake"}}); });
+    s.setHandler("system.ping", [this](const QJsonObject &) {
+        QJsonObject out{{"version", "0.1.0-fake"}};
+        if (!capabilities.isEmpty()) out.insert("capabilities", QJsonArray::fromStringList(capabilities));
+        return FakeReply::ok(out);
+    });
     s.setHandler("events.subscribe", [](const QJsonObject &) { return FakeReply::ok(); });
+    s.setHandler("terminals.register", [this](const QJsonObject &p) {
+        if (!capabilities.contains("direct_terminal")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        registered << p;
+        return FakeReply::ok();
+    });
+    s.setHandler("runs.stop_all", [this](const QJsonObject &p) {
+        if (!capabilities.contains("direct_terminal")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        stopAllCalls << p;
+        return stopAllDefer ? FakeReply::defer() : FakeReply::ok(QJsonObject{{"stopped", 0}, {"remaining", 0}});
+    });
+    s.setHandler("sessions.continue", [this](const QJsonObject &p) {
+        if (!capabilities.contains("direct_terminal")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        continueCalls << p;
+        return withSession(p, [this](Session &x) {
+            if (x.waitingReason != WaitingReason::Interrupted) return FakeReply::error(error_code::Conflict, "not interrupted");
+            x.state = SessionState::Running; x.waitingReason.reset(); x.interruption.reset(); x.terminal = TerminalStatus::Wanted; pushSession(x);
+            return sessionReply(x);
+        });
+    });
     s.setHandler("admin.unlock", [this](const QJsonObject &) {
         if (refuseAdminUnlock) return FakeReply::error(error_code::PolicyDenied, "unlock refused");
         return FakeReply::ok(QJsonObject{{"admin_token", kAdminToken},
@@ -341,6 +372,9 @@ void FakeDaemon::install()
     }));
     s.setHandler("updates.install", unsupported([this](const QJsonObject &p) {
         const QString version = p.value("version").toString();
+        lastInstallParams = p;
+        if (capabilities.contains("direct_terminal") && !p.value("stop_agents").toBool())
+            for (const auto &x : sessions) if (x.state == SessionState::Running) return FakeReply::error(error_code::Conflict, "agents are running; stop them first");
         if (!update.blocker.isEmpty()) return FakeReply::error(error_code::Conflict, update.blocker);
         if (!update.available || update.available->version != version || update.phase == UpdatePhase::Downloading || update.phase == UpdatePhase::Installing)
             return FakeReply::error(error_code::Conflict, "that version is not on offer, or an install is already running");

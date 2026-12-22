@@ -66,6 +66,15 @@ public:
     sy::MachineStatus machineStatus(const QString &period) const;
     sy::UsageHistory usageHistory(int days) const;
 
+    // Direct terminal (docs/api.md "Direct terminal"). `capabilities` is what system.ping answers: empty is an older Core,
+    // which also answers -32601 to the methods below. `stopAllDefer` holds the answer of runs.stop_all until the test
+    // releases it. The lists are what the app sent.
+    QStringList capabilities;
+    bool stopAllDefer = false;
+    QList<QJsonObject> registered, stopAllCalls, continueCalls;
+    /// Push `terminal_wanted` for a session and mark it as waiting for a terminal.
+    void wantTerminal(const QString &sessionId);
+
     /// The params of the last `sessions.retry`, to check what the app asked for.
     QJsonObject lastRetry;
 
@@ -77,6 +86,7 @@ public:
     int updateStepMs = 20;               // time between progress steps
     int restartGapMs = 0;                // how long the socket stays closed while Core "restarts"
     QString lastInstallVersion;
+    QJsonObject lastInstallParams;
     /// A newer release is on offer. `url` is the release page.
     void offerUpdate(const QString &version, const QString &notes = "- Faster start\n- Fixes", const QString &url = "https://github.com/rcss-labs/switchyard/releases/tag/v");
     void pushUpdate();                   // push update_changed with `update`

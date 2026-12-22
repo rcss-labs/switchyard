@@ -23,6 +23,8 @@ public:
     /// Returns an error message, or an empty string on success.
     QString ensureTerminal(const QString &agentId, const QStringList &argv);
     bool hasTerminal(const QString &agentId) const { return m_terminals.contains(agentId); }
+    /// The program and arguments the terminal was started with (empty when there is none), for the tests.
+    QStringList argvOf(const QString &agentId) const { return m_terminals.value(agentId).argv; }
     void showTerminal(const QString &agentId);
     QString currentAgent() const { return m_current; }
     /// Removes the terminal widget (used when an agent is removed or the user reattaches).
@@ -38,7 +40,7 @@ Q_SIGNALS:
 
 private:
     struct Terminal { QWidget *page = nullptr; QPointer<KParts::ReadOnlyPart> part; // Konsole deletes the part itself when its program exits
-                     int pid = 0; bool exited = false; };
+                     int pid = 0; bool exited = false; QStringList argv; };
     void pollProcesses();
     QHash<QString, Terminal> m_terminals;
     QString m_current;

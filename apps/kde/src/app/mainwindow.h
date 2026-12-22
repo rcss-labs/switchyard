@@ -39,6 +39,9 @@ public:
     void relaunch(const QString &version);
     /// Quits the app, after asking when a global file has unsaved edits. The tray entry and the window all come here.
     void requestQuit();
+    /// Whether a system tray exists to hold the app when the window is closed. Without one, closing the window is Quit.
+    /// Replaced in tests.
+    void setTrayAvailable(std::function<bool()> available) { m_trayAvailable = std::move(available); }
     /// What actually ends the app. Replaced in tests.
     void setQuitter(std::function<void()> quitter) { m_quitter = std::move(quitter); }
 
@@ -69,8 +72,10 @@ private:
     bool m_slotVisible = false;
     int m_shownNotifications = 0;
     bool m_quitting = false;
+    bool m_relaunchStopped = false;
     Launcher m_launcher;
     std::function<void()> m_quitter;
+    std::function<bool()> m_trayAvailable;
     QStringList m_arguments; // the command line this run started with, passed on to the new one
     QTimer m_geometryTimer;
 };

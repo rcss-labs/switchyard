@@ -14,11 +14,12 @@ TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QO
     connect(controller, &AppController::connectionStateChanged, this, [this] {
         if (m_controller->connectionState() == QLatin1String("connected") && !m_error.isEmpty()) retry();
     });
+    connect(controller, &AppController::terminalWanted, this, &TerminalBridge::terminalWanted);
     connect(host, &TerminalHost::terminalExited, this, [this](const QString &id) {
         // Approving a warned request restarts the agent, which replaces its tmux session and ends our attach client:
         // attach to the new one without a click. Any other end (the owner detached) keeps the Reattach bar.
         // Queued: the host is still iterating its terminals while it emits this, and dropping one now would invalidate that.
-        if (m_controller->restartExpected(id)) { QTimer::singleShot(0, this, [this, id] { reattachAfterRestart(id); }); return; }
+        if (!m_controller->directTerminal() && m_controller->restartExpected(id)) { QTimer::singleShot(0, this, [this, id] { reattachAfterRestart(id); }); return; }
         m_exited.insert(id);
         Q_EMIT statusChanged();
     });
@@ -39,6 +40,30 @@ void TerminalBridge::reattachAfterRestart(const QString &id)
     Q_EMIT statusChanged();
 }
 
+QString TerminalBridge::mode() const
+{
+    if (!m_controller->directTerminal()) return {};
+    const QString id = m_controller->selectedAgentId();
+    if (id.isEmpty() || m_exited.contains(id) || m_attaching.contains(id) || m_host->hasTerminal(id)) return {};
+    const auto agent = m_controller->selectedAgent();
+    if (agent.value("state").toString() == QLatin1String("preparing")) return {};
+    const QString terminal = agent.value("terminal").toString();
+    if (terminal == QLatin1String("wanted")) return QStringLiteral("waiting");
+    if (terminal == QLatin1String("live") || terminal == QLatin1String("elsewhere")) return QStringLiteral("elsewhere");
+    return QStringLiteral("idle");
+}
+
+void TerminalBridge::terminalWanted(const QString &id)
+{
+    if (m_host->hasTerminal(id)) {
+        // A terminal whose program ended is replaced; one that still runs is the answer already.
+        if (m_host->isProcessAlive(id) && !m_exited.contains(id)) return;
+        m_exited.remove(id);
+        m_host->dropTerminal(id);
+    }
+    attach(id);
+}
+
 bool TerminalBridge::ready() const
 {
     return m_host->hasTerminal(m_controller->selectedAgentId()) && !exited();
@@ -56,7 +81,9 @@ void TerminalBridge::sync()
 {
     const QString id = m_controller->selectedAgentId();
     const bool show = m_visible && !id.isEmpty();
-    if (show && !m_host->hasTerminal(id) && !m_starting) {
+    // With the direct terminal Core asks for terminals (`terminal_wanted`); a run in another window is not taken
+    // without being asked. So a terminal is not started just because the agent is on screen.
+    if (show && !m_controller->directTerminal() && !m_host->hasTerminal(id) && !m_attaching.contains(id)) {
         const auto agent = m_controller->selectedAgent();
         // A workspace that is still being prepared has no tmux session to attach to yet.
         if (agent.value("state").toString() != QLatin1String("preparing")) attach(id);
@@ -66,22 +93,28 @@ void TerminalBridge::sync()
     Q_EMIT statusChanged();
 }
 
-void TerminalBridge::attach(const QString &id)
+void TerminalBridge::attach(const QString &id, bool takeOver)
 {
     if (const QString reason = TerminalHost::unavailableReason(); !reason.isEmpty()) {
         m_error = reason;
         return;
     }
-    m_starting = true;
+    if (m_attaching.contains(id)) return;
+    m_attaching.insert(id);
     m_error.clear();
     Q_EMIT statusChanged();
-    m_controller->callRpc(QStringLiteral("sessions.attach_command"), {{"id", id}}, [this, id](const sy::RpcResult &r) {
-        m_starting = false;
+    m_controller->callRpc(QStringLiteral("sessions.attach_command"), {{"id", id}}, [this, id, takeOver](const sy::RpcResult &r) {
+        m_attaching.remove(id);
         if (!r.ok) {
             m_error = r.errorMessage;
         } else {
             QStringList argv;
             for (const auto &v : r.result.toObject().value("argv").toArray()) argv << v.toString();
+            if (m_controller->directTerminal() && !argv.isEmpty()) {
+                // The terminal runs `yard run <id>`, which claims the launch. It is told which client it runs for.
+                if (takeOver) argv << QStringLiteral("--take-over");
+                argv << QStringLiteral("--client-id") << m_controller->clientId();
+            }
             m_error = m_host->ensureTerminal(id, argv);
             if (m_error.isEmpty() && m_controller->restartExpected(id)) {
                 // Still alive after a few seconds: the restart is over, so a later end is the owner's own.
@@ -105,5 +138,16 @@ void TerminalBridge::reattach()
     const QString id = m_controller->selectedAgentId();
     m_exited.remove(id);
     m_host->dropTerminal(id);
+    if (m_controller->directTerminal()) attach(id); // asks for the run again; Core says no when nothing is offered
+    sync();
+}
+
+void TerminalBridge::bringHere()
+{
+    const QString id = m_controller->selectedAgentId();
+    if (id.isEmpty()) return;
+    m_exited.remove(id);
+    m_host->dropTerminal(id);
+    attach(id, true);
     sync();
 }
