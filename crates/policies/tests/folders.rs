@@ -792,3 +792,172 @@ fn a_protected_place_is_compared_by_the_name_on_disk_unicode_included() {
     l.home = home;
     assert!(why_not_openable(&r.base.join("ho\u{308}me"), &l).is_some());
 }
+
+// ---------- commands that destroy work in an opened folder ----------
+
+fn ask_always_item(r: &Rig, command: &str) -> Option<Classified> {
+    classify(
+        &check("Bash", json!({ "command": command }), &r.ws),
+        &r.ctx,
+    )
+    .into_iter()
+    .find(|i| i.floor == Floor::AskAlways)
+}
+
+#[test]
+fn work_destroying_commands_in_an_opened_folder_ask_every_time() {
+    let r = rig();
+    let e = r.extra.display();
+    for command in [
+        format!("rm -rf {e}"),
+        format!("rm -r {e}/"),
+        format!("rm -rf {e}/*"),
+        format!("rm -rf {e}/src"),
+        format!("rm -fr {e}/.git"),
+        format!("cd {e} && rm -rf ."),
+        format!("cd {e} && rm -rf ./*"),
+        format!("git -C {e} reset --hard"),
+        format!("git -C {e} reset --hard HEAD~1"),
+        format!("cd {e} && git reset --hard"),
+        format!("cd {e} && git checkout -- ."),
+        format!("cd {e} && git checkout ."),
+        format!("cd {e} && git checkout -f main"),
+        format!("cd {e} && git checkout main -- src/a.rs"),
+        format!("cd {e} && git restore src/a.rs"),
+        format!("cd {e} && git restore --worktree ."),
+        format!("cd {e} && git switch --discard-changes main"),
+        format!("cd {e} && git clean -fd"),
+        format!("cd {e} && git clean -xdf"),
+        format!("cd {e} && git branch -D old"),
+        format!("cd {e} && git branch -d -f old"),
+        format!("cd {e} && git stash drop"),
+        format!("cd {e} && git stash clear"),
+        format!("cd {e} && git rebase main"),
+        format!("cd {e} && git rebase -i HEAD~3"),
+        format!("cd {e} && git commit --amend -m x"),
+        format!("cd {e} && git commit -a --amend --no-edit"),
+        format!("cd {e} && git update-ref -d refs/heads/main"),
+        format!("cd {e} && git reflog expire --expire=now --all"),
+    ] {
+        let item = ask_always_item(&r, &command)
+            .unwrap_or_else(|| panic!("`{command}` should ask every time"));
+        let v = evaluate(
+            &check("Bash", json!({ "command": command }), &r.ws),
+            &r.ctx,
+            &BTreeMap::new(),
+            &[],
+        );
+        assert_eq!(v.mode, M::Ask, "`{command}`");
+        // a decision for the session or for good does not lift it ...
+        for detail in [None, Some(item.detail.clone())] {
+            let g = [Grant {
+                capability: item.capability,
+                detail,
+                once: false,
+            }];
+            let v = evaluate(
+                &check("Bash", json!({ "command": command }), &r.ws),
+                &r.ctx,
+                &BTreeMap::new(),
+                &g,
+            );
+            assert_eq!(v.mode, M::Ask, "`{command}` with a standing grant");
+        }
+        // ... a grant that one call uses up does (git's own internals ask for their own reason)
+        if command.ends_with("/.git") {
+            continue;
+        }
+        let once = [Grant {
+            capability: item.capability,
+            detail: Some(item.detail.clone()),
+            once: true,
+        }];
+        let v = evaluate(
+            &check("Bash", json!({ "command": command }), &r.ws),
+            &r.ctx,
+            &BTreeMap::new(),
+            &once,
+        );
+        assert_eq!(v.mode, M::Allow, "`{command}` armed once: {}", v.reason);
+    }
+}
+
+#[test]
+fn ordinary_work_in_an_opened_folder_is_not_asked_about() {
+    let r = rig();
+    let e = r.extra.display();
+    for command in [
+        format!("rm {e}/a.txt"),
+        format!("rm -r {e}/src/old"),
+        format!("rm -rf {e}/src/deep/er"),
+        format!("rm -rf {e}/target/../target/debug"),
+        format!("cd {e} && git status"),
+        format!("cd {e} && git checkout -b feature"),
+        format!("cd {e} && git switch main"),
+        format!("cd {e} && git restore --staged a.txt"),
+        format!("cd {e} && git branch -d merged"),
+        format!("cd {e} && git stash"),
+        format!("cd {e} && git commit -m x"),
+        format!("cd {e} && git add -A"),
+        format!("cd {e} && git clean -n"),
+        format!("cd {e} && git reset HEAD a.txt"),
+        format!("cd {e} && git reset --soft HEAD~1"),
+    ] {
+        assert!(
+            ask_always_item(&r, &command).is_none(),
+            "`{command}` must not ask every time"
+        );
+    }
+}
+
+#[test]
+fn the_sessions_own_workspace_is_judged_as_before() {
+    let r = rig();
+    let w = r.ws.display();
+    for command in [
+        format!("cd {w} && git reset --hard"),
+        format!("git -C {w} branch -D old"),
+        format!("rm -rf {w}/src"),
+        "git rebase main".to_string(),
+        "git commit --amend --no-edit".to_string(),
+    ] {
+        assert!(
+            ask_always_item(&r, &command).is_none(),
+            "`{command}` in the workspace is not an every-time question"
+        );
+    }
+    let mut closed = rig();
+    closed.ctx.opened_folders.clear();
+    let e = closed.extra.display();
+    assert!(ask_always_item(&closed, &format!("cd {e} && git reset --hard")).is_none());
+}
+
+#[test]
+fn gh_commands_that_write_ask_outside_the_sessions_own_checkout() {
+    let r = rig();
+    let e = r.extra.display();
+    for command in [
+        format!("cd {e} && gh pr create --draft --title x --body y"),
+        format!("cd {e} && gh issue comment 3 --body hi"),
+        format!("cd {e} && gh pr comment 3 --body hi"),
+        format!("cd {e} && gh release create v1"),
+        format!("cd {e} && gh api -X POST repos/o/r/issues -f title=x"),
+        format!("cd {e} && gh api repos/o/r/issues -f title=x"),
+        format!("cd {} && gh pr create --draft --title x --body y", r.sibling.display()),
+        format!("cd /tmp && gh pr comment 3 --body hi"),
+    ] {
+        let (mode, _, reason) = bash(&r, &command);
+        assert_eq!(mode, M::Ask, "`{command}`: {reason}");
+    }
+    // reading is free, and inside the session's own checkout nothing changes
+    for command in [
+        format!("cd {e} && gh pr view 3"),
+        format!("cd {e} && gh pr list"),
+        format!("cd {e} && gh api repos/o/r/issues"),
+        format!("cd {} && gh pr create --draft --title x --body y", r.ws.display()),
+        "gh pr comment 3 --body hi".to_string(),
+    ] {
+        let (mode, _, reason) = bash(&r, &command);
+        assert_eq!(mode, M::Allow, "`{command}`: {reason}");
+    }
+}

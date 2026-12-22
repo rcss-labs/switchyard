@@ -214,6 +214,45 @@ impl<'a> Engine<'a> {
         paths::is_within(p, &self.opened)
     }
 
+    /// A command that runs in `dirs` (or, when nothing is given, wherever it runs now) may act
+    /// on an opened folder. Not knowing where it runs counts as yes.
+    pub fn runs_in_opened(&self, dirs: Option<&[PathBuf]>) -> bool {
+        if self.opened.is_empty() {
+            return false;
+        }
+        match dirs {
+            Some(dirs) => dirs.iter().any(|d| self.in_opened_folder(d)),
+            None => self.cwd_unknown || self.cwds.iter().any(|d| self.in_opened_folder(d)),
+        }
+    }
+
+    /// The command runs somewhere that is not the session's own checkout. Not knowing counts as
+    /// yes.
+    pub fn runs_outside_own_checkout(&self) -> bool {
+        self.cwd_unknown
+            || self
+                .cwds
+                .iter()
+                .any(|c| !paths::is_within(c, &self.roots[..1]))
+    }
+
+    /// Paths a path text may refer to, as the engine resolves them; `None` if unknowable.
+    pub fn paths_of(&self, text: &str) -> Option<Vec<PathBuf>> {
+        self.resolve_text(text)
+    }
+
+    /// The opened folder `p` is, or the top level of: the folder itself or a direct child of it.
+    pub fn is_opened_top(&self, p: &std::path::Path) -> bool {
+        self.opened
+            .iter()
+            .any(|o| p == o || p.parent().is_some_and(|parent| parent == o))
+    }
+
+    /// Asks every time: a decision for the session does not cover it.
+    pub fn ask_always(&mut self, capability: Capability, detail: &str) {
+        self.push(capability, detail, Floor::AskAlways);
+    }
+
     /// Real paths a path text can refer to (one per possible cwd). `None` if unknowable.
     fn resolve_text(&self, text: &str) -> Option<Vec<PathBuf>> {
         let expanded = paths::expand_tilde(text)?;
