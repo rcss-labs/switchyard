@@ -2,7 +2,7 @@
 
 Installed copies look at this repository's latest GitHub release every six hours and offer it to the owner ("Updates" in [api.md](api.md)). Publishing a release therefore reaches everyone who has Switchyard.
 
-1. In a pull request, set the new version in `Cargo.toml` and `apps/gnome/Cargo.toml`, run `cargo check` in both workspaces so that the lock files follow, and check with `packaging/release/check-version.sh X.Y.Z`. The KDE and macOS apps take their version from there.
+1. In a pull request, set the new version in `Cargo.toml` and `apps/gnome/Cargo.toml`, run `cargo check` in both workspaces so that the lock files follow, and check with `packaging/release/check-version.sh X.Y.Z`. The KDE and macOS apps take their version from there. Text in `docs/releases/X.Y.Z.md` is put above the generated release notes, which the apps show under "What's New".
 2. Merge it, then tag that commit on `main`: `git tag vX.Y.Z && git push origin vX.Y.Z`. Release tags cannot be moved or deleted.
 3. The `release` workflow builds and tests all five packages, lists them with their SHA-256 in `update.json`, signs that list and publishes everything in one step. If anything fails, nothing is published: fix it and use the next version number.
 

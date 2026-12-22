@@ -121,7 +121,9 @@ jobs:
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$UPDATE_SIGNING_KEY" >"$key"
           gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" \
-            --jq .body >notes.md
+            --jq .body >generated.md
+          written="docs/releases/$VERSION.md"
+          { if [[ -f $written ]]; then cat "$written"; echo; fi; cat generated.md; } >notes.md
           packaging/release/make-manifest.sh --version "$VERSION" --dir dist --key "$key" \
             --notes notes.md --url "https://github.com/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME"
 
