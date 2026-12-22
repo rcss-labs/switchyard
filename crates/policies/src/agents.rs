@@ -872,25 +872,17 @@ pub fn codex_unavailable_output(why: &str) -> HookOutput {
 pub fn known_gaps(agent: AgentKind, platform: SandboxPlatform) -> Vec<String> {
     let mut gaps: Vec<String> = Vec::new();
     match (agent, platform) {
-        (AgentKind::Codex, SandboxPlatform::MacOs) => {
+        (_, SandboxPlatform::MacOs) => {
             gaps.push(
-                "A script run by Codex can use Apple's `security` tool to read keychain items that \
-                 trust it, such as the GitHub token saved by `gh`. Codex's sandbox can't block \
-                 this; Switchyard only sees the command that starts the script."
-                    .into(),
-            );
-        }
-        (AgentKind::Claude, SandboxPlatform::MacOs) => {
-            gaps.push(
-                "Apple's `security` tool is blocked, but a script can still ask macOS for keychain \
-                 items directly. macOS asks you first unless the item already trusts that program."
+                "Your login keychain is hidden from scripts. A keychain file kept outside the usual \
+                 Library/Keychains folders is not."
                     .into(),
             );
         }
         (AgentKind::Claude, SandboxPlatform::Linux) => {
             gaps.push(
-                "Hiding secrets and connections on Linux has not been fully tested. A keyring in an \
-                 unusual location is not hidden."
+                "Hiding secrets and connections on Linux has been tested only in a container, not on \
+                 a real desktop. A keyring in an unusual location is not hidden."
                     .into(),
             );
         }

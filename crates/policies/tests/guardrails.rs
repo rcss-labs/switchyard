@@ -2639,10 +2639,13 @@ fn claude_launch_closes_owner_defaults_and_project_mcp() {
 #[test]
 fn known_gaps_are_listed_per_agent_and_platform() {
     use switchyard_proto::model::AgentKind;
-    let codex_mac = known_gaps(AgentKind::Codex, SandboxPlatform::MacOs).join(" ");
-    assert!(codex_mac.contains("`security`"), "{codex_mac}");
-    let claude_mac = known_gaps(AgentKind::Claude, SandboxPlatform::MacOs).join(" ");
-    assert!(claude_mac.contains("keychain"), "{claude_mac}");
+    // the live sandbox tests show both agents' scripts finding nothing in the login keychain;
+    // only a keychain file kept somewhere else is not covered
+    for agent in [AgentKind::Codex, AgentKind::Claude] {
+        let mac = known_gaps(agent, SandboxPlatform::MacOs).join(" ");
+        assert!(mac.contains("keychain file kept outside"), "{mac}");
+        assert!(!mac.contains("can use Apple's `security` tool"), "{mac}");
+    }
     for agent in [AgentKind::Claude, AgentKind::Codex] {
         for platform in [SandboxPlatform::MacOs, SandboxPlatform::Linux] {
             assert!(

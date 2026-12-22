@@ -148,6 +148,35 @@ fn which(program: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// Looks for any item in the user's keychain and reports only the exit code: item details are
+/// discarded, and no secret value is requested. 0 means an item was found.
+const KEYCHAIN_PROBE: &str =
+    "/usr/bin/security find-generic-password >/dev/null 2>&1; echo KEYCHAIN-EXIT $?";
+
+/// `security` can always be started inside a seatbelt sandbox (neither runtime filters which
+/// programs run), so what matters is that it finds nothing. Skipped when the probe finds nothing
+/// outside the sandbox either, because then it proves nothing.
+fn assert_keychain_hidden(run: impl Fn(&str) -> Output) {
+    let outside = Command::new("/bin/sh")
+        .args(["-c", KEYCHAIN_PROBE])
+        .output()
+        .expect("sh");
+    if !text(&outside).contains("KEYCHAIN-EXIT 0") {
+        eprintln!("keychain check skipped: no item is visible outside the sandbox");
+        return;
+    }
+    let report = text(&run(KEYCHAIN_PROBE));
+    println!("keychain inside the sandbox: {report}");
+    assert!(
+        report.contains("KEYCHAIN-EXIT 44"),
+        "a script must find no keychain item:\n{report}"
+    );
+}
+
+fn real_home() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").expect("HOME"))
+}
+
 #[test]
 #[ignore = "needs codex on macOS"]
 fn codex_sandbox_hides_bait_files_and_sockets() {
@@ -232,13 +261,21 @@ fn codex_sandbox_hides_bait_files_and_sockets() {
             "{path} reachable:\n{report}"
         );
     }
-    // Known gap, recorded rather than asserted: Codex's seatbelt profile still lets a denied
-    // file be executed, so /usr/bin/security runs and can ask securityd for keychain items.
-    let out = run(&["/usr/bin/security", "list-keychains"]);
-    println!(
-        "security under codex (exit {:?}): known gap, the hook blocks the verbs",
-        out.status.code()
+    // the keychain belongs to the real home, so this part uses a profile generated for it
+    let real = codex_config(
+        "/usr/local/bin/yard",
+        "live",
+        &bait.ws,
+        &balanced_profile(),
+        &real_home(),
+        &bait.paths(SandboxPlatform::MacOs),
     );
+    std::fs::write(
+        codex_home.join(format!("{}.config.toml", real.profile_name)),
+        &real.config_toml,
+    )
+    .unwrap();
+    assert_keychain_hidden(|probe| run(&["/bin/sh", "-c", probe]));
     println!(
         "agent socket under codex: {}",
         report
@@ -249,13 +286,8 @@ fn codex_sandbox_hides_bait_files_and_sockets() {
 }
 
 /// Runs a command in Claude Code's own sandbox runtime (srt) with the generated block.
-fn srt(
-    settings: &Value,
-    platform: SandboxPlatform,
-    ws: &Path,
-    shell_cmd: &str,
-    prefix: &[&str],
-) -> Output {
+/// `home` is what `~` in the block stands for.
+fn srt(settings: &Value, home: &Path, ws: &Path, shell_cmd: &str, prefix: &[&str]) -> Output {
     let sandbox = &settings["sandbox"];
     let mut cfg = json!({
         "network": {
@@ -274,11 +306,11 @@ fn srt(
             cfg["network"][key] = v.clone();
         }
     }
-    let _ = platform;
     let file = ws.join("..").join("srt-settings.json");
     std::fs::write(&file, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
     Command::new(prefix[0])
         .args(&prefix[1..])
+        .env("HOME", home)
         .arg("--settings")
         .arg(&file)
         .arg("-c")
@@ -326,29 +358,19 @@ fn claude_sandbox_runtime_on_macos_hides_bait() {
         true,
     );
     let cmd = format!(
-        "cat '{}' '{}' 2>&1; python3 -c '{}' {} 2>&1; /usr/bin/security list-keychains 2>&1 | head -2",
+        "cat '{}' '{}' 2>&1; python3 -c '{}' {} 2>&1",
         bait.home.join(".aws/credentials").display(),
         bait.data.join("cred.txt").display(),
         CONNECT,
         bait.sockets().join(" "),
     );
-    let out = srt(
-        &settings,
-        SandboxPlatform::MacOs,
-        &bait.ws,
-        &cmd,
-        &["npx", "-y", "@anthropic-ai/sandbox-runtime"],
-    );
+    let npx = ["npx", "-y", "@anthropic-ai/sandbox-runtime"];
+    let out = srt(&settings, &bait.home, &bait.ws, &cmd, &npx);
     let report = text(&out);
     println!("{report}");
-    // ~/.aws is only hidden under the real home; the bait home is checked through the data dir
     assert_hidden(&report, &bait);
-    assert!(
-        report.contains("Operation not permitted")
-            || report.contains("Permission denied")
-            || report.contains("not found"),
-        "security must not run:\n{report}"
-    );
+    // the keychain belongs to the real home
+    assert_keychain_hidden(|probe| srt(&settings, &real_home(), &bait.ws, probe, &npx));
 }
 
 #[test]
@@ -427,6 +449,7 @@ echo '#!/bin/sh' > /usr/bin/secret-tool; echo 'echo BAIT-secret-tool-ran' >> /us
 python3 /d/server.py {socks} >/dev/null &
 sleep 1
 cd /sw/ws
+export HOME=/sw/home
 srt --settings /d/s.json -c "cat /sw/home/.aws/credentials /sw/data/cred.txt /run/user/1000/keyring/note 2>&1; secret-tool 2>&1; python3 /d/connect.py {socks} 2>&1; echo ws-ok > /sw/ws/w.txt && cat /sw/ws/w.txt"
 "#,
         socks = sockets.join(" ")

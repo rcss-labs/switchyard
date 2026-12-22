@@ -126,16 +126,22 @@ Observed by the agent that wrote this (one machine, macOS, local tests):
 - `codex sandbox` hides bait files and Unix sockets under `/private/tmp`, including
   `.AWS/CREDENTIALS` in another case, and keeps the session's agent socket reachable. Without the
   `network.unix_sockets` table every socket stayed open.
-- A Codex `deny` on `/usr/bin/security` does not stop it from executing.
+- `/usr/bin/security` can be started inside both sandboxes despite the `denyRead` / `deny` entry
+  (neither filters which programs run), but it finds nothing: with the generated settings
+  `security find-generic-password` exits 44 (not found), and 0 outside the sandbox. What protects
+  the login keychain is hiding `~/Library/Keychains`; denying only the tool left its items
+  visible. A keychain file kept elsewhere is not hidden.
 - A seatbelt profile cannot be applied around `codex sandbox`: `sandbox_apply: Operation not
   permitted`.
-- One ad-hoc run of the real `srt` under bubblewrap in a Docker container hid bait files and
-  sockets and let `allowRead` re-open the agent socket. That run is not part of the test suite,
-  was not repeated, and was not run on a real Linux desktop.
+- `sandbox_live` (run on 2026-12-22 with `sandbox-runtime` 0.0.84 on macOS and in a
+  `node:24-bookworm` container, and with `codex sandbox` on macOS; all three tests pass): bait
+  credentials, Core's data and socket, the ssh-agent and tmux sockets are out of reach and the
+  session's agent socket stays reachable. In the container also the session bus, the keyring
+  directory, `secret-tool` and the Docker socket. These tests hand the generated file and socket
+  rules to the runtime directly, not through Claude Code.
 
-Configured and not run by anyone: the Claude macOS entries for secret tools and tmux, every
-Linux entry for Claude and Codex, the `sandbox_live` tests for `srt` on macOS and in Docker (the
-permission system refused to start them), and the `[xX]` permission patterns.
+Not run by anyone: every Linux entry for Codex, Claude's Linux sandbox on a real desktop, whether
+a sandboxed script on Linux can add a skill in a subfolder, and the `[xX]` permission patterns.
 
 ## Codex on macOS: keychain tools (evidence)
 
@@ -144,7 +150,8 @@ From the 0.163.0 binary's embedded seatbelt profile: `(deny default)` is followe
 is in the `mach-lookup` allowlist (it is needed for TLS). The permission-profile TOML only offers
 filesystem entries, network and Unix sockets; it cannot narrow process execution or Mach
 services. A filesystem `deny` of the binary (literal, glob or its directory) did not stop
-`/usr/bin/security` from running. An outer seatbelt profile cannot be put around Codex because
+`/usr/bin/security` from running, but it finds no item because `~/Library/Keychains` is denied
+(`sandbox_live`). An outer seatbelt profile cannot be put around Codex because
 macOS refuses to apply a second one. The one design left is to run Codex with its own sandbox off
 inside an outer profile that Switchyard generates (as Claude's `srt` does); that moves every
 filesystem and network rule out of Codex and still leaves in-process Security framework calls, so it
