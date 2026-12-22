@@ -100,17 +100,124 @@ private slots:
         QVERIFY(counts.count() >= 1);
     }
 
-    void aRemovedAgentLeavesTheListAndTheSelection()
+    void aDiscardedAgentStaysOnTheListAsDoneUntilItIsRemoved()
     {
         Env env;
         QVERIFY(env.connected());
         env.controller.selectAgent("s4");
-        QSignalSpy removed(&env.controller, &AppController::agentRemoved);
         std::optional<RpcResult> r;
         env.controller.callRpc("sessions.discard", {{"id", "s4"}}, [&](const RpcResult &x) { r = x; });
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.selectedAgent().value("state").toString() == "done"; }));
+        QCOMPARE(env.controller.agentCount(), 7);
+        QCOMPARE(env.controller.selectedAgentId(), QString("s4"));
+        QVERIFY(env.controller.canRemove("s4"));
+    }
+
+    void finishedAgentsCanBeRemovedAndOthersCannot()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QVERIFY(env.controller.canRemove("s6"));  // done
+        QVERIFY(env.controller.canRemove("s7"));  // failed
+        QVERIFY(!env.controller.canRemove("s3")); // running
+        QVERIFY(!env.controller.canRemove("s1")); // waiting on me
+        QVERIFY(!env.controller.canRemove("nope"));
+    }
+
+    void removingTheOpenAgentOpensTheNextOneAndTheListForgetsIt()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.setState("s5", SessionState::Done);
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.finishedAgentIds().size() == 2; }));
+        const QStringList shown = env.controller.finishedAgentIds();
+        env.controller.selectAgent(shown.first());
+        QSignalSpy removed(&env.controller, &AppController::agentRemoved);
+        env.controller.removeAgents({shown.first()});
         QVERIFY(QTest::qWaitFor([&] { return env.controller.agentCount() == 6; }));
         QCOMPARE(removed.count(), 1);
-        QCOMPARE(env.controller.selectedAgentId(), QString());
+        QVERIFY(!env.daemon.sessions.contains(shown.first()));
+        QCOMPARE(env.controller.selectedAgentId(), shown.last()); // the one below it, in the order shown
+        QVERIFY(!env.controller.finishedAgentIds().contains(shown.first()));
+    }
+
+    void removingTheLastAgentInTheListOpensTheInbox()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.controller.selectAgent("s7");
+        env.controller.removeAgents({"s7"});
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.agentCount() == 6; }));
+        QVERIFY(env.controller.selectedAgentId() != "s7");
+        // s7 was the last one shown: the one above it opens.
+        QVERIFY(!env.controller.selectedAgentId().isEmpty());
+        env.controller.selectAgent("s6");
+        env.controller.removeAgents({"s6"});
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.agentCount() == 5; }));
+        QVERIFY(!env.controller.canRemove("s6"));
+    }
+
+    void anAgentWhoseProcessIsAliveIsKeptAndTheOwnerIsToldWhy()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.liveAgentIds.insert("s7");
+        QSignalSpy errors(&env.controller, &AppController::errorMessage);
+        env.controller.removeAgents({"s7"});
+        QVERIFY(QTest::qWaitFor([&] { return errors.count() == 1; }));
+        QVERIFY(errors.first().first().toString().contains("still running"));
+        QVERIFY(errors.first().first().toString().contains("Terraform state move"));
+        QVERIFY(env.daemon.sessions.contains("s7"));
+        QCOMPARE(env.controller.agentCount(), 7);
+    }
+
+    void anInboxItemOfARemovedAgentIsFreeToSendAgain()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.inbox["i1"].sessionId = "s6";
+        env.controller.refreshInbox();
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.inboxItem("i1").value("sessionId").toString() == "s6"; }));
+        env.controller.removeAgents({"s6"});
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.inboxItem("i1").value("sessionId").toString().isEmpty(); }));
+    }
+
+    void anOlderCoreWithoutRemovingHidesTheFeature()
+    {
+        Env env;
+        env.daemon.removeMethod = false;
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return !env.controller.removeSupported(); }));
+        QVERIFY(!env.controller.canRemove("s6"));
+        // The probe asks with no agent named: it changed nothing.
+        QCOMPARE(env.controller.agentCount(), 7);
+    }
+
+    void aCurrentCoreIsProbedWithoutChangingAnything()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QTest::qWait(200);
+        QVERIFY(env.controller.removeSupported());
+        QCOMPARE(env.controller.agentCount(), 7);
+    }
+
+    void theQuestionNamesTheAgentOrTheNumberAndSaysFilesStay()
+    {
+        Env env;
+        FakeOpener opener;
+        opener.folders << "/home/sam/IdeaProjects/infra-wt/s6";
+        env.controller.setLinkOpener(&opener);
+        QVERIFY(env.connected());
+        const auto one = env.controller.removalPrompt({"s6"});
+        QCOMPARE(one.value("title").toString(), QString("Remove \"Rotate Packer base AMI\" from the list?"));
+        QVERIFY(one.value("message").toString().contains("Its files are not deleted."));
+        QVERIFY(one.value("message").toString().contains("The folder stays at /home/sam/IdeaProjects/infra-wt/s6."));
+        const auto gone = env.controller.removalPrompt({"s7"}); // its folder no longer exists: nothing to say about it
+        QVERIFY(!gone.value("message").toString().contains("stays"));
+        const auto many = env.controller.removalPrompt({"s6", "s7"});
+        QCOMPARE(many.value("title").toString(), QString("Remove 2 finished agents from the list?"));
+        QVERIFY(many.value("message").toString().contains("Their files are not deleted."));
     }
 
     void anApprovalWarningReachesTheAgentMapAndAnApprovedWarningExpectsARestart()
