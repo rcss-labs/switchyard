@@ -23,6 +23,7 @@ app: $(BUILD)/Switchyard.icns
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
 	cp "$$(swift build -c release --show-bin-path)/Switchyard" "$(APP)/Contents/MacOS/Switchyard"
 	cp "$(BUILD)/Switchyard.icns" "$(APP)/Contents/Resources/Switchyard.icns"
+	cp "$(BRANDING)/switchyard-mark.svg" "$(APP)/Contents/Resources/switchyard-mark.svg"
 	sed -e 's/@VERSION@/$(VERSION)/g' -e 's/@BUNDLE_ID@/$(BUNDLE_ID)/g' -e 's/@MIN_OS@/$(MIN_OS)/g' \
 	    Resources/Info.plist.in > "$(APP)/Contents/Info.plist"
 	plutil -lint "$(APP)/Contents/Info.plist"
@@ -30,9 +31,9 @@ app: $(BUILD)/Switchyard.icns
 	codesign --verify --deep --strict "$(APP)"
 	@echo "Built $(APP) (version $(VERSION), bundle id $(BUNDLE_ID))"
 
-$(BUILD)/Switchyard.icns: $(BRANDING)/switchyard-icon.svg scripts/make-icon.swift
+$(BUILD)/Switchyard.icns: $(BRANDING)/switchyard-icon.svg $(BRANDING)/switchyard-favicon.svg scripts/make-icon.swift
 	mkdir -p $(BUILD)
-	swift scripts/make-icon.swift $(BRANDING)/switchyard-icon.svg $(BUILD)/Switchyard.iconset
+	swift scripts/make-icon.swift $(BRANDING)/switchyard-icon.svg $(BRANDING)/switchyard-favicon.svg $(BUILD)/Switchyard.iconset
 	iconutil -c icns $(BUILD)/Switchyard.iconset -o $@
 
 test:

@@ -1,6 +1,9 @@
-<p align="center"><img src="branding/switchyard-icon.svg" width="96" alt="Switchyard"></p>
-
-# Switchyard
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="branding/switchyard-logo-dark.svg">
+    <img src="branding/switchyard-logo.svg" width="360" alt="Switchyard">
+  </picture>
+</h1>
 
 A native desktop control room for AI coding agents (Claude Code and Codex) on macOS and Linux (KDE and GNOME).
 
