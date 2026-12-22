@@ -94,23 +94,18 @@ fn agent_of_model(model: &str) -> Option<AgentKind> {
 }
 
 /// Usage rows of sessions deleted before history was kept have no `session_history` row, so the
-/// history would list usage for a session it does not know. They get a placeholder that says only
-/// what is known: the id stands for the name, the start is the first day with usage, the tool is
-/// told from the models when they name one (otherwise Claude, the default; docs/api.md says so).
+/// history would list usage for a session it does not know. They get a row that says only what is
+/// known: the tool when the recorded models name one, and nothing else (null name and dates).
 fn adopt_orphan_usage(tx: &Transaction<'_>) -> Result<()> {
-    let orphans: Vec<(String, String)> = {
+    let orphans: Vec<String> = {
         let mut stmt = tx.prepare(
-            "SELECT session_id, MIN(day) FROM usage
-             WHERE session_id NOT IN (SELECT session_id FROM session_history)
-             GROUP BY session_id",
+            "SELECT DISTINCT session_id FROM usage
+             WHERE session_id NOT IN (SELECT session_id FROM session_history)",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    for (id, first_day) in orphans {
-        let Ok(day) = NaiveDate::parse_from_str(&first_day, "%Y-%m-%d") else {
-            continue;
-        };
+    for id in orphans {
         let mut stmt =
             tx.prepare("SELECT DISTINCT model FROM usage_models WHERE session_id = ?1")?;
         let models = stmt.query_map([&id], |r| r.get::<_, String>(0))?;
@@ -120,12 +115,8 @@ fn adopt_orphan_usage(tx: &Transaction<'_>) -> Result<()> {
         }
         tx.execute(
             "INSERT INTO session_history (session_id, name, agent, repo, created_at, ended_at, pull_request)
-             VALUES (?1, ?1, ?2, NULL, ?3, NULL, 0)",
-            params![
-                id,
-                enum_text(&agent.unwrap_or(AgentKind::Claude)),
-                timestamp(day.and_hms_opt(0, 0, 0).expect("midnight exists").and_utc())
-            ],
+             VALUES (?1, NULL, ?2, NULL, NULL, NULL, 0)",
+            params![id, agent.as_ref().map(enum_text)],
         )?;
     }
     Ok(())
@@ -335,10 +326,10 @@ impl Store {
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
                 r.get::<_, Option<String>>(3)?,
-                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(4)?,
                 r.get::<_, Option<String>>(5)?,
                 r.get::<_, bool>(6)?,
             ))
@@ -346,18 +337,28 @@ impl Store {
         let mut sessions = Vec::new();
         for row in rows {
             let (id, name, agent, repo, created, ended, pull_request) = row?;
-            let (Some(created_at), Some(agent)) = (parse_time(&created), parse_wire(&agent)) else {
-                continue;
+            // null is "not known"; a value that cannot be read is a damaged row and is left out
+            let created_at = match created.as_deref().map(parse_time) {
+                None => None,
+                Some(Some(t)) => Some(t),
+                Some(None) => continue,
+            };
+            let agent = match agent.as_deref().map(parse_wire::<AgentKind>) {
+                None => None,
+                Some(Some(a)) => Some(a),
+                Some(None) => continue,
             };
             let ended_at = ended.as_deref().and_then(parse_time);
             let state = live_state.get(&id).copied();
             let ends = match state {
-                Some(s) if is_open(s) => now,
+                Some(s) if is_open(s) => Some(now),
                 _ => ended_at
                     .or_else(|| last_change.get(&id).copied())
-                    .unwrap_or(created_at),
+                    .or(created_at),
             };
-            let active = created_at < period_end && ends >= period_start;
+            // without a start it cannot be placed in the period: it is listed for its usage only
+            let active = matches!((created_at, ends), (Some(start), Some(end))
+                if start < period_end && end >= period_start);
             if !active && !ids_with_usage.contains(id.as_str()) {
                 continue;
             }

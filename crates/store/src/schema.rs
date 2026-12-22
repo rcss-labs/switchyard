@@ -37,7 +37,8 @@ const MIGRATIONS: &[&str] = &[
     // has model rows or none (days recorded before models were kept). `session_states` records each
     // change of a session's state with its time; it keeps rows of discarded sessions.
     // `session_history` keeps only what the history screen shows of a session that is gone: its
-    // name, agent, repository name, dates and whether it ended in a pull request.
+    // name, agent, repository name, dates and whether it ended in a pull request. Name, agent and
+    // dates are null for a session deleted before history was kept: they are not known.
     // `core_heartbeat` and `recording_gaps` tell when Core was not running, so that time is not
     // counted as work.
     "CREATE TABLE usage_models (
@@ -51,8 +52,8 @@ const MIGRATIONS: &[&str] = &[
         session_id TEXT NOT NULL, at TEXT NOT NULL, state TEXT NOT NULL);
      CREATE INDEX session_states_session ON session_states (session_id, at);
      CREATE TABLE session_history (
-        session_id TEXT PRIMARY KEY, name TEXT NOT NULL, agent TEXT NOT NULL, repo TEXT,
-        created_at TEXT NOT NULL, ended_at TEXT, pull_request INTEGER NOT NULL DEFAULT 0);
+        session_id TEXT PRIMARY KEY, name TEXT, agent TEXT, repo TEXT,
+        created_at TEXT, ended_at TEXT, pull_request INTEGER NOT NULL DEFAULT 0);
      CREATE TABLE core_heartbeat (id INTEGER PRIMARY KEY CHECK (id = 1), at TEXT NOT NULL);
      CREATE TABLE recording_gaps (start TEXT NOT NULL, end TEXT NOT NULL);",
 ];

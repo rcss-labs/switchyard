@@ -27,12 +27,15 @@ pub struct UsageEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageSession {
     pub id: String,
-    pub name: String,
-    pub agent: AgentKind,
+    /// None for a session deleted before Core kept history: its name is not known.
+    pub name: Option<String>,
+    /// None when it cannot be told (a deleted session whose models name no tool).
+    pub agent: Option<AgentKind>,
     pub repo: Option<String>,
     /// None when the session was discarded.
     pub state: Option<SessionState>,
-    pub created_at: DateTime<Utc>,
+    /// None when it is not known (see `name`).
+    pub created_at: Option<DateTime<Utc>>,
     pub ended_at: Option<DateTime<Utc>>,
     pub worked_seconds: Option<u64>,
     pub waited_seconds: Option<u64>,

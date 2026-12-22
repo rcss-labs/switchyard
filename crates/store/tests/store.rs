@@ -599,7 +599,10 @@ fn a_version_2_database_with_data_migrates_and_its_days_have_no_model() {
     assert!(times("old-running").0.is_some());
     assert!(history.times_since.is_some());
     // Names survive for history.
-    assert!(history.sessions.iter().all(|s| s.name == "s"));
+    assert!(history
+        .sessions
+        .iter()
+        .all(|s| s.name.as_deref() == Some("s")));
 }
 
 #[test]
@@ -625,10 +628,11 @@ fn usage_of_a_session_deleted_before_the_upgrade_still_has_a_session_in_the_hist
     let listed: Vec<_> = history.sessions.iter().filter(|s| s.id == "gone").collect();
     assert_eq!(listed.len(), 1);
     let gone = listed[0];
-    // What is not known is not made up: the id stands for the name, the first day with usage for
-    // the start, and nothing else is filled in.
-    assert_eq!(gone.name, "gone");
-    assert_eq!(gone.created_at, at(2, 0, 0));
+    // What is not known is not made up: no name, no tool, no start.
+    assert_eq!(
+        (gone.name.as_deref(), gone.agent, gone.created_at),
+        (None, None, None)
+    );
     assert_eq!(
         (gone.state, gone.repo.as_deref(), gone.ended_at),
         (None, None, None)
@@ -651,7 +655,7 @@ fn the_agent_of_a_session_deleted_before_the_upgrade_is_told_from_its_models() {
     let store = Store::open(&path).unwrap();
     let history = history(&store, day(1), day(3), at(3, 12, 0));
     let gone = history.sessions.iter().find(|s| s.id == "gone").unwrap();
-    assert_eq!(gone.agent, AgentKind::Codex);
+    assert_eq!(gone.agent, Some(AgentKind::Codex));
 }
 
 #[test]
@@ -810,12 +814,17 @@ fn a_discarded_session_keeps_usage_and_only_name_agent_and_repository() {
     let kept = &history.sessions[0];
     assert_eq!(
         (
-            kept.name.as_str(),
+            kept.name.as_deref(),
             kept.agent,
             kept.repo.as_deref(),
             kept.state
         ),
-        ("Move dev Mongo", AgentKind::Codex, Some("infra"), None)
+        (
+            Some("Move dev Mongo"),
+            Some(AgentKind::Codex),
+            Some("infra"),
+            None
+        )
     );
     assert_eq!(kept.ended_at, Some(at(2, 9, 0)));
     // Nothing else of the session is in the history's tables.
