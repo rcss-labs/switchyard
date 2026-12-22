@@ -781,7 +781,7 @@ impl<'a> Engine<'a> {
 
     /// Text markers that identify attacks on the control surface, wherever they appear.
     pub fn scan_raw(&mut self, raw: &str) {
-        let lower = raw.to_ascii_lowercase().replace("\\ ", " ");
+        let mut lower = raw.to_ascii_lowercase().replace("\\ ", " ");
         if lower.contains("/proc/") && lower.contains("/envi") {
             self.block("reads another process's environment");
             return;
@@ -795,6 +795,14 @@ impl<'a> Engine<'a> {
         {
             self.tamper("may stop Switchyard's own services or processes");
             return;
+        }
+        // a `.switchyard` directly in a folder the owner opened is an ordinary folder; the ones
+        // that count are in the workspace and in Switchyard's own data
+        for folder in &self.opened {
+            if self.is_free(&folder.join(".switchyard")) {
+                let place = format!("{}/.switchyard/", folder.display()).to_ascii_lowercase();
+                lower = lower.replace(&place, " ");
+            }
         }
         for marker in [
             "switchyard_socket",
@@ -825,6 +833,8 @@ impl<'a> Engine<'a> {
         self.scan_raw(script);
         let parsed = shell::parse(script);
         self.consume(&parsed, script);
+        // where a script ends says nothing about the command after it
+        self.last_cd = None;
         self.depth -= 1;
     }
 
@@ -847,7 +857,11 @@ impl<'a> Engine<'a> {
 
     fn classify_cmd(&mut self, cmd: &Cmd, parsed: &Parsed) {
         let outer_env = self.env_now;
-        let prior_cd = self.last_cd.take();
+        let prior_cd = if cmd.in_subst {
+            None
+        } else {
+            self.last_cd.take()
+        };
         let before = self.cwds.clone();
         let outer_and_only = self.cur_and_only;
         self.cur_and_only = cmd.and_only;
@@ -858,8 +872,16 @@ impl<'a> Engine<'a> {
             }
             _ => false,
         };
+        let start = self.cwds.clone();
         self.classify_cmd_inner(cmd, parsed);
         if narrowed {
+            // the next step of the same chain runs where this one ran, unless this one went on
+            let may_move = cmd.words.first().is_some_and(|w| {
+                !w.is_literal() || matches!(w.text.as_str(), "." | "source" | "eval")
+            });
+            if self.last_cd.is_none() && !may_move && !self.cwd_unknown && self.cwds == start {
+                self.last_cd = Some(start);
+            }
             // later commands may run in the old directories or the new ones
             let mut union = before;
             for dir in std::mem::take(&mut self.cwds) {
