@@ -179,7 +179,11 @@ struct CoreUnavailableView: View {
         }
         .padding(30)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // An update can leave the job missing: the app starts it by itself, once per run.
+        .task { if !Self.triedByItself, store.updateStatus?.phase != .installing { Self.triedByItself = true; await start() } }
     }
+
+    private static var triedByItself = false
 
     private func start() async {
         starting = true

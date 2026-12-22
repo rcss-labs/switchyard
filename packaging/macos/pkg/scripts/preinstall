@@ -3,12 +3,24 @@
 set -euo pipefail
 
 readonly LABEL=com.rcsslabs.switchyard.core
+# Longer than the 20 s that launchd gives a job before it kills it.
+readonly WAIT_SECONDS="${SWITCHYARD_LAUNCHD_WAIT:-40}"
 console_user="$(stat -f %Su /dev/console)"
 if [[ $console_user == root || $console_user == loginwindow ]]; then exit 0; fi
 
 uid="$(id -u "$console_user")"
 if launchctl print "gui/$uid/$LABEL" >/dev/null 2>&1; then
+    # postinstall restarts the job only if this process is still the one running (bootout failed)
+    launchctl print "gui/$uid/$LABEL" 2>/dev/null | sed -n 's/^[[:space:]]*pid = //p' | head -1 >/var/tmp/switchyard-old-core-pid || true
     launchctl bootout "gui/$uid/$LABEL" || echo "could not stop the running Core; continuing"
+    # bootout returns before launchd has removed the job, and Core takes a while to end its work.
+    # Until then bootstrap fails with "Input/output error", so the postinstall waits as well.
+    waited=0
+    while launchctl print "gui/$uid/$LABEL" >/dev/null 2>&1; do
+        if ((waited >= WAIT_SECONDS)); then echo "Core is still stopping after $WAIT_SECONDS s; continuing"; break; fi
+        sleep 1
+        waited=$((waited + 1))
+    done
 fi
 
 # A developer install (packaging/install.sh) uses the same label and would clash.
