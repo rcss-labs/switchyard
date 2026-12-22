@@ -135,7 +135,7 @@ Per-session files are written outside the worktree, in Core's data directory (`<
 |---|---|
 | `SWITCHYARD_SOCKET` | Core socket |
 | `SWITCHYARD_DATA_DIR` | Core data directory (database, per-session files) |
-| `SWITCHYARD_CLIENT_ID` | the `client_id` a client gave `terminals.register`; set by the client in the environment of the terminal it starts, read by `yard run` (also `--client-id`), never passed on to the agent |
+| `SWITCHYARD_CLIENT_ID` | the `client_id` a client gave `terminals.register`; set by the client in the environment of the terminal it starts, read by `yard run`, never passed on to the agent |
 | `SWITCHYARD_TMUX_SERVER` | tmux server name (`-L`), default `switchyard` |
 | `SWITCHYARD_CLAUDE`, `SWITCHYARD_CODEX` | agent executables (for tests) |
 | `SWITCHYARD_RUNNER_DIR` | on a remote host, the Runner's socket directory; on the Mac or Linux client running `yard host add`, where to look first for `switchyard-runner-linux-{amd64,arm64}` (then `../Resources/runner/` beside `yard`, then `/usr/lib/switchyard/runner/`) |
@@ -300,7 +300,7 @@ Design and reasons: `docs/direct-terminal.md`. This section is the contract. It 
 
 `runs.stop_all {reason}` (`app_quit` or `update`) tells every run to stop, and answers when all ended or after 10 s with `{stopped, remaining}`. It is how a client quits.
 
-`terminals.register {client_id, on_screen?}`: the calling connection can host agent terminals; it must also call `events.subscribe` to receive `terminal_wanted`. Calling it again updates `on_screen`, the session the owner is looking at (resumed first). The registration ends when the connection closes. Core sends the event `terminal_wanted {session_id}` to one registered connection at a time for a session with `terminal = wanted`; the client creates a terminal for it, shown or not, and runs `yard run <session_id>` in it (with its `client_id`; `yard run` takes it from `SWITCHYARD_CLIENT_ID`).
+`terminals.register {client_id, on_screen?}`: the calling connection can host agent terminals; it must also call `events.subscribe` to receive `terminal_wanted`. Calling it again updates `on_screen`, the session the owner is looking at (resumed first). The registration ends when the connection closes. Core sends the event `terminal_wanted {session_id}` to one registered connection at a time for a session with `terminal = wanted`; the client creates a terminal for it, shown or not, and runs `yard run <session_id>` in it (`yard run` takes the `client_id` from `SWITCHYARD_CLIENT_ID`).
 
 `sessions.continue {id}`: for a session `waiting_on_me` with reason `interrupted`; Core restarts it with its conversation and the prompt "You were interrupted. Check what is already done, then continue." and returns the session. -32005 in any other state; -32001 unknown.
 
