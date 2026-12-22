@@ -1676,7 +1676,7 @@ impl Engine {
             }
         };
         // Their prompts died with the old terminal.
-        self.resolve_pending(id, switchyard_proto::ApprovalDecision::Deny);
+        self.close_pending_for_restart(id);
         self.forget_asked(id);
         if options.resume.is_none() {
             // A fresh agent has no conversation behind the old one.

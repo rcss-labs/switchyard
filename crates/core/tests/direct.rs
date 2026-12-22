@@ -12,6 +12,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use switchyard_proto::{error_code, SessionState};
 
+/// What the agent is told after a restart for an approval.
+const GRANTED: &str = "The approval was granted. Retry the same call now. Any other call that \
+                       waited for an approval was ended by the restart, not refused: make it \
+                       again too.";
+
 const CONFLICT: i64 = error_code::CONFLICT;
 const DENIED: i64 = error_code::POLICY_DENIED;
 
@@ -1351,10 +1356,7 @@ async fn spent_once_host(rig: &mut Rig) -> (String, Yard) {
     )
     .await;
     let launch = yard.start_number(2).await;
-    assert_eq!(
-        prompt_of(&launch.argv),
-        Some("The approval was granted. Retry the same call now.")
-    );
+    assert_eq!(prompt_of(&launch.argv), Some(GRANTED));
     assert!(domains(rig, &id).contains(&"once.example".to_string()));
     rig.event(&id, "UserPromptSubmit", json!({"prompt": "The approval"}))
         .await;
@@ -1494,10 +1496,7 @@ async fn a_late_approval_reaches_a_codex_agent_that_gave_up_waiting() {
     )
     .await;
     let launch = yard.start_number(2).await;
-    assert_eq!(
-        prompt_of(&launch.argv),
-        Some("The approval was granted. Retry the same call now.")
-    );
+    assert_eq!(prompt_of(&launch.argv), Some(GRANTED));
     assert_eq!(rig.bash(&id, "$FOO bar").await["mode"], "allow");
     assert_eq!(rig.bash(&id, "$FOO bar").await["mode"], "ask", "once");
 }
@@ -1705,10 +1704,7 @@ async fn an_answer_that_came_after_the_wait_is_used_once_and_not_lost() {
     rig.event(&id, "Stop", json!({"session_id": "conv-1"}))
         .await;
     let launch = yard.start_number(2).await;
-    assert_eq!(
-        prompt_of(&launch.argv),
-        Some("The approval was granted. Retry the same call now.")
-    );
+    assert_eq!(prompt_of(&launch.argv), Some(GRANTED));
     assert_eq!(check(&yard, &call).await["mode"], "allow");
     assert_eq!(check(&yard, &call).await["mode"], "ask");
 }

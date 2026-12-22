@@ -207,7 +207,7 @@ impl Engine {
             let mut existing = None;
             for a in shown_alike {
                 if self.asked_for(&a.id, &call).is_none() {
-                    self.settle(&a.id, ApprovalDecision::Deny);
+                    self.settle(&a.id, ApprovalDecision::Deny, None);
                 } else if self.asked_already(&a.id, &call) {
                     existing = Some(a);
                 }
@@ -564,17 +564,11 @@ impl Engine {
                     }
                     Some(_) if super::approvals::answered_by_restart(&decided) => answer(
                         PermissionAnswer::Deny,
-                        Some(
-                            "approved. The agent is started again to open the host; make the \
-                             same call then"
-                                .into(),
-                        ),
+                        Some(super::approvals::APPROVED_RESTART.into()),
                     ),
                     Some(_) if self.restarts_since(&session.id, launch) => answer(
                         PermissionAnswer::Deny,
-                        Some(
-                            "approved. The agent is started again; make the same call then".into(),
-                        ),
+                        Some(super::approvals::APPROVED_RESTART.into()),
                     ),
                     Some(ApprovalDecision::Once) if !self.take_ticket(&claim.approval_id) => {
                         // Used already, or answered in the terminal, where the call has run.
@@ -667,7 +661,7 @@ impl Engine {
                 .asked_for(&approval.id, &call)
                 .unwrap_or_else(|| approval.detail == ran)
             {
-                self.settle(&approval.id, ApprovalDecision::Once);
+                self.settle(&approval.id, ApprovalDecision::Once, None);
                 break;
             }
         }
@@ -676,18 +670,28 @@ impl Engine {
 
     pub(crate) fn resolve_pending(&self, session_id: &str, decision: ApprovalDecision) {
         for approval in self.pending_for(session_id) {
-            self.settle(&approval.id, decision);
+            self.settle(&approval.id, decision, None);
+        }
+        self.reset_state_if_idle(session_id);
+    }
+
+    /// The agent is started again: its calls end unanswered, which the hooks that wait must not
+    /// take for a refusal by the owner.
+    pub(crate) fn close_pending_for_restart(&self, session_id: &str) {
+        for approval in self.pending_for(session_id) {
+            let why = super::approvals::UNANSWERED_RESTART;
+            self.settle(&approval.id, ApprovalDecision::Deny, Some(why));
         }
         self.reset_state_if_idle(session_id);
     }
 
     /// Records a decision made in the agent's own prompt.
-    fn settle(&self, approval_id: &str, decision: ApprovalDecision) {
+    fn settle(&self, approval_id: &str, decision: ApprovalDecision, note: Option<&str>) {
         if let Ok(done) = self.store.decide_approval(
             approval_id,
             decision,
             AnsweredFrom::Terminal,
-            None,
+            note,
             self.now(),
         ) {
             self.bus.publish(&Event::ApprovalDecided(done));

@@ -4,7 +4,20 @@ use super::*;
 use crate::call::ApprovalsListParams;
 use switchyard_proto::{Approval, ApprovalDecision, DecideApproval};
 
-const GRANTED: &str = "The approval was granted. Retry the same call now.";
+const GRANTED: &str = "The approval was granted.";
+
+/// Goes with every message after a restart: the restart ends all calls that wait, not only the
+/// approved one.
+pub(crate) const RETRY: &str = "Retry the same call now. Any other call that waited for an \
+                                approval was ended by the restart, not refused: make it again too.";
+/// What a hook that waits is told when its call was approved and the agent is started again.
+pub(crate) const APPROVED_RESTART: &str =
+    "The owner approved this call; it was not refused. It has not run yet, because the agent is \
+     started again first. Make the same call again after that.";
+/// The same for a call that nobody had answered.
+pub(crate) const UNANSWERED_RESTART: &str =
+    "This call was not refused: the agent is started again before the owner has answered. Make \
+     the same call again after that.";
 
 /// Is this answer carried out by a restart (the host has to be opened in the agent's sandbox)? A
 /// hook that waits for it must then deny the call, or it would run without the host and again
@@ -244,11 +257,10 @@ impl Engine {
             // break would become a second message.
             let told = match &folder {
                 Some(path) if !path.to_string_lossy().chars().any(char::is_control) => format!(
-                    "The approval was granted: {} is now open for writing in this session. Retry \
-                     the same call now.",
+                    "The approval was granted: {} is now open for writing in this session. {RETRY}",
                     path.display()
                 ),
-                _ => GRANTED.into(),
+                _ => format!("{GRANTED} {RETRY}"),
             };
             engine.restart_run(&session.id, Some(told)).await;
             if let Some(path) = folder {

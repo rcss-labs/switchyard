@@ -804,14 +804,83 @@ async fn a_hook_that_waits_is_denied_when_the_folder_comes_with_a_restart() {
         rig.ok("approvals.decide", open_folder(&approval)).await;
         let r = hook.recv_forever().await.unwrap();
         assert_eq!(r["result"]["answer"], "deny", "{r}");
-        assert!(r["result"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("approved"));
+        let said = r["result"]["message"].as_str().unwrap();
+        assert!(said.contains("approved this call") && said.contains("not refused"));
         yard.start_number(2).await;
         let again = agent_of(&yard).await.call(1, "hook.check", call).await;
         assert_eq!(again["result"]["mode"], "allow", "{again}");
     }
+}
+
+/// Two calls wait at once and the owner answers one with a folder. The other one was not refused:
+/// both its hook and the message after the restart say that it has to be made again.
+#[tokio::test]
+async fn a_second_call_that_waits_is_not_called_refused_when_the_agent_is_started_again() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let (id, yard) = working(&mut rig, json!({"first_prompt": "x"})).await;
+    let write = format!("touch {}/new.txt", repo.display());
+    let mut hooks = vec![];
+    let mut approvals = vec![];
+    for command in [write.as_str(), "curl https://second.example/x"] {
+        let mut call = json!({"session_id": id, "tool_name": "Bash", "cwd": "/w",
+                              "tool_input": {"command": command}});
+        let asked = agent_of(&yard)
+            .await
+            .call(1, "hook.check", call.clone())
+            .await;
+        approvals.push(asked["result"]["approval_id"].clone());
+        call["wait_seconds"] = json!(60);
+        let mut hook = agent_of(&yard).await;
+        hook.send(9, "hook.permission", call).await;
+        hooks.push(hook);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    rig.ok(
+        "approvals.decide",
+        json!({"id": approvals[0], "decision": "session", "answered_from": "app",
+               "open_folder": true}),
+    )
+    .await;
+    let r = hooks[1].recv_forever().await.unwrap();
+    assert_eq!(r["result"]["answer"], "deny", "{r}");
+    let said = r["result"]["message"].as_str().unwrap_or("nothing");
+    assert!(said.contains("not refused"), "{r}");
+    let message = told(&yard.start_number(2).await);
+    assert!(message.contains(RETRY), "{message}");
+    assert!(message.contains("Any other call"), "{message}");
+}
+
+/// `yard hook check` denies when Core has not answered within 5 s, and then nobody waits for the
+/// owner's answer.
+#[tokio::test]
+async fn a_repository_that_is_slow_to_look_at_does_not_refuse_the_call() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    // git has to read this whole file: the index has no size for it. It takes no space on disk.
+    let big = std::fs::File::create(repo.join("big.bin")).unwrap();
+    big.set_len(200 << 30).unwrap();
+    let entry = "100644,e69de29bb2d1d6434b8b29ae775ad8c2e48c5391,big.bin";
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["update-index", "--add", "--cacheinfo", entry])
+        .status()
+        .unwrap()
+        .success());
+    let (id, _yard) = working(&mut rig, json!({})).await;
+    let started = std::time::Instant::now();
+    let verdict = rig
+        .bash(&id, &format!("touch {}/new.txt", repo.display()))
+        .await;
+    let took = started.elapsed();
+    // Core's shutdown waits for that git.
+    big.set_len(0).unwrap();
+    assert_eq!(verdict["mode"], "ask", "{verdict}");
+    let approval = pending(&mut rig, &id, &verdict).await;
+    assert_eq!(approval["folder"]["dirty"], true, "not known is not clean");
+    assert!(took > Duration::from_secs(1), "git was not slow: {took:?}");
+    assert!(took < Duration::from_secs(4), "{took:?}");
 }
 
 /// The turn is over and no hook waits: the folder is opened already, so the agent is only told.

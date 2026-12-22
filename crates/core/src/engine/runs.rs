@@ -1258,9 +1258,10 @@ impl Engine {
         });
         let prompt = match lost.flatten() {
             Some(prompt) => prompt,
-            None if lacks_folder => "A folder that was opened for this session is now open for \
-                                     writing. Retry the same call now."
-                .into(),
+            None if lacks_folder => format!(
+                "A folder that was opened for this session is now open for writing. {}",
+                super::approvals::RETRY
+            ),
             None => return,
         };
         self.restart_run(id, Some(prompt)).await;
