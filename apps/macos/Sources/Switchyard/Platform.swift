@@ -108,6 +108,9 @@ enum CoreLauncher {
     /// register the job again (the old one was still going away) leaves it missing: it is registered
     /// first, which also starts it.
     static func kickstart() async -> String? {
+        guard CoreStartPolicy.mayStartInstalledCore(environment: ProcessInfo.processInfo.environment) else {
+            return "This app uses a Core of its own (SWITCHYARD_SOCKET); the installed one is not started."
+        }
         if await run(["print", "gui/\(getuid())/\(label)"]) != nil,
            FileManager.default.fileExists(atPath: plist) {
             return await run(["bootstrap", "gui/\(getuid())", plist])
