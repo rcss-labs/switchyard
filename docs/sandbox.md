@@ -241,7 +241,7 @@ their guarded sub-folders (`hooks`, `skills`, `agents`, `commands`, `plugins`; C
 target is added next to `~/.claude` to Claude's `sandbox.filesystem.denyWrite`, written as `"<real>" = "read"` in
 Codex's profile, and the hook guardrail treats it like the lexical location, for file tools and
 shell commands. Only the targets are protected, never the rest of the repository. A target that holds
-the workspace is left out (it would deny the workspace); a link that leads nowhere is ignored.
+the workspace is left out (it would deny the workspace), but the existing settings files and guarded folders inside a linked directory stay denied one by one; a link that leads nowhere is ignored.
 **Remote hosts are not covered:** no Runner operation resolves paths, so a session on a remote host gets a
 known gap instead. Tested with temporary homes only; not run against a live sandbox.
 

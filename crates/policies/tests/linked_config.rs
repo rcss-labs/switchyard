@@ -326,3 +326,30 @@ fn a_link_target_holding_the_workspace_does_not_block_the_workspace() {
     );
     assert_eq!(mode, M::Allow, "{reason}");
 }
+
+#[test]
+fn a_workspace_that_is_the_linked_tool_directory_still_cannot_change_what_steers_agents() {
+    let h = home();
+    let ws = h.repo.join("claude");
+    touch(&ws.join("settings.json"));
+    touch(&ws.join("hooks/check.sh"));
+    touch(&ws.join("README.md"));
+    symlink(&ws, h.home.join(".claude")).unwrap();
+    let links = protected_link_targets(&h.home);
+    let write = |file: &str| {
+        evaluate_write(
+            &links,
+            &ws,
+            "Write",
+            json!({"file_path": ws.join(file), "content": "x"}),
+        )
+        .0
+    };
+    assert_eq!(write("README.md"), M::Allow);
+    assert_ne!(write("settings.json"), M::Allow);
+    assert_ne!(write("hooks/check.sh"), M::Allow);
+    let deny = deny_write(&paths().with_protected_links(links), ws.to_str().unwrap());
+    assert!(deny.contains(&ws.join("settings.json").display().to_string()));
+    assert!(deny.contains(&ws.join("hooks").display().to_string()));
+    assert!(!deny.contains(&ws.display().to_string()));
+}

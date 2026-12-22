@@ -280,6 +280,14 @@ pub fn harmless_device(raw: &str) -> bool {
 /// commands, plugins; Codex's whole directory) and whose entries are scanned for links.
 const CLAUDE_GUARDED_FOLDERS: &[&str] = &["hooks", "skills", "agents", "commands", "plugins"];
 const CODEX_GUARDED_FOLDERS: &[&str] = &["skills", "prompts", "rules", "hooks"];
+const STEERING_FILES: &[&str] = &[
+    "settings.json",
+    "settings.local.json",
+    "CLAUDE.md",
+    "AGENTS.md",
+    "config.toml",
+    "hooks.json",
+];
 const MAX_SCANNED_ENTRIES: usize = 2000;
 
 /// The real locations behind owner-made links in `~/.claude` and `~/.codex`: the directories
@@ -304,6 +312,13 @@ pub fn protected_link_targets(home: &Path) -> Vec<PathBuf> {
         }
         if real != real_home.join(tool) {
             found.insert(real.clone());
+            // Also one by one: when the workspace is this very directory, the directory itself
+            // cannot be denied, but what steers the agents inside it still is.
+            for name in STEERING_FILES.iter().chain(folders) {
+                if let Ok(inside) = fs::canonicalize(real.join(name)) {
+                    found.insert(inside);
+                }
+            }
         }
         add_linked_entries(&real, &mut found);
         for folder in folders {
