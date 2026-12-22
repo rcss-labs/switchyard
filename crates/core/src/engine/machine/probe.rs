@@ -39,7 +39,11 @@ pub struct NetCounter {
 /// Cumulative counters of one process. `None` means the system did not tell.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ProcUsage {
+    /// Processor time of the process itself.
     pub cpu_nanos: Option<u64>,
+    /// Processor time of the children it has already collected (and, through them, of their
+    /// descendants). Work of short-lived children only shows up here.
+    pub child_cpu_nanos: Option<u64>,
     pub memory_bytes: Option<u64>,
     pub disk_bytes: Option<u64>,
     pub disk_written_bytes: Option<u64>,
@@ -49,6 +53,11 @@ pub struct ProcUsage {
 pub trait Probe: Send {
     fn totals(&mut self) -> Totals;
     fn processes(&mut self) -> Vec<ProcInfo>;
+    /// The processes at or below `roots`. A platform that can find children cheaply returns
+    /// just those; the default reads the whole table.
+    fn tree(&mut self, _roots: &[u32]) -> Vec<ProcInfo> {
+        self.processes()
+    }
     /// Counters for the wanted pids. A pid that ended in the meantime is simply missing.
     fn usage(&mut self, pids: &[u32]) -> HashMap<u32, ProcUsage>;
 }

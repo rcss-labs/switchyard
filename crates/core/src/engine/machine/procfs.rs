@@ -10,6 +10,8 @@ pub struct StatLine {
     pub ppid: u32,
     /// utime + stime, in clock ticks.
     pub cpu_ticks: u64,
+    /// cutime + cstime: time of the children it has collected, in clock ticks.
+    pub child_ticks: u64,
     /// Start time in clock ticks since boot.
     pub start_ticks: u64,
 }
@@ -33,6 +35,8 @@ pub fn parse_pid_stat(text: &str) -> Option<StatLine> {
         name,
         ppid: field(4)? as u32,
         cpu_ticks: field(14)?.checked_add(field(15)?)?,
+        // these two are signed in the kernel's format but never negative in practice
+        child_ticks: field(16)?.checked_add(field(17)?)?,
         start_ticks: field(22)?,
     })
 }
@@ -281,12 +285,13 @@ mod tests {
 
     #[test]
     fn pid_stat_with_a_name_that_has_spaces_and_parentheses() {
-        let line = "4242 (tmux: server (x)) S 1 4242 4242 0 -1 4194560 100 0 0 0 150 50 0 0 20 0 1 0 987654 1000 100 18446744073709551615";
+        let line = "4242 (tmux: server (x)) S 1 4242 4242 0 -1 4194560 100 0 0 0 150 50 7 3 20 0 1 0 987654 1000 100 18446744073709551615";
         let s = parse_pid_stat(line).unwrap();
         assert_eq!(s.pid, 4242);
         assert_eq!(s.name, "tmux: server (x)");
         assert_eq!(s.ppid, 1);
         assert_eq!(s.cpu_ticks, 200);
+        assert_eq!(s.child_ticks, 10);
         assert_eq!(s.start_ticks, 987654);
         let info = proc_info(&s, 1_700_000_000, 100);
         assert_eq!(

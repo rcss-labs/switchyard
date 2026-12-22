@@ -1,11 +1,19 @@
-//! Turns two readings of the counters into rates, shares and history. Knows nothing about the
+//! Turns readings of the counters into rates, shares and history. Knows nothing about the
 //! platform: the caller hands it plain readings, so every case is testable with invented ones.
+//!
+//! Readings come every `interval / 5` (a "step"); every fifth carries the whole-computer
+//! counters and ends a point. Between two points the steps are accumulated, so a process that
+//! starts and ends inside one interval still counts if a step saw it.
 //!
 //! Rules that keep the figures honest:
 //! - rates are differences per process (pid plus start time), so a process that ended or
 //!   appeared never produces a negative or an enormous figure;
-//! - a process first seen counts only what it has done since the last sample if it started
-//!   after that sample; an older one is counted from the next sample on;
+//! - a process first seen counts only what it has done since the last step if it started
+//!   after that step; an older one is counted from the next step on;
+//! - processor time of children that were started and collected between two steps is found in
+//!   the `child_cpu_nanos` of their parent: the session's work is the change of the sum of
+//!   (own + collected children) over its tree, never below what the live processes did
+//!   themselves (an orphan nobody collected takes its counters with it);
 //! - after a long gap (the laptop slept, Core was stopped) the baselines are reset and no
 //!   point is made for the gap;
 //! - a figure is `None` as soon as any process of the group hides it.
@@ -13,13 +21,15 @@
 use super::history::History;
 use super::probe::{NetCounter, ProcInfo, ProcUsage, Totals};
 use chrono::{DateTime, Utc};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 use switchyard_proto::{
     Load, MachineDay, MachinePeriod, MachinePoint, MachineSession, ProcessGroup,
 };
 
 pub const MAX_GROUPS: usize = 8;
+/// Readings per point.
+pub const STEPS_PER_POINT: u32 = 5;
 
 /// When the reading was taken: the monotonic clock for durations, the wall clock for labels and
 /// for noticing a sleep, and the start of the owner's day.
@@ -31,7 +41,8 @@ pub struct Tick {
 }
 
 pub struct Reading {
-    pub totals: Totals,
+    /// Only on the readings that end a point (every `interval`).
+    pub totals: Option<Totals>,
     pub table: Vec<ProcInfo>,
     pub usage: HashMap<u32, ProcUsage>,
     /// Session id and every pid of its tree.
@@ -46,19 +57,73 @@ struct ProcState {
     net_rate: Option<f64>,
 }
 
-struct Previous {
+struct Step {
     mono: Instant,
     wall: DateTime<Utc>,
-    totals: Totals,
     procs: HashMap<Key, ProcState>,
+    members: HashMap<String, HashSet<Key>>,
+}
+
+/// What a process was at the last step, as far as this session's tree is concerned.
+#[derive(Clone, Copy)]
+enum Base<'a> {
+    /// Part of the tree before: the difference to this state counts.
+    Known(&'a ProcState),
+    /// Started after the last step: everything it did counts.
+    Young,
+    /// Older than the last step but new to the tree: counted from the next step on.
+    Joined,
+}
+
+#[derive(Default)]
+struct GroupAcc {
+    cpu_nanos: f64,
+    count: u32,
+    memory: u64,
+}
+
+struct SessionAcc {
+    cpu_nanos: f64,
+    cpu_known: bool,
+    disk_bytes: f64,
+    disk_known: bool,
+    net_bytes: f64,
+    net_known: bool,
+    written: u64,
+    written_known: bool,
+    memory_sum: f64,
+    memory_steps: u32,
+    memory_known: bool,
+    groups: BTreeMap<String, GroupAcc>,
+    live_count: u32,
+    last_step: u64,
+}
+
+impl Default for SessionAcc {
+    fn default() -> Self {
+        Self {
+            cpu_nanos: 0.0,
+            cpu_known: true,
+            disk_bytes: 0.0,
+            disk_known: true,
+            net_bytes: 0.0,
+            net_known: true,
+            written: 0,
+            written_known: true,
+            memory_sum: 0.0,
+            memory_steps: 0,
+            memory_known: true,
+            groups: BTreeMap::new(),
+            live_count: 0,
+            last_step: 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
 struct ProcRate {
-    cpu_percent: Option<f64>,
-    memory: Option<u64>,
-    disk_rate: Option<f64>,
-    net_rate: Option<f64>,
+    cpu_nanos: Option<u64>,
+    disk: Option<u64>,
     written: Option<u64>,
 }
 
@@ -74,7 +139,12 @@ struct Today {
 pub struct Sampler {
     interval: Duration,
     started_at: DateTime<Utc>,
-    prev: Option<Previous>,
+    prev: Option<Step>,
+    /// The whole-computer counters of the last point and when they were read.
+    totals_prev: Option<(Instant, Totals)>,
+    cores: u32,
+    window: BTreeMap<String, SessionAcc>,
+    step_no: u64,
     history: History,
     today: Option<Today>,
     sessions: Vec<MachineSession>,
@@ -90,6 +160,10 @@ impl Sampler {
             interval,
             started_at,
             prev: None,
+            totals_prev: None,
+            cores: super::system_cores(),
+            window: BTreeMap::new(),
+            step_no: 0,
             history: History::default(),
             today: None,
             sessions: Vec::new(),
@@ -98,6 +172,11 @@ impl Sampler {
 
     pub fn interval_seconds(&self) -> u32 {
         self.interval.as_secs().max(1) as u32
+    }
+
+    /// How often `ingest` wants a reading.
+    pub fn step(&self) -> Duration {
+        self.interval / STEPS_PER_POINT
     }
 
     pub fn history(&self, period: MachinePeriod) -> Vec<MachinePoint> {
@@ -121,11 +200,11 @@ impl Sampler {
     }
 
     /// True when the time between two readings cannot be used for rates.
-    fn is_gap(&self, prev: &Previous, tick: &Tick) -> bool {
+    fn is_gap(&self, prev: &Step, tick: &Tick) -> bool {
         let Some(mono) = tick.mono.checked_duration_since(prev.mono) else {
             return true;
         };
-        if mono < self.interval / 4 || mono > self.interval * 3 {
+        if mono < self.step() / 4 || mono > self.interval * 3 {
             return true;
         }
         // The monotonic clock stands still while the computer sleeps, the wall clock does not.
@@ -133,10 +212,14 @@ impl Sampler {
         wall < 0.0 || (wall - mono.as_secs_f64()).abs() > self.interval.as_secs_f64()
     }
 
-    /// Takes a reading. Returns the new point, or `None` for the first reading and after a gap.
+    /// Takes a reading. Returns the new point when the reading carries the whole-computer
+    /// counters and the window since the last one is usable; `None` otherwise (also for the
+    /// first reading and after a gap).
     pub fn ingest(&mut self, tick: Tick, reading: Reading) -> Option<MachinePoint> {
+        self.step_no += 1;
         let names: HashMap<u32, &ProcInfo> = reading.table.iter().map(|p| (p.pid, p)).collect();
         let mut procs: HashMap<Key, ProcState> = HashMap::new();
+        let mut members: HashMap<String, HashSet<Key>> = HashMap::new();
         for (pid, usage) in &reading.usage {
             if let Some(info) = names.get(pid) {
                 procs.insert(
@@ -148,129 +231,280 @@ impl Sampler {
                 );
             }
         }
+        for (id, pids) in &reading.sessions {
+            let keys = pids
+                .iter()
+                .filter_map(|p| Some((*p, names.get(p)?.start_unix_micros)))
+                .filter(|k| procs.contains_key(k))
+                .collect();
+            members.insert(id.clone(), keys);
+        }
+        if let Some(t) = &reading.totals {
+            self.cores = t.cores.max(1);
+        }
         let prev = self.prev.take();
-        let usable = prev.as_ref().filter(|p| !self.is_gap(p, &tick));
+        let usable = prev.filter(|p| !self.is_gap(p, &tick));
         let Some(prev) = usable else {
             self.sessions = Vec::new();
-            self.prev = Some(Previous {
+            self.window.clear();
+            self.totals_prev = reading.totals.map(|t| (tick.mono, t));
+            self.prev = Some(Step {
                 mono: tick.mono,
                 wall: tick.wall,
-                totals: reading.totals,
                 procs,
+                members,
             });
             return None;
         };
         let seconds = tick.mono.duration_since(prev.mono).as_secs_f64().max(0.001);
-        let cores = f64::from(reading.totals.cores.max(1));
+        self.accumulate(
+            &prev, &tick, seconds, &reading, &names, &mut procs, &members,
+        );
+        self.prev = Some(Step {
+            mono: tick.mono,
+            wall: tick.wall,
+            procs,
+            members,
+        });
+        let totals = reading.totals?;
+        let Some((since, before)) = self.totals_prev.replace((tick.mono, totals)) else {
+            // no whole-computer baseline yet: this reading starts the window
+            self.window.clear();
+            return None;
+        };
+        let window = tick.mono.duration_since(since).as_secs_f64().max(0.001);
+        let point = self.close_window(&tick, window, &before, &totals);
+        self.window.clear();
+        Some(point)
+    }
 
-        let mut rates: HashMap<u32, ProcRate> = HashMap::new();
-        for (pid, usage) in &reading.usage {
-            let Some(info) = names.get(pid) else { continue };
-            let key = (*pid, info.start_unix_micros);
-            let before = prev.procs.get(&key);
-            // started after the previous sample: everything it has done is new
-            let young = before.is_none()
-                && info.start_unix_micros as i64 >= prev.wall.timestamp_micros() - 1_000_000;
-            let base = |now: Option<u64>, was: Option<u64>| -> Option<u64> {
-                let now = now?;
-                match before {
-                    Some(_) => was.map(|w| now.saturating_sub(w)),
-                    None if young => Some(now),
-                    None => Some(0),
-                }
-            };
-            let cpu_delta = base(usage.cpu_nanos, before.and_then(|b| b.usage.cpu_nanos));
-            let disk_delta = base(usage.disk_bytes, before.and_then(|b| b.usage.disk_bytes));
-            let written = base(
-                usage.disk_written_bytes,
-                before.and_then(|b| b.usage.disk_written_bytes),
-            );
-            let net_rate = net_rate_of(usage.network, before, young, seconds);
-            if let Some(state) = procs.get_mut(&key) {
-                state.net_rate = net_rate;
+    #[allow(clippy::too_many_arguments)]
+    fn accumulate(
+        &mut self,
+        prev: &Step,
+        tick: &Tick,
+        seconds: f64,
+        reading: &Reading,
+        names: &HashMap<u32, &ProcInfo>,
+        procs: &mut HashMap<Key, ProcState>,
+        members: &HashMap<String, HashSet<Key>>,
+    ) {
+        let cores = f64::from(self.cores.max(1));
+        let machine_nanos = seconds * cores * 1e9;
+        let wall_before = prev.wall.timestamp_micros();
+        for (id, _) in &reading.sessions {
+            let now_keys = &members[id];
+            if now_keys.is_empty() {
+                continue;
             }
-            rates.insert(
-                *pid,
-                ProcRate {
-                    cpu_percent: cpu_delta
-                        .map(|d| (d as f64 / 1e9 / seconds / cores * 100.0).clamp(0.0, 100.0)),
-                    memory: usage.memory_bytes,
-                    disk_rate: disk_delta.map(|d| rate(d, seconds)),
-                    net_rate,
-                    written,
-                },
-            );
+            let was_member = prev.members.get(id);
+            let acc = self.window.entry(id.clone()).or_default();
+            let mut s_now: i128 = 0;
+            let mut s_before: i128 = 0;
+            let mut floor: i128 = 0;
+            let mut memory: Option<u64> = Some(0);
+            let mut step_groups: BTreeMap<&str, GroupAcc> = BTreeMap::new();
+            for key in now_keys {
+                let (pid, start) = *key;
+                let (Some(info), Some(state)) = (names.get(&pid), procs.get(key).copied()) else {
+                    continue;
+                };
+                let u = state.usage;
+                let known = prev
+                    .procs
+                    .get(key)
+                    .filter(|_| was_member.is_some_and(|m| m.contains(key)));
+                let base = match known {
+                    Some(b) => Base::Known(b),
+                    None if start as i64 >= wall_before - 1_000_000 => Base::Young,
+                    None => Base::Joined,
+                };
+                // processor time
+                let total_of =
+                    |u: &ProcUsage| u.cpu_nanos.map(|o| o + u.child_cpu_nanos.unwrap_or(0));
+                let rates = match (u.cpu_nanos, total_of(&u)) {
+                    (Some(own), Some(total)) => {
+                        s_now += i128::from(total);
+                        match base {
+                            Base::Known(b) => match (b.usage.cpu_nanos, total_of(&b.usage)) {
+                                (Some(bo), Some(bt)) => {
+                                    s_before += i128::from(bt);
+                                    floor += i128::from(own.saturating_sub(bo));
+                                    Some(own.saturating_sub(bo))
+                                }
+                                _ => {
+                                    acc.cpu_known = false;
+                                    None
+                                }
+                            },
+                            Base::Young => {
+                                floor += i128::from(own);
+                                Some(own)
+                            }
+                            Base::Joined => {
+                                s_before += i128::from(total);
+                                Some(0)
+                            }
+                        }
+                    }
+                    _ => {
+                        acc.cpu_known = false;
+                        None
+                    }
+                };
+                let delta = |now: Option<u64>, was: Option<u64>| -> Option<u64> {
+                    let now = now?;
+                    match base {
+                        Base::Known(_) => was.map(|w| now.saturating_sub(w)),
+                        Base::Young => Some(now),
+                        Base::Joined => Some(0),
+                    }
+                };
+                let rate_row = ProcRate {
+                    cpu_nanos: rates,
+                    disk: delta(
+                        u.disk_bytes,
+                        if let Base::Known(b) = base {
+                            b.usage.disk_bytes
+                        } else {
+                            None
+                        },
+                    ),
+                    written: delta(
+                        u.disk_written_bytes,
+                        if let Base::Known(b) = base {
+                            b.usage.disk_written_bytes
+                        } else {
+                            None
+                        },
+                    ),
+                };
+                match rate_row.disk {
+                    Some(d) => acc.disk_bytes += d as f64,
+                    None => acc.disk_known = false,
+                }
+                match rate_row.written {
+                    Some(w) => acc.written += w,
+                    None => acc.written_known = false,
+                }
+                let net = net_step(u.network, base, seconds);
+                if let Some(st) = procs.get_mut(key) {
+                    st.net_rate = net.map(|(rate, _)| rate);
+                }
+                match net {
+                    Some((_, bytes)) => acc.net_bytes += bytes,
+                    None => acc.net_known = false,
+                }
+                memory = memory.zip(u.memory_bytes).map(|(a, b)| a + b);
+                let g = step_groups.entry(info.name.as_str()).or_default();
+                g.count += 1;
+                g.cpu_nanos += rate_row.cpu_nanos.unwrap_or(0) as f64;
+                g.memory += u.memory_bytes.unwrap_or(0);
+            }
+            // members that left the tree take their counters with them
+            if let Some(before) = was_member {
+                for key in before.difference(now_keys) {
+                    match prev.procs.get(key).map(|p| (p.usage.cpu_nanos, p.usage)) {
+                        Some((Some(own), u)) => {
+                            s_before += i128::from(own + u.child_cpu_nanos.unwrap_or(0));
+                        }
+                        _ => acc.cpu_known = false,
+                    }
+                }
+            }
+            acc.cpu_nanos += ((s_now - s_before).max(floor).max(0) as f64).min(machine_nanos);
+            match memory {
+                Some(m) => {
+                    acc.memory_sum += m as f64;
+                    acc.memory_steps += 1;
+                }
+                None => acc.memory_known = false,
+            }
+            for (name, g) in step_groups {
+                let slot = acc.groups.entry(name.to_string()).or_default();
+                slot.cpu_nanos += g.cpu_nanos;
+                slot.count = g.count;
+                slot.memory = g.memory;
+            }
+            acc.live_count = now_keys.len() as u32;
+            acc.last_step = self.step_no;
         }
+        let _ = tick;
+    }
 
+    fn close_window(
+        &mut self,
+        tick: &Tick,
+        seconds: f64,
+        before: &Totals,
+        now: &Totals,
+    ) -> MachinePoint {
+        let cores = f64::from(self.cores.max(1));
         let total = Load {
-            cpu_percent: cpu_share(&prev.totals, &reading.totals),
+            cpu_percent: cpu_share(before, now),
             // 0 means the system did not say
-            memory_bytes: Some(reading.totals.memory_used).filter(|m| *m > 0),
-            disk_bytes_per_second: counter_rate(
-                prev.totals.disk_bytes,
-                reading.totals.disk_bytes,
-                seconds,
-            ),
+            memory_bytes: Some(now.memory_used).filter(|m| *m > 0),
+            disk_bytes_per_second: counter_rate(before.disk_bytes, now.disk_bytes, seconds),
             network_bytes_per_second: counter_rate(
-                prev.totals.network_bytes,
-                reading.totals.network_bytes,
+                before.network_bytes,
+                now.network_bytes,
                 seconds,
             ),
         };
-
         let mut session_loads = BTreeMap::new();
         let mut summaries = Vec::new();
         let mut written_sum = 0u64;
         let mut written_known = true;
-        for (id, pids) in &reading.sessions {
-            let live: Vec<u32> = pids
-                .iter()
-                .copied()
-                .filter(|p| rates.contains_key(p))
-                .collect();
-            if live.is_empty() {
-                continue;
-            }
-            let rows: Vec<&ProcRate> = live.iter().map(|p| &rates[p]).collect();
+        let share = |nanos: f64| (nanos / 1e9 / seconds / cores * 100.0).clamp(0.0, 100.0);
+        for (id, acc) in &self.window {
             session_loads.insert(
                 id.clone(),
                 Load {
-                    cpu_percent: sum_f(rows.iter().map(|r| r.cpu_percent))
-                        .map(|v| v.clamp(0.0, 100.0)),
-                    memory_bytes: rows.iter().map(|r| r.memory).sum::<Option<u64>>(),
-                    disk_bytes_per_second: sum_f(rows.iter().map(|r| r.disk_rate)),
-                    network_bytes_per_second: sum_f(rows.iter().map(|r| r.net_rate)),
+                    cpu_percent: acc.cpu_known.then(|| share(acc.cpu_nanos)),
+                    memory_bytes: (acc.memory_known && acc.memory_steps > 0)
+                        .then(|| (acc.memory_sum / f64::from(acc.memory_steps)).round() as u64),
+                    disk_bytes_per_second: acc.disk_known.then(|| acc.disk_bytes / seconds),
+                    network_bytes_per_second: acc.net_known.then(|| acc.net_bytes / seconds),
                 },
             );
-            for r in &rows {
-                match r.written {
-                    Some(w) => written_sum += w,
-                    None => written_known = false,
-                }
+            written_sum += acc.written;
+            written_known &= acc.written_known;
+            if acc.last_step != self.step_no {
+                continue; // ended inside this window: its past points stay, it is not listed
             }
+            let mut groups: Vec<ProcessGroup> = acc
+                .groups
+                .iter()
+                .map(|(name, g)| ProcessGroup {
+                    name: name.clone(),
+                    count: g.count,
+                    cpu_percent: share(g.cpu_nanos),
+                    memory_bytes: g.memory,
+                })
+                .collect();
+            groups.sort_by(|a, b| {
+                b.cpu_percent
+                    .total_cmp(&a.cpu_percent)
+                    .then(b.memory_bytes.cmp(&a.memory_bytes))
+                    .then(a.name.cmp(&b.name))
+            });
+            groups.truncate(MAX_GROUPS);
             summaries.push(MachineSession {
                 session_id: id.clone(),
-                processes: groups(&live, &names, &rates),
-                process_count: live.len() as u32,
+                processes: groups,
+                process_count: acc.live_count,
                 folder_bytes: None,
             });
         }
-
         let point = MachinePoint {
             at: tick.wall,
             total,
             sessions: session_loads,
         };
-        self.update_today(&tick, &point, written_sum, written_known);
+        self.update_today(tick, &point, written_sum, written_known);
         self.history.push(point.clone());
         self.sessions = summaries;
-        self.prev = Some(Previous {
-            mono: tick.mono,
-            wall: tick.wall,
-            totals: reading.totals,
-            procs,
-        });
-        Some(point)
+        point
     }
 
     fn update_today(&mut self, tick: &Tick, point: &MachinePoint, written: u64, known: bool) {
@@ -302,10 +536,6 @@ impl Sampler {
     }
 }
 
-fn sum_f(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
-    values.sum::<Option<f64>>()
-}
-
 fn cpu_share(prev: &Totals, now: &Totals) -> Option<f64> {
     let total = now.cpu_total_ticks.checked_sub(prev.cpu_total_ticks)?;
     let busy = now.cpu_busy_ticks.checked_sub(prev.cpu_busy_ticks)?;
@@ -319,58 +549,25 @@ fn counter_rate(prev: Option<u64>, now: Option<u64>, seconds: f64) -> Option<f64
 
 /// The network counter of a process is read on its own clock (nettop is seconds late), so its
 /// rate is the difference between its own two readings. Until a newer reading arrives the
-/// previous rate stands.
-fn net_rate_of(
-    now: Option<NetCounter>,
-    before: Option<&ProcState>,
-    young: bool,
-    window: f64,
-) -> Option<f64> {
+/// previous rate stands. Returns the rate and the bytes this step adds.
+fn net_step(now: Option<NetCounter>, base: Base, seconds: f64) -> Option<(f64, f64)> {
     let now = now?;
-    match before {
-        Some(b) => match b.usage.network {
-            Some(was) if now.at > was.at => Some(rate(
-                now.bytes.saturating_sub(was.bytes),
-                now.at.duration_since(was.at).as_secs_f64(),
-            )),
-            Some(_) => b.net_rate,
-            None => None,
-        },
+    match base {
+        Base::Known(b) => {
+            let rate = match b.usage.network {
+                Some(was) if now.at > was.at => rate(
+                    now.bytes.saturating_sub(was.bytes),
+                    now.at.duration_since(was.at).as_secs_f64(),
+                ),
+                Some(_) => b.net_rate?,
+                None => return None,
+            };
+            Some((rate, rate * seconds))
+        }
         // all the traffic of a young process is new
-        None if young => Some(rate(now.bytes, window)),
-        None => Some(0.0),
+        Base::Young => Some((rate(now.bytes, seconds), now.bytes as f64)),
+        Base::Joined => Some((0.0, 0.0)),
     }
-}
-
-fn groups(
-    pids: &[u32],
-    names: &HashMap<u32, &ProcInfo>,
-    rates: &HashMap<u32, ProcRate>,
-) -> Vec<ProcessGroup> {
-    let mut by_name: BTreeMap<&str, ProcessGroup> = BTreeMap::new();
-    for pid in pids {
-        let (Some(info), Some(r)) = (names.get(pid), rates.get(pid)) else {
-            continue;
-        };
-        let g = by_name.entry(info.name.as_str()).or_insert(ProcessGroup {
-            name: info.name.clone(),
-            count: 0,
-            cpu_percent: 0.0,
-            memory_bytes: 0,
-        });
-        g.count += 1;
-        g.cpu_percent += r.cpu_percent.unwrap_or(0.0);
-        g.memory_bytes += r.memory.unwrap_or(0);
-    }
-    let mut out: Vec<ProcessGroup> = by_name.into_values().collect();
-    out.sort_by(|a, b| {
-        b.cpu_percent
-            .total_cmp(&a.cpu_percent)
-            .then(b.memory_bytes.cmp(&a.memory_bytes))
-            .then(a.name.cmp(&b.name))
-    });
-    out.truncate(MAX_GROUPS);
-    out
 }
 
 #[cfg(test)]
@@ -416,6 +613,7 @@ mod tests {
     fn usage(cpu_secs: f64, mem: u64, disk: u64) -> ProcUsage {
         ProcUsage {
             cpu_nanos: Some((cpu_secs * 1e9) as u64),
+            child_cpu_nanos: None,
             memory_bytes: Some(mem),
             disk_bytes: Some(disk),
             disk_written_bytes: Some(disk / 2),
@@ -437,7 +635,7 @@ mod tests {
 
     fn reading(t: Totals, procs: &[(ProcInfo, ProcUsage)], session_pids: &[u32]) -> Reading {
         Reading {
-            totals: t,
+            totals: Some(t),
             table: procs.iter().map(|(i, _)| i.clone()).collect(),
             usage: procs.iter().map(|(i, u)| (i.pid, *u)).collect(),
             sessions: vec![("s1".into(), session_pids.to_vec())],
@@ -781,5 +979,235 @@ mod tests {
         s.ingest(tick, r(2));
         assert_ne!(s.today().unwrap().since, before);
         assert_eq!(s.today().unwrap().since, tick.day_start);
+    }
+
+    // ---- work of children that live shorter than the interval ----
+
+    fn with_child(mut u: ProcUsage, child_secs: f64) -> ProcUsage {
+        u.child_cpu_nanos = Some((child_secs * 1e9) as u64);
+        u
+    }
+
+    /// A reading between two points: processes only, no whole-computer counters.
+    fn step(procs: &[(ProcInfo, ProcUsage)], session_pids: &[u32]) -> Reading {
+        Reading {
+            totals: None,
+            ..reading(totals(0, 0, 0), procs, session_pids)
+        }
+    }
+
+    /// Feeds readings at 0 s (a point boundary) and at 10 s, returns the point of the window.
+    fn two_boundaries(
+        c: &Clock,
+        first: Vec<(ProcInfo, ProcUsage)>,
+        pids_first: &[u32],
+        last: Vec<(ProcInfo, ProcUsage)>,
+        pids_last: &[u32],
+    ) -> (Sampler, MachinePoint) {
+        let mut s = sampler(c);
+        s.ingest(c.at(0, 0), reading(totals(0, 0, 0), &first, pids_first));
+        let point = s
+            .ingest(c.at(10, 0), reading(totals(0, 100, 0), &last, pids_last))
+            .unwrap();
+        (s, point)
+    }
+
+    fn cpu_of(point: &MachinePoint) -> f64 {
+        point.sessions["s1"].cpu_percent.unwrap()
+    }
+
+    #[test]
+    fn a_child_collected_between_two_samples_is_counted_once() {
+        let c = Clock::new();
+        let p = info(&c, 10, 1, -1000, "cargo");
+        let (_, point) = two_boundaries(
+            &c,
+            vec![(p.clone(), with_child(usage(1.0, 1, 0), 0.0))],
+            &[10],
+            vec![(p, with_child(usage(1.5, 1, 0), 4.0))],
+            &[10],
+        );
+        // 0.5 s of its own and 4 s of rustc on 4 cores over 10 s
+        assert!((cpu_of(&point) - 11.25).abs() < 1e-9, "{}", cpu_of(&point));
+    }
+
+    #[test]
+    fn a_child_seen_alive_and_collected_since_is_not_counted_twice() {
+        let c = Clock::new();
+        let p = info(&c, 10, 1, -1000, "cargo");
+        let child = info(&c, 11, 10, -500, "rustc");
+        let (_, point) = two_boundaries(
+            &c,
+            vec![
+                (p.clone(), with_child(usage(1.0, 1, 0), 0.0)),
+                (child, usage(3.0, 1, 0)),
+            ],
+            &[10, 11],
+            // the child ended with 7 s in all, the parent collected it
+            vec![(p, with_child(usage(1.2, 1, 0), 7.0))],
+            &[10],
+        );
+        // 0.2 s of the parent and the 4 s the child did after it was seen
+        assert!((cpu_of(&point) - 10.5).abs() < 1e-9, "{}", cpu_of(&point));
+    }
+
+    #[test]
+    fn an_orphan_nobody_collected_never_makes_the_figure_negative() {
+        let c = Clock::new();
+        let p = info(&c, 10, 1, -1000, "sh");
+        let child = info(&c, 11, 10, -500, "burst");
+        let (_, point) = two_boundaries(
+            &c,
+            vec![(p.clone(), usage(1.0, 1, 0)), (child, usage(30.0, 1, 0))],
+            &[10, 11],
+            vec![(p, usage(1.2, 1, 0))],
+            &[10],
+        );
+        // only what the parent did: the orphan left with its counters
+        assert!((cpu_of(&point) - 0.5).abs() < 1e-9, "{}", cpu_of(&point));
+    }
+
+    #[test]
+    fn grandchildren_collected_through_their_parent_count_once() {
+        let c = Clock::new();
+        let p = info(&c, 10, 1, -1000, "sh");
+        let child = info(&c, 11, 10, -900, "make");
+        let grand = info(&c, 12, 11, -800, "cc");
+        let (_, point) = two_boundaries(
+            &c,
+            vec![
+                (p.clone(), usage(1.0, 1, 0)),
+                (child.clone(), with_child(usage(2.0, 1, 0), 0.0)),
+                (grand, usage(3.0, 1, 0)),
+            ],
+            &[10, 11, 12],
+            // cc ended with 6 s in all and make collected it
+            vec![
+                (p, usage(1.0, 1, 0)),
+                (child, with_child(usage(2.5, 1, 0), 6.0)),
+            ],
+            &[10, 11],
+        );
+        // 0.5 s of make and the 3 s cc did after it was seen
+        assert!((cpu_of(&point) - 8.75).abs() < 1e-9, "{}", cpu_of(&point));
+    }
+
+    #[test]
+    fn work_of_children_is_clamped_to_the_machine() {
+        let c = Clock::new();
+        let p = info(&c, 10, 1, -1000, "sh");
+        let (_, point) = two_boundaries(
+            &c,
+            vec![(p.clone(), with_child(usage(1.0, 1, 0), 0.0))],
+            &[10],
+            vec![(p, with_child(usage(1.0, 1, 0), 1000.0))],
+            &[10],
+        );
+        assert_eq!(cpu_of(&point), 100.0);
+    }
+
+    // ---- sub-samples between two points ----
+
+    #[test]
+    fn bursts_seen_between_two_points_add_up_even_if_they_end_before_the_next() {
+        let c = Clock::new();
+        let mut s = sampler(&c);
+        let p = info(&c, 10, 1, -1000, "sh");
+        let burst = info(&c, 11, 10, 1, "perl");
+        let base = |extra: Vec<(ProcInfo, ProcUsage)>, pids: &[u32]| {
+            let mut v = vec![(p.clone(), usage(1.0, 100, 0))];
+            v.extend(extra);
+            (v, pids.to_vec())
+        };
+        let (v, ids) = base(vec![], &[10]);
+        s.ingest(c.at(0, 0), reading(totals(0, 0, 0), &v, &ids));
+        // the burst started at 1 s, is seen at 2 s and 4 s, is gone (orphaned) at 6 s
+        let (v, ids) = base(vec![(burst.clone(), usage(1.5, 300, 0))], &[10, 11]);
+        assert!(s.ingest(c.at(2, 0), step(&v, &ids)).is_none());
+        let (v, ids) = base(vec![(burst, usage(3.5, 500, 0))], &[10, 11]);
+        assert!(s.ingest(c.at(4, 0), step(&v, &ids)).is_none());
+        let (v, ids) = base(vec![], &[10]);
+        assert!(s.ingest(c.at(6, 0), step(&v, &ids)).is_none());
+        let point = s
+            .ingest(c.at(10, 0), reading(totals(0, 100, 0), &v, &ids))
+            .unwrap();
+        // 3.5 s of the burst on 4 cores over 10 s; the mean memory of five readings
+        assert!((cpu_of(&point) - 8.75).abs() < 1e-9, "{}", cpu_of(&point));
+        let load = point.sessions["s1"];
+        // the readings of the window: 400, 600, 100, 100
+        assert_eq!(load.memory_bytes, Some(300));
+        // the finished burst is still in the list of its point
+        let groups = &s.sessions()[0].processes;
+        let perl = groups.iter().find(|g| g.name == "perl").expect("perl");
+        assert!((perl.cpu_percent - 8.75).abs() < 1e-9);
+        assert_eq!(perl.memory_bytes, 500);
+        assert_eq!(perl.count, 1);
+        assert_eq!(groups[0].name, "perl");
+        // only the shell is alive now
+        assert_eq!(s.sessions()[0].process_count, 1);
+    }
+
+    #[test]
+    fn disk_and_network_of_a_burst_seen_in_a_sub_sample_are_in_the_point() {
+        let c = Clock::new();
+        let mut s = sampler(&c);
+        let p = info(&c, 10, 1, -1000, "sh");
+        let dd = info(&c, 11, 10, 1, "dd");
+        let mut at = |secs: u64, extra: Vec<(ProcInfo, ProcUsage)>, whole: bool| {
+            let quiet = ProcUsage {
+                network: Some(NetCounter {
+                    bytes: 0,
+                    at: c.mono + Duration::from_secs(secs),
+                }),
+                ..usage(1.0, 1, 0)
+            };
+            let mut v = vec![(p.clone(), quiet)];
+            v.extend(extra);
+            let pids: Vec<u32> = v.iter().map(|(i, _)| i.pid).collect();
+            let r = if whole {
+                reading(totals(0, secs * 10, 0), &v, &pids)
+            } else {
+                step(&v, &pids)
+            };
+            s.ingest(c.at(secs, 0), r)
+        };
+        at(0, vec![], true);
+        let net = |bytes, secs| ProcUsage {
+            network: Some(NetCounter {
+                bytes,
+                at: c.mono + Duration::from_secs(secs),
+            }),
+            ..usage(0.0, 1, 4000)
+        };
+        at(2, vec![(dd.clone(), net(2000, 2))], false);
+        at(4, vec![(dd, net(5000, 4))], false);
+        let point = at(10, vec![], true).unwrap();
+        let load = point.sessions["s1"];
+        // 4000 bytes seen written by dd, over 10 s
+        assert_eq!(load.disk_bytes_per_second, Some(400.0));
+        // 2000 bytes when first seen, 3000 more over the next two seconds
+        assert_eq!(load.network_bytes_per_second, Some(500.0));
+    }
+
+    #[test]
+    fn a_sleep_between_sub_samples_resets_the_window() {
+        let c = Clock::new();
+        let mut s = sampler(&c);
+        let p = info(&c, 10, 1, -1000, "sh");
+        let r = |cpu: f64, whole: bool| {
+            let v = vec![(p.clone(), usage(cpu, 1, 0))];
+            if whole {
+                reading(totals(0, 100, 0), &v, &[10])
+            } else {
+                step(&v, &[10])
+            }
+        };
+        s.ingest(c.at(0, 0), r(0.0, true));
+        s.ingest(c.at(2, 0), r(1.0, false));
+        // the computer slept for hours: nothing before it may leak into the next point
+        assert!(s.ingest(c.at(4, 8 * 3600), r(1.0, false)).is_none());
+        assert!(s.ingest(c.at(10, 8 * 3600), r(2.0, true)).is_none());
+        let point = s.ingest(c.at(20, 8 * 3600), r(3.0, true)).unwrap();
+        assert!((cpu_of(&point) - 2.5).abs() < 1e-9, "{}", cpu_of(&point));
     }
 }
