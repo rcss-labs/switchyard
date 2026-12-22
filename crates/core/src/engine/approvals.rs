@@ -50,6 +50,13 @@ impl Engine {
             return Err(conflict("the approval is already decided"));
         }
         let session = self.session(&approval.session_id)?;
+        // Claude shows no dialog for this one, and could not write the one file if it were allowed.
+        let in_words = super::hooks::only_whole_folder(&approval);
+        if in_words && d.decision != ApprovalDecision::Deny && !d.open_folder {
+            return Err(invalid(
+                "this tool cannot be allowed one file: open the folder or deny",
+            ));
+        }
         // Opening a folder is its own decision, and only ever for what Core offered with the
         // approval: the folder is never taken from the request.
         let folder_to_open = self.folder_to_open(&session, &approval, &d).await?;

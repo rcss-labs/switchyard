@@ -21,6 +21,9 @@ pub struct Evaluation {
     /// The path an outside write would touch, when that write is the one thing the verdict asks
     /// about (no other gated part): what an approval could open a folder for.
     pub outside_write: Option<std::path::PathBuf>,
+    /// The file outside the workspace that one of the agent's own file tools (not a shell command)
+    /// would write, whatever is decided about it.
+    pub file_tool_outside: Option<std::path::PathBuf>,
 }
 
 /// Grants from stored approvals decided `session` or `always`, so they survive restarts. Each
@@ -78,6 +81,9 @@ pub fn evaluate(
                 && c.capability == Capability::FilesOutsideWorkspace
         })
         .and_then(|c| c.outside_write.clone());
+    let file_tool_outside = is_file_tool(&check.tool_name)
+        .then(|| items.iter().find_map(|i| i.outside_write.clone()))
+        .flatten();
     let detail = chosen
         .map(|c| c.detail)
         .unwrap_or_else(|| fallback_detail(check));
@@ -86,7 +92,13 @@ pub fn evaluate(
         detail,
         host,
         outside_write,
+        file_tool_outside,
     }
+}
+
+/// Claude's tools that write files by themselves, outside its sandbox.
+fn is_file_tool(name: &str) -> bool {
+    matches!(name, "Write" | "Edit" | "MultiEdit" | "NotebookEdit")
 }
 
 /// Used when the classifier has no detail: the command, path or URL in the tool input.

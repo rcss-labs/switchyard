@@ -11,7 +11,7 @@ use switchyard_proto::{
     HookPermission, HookPermissionVerdict, HookVerdict, NoticeKind, PermissionAnswer, RuleMode,
     SessionState, TerminalStatus, WaitingReason,
 };
-use switchyard_runner::host::CallToClassify;
+use switchyard_runner::host::{CallToClassify, ClassifiedCall};
 
 /// The longest a hook waits for the owner: an hour less the minute `yard` keeps for itself.
 const MAX_HOLD: Duration = Duration::from_secs(3540);
@@ -45,6 +45,20 @@ fn live(state: SessionState) -> bool {
     )
 }
 
+/// The question can only be answered with the whole folder or no, and no dialog is on screen for it.
+pub(crate) fn only_whole_folder(approval: &Approval) -> bool {
+    approval
+        .folder
+        .as_ref()
+        .is_some_and(|f| f.only_whole_folder)
+}
+
+/// Claude was started with `blockWritesOutsideWorkingDirectories` (`claude_settings`): so it is
+/// without an opened folder.
+fn refuses_outside_file_tools(session: &Session) -> bool {
+    session.agent == AgentKind::Claude && session.folders_in_agent.is_empty()
+}
+
 fn answer(answer: PermissionAnswer, message: Option<String>) -> ApiResult {
     to_value(&HookPermissionVerdict { answer, message })
 }
@@ -56,11 +70,22 @@ fn block(capability: Capability, reason: impl Into<String>) -> ApiResult {
         reason: reason.into(),
         approval_id: None,
         also: Vec::new(),
+        no_dialog: false,
     })
 }
 
 impl Engine {
     pub(crate) async fn hook_check(&self, check: HookCheck) -> ApiResult {
+        let id = check.session_id.clone();
+        let call = ToolCall::new(&check.tool_name, &check.tool_input, check.cwd.as_deref());
+        let verdict = self.judge_call(check).await;
+        if !verdict.as_ref().is_ok_and(|v| v["mode"] == "allow") {
+            self.forget_open_calls(&id, &call);
+        }
+        verdict
+    }
+
+    async fn judge_call(&self, check: HookCheck) -> ApiResult {
         let mut session = self.session(&check.session_id)?;
         self.mark_started(&mut session);
         self.note_hook_event(&session.id, "PreToolUse");
@@ -109,32 +134,8 @@ impl Engine {
             .filter(|a| a.session_id == session.id)
             .collect();
         let grants = crate::policy::grants_from(&mine);
-        // The push URL recorded at creation, never what the agent may have written to `.git`.
-        let origin_url = {
-            let (dir, id) = (self.cfg.data_dir.clone(), session.id.clone());
-            tokio::task::spawn_blocking(move || super::gitrec::origin_url(&dir, &id))
-                .await
-                .ok()
-                .flatten()
-        };
-        // Paths, links and opened folders are looked at on the agent's own computer, at every
-        // check. What it cannot say is never replaced by what this one shows.
-        let looked = match self.workspace(&session.host) {
-            Ok(ws) => {
-                let call = CallToClassify {
-                    check: check.clone(),
-                    workspace: session.path.clone().into(),
-                    branch: session.branch.clone(),
-                    profile: profile.clone(),
-                    origin_url,
-                    folders: super::sessions::stored_folders(&session),
-                };
-                ws.classify_call(call).await.map_err(|e| e.0)
-            }
-            Err(e) => Err(e.message),
-        };
-        let items = match looked {
-            Ok(classified) => classified.items,
+        let classified = match self.look_at_call(&session, &check).await {
+            Ok(classified) => classified,
             Err(why) => {
                 return block(
                     Capability::LocalCommands,
@@ -142,8 +143,9 @@ impl Engine {
                 )
             }
         };
+        let items = &classified.items;
         let evaluate = |grants: &[switchyard_policies::Grant]| {
-            crate::policy::evaluate(&check, &items, &profile, &session.overrides, grants)
+            crate::policy::evaluate(&check, items, &profile, &session.overrides, grants)
         };
         // Approved-once calls (Codex) are checked and used up under one lock, so two parallel
         // retries cannot both pass. Entries are per session, capability and exact detail, and
@@ -176,40 +178,78 @@ impl Engine {
             eval
         };
         let mut verdict = eval.verdict;
+        // The folder an approval could open comes from the policy decision, never from the text of
+        // a command, and only when the outside write is all that is asked.
+        let may_open = profile
+            .rules
+            .get(&Capability::FilesOutsideWorkspace)
+            .is_some_and(|r| r.approvable);
+        // Without an opened folder Claude refuses its file tools outside the workspace, whatever
+        // the hook answers, and shows no dialog. Only opening a folder changes that.
+        let mut folder = None;
+        if let Some(path) = eval
+            .file_tool_outside
+            .as_ref()
+            .filter(|_| verdict.mode != RuleMode::Block && refuses_outside_file_tools(&session))
+        {
+            if may_open {
+                folder = self.folder_for_write(&session, path).await;
+            }
+            let Some(folder) = &mut folder else {
+                return block(
+                    Capability::FilesOutsideWorkspace,
+                    format!(
+                        "{} is outside the workspace, in a place that cannot be opened for this session. Write inside the workspace instead.",
+                        path.display()
+                    ),
+                );
+            };
+            folder.only_whole_folder = true;
+            verdict.mode = RuleMode::Ask;
+            verdict.capability = Capability::FilesOutsideWorkspace;
+            verdict.no_dialog = true;
+        }
         // Allowed once after its hook had stopped waiting: this is that one call.
-        if verdict.mode == RuleMode::Ask && self.take_ticket_for(&session.id, &call) {
+        if verdict.mode == RuleMode::Ask
+            && !verdict.no_dialog
+            && self.take_ticket_for(&session.id, &call)
+        {
             verdict.mode = RuleMode::Allow;
         }
         if verdict.mode == RuleMode::Ask {
-            let shown_alike = mine.iter().filter(|a| {
-                a.decision.is_none()
-                    && a.capability == verdict.capability
-                    && a.detail == eval.detail
-            });
-            // What is shown may be cut: only the very same call shares an approval, and only
-            // while no hook waits for it. One from before a Core restart cannot be compared,
-            // and whoever waited for it is gone.
             let mut existing = None;
-            for a in shown_alike {
-                if self.asked_for(&a.id, &call).is_none() {
-                    self.settle(&a.id, ApprovalDecision::Deny, None);
-                } else if self.asked_already(&a.id, &call) {
-                    existing = Some(a);
+            if let Some(folder) = &folder {
+                // Every file in the folder is the same question, and no hook waits for its answer.
+                existing = mine.iter().find(|a| {
+                    a.decision.is_none()
+                        && only_whole_folder(a)
+                        && a.folder.as_ref().is_some_and(|f| f.path == folder.path)
+                });
+            } else {
+                let shown_alike = mine.iter().filter(|a| {
+                    a.decision.is_none()
+                        && a.capability == verdict.capability
+                        && a.detail == eval.detail
+                });
+                // What is shown may be cut: only the very same call shares an approval, and only
+                // while no hook waits for it. One from before a Core restart cannot be compared,
+                // and whoever waited for it is gone.
+                for a in shown_alike {
+                    if self.asked_for(&a.id, &call).is_none() {
+                        self.settle(&a.id, ApprovalDecision::Deny, None);
+                    } else if self.asked_already(&a.id, &call) {
+                        existing = Some(a);
+                    }
                 }
             }
             let approval = match existing {
                 Some(a) => a.clone(),
                 None => {
-                    // The folder an approval could open comes from the policy decision, never
-                    // from the text of a command, and only when the outside write is all that
-                    // is asked.
-                    let may_open = profile
-                        .rules
-                        .get(&Capability::FilesOutsideWorkspace)
-                        .is_some_and(|r| r.approvable);
-                    let folder = match (&eval.outside_write, may_open) {
-                        (Some(path), true) => self.folder_for_write(&session, path).await,
-                        _ => None,
+                    let folder = match (folder, &eval.outside_write) {
+                        (None, Some(path)) if may_open => {
+                            self.folder_for_write(&session, path).await
+                        }
+                        (folder, _) => folder,
                     };
                     let approval = Approval {
                         id: uuid::Uuid::new_v4().to_string(),
@@ -263,6 +303,12 @@ impl Engine {
                 s.waiting_reason = None;
                 true
             });
+        }
+        if verdict.mode == RuleMode::Allow
+            && session.agent == AgentKind::Claude
+            && classified.writes_only_in_opened
+        {
+            self.note_open_call(&session.id, call);
         }
         if check.tool_name == "AskUserQuestion" && verdict.mode != RuleMode::Block {
             if let Ok(fresh) = self.session(&session.id) {
@@ -387,7 +433,7 @@ impl Engine {
                 // denied "ask again later" keeps its approval for the retry), and hosts opened
                 // for one call close again.
                 if session.agent == AgentKind::Claude {
-                    self.resolve_pending(id, ApprovalDecision::Deny);
+                    self.resolve_dialogs(id, ApprovalDecision::Deny);
                 }
                 let unused = self.forget_asked(id);
                 if session.agent == AgentKind::Codex && !unused.is_empty() {
@@ -482,10 +528,12 @@ impl Engine {
                 SessionState::WaitingOnMe,
                 Some(WaitingReason::PlanReady | WaitingReason::CredentialsUnavailable)
             )
-        ) || !matches!(
-            seen.state,
-            SessionState::Running | SessionState::WaitingOnMe | SessionState::Planning
-        ) {
+        ) || self.pending_for(id).iter().any(only_whole_folder)
+            || !matches!(
+                seen.state,
+                SessionState::Running | SessionState::WaitingOnMe | SessionState::Planning
+            )
+        {
             return;
         }
         self.set_waiting(
@@ -500,8 +548,9 @@ impl Engine {
     ///
     /// Only an approval for this very call is answered here (`asked.rs`), and "Allow once" allows
     /// one waiting hook. A dialog with no approval of Core's behind it is the terminal's (the
-    /// state says so). Never answers `allow` for anything but an owner's decision, and `deny` when
-    /// the session is gone.
+    /// state says so). Answers `allow` for an owner's decision only, or at once for a call that
+    /// `hook.check` has just allowed and that writes only in opened folders; and `deny` when the
+    /// session is gone.
     pub(crate) async fn hook_permission(&self, p: HookPermission) -> ApiResult {
         use super::asked::NoClaim;
         let session = self.session(&p.session_id)?;
@@ -511,6 +560,13 @@ impl Engine {
         let named = p.approval_id.is_some();
         let launch = self.launch_number(&session.id);
         let call = ToolCall::new(&p.tool_name, &p.tool_input, p.cwd.as_deref());
+        if !named
+            && live(session.state)
+            && self.take_open_call(&session.id, &call)
+            && self.writes_only_in_opened(&session, &p).await?
+        {
+            return answer(PermissionAnswer::Allow, None);
+        }
         let ask_again = || {
             answer(
                 PermissionAnswer::Deny,
@@ -579,6 +635,52 @@ impl Engine {
         }
     }
 
+    /// What a call needs and where it writes. Paths, links and opened folders are looked at on the
+    /// agent's own computer, at every check; what it cannot say is never replaced by what this one
+    /// shows.
+    async fn look_at_call(
+        &self,
+        session: &Session,
+        check: &HookCheck,
+    ) -> Result<ClassifiedCall, String> {
+        // The push URL recorded at creation, never what the agent may have written to `.git`.
+        let (dir, id) = (self.cfg.data_dir.clone(), session.id.clone());
+        let origin_url = tokio::task::spawn_blocking(move || super::gitrec::origin_url(&dir, &id))
+            .await
+            .ok()
+            .flatten();
+        let call = CallToClassify {
+            check: check.clone(),
+            workspace: session.path.clone().into(),
+            branch: session.branch.clone(),
+            profile: self.profile(&session.policy).map_err(|e| e.message)?,
+            origin_url,
+            folders: super::sessions::stored_folders(session),
+        };
+        let ws = self.workspace(&session.host).map_err(|e| e.message)?;
+        ws.classify_call(call).await.map_err(|e| e.0)
+    }
+
+    /// Does the call write nothing but what lies, at this moment, in folders opened for the session?
+    async fn writes_only_in_opened(
+        &self,
+        session: &Session,
+        p: &HookPermission,
+    ) -> Result<bool, RpcError> {
+        if session.extra_folders.is_empty() {
+            return Ok(false);
+        }
+        let check = HookCheck {
+            session_id: p.session_id.clone(),
+            tool_name: p.tool_name.clone(),
+            tool_input: p.tool_input.clone(),
+            cwd: p.cwd.clone(),
+        };
+        // Not known is not yes: the question then goes to the owner.
+        let looked = self.look_at_call(session, &check).await;
+        Ok(looked.is_ok_and(|call| call.writes_only_in_opened))
+    }
+
     /// A run began (`runs.started`): the 5 s without a `SessionStart` count from now.
     pub fn note_run_started(&self, session_id: &str) {
         let mut watch = self.direct_watch.lock().unwrap();
@@ -640,6 +742,7 @@ impl Engine {
                 .map(str::to_string),
         };
         let call = ToolCall::new(&check.tool_name, &check.tool_input, check.cwd.as_deref());
+        self.take_open_call(&session.id, &call);
         let ran = crate::policy::fallback_detail(&check);
         for approval in self.pending_for(&session.id) {
             if self
@@ -670,6 +773,17 @@ impl Engine {
         self.reset_state_if_idle(session_id);
     }
 
+    /// Like `resolve_pending`, for the approvals Claude shows a dialog for. One it shows none for
+    /// waits for the owner's answer in Switchyard, also after the turn has ended.
+    fn resolve_dialogs(&self, session_id: &str, decision: ApprovalDecision) {
+        for approval in self.pending_for(session_id) {
+            if !only_whole_folder(&approval) {
+                self.settle(&approval.id, decision, None);
+            }
+        }
+        self.reset_state_if_idle(session_id);
+    }
+
     /// Records a decision made in the agent's own prompt.
     fn settle(&self, approval_id: &str, decision: ApprovalDecision, note: Option<&str>) {
         if let Ok(done) = self.store.decide_approval(
@@ -689,12 +803,18 @@ impl Engine {
                 .session(session_id)
                 .map(|s| self.active_state(&s))
                 .unwrap_or(SessionState::Running);
+            let over = self.turn_is_over(session_id);
             let _ = self.update_session(session_id, |s| {
                 if s.state == SessionState::WaitingOnMe
                     && s.waiting_reason == Some(WaitingReason::Approval)
                 {
-                    s.state = resumed;
-                    s.waiting_reason = None;
+                    // the agent was told to stop and wait for this answer
+                    if over {
+                        s.waiting_reason = Some(WaitingReason::Question);
+                    } else {
+                        s.state = resumed;
+                        s.waiting_reason = None;
+                    }
                     true
                 } else {
                     false

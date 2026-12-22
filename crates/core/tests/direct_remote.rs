@@ -735,6 +735,36 @@ async fn an_agent_that_points_its_folder_at_another_repository_does_not_get_that
     assert!(gaps.contains("does not lead to the repository"), "{gaps}");
 }
 
+/// Claude asks about some files even where the owner opened the folder. Whether a call writes only
+/// there is what the agent's computer says: `~` is another folder here.
+#[tokio::test]
+async fn claudes_own_prompt_on_a_host_is_answered_at_once_only_for_folders_opened_there() {
+    let (mut rig, host) = remote().await;
+    repo_there(&host, "second");
+    repo_there(&host, "third");
+    let ask = json!({"host": "box", "first_prompt": "x", "extra_folders": ["~/second"]});
+    let id = id_of(&rig.scratch(ask).await);
+    let run = started(&rig, &host, &id).await;
+    rig.make_it(&id, "working").await;
+    let socket = run.launch["env"]["SWITCHYARD_SOCKET"].as_str().unwrap();
+    let mut agent = Client::connect(std::path::Path::new(socket)).await;
+    let path = rig.session(&id).await["path"].as_str().unwrap().to_string();
+    for (command, mode, answer) in [
+        ("touch ~/second/.vscode/tasks.json", "allow", "allow"),
+        ("touch .vscode/tasks.json", "allow", "undecided"),
+        ("touch ~/third/a.txt", "ask", "undecided"),
+    ] {
+        let call = json!({"session_id": id, "tool_name": "Bash", "cwd": path,
+            "tool_input": {"command": command}, "wait_seconds": 1});
+        let mut check = call.clone();
+        check.as_object_mut().unwrap().remove("wait_seconds");
+        let checked = ok(&mut agent, "hook.check", check).await;
+        assert_eq!(checked["mode"], mode, "{command}: {checked}");
+        let told = ok(&mut agent, "hook.permission", call).await;
+        assert_eq!(told["answer"], answer, "{command}: {told}");
+    }
+}
+
 #[tokio::test]
 async fn a_repository_on_a_host_gets_its_layout_back_when_nobody_works_there() {
     let (mut rig, host) = remote().await;

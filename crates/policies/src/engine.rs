@@ -48,6 +48,10 @@ pub(crate) struct Engine<'a> {
     /// A virtualenv inside the workspace was activated earlier in the same script.
     pub venv_active: bool,
     pub items: Vec<Classified>,
+    /// Every place a command or tool writes, resolved, whatever is decided about it.
+    pub writes: Vec<PathBuf>,
+    /// Something is written to a place that cannot be told from the call.
+    pub writes_unknown: bool,
     pub depth: u32,
 }
 
@@ -157,6 +161,8 @@ impl<'a> Engine<'a> {
             head_hints: Vec::new(),
             venv_active: false,
             items: Vec::new(),
+            writes: Vec::new(),
+            writes_unknown: false,
             depth: 0,
         }
     }
@@ -221,7 +227,7 @@ impl<'a> Engine<'a> {
 
     /// In a folder the owner opened, where the agent has full access: not the session's own
     /// workspace, which keeps its rules, and not one of Switchyard's own places.
-    fn is_free(&self, p: &std::path::Path) -> bool {
+    pub fn is_free(&self, p: &std::path::Path) -> bool {
         self.in_opened_folder(p)
             && !paths::is_within(p, &self.roots[..1])
             && !paths::is_within(&paths::on_disk(p), &self.roots[..1])
@@ -300,6 +306,7 @@ impl<'a> Engine<'a> {
             return;
         }
         if word.starts_unresolved() {
+            self.writes_unknown |= write;
             if strict {
                 self.ask(
                     Capability::FilesOutsideWorkspace,
@@ -311,6 +318,7 @@ impl<'a> Engine<'a> {
         // use the literal prefix when part of the word is unknown
         let mut candidate = text.to_string();
         if let Some(at) = word.first_unresolved {
+            self.writes_unknown |= write;
             candidate = text.chars().take(at).collect();
             if strict && !candidate.is_empty() {
                 // the unknown part may hold `..` or a whole new path
@@ -346,6 +354,9 @@ impl<'a> Engine<'a> {
     }
 
     pub fn check_resolved(&mut self, p: &std::path::Path, write: bool, shown: &str) {
+        if write {
+            self.writes.push(p.to_path_buf());
+        }
         if self.is_free(p) {
             return;
         }
@@ -403,20 +414,16 @@ impl<'a> Engine<'a> {
         let word = Word::literal(path);
         self.check_path(&word, write, true);
         if write {
-            // Claude refuses its own write tools outside the workspace whatever is answered
-            // (blockWritesOutsideWorkingDirectories), so asking would be a pointless question
+            // Without a place there is no folder the owner could open, and nothing to show them
             for item in &mut self.items[before..] {
                 if item.capability == Capability::FilesOutsideWorkspace
                     && item.floor == Floor::Ask
-                    && (item.detail.starts_with("write outside workspace")
-                        || item.detail.starts_with("path cannot be resolved")
+                    && (item.detail.starts_with("path cannot be resolved")
                         || item.detail.starts_with("path not statically known"))
                 {
                     item.floor = Floor::Block;
-                    item.detail = format!(
-                        "this tool cannot change files outside the workspace; write inside the workspace instead ({})",
-                        item.detail
-                    );
+                    item.detail =
+                        format!("give this tool the full path of the file ({})", item.detail);
                 }
             }
         }
@@ -774,7 +781,7 @@ impl<'a> Engine<'a> {
 
     /// Text markers that identify attacks on the control surface, wherever they appear.
     pub fn scan_raw(&mut self, raw: &str) {
-        let lower = raw.to_ascii_lowercase().replace("\\ ", " ");
+        let mut lower = raw.to_ascii_lowercase().replace("\\ ", " ");
         if lower.contains("/proc/") && lower.contains("/envi") {
             self.block("reads another process's environment");
             return;
@@ -788,6 +795,14 @@ impl<'a> Engine<'a> {
         {
             self.tamper("may stop Switchyard's own services or processes");
             return;
+        }
+        // a `.switchyard` directly in a folder the owner opened is an ordinary folder; the ones
+        // that count are in the workspace and in Switchyard's own data
+        for folder in &self.opened {
+            if self.is_free(&folder.join(".switchyard")) {
+                let place = format!("{}/.switchyard/", folder.display()).to_ascii_lowercase();
+                lower = lower.replace(&place, " ");
+            }
         }
         for marker in [
             "switchyard_socket",
@@ -818,6 +833,8 @@ impl<'a> Engine<'a> {
         self.scan_raw(script);
         let parsed = shell::parse(script);
         self.consume(&parsed, script);
+        // where a script ends says nothing about the command after it
+        self.last_cd = None;
         self.depth -= 1;
     }
 
@@ -840,7 +857,11 @@ impl<'a> Engine<'a> {
 
     fn classify_cmd(&mut self, cmd: &Cmd, parsed: &Parsed) {
         let outer_env = self.env_now;
-        let prior_cd = self.last_cd.take();
+        let prior_cd = if cmd.in_subst {
+            None
+        } else {
+            self.last_cd.take()
+        };
         let before = self.cwds.clone();
         let outer_and_only = self.cur_and_only;
         self.cur_and_only = cmd.and_only;
@@ -851,8 +872,16 @@ impl<'a> Engine<'a> {
             }
             _ => false,
         };
+        let start = self.cwds.clone();
         self.classify_cmd_inner(cmd, parsed);
         if narrowed {
+            // the next step of the same chain runs where this one ran, unless this one went on
+            let may_move = cmd.words.first().is_some_and(|w| {
+                !w.is_literal() || matches!(w.text.as_str(), "." | "source" | "eval")
+            });
+            if self.last_cd.is_none() && !may_move && !self.cwd_unknown && self.cwds == start {
+                self.last_cd = Some(start);
+            }
             // later commands may run in the old directories or the new ones
             let mut union = before;
             for dir in std::mem::take(&mut self.cwds) {

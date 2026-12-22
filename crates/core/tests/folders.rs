@@ -927,3 +927,216 @@ async fn a_repository_an_earlier_agent_finished_in_can_be_opened_for_another_age
     let approval = pending(&mut rig, &id, &v).await;
     assert_eq!(approval["folder"]["path"], repo.display().to_string());
 }
+
+// ---------- Claude's file tools ----------
+
+/// Runs a file tool that writes `path`, in the way Claude's hook reports it.
+async fn write_tool(rig: &mut Rig, id: &str, tool: &str, path: &Path) -> Value {
+    rig.ok(
+        "hook.check",
+        json!({"session_id": id, "tool_name": tool,
+               "tool_input": {"file_path": path, "content": "x"}}),
+    )
+    .await
+}
+
+/// What the session's Claude is told about writes outside the workspace.
+fn refuses_outside_writes(rig: &Rig, id: &str) -> bool {
+    let file = codex_home(rig, id).join("claude-settings.json");
+    let settings: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    settings["permissions"]["blockWritesOutsideWorkingDirectories"] == json!(true)
+}
+
+#[tokio::test]
+async fn a_file_tool_outside_the_workspace_asks_for_the_folder_and_works_there_once_it_is_open() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let second = make_repo(&rig.root.join("second-repo"));
+    let (id, yard) = working(&mut rig, json!({"first_prompt": "x"})).await;
+    assert!(refuses_outside_writes(&rig, &id));
+
+    let verdict = write_tool(&mut rig, &id, "Write", &repo.join("new/a.txt")).await;
+    let approval = pending(&mut rig, &id, &verdict).await;
+    assert_eq!(verdict["no_dialog"], true, "Claude shows none: {verdict}");
+    assert_eq!(approval["folder"]["path"], json!(repo));
+    assert_eq!(approval["folder"]["only_whole_folder"], true, "{approval}");
+    // another file there is the same question
+    let again = write_tool(&mut rig, &id, "Edit", &repo.join("a.txt")).await;
+    assert_eq!(again["approval_id"], approval["id"]);
+
+    // the agent ends its turn as it was told: the question stays, and is what is waited for
+    rig.event(&id, "Stop", json!({})).await;
+    assert_eq!(
+        pending(&mut rig, &id, &verdict).await["decision"],
+        Value::Null
+    );
+    assert_eq!(rig.session(&id).await["waiting_reason"], "approval");
+    // one file is no possible answer, only the folder
+    for decision in ["once", "session"] {
+        let answer = json!({"id": approval["id"], "decision": decision, "answered_from": "app"});
+        let code = rig.err("approvals.decide", answer).await.0;
+        assert_eq!(code, error_code::INVALID_PARAMS, "{decision}");
+    }
+    rig.ok("approvals.decide", open_folder(&approval)).await;
+    assert!(told(&yard.start_number(2).await).contains(RETRY));
+    assert!(
+        !refuses_outside_writes(&rig, &id),
+        "Claude would refuse the opened folder too"
+    );
+
+    for path in [repo.join("new/a.txt"), repo.join("b.txt")] {
+        let verdict = write_tool(&mut rig, &id, "Write", &path).await;
+        assert_eq!(verdict["mode"], "allow", "{verdict}");
+    }
+    // a second folder is still asked for; now Claude shows its dialog, and one file is possible
+    let verdict = write_tool(&mut rig, &id, "Write", &second.join("a.txt")).await;
+    let approval = pending(&mut rig, &id, &verdict).await;
+    assert_eq!(verdict["no_dialog"], Value::Null);
+    assert_eq!(approval["folder"]["path"], json!(second));
+    assert_eq!(approval["folder"]["only_whole_folder"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_denied_folder_stays_closed_and_the_session_waits_for_the_owners_next_message() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let (id, _yard) = working(&mut rig, json!({"first_prompt": "x"})).await;
+    let verdict = write_tool(&mut rig, &id, "Write", &repo.join("a.txt")).await;
+    let approval = pending(&mut rig, &id, &verdict).await;
+    rig.event(&id, "Stop", json!({})).await;
+    rig.ok(
+        "approvals.decide",
+        json!({"id": approval["id"], "decision": "deny", "answered_from": "app"}),
+    )
+    .await;
+    assert!(refuses_outside_writes(&rig, &id));
+    let s = rig.session(&id).await;
+    assert_eq!(s["state"], "waiting_on_me", "{s}");
+    assert_eq!(s["waiting_reason"], "question", "{s}");
+}
+
+#[tokio::test]
+async fn a_file_tool_is_refused_with_a_reason_where_no_folder_can_be_opened() {
+    let mut rig = rig().await;
+    let (id, _yard) = working(&mut rig, json!({})).await;
+    let data = rig.cfg.data_dir.join("loose.txt");
+    let verdict = write_tool(&mut rig, &id, "Write", &data).await;
+    assert_eq!(verdict["mode"], "block", "{verdict}");
+    let list = rig.ok("approvals.list", json!({"session_id": id})).await;
+    assert_eq!(list, json!([]));
+}
+
+#[tokio::test]
+async fn claude_refuses_outside_writes_again_when_no_opened_folder_is_left() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let (id, yard) = working(&mut rig, json!({"extra_folders": [repo]})).await;
+    assert!(!refuses_outside_writes(&rig, &id));
+    std::fs::rename(&repo, rig.root.join("moved")).unwrap();
+    yard.vanish().await;
+    rig.wait_for(&id, "interrupted", |s| s["waiting_reason"] == "interrupted")
+        .await;
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    rig.yard(&id).await;
+    assert!(refuses_outside_writes(&rig, &id));
+}
+
+/// What `yard hook permission` is told: "undecided" at once, or the owner's answer.
+async fn own_prompt(yard: &Yard, call: &Value) -> Value {
+    let mut call = call.clone();
+    call["wait_seconds"] = json!(1);
+    let r = agent_of(yard).await.call(1, "hook.permission", call).await;
+    r["result"]["answer"].clone()
+}
+
+#[tokio::test]
+async fn claudes_own_prompt_is_answered_at_once_only_in_an_opened_folder_and_once_per_checked_call()
+{
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let sibling = make_repo(&rig.root.join("sibling-repo"));
+    let (id, yard) = working(&mut rig, json!({"extra_folders": [repo]})).await;
+    let workspace = PathBuf::from(rig.session(&id).await["path"].as_str().unwrap());
+    let write = |path: PathBuf| {
+        json!({"session_id": id, "tool_name": "Write", "cwd": "/w",
+               "tool_input": {"file_path": path, "content": "x"}})
+    };
+    let inside = write(repo.join(".vscode/tasks.json"));
+    assert_eq!(
+        own_prompt(&yard, &inside).await,
+        "undecided",
+        "Core never saw it"
+    );
+
+    let check = |call: Value| async { agent_of(&yard).await.call(1, "hook.check", call).await };
+    assert_eq!(check(inside.clone()).await["result"]["mode"], "allow");
+    let mut other = inside.clone();
+    other["tool_input"]["content"] = json!("y");
+    assert_eq!(own_prompt(&yard, &other).await, "undecided", "another call");
+    assert_eq!(own_prompt(&yard, &inside).await, "allow");
+    assert_eq!(own_prompt(&yard, &inside).await, "undecided", "used up");
+
+    // one that ran without a prompt leaves nothing behind
+    check(inside.clone()).await;
+    rig.event(&id, "PostToolUse", inside.clone()).await;
+    assert_eq!(own_prompt(&yard, &inside).await, "undecided", "it ran");
+    check(inside.clone()).await;
+    rig.event(&id, "Stop", json!({})).await;
+    assert_eq!(
+        own_prompt(&yard, &inside).await,
+        "undecided",
+        "the turn is over"
+    );
+
+    for path in [
+        workspace.join(".vscode/tasks.json"),
+        sibling.join("a.txt"),
+        rig.cfg.data_dir.join("x"),
+    ] {
+        check(write(path.clone())).await;
+        assert_eq!(
+            own_prompt(&yard, &write(path.clone())).await,
+            "undecided",
+            "{}",
+            path.display()
+        );
+    }
+    // the folder led there when the call was checked, and does not any more
+    check(inside.clone()).await;
+    std::fs::rename(&repo, rig.root.join("moved")).unwrap();
+    std::os::unix::fs::symlink(&sibling, &repo).unwrap();
+    assert_eq!(own_prompt(&yard, &inside).await, "undecided");
+}
+
+#[tokio::test]
+async fn a_yes_of_an_earlier_check_does_not_answer_a_call_that_needs_approval_now() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let (id, yard) = working(&mut rig, json!({"extra_folders": [repo]})).await;
+    let call = json!({"session_id": id, "tool_name": "Bash", "cwd": "/w",
+                      "tool_input": {"command": format!("touch {}/x", repo.display())}});
+    let check = |call: Value| async { agent_of(&yard).await.call(1, "hook.check", call).await };
+    assert_eq!(check(call.clone()).await["result"]["mode"], "allow");
+    let strict = json!({"id": id, "overrides": {"workspace_files": "ask", "local_commands": "ask",
+                        "files_outside_workspace": "ask"}});
+    rig.ok("sessions.set_overrides", strict).await;
+    assert_eq!(check(call.clone()).await["result"]["mode"], "ask");
+    assert_eq!(own_prompt(&yard, &call).await, "undecided");
+}
+
+/// Codex asks by itself before `rm -rf`, and the same yes would run a command without its sandbox.
+#[tokio::test]
+async fn codexs_own_prompt_is_never_answered_for_the_owner() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let extra = json!({"agent": "codex", "extra_folders": [repo]});
+    let (id, yard) = working(&mut rig, extra).await;
+    let call = json!({"session_id": id, "tool_name": "Bash", "cwd": "/w",
+                      "tool_input": {"command": format!("rm -rf {}/x", repo.display())}});
+    let seen = agent_of(&yard)
+        .await
+        .call(1, "hook.check", call.clone())
+        .await;
+    assert_eq!(seen["result"]["mode"], "allow", "{seen}");
+    assert_eq!(own_prompt(&yard, &call).await, "undecided");
+}

@@ -364,6 +364,48 @@ fn gh_with_a_named_repository_asks_unless_it_is_the_recorded_origin() {
     }
 }
 
+#[test]
+fn a_call_counts_as_inside_opened_folders_only_when_all_it_writes_really_is() {
+    let r = rig();
+    let inside = |tool: &str, input: Value| {
+        switchyard_policies::writes_only_in_opened(&check(tool, input, &r.ws), &r.ctx)
+    };
+    let write = |path: PathBuf| inside("Write", json!({"file_path": path, "content": "x"}));
+    let bash = |command: String| inside("Bash", json!({ "command": command }));
+    let (e, ws) = (r.extra.display(), r.ws.display());
+    assert!(write(r.extra.join(".git/hooks/pre-commit")));
+    assert!(write(r.extra.join(".claude/settings.json")));
+    assert!(bash(format!("cd {e} && echo x > .git/hooks/pre-commit")));
+    // every operand of `cp` counts as written, so this keeps Claude's own prompt
+    assert!(!bash(format!("cp {ws}/a {e}/.mcp.json")));
+
+    assert!(
+        !write(r.ws.join(".vscode/settings.json")),
+        "the workspace keeps its rules"
+    );
+    assert!(!write(r.sibling.join("a.txt")));
+    assert!(!bash(format!("echo x > {e}/a; echo x > {ws}/.vscode/b")));
+    assert!(!bash(format!("echo x > {e}/a; echo x > \"$SOMEWHERE\"/b")));
+    assert!(!bash("ls".into()), "nothing is written");
+    // a link inside the folder that leads out of it
+    std::os::unix::fs::symlink(&r.sibling, r.extra.join("out")).unwrap();
+    assert!(!write(r.extra.join("out/a.txt")));
+    assert!(!write(r.extra.join("../sibling/a.txt")));
+    // Switchyard's own places and the workspace stay out, also inside an opened folder
+    let mut above = r.ctx.clone();
+    above.opened_folders = vec![r.base.clone()];
+    above.own_places = vec![r.base.join("data")];
+    for (path, yes) in [
+        (r.base.join("data/switchyard.db"), false),
+        (r.ws.join(".vscode/x"), false),
+        (r.base.join("other.txt"), true),
+    ] {
+        let call = check("Write", json!({ "file_path": path }), &r.ws);
+        let judged = switchyard_policies::writes_only_in_opened(&call, &above);
+        assert_eq!(judged, yes, "{}", path.display());
+    }
+}
+
 // ---------- full access to an approved folder ----------
 
 #[test]
@@ -388,6 +430,12 @@ fn everything_in_an_opened_folder_is_the_agents_to_change() {
         // files that hold keys, in a folder the owner approved
         format!("cat {e}/.env"),
         format!("echo A=1 > {e}/.env"),
+        format!("mkdir -p {e}/.switchyard && echo x > {e}/.switchyard/x"),
+        // several steps in one command
+        format!("cd {e} && git add -A && git commit -qm two && git checkout -qb side && echo x > .git/hooks/post-merge"),
+        format!("cd {e} && git init -q fresh && cd fresh && git config a.b c && echo x > .git/hooks/post-merge"),
+        format!("cd {e} && git commit -qm \"$(cat msg)\" && echo x > .git/hooks/post-merge"),
+        format!("mkdir -p {e}/new/deep && cd {e}/new/deep && echo x > .mcp.json"),
         // what destroys work
         format!("rm -rf {e}"),
         format!("rm -rf {e}/src {e}/.git"),
@@ -465,6 +513,35 @@ fn the_workspace_keeps_its_rules_also_inside_an_opened_folder() {
 }
 
 #[test]
+fn a_step_counts_as_in_the_opened_folder_only_when_it_surely_runs_there() {
+    let r = rig();
+    let (e, w) = (r.extra.display(), r.ws.display());
+    let hook = "echo x > .git/hooks/post-merge";
+    for start in [
+        format!("cd {e};"),
+        format!("cd {e} || true &&"),
+        format!("cd {e} && true;"),
+        format!("(cd {e}) &&"),
+        format!("(cd {e} && true) &&"),
+        format!("x=$(cd {e}) &&"),
+        format!("x=`cd {e}` &&"),
+        format!("true && x=$(true; cd {e}) &&"),
+        format!("! cd {e} &&"),
+        format!("if false; then cd {e}; fi &&"),
+        format!("cd {e} | true &&"),
+        format!("bash -c 'cd {e}' &&"),
+        format!("bash -c 'cd {e} && true' &&"),
+        format!("cd {e} && cd {w} &&"),
+        format!("cd {e} && true && cd {w} &&"),
+        format!("cd {e} && eval 'cd {w}' &&"),
+        format!("cd {e} && . ./go.sh &&"),
+    ] {
+        let (mode, _, reason) = bash(&r, &format!("{start} {hook}"));
+        assert_ne!(mode, M::Allow, "{start} {hook}: {reason}");
+    }
+}
+
+#[test]
 fn rules_that_are_not_about_folders_hold_in_an_opened_folder() {
     let r = rig();
     let e = r.extra.display();
@@ -531,6 +608,11 @@ fn switchyards_own_places_stay_closed_in_a_folder_that_holds_them() {
             "{toml}"
         );
     }
+    // Codex on Linux lets the parents be renamed unless they are entries of their own
+    for parent in ["library", "library/app"] {
+        let entry = format!("\"{}\" = \"write\"", r.base.join(parent).display());
+        assert!(toml.contains(&entry), "{parent}: {toml}");
+    }
 }
 
 fn codex(r: &Rig, paths: &SandboxPaths) -> String {
@@ -560,10 +642,158 @@ fn the_generated_sandboxes_hold_nothing_back_in_an_opened_folder() {
         "{toml}"
     );
     assert!(entries.iter().all(|l| l.ends_with("= \"write\"")), "{toml}");
+    // Codex keeps these read-only in every writable folder unless they are named
+    for name in [".git", ".codex", ".agents"] {
+        let entry = format!("\"{e}/{name}\" = \"write\"");
+        assert!(entries.contains(&entry.as_str()), "{name}: {toml}");
+    }
     // before the plan is approved nothing is open
     let home = r.base.join("home");
     let gated = codex_config_read_only("yard", "s1", &r.ws, &balanced_profile(), &home, &paths);
     assert!(!gated.config_toml.contains(&e), "{}", gated.config_toml);
+}
+
+/// On Linux Codex cannot close a place inside a closed folder: then no command starts.
+#[test]
+fn codex_gets_no_deny_inside_a_denied_folder() {
+    let r = rig();
+    let data = r.base.join("data");
+    std::fs::create_dir_all(data.join("tmux")).unwrap();
+    let sock = data.join("tmux/server.sock");
+    for folders in [Vec::new(), vec![opened(&r.base)]] {
+        let paths = sandbox(&r, folders)
+            .with_platform(SandboxPlatform::Linux)
+            .with_tmux_dirs(vec![data.join("tmux")])
+            .with_own_places(vec![data.clone(), sock.clone()]);
+        let toml = codex(&r, &paths);
+        assert!(toml.contains(&format!("\"{}\" = \"deny\"", data.display())));
+        assert!(!toml.contains(&format!("\"{}/", data.display())), "{toml}");
+    }
+}
+
+#[test]
+fn leaving_out_a_nested_deny_opens_nothing() {
+    let r = rig();
+    let data = r.base.join("data");
+    let elsewhere = r.base.join("elsewhere");
+    let kept = data.join("kept");
+    for dir in [&elsewhere, &kept] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::os::unix::fs::symlink(&elsewhere, data.join("link")).unwrap();
+    let toml = |folders, denied: Vec<PathBuf>| {
+        let paths = sandbox(&r, folders)
+            .with_platform(SandboxPlatform::Linux)
+            .with_tmux_dirs(denied);
+        codex(&r, &paths)
+    };
+    let denies =
+        |toml: &str, path: &Path| toml.contains(&format!("\"{}\" = \"deny\"", path.display()));
+    // a link inside the denied folder leads out of it, so the outer entry does not cover it
+    assert!(denies(
+        &toml(vec![], vec![data.join("link")]),
+        &data.join("link")
+    ));
+    // an opened folder in between is open, so what is closed in it must be said
+    let inner = kept.join("secret");
+    assert!(denies(
+        &toml(vec![opened(&kept)], vec![inner.clone()]),
+        &inner
+    ));
+    // the denied folder itself is opened, or lies in an opened one: it stays denied
+    for folder in [&data, &r.base] {
+        assert!(denies(
+            &toml(vec![opened(folder)], vec![inner.clone()]),
+            &data
+        ));
+    }
+}
+
+/// On Linux Codex puts a file where an absent denied place would begin: nobody could make that
+/// folder, and two commands at a time stop each other.
+#[test]
+fn what_is_absent_in_an_opened_folder_is_not_denied_on_linux_unless_it_is_switchyards() {
+    let r = rig();
+    let there = r.base.join("there.sock");
+    std::fs::write(&there, "").unwrap();
+    let (absent, own) = (r.base.join("absent/x.sock"), r.base.join("later/agents"));
+    let paths = sandbox(&r, vec![opened(&r.base)])
+        .with_platform(SandboxPlatform::Linux)
+        .with_tmux_dirs(vec![there.clone(), absent.clone()])
+        .with_own_places(vec![own.clone()]);
+    let toml = codex(&r, &paths);
+    let denied = |p: &Path| toml.contains(&format!("\"{}\" = \"deny\"", p.display()));
+    assert!(denied(&there) && denied(&own), "{toml}");
+    assert!(!denied(&absent), "{toml}");
+    // outside opened folders the entry stays: it closes the place when it is made later
+    let closed = sandbox(&r, vec![])
+        .with_platform(SandboxPlatform::Linux)
+        .with_tmux_dirs(vec![absent.clone()]);
+    assert!(codex(&r, &closed).contains(&format!("\"{}\" = \"deny\"", absent.display())));
+}
+
+/// Codex keeps its shell snapshot in its private home, inside Switchyard's data, which its sandbox
+/// cannot read. `sh` (dash) then ends before the command: exit code 2 and no output.
+#[test]
+fn codex_uses_no_shell_snapshot_on_linux() {
+    let r = rig();
+    let made = |platform| codex(&r, &sandbox(&r, vec![]).with_platform(platform));
+    assert!(made(SandboxPlatform::Linux).contains("[features]\nshell_snapshot = false\n"));
+    assert!(!made(SandboxPlatform::MacOs).contains("shell_snapshot"));
+}
+
+#[test]
+fn every_folder_down_to_an_own_place_is_an_entry_also_before_it_exists() {
+    let r = rig();
+    std::fs::create_dir_all(r.base.join("real/a")).unwrap();
+    std::os::unix::fs::symlink(r.base.join("real"), r.base.join("way")).unwrap();
+    // configured through a link, and nothing below `a` is there yet
+    let own = r.base.join("way/a/b/c/agents");
+    let paths = sandbox(&r, vec![opened(&r.base)]).with_own_places(vec![own]);
+    let toml = codex(&r, &paths);
+    let has = |p: &str, access: &str| {
+        toml.contains(&format!("\"{}\" = \"{access}\"", r.base.join(p).display()))
+    };
+    for parent in ["real", "real/a", "real/a/b", "real/a/b/c"] {
+        assert!(has(parent, "write"), "{parent}: {toml}");
+    }
+    assert!(has("real/a/b/c/agents", "deny"), "{toml}");
+}
+
+#[test]
+fn a_link_in_the_place_of_git_or_codex_files_opens_nothing_outside_the_folder() {
+    let r = rig();
+    let folder = r.base.join("planted");
+    std::fs::create_dir(&folder).unwrap();
+    for name in [".git", ".codex", ".agents"] {
+        std::os::unix::fs::symlink(&r.sibling, folder.join(name)).unwrap();
+    }
+    let toml = codex(&r, &sandbox(&r, vec![opened(&folder)]));
+    for name in [".git", ".codex", ".agents"] {
+        assert!(!toml.contains(&format!("planted/{name}")), "{toml}");
+    }
+}
+
+#[test]
+fn claudes_lock_on_outside_writes_is_left_out_only_while_a_folder_is_open() {
+    let r = rig();
+    let made = |folders| {
+        let paths = sandbox(&r, folders);
+        claude_settings("yard", "s1", &r.ws, &balanced_profile(), &paths, true)
+    };
+    let closed = made(Vec::new());
+    let open = made(vec![opened(&r.extra)]);
+    let lock = "blockWritesOutsideWorkingDirectories";
+    assert_eq!(closed["permissions"][lock], true);
+    assert!(open["permissions"].get(lock).is_none());
+    // the check that decides every write in its place refuses when it cannot answer
+    let check = &open["hooks"]["PreToolUse"][0];
+    assert_eq!(check["matcher"], "*");
+    assert_eq!(check["hooks"][0]["onFailure"], "block");
+    // everything else is as without a folder
+    assert_eq!(open["sandbox"]["enabled"], true);
+    assert_eq!(open["permissions"]["defaultMode"], "default");
+    assert!(open["permissions"].get("additionalDirectories").is_none());
 }
 
 #[test]
@@ -658,7 +888,9 @@ fn a_worktree_and_a_submodule_get_what_they_need_of_the_repository_they_belong_t
     let place = common.join("modules/lib").display().to_string();
     assert!(allow.contains(&place), "{allow:?}");
 
-    // On Linux Codex takes every `write` entry for a folder and does not start with a file.
+    // On Linux Codex takes a `write` entry for a folder and does not start with a socket. The `.git`
+    // file of a worktree or a submodule is the exception: with it Codex starts, and without it the
+    // file stays read-only in a folder that is meant to be open (seen with 0.163.0).
     let folders = vec![opened(&wt), opened(&r.extra), opened(&r.extra.join("lib"))];
     let paths = sandbox(&r, folders).with_platform(SandboxPlatform::Linux);
     let socket = paths.agent_socket.clone();
@@ -670,7 +902,8 @@ fn a_worktree_and_a_submodule_get_what_they_need_of_the_repository_they_belong_t
         .filter_map(|l| l.strip_suffix("\" = \"write\"")?.strip_prefix('"'))
         .collect();
     assert!(writable.len() >= 6, "{writable:?}");
-    for place in writable {
+    assert!(writable.contains(&wt.join(".git").to_str().unwrap()));
+    for place in writable.into_iter().filter(|p| !p.ends_with("/.git")) {
         assert!(!Path::new(place).is_file(), "{place} is a file");
     }
 }

@@ -445,6 +445,10 @@ pub struct HookVerdict {
     /// Every other gated part of a compound command (capability and detail).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<crate::model::GatedPart>,
+    /// With `ask`: Claude shows no dialog for this call, so it is told to wait for the owner's
+    /// answer in Switchyard, like Codex.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_dialog: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

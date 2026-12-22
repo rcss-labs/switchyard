@@ -276,7 +276,7 @@ mod tests {
                 let grandchild = libc::fork();
                 if grandchild == 0 {
                     libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
-                    libc::prctl(libc::PR_SET_NAME, b"sshd\0".as_ptr(), 0, 0, 0);
+                    libc::prctl(libc::PR_SET_NAME, c"sshd".as_ptr(), 0, 0, 0);
                     let me = libc::getpid();
                     libc::write(fds[1], &me as *const _ as *const libc::c_void, 4);
                     loop {

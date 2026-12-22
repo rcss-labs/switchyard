@@ -45,7 +45,14 @@ struct Asked {
 }
 
 #[derive(Default)]
-pub(crate) struct AskedCalls(HashMap<String, Asked>);
+pub(crate) struct AskedCalls(HashMap<String, Asked>, Vec<OpenCall>);
+
+/// A call of a session that `hook.check` allowed and that writes only in folders the owner opened:
+/// Claude's own question about it is answered once, without the owner.
+struct OpenCall {
+    session_id: String,
+    call: ToolCall,
+}
 
 /// Why a hook does not get to wait.
 #[derive(Debug, PartialEq, Eq)]
@@ -88,6 +95,28 @@ impl Engine {
                 ticket: None,
             },
         );
+    }
+
+    pub(crate) fn note_open_call(&self, session_id: &str, call: ToolCall) {
+        self.asked.lock().unwrap().1.push(OpenCall {
+            session_id: session_id.to_string(),
+            call,
+        });
+    }
+
+    /// The same call is not allowed any more: no earlier yes counts for it.
+    pub(crate) fn forget_open_calls(&self, session_id: &str, call: &ToolCall) {
+        let open = &mut self.asked.lock().unwrap().1;
+        open.retain(|o| o.session_id != session_id || o.call != *call);
+    }
+
+    /// Uses up one such call: its question came, or it has run. False if there is none.
+    pub(crate) fn take_open_call(&self, session_id: &str, call: &ToolCall) -> bool {
+        let open = &mut self.asked.lock().unwrap().1;
+        let found = open
+            .iter()
+            .position(|o| o.session_id == session_id && o.call == *call);
+        found.map(|i| open.remove(i)).is_some()
     }
 
     /// The pending approval another identical call may share: it was asked for exactly this call
@@ -203,6 +232,7 @@ impl Engine {
     pub(crate) fn forget_asked(&self, session_id: &str) -> Vec<Approval> {
         let unused: Vec<String> = {
             let mut asked = self.asked.lock().unwrap();
+            asked.1.retain(|o| o.session_id != session_id);
             let unused = asked
                 .0
                 .iter()

@@ -71,6 +71,7 @@ pub fn decide(
             reason: "nothing to check".into(),
             approval_id: None,
             also: Vec::new(),
+            no_dialog: false,
         };
     }
     let modes: Vec<RuleMode> = items
@@ -132,5 +133,6 @@ pub fn decide(
         reason: format!("{}: {}", item.capability.label(), item.detail),
         approval_id: None,
         also,
+        no_dialog: false,
     }
 }

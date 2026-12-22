@@ -11,8 +11,8 @@ use std::sync::Arc;
 use switchyard_policies::{
     about_folder, classify, claude_settings, codex_config, codex_config_read_only,
     folder_candidates, is_own_place, known_gaps, leads_to, outside_git_record,
-    protected_link_targets, visible, Classified, CodexLaunch, Context, GitPlaces, OpenedFolder,
-    SandboxPaths,
+    protected_link_targets, visible, writes_only_in_opened, Classified, CodexLaunch, Context,
+    GitPlaces, OpenedFolder, SandboxPaths,
 };
 use switchyard_proto::{AgentKind, HookCheck, PolicyProfile};
 use switchyard_workspace::safegit::{is_strictly_inside, same_file};
@@ -244,6 +244,8 @@ impl CallToClassify {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClassifiedCall {
     pub items: Vec<Classified>,
+    /// Everything the call writes lies, at this moment, in folders the owner opened.
+    pub writes_only_in_opened: bool,
 }
 
 pub fn classify_call(call: CallToClassify, base: &SandboxPaths, home: &Path) -> ClassifiedCall {
@@ -254,6 +256,8 @@ pub fn classify_call(call: CallToClassify, base: &SandboxPaths, home: &Path) -> 
     ctx.own_places = base.own_places.clone();
     ClassifiedCall {
         items: classify(&call.check, &ctx),
+        writes_only_in_opened: !ctx.opened_folders.is_empty()
+            && writes_only_in_opened(&call.check, &ctx),
     }
 }
 

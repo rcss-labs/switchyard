@@ -93,6 +93,12 @@ pub fn verdict_output(verdict: &HookVerdict) -> Value {
     let reason = format!("Switchyard: {}", verdict.reason);
     match verdict.mode {
         RuleMode::Allow => output("allow", &reason),
+        RuleMode::Ask if verdict.no_dialog => output(
+            "deny",
+            &format!(
+                "{reason}. This needs the owner's approval in Switchyard, which was asked for. Do not write it another way: stop and wait until you are told that it was granted, then retry the same call."
+            ),
+        ),
         RuleMode::Ask => output("ask", &reason),
         RuleMode::Block => output("deny", &reason),
     }
@@ -377,6 +383,7 @@ mod tests {
             reason: "because".into(),
             approval_id: None,
             also: Vec::new(),
+            no_dialog: false,
         }
     }
 
@@ -401,6 +408,16 @@ mod tests {
                 "only hookSpecificOutput at top level"
             );
         }
+    }
+
+    #[test]
+    fn a_question_without_a_dialog_tells_claude_to_wait() {
+        let mut v = verdict(RuleMode::Ask);
+        v.no_dialog = true;
+        let out = verdict_output(&v);
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+        let reason = &out["hookSpecificOutput"]["permissionDecisionReason"];
+        assert!(reason.as_str().unwrap().contains("retry the same call"));
     }
 
     #[test]
