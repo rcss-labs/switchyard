@@ -132,7 +132,7 @@ Rectangle {
         QQC2.Button { visible: banner.kind === "question"; text: "Open terminal"; onClicked: banner.showTab("terminal") }
         QQC2.Button { visible: banner.kind === "consent"; text: "Review and decide..."; onClicked: consent.open() }
         QQC2.Button { visible: banner.kind === "failed"; text: "Retry"; onClicked: app.call("sessions.retry", { id: banner.agent.id }, function(ok, r, m) { if (!ok) errorText.text = m }) }
-        QQC2.Button { visible: banner.kind === "review"; text: "Open PR"; onClicked: Qt.openUrlExternally(banner.agent.prUrl) }
+        QQC2.Button { visible: banner.kind === "review" && banner.agent.prLinkAllowed === true; text: "Open PR"; onClicked: app.openWebLink(banner.agent.prUrl) }
     }
 
     // Ask once per agent, as soon as it needs the decision; the banner button reopens it.

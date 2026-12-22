@@ -22,10 +22,10 @@ Item {
                 text: tab.agent.sourceItemId ? "Source: " + tab.agent.sourceTitle : "Manual agent: no ticket, PR or thread behind it"
             }
             QQC2.Button {
-                visible: !!tab.agent.sourceUrl
-                text: "Open source"
+                visible: !!tab.agent.sourceLinkLabel
+                text: tab.agent.sourceLinkLabel || ""
                 icon.name: "internet-services"
-                onClicked: Qt.openUrlExternally(tab.agent.sourceUrl)
+                onClicked: app.openWebLink(tab.agent.sourceUrl)
             }
             QQC2.Button {
                 visible: !tab.agent.sourceItemId

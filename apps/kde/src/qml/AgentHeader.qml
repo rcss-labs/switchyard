@@ -20,11 +20,12 @@ RowLayout {
         elide: Text.ElideRight
         Layout.maximumWidth: Kirigami.Units.gridUnit * 28
     }
-    QQC2.Label {
-        visible: !!header.agent.sourceUrl
-        text: "<a href=\"" + header.agent.sourceUrl + "\">" + (header.agent.sourceExternalId || "source") + "</a>"
-        textFormat: Text.StyledText
-        onLinkActivated: (link) => Qt.openUrlExternally(link)
+    QQC2.ToolButton {
+        objectName: "headerSourceLink"
+        visible: !!header.agent.sourceLinkLabel
+        text: header.agent.sourceLinkLabel || ""
+        icon.name: "internet-services"
+        onClicked: app.openWebLink(header.agent.sourceUrl)
     }
     QQC2.Label { visible: !header.agent.sourceItemId; text: "Manual"; opacity: 0.7 }
     QQC2.ToolButton {
@@ -40,10 +41,22 @@ RowLayout {
     Item { Layout.fillWidth: true }
 
     QQC2.ToolButton {
-        visible: !!header.agent.prUrl
+        objectName: "openFolderButton"
+        visible: !!header.agent.id
+        enabled: header.agent.folderEnabled === true
+        text: header.agent.folderLabel || "Open folder"
+        icon.name: "folder-open"
+        QQC2.ToolTip.visible: hovered && !enabled
+        QQC2.ToolTip.text: header.agent.folderReason || ""
+        Accessible.description: header.agent.folderReason || ""
+        onClicked: app.openFolder(header.agent.id)
+    }
+    QQC2.ToolButton {
+        objectName: "headerPrLink"
+        visible: header.agent.prLinkAllowed === true
         text: "Open PR"
         icon.name: "vcs-merge-request"
-        onClicked: Qt.openUrlExternally(header.agent.prUrl)
+        onClicked: app.openWebLink(header.agent.prUrl)
     }
     QQC2.ToolButton {
         visible: header.agent.state === "failed" && header.agent.needsProjectConsent !== true && !header.agent.failureReason

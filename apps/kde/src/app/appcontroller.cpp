@@ -24,7 +24,7 @@ RpcResult localFailure(const QString &message)
 }
 } // namespace
 
-AppController::AppController(QObject *parent) : QObject(parent)
+AppController::AppController(QObject *parent) : QObject(parent), m_systemOpener(systemLinkOpener()), m_opener(m_systemOpener.get())
 {
     m_agentsFiltered.setSourceModel(&m_agents);
     m_agentsFiltered.setSearchRoles({"name", "branch", "host"});
@@ -528,6 +528,11 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["group"] = stateGroup(s.state);
     m["waitingReason"] = s.waitingReason ? toWire(*s.waitingReason) : QString();
     m["prUrl"] = s.prUrl;
+    m["prLinkAllowed"] = !linkToOpen(s.prUrl, jiraBase()).isEmpty();
+    const auto folder = folderActionFor(s);
+    m["folderLabel"] = folder.label;
+    m["folderEnabled"] = folder.enabled;
+    m["folderReason"] = folder.reason;
     m["createdAt"] = s.createdAt;
     m["endedAt"] = s.endedAt;
     m["usage"] = QVariantMap{{"inputTokens", double(s.usage.inputTokens)}, {"outputTokens", double(s.usage.outputTokens)},
@@ -538,11 +543,13 @@ QVariantMap AppController::agentMap(const Session &s) const
         m["sourceTitle"] = item->title;
         m["sourceUrl"] = item->url;
         m["sourceKind"] = toWire(item->source);
+        m["sourceLinkLabel"] = linkLabel(toWire(item->source), item->url);
         m["sourceExternalId"] = item->externalId;
     } else {
         m["sourceTitle"] = QString();
         m["sourceUrl"] = QString();
         m["sourceKind"] = QString();
+        m["sourceLinkLabel"] = QString();
         m["sourceExternalId"] = QString();
     }
     const auto pending = m_approvals.pendingFor(s.id);
@@ -700,6 +707,34 @@ void AppController::setTab(const QString &agentId, const QString &tab)
     if (agentId.isEmpty()) return;
     m_tabs.insert(agentId, tab);
     if (m_view) m_view->setTab(agentId, tab);
+}
+
+QString AppController::linkLabel(const QString &sourceKind, const QString &url) const
+{
+    const auto kind = fromWire<SourceKind>(sourceKind);
+    if (!kind || linkToOpen(url, jiraBase()).isEmpty()) return {};
+    return sourceLinkLabel(*kind);
+}
+
+bool AppController::openWebLink(const QString &url)
+{
+    const QString allowed = linkToOpen(url, jiraBase());
+    return !allowed.isEmpty() && m_opener->openUrl(QUrl(allowed));
+}
+
+FolderAction AppController::folderActionFor(const Session &s) const
+{
+    // A remote agent's folder is on its host: a local folder of the same name would be a different place.
+    const bool remote = !s.host.isEmpty() && s.host != QLatin1String("local");
+    return folderAction(s.host, s.path, !remote && m_opener->folderExists(s.path), !m_opener->vsCode().isEmpty());
+}
+
+bool AppController::openFolder(const QString &agentId)
+{
+    const auto s = m_agents.find(agentId);
+    if (!s || !folderActionFor(*s).enabled) return false;
+    if (const QString code = m_opener->vsCode(); !code.isEmpty()) return m_opener->start(code, {s->path});
+    return m_opener->openUrl(QUrl::fromLocalFile(s->path));
 }
 
 bool AppController::openLink(const QString &url) const
