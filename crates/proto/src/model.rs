@@ -477,6 +477,9 @@ pub struct Settings {
     pub claude_path: String,
     /// Full path of `codex` on this computer (`~/` allowed). Empty: found automatically.
     pub codex_path: String,
+    /// Ask a headless Claude Code or Codex which repository a new agent needs (see
+    /// `workspace.suggest`). Off: only a link in the text can name it, and nothing is sent.
+    pub suggest_workspace: bool,
 }
 
 impl Default for Settings {
@@ -500,6 +503,7 @@ impl Default for Settings {
             check_for_updates: true,
             claude_path: String::new(),
             codex_path: String::new(),
+            suggest_workspace: true,
         }
     }
 }
@@ -595,4 +599,45 @@ pub struct UsageSummary {
     /// Union of the unpriced models of all sessions in the summary.
     #[serde(default)]
     pub unpriced_models: Vec<String>,
+}
+
+/// A git repository on this computer that a new agent could work in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoCandidate {
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestConfidence {
+    High,
+    Medium,
+    Low,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestMethod {
+    /// The text names a pull request, issue or repository URL of exactly one candidate.
+    Link,
+    /// A headless Claude Code or Codex chose among the candidates.
+    Agent,
+    None,
+}
+
+/// Answer of `workspace.suggest`. Never an error for a failed suggestion: `method: none` and a
+/// `problem` in words.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceSuggestion {
+    pub primary: Option<RepoCandidate>,
+    #[serde(default)]
+    pub also: Vec<RepoCandidate>,
+    pub confidence: SuggestConfidence,
+    /// One plain line, 200 characters at most. Untrusted: show it as text.
+    pub reason: String,
+    pub method: SuggestMethod,
+    #[serde(default)]
+    pub problem: Option<String>,
 }

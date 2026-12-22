@@ -796,3 +796,24 @@ fn timeout_kills_the_whole_process_group() {
     let alive = !state.is_empty() && !state.starts_with('Z');
     assert!(!alive, "grandchild {pid} survived the timeout");
 }
+
+#[test]
+fn isolated_run_gives_the_program_its_input_and_only_the_given_environment() {
+    std::env::set_var("SWITCHYARD_TEST_LEAK_CANARY", "leaked");
+    let spec = CommandSpec {
+        program: "sh".into(),
+        args: vec![
+            "-c".into(),
+            "cat; echo \"canary=${SWITCHYARD_TEST_LEAK_CANARY-unset} own=$OWN\"".into(),
+        ],
+        env: vec![("OWN".into(), "yes".into())],
+        cwd: None,
+        timeout: Duration::from_secs(5),
+    };
+    let out = SystemRunner
+        .run_isolated(&spec, Some("hello\n"), true)
+        .unwrap();
+    assert_eq!(out.stdout, "hello\ncanary=unset own=yes\n");
+    let out = SystemRunner.run_isolated(&spec, None, false).unwrap();
+    assert_eq!(out.stdout, "canary=leaked own=yes\n");
+}

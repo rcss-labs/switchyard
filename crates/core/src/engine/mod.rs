@@ -14,6 +14,7 @@ mod monitor;
 mod nethosts;
 mod programs;
 mod sessions;
+mod suggest;
 mod tool_files;
 pub mod updates;
 mod usage;
@@ -132,6 +133,8 @@ pub struct Engine {
     pub(crate) usage_ingest: usage::IngestState,
     pub(crate) updates: updates::UpdateState,
     machine: machine::MachineState,
+    /// The memory and private folders of `workspace.suggest`.
+    suggest: suggest::Suggester,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     me: std::sync::Weak<Engine>,
 }
@@ -149,9 +152,11 @@ impl Engine {
             cfg.home.clone(),
         ));
         let machine = machine::MachineState::new(cfg.machine_interval);
+        let suggest = suggest::Suggester::new(cfg.data_dir.join("suggest"), suggest::RUN_LIMIT);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
+            suggest,
             cfg,
             store,
             bus,
@@ -489,6 +494,7 @@ impl Api for Engine {
                 self.check_for_update(false).await;
                 to_value(&self.update_status())
             }
+            Call::WorkspaceSuggest(p) => self.workspace_suggest(p).await,
             Call::UpdatesInstall(p) => self.arc().install_update(&p.version),
             Call::SystemPing | Call::EventsSubscribe | Call::AdminUnlock => {
                 Err(internal("handled by the dispatcher"))

@@ -53,11 +53,31 @@ fn drain<R: Read + Send + 'static>(mut pipe: R) -> std::thread::JoinHandle<Strin
 
 impl CommandRunner for SystemRunner {
     fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, RunError> {
+        self.run_isolated(spec, None, false)
+    }
+}
+
+impl SystemRunner {
+    /// Like `run`, with `input` on the program's stdin, and with `clear_env` the program gets
+    /// only `spec.env` instead of Core's own environment added to.
+    pub fn run_isolated(
+        &self,
+        spec: &CommandSpec,
+        input: Option<&str>,
+        clear_env: bool,
+    ) -> Result<CommandOutput, RunError> {
         let mut command = Command::new(&spec.program);
+        if clear_env {
+            command.env_clear();
+        }
         command
             .args(&spec.args)
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             // Own process group, so a timeout can stop the CLI's git or node children too.
@@ -70,6 +90,14 @@ impl CommandRunner for SystemRunner {
             .spawn()
             .map_err(|_| RunError::Spawn(spec.program.clone()))?;
         let pid = child.id() as i32;
+        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+            let input = input.as_bytes().to_vec();
+            // Off the caller's thread: a program that never reads must not block the timeout.
+            std::thread::spawn(move || {
+                use std::io::Write;
+                let _ = stdin.write_all(&input);
+            });
+        }
         let stdout = drain(child.stdout.take().expect("piped"));
         let stderr = drain(child.stderr.take().expect("piped"));
         let deadline = Instant::now() + spec.timeout;

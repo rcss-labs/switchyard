@@ -76,10 +76,26 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `updates.status` | none | `UpdateStatus` |
 | `updates.check` | none | `UpdateStatus`, after looking for a new release now |
 | `updates.install` | `{version}` | `UpdateStatus`, at once; the rest arrives as `update_changed` events (see "Updates") |
+| `workspace.suggest` | `{source_item_id?, text?, agent?}` (one of the first two) | `WorkspaceSuggestion` (see "Suggested repository"); -32001 for an unknown item. App socket only |
 
 New in this revision, all additive: `Session.failure_reason` (string or null, set when `state` is `failed`); `TokenUsage.unpriced_models` (models seen in the transcripts with no price; their cost counts as 0, so the total is a lower bound); `connectors.*`. Clients must ignore unknown fields and default these when absent.
 
 "Send to agent" is `sessions.create` with a `source_item_id`.
+
+## Suggested repository
+
+`workspace.suggest` proposes which repository on this computer a new agent needs. It never fails because a suggestion failed: that is an answer with `method: "none"` and a `problem` in words. It is not on an agent's socket (-32003).
+
+`WorkspaceSuggestion`: `primary` (`{path, name}` or null), `also` (other `{path, name}` the work may touch, at most 5), `confidence` (`high`, `medium`, `low`, `none`), `reason` (one plain line, at most 200 characters; untrusted, show it as text), `method` (`link`, `agent`, `none`), `problem` (string or null).
+
+- **Candidates**: saved repositories (`repos.list`), repositories of earlier local sessions, and git repositories directly inside the folders those live in and inside `graduate_root`. Never the children of the home folder (or of a folder above it), no deeper walk, no links followed, no worktrees; at most 200, most recently used first.
+- **`link`**: the item's URL, else its text, names a pull request, issue or repository URL whose host and `owner/name` are the origin of exactly one candidate. No program runs. Two candidates with the same origin, or several repositories in the text, are not a match.
+- **`agent`**: otherwise one headless call to `claude` or `codex` (`agent`, default `default_agent`; the program is the one `agents.programs` shows) chooses by id (`r1`, `r2`, ...). An id that is not in the list is dropped, so ticket text can only choose among known repositories, never produce a path. It runs in a new empty private folder with a small environment (no AWS or other credentials), is limited to 25 seconds and then killed with its child processes. Claude Code runs with the smallest model and no tools; Codex runs read-only with its shell, web search and plugins turned off. An older CLI that refuses one of those options gives a `problem`; it is never run with fewer limits. Answers are kept in memory for an item and its `updated_at`, and are asked for again when the item, its text or the repositories change.
+- **`none`**: no program, an error, unreadable output or no answer in time: `problem` says which.
+
+Setting `suggest_workspace` (default true; old stored settings load with it on). Off: only the link rule applies and nothing is sent anywhere.
+
+What is sent to the AI provider (Anthropic for Claude Code, OpenAI for Codex, through the owner's own login): the text of the item (title and body, or the typed text, cut at 8 KB) and, for each candidate, its folder name, the `owner/name` of its `origin` (never a user name or password, never the full URL) and a description of at most 200 characters (first heading and first sentence of its README). Paths and file contents are not sent.
 
 ## Updates
 
