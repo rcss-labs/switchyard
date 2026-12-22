@@ -787,10 +787,12 @@ fn timeout_kills_the_whole_process_group() {
         .parse()
         .unwrap();
     std::thread::sleep(Duration::from_millis(300));
-    let alive = std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .status()
-        .unwrap()
-        .success();
+    // A killed orphan can stay listed as a zombie (state Z) until the system collects it.
+    let ps = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let state = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+    let alive = !state.is_empty() && !state.starts_with('Z');
     assert!(!alive, "grandchild {pid} survived the timeout");
 }
