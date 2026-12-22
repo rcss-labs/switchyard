@@ -15,6 +15,9 @@ pub struct CoreConfig {
     /// How long after a Core start, or after a run's connection closed, `yard run` may adopt its
     /// run before the agent counts as interrupted.
     pub adopt_window: Duration,
+    /// A launch that waited longer than this for a terminal is built again when it is claimed: the
+    /// repository's hooks, the policy and the credentials may have changed since.
+    pub offer_fresh: Duration,
     pub home: PathBuf,
     /// Database, per-session state and request files.
     pub data_dir: PathBuf,
@@ -83,6 +86,7 @@ impl CoreConfig {
                 _ => DIRECT_TERMINAL,
             },
             adopt_window: Duration::from_secs(5),
+            offer_fresh: Duration::from_secs(30),
             programs: std::sync::Arc::new(switchyard_runner::programs::ProgramFinder::from_env(
                 &home,
             )),

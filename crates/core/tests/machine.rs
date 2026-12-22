@@ -34,6 +34,7 @@ fn config(root: &std::path::Path, server: &str, machine_interval: Option<Duratio
     CoreConfig {
         direct_terminal: false,
         adopt_window: Duration::from_secs(1),
+        offer_fresh: Duration::from_secs(30),
         home: root.join("home"),
         data_dir: root.join("data"),
         socket_path: run.join("core.sock"),

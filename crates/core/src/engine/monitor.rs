@@ -23,7 +23,7 @@ pub(super) async fn monitor_loop(engine: Arc<Engine>) {
 }
 
 impl Engine {
-    fn host_connected(&self, host: &str) -> bool {
+    pub(crate) fn host_connected(&self, host: &str) -> bool {
         host == switchyard_proto::LOCAL_HOST
             || self.links().is_some_and(|l| {
                 l.hosts()
@@ -35,6 +35,9 @@ impl Engine {
     /// Looks at one agent's pane and updates its state. Remote sessions are left alone while
     /// their host is disconnected: the agent is still running, only Core cannot see it.
     pub(crate) async fn refresh_session(&self, id: &str) {
+        if self.direct() {
+            return; // what a run does is reported, never looked up (runs.rs)
+        }
         let Ok(s) = self.session(id) else { return };
         if !matches!(
             s.state,
@@ -146,7 +149,7 @@ impl Engine {
         }
     }
 
-    fn finish_quietly(&self, id: &str) {
+    pub(crate) fn finish_quietly(&self, id: &str) {
         if let Ok(s) = self.update_session(id, |s| {
             s.state = SessionState::Done;
             s.waiting_reason = None;

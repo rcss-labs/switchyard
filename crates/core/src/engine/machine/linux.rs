@@ -35,6 +35,17 @@ impl LinuxProbe {
     }
 }
 
+/// One process, with the start time the probe reports for it.
+pub(super) fn process_info(pid: u32) -> Option<ProcInfo> {
+    let probe = LinuxProbe::new();
+    let stat = parse_pid_stat(&read(&format!("/proc/{pid}/stat"))?)?;
+    Some(proc_info(
+        &stat,
+        probe.boot_unix_secs,
+        probe.ticks_per_second,
+    ))
+}
+
 /// Every TCP socket's inode with its byte counters, or `None` when the kernel refuses.
 fn tcp_bytes_by_inode() -> Option<HashMap<u64, u64>> {
     // SAFETY: plain socket calls on a descriptor owned here and closed below.

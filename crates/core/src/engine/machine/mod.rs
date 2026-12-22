@@ -22,6 +22,17 @@ use std::time::{Duration, Instant};
 use switchyard_intake::usage::{DayZone, LocalZone};
 use switchyard_proto::{MachinePeriod, MachineStatus};
 
+/// One process of this user; `None` when it does not exist (any more) or is another user's.
+#[cfg(target_os = "macos")]
+pub(crate) fn process(pid: u32) -> Option<probe::ProcInfo> {
+    macos::process_info(pid as i32)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn process(pid: u32) -> Option<probe::ProcInfo> {
+    linux::process_info(pid)
+}
+
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(10);
 const FOLDER_EVERY: Duration = Duration::from_secs(600);
 const FOLDER_LIMIT: Duration = Duration::from_secs(10);
@@ -213,8 +224,11 @@ impl Engine {
         }
     }
 
-    /// `(session id, pane pid)` of the local sessions whose tmux session exists.
+    /// `(session id, pane pid)` of the local sessions whose tmux session exists (or whose run is live).
     fn live_local_panes(&self) -> Vec<(String, u32)> {
+        if self.direct() {
+            return self.live_local_runs();
+        }
         let Some(binary) = self.cfg.tmux_binary.clone() else {
             return Vec::new();
         };

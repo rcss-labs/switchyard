@@ -110,6 +110,7 @@ fn config(root: &Path, server: &str) -> CoreConfig {
     CoreConfig {
         direct_terminal: false,
         adopt_window: Duration::from_secs(1),
+        offer_fresh: Duration::from_secs(30),
         home: root.join("home"),
         data_dir: root.join("data"),
         socket_path: sock_dir.join("core.sock"),

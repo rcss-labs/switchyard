@@ -277,7 +277,7 @@ impl Probe for MacProbe {
     }
 }
 
-fn process_info(pid: i32) -> Option<ProcInfo> {
+pub(super) fn process_info(pid: i32) -> Option<ProcInfo> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let want = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
     // SAFETY: `info` is `want` bytes.

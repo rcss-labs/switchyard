@@ -244,7 +244,10 @@ impl Engine {
 
     pub(crate) async fn hook_event(&self, event: HookEvent) -> ApiResult {
         let mut session = self.session(&event.session_id)?;
-        self.mark_started(&mut session);
+        // A CLI that started and was given nothing to do has no conversation to lose yet.
+        if !matches!(event.event.as_str(), "SessionStart" | "SessionEnd") {
+            self.mark_started(&mut session);
+        }
         self.last_events
             .lock()
             .unwrap()
@@ -276,6 +279,16 @@ impl Engine {
             "Stop" => self.close_spent_hosts_later(&session),
             // Typing while a question is open queues the message and fires this event with the
             // dialog still up: only when the dialog is gone from the screen was it dismissed.
+            "UserPromptSubmit" if self.direct() => {
+                self.resolve_pending(&session.id, ApprovalDecision::Deny);
+                let prompt = event.payload.get("prompt").and_then(|p| p.as_str());
+                if let Some(reason) = self
+                    .hold_prompt_for_closing(&session, prompt.map(str::to_string))
+                    .await
+                {
+                    return Ok(json!({ "block": reason }));
+                }
+            }
             "UserPromptSubmit" if prompts_on_screen => {
                 if !self.dialog_on_screen(&session).await {
                     self.resolve_pending(&session.id, ApprovalDecision::Deny)

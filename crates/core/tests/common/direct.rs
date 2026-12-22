@@ -1,0 +1,642 @@
+//! A Core whose agents run directly in terminals, a stand-in for `yard run` that starts a real
+//! process from the launch it claimed, and a stand-in for an app that hosts terminals.
+#![allow(dead_code)]
+
+use super::{private_tempdir, Client};
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use switchyard_core::app::{self, CoreHandle};
+use switchyard_core::config::CoreConfig;
+use switchyard_core::engine::updates::UpdateConfig;
+use switchyard_intake::{FakeHttp, HttpResponse};
+use switchyard_proto::Launch;
+use switchyard_secrets::{Broker, CommandOutput, CommandRunner, CommandSpec, Platform, Secret};
+use switchyard_store::Store;
+use tokio::sync::mpsc;
+
+const POLLS: u32 = 400;
+
+/// The value of the secret in the binding of `with_secret`.
+pub const MARKER_SECRET: &str = "marker-secret-5a1f";
+
+/// Seeds a policy "with-secret" whose agents get `MARKER_SECRET` as `$MARKER_TOKEN`.
+pub fn with_secret(cfg: &CoreConfig) {
+    std::env::set_var("SWY_DIRECT_MARKER", MARKER_SECRET);
+    std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    let store = Store::open(cfg.data_dir.join("switchyard.db")).unwrap();
+    let binding = json!({"name": "marker", "kind": "env", "reference": "SWY_DIRECT_MARKER",
+        "ttl_seconds": 900, "visibility": "env_visible", "env_var": "MARKER_TOKEN"});
+    store
+        .upsert_credential(&serde_json::from_value(binding).unwrap())
+        .unwrap();
+    let mut policy = switchyard_policies::balanced_profile();
+    policy.name = "with-secret".into();
+    policy.credential_bindings = vec!["marker".into()];
+    store.upsert_policy_profile(&policy).unwrap();
+}
+
+struct NoCommands;
+impl CommandRunner for NoCommands {
+    fn run(&self, _: &CommandSpec) -> std::io::Result<CommandOutput> {
+        Ok(CommandOutput {
+            code: Some(44),
+            stdout: Secret::new(String::new()),
+            stderr: String::new(),
+        })
+    }
+}
+
+pub fn start_time(pid: u32) -> u64 {
+    // The start time as any other program would learn it.
+    if cfg!(target_os = "linux") {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let ticks: u64 = stat[stat.rfind(')').unwrap() + 1..]
+            .split_whitespace()
+            .nth(19)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let boot: u64 = std::fs::read_to_string("/proc/stat")
+            .unwrap()
+            .lines()
+            .find_map(|l| l.strip_prefix("btime "))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        boot * 1_000_000 + ticks * 10_000
+    } else {
+        let out = Command::new("/bin/ps")
+            .args(["-o", "etime=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let seconds = text
+            .trim()
+            .split([':', '-'])
+            .fold(0u64, |acc, part| acc * 60 + part.parse::<u64>().unwrap());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        now.as_micros() as u64 - seconds * 1_000_000
+    }
+}
+
+pub struct Rig {
+    _dir: tempfile::TempDir,
+    pub root: PathBuf,
+    pub cfg: CoreConfig,
+    pub core: Option<CoreHandle>,
+    pub client: Client,
+}
+
+pub fn config(root: &Path) -> CoreConfig {
+    let cli = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../core/tests/fixtures/cli.sh")
+        .display()
+        .to_string();
+    CoreConfig {
+        direct_terminal: true,
+        adopt_window: Duration::from_secs(1),
+        offer_fresh: Duration::from_secs(30),
+        home: root.join("home"),
+        data_dir: root.join("data"),
+        socket_path: root.join("run/core.sock"),
+        tmux_server: "unused".into(),
+        // Nothing may ask for tmux.
+        tmux_binary: None,
+        tmux_socket: root.join("tmux/server.sock"),
+        yard_binary: PathBuf::from("/usr/bin/true"),
+        ssh_binary: PathBuf::from("/usr/bin/ssh"),
+        claude_executable: Some(cli.clone()),
+        codex_executable: Some(cli),
+        programs: Arc::new(switchyard_runner::programs::ProgramFinder::new(
+            root.join("home"),
+            None,
+            "/usr/bin:/bin:/usr/sbin:/sbin".into(),
+        )),
+        user: "tester".into(),
+        agent_socket_dir: root.join("agents"),
+        secret_timeout: Duration::from_millis(800),
+        prompt_wait: Duration::from_millis(1500),
+        close_idle_limit: Duration::from_secs(6),
+        once_retry_ttl: Duration::from_secs(60),
+        monitor_interval: Duration::from_millis(150),
+        usage_interval: Duration::from_secs(3600),
+        machine_interval: None,
+        updates: UpdateConfig {
+            first_check: Duration::from_secs(3600),
+            releases_url: "http://127.0.0.1:9".into(),
+            ..UpdateConfig::for_this_system()
+        },
+    }
+}
+
+pub async fn rig() -> Rig {
+    rig_with(|_| {}).await
+}
+
+pub async fn rig_with(tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
+    let dir = private_tempdir();
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    let mut cfg = config(&root);
+    tweak(&mut cfg);
+    std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    let core = start_core(&cfg).await;
+    let client = Client::connect(&cfg.socket_path).await;
+    Rig {
+        _dir: dir,
+        root,
+        cfg,
+        core: Some(core),
+        client,
+    }
+}
+
+async fn start_core(cfg: &CoreConfig) -> CoreHandle {
+    let store = Arc::new(Store::open(cfg.data_dir.join("switchyard.db")).unwrap());
+    let broker = Arc::new(Broker::new(Arc::new(NoCommands)).with_platform(Platform::MacOs));
+    let http = Arc::new(FakeHttp::new(|_| HttpResponse::json(200, &json!({}))));
+    app::start(cfg.clone(), store, broker, http)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+pub fn id_of(s: &Value) -> String {
+    s["id"].as_str().unwrap().to_string()
+}
+
+pub fn file(s: &Value, name: &str) -> String {
+    std::fs::read_to_string(
+        Path::new(s["path"].as_str().unwrap())
+            .join(".switchyard")
+            .join(name),
+    )
+    .unwrap_or_default()
+}
+
+pub async fn until(what: &str, mut check: impl FnMut() -> bool) {
+    for _ in 0..POLLS {
+        if check() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("never happened: {what}");
+}
+
+impl Rig {
+    pub async fn stop_core(&mut self) {
+        self.core.take().unwrap().stop().await;
+    }
+
+    pub async fn start_core(&mut self) {
+        self.core = Some(start_core(&self.cfg).await);
+        self.client = Client::connect(&self.cfg.socket_path).await;
+    }
+
+    pub fn store(&self) -> Store {
+        Store::open(self.cfg.data_dir.join("switchyard.db")).unwrap()
+    }
+
+    pub async fn ok(&mut self, method: &str, params: Value) -> Value {
+        let r = self.client.call(1, method, params).await;
+        assert!(r.get("error").is_none(), "{method} failed: {r}");
+        r["result"].clone()
+    }
+
+    pub async fn err(&mut self, method: &str, params: Value) -> (i64, String) {
+        let r = self.client.call(1, method, params).await;
+        error(&r)
+    }
+
+    pub async fn session(&mut self, id: &str) -> Value {
+        self.ok("sessions.get", json!({"id": id})).await
+    }
+
+    pub async fn wait_for(
+        &mut self,
+        id: &str,
+        what: &str,
+        check: impl Fn(&Value) -> bool,
+    ) -> Value {
+        for _ in 0..POLLS {
+            let s = self.session(id).await;
+            if check(&s) {
+                return s;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never {what}: {}", self.session(id).await);
+    }
+
+    pub async fn wait_terminal(&mut self, id: &str, terminal: &str) -> Value {
+        self.wait_for(id, terminal, |s| {
+            s.get("terminal").and_then(Value::as_str).unwrap_or("none") == terminal
+        })
+        .await
+    }
+
+    pub async fn create(&mut self, workspace: Value, extra: Value) -> Value {
+        let mut params = json!({"workspace": workspace, "name": "t"});
+        for (k, v) in extra.as_object().unwrap() {
+            params[k] = v.clone();
+        }
+        let id = id_of(&self.ok("sessions.create", params).await);
+        self.wait_for(&id, "prepared", |s| s["state"] != "preparing")
+            .await
+    }
+
+    pub async fn scratch(&mut self, extra: Value) -> Value {
+        self.create(json!({"kind": "scratch"}), extra).await
+    }
+
+    pub async fn event(&mut self, id: &str, event: &str, payload: Value) -> Value {
+        self.ok(
+            "hook.event",
+            json!({"session_id": id, "event": event, "payload": payload}),
+        )
+        .await
+    }
+
+    pub async fn bash(&mut self, id: &str, command: &str) -> Value {
+        self.ok(
+            "hook.check",
+            json!({"session_id": id, "tool_name": "Bash", "tool_input": {"command": command}}),
+        )
+        .await
+    }
+
+    pub async fn yard(&self, id: &str) -> Yard {
+        Yard::claim(&self.cfg, id, json!({})).await.unwrap()
+    }
+
+    pub async fn claim_error(&self, id: &str, extra: Value) -> (i64, String) {
+        match Yard::claim(&self.cfg, id, extra).await {
+            Err(e) => e,
+            Ok(_) => panic!("the claim should have been refused"),
+        }
+    }
+
+    pub async fn app(&self, name: &str, on_screen: Option<&str>) -> App {
+        App::open(&self.cfg, name, on_screen).await
+    }
+
+    pub fn conversation_files(&self) -> PathBuf {
+        self.cfg.home.join(".claude/projects")
+    }
+}
+
+pub fn error(r: &Value) -> (i64, String) {
+    (
+        r["error"]["code"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("should fail: {r}")),
+        r["error"]["message"].as_str().unwrap().to_string(),
+    )
+}
+
+/// The CLI process of a run, started like `yard run` starts it: exactly the launch's environment,
+/// in its own process group.
+pub struct Cli(pub Child);
+
+impl Cli {
+    pub fn start(launch: &Launch) -> Cli {
+        let mut c = Command::new(&launch.argv[0]);
+        c.args(&launch.argv[1..])
+            .env_clear()
+            .envs(&launch.env)
+            .current_dir(&launch.cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        switchyard_proto::process::close_inherited_fds(&mut c);
+        Cli(c.spawn().unwrap())
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        self.0.try_wait().unwrap().is_none()
+    }
+
+    pub fn end(&mut self) {
+        // SAFETY: signals the process group this test made and still holds.
+        unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) };
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for Cli {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// What a test tells a `Yard` to do.
+enum Do {
+    CloseTerminal,
+    /// The process of `yard run` dies: the connection closes, the CLI stays.
+    Vanish(tokio::sync::oneshot::Sender<Cli>),
+    /// Stay deaf to `stop` (a hung `yard run`).
+    Ignore,
+}
+
+/// `yard run` without a terminal.
+pub struct Yard {
+    pub launches: Arc<Mutex<Vec<Launch>>>,
+    /// How the runs ended, as reported.
+    pub causes: Arc<Mutex<Vec<String>>>,
+    pub pid: Arc<Mutex<u32>>,
+    tell: mpsc::UnboundedSender<Do>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Yard {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn claim_params(id: &str, extra: &Value) -> Value {
+    let mut p = json!({"session_id": id});
+    for (k, v) in extra.as_object().unwrap() {
+        p[k] = v.clone();
+    }
+    p
+}
+
+impl Yard {
+    pub async fn claim(cfg: &CoreConfig, id: &str, extra: Value) -> Result<Yard, (i64, String)> {
+        let mut client = Client::connect(&cfg.socket_path).await;
+        let r = client.call(1, "runs.claim", claim_params(id, &extra)).await;
+        if r.get("error").is_some() {
+            return Err(error(&r));
+        }
+        let first: Launch = serde_json::from_value(r["result"].clone()).unwrap();
+        // The launch to run again after a restart is claimed with the same client.
+        let mut again = extra;
+        again["take_over"] = json!(false);
+        let launches = Arc::new(Mutex::new(vec![first.clone()]));
+        let causes = Arc::new(Mutex::new(Vec::new()));
+        let pid = Arc::new(Mutex::new(0));
+        let (tell, told) = mpsc::unbounded_channel();
+        let task = tokio::spawn(serve(
+            client,
+            first,
+            again,
+            launches.clone(),
+            causes.clone(),
+            pid.clone(),
+            told,
+        ));
+        let yard = Yard {
+            launches,
+            causes,
+            pid,
+            tell,
+            task,
+        };
+        until("the CLI is reported", || *yard.pid.lock().unwrap() != 0).await;
+        Ok(yard)
+    }
+
+    pub fn launch(&self) -> Launch {
+        self.launches.lock().unwrap().last().unwrap().clone()
+    }
+
+    pub fn starts(&self) -> usize {
+        self.launches.lock().unwrap().len()
+    }
+
+    /// Waits for the start number `n` (1 is the first) and returns its launch.
+    pub async fn start_number(&self, n: usize) -> Launch {
+        until("another start in the same terminal", || self.starts() >= n).await;
+        self.launches.lock().unwrap()[n - 1].clone()
+    }
+
+    pub fn close_terminal(&self) {
+        let _ = self.tell.send(Do::CloseTerminal);
+    }
+
+    pub fn ignore_core(&self) {
+        let _ = self.tell.send(Do::Ignore);
+    }
+
+    pub async fn vanish(&self) -> Cli {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = self.tell.send(Do::Vanish(tx));
+        rx.await.unwrap()
+    }
+
+    pub async fn ended(&self) -> String {
+        until("the run is over", || self.task.is_finished()).await;
+        self.causes
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+/// A call that keeps what Core pushes meanwhile (`stop`, `restart`, events).
+async fn call_keeping(
+    client: &mut Client,
+    held: &mut VecDeque<Value>,
+    method: &str,
+    params: Value,
+) -> Value {
+    client.send(7, method, params).await;
+    loop {
+        let line = client.recv_forever().await.unwrap_or(json!({"id": 7}));
+        if line.get("id") == Some(&json!(7)) {
+            return line;
+        }
+        held.push_back(line);
+    }
+}
+
+async fn next_line(client: &mut Client, held: &mut VecDeque<Value>) -> Option<Value> {
+    match held.pop_front() {
+        Some(line) => Some(line),
+        None => client.recv_forever().await,
+    }
+}
+
+async fn serve(
+    mut client: Client,
+    mut launch: Launch,
+    claim: Value,
+    launches: Arc<Mutex<Vec<Launch>>>,
+    causes: Arc<Mutex<Vec<String>>>,
+    pid: Arc<Mutex<u32>>,
+    mut told: mpsc::UnboundedReceiver<Do>,
+) {
+    let session = launch.env["SWITCHYARD_SESSION_ID"].clone();
+    let mut deaf = false;
+    let mut held = VecDeque::new();
+    loop {
+        let ready = Path::new(&launch.cwd).join(".switchyard/ready");
+        let _ = std::fs::remove_file(&ready);
+        let mut cli = Cli::start(&launch);
+        let cli_pid = cli.pid();
+        // Its conversation is on disk then, as it is long before anyone can close a real one.
+        while !ready.exists() && cli.is_running() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let started = json!({"run_id": launch.run_id, "pid": cli_pid, "pgid": cli_pid,
+                             "process_start_time": start_time(cli_pid)});
+        let r = call_keeping(&mut client, &mut held, "runs.started", started).await;
+        assert!(r.get("error").is_none(), "{r}");
+        *pid.lock().unwrap() = cli_pid;
+        let mut look = tokio::time::interval(Duration::from_millis(30));
+        let mut code = None;
+        let cause = loop {
+            tokio::select! {
+                line = next_line(&mut client, &mut held) => match line {
+                    Some(l) if l["method"] == "stop" && !deaf => break "stopped",
+                    Some(l) if l["method"] == "restart" && !deaf => break "restart",
+                    Some(_) => {}
+                    // Core is gone: the CLI goes on. (Adoption is tested by hand.)
+                    None => std::future::pending().await,
+                },
+                order = told.recv() => match order {
+                    Some(Do::CloseTerminal) => break "terminal_closed",
+                    Some(Do::Vanish(back)) => { let _ = back.send(cli); return; }
+                    Some(Do::Ignore) => deaf = true,
+                    None => return,
+                },
+                _ = look.tick() => {
+                    if let Some(status) = cli.0.try_wait().unwrap() {
+                        code = status.code();
+                        break "exited";
+                    }
+                }
+            }
+        };
+        cli.end();
+        causes.lock().unwrap().push(cause.into());
+        let mut report = json!({"session_id": session, "run_id": launch.run_id, "cause": cause});
+        if let Some(code) = code {
+            report["exit_code"] = json!(code);
+        }
+        call_keeping(&mut client, &mut held, "runs.exited", report).await;
+        if cause != "restart" {
+            return;
+        }
+        let params = claim_params(&session, &claim);
+        let r = call_keeping(&mut client, &mut held, "runs.claim", params).await;
+        launch = serde_json::from_value(r["result"].clone())
+            .unwrap_or_else(|_| panic!("the restarted launch was not there: {r}"));
+        launches.lock().unwrap().push(launch.clone());
+    }
+}
+
+/// An app that hosts terminals: it opens one whenever Core asks for it.
+pub struct App {
+    cfg: CoreConfig,
+    name: String,
+    pub wanted: Arc<Mutex<Vec<String>>>,
+    pub yards: Arc<Mutex<Vec<(String, Yard)>>>,
+    tell: mpsc::UnboundedSender<(String, Value)>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl App {
+    pub async fn open(cfg: &CoreConfig, name: &str, on_screen: Option<&str>) -> App {
+        let mut client = Client::connect(&cfg.socket_path).await;
+        client.call(1, "events.subscribe", Value::Null).await;
+        let mut p = json!({"client_id": name});
+        if let Some(s) = on_screen {
+            p["on_screen"] = json!(s);
+        }
+        let mut held = VecDeque::new();
+        let r = call_keeping(&mut client, &mut held, "terminals.register", p).await;
+        assert!(r.get("error").is_none(), "{r}");
+        let wanted = Arc::new(Mutex::new(Vec::new()));
+        let yards = Arc::new(Mutex::new(Vec::new()));
+        let (tell, mut told) = mpsc::unbounded_channel::<(String, Value)>();
+        let task = tokio::spawn({
+            let (cfg, name, wanted, yards) =
+                (cfg.clone(), name.to_string(), wanted.clone(), yards.clone());
+            async move {
+                loop {
+                    tokio::select! {
+                        line = next_line(&mut client, &mut held) => {
+                            let Some(line) = line else { return };
+                            if line["params"]["type"] != "terminal_wanted" { continue }
+                            let id = line["params"]["data"]["session_id"].as_str().unwrap().to_string();
+                            wanted.lock().unwrap().push(id.clone());
+                            let (cfg, name, yards) = (cfg.clone(), name.clone(), yards.clone());
+                            tokio::spawn(async move {
+                                if let Ok(y) = Yard::claim(&cfg, &id, json!({"client_id": name})).await {
+                                    yards.lock().unwrap().push((id, y));
+                                }
+                            });
+                        }
+                        order = told.recv() => {
+                            let Some((method, params)) = order else { return };
+                            client.send(9, &method, params).await;
+                        }
+                    }
+                }
+            }
+        });
+        App {
+            cfg: cfg.clone(),
+            name: name.to_string(),
+            wanted,
+            yards,
+            tell,
+            task,
+        }
+    }
+
+    pub fn show(&self, id: &str) {
+        let _ = self.tell.send((
+            "terminals.register".into(),
+            json!({"client_id": self.name, "on_screen": id}),
+        ));
+    }
+
+    /// Like quitting the app: asks Core to stop every agent, on the app's own connection.
+    pub fn quit(&self) {
+        let _ = self
+            .tell
+            .send(("runs.stop_all".into(), json!({"reason": "app_quit"})));
+    }
+
+    pub fn wanted(&self) -> Vec<String> {
+        self.wanted.lock().unwrap().clone()
+    }
+
+    pub async fn hosts(&self, id: &str) {
+        until("the app hosts the agent", || {
+            self.yards.lock().unwrap().iter().any(|(s, _)| s == id)
+        })
+        .await;
+    }
+
+    /// The newest terminal of a session.
+    pub fn with_yard<T>(&self, id: &str, f: impl FnOnce(&Yard) -> T) -> T {
+        let yards = self.yards.lock().unwrap();
+        f(&yards.iter().rev().find(|(s, _)| s == id).unwrap().1)
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.task.abort();
+        self.yards.lock().unwrap().clear();
+    }
+}

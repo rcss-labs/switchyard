@@ -12,6 +12,7 @@ mod inbox;
 mod machine;
 mod monitor;
 mod nethosts;
+mod procs;
 mod programs;
 pub(crate) mod runs;
 mod sessions;
@@ -120,6 +121,7 @@ pub struct Engine {
     pub(crate) watching: Mutex<std::collections::HashSet<String>>,
     /// Hosts a session may not call because a spent once-host is being closed before its turn.
     pub(crate) refusing: Mutex<std::collections::HashMap<String, Vec<String>>>,
+    pub(crate) runs: runs::RunTable,
     pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
     pub(crate) resume_notes: Mutex<HashMap<String, String>>,
     pub(crate) scrollback_saved: Mutex<HashMap<String, std::time::Instant>>,
@@ -169,6 +171,7 @@ impl Engine {
             replacing: Mutex::new(Default::default()),
             watching: Mutex::new(Default::default()),
             refusing: Mutex::new(Default::default()),
+            runs: runs::RunTable::new(),
             resume_log: Mutex::new(HashMap::new()),
             resume_notes: Mutex::new(HashMap::new()),
             scrollback_saved: Mutex::new(HashMap::new()),
@@ -253,6 +256,9 @@ impl Engine {
         }
         self.recover().await;
         let mut tasks = self.tasks.lock().unwrap();
+        if self.direct() {
+            tasks.push(tokio::spawn(runs::runs_loop(self.clone())));
+        }
         tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
         tasks.push(tokio::spawn(usage::usage_loop(self.clone())));
         tasks.push(tokio::spawn(machine::machine_loop(self.clone())));
@@ -360,11 +366,12 @@ impl Engine {
     /// Workspace operations for the host a session runs on.
     pub(crate) fn workspace(&self, host: &str) -> Result<Workspace, RpcError> {
         if host == switchyard_proto::LOCAL_HOST {
-            let tmux_binary = self
-                .cfg
-                .tmux_binary
-                .clone()
-                .ok_or_else(|| internal("tmux was not found beside Core or on PATH"))?;
+            let tmux_binary = match self.cfg.tmux_binary.clone() {
+                Some(binary) => binary,
+                // never run: nothing asks for tmux then
+                None if self.direct() => PathBuf::from("/nonexistent/tmux"),
+                None => return Err(internal("tmux was not found beside Core or on PATH")),
+            };
             let tmux = self.local_tmux(&tmux_binary)?;
             let backend = LocalBackend::new(tmux, self.cfg.home.clone())
                 .with_programs(self.cfg.programs.clone())
@@ -392,6 +399,26 @@ impl Engine {
 
 #[async_trait]
 impl Api for Engine {
+    fn capabilities(&self) -> Vec<String> {
+        self.direct()
+            .then(|| switchyard_proto::CAPABILITY_DIRECT_TERMINAL.to_string())
+            .into_iter()
+            .collect()
+    }
+
+    async fn connection_call(&self, conn: &crate::dispatch::Conn, call: Call) -> ApiResult {
+        if !self.direct() {
+            return Err(unknown_method(&call));
+        }
+        self.runs_call(conn, call).await
+    }
+
+    fn disconnected(&self, conn: &crate::dispatch::Conn, core_is_stopping: bool) {
+        if self.direct() {
+            self.connection_ended(conn, core_is_stopping);
+        }
+    }
+
     async fn call(&self, scope: &Scope, call: Call) -> ApiResult {
         // Remote links only ever reach hook and credential methods (enforced by the dispatcher).
         match call {
@@ -403,6 +430,20 @@ impl Api for Engine {
             Call::SessionsRequestPlanChanges(p) => {
                 self.sessions_request_plan_changes(&p.id, &p.note).await
             }
+            Call::SessionsContinue(p) if self.direct() => self.sessions_continue(&p.id).await,
+            // From a Runner's link: the dispatcher checked that the session is on that host.
+            Call::RunsExited(p) if self.direct() => self.runs_exited(p),
+            Call::RunsStarted(p) if self.direct() => match scope {
+                Scope::Host(host) => self.runs_started(None, p, Some(host.as_str())).await,
+                _ => Err(invalid("this call needs a connection")),
+            },
+            Call::SessionsContinue(_)
+            | Call::RunsClaim(_)
+            | Call::RunsStarted(_)
+            | Call::RunsExited(_)
+            | Call::RunsAdopt(_)
+            | Call::RunsStopAll(_)
+            | Call::TerminalsRegister(_) => Err(unknown_method(&call)),
             Call::SessionsRetry(p) => self.sessions_retry(p).await,
             Call::PoliciesKnownGaps(p) => {
                 let platform = match p.host.as_deref() {
@@ -508,6 +549,13 @@ impl Api for Engine {
     async fn shutdown(&self) {
         self.stop_background();
     }
+}
+
+fn unknown_method(call: &Call) -> RpcError {
+    rpc(
+        error_code::METHOD_NOT_FOUND,
+        format!("unknown method {}", call.method()),
+    )
 }
 
 pub(crate) fn empty() -> ApiResult {

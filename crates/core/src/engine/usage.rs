@@ -45,7 +45,7 @@ fn find_transcript(projects: &std::path::Path, session_id: &str) -> Option<PathB
         .find(|p| p.is_file())
 }
 
-fn collect_rollouts(dir: &std::path::Path, depth: u8, out: &mut Vec<PathBuf>) {
+pub(crate) fn collect_rollouts(dir: &std::path::Path, depth: u8, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };

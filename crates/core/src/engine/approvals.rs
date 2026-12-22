@@ -6,6 +6,19 @@ use std::time::Duration;
 use switchyard_proto::{Approval, ApprovalDecision, DecideApproval, SessionState};
 use switchyard_runner::ops::Answered;
 
+const GRANTED: &str = "The approval was granted. Retry the same call now.";
+
+/// Is this answer carried out by a restart (the host has to be opened in the agent's sandbox)? A
+/// hook that waits for it must then deny the call, or it would run without the host and again
+/// after the restart.
+#[allow(dead_code)] // asked by the waiting hook (task T4)
+pub(crate) fn answered_by_restart(approval: &Approval) -> bool {
+    approval
+        .decision
+        .is_some_and(|d| d != ApprovalDecision::Deny)
+        && !super::nethosts::approved_hosts(approval).is_empty()
+}
+
 impl Engine {
     pub(crate) fn approvals_list(&self, p: ApprovalsListParams) -> ApiResult {
         let mut approvals = self.store.list_approvals().map_err(store_err)?;
@@ -46,12 +59,16 @@ impl Engine {
         // with the old terminal, so it is never answered on screen.
         let opens_hosts = d.decision != ApprovalDecision::Deny
             && !super::nethosts::approved_hosts(&approval).is_empty();
-        let restart_flow = codex || opens_hosts;
+        // A directly run agent is answered by its own hook, which waits for the decision recorded
+        // below, except when the answer needs a restart.
+        let direct = self.direct();
+        let restart_flow = (codex && !direct) || opens_hosts;
 
         // Only the newest pending approval can be the prompt on screen. Older ones are stale
         // (the agent has moved on) and are only recorded.
         let newest = self.pending_for(&session.id).last().map(|a| a.id.clone());
-        let answer_on_screen = !restart_flow
+        let answer_on_screen = !direct
+            && !restart_flow
             && newest.as_deref() == Some(approval.id.as_str())
             && matches!(
                 session.state,
@@ -88,6 +105,10 @@ impl Engine {
         self.bus.publish(&Event::ApprovalDecided(decided.clone()));
         self.reset_state_if_idle(&session.id);
 
+        if direct {
+            self.after_direct_decision(&session, &approval, &d, opens_hosts);
+            return to_value(&decided);
+        }
         if restart_flow {
             // The restart and the retry nudge take a while; the owner's answer does not wait.
             if let Some(engine) = self.me.upgrade() {
@@ -118,6 +139,62 @@ impl Engine {
         to_value(&decided)
     }
 
+    /// What a decision about a directly run agent needs besides the answer of the waiting hook.
+    fn after_direct_decision(
+        &self,
+        session: &Session,
+        approval: &Approval,
+        d: &DecideApproval,
+        opens_hosts: bool,
+    ) {
+        // With the turn over no hook waits any longer: the agent was told to ask again later.
+        let nobody_waits = d.decision != ApprovalDecision::Deny && self.turn_is_over(&session.id);
+        if !opens_hosts && !nobody_waits {
+            return;
+        }
+        let (engine, session, approval, decision) =
+            (self.arc(), session.clone(), approval.clone(), d.decision);
+        tokio::spawn(async move {
+            if let Ok(ws) = engine.workspace(&session.host) {
+                engine
+                    .open_approved_hosts(&ws, &session, &approval, decision)
+                    .await;
+            }
+            if decision == ApprovalDecision::Once {
+                engine.arm(&session, &approval);
+            }
+            engine.restart_run(&session.id, Some(GRANTED.into())).await;
+        });
+    }
+
+    /// Lets the approved call pass once when it is made again.
+    fn arm(&self, session: &Session, approval: &Approval) {
+        // One entry per part: a compound command is retried as a whole.
+        let parts = std::iter::once((
+            approval.capability,
+            approval.detail.clone(),
+            approval.host.clone(),
+        ))
+        .chain(
+            approval
+                .also
+                .iter()
+                .map(|g| (g.capability, g.detail.clone(), g.host.clone())),
+        );
+        let mut armed = self.armed.lock().unwrap();
+        for (capability, detail, host) in parts {
+            armed.push(super::Armed {
+                session_id: session.id.clone(),
+                capability,
+                detail,
+                host,
+                expires: std::time::Instant::now() + self.cfg.once_retry_ttl,
+            });
+        }
+        drop(armed);
+        self.watch_once_hosts(session);
+    }
+
     /// Codex was denied with "wait and retry": arm the exact call so its retry passes (a `once`
     /// grant is used up by that one retry), then tell the agent to go ahead.
     async fn after_codex_decision(
@@ -140,32 +217,9 @@ impl Engine {
             )
         } else {
             if d.decision == Once {
-                // One entry per part: a compound command is retried as a whole.
-                let parts = std::iter::once((
-                    approval.capability,
-                    approval.detail.clone(),
-                    approval.host.clone(),
-                ))
-                .chain(
-                    approval
-                        .also
-                        .iter()
-                        .map(|g| (g.capability, g.detail.clone(), g.host.clone())),
-                );
-                let mut armed = self.armed.lock().unwrap();
-                for (capability, detail, host) in parts {
-                    armed.push(super::Armed {
-                        session_id: session.id.clone(),
-                        capability,
-                        detail,
-                        host,
-                        expires: std::time::Instant::now() + self.cfg.once_retry_ttl,
-                    });
-                }
-                drop(armed);
-                self.watch_once_hosts(session);
+                self.arm(session, approval);
             }
-            "The approval was granted. Retry the same call now.".to_string()
+            GRANTED.to_string()
         };
         let _ = self.type_into_agent(ws, session, &text).await;
     }
