@@ -145,6 +145,8 @@ struct Session {
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
+/// Core does not bring back an agent that nobody used for three days: the owner starts it.
+bool unusedForDays(const Session &session, const QDateTime &now);
 
 struct CapabilityRule {
     RuleMode mode = RuleMode::Ask;

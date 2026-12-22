@@ -178,7 +178,9 @@ void FakeDaemon::install()
         const QString onScreen = p.value("on_screen").toString();
         if (offerOnScreen && !onScreen.isEmpty() && sessions.contains(onScreen) && !offered.contains(onScreen)) {
             const auto st = sessions.value(onScreen).state;
-            if (st == SessionState::Running || st == SessionState::Planning || st == SessionState::WaitingOnMe) {
+            // An agent nobody used for days is not brought back for being looked at.
+            const bool asleep = unusedForDays(sessions.value(onScreen), QDateTime::currentDateTimeUtc());
+            if (!asleep && (st == SessionState::Running || st == SessionState::Planning || st == SessionState::WaitingOnMe)) {
                 offered.insert(onScreen);
                 QTimer::singleShot(0, this, [this, onScreen] { m_server.pushEvent({{"type", "terminal_wanted"}, {"data", QJsonObject{{"session_id", onScreen}}}}); });
             }

@@ -18,6 +18,8 @@ pub enum CallError {
     Protocol(String),
     /// Core answered with a JSON-RPC error.
     Rpc(RpcError),
+    /// The caller stopped waiting for the answer.
+    Stopped,
 }
 
 impl std::fmt::Display for CallError {
@@ -27,6 +29,7 @@ impl std::fmt::Display for CallError {
             CallError::Timeout => write!(f, "Core did not answer in time"),
             CallError::Protocol(e) => write!(f, "bad response from Core: {e}"),
             CallError::Rpc(e) => write!(f, "{} (code {})", e.message, e.code),
+            CallError::Stopped => write!(f, "stopped before Core answered"),
         }
     }
 }

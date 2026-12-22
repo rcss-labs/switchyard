@@ -537,7 +537,9 @@ fn serve_connection(
                 subscribers.lock().unwrap().push(clone);
             }
         }
-        if writeln!(writer, "{}", serde_json::to_string(&reply).unwrap()).is_err() {
+        // One write: an event pushed by another thread must not land inside the line.
+        let line = format!("{}\n", serde_json::to_string(&reply).unwrap());
+        if writer.write_all(line.as_bytes()).is_err() {
             break;
         }
         for event in events {

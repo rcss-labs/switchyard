@@ -1785,10 +1785,33 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return shown(s, "continueButton"); }, 3000));
         QCOMPARE(s.itemNamed("bannerMessage")->property("text").toString(), QString("This agent was stopped while it was working. A step may be half done."));
         QVERIFY(!s.itemNamed("bannerMessage")->property("truncated").toBool()); // wraps, is not cut off
+        QVERIFY(!shown(s, "startButton")); // Continue is the one thing to press
+        // Core brings it back in a terminal here, still waiting: the banner stays above the running terminal.
+        s.daemon.wantTerminal("s3");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 5000));
+        x.terminal = TerminalStatus::Live;
+        s.daemon.pushSession(x);
+        s.settle();
+        QVERIFY(shown(s, "continueButton"));
         s.shot("72-agent-interrupted-continue");
         QMetaObject::invokeMethod(s.itemNamed("continueButton"), "clicked");
         QVERIFY(QTest::qWaitFor([&] { return s.daemon.continueCalls.size() == 1; }, 3000));
         QVERIFY(QTest::qWaitFor([&] { return !shown(s, "continueButton"); }, 3000));
+    }
+
+    void anAgentUsedWithinThreeDaysIsNotCalledUnused()
+    {
+        Harness s;
+        s.daemon.offerOnScreen = false;
+        QVERIFY(s.waitConnected());
+        auto x = s.daemon.sessions.value("s3");
+        x.terminal = TerminalStatus::None;
+        x.createdAt = QDateTime::currentDateTimeUtc().addDays(-9);
+        x.lastEventAt = QDateTime::currentDateTimeUtc().addSecs(-72 * 3600 + 60); // on the third calendar day, but not 3 days
+        s.daemon.pushSession(x);
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "terminalIdle"); }, 3000));
+        QVERIFY2(!s.itemNamed("terminalIdle")->property("text").toString().startsWith("Not used"), qPrintable(s.itemNamed("terminalIdle")->property("text").toString()));
     }
 
     void anAgentNotUsedForDaysOffersStartAndTheAnswerNeededBannerNamesTheAgent()
@@ -1797,13 +1820,21 @@ private slots:
         QVERIFY(s.waitConnected());
         auto x = s.daemon.sessions.value("s3");
         x.terminal = TerminalStatus::None;
-        x.lastEventAt = QDateTime::currentDateTimeUtc().addDays(-3);
+        x.createdAt = QDateTime::currentDateTimeUtc().addDays(-9);
+        x.lastEventAt = QDateTime::currentDateTimeUtc().addDays(-5);
         s.daemon.pushSession(x);
         s.controller.openAgent("s3", "terminal");
         QVERIFY(QTest::qWaitFor([&] { return shown(s, "terminalIdle") && s.itemNamed("terminalIdle")->property("text").toString().startsWith("Not used"); }, 3000));
         QCOMPARE(s.itemNamed("terminalIdle")->property("text").toString(), QString("Not used for 3 days."));
         QVERIFY(shown(s, "startButton"));
         s.shot("74-terminal-not-used-for-3-days");
+        s.settle(600);
+        QVERIFY2(!s.window->terminalHost()->hasTerminal("s3"), "selecting it started it");
+        QCOMPARE(s.server.countOf("sessions.attach_command"), 0);
+        QMetaObject::invokeMethod(s.itemNamed("startButton"), "clicked");
+        QVERIFY2(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 5000), "Start did not start it");
+        QVERIFY(!hostArgv(s, "s3").contains("--take-over"));
+        QVERIFY(!shown(s, "startButton"));
         x.terminal = TerminalStatus::Live;
         x.state = SessionState::WaitingOnMe;
         x.waitingReason = WaitingReason::Terminal;

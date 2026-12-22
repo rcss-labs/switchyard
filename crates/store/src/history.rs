@@ -164,7 +164,7 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sessions: Vec<Session> =
-            list_docs(&tx, "SELECT data FROM sessions ORDER BY created_at, id", [])?;
+            list_docs(&tx, "sessions", "id", "ORDER BY created_at, id", [])?;
         for session in sessions {
             let known: bool = tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM session_history WHERE session_id = ?1)",
