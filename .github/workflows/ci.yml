@@ -135,8 +135,13 @@ jobs:
       - name: Build and test in container
         run: docker buildx build --output type=cacheonly --file apps/gnome/Dockerfile.build --target verify .
 
+  terminal:
+    name: Mac terminal
+    uses: ./.github/workflows/terminal.yml
+
   update:
     name: ${{ matrix.name }}
+    needs: terminal
     runs-on: ${{ matrix.os != 'mac' && matrix.os || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-26-intel' }}
     timeout-minutes: 45
     strategy:
@@ -186,6 +191,19 @@ jobs:
         if: steps.tmux.outputs.cache-hit == 'true'
         run: touch target/macos-tmux/tmux
 
+      # The cache only finds what was kept with the same compression, and GitHub's Macs have zstd.
+      - name: Install zstd (macOS)
+        if: runner.os == 'macOS'
+        run: command -v zstd || brew install --quiet zstd
+
+      - name: Get the terminal library
+        if: runner.os == 'macOS'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/macos/.ghostty
+          key: ghostty-${{ hashFiles('apps/macos/scripts/build-ghostty.sh', 'apps/macos/scripts/ghostty/*.patch') }}
+          fail-on-cache-miss: true
+
       # Saved below, by main only: the upload takes longer than the build, and pull requests start
       # from main's anyway.
       - name: Cache the Mac app's build
@@ -194,7 +212,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/macos/.build
-          key: swift-${{ runner.arch }}-${{ hashFiles('apps/macos/Package.*', 'apps/macos/**/*.swift') }}
+          key: swift-${{ runner.arch }}-${{ hashFiles('apps/macos/Package.*', 'apps/macos/scripts/build-ghostty.sh', 'apps/macos/scripts/ghostty/*.patch', 'apps/macos/**/*.swift') }}
           restore-keys: swift-${{ runner.arch }}-
 
       - name: Build and test the Mac app
