@@ -114,6 +114,9 @@ pub enum Op {
         path: String,
         graduate_root: String,
         name: String,
+        /// `name` is the folder as the owner typed it, not a title to make one from.
+        #[serde(default)]
+        exact: bool,
     },
     /// Against the repository recorded for the session, when there is one.
     Diff {
@@ -419,10 +422,18 @@ impl LocalBackend {
                 path,
                 graduate_root,
                 name,
-            } => json!(
-                git::graduate(&p(&scratch_root), &p(&path), &p(&graduate_root), &name)?
-                    .to_string_lossy()
-            ),
+                exact,
+            } => {
+                let graduate = if exact {
+                    git::graduate_as
+                } else {
+                    git::graduate
+                };
+                json!(
+                    graduate(&p(&scratch_root), &p(&path), &p(&graduate_root), &name)?
+                        .to_string_lossy()
+                )
+            }
             Op::Diff {
                 session_id,
                 path,
@@ -740,12 +751,14 @@ impl Workspace {
         path: &str,
         graduate_root: &str,
         name: &str,
+        exact: bool,
     ) -> OpResult<String> {
         self.typed(Op::Graduate {
             scratch_root: scratch_root.into(),
             path: path.into(),
             graduate_root: graduate_root.into(),
             name: name.into(),
+            exact,
         })
         .await
     }

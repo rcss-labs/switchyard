@@ -672,11 +672,27 @@ pub fn graduate(
     graduate_root: &Path,
     name: &str,
 ) -> Result<PathBuf> {
-    let source = scratch_dir_checked(scratch_root, scratch_path)?;
     let slug = slugify(name);
     if slug.is_empty() {
         return Err(invalid("name", "no usable characters"));
     }
+    graduate_as(scratch_root, scratch_path, graduate_root, &slug)
+}
+
+/// The same, to the folder `<graduate_root>/<folder>` with exactly that name.
+pub fn graduate_as(
+    scratch_root: &Path,
+    scratch_path: &Path,
+    graduate_root: &Path,
+    folder: &str,
+) -> Result<PathBuf> {
+    if folder.is_empty()
+        || matches!(folder, "." | "..")
+        || folder.chars().any(|c| c == '/' || c.is_control())
+    {
+        return Err(invalid("name", "not a folder name"));
+    }
+    let source = scratch_dir_checked(scratch_root, scratch_path)?;
     fs::create_dir_all(graduate_root)?;
     let graduate_root = fs::canonicalize(graduate_root)?;
     let scratch_root = fs::canonicalize(scratch_root)?;
@@ -687,7 +703,7 @@ pub fn graduate(
             "graduate root is inside the scratch root".into(),
         ));
     }
-    let destination = graduate_root.join(slug);
+    let destination = graduate_root.join(folder);
     if fs::symlink_metadata(&destination).is_ok() {
         return Err(WorkspaceError::DestinationExists(destination));
     }

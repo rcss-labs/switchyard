@@ -300,7 +300,7 @@ impl UsageReport {
             }
             let slot = per_session.entry(entry.session_id.as_str()).or_default();
             slot.0.add(&entry.usage);
-            if let Some(model) = &entry.model {
+            if let Some(model) = known_model(&entry.model) {
                 let label = model_label(model);
                 if !slot.1.contains(&label) {
                     slot.1.push(label);
@@ -322,9 +322,7 @@ impl UsageReport {
                     Some(s) if s.agent.is_some() => SCRATCH.to_string(),
                     _ => DELETED_AGENTS.to_string(),
                 },
-                model: entry
-                    .model
-                    .as_deref()
+                model: known_model(&entry.model)
                     .map(model_label)
                     .unwrap_or_else(|| MODEL_NOT_RECORDED.to_string()),
                 totals: one,
@@ -579,6 +577,13 @@ pub fn last_days(history: &UsageHistory, days: u32) -> UsageHistory {
         entries,
         sessions,
     }
+}
+
+/// The model of an entry; Core calls it "<unknown>" when the agent's own record does not name it.
+pub fn known_model(model: &Option<String>) -> Option<&str> {
+    model
+        .as_deref()
+        .filter(|m| !m.is_empty() && *m != "<unknown>")
 }
 
 /// "claude-opus-5-5" reads "Opus 5.5" and "gpt-5-codex" reads "GPT-5 Codex"; a date in the id ("-20250514") is

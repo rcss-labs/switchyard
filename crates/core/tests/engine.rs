@@ -1099,17 +1099,18 @@ async fn scratch_sessions_can_be_discarded_and_graduated() {
         .ok(
             81,
             "sessions.graduate",
-            json!({"id": b["id"], "destination": dest}),
+            // The folder the owner sees in the dialog is the folder it becomes, spelled as typed.
+            json!({"id": b["id"], "destination": dest.join("My Idea")}),
         )
         .await;
     assert!(
         graduated["graduated_to"]
             .as_str()
             .unwrap()
-            .ends_with("projects/idea-one"),
+            .ends_with("projects/My Idea"),
         "{graduated}"
     );
-    assert!(dest.join("idea-one/code.txt").exists());
+    assert!(dest.join("My Idea/code.txt").exists());
     assert!(!Path::new(b["path"].as_str().unwrap()).exists());
     assert_eq!(
         rig.err(82, "sessions.discard", json!({"id": b["id"]}))

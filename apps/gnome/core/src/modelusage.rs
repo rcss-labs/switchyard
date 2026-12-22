@@ -3,7 +3,7 @@
 //! No GTK and no I/O.
 
 use crate::api_types::{UsageHistory, UsageSession, DELETED_AGENT};
-use crate::usage::{model_label, Metric, NOT_AVAILABLE};
+use crate::usage::{known_model, model_label, Metric, NOT_AVAILABLE};
 use chrono::{Duration, NaiveDate};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -312,11 +312,7 @@ impl ModelReport {
 
 /// The name of the model an entry belongs to; an entry without a model is "Not available".
 fn label_of(entry: &UsageEntry) -> String {
-    entry
-        .model
-        .as_deref()
-        .filter(|m| !m.is_empty())
-        .map_or_else(|| NOT_AVAILABLE.to_string(), model_label)
+    known_model(&entry.model).map_or_else(|| NOT_AVAILABLE.to_string(), model_label)
 }
 
 /// What the chart of the Usage page is split by.
@@ -617,7 +613,7 @@ mod tests {
             &history_of(vec![
                 entry(Some("claude-opus-5-5"), &[], 2.0),
                 entry(Some("gpt-9-codex"), &["gpt-9-codex"], 0.0),
-                entry(None, &["<unknown>"], 0.0),
+                entry(Some("<unknown>"), &["<unknown>"], 0.0),
             ]),
             1,
         );

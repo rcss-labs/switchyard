@@ -383,7 +383,6 @@ calls! {
 pub const OPEN_TO_AGENTS: &[&str] = &[
     "agents.programs",
     "connectors.list",
-    "events.subscribe",
     "extensions.available",
     "extensions.get",
     "extensions.list",

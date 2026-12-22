@@ -2413,7 +2413,6 @@ async fn an_agent_cannot_speak_for_another_one_on_its_socket() {
 const AGENTS_MAY_READ: &[&str] = &[
     "agents.programs",
     "connectors.list",
-    "events.subscribe",
     "extensions.available",
     "extensions.get",
     "extensions.list",

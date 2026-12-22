@@ -55,9 +55,12 @@ QString formatPercent(std::optional<double> percent)
     return QString::number(qRound(*percent)) + QLatin1String("%");
 }
 
+// Core calls the model "<unknown>" when the agent's own record does not name it.
+static bool hasModel(const QString &id) { return !id.isEmpty() && id != QLatin1String("<unknown>"); }
+
 QString modelLabel(const QString &id)
 {
-    if (id.isEmpty()) return notAvailable();
+    if (!hasModel(id)) return notAvailable();
     const auto isDate = [](const QString &p) { return p.size() == 8 && std::all_of(p.begin(), p.end(), [](QChar c) { return c.isDigit(); }); };
     const auto isNumber = [](const QString &p) { return !p.isEmpty() && std::all_of(p.begin(), p.end(), [](QChar c) { return c.isDigit(); }); };
     const auto words = [&](const QStringList &parts) {
@@ -189,7 +192,7 @@ UsageReport buildUsageReport(const UsageHistory &history, UsageMetric metric)
             if (priced) row.cost = row.cost.value_or(0) + cost;
             row.tokens = row.tokens.value_or(0) + tokens;
             const QString label = modelLabel(e.model);
-            if (!e.model.isEmpty() && !models[e.sessionId].contains(label)) models[e.sessionId] << label;
+            if (hasModel(e.model) && !models[e.sessionId].contains(label)) models[e.sessionId] << label;
         }
     }
     for (auto it = models.cbegin(); it != models.cend(); ++it) rows[it.key()].models = it.value().join(QLatin1String(", "));
@@ -291,7 +294,7 @@ ModelReport buildModelReport(const UsageHistory &history, const QList<UsageEntry
         for (QDate d = history.from; d <= history.to; d = d.addDays(1)) allDays << d;
 
     // An entry that names no model is listed as "Not available", so the rows add up to the total.
-    const auto key = [](const QString &model) { return model.isEmpty() ? notAvailable() : modelLabel(model); };
+    const auto key = [](const QString &model) { return modelLabel(model); };
     const auto tokensOf = [](const TokenUsage &u) { return u.inputTokens + u.outputTokens; };
     // The cost of some entries: only the ones that have a price count, and none of them means no figure.
     const auto costOf = [](const QList<const UsageEntry *> &entries) {

@@ -83,7 +83,7 @@ void TerminalBridge::attach(const QString &id, bool takeOver)
     if (m_attaching.contains(id)) return;
     m_attaching.insert(id);
     m_error.clear();
-    Q_EMIT statusChanged();
+    sync(); // also remembers that the error is gone, so that the same error is told again
     m_controller->callRpc(QStringLiteral("sessions.attach_command"), {{"id", id}}, [this, id, takeOver](const sy::RpcResult &r) {
         m_attaching.remove(id);
         if (!r.ok) {

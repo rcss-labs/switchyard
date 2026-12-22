@@ -208,7 +208,10 @@ impl Engine {
         let mut asked = self.asked.lock().unwrap();
         let done = decide()?;
         if let Some(a) = asked.0.get_mut(approval_id) {
-            a.answered = Some(Instant::now());
+            // A hook that waits takes the answer itself; only without one is it kept for the next.
+            if !a.claimed {
+                a.answered = Some(Instant::now());
+            }
             if ticket {
                 a.ticket = Some(Instant::now() + self.cfg.once_retry_ttl);
             }

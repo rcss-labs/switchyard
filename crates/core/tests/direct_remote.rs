@@ -997,21 +997,21 @@ async fn a_scratch_agent_on_a_host_becomes_a_project_there() {
     );
     std::fs::write(old.join("code.txt"), "x").unwrap();
     // Another folder of that name is already there.
-    std::fs::create_dir_all(host.home.join("projects/idea-one")).unwrap();
-    let ask = json!({"id": id, "destination": "~/projects"});
+    std::fs::create_dir_all(host.home.join("projects/My Idea")).unwrap();
+    let ask = json!({"id": id, "destination": "~/projects/My Idea"});
     let r = rig.client.call(2, "sessions.graduate", ask.clone()).await;
     assert!(r.get("error").is_some(), "{r}");
     assert!(old.join("code.txt").exists());
-    std::fs::remove_dir_all(host.home.join("projects/idea-one")).unwrap();
+    std::fs::remove_dir_all(host.home.join("projects/My Idea")).unwrap();
 
     let moved = rig.ok("sessions.graduate", ask).await;
     let shown = moved["graduated_to"].as_str().unwrap();
-    assert!(shown.ends_with("projects/idea-one"), "{moved}");
+    assert!(shown.ends_with("projects/My Idea"), "{moved}");
     assert!(
         !shown.starts_with(rig.cfg.home.to_str().unwrap()),
         "{moved}"
     );
-    assert!(host.home.join("projects/idea-one/code.txt").exists());
+    assert!(host.home.join("projects/My Idea/code.txt").exists());
     assert!(!old.exists());
     assert_eq!(moved["workspace_kind"], "folder", "{moved}");
     let again = rig

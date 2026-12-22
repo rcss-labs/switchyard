@@ -187,6 +187,7 @@ private slots:
         QCOMPARE(modelLabel("claude-sonnet-4-6"), QString("Sonnet 4.6"));
         QCOMPARE(modelLabel("gpt-5-codex"), QString("GPT-5 Codex"));
         QCOMPARE(modelLabel(""), notAvailable());
+        QCOMPARE(modelLabel("<unknown>"), notAvailable()); // what Core records when the model is not named
     }
 
     // ---- usage -------------------------------------------------------------------------------------

@@ -1186,14 +1186,29 @@ impl Engine {
         let settings = self.settings();
         let home = ws.home().await.map_err(|e| internal(e.0))?;
         let scratch_root = self.scratch_root(&ws).await?;
-        let dest_root = destination.unwrap_or(settings.graduate_root.clone());
-        let dest_root = expand_tilde(&dest_root, Path::new(&home))
-            .to_string_lossy()
-            .into_owned();
+        // A destination is the folder itself, as the apps show it; without one the folder gets
+        // its name from the session and goes into the graduate root.
+        let exact = destination.is_some();
+        let wanted = destination.unwrap_or(settings.graduate_root.clone());
+        let wanted = expand_tilde(&wanted, Path::new(&home));
+        let (dest_root, name) = if exact {
+            let name = wanted.file_name().and_then(|n| n.to_str());
+            match (wanted.is_absolute(), wanted.parent(), name) {
+                (true, Some(parent), Some(name)) => (parent.to_path_buf(), name.to_string()),
+                _ => {
+                    return Err(invalid(
+                        "the destination must be the full path of a new folder",
+                    ))
+                }
+            }
+        } else {
+            (wanted, session.name.clone())
+        };
+        let dest_root = dest_root.to_string_lossy().into_owned();
         // The folder moves and git is run in it: no agent process may still be active there.
         self.stop_agent(&session).await?;
         let new_path = ws
-            .graduate(&scratch_root, &session.path, &dest_root, &session.name)
+            .graduate(&scratch_root, &session.path, &dest_root, &name, exact)
             .await
             .map_err(|e| internal(e.0))?;
         let moved = self.update_session(id, |s| {

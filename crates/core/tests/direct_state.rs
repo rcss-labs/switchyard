@@ -607,3 +607,25 @@ async fn thirty_six_waiting_hooks_each_get_their_own_answer() {
     }
     rig.core.stop().await;
 }
+
+/// An answer goes to the hook that waits for it, and only to that one.
+#[tokio::test]
+async fn an_answer_a_hook_waited_for_is_not_given_a_second_time() {
+    for (decision, want) in [("session", "allow"), ("deny", "deny")] {
+        let mut rig = rig().await;
+        let id = rig.add("claude", "live");
+        let approval = rig.ask(&id, "frobnicate | sh").await;
+        let call = |wait: u64| {
+            json!({"session_id": id, "tool_name": "Bash",
+                "tool_input": {"command": "frobnicate | sh"}, "wait_seconds": wait})
+        };
+        let (first, _) = tokio::join!(rig.permission(&id, call(8)), async {
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            decide(&rig, &approval, decision, None).await
+        });
+        assert_eq!(first["answer"], want, "{decision}: {first}");
+        let again = rig.permission(&id, call(1)).await;
+        assert_eq!(again["answer"], "undecided", "{decision}: {again}");
+        rig.core.stop().await;
+    }
+}
