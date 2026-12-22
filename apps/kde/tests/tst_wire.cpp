@@ -91,6 +91,19 @@ private slots:
         QCOMPARE(d.toJson().value("admin_token").toString(), QString("tok"));
     }
 
+    void aSaveKeepsSettingsTheAppDoesNotKnow()
+    {
+        // Core fills a missing field with its default, so a field dropped here would be reset on the next save:
+        // sandbox_agents (default true) would turn on again for an owner who turned it off.
+        const auto s = Settings::fromJson(obj(R"({"sandbox_agents":false,"claude_path":"~/.local/bin/claude","from_the_future":{"a":1}})"));
+        const auto out = s.toJson();
+        QCOMPARE(out.value("sandbox_agents"), QJsonValue(false));
+        QCOMPARE(out.value("claude_path").toString(), QString("~/.local/bin/claude"));
+        QCOMPARE(out.value("from_the_future").toObject().value("a").toInt(), 1);
+        QCOMPARE(out.value("codex_path").toString(), QString());
+        QCOMPARE(out.value("sandbox_agents"), Settings::fromJson(out).toJson().value("sandbox_agents"));
+    }
+
     void settingsFillDefaultsLikeSerde()
     {
         const auto s = Settings::fromJson(obj(R"({"poll_interval_seconds":60})"));

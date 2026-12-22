@@ -91,6 +91,7 @@ Item {
                 visible: view.connected && view.agentSelected
                 agent: app.selectedAgent
                 onLinkRequested: linkDialog.open()
+                onOpenSettings: (name) => view.openSettings(name)
             }
         }
     }

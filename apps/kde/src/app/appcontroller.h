@@ -57,6 +57,10 @@ class AppController : public QObject {
     Q_PROPERTY(QVariantList extensions READ extensions NOTIFY extensionsChanged)
     Q_PROPERTY(QVariantList marketplaces READ marketplaces NOTIFY extensionsChanged)
     Q_PROPERTY(bool extensionsSupported READ extensionsSupported NOTIFY extensionsChanged)
+    // Where `claude` and `codex` are (agents.programs): [{agent, source, path, problem}]. State: idle, loading, ready,
+    // unsupported (an older Core without the method: show no status line) or error.
+    Q_PROPERTY(QVariantList programs READ programs NOTIFY programsChanged)
+    Q_PROPERTY(QString programsState READ programsState NOTIFY programsChanged)
     // Updates (docs/api.md "Updates"). All of this stays hidden when Core has no updates.* methods.
     Q_PROPERTY(bool updateSupported READ updateSupported NOTIFY updateChanged)
     Q_PROPERTY(QVariantMap updateInfo READ updateInfo NOTIFY updateChanged)
@@ -90,6 +94,8 @@ public:
     QVariantList extensions() const { return m_extensions; }
     QVariantList marketplaces() const { return m_marketplaces; }
     bool extensionsSupported() const { return m_extensionsSupported; }
+    QVariantList programs() const { return m_programs; }
+    QString programsState() const { return m_programsState; }
 
     bool updateSupported() const { return m_updateSupported; }
     QVariantMap updateInfo() const;
@@ -171,6 +177,7 @@ public:
     /// "Restart Switchyard" after Core was updated.
     Q_INVOKABLE void restartSwitchyard();
     Q_INVOKABLE void refreshExtensions();
+    Q_INVOKABLE void refreshPrograms();
     Q_INVOKABLE QString tabFor(const QString &agentId) const;
     Q_INVOKABLE void setTab(const QString &agentId, const QString &tab);
     /// Opens http, https and mailto links only. Anything else from third-party text is refused.
@@ -198,6 +205,7 @@ Q_SIGNALS:
     void viewChanged();
     void extensionsChanged();
     void updateChanged();
+    void programsChanged();
     /// The app should start the installed executable again and quit (Core is newer). Emitted once per version.
     void relaunchRequested(const QString &version);
     /// A native notification should be shown. `approvalId` is set for approval requests.
@@ -248,6 +256,8 @@ private:
     QVariantMap m_inboxFilterState, m_skillFilters;
     QVariantList m_extensions, m_marketplaces;
     bool m_extensionsSupported = true;
+    QVariantList m_programs;
+    QString m_programsState = QStringLiteral("idle");
     QMap<QString, QString> m_tabs; // used when no ViewState is set
     AdminAuthenticator *m_authenticator = nullptr;
     QString m_adminToken;
