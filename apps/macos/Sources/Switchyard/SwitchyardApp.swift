@@ -40,7 +40,7 @@ final class AppModel {
         store.startTerminal = { [terminals] id in terminals.start(id) }
         terminals.onEnded = { [store] id in store.terminalEnded(id) }
         terminals.onLiveChange = { count in LiveRuns.set(count > 0) }
-        store.relaunchHandler = { AppRelauncher.relaunch() }
+        store.relaunchHandler = { [unowned self] in AppRelauncher.relaunch(self) }
         store.start()
     }
 }
@@ -83,49 +83,6 @@ extension ThemePreference {
     }
 }
 
-/// The one question asked before the app goes away (Cmd+Q, the menu bar's Quit, a restart for an update,
-/// logging out) while a global file has edits that are not saved. Closing the window does not quit the app
-/// and keeps the edits in memory, so it needs no question.
-@MainActor
-enum UnsavedEdits {
-    /// The name of the file with unsaved edits, if any. Set when the window appears.
-    static var fileName: (() -> String?)?
-    /// The owner already agreed to lose the edits for the restart in progress, so quitting does not ask again.
-    static var discardAgreed = false
-
-    /// True when the app may go away now: nothing is unsaved, or the owner chose to discard.
-    static func mayQuit(verb: String, gerund: String) -> Bool {
-        if discardAgreed { return true }
-        guard let name = fileName?() else { return true }
-        let alert = NSAlert()
-        alert.messageText = "\(verb) with unsaved changes?"
-        alert.informativeText = "\(name) has edits that are not saved. \(gerund) now loses them."
-        alert.addButton(withTitle: "Keep Editing")
-        alert.addButton(withTitle: "\(verb) and Discard")
-        return alert.runModal() == .alertSecondButtonReturn
-    }
-}
-
-/// Starts a second instance of this app bundle and quits the running one. The new instance restores
-/// the open tabs; agents keep running in Core. Does nothing when not running from a .app bundle.
-@MainActor
-enum AppRelauncher {
-    static func relaunch() {
-        let url = Bundle.main.bundleURL
-        guard url.pathExtension == "app" else { return }
-        // Asked before the new instance starts, so keeping the edits does not leave two copies running.
-        guard UnsavedEdits.mayQuit(verb: "Restart", gerund: "Restarting") else { return }
-        UnsavedEdits.discardAgreed = true
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, _ in
-            // Quit only once the new instance exists, so a failed start leaves the app running.
-            guard app != nil else { DispatchQueue.main.async { UnsavedEdits.discardAgreed = false }; return }
-            DispatchQueue.main.async { NSApp.terminate(nil) }
-        }
-    }
-}
-
 /// While agents run in this app, macOS must not end it suddenly (no automatic or sudden termination), or their
 /// programs would be killed without the chance to stop properly.
 @MainActor
@@ -144,50 +101,19 @@ enum LiveRuns {
     }
 }
 
-/// Why macOS asks the app to quit. Logout, restart and shutdown cannot wait for an answer.
-enum QuitCause {
-    case owner, system
-    @MainActor static var current: QuitCause {
-        guard let why = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.enumCodeValue else { return .owner }
-        let system: [OSType] = [OSType(kAEShutDown), OSType(kAERestart), OSType(kAEReallyLogOut)]
-        return system.contains(why) ? .system : .owner
-    }
-}
-
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate()
-    }
-    /// Closes the terminals before the app goes away, so that their programs can end properly.
-    var onTerminate: (@MainActor (QuitCause) async -> Void)?
-    /// Asks, once, when agents are working: the question and whether the owner agreed.
-    var askToStop: (@MainActor () async -> Bool)?
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        MainActor.assumeIsolated {
-            let cause = QuitCause.current
-            // Logout and shutdown cannot wait for an answer: nothing is asked, the agents are stopped correctly.
-            if cause == .owner {
-                guard UnsavedEdits.mayQuit(verb: "Quit", gerund: "Quitting") else { return .terminateCancel }
-            }
-            guard let onTerminate else { return .terminateNow }
-            Task { @MainActor in
-                // Asked once, as a sheet of the window (shown if it was closed); nothing is stopped unless the owner agrees.
-                if cause == .owner, let askToStop, !(await askToStop()) { sender.reply(toApplicationShouldTerminate: false); return }
-                await onTerminate(cause)
-                sender.reply(toApplicationShouldTerminate: true)
-            }
-            return .terminateLater
-        }
-    }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-}
-
 @main
 struct SwitchyardApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = AppModel()
+    @State private var model: AppModel
     @Environment(\.openWindow) private var openWindow
+
+    init() {
+        let model = AppModel()
+        _model = State(initialValue: model)
+        // Not when the window appears: the app can be asked to quit without one.
+        delegate.connect(to: model)
+        if BackgroundRun.isOn { Task { await Snapshotter.run(model: model) } }
+    }
 
     var body: some Scene {
         Window("Switchyard", id: "main") {
@@ -198,17 +124,10 @@ struct SwitchyardApp: App {
                 .onAppear {
                     ClientDefaults.theme.apply()
                     model.notifier.activate()
-                    delegate.askToStop = { await model.store.askToStop(for: .quit) }
-                    // Agents first stop the way their CLI expects (Core waits at most 10 s), then the terminals close.
-                    // At logout and shutdown the whole wait is shorter than the 20 s the system gives.
-                    delegate.onTerminate = { cause in
-                        await model.store.stopAllRuns(reason: .appQuit, limit: cause == .system ? .seconds(8) : .seconds(10))
-                        await model.terminals.endAll(limit: cause == .system ? .seconds(2) : .seconds(5))
-                    }
-                    UnsavedEdits.fileName = { model.store.toolFiles.isDirty ? model.store.toolFiles.current?.file.title : nil }
                 }
                 .task { await Snapshotter.run(model: model) }
         }
+        .defaultLaunchBehavior(BackgroundRun.isOn ? .suppressed : .automatic)
         .defaultSize(width: 1360, height: 860)
         .commands {
             CommandGroup(after: .appInfo) {
@@ -225,7 +144,7 @@ struct SwitchyardApp: App {
             }
         }
 
-        MenuBarExtra {
+        MenuBarExtra(isInserted: .constant(!BackgroundRun.isOn)) {
             MenuBarView().environment(model).environment(model.store)
         } label: {
             MenuBarLabel().environment(model.store).environment(model)

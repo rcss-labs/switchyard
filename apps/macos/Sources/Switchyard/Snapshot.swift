@@ -183,7 +183,7 @@ enum Snapshotter {
             write(host, to: "\(dir)/menubar-popover.png")
         }
         store.toolFiles.revert()   // quitting asks about unsaved edits
-        NSApp.terminate(nil)
+        AppQuit.request()
     }
 
     /// Presses the buttons of the removal question in this app's own window with performClick, and closes it from code,

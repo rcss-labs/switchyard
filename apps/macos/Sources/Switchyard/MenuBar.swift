@@ -77,7 +77,7 @@ struct MenuBarView: View {
             HStack {
                 Button("Open Switchyard") { NSApp.activate(); openWindow(id: "main") }
                 Spacer()
-                Button("Quit") { NSApp.terminate(nil) }
+                Button("Quit") { AppQuit.request() }
             }
         }
         .padding(12)

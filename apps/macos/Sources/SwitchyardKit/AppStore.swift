@@ -211,7 +211,7 @@ public final class AppStore {
     private func detectDirectTerminal() async {
         let caps = (try? await client.capabilities()) ?? []
         directTerminal = caps.contains(Capabilities.directTerminal)
-        guard directTerminal else { return }
+        guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
         starterTimer?.cancel()
         starterTimer = Task { [weak self] in
@@ -224,14 +224,14 @@ public final class AppStore {
     }
 
     private func routeChanged() {
-        guard directTerminal, !restoring else { return }
+        guard directTerminal, !isRestarting, !restoring else { return }
         let shown = onScreenAgent
         Task { try? await client.registerTerminal(clientId: terminalClientId, onScreen: shown) }
         pumpTerminalStarts()
     }
 
     private func pumpTerminalStarts() {
-        guard directTerminal else { return }
+        guard directTerminal, !isRestarting else { return }
         let go = starter.next(now: Date(), session: { [self] id in session(id).map { var s = $0; s.lastEventAt = lastActivity(of: id); return s } }, onScreen: onScreenAgent)
         for id in go { startTerminal?(id) }
         if starter.queued != queuedTerminals { queuedTerminals = starter.queued }
@@ -239,7 +239,7 @@ public final class AppStore {
 
     /// "Start" of an agent that was left asleep. Core offers nothing for it; `yard run` asks for its launch.
     public func wakeTerminal(_ id: String) {
-        guard directTerminal else { return }
+        guard directTerminal, !isRestarting else { return }
         starter.wake(id)
         startTerminal?(id)
         pumpTerminalStarts()
@@ -584,16 +584,35 @@ public final class AppStore {
         }
     }
 
+    /// The app is being replaced by the new version. From here on it takes no agent from Core: the new app does.
+    public private(set) var isRestarting = false
+
     private func relaunch(for version: String) {
+        guard !isRestarting, let relaunchHandler else { return }
         relaunchRecord?.recordRelaunch(version: version)
         persist()  // the open tabs are restored by the new instance
-        relaunchHandler?()
+        isRestarting = true
+        relaunchHandler()
     }
 
-    /// "Restart Switchyard" after Core was updated by someone else.
+    /// Stops what still runs here before the new app starts. The owner agreed to it with the update or the restart.
+    public func stopForRestart() async { await stopAllRuns(reason: .update) }
+
+    /// The owner keeps editing, or the new app could not be started: this one goes on, and offers the restart.
+    public func restartDidNotHappen() {
+        guard isRestarting else { return }
+        isRestarting = false
+        coreUpdatedTo = updateStatus?.currentVersion
+        // Its terminals were closed; Core offers the agents again to a client that registers.
+        starter = TerminalStartPlanner()
+        Task { await detectDirectTerminal() }
+    }
+
+    /// "Restart Switchyard" after Core was updated by someone else. Agents may be working, so the owner is asked.
     public func restartApp() {
         guard let core = coreUpdatedTo ?? updateStatus?.currentVersion else { return }
-        relaunch(for: core)
+        guard quitQuestion(reason: .update) != nil else { relaunch(for: core); return }
+        Task { if await askToStop(for: .update) { relaunch(for: core) } }
     }
 
     private func beginRestartWaitIfInstalling() {
