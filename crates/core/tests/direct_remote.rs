@@ -626,7 +626,7 @@ async fn a_call_is_blocked_when_the_agents_computer_cannot_look_at_it() {
     let run = running(&mut rig, &host).await;
     assert_eq!(rig.bash(&run.id, "ls").await["mode"], "allow");
     host.stop_runner().await;
-    rig.wait_host("box", "connecting").await;
+    rig.wait_host_down("box").await;
     let verdict = rig.bash(&run.id, "ls").await;
     assert_eq!(verdict["mode"], "block", "{verdict}");
     let reason = verdict["reason"].as_str().unwrap();
@@ -794,7 +794,7 @@ async fn claudes_own_prompt_on_a_host_is_answered_at_once_only_for_folders_opene
 
     // A computer that cannot be asked gives no yes.
     host.stop_runner().await;
-    rig.wait_host("box", "connecting").await;
+    rig.wait_host_down("box").await;
     let blocked = rig.ok("hook.check", check).await;
     assert_eq!(blocked["mode"], "block", "{blocked}");
 }
@@ -970,7 +970,7 @@ async fn a_lost_host_is_removed_with_its_agents_only_while_it_is_not_connected()
     assert!(rig.session(&id).await["id"] == id.as_str());
 
     host.stop_runner().await;
-    rig.wait_host("box", "connecting").await;
+    rig.wait_host_down("box").await;
     // Without the flag nothing changes: its agent still counts as running.
     let r = rig.client.call(2, "hosts.remove", remove(false)).await;
     assert_eq!(r["error"]["code"], error_code::CONFLICT, "{r}");

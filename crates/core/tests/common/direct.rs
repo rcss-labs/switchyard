@@ -810,6 +810,20 @@ impl Rig {
         self.wait_host(name, "connected").await;
     }
 
+    /// The host is not connected: it is shown as connecting or as disconnected, whichever the
+    /// reconnect timing gives at that moment.
+    pub async fn wait_host_down(&mut self, name: &str) {
+        for _ in 0..POLLS {
+            let hosts = self.ok("hosts.list", Value::Null).await;
+            let host = hosts.as_array().unwrap().iter().find(|h| h["name"] == name);
+            if host.is_some_and(|h| h["status"] == "connecting" || h["status"] == "disconnected") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never down: {}", self.ok("hosts.list", Value::Null).await);
+    }
+
     pub async fn wait_host(&mut self, name: &str, status: &str) -> Value {
         for _ in 0..POLLS {
             let hosts = self.ok("hosts.list", Value::Null).await;
