@@ -169,11 +169,11 @@ private let longText = "Please add a CloudWatch alarm for NAT gateway port exhau
         s.askForItem("i6", agent: nil)
         #expect(await waitUntil { !s.isLooking })
         #expect(s.alsoOptions.map(\.name) == ["ci-tools", "vendor"])
-        #expect(s.extraFolders(main: "/work/infra", remote: false).isEmpty)
+        #expect(s.extraFolders(main: "/work/infra").isEmpty)
         s.setTicked(candidate("vendor"), true)
-        #expect(s.extraFolders(main: "/work/infra", remote: false) == ["/work/vendor"])
+        #expect(s.extraFolders(main: "/work/infra") == ["/work/vendor"])
         s.setTicked(candidate("vendor"), false)
-        #expect(s.extraFolders(main: "/work/infra", remote: false).isEmpty)
+        #expect(s.extraFolders(main: "/work/infra").isEmpty)
     }
 
     @Test func theMainRepositoryIsNeverAnExtraFolder() async {
@@ -186,19 +186,28 @@ private let longText = "Please add a CloudWatch alarm for NAT gateway port exhau
         s.addFolder("/work/extra")
         // The owner picks ci-tools as the main repository after ticking it as an extra.
         #expect(s.alsoOptions(main: "/work/ci-tools").map(\.name) == ["vendor"])
-        #expect(s.extraFolders(main: "/work/ci-tools", remote: false) == ["/work/extra"])
-        #expect(s.extraFolders(main: "/work/infra", remote: false) == ["/work/ci-tools", "/work/extra"])
+        #expect(s.extraFolders(main: "/work/ci-tools") == ["/work/extra"])
+        #expect(s.extraFolders(main: "/work/infra") == ["/work/ci-tools", "/work/extra"])
     }
 
-    @Test func extraFoldersAreHiddenAndNotSentForARemoteHost() async {
+    @Test func aRemoteHostGetsTheFoldersNamedForItAndNoneOfThisComputer() async {
         let asker = Asker(); asker.set("i6", answer(also: ["ci-tools"]))
         let filled = Filled(); let s = make(asker, filled)
         s.askForItem("i6", agent: nil)
         #expect(await waitUntil { !s.isLooking })
         s.setTicked(candidate("ci-tools"), true)
         s.addFolder("/work/extra")
-        #expect(s.extraFolders(main: "/work/infra", remote: true).isEmpty)
-        #expect(s.extraFolders(main: nil, remote: false) == ["/work/ci-tools", "/work/extra"])   // a scratch folder may have them
+        #expect(s.extraFolders(main: "/work/infra", host: "build-box").isEmpty)
+        s.setTypedFolder(" ~/other/ ", on: "build-box")
+        #expect(s.extraFolders(main: nil, host: "build-box") == ["~/other"])   // typed, Add not pressed
+        s.addTypedFolder(on: "build-box")
+        s.setTypedFolder("/srv/second", on: "build-box")
+        #expect(s.addedFolders(on: "build-box") == ["~/other"])
+        #expect(s.extraFolders(main: nil, host: "build-box") == ["~/other", "/srv/second"])
+        #expect(s.extraFolders(main: nil, host: "another-box").isEmpty)
+        s.removeFolder("~/other", on: "build-box")
+        #expect(s.extraFolders(main: nil, host: "build-box") == ["/srv/second"])
+        #expect(s.extraFolders(main: nil) == ["/work/ci-tools", "/work/extra"])   // a scratch folder may have them
     }
 
     @Test func createSendsWhatIsOnScreenWithoutWaitingForTheSuggestion() async {
@@ -208,7 +217,7 @@ private let longText = "Please add a CloudWatch alarm for NAT gateway port exhau
         s.addFolder("/work/mine")
         #expect(s.isLooking)
         // Nothing is awaited: the answer is read as it stands, and a later answer cannot change what was sent.
-        #expect(s.extraFolders(main: "/work/infra", remote: false) == ["/work/mine"])
+        #expect(s.extraFolders(main: "/work/infra") == ["/work/mine"])
         s.close()
         #expect(!s.isLooking)
     }

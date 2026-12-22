@@ -197,8 +197,8 @@ The table is the same for every cause: the app quit (`app_quit`), the terminal o
 | CLI login state | Not checked | `hosts.check` (above). |
 | Machine screen (load per session) | Local sessions only | Runner op `sample {pids}`; `machine.status` takes `host`. |
 | Suggested repository for a new agent (workspaces.md) | This computer only | Runner op `repo_candidates` with the same limits; `host` param on the suggestion call. |
-| Extra folders (`extra_folders`, `open_folder`) | Refused (-32602) | Runner ops to resolve and check a folder with the same "never openable" rules; sandbox paths built from the host's answers. |
-| Links inside `~/.claude`/`~/.codex` protected | Not followed (a known gap) | Runner op `resolve_links`. |
+| Extra folders (`extra_folders`, `open_folder`) | As on this computer: the Runner resolves and checks them | Done (`check_folder`, `folder_to_offer`, `agents_in`, `usable_folders`). |
+| Links inside `~/.claude`/`~/.codex` protected | Yes, resolved on the host | Done (`sandbox_files`). |
 | Git layout pinned at start; diff against it | Local only | Runner op to record and read the layout. |
 | Graduate a scratch agent | Refused | Allowed once the layout record exists on the host. |
 | Draft pull request at finish | Skipped | Core opens it with the remote URL from the host's record. |

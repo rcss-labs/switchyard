@@ -273,7 +273,7 @@ private slots:
         QCOMPARE(c.extraFolders("/r/ci"), QStringList({"/home/me/notes"}));
     }
 
-    void aRemoteHostAsksForNothingFillsNothingAndSendsNoFolders()
+    void aRemoteHostAsksForNothingAndSendsOnlyTheFoldersNamedForIt()
     {
         Core core;
         WorkspaceSuggestController c(core.rpc());
@@ -283,24 +283,32 @@ private slots:
         c.setAlsoChecked(0, true);
         c.addFolder("/home/me/notes");
         c.startForItem("i1", "claude"); // a second question is on its way when the owner picks the remote host
-        c.setEnabled(false);
+        c.setHost("build-box");
         QVERIFY(!c.looking());
         core.answer(1, obj(kTwoRepos)); // dropped
         QCOMPARE(filled.size(), 1);
         QVERIFY(c.also().isEmpty() && c.reason().isEmpty());
         QCOMPARE(c.extraFolders("/r/x"), QStringList());
+        c.setTyped(" ~/other ");
+        QCOMPARE(c.extraFolders("/r/x"), QStringList({"~/other"})); // typed, Add not pressed
+        c.addTyped();
+        QCOMPARE(c.typed(), QString());
+        QCOMPARE(c.added().size(), 1);
+        QCOMPARE(c.extraFolders("/r/x"), QStringList({"~/other"}));
+        c.setHost("another-box");
+        QCOMPARE(c.extraFolders("/r/x"), QStringList());
         c.startForItem("i1", "claude");
-        QCOMPARE(core.asked.size(), 2); // nothing asked while it is off
+        QCOMPARE(core.asked.size(), 2); // nothing asked for another computer
     }
 
     void switchingBackToThisComputerAsksAgain()
     {
         Core core;
         WorkspaceSuggestController c(core.rpc());
-        c.setEnabled(false);
+        c.setHost("build-box");
         c.startForItem("i1", "claude");
         QCOMPARE(core.asked.size(), 0);
-        c.setEnabled(true);
+        c.setHost("local");
         QCOMPARE(core.asked.size(), 1);
         QCOMPARE(core.asked[0].params.value("source_item_id").toString(), QString("i1"));
         c.addFolder("/home/me/notes");

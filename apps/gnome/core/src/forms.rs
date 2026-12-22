@@ -100,7 +100,7 @@ impl NewAgentForm {
             overrides: Default::default(),
             isolate_project: None,
             trust_project_hooks: None,
-            extra_folders: clean_extra_folders(&self.extra_folders, main, &self.host),
+            extra_folders: clean_extra_folders(&self.extra_folders, main),
         })
     }
 }
@@ -164,17 +164,14 @@ impl SendToAgentForm {
             overrides: Default::default(),
             isolate_project: None,
             trust_project_hooks: None,
-            extra_folders: clean_extra_folders(&self.extra_folders, &self.repo_path, &self.host),
+            extra_folders: clean_extra_folders(&self.extra_folders, &self.repo_path),
         })
     }
 }
 
 /// Folders for `extra_folders` as the owner sees them, without the main folder, empty entries and
-/// repeats. A remote host gets none: Core refuses them there.
-pub fn clean_extra_folders(chosen: &[String], main: &str, host: &str) -> Vec<String> {
-    if host != LOCAL_HOST {
-        return vec![];
-    }
+/// repeats. For a remote host they are folders there, which Core looks at when it creates the agent.
+pub fn clean_extra_folders(chosen: &[String], main: &str) -> Vec<String> {
     let plain = |path: &str| path.trim().trim_end_matches('/').to_string();
     let main = plain(main);
     let mut kept: Vec<String> = vec![];
@@ -425,12 +422,12 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_host_sends_no_extra_folders() {
+    fn a_remote_host_is_sent_the_folders_named_for_it() {
         let mut f = form();
         f.repo_path = "/home/u/code/app".into();
         f.host = "build-box".into();
-        f.extra_folders = vec!["/home/u/code/infra".into()];
-        assert!(f.to_request().unwrap().extra_folders.is_empty());
+        f.extra_folders = vec!["~/infra".into()];
+        assert_eq!(f.to_request().unwrap().extra_folders, vec!["~/infra"]);
         let item = crate::testing::sample_data().inbox.remove(0);
         let mut send = SendToAgentForm::new(&item, &Settings::default(), &[]);
         send.repo_path = "/home/u/code/app".into();
@@ -440,7 +437,10 @@ mod tests {
             vec!["/home/u/code/infra"]
         );
         send.host = "build-box".into();
-        assert!(send.to_request().unwrap().extra_folders.is_empty());
+        assert_eq!(
+            send.to_request().unwrap().extra_folders,
+            vec!["/home/u/code/infra"]
+        );
     }
 
     #[test]

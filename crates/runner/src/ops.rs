@@ -4,7 +4,8 @@
 //! Runner executes them with [`OpExecutor`].
 
 use crate::host::{
-    self, CallToClassify, ClassifiedCall, SandboxFiles, SandboxRequest, StoredFolder, UsableFolders,
+    self, AgentFolders, CallToClassify, CheckedFolder, ClassifiedCall, FolderToOffer, SandboxFiles,
+    SandboxRequest, StoredFolder, UsableFolders,
 };
 use crate::server::Executor;
 use async_trait::async_trait;
@@ -164,6 +165,19 @@ pub enum Op {
     /// Opened folders, looked at again.
     UsableFolders {
         folders: Vec<StoredFolder>,
+    },
+    /// A folder the owner named, resolved.
+    CheckFolder {
+        folder: String,
+    },
+    /// The folder an approval for writing `path` could open.
+    FolderToOffer {
+        path: String,
+    },
+    /// Which of these agents work in one of `folders`.
+    AgentsIn {
+        folders: Vec<String>,
+        agents: Vec<AgentFolders>,
     },
     /// Claude Code and Codex on this host: found, version, logged in (`hosts.check`).
     CheckClis,
@@ -464,6 +478,22 @@ impl LocalBackend {
             Op::UsableFolders { folders } => {
                 json!(host::usable_folders(&folders, &self.facts.own_places))
             }
+            Op::CheckFolder { folder } => {
+                json!(host::check_folder(
+                    &folder,
+                    &self.facts.own_places,
+                    &self.home
+                ))
+            }
+            Op::FolderToOffer { path } => json!(host::folder_to_offer(
+                &p(&path),
+                &self.facts.own_places,
+                &self.home,
+                self.programs.clone()
+            )),
+            Op::AgentsIn { folders, agents } => {
+                json!(host::agents_in(&folders, agents, &self.home))
+            }
             Op::ClaudeSettings { project } => {
                 let mut files = vec![
                     self.home.join(".claude/settings.json"),
@@ -697,6 +727,26 @@ impl Workspace {
     }
     pub async fn usable_folders(&self, folders: Vec<StoredFolder>) -> OpResult<UsableFolders> {
         self.typed(Op::UsableFolders { folders }).await
+    }
+    /// The inner error is a refusal, in words for the owner.
+    pub async fn check_folder(&self, folder: &str) -> OpResult<Result<CheckedFolder, String>> {
+        self.typed(Op::CheckFolder {
+            folder: folder.into(),
+        })
+        .await
+    }
+    pub async fn folder_to_offer(&self, path: &Path) -> OpResult<Option<FolderToOffer>> {
+        self.typed(Op::FolderToOffer {
+            path: path.to_string_lossy().into_owned(),
+        })
+        .await
+    }
+    pub async fn agents_in(
+        &self,
+        folders: Vec<String>,
+        agents: Vec<AgentFolders>,
+    ) -> OpResult<Vec<String>> {
+        self.typed(Op::AgentsIn { folders, agents }).await
     }
     pub async fn claude_settings(&self, project: Option<&str>) -> OpResult<Vec<SettingsFile>> {
         self.typed(Op::ClaudeSettings {

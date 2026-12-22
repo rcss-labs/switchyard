@@ -5,6 +5,7 @@
 //! answer for text that has changed since is dropped. Creating the agent never waits for it.
 
 use crate::error::RpcResult;
+use std::collections::HashMap;
 use std::time::Duration;
 use switchyard_proto::*;
 
@@ -65,8 +66,9 @@ pub struct SuggestView {
     pub also: Vec<AlsoChoice>,
     /// Folders the owner added with "Add folder...".
     pub added: Vec<String>,
-    /// "Also allow changes in" is shown at all.
-    pub show_also: bool,
+    /// The other computer the folders are on. They are typed then: the folder dialog shows only
+    /// this one. None for this computer.
+    pub typed_on: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,7 +94,7 @@ enum Outcome {
 #[derive(Debug, Clone)]
 pub struct SuggestionField {
     source: Source,
-    remote: bool,
+    host: String,
     closed: bool,
     owner_chose: bool,
     answered: bool,
@@ -104,14 +106,22 @@ pub struct SuggestionField {
     typed_text: String,
     outcome: Outcome,
     also: Vec<AlsoChoice>,
+    /// By host: a folder picked on this computer means nothing on another one.
+    folders: HashMap<String, HostFolders>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct HostFolders {
     added: Vec<String>,
+    /// What stands in the field. It counts even when the owner did not add it to the list.
+    typed: String,
 }
 
 impl SuggestionField {
     fn new(source: Source) -> Self {
         SuggestionField {
             source,
-            remote: false,
+            host: LOCAL_HOST.into(),
             closed: false,
             owner_chose: false,
             answered: false,
@@ -122,7 +132,7 @@ impl SuggestionField {
             typed_text: String::new(),
             outcome: Outcome::Nothing,
             also: vec![],
-            added: vec![],
+            folders: HashMap::new(),
         }
     }
 
@@ -150,8 +160,12 @@ impl SuggestionField {
         }
     }
 
+    fn remote(&self) -> bool {
+        self.host != LOCAL_HOST
+    }
+
     fn may_ask(&self) -> bool {
-        !self.closed && !self.remote && !self.owner_chose
+        !self.closed && !self.remote() && !self.owner_chose
     }
 
     /// The question for an inbox item, asked at once. None for a remote host.
@@ -195,11 +209,12 @@ impl SuggestionField {
         self.outstanding = None;
     }
 
-    /// A remote host gets no suggestion and no extra folders. Back on this computer an inbox item
-    /// is asked about again if it never was answered.
-    pub fn set_remote(&mut self, remote: bool) -> Option<SuggestRequest> {
-        self.remote = remote;
-        if remote {
+    /// The computer the agent will run on. Another one gets no suggestion, and only the folders
+    /// named for it. Back on this computer an inbox item is asked about again if it never was
+    /// answered.
+    pub fn set_host(&mut self, host: &str) -> Option<SuggestRequest> {
+        self.host = host.to_string();
+        if self.remote() {
             self.outstanding = None;
             return None;
         }
@@ -208,7 +223,7 @@ impl SuggestionField {
     }
 
     pub fn answer(&mut self, ticket: u64, result: RpcResult<WorkspaceSuggestion>) -> Answer {
-        if self.closed || self.remote || self.owner_chose || self.outstanding != Some(ticket) {
+        if self.closed || self.remote() || self.owner_chose || self.outstanding != Some(ticket) {
             return Answer::Ignored;
         }
         self.outstanding = None;
@@ -273,31 +288,54 @@ impl SuggestionField {
     /// False for an empty or repeated folder.
     pub fn add_folder(&mut self, path: &str) -> bool {
         let path = path.trim();
-        if path.is_empty() || self.added.iter().any(|a| a == path) {
+        let added = &mut self.folders.entry(self.host.clone()).or_default().added;
+        if path.is_empty() || added.iter().any(|a| a == path) {
             return false;
         }
-        self.added.push(path.to_string());
+        added.push(path.to_string());
         true
     }
 
     pub fn remove_folder(&mut self, path: &str) {
-        self.added.retain(|a| a != path);
+        if let Some(folders) = self.folders.get_mut(&self.host) {
+            folders.added.retain(|a| a != path);
+        }
     }
 
-    /// Ticked repositories, then added folders, as the owner sees them. Nothing for a remote host.
+    /// What stands in the field for a folder on another computer.
+    pub fn typed_folder(&self) -> String {
+        self.here().typed
+    }
+
+    pub fn set_typed_folder(&mut self, text: &str) {
+        self.folders.entry(self.host.clone()).or_default().typed = text.to_string();
+    }
+
+    /// Puts what was typed on the list and empties the field.
+    pub fn add_typed_folder(&mut self) {
+        let typed = self.typed_folder();
+        self.add_folder(&typed);
+        self.set_typed_folder("");
+    }
+
+    fn here(&self) -> HostFolders {
+        self.folders.get(&self.host).cloned().unwrap_or_default()
+    }
+
+    /// Ticked repositories, then added folders, as the owner sees them. The suggested repositories
+    /// are on this computer, so another host gets only the folders named for it.
     pub fn chosen_folders(&self) -> Vec<String> {
-        if self.remote {
-            return vec![];
-        }
         let ticked = self
             .also
             .iter()
-            .filter(|a| a.ticked)
+            .filter(|a| a.ticked && !self.remote())
             .map(|a| a.path.clone());
         let mut chosen: Vec<String> = ticked.collect();
-        for path in &self.added {
-            if !chosen.contains(path) {
-                chosen.push(path.clone());
+        let mut here = self.here();
+        here.added.push(here.typed.trim().to_string());
+        for path in here.added {
+            if !path.is_empty() && !chosen.contains(&path) {
+                chosen.push(path);
             }
         }
         chosen
@@ -305,15 +343,15 @@ impl SuggestionField {
 
     pub fn view(&self) -> SuggestView {
         let mut view = SuggestView {
-            show_also: !self.remote,
+            added: self.here().added,
+            typed_on: self.remote().then(|| self.host.clone()),
             ..Default::default()
         };
-        if self.remote {
+        if self.remote() {
             return view;
         }
         view.looking = self.outstanding.is_some();
         view.also = self.also.clone();
-        view.added = self.added.clone();
         match &self.outcome {
             Outcome::Nothing => {}
             Outcome::Found { reason } => {
@@ -520,13 +558,7 @@ mod tests {
             let mut field = SuggestionField::for_item("i");
             let request = asked(&mut field);
             assert_eq!(field.answer(request.ticket, Err(error)), Answer::Shown);
-            assert_eq!(
-                field.view(),
-                SuggestView {
-                    show_also: true,
-                    ..Default::default()
-                }
-            );
+            assert_eq!(field.view(), SuggestView::default());
         }
     }
 
@@ -705,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_host_gets_no_question_no_boxes_and_no_folders() {
+    fn a_remote_host_gets_no_question_no_boxes_and_only_the_folders_named_for_it() {
         let mut field = SuggestionField::for_item("i");
         let request = asked(&mut field);
         field.answer(
@@ -713,12 +745,27 @@ mod tests {
             Ok(suggestion(SuggestConfidence::High, Some("billing"))),
         );
         field.toggle_also("/home/dev/docs", true);
-        assert_eq!(field.set_remote(true), None);
+        field.add_folder("/home/dev/here");
+        assert_eq!(field.set_host("build-box"), None);
         let view = field.view();
-        assert!(!view.show_also && view.also.is_empty() && view.added.is_empty());
+        assert_eq!(view.typed_on.as_deref(), Some("build-box"));
+        assert!(view.also.is_empty() && view.added.is_empty());
         assert!(field.chosen_folders().is_empty());
+        field.set_typed_folder(" ~/other ");
+        assert_eq!(field.chosen_folders(), ["~/other"], "typed, not added");
+        field.add_typed_folder();
+        assert_eq!(
+            (field.view().added, field.typed_folder()),
+            (vec!["~/other".into()], String::new())
+        );
+        assert_eq!(field.chosen_folders(), ["~/other"]);
+        field.set_host("another-box");
+        assert!(field.chosen_folders().is_empty());
+        field.set_host(LOCAL_HOST);
+        assert_eq!(field.view().typed_on, None);
+        assert_eq!(field.chosen_folders(), ["/home/dev/docs", "/home/dev/here"]);
         let mut typed = SuggestionField::for_typing();
-        typed.set_remote(true);
+        typed.set_host("build-box");
         let v = typed.text_changed("Fix the rounding of invoices").unwrap();
         assert_eq!(typed.typing_paused(v), None);
     }
@@ -727,7 +774,7 @@ mod tests {
     fn an_answer_in_flight_when_a_remote_host_is_chosen_is_dropped() {
         let mut field = SuggestionField::for_item("i");
         let request = asked(&mut field);
-        field.set_remote(true);
+        field.set_host("build-box");
         assert_eq!(
             field.answer(
                 request.ticket,
@@ -742,10 +789,9 @@ mod tests {
     fn back_on_this_computer_an_unanswered_item_is_asked_about_again() {
         let mut field = SuggestionField::for_item("i");
         asked(&mut field);
-        field.set_remote(true);
-        let again = field.set_remote(false).expect("asked again");
+        field.set_host("build-box");
+        let again = field.set_host(LOCAL_HOST).expect("asked again");
         assert_eq!(again.source_item_id.as_deref(), Some("i"));
-        assert!(field.view().show_also);
     }
 
     #[test]

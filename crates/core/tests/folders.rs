@@ -602,36 +602,6 @@ async fn the_agents_own_socket_can_neither_decide_an_approval_nor_open_a_folder(
 }
 
 #[tokio::test]
-async fn nothing_about_folders_is_offered_on_a_remote_host() {
-    let mut rig = rig().await;
-    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    rig.ok(
-        "hosts.add",
-        json!({"name": "far", "ssh_target": "tester@127.0.0.1", "admin_token": token}),
-    )
-    .await;
-    let r = rig
-        .client
-        .call(
-            2,
-            "sessions.create",
-            json!({"workspace": {"kind": "scratch"}, "host": "far", "extra_folders": ["/srv/x"]}),
-        )
-        .await;
-    assert_eq!(r["error"]["code"], error_code::INVALID_PARAMS, "{r}");
-    assert!(
-        r["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("only available on this computer"),
-        "{r}"
-    );
-}
-
-#[tokio::test]
 async fn a_second_open_folder_for_the_same_folder_during_the_restart_neither_fails_oddly_nor_repeats_it(
 ) {
     let mut rig = rig().await;

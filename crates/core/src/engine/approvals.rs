@@ -3,6 +3,7 @@
 use super::*;
 use crate::call::ApprovalsListParams;
 use switchyard_proto::{Approval, ApprovalDecision, DecideApproval};
+use switchyard_runner::host::CheckedFolder;
 
 const GRANTED: &str = "The approval was granted.";
 
@@ -75,11 +76,12 @@ impl Engine {
         // once, and the restart below puts it into the agent's sandbox. A decision that then fails
         // to be recorded takes it back.
         let opened_now = match &folder_to_open {
-            Some(path) => self.add_extra_folder(&session.id, path)?,
+            Some(folder) => self.add_extra_folder(&session.id, folder)?,
             None => false,
         };
         // A folder that was open already needs no restart if the agent was started with it, or if
         // the restart that brings it is still to come (that one also tells the agent to go on).
+        let folder_to_open = folder_to_open.map(|folder| folder.path);
         let opening = folder_to_open
             .as_ref()
             .map(|path| (session.id.clone(), path.clone()));
@@ -149,7 +151,7 @@ impl Engine {
         session: &Session,
         approval: &Approval,
         d: &DecideApproval,
-    ) -> Result<Option<std::path::PathBuf>, RpcError> {
+    ) -> Result<Option<CheckedFolder>, RpcError> {
         if !d.open_folder {
             return Ok(None);
         }
@@ -170,30 +172,29 @@ impl Engine {
         if self.plan_gated(session) {
             return Err(conflict("approve the plan before a folder is opened"));
         }
-        let real = self.check_folder(&folder.path).await.map_err(invalid)?;
+        let found = self.check_folder(&session.host, &folder.path).await?;
         // what the owner was shown must be what is opened: a folder that has become a link since
         // the approval was asked leads somewhere else now
-        if !switchyard_policies::leads_to(std::path::Path::new(&folder.path), &real) {
+        if !found.is_that_place {
             return Err(conflict(format!(
                 "the folder {} now leads to {}; it was not opened",
                 folder.path,
-                real.display()
+                found.path.display()
             )));
         }
-        Ok(Some(real))
+        Ok(Some(found))
     }
 
-    /// Adds `path` to the session's folders; true when it was not there before.
-    fn add_extra_folder(&self, id: &str, path: &std::path::Path) -> Result<bool, RpcError> {
-        let text = path.to_string_lossy().into_owned();
+    /// Adds the folder to the session's; true when it was not there before.
+    fn add_extra_folder(&self, id: &str, folder: &CheckedFolder) -> Result<bool, RpcError> {
+        let text = folder.path.to_string_lossy().into_owned();
         let mut added = false;
         self.update_session(id, |s| {
             if s.extra_folders.contains(&text) {
                 return false;
             }
             s.extra_folders.push(text.clone());
-            s.extra_folder_git
-                .insert(text.clone(), switchyard_policies::outside_git_record(path));
+            s.extra_folder_git.insert(text.clone(), folder.git.clone());
             added = true;
             true
         })?;

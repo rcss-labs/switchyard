@@ -392,7 +392,7 @@ pub struct CreateSession {
     /// policy. Required when the repository has any.
     #[serde(default)]
     pub trust_project_hooks: Option<bool>,
-    /// Folders to open for this session from the start (local sessions only): writes there count
+    /// Folders to open for this session from the start, on the session's host: writes there count
     /// as inside the workspace. Places that may never be opened are refused (-32602).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_folders: Vec<String>,

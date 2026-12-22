@@ -19,11 +19,12 @@ Owner's request: when an agent is created from a ticket, message or text, Switch
 ## Part 2: more than one folder (Core and policies)
 
 - `CreateSession.extra_folders: string[]` (default empty) and `Session.extra_folders: string[]`: folders the owner opened for this session. The agent has full access to them. Kept across resume and reboot, gone with the session.
-- `Approval.folder|null` (fields in docs/api.md): set by Core from the policy decision, never parsed out of text, when the only thing asked is writing outside the workspace on a local session. It is the git repository that contains the path, else the path's existing parent folder.
+- `Approval.folder|null` (fields in docs/api.md): set by Core from the policy decision, never parsed out of text, when the only thing asked is writing outside the workspace. It is the git repository that contains the path, else the path's existing parent folder.
 - `approvals.decide` gets `open_folder: bool` (default false), only with `decision: session` and an approval that has `folder`; else -32602. It opens that folder for the rest of the session: added to `extra_folders`, and the agent restarted with its conversation as for hosts (nethosts.rs), then told to retry. Without `open_folder` every decision means what it means today: exactly that file.
 - One question per folder and session: later writes there are not asked about.
 - Owner's decision: once the owner approves a folder, the agent has full access to it, without limits. Any folder can be approved. The approval shows the real path, says that the access is full, and says in one sentence what a special folder is (logins, start files, programs, the home folder).
 - One exception: Switchyard's own data folder and sockets, because an agent that can write there could approve further folders without the owner. A folder above them opens without them.
+- Agents on another host: the same, with the folders of that host. The Runner resolves and checks them, the approval says which computer it is, and its own data folder and sockets there are the exception. Without an answer from the host nothing is offered or opened.
 - A folder is resolved again at every launch: one that has since become a link elsewhere is not opened, and `known_gaps` says so.
 - Nothing in an opened folder is read-only and nothing there asks again, destructive commands included. An agent can change git hooks there, and your own git then runs them. The session's own workspace keeps its rules.
 - Pushing from an extra repository stays `ask` (the session owns no branch there). Force pushes and default branches stay as they are.
@@ -37,6 +38,6 @@ Owner's request: when an agent is created from a ticket, message or text, Switch
 
 - New agent and "Send to agent": the repository field fills in from `workspace.suggest`, at once for an inbox item, and for typed text when typing pauses for 1.5 s and it has at least 20 characters. "Finding the right repository…" beside the field, which stays usable; Create never waits. A choice of the owner is never overwritten.
 - Under the field: the reason, in plain text. Low confidence or none: nothing is filled in, "Not sure which repository this needs", with the candidates as a hint.
-- "Also allow changes in": the suggested other repositories, unticked, and "Add folder…". Ticked ones become `extra_folders`.
+- "Also allow changes in": the suggested other repositories, unticked, and "Add folder…". Ticked ones become `extra_folders`. For another host the suggested repositories are not offered, because they are on this computer; a folder there is typed. Each host keeps its own list in the window.
 - Approval card with `folder`: the main button "Allow <name> for this session" (`session` + `open_folder`), then "Only this file", then Deny. `dirty`: "It has uncommitted changes".
 - The agent's Info lists its folders. Settings has the switch, with what is sent.

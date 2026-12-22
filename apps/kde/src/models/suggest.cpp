@@ -37,7 +37,7 @@ QVariantList WorkspaceSuggestController::also() const
 QVariantList WorkspaceSuggestController::added() const
 {
     QVariantList out;
-    for (const auto &o : m_added) out << QVariantMap{{"path", o.path}, {"name", o.name}};
+    for (const auto &o : m_folders.value(m_host).added) out << QVariantMap{{"path", o.path}, {"name", o.name}};
     return out;
 }
 
@@ -57,7 +57,7 @@ void WorkspaceSuggestController::reset()
     m_chosen = false;
     m_text.clear();
     m_itemId.clear();
-    m_added.clear();
+    m_folders.clear();
     clearAnswer();
     emit changed();
 }
@@ -82,18 +82,19 @@ void WorkspaceSuggestController::startForItem(const QString &itemId, const QStri
     reset();
     m_itemId = itemId;
     m_agent = agent;
-    if (m_enabled) ask(QJsonObject{{"source_item_id", itemId}, {"agent", agent}}, m_generation);
+    if (local()) ask(QJsonObject{{"source_item_id", itemId}, {"agent", agent}}, m_generation);
 }
 
-void WorkspaceSuggestController::setEnabled(bool enabled)
+void WorkspaceSuggestController::setHost(const QString &host)
 {
-    if (enabled == m_enabled) return;
-    m_enabled = enabled;
+    const QString name = host.isEmpty() ? QStringLiteral("local") : host;
+    if (name == m_host) return;
+    m_host = name;
     ++m_generation; // what is on its way no longer counts
     m_pause.stop();
     clearAnswer();
     emit changed();
-    if (!m_enabled || m_chosen) return;
+    if (!local() || m_chosen) return;
     if (!m_itemId.isEmpty()) ask(QJsonObject{{"source_item_id", m_itemId}, {"agent", m_agent}}, m_generation);
     else if (m_text.size() >= kMinimumCharacters) m_pause.start();
 }
@@ -108,7 +109,7 @@ void WorkspaceSuggestController::textEdited(const QString &text, const QString &
     const bool wasShowing = m_looking || !m_reason.isEmpty() || !m_hint.isEmpty() || !m_problem.isEmpty() || !m_also.isEmpty();
     clearAnswer();
     if (wasShowing) emit changed();
-    if (m_text.size() < kMinimumCharacters || !m_enabled) return;
+    if (m_text.size() < kMinimumCharacters || !local()) return;
     m_pause.start();
 }
 
@@ -159,25 +160,43 @@ void WorkspaceSuggestController::addFolder(const QString &path)
 {
     const QString p = path.trimmed();
     if (p.isEmpty()) return;
-    for (const auto &a : m_added) if (a.path == p) return;
-    m_added.append({p, folderName(p), true});
+    auto &added = m_folders[m_host].added;
+    for (const auto &a : added) if (a.path == p) return;
+    added.append({p, folderName(p), true});
     emit changed();
+}
+
+void WorkspaceSuggestController::setTyped(const QString &text)
+{
+    if (typed() == text) return;
+    m_folders[m_host].typed = text;
+    emit changed();
+}
+
+void WorkspaceSuggestController::addTyped()
+{
+    const QString path = typed();
+    m_folders[m_host].typed.clear();
+    emit changed();
+    addFolder(path);
 }
 
 void WorkspaceSuggestController::removeAdded(int index)
 {
-    if (index < 0 || index >= m_added.size()) return;
-    m_added.removeAt(index);
+    auto &added = m_folders[m_host].added;
+    if (index < 0 || index >= added.size()) return;
+    added.removeAt(index);
     emit changed();
 }
 
 QStringList WorkspaceSuggestController::extraFolders(const QString &mainPath) const
 {
     QStringList out;
-    if (!m_enabled) return out;
     auto take = [&](const QString &path) { if (path != mainPath && !out.contains(path)) out << path; };
-    for (const auto &o : m_also) if (o.checked) take(o.path);
-    for (const auto &o : m_added) take(o.path);
+    if (local()) for (const auto &o : m_also) if (o.checked) take(o.path);
+    const HostFolders here = m_folders.value(m_host);
+    for (const auto &o : here.added) take(o.path);
+    if (const QString typed = here.typed.trimmed(); !typed.isEmpty()) take(typed);
     return out;
 }
 

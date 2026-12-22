@@ -300,15 +300,14 @@ hide a weakness that a trusted one has (unproven for the sandbox keys).
 
 The sandbox rules name `~/.claude` and `~/.codex`, but a sandbox and the file tools see the real path. When the owner keeps these in a
 dotfiles repository and links them, the lexical name protects nothing. At every launch and resume
-(and at every hook check) Core resolves, on this computer, the two directories if they are links,
+(and at every hook check) the two directories are resolved on the computer the agent runs on (by the Runner on a remote host) if they are links, and so are
 their guarded sub-folders (`hooks`, `skills`, `agents`, `commands`, `plugins`; Codex: `skills`,
 `prompts`, `rules`, `hooks`) and the entries inside those that are links, one level (`policies::protected_link_targets`). Each real
 target is added next to `~/.claude` to Claude's `sandbox.filesystem.denyWrite`, written as `"<real>" = "read"` in
 Codex's profile, and the hook guardrail treats it like the lexical location, for file tools and
 shell commands. Only the targets are protected, never the rest of the repository. A target that holds
 the workspace is left out (it would deny the workspace), but the existing settings files and guarded folders inside a linked directory stay denied one by one; a link that leads nowhere is ignored.
-**Remote hosts are not covered:** no Runner operation resolves paths, so a session on a remote host gets a
-known gap instead. Tested with temporary homes only; not run against a live sandbox.
+Tested with temporary homes only; not run against a live sandbox.
 
 ## Extra directories from the owner's own Claude settings
 

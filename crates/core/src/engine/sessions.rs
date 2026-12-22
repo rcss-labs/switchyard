@@ -12,7 +12,7 @@ use switchyard_proto::{
     NoteKind, NoticeKind, RuleMode, SessionState, SourceItem, WaitingReason, WorkspaceKind,
     WorkspaceRequest, LOCAL_HOST,
 };
-use switchyard_runner::host::{SandboxRequest, StoredFolder};
+use switchyard_runner::host::{CheckedFolder, SandboxRequest, StoredFolder};
 use switchyard_workspace::launch::{self, LaunchSpec};
 use switchyard_workspace::{expand_tilde, git};
 
@@ -96,18 +96,15 @@ impl Engine {
             .agent
             .or(repo_cfg.as_ref().map(|r| r.default_agent))
             .unwrap_or(settings.default_agent);
-        let extra_folders = self.requested_folders(&host, &req).await?;
+        let folders = self.requested_folders(&host, &req).await?;
+        let path_of = |f: &CheckedFolder| f.path.to_string_lossy().into_owned();
+        let extra_folders: Vec<String> = folders.iter().map(path_of).collect();
         // other running agents in the folders of this one: told to the owner, never refused
-        let other_agents = if host == LOCAL_HOST {
-            let mut folders: Vec<std::path::PathBuf> =
-                extra_folders.iter().map(std::path::PathBuf::from).collect();
-            if let WorkspaceRequest::Folder { path } = &req.workspace {
-                folders.push(switchyard_workspace::expand_tilde(path, &self.cfg.home));
-            }
-            self.other_agents_in("", &folders)
-        } else {
-            Vec::new()
-        };
+        let mut works_in = extra_folders.clone();
+        if let WorkspaceRequest::Folder { path } = &req.workspace {
+            works_in.push(path.clone());
+        }
+        let other_agents = self.other_agents_in(&host, "", works_in).await;
         let id = uuid::Uuid::new_v4().to_string();
         let name = req
             .name
@@ -157,14 +154,9 @@ impl Engine {
             last_event_at: None,
             folders_in_agent: Vec::new(),
             other_agents,
-            extra_folder_git: extra_folders
+            extra_folder_git: folders
                 .iter()
-                .map(|f| {
-                    (
-                        f.clone(),
-                        switchyard_policies::outside_git_record(std::path::Path::new(f)),
-                    )
-                })
+                .map(|f| (path_of(f), f.git.clone()))
                 .collect(),
             extra_folders,
             created_at: self.now(),

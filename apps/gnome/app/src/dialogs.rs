@@ -173,10 +173,9 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     host.connect_selected_notify({
         let (suggest, prompt, hosts) = (suggest.clone(), prompt.clone(), hosts.clone());
         move |h| {
-            let remote = hosts
-                .get(h.selected() as usize)
-                .is_some_and(|n| n != LOCAL_HOST);
-            suggest.host_changed(remote, Some(text_of(&prompt)));
+            if let Some(name) = hosts.get(h.selected() as usize) {
+                suggest.host_changed(name, Some(text_of(&prompt)));
+            }
         }
     });
 
@@ -339,10 +338,9 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     host.connect_selected_notify({
         let (suggest, hosts) = (suggest.clone(), hosts.clone());
         move |h| {
-            let remote = hosts
-                .get(h.selected() as usize)
-                .is_some_and(|n| n != LOCAL_HOST);
-            suggest.host_changed(remote, None);
+            if let Some(name) = hosts.get(h.selected() as usize) {
+                suggest.host_changed(name, None);
+            }
         }
     });
 

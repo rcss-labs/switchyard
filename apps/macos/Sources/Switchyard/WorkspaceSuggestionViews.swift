@@ -24,18 +24,31 @@ struct SuggestionNotes: View {
     }
 }
 
-/// "Also allow changes in": the suggested other repositories (unticked) and folders added by hand. Not for a remote host.
+/// "Also allow changes in": the suggested other repositories (unticked) and folders added by hand. The folder panel shows
+/// only this Mac, so a folder on another host is typed; Core looks at it there when the agent is created.
 struct AlsoAllowFolders: View {
     let suggester: WorkspaceSuggester
     let main: String?
+    let host: String
+    private var isLocal: Bool { host == localHostName }
 
     var body: some View {
-        LabeledContent("Also allow changes in") {
-            Button("Add folder…") {
-                if let p = pickFolder(message: "Choose another folder the agent may change") { suggester.addFolder(p) }
-            }.controlSize(.small)
+        if isLocal {
+            LabeledContent("Also allow changes in") {
+                Button("Add folder…") {
+                    if let p = pickFolder(message: "Choose another folder the agent may change") { suggester.addFolder(p) }
+                }.controlSize(.small)
+            }
+        } else {
+            HStack {
+                TextField("Also allow changes in", text: Binding(get: { suggester.typedFolder(on: host) }, set: { suggester.setTypedFolder($0, on: host) }),
+                          prompt: Text(verbatim: "Folder on \(host)"))
+                    .font(.system(.body, design: .monospaced))
+                Button("Add") { suggester.addTypedFolder(on: host) }.controlSize(.small)
+                    .disabled(suggester.typedFolder(on: host).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         }
-        ForEach(suggester.alsoOptions(main: main), id: \.path) { option in
+        ForEach(isLocal ? suggester.alsoOptions(main: main) : [], id: \.path) { option in
             Toggle(isOn: Binding(get: { suggester.isTicked(option) }, set: { suggester.setTicked(option, $0) })) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: option.name)
@@ -43,12 +56,12 @@ struct AlsoAllowFolders: View {
                 }
             }
         }
-        ForEach(suggester.addedFolders, id: \.self) { folder in
+        ForEach(suggester.addedFolders(on: host), id: \.self) { folder in
             HStack {
                 Image(systemName: "folder").foregroundStyle(.secondary)
                 Text(verbatim: folder).font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Button { suggester.removeFolder(folder) } label: { Image(systemName: "xmark.circle.fill") }
+                Button { suggester.removeFolder(folder, on: host) } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain).foregroundStyle(.secondary).help("Remove this folder").accessibilityLabel("Remove \(folder)")
             }
         }

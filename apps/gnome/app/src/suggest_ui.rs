@@ -145,11 +145,11 @@ impl SuggestUi {
     }
 
     /// The host changed. `typed` is the text to ask about again for a new agent.
-    pub fn host_changed(self: &Rc<Self>, remote: bool, typed: Option<String>) {
-        let request = self.field.borrow_mut().set_remote(remote);
+    pub fn host_changed(self: &Rc<Self>, host: &str, typed: Option<String>) {
+        let request = self.field.borrow_mut().set_host(host);
         self.send(request);
         self.render();
-        if !remote {
+        if host == LOCAL_HOST {
             if let Some(text) = typed {
                 self.text_changed(&text);
             }
@@ -204,8 +204,7 @@ impl SuggestUi {
                 || view.not_sure.is_some()
                 || view.problem.is_some(),
         );
-        self.also_group.set_visible(view.show_also);
-        let sig = signature(&(&view.also, &view.added));
+        let sig = signature(&(&view.also, &view.added, &view.typed_on));
         if sig != self.also_signature.get() {
             self.also_signature.set(sig);
             self.rebuild_also(&view);
@@ -252,6 +251,50 @@ impl SuggestUi {
             row.add_suffix(&remove);
             rows.push(row.upcast());
         }
+        rows.push(match &view.typed_on {
+            Some(host) => self.typed_row(host),
+            None => self.add_row(),
+        });
+        for row in &rows {
+            self.also_group.add(row);
+        }
+        *self.also_rows.borrow_mut() = rows;
+    }
+
+    /// The folder dialog shows only this computer, so a folder on another one is typed.
+    fn typed_row(self: &Rc<Self>, host: &str) -> gtk::Widget {
+        let row = adw::EntryRow::new();
+        row.set_use_markup(false);
+        row.set_title(&format!("Folder on {host}"));
+        row.set_text(&self.field.borrow().typed_folder());
+        let add = icon_button("list-add-symbolic", "Add this folder");
+        row.add_suffix(&add);
+        let weak = Rc::downgrade(self);
+        row.connect_changed(move |row| {
+            if let Some(ui) = weak.upgrade() {
+                ui.field.borrow_mut().set_typed_folder(&row.text());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let add_typed = move || {
+            // Not while the row handles its own signal: the list, and with it this row, is rebuilt.
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.field.borrow_mut().add_typed_folder();
+                    ui.render();
+                }
+            });
+        };
+        add.connect_clicked({
+            let add_typed = add_typed.clone();
+            move |_| add_typed()
+        });
+        row.connect_entry_activated(move |_| add_typed());
+        row.upcast()
+    }
+
+    fn add_row(self: &Rc<Self>) -> gtk::Widget {
         let add = adw::ActionRow::new();
         add.set_title("Add folder\u{2026}");
         add.set_activatable(true);
@@ -262,11 +305,7 @@ impl SuggestUi {
                 ui.choose_folder();
             }
         });
-        rows.push(add.upcast());
-        for row in &rows {
-            self.also_group.add(row);
-        }
-        *self.also_rows.borrow_mut() = rows;
+        add.upcast()
     }
 
     fn choose_folder(self: &Rc<Self>) {

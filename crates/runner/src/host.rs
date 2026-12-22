@@ -3,17 +3,21 @@
 //! computer and through the Runner (`runner.exec`) for a host. Core decides; nothing here does.
 
 use crate::codexlook;
+use crate::programs::ProgramFinder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use switchyard_policies::{
-    classify, claude_settings, codex_config, codex_config_read_only, is_own_place, known_gaps,
-    leads_to, outside_git_record, protected_link_targets, visible, Classified, CodexLaunch,
-    Context, GitPlaces, OpenedFolder, SandboxPaths,
+    about_folder, classify, claude_settings, codex_config, codex_config_read_only,
+    folder_candidates, is_own_place, known_gaps, leads_to, outside_git_record,
+    protected_link_targets, visible, Classified, CodexLaunch, Context, GitPlaces, OpenedFolder,
+    SandboxPaths,
 };
 use switchyard_proto::{AgentKind, HookCheck, PolicyProfile};
+use switchyard_workspace::safegit::{is_strictly_inside, same_file};
 
-pub const OWN_PLACE: &str = "it belongs to Switchyard itself: an agent that can write there could \
+const OWN_PLACE: &str = "it belongs to Switchyard itself: an agent that can write there could \
                              approve folders without you";
 
 /// An opened folder as Core stored it: its real path when it was opened, and the git directory
@@ -73,6 +77,139 @@ pub fn usable_folders(stored: &[StoredFolder], own: &[PathBuf]) -> UsableFolders
         out.folders.push(real);
     }
     out
+}
+
+/// A folder the owner named or an approval offered, as it is now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckedFolder {
+    /// The real path.
+    pub path: PathBuf,
+    /// The git directory outside it that belongs to it, to be stored with it.
+    pub git: String,
+    /// False when the path that was asked about leads elsewhere through a link.
+    pub is_that_place: bool,
+}
+
+/// Resolves a folder. A refusal says why in words.
+pub fn check_folder(raw: &str, own: &[PathBuf], home: &Path) -> Result<CheckedFolder, String> {
+    let wanted = switchyard_workspace::expand_tilde(raw.trim(), home);
+    if raw.trim().is_empty() || !wanted.is_absolute() {
+        return Err(format!("{raw}: a folder must be given as an absolute path"));
+    }
+    let path = std::fs::canonicalize(&wanted)
+        .map_err(|_| format!("{raw}: the folder does not exist or cannot be read"))?;
+    if !path.is_dir() {
+        return Err(format!("{raw}: it is not a folder"));
+    }
+    if is_own_place(&path, own) {
+        return Err(format!("{}: {OWN_PLACE}", path.display()));
+    }
+    Ok(CheckedFolder {
+        git: outside_git_record(&path),
+        is_that_place: leads_to(&wanted, &path),
+        path,
+    })
+}
+
+/// The folder an approval for writing one file could open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderToOffer {
+    pub path: PathBuf,
+    /// For the button: the folder's name, or what the owner calls it.
+    pub name: String,
+    pub is_repo: bool,
+    /// Uncommitted changes, or it could not be told in time.
+    pub dirty: bool,
+    pub git: String,
+    /// Switchyard's own data or sockets lie in it.
+    pub holds_own: bool,
+    pub about: Option<String>,
+}
+
+/// `yard hook check` denies after 5 s without an answer, and then no hook waits for the owner: a
+/// huge repository or a slow login shell must not take that long.
+const LOOK: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `work` on a thread of its own; what it says within `LOOK` counts.
+fn started<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> impl FnOnce() -> Option<T> {
+    let until = std::time::Instant::now() + LOOK;
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(work());
+    });
+    move || {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        answer.recv_timeout(left).ok()
+    }
+}
+
+pub fn folder_to_offer(
+    path: &Path,
+    own: &[PathBuf],
+    home: &Path,
+    programs: Option<Arc<ProgramFinder>>,
+) -> Option<FolderToOffer> {
+    let (folder, is_repo) = folder_candidates(path)
+        .into_iter()
+        .find(|(folder, _)| !is_own_place(folder, own))?;
+    // Not knowing is not "clean".
+    let repo = folder.clone();
+    let dirty = is_repo
+        .then(|| started(move || switchyard_workspace::git::is_dirty(&repo).unwrap_or(true)));
+    // The owner's search path comes from their shell, which can take a while the first time: the
+    // sentence about programs then uses what this process knows.
+    let search_path = started(move || programs.map(|p| p.path()));
+    let holds_own = own.iter().any(|place| overlap(&folder, place));
+    let git = outside_git_record(&folder);
+    let search_path = search_path()
+        .flatten()
+        .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
+    let dirs: Vec<PathBuf> = std::env::split_paths(&search_path).collect();
+    // The home folder's own name is the owner's, and `/` has none.
+    let real_home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let name = match folder.file_name() {
+        None => "whole computer".into(),
+        Some(_) if folder == real_home => "home folder".into(),
+        Some(name) => visible(&name.to_string_lossy()),
+    };
+    Some(FolderToOffer {
+        name,
+        is_repo,
+        dirty: dirty.is_some_and(|look| look().unwrap_or(true)),
+        git,
+        holds_own,
+        about: about_folder(&folder, home, &dirs),
+        path: folder,
+    })
+}
+
+/// The two paths are the same place or one holds the other, as the disk sees it.
+fn overlap(a: &Path, b: &Path) -> bool {
+    same_file(a, b) || is_strictly_inside(a, b) || is_strictly_inside(b, a)
+}
+
+/// An agent of this computer and the folders it works in.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentFolders {
+    pub name: String,
+    pub folders: Vec<String>,
+}
+
+/// The names of the `agents` that work in one of `folders`, above or below it.
+pub fn agents_in(folders: &[String], agents: Vec<AgentFolders>, home: &Path) -> Vec<String> {
+    let place = |raw: &String| switchyard_workspace::expand_tilde(raw, home);
+    let folders: Vec<PathBuf> = folders.iter().map(place).collect();
+    let mut names: Vec<String> = Vec::new();
+    for agent in agents {
+        let theirs: Vec<PathBuf> = agent.folders.iter().map(place).collect();
+        let shares = folders.iter().any(|f| theirs.iter().any(|t| overlap(t, f)));
+        if shares && !names.contains(&agent.name) {
+            names.push(agent.name);
+        }
+    }
+    names
 }
 
 /// A tool call to classify. Only `check` comes from the agent.

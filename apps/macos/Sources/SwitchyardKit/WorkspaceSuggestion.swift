@@ -77,8 +77,10 @@ public final class WorkspaceSuggester {
     /// "Finding the right repository…"
     public private(set) var isLooking = false
     public private(set) var suggestion: WorkspaceSuggestion?
-    /// Folders the owner added by hand.
-    public private(set) var addedFolders: [String] = []
+    /// Folders the owner added by hand, for each computer its own: a folder picked on this Mac means nothing on another host.
+    private var added: [String: [String]] = [:]
+    /// What stands in the field for a folder on another host. It counts even when the owner did not press Add.
+    private var typed: [String: String] = [:]
     private var tickedPaths: Set<String> = []
     private var generation = 0
     private var chosen = false
@@ -216,20 +218,31 @@ public final class WorkspaceSuggester {
     public func setTicked(_ c: RepoCandidate, _ on: Bool) {
         if on { tickedPaths.insert(Self.normal(c.path)) } else { tickedPaths.remove(Self.normal(c.path)) }
     }
-    public func addFolder(_ path: String) {
-        let p = Self.normal(path)
-        if !p.isEmpty, !addedFolders.contains(p) { addedFolders.append(p) }
+    public func addedFolders(on host: String = localHostName) -> [String] { added[host] ?? [] }
+    public func addFolder(_ path: String, on host: String = localHostName) {
+        let p = Self.normal(path.trimmingCharacters(in: .whitespacesAndNewlines))
+        if !p.isEmpty, !addedFolders(on: host).contains(p) { added[host, default: []].append(p) }
     }
-    public func removeFolder(_ path: String) { addedFolders.removeAll { $0 == Self.normal(path) } }
+    public func removeFolder(_ path: String, on host: String = localHostName) { added[host]?.removeAll { $0 == Self.normal(path) } }
 
-    /// What goes into `extra_folders`: ticked suggestions and added folders, never the main repository, and nothing for a
-    /// remote host, whose folders are not the ones on this computer. Read as it stands: Create does not wait for Core.
-    public func extraFolders(main: String?, remote: Bool) -> [String] {
-        guard !remote else { return [] }
+    public func typedFolder(on host: String) -> String { typed[host] ?? "" }
+    public func setTypedFolder(_ text: String, on host: String) { typed[host] = text }
+    /// Puts what was typed on the list and empties the field.
+    public func addTypedFolder(on host: String) {
+        addFolder(typedFolder(on: host), on: host)
+        typed[host] = nil
+    }
+
+    /// What goes into `extra_folders`: ticked suggestions and added folders, never the main repository. The suggested
+    /// repositories are on this computer, so another host gets only the folders named for it; Core looks at them there.
+    /// Read as it stands: Create does not wait for Core.
+    public func extraFolders(main: String?, host: String = localHostName) -> [String] {
         let mainPath = main.map(Self.normal)
         var out: [String] = []
-        for c in alsoOptions(main: main) where isTicked(c) { out.append(Self.normal(c.path)) }
-        out += addedFolders
+        if host == localHostName { for c in alsoOptions(main: main) where isTicked(c) { out.append(Self.normal(c.path)) } }
+        out += addedFolders(on: host)
+        let waiting = Self.normal(typedFolder(on: host).trimmingCharacters(in: .whitespacesAndNewlines))
+        if !waiting.isEmpty { out.append(waiting) }
         var seen: Set<String> = []
         return out.filter { $0 != mainPath && seen.insert($0).inserted }
     }
