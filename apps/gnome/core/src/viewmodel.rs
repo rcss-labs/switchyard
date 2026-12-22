@@ -23,6 +23,8 @@ pub fn waiting_reason_label(reason: WaitingReason) -> &'static str {
         WaitingReason::Approval => "approval needed",
         WaitingReason::Question => "has a question",
         WaitingReason::CredentialsUnavailable => "credentials unavailable",
+        WaitingReason::Terminal => "asking in the terminal",
+        WaitingReason::Interrupted => "stopped mid-work",
     }
 }
 
@@ -266,6 +268,14 @@ pub enum Banner {
     Review {
         pr_url: String,
     },
+    /// The run ended in the middle of a turn (the app quit, the connection dropped): the agent waits
+    /// for Continue, because a command may have run halfway and the owner decides.
+    Interrupted,
+    /// The CLI asks something Core cannot see (trust dialog, login, a network prompt): answered in the
+    /// terminal. Names the program as the owner knows it.
+    AskingInTerminal {
+        agent: &'static str,
+    },
 }
 
 /// One line per gated part of the same command. Allow covers the whole command, so each is listed.
@@ -335,6 +345,12 @@ pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
         }
         Some(WaitingReason::CredentialsUnavailable) => return Some(Banner::Credentials),
         Some(WaitingReason::Question) => return Some(Banner::Question),
+        Some(WaitingReason::Interrupted) => return Some(Banner::Interrupted),
+        Some(WaitingReason::Terminal) => {
+            return Some(Banner::AskingInTerminal {
+                agent: agent_kind_label(session.agent),
+            })
+        }
         _ => {}
     }
     if state.needs_consent(&session.id) {
@@ -801,6 +817,27 @@ mod tests {
         assert!(reattach_delay(SessionState::Failed, 1).is_none());
         // A tmux session that never comes back stops being retried.
         assert!(reattach_delay(SessionState::Running, 20).is_none());
+    }
+
+    #[test]
+    fn interrupted_shows_continue_and_the_terminal_reason_points_at_the_terminal() {
+        let state = AppState::default();
+        let mut s = sample_data().sessions.remove(0);
+        s.state = SessionState::WaitingOnMe;
+        s.waiting_reason = Some(WaitingReason::Interrupted);
+        assert_eq!(banner_for(&s, &state), Some(Banner::Interrupted));
+        s.waiting_reason = Some(WaitingReason::Terminal);
+        s.agent = AgentKind::Claude;
+        assert_eq!(
+            banner_for(&s, &state),
+            Some(Banner::AskingInTerminal {
+                agent: "Claude Code"
+            })
+        );
+        assert_eq!(
+            waiting_reason_label(WaitingReason::Terminal),
+            "asking in the terminal"
+        );
     }
 
     #[test]

@@ -141,6 +141,11 @@ pub struct FakeData {
     /// `extensions.warnings`; None answers method-not-found.
     pub extension_warnings: Option<Vec<String>>,
     pub update: FakeUpdate,
+    /// Serves `direct_terminal`: the capability in `system.ping`, `terminals.register`, `runs.stop_all`
+    /// and `sessions.continue`. False answers method-not-found to those, like an older Core.
+    pub direct_terminal: bool,
+    /// How long `runs.stop_all` takes to answer (outside the data lock).
+    pub stop_all_delay: Duration,
     pub usage_by_session: BTreeMap<String, TokenUsage>,
     pub admin_token: String,
     pub inbox_refresh_errors: Vec<String>,
@@ -192,6 +197,8 @@ impl Default for FakeData {
             tool_files: vec![],
             extension_warnings: Some(vec![]),
             update: FakeUpdate::default(),
+            direct_terminal: false,
+            stop_all_delay: Duration::ZERO,
             usage_by_session: BTreeMap::new(),
             admin_token: "fake-admin-token".into(),
             inbox_refresh_errors: vec![],
@@ -413,6 +420,10 @@ fn serve_connection(
             let _ = writeln!(writer, "{}", serde_json::to_string(&reply).unwrap());
             continue;
         };
+        if request.method == method::RUNS_STOP_ALL {
+            let delay = data.lock().unwrap().stop_all_delay;
+            std::thread::sleep(delay);
+        }
         let (outcome, events) = {
             let mut guard = data.lock().unwrap();
             guard
@@ -581,9 +592,40 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
     use method::*;
     let ok = |v: Value| -> Outcome { Ok(v) };
     match name {
-        SYSTEM_PING => ok(json!({
-            "version": format!("{}-fake", data.update.status.current_version)
-        })),
+        SYSTEM_PING => {
+            let mut ping = json!({
+                "version": format!("{}-fake", data.update.status.current_version)
+            });
+            if data.direct_terminal {
+                ping["capabilities"] = json!([CAPABILITY_DIRECT_TERMINAL]);
+            }
+            ok(ping)
+        }
+        TERMINALS_REGISTER | RUNS_STOP_ALL | SESSIONS_CONTINUE if !data.direct_terminal => {
+            Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
+        }
+        TERMINALS_REGISTER => ok(json!({})),
+        RUNS_STOP_ALL => {
+            let stopped = data
+                .sessions
+                .iter()
+                .filter(|s| matches!(s.terminal, TerminalStatus::Live | TerminalStatus::Elsewhere))
+                .count();
+            ok(json!({"stopped": stopped, "remaining": 0}))
+        }
+        SESSIONS_CONTINUE => {
+            let id = str_param(params, "id")?.to_string();
+            let s = session_mut(data, &id)?;
+            if s.waiting_reason != Some(WaitingReason::Interrupted) {
+                return Err((error_code::CONFLICT, "the agent was not interrupted".into()));
+            }
+            s.state = SessionState::Running;
+            s.waiting_reason = None;
+            s.interruption = None;
+            let s = s.clone();
+            events.push(Event::SessionChanged(s.clone()));
+            ok(json!(s))
+        }
         UPDATES_STATUS | UPDATES_CHECK | UPDATES_INSTALL if !data.update.supported => {
             Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
         }
@@ -739,6 +781,10 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 known_gaps: vec![],
                 outside_policy: vec![],
                 uses_lfs: false,
+                terminal: TerminalStatus::None,
+                interruption: None,
+                last_message: None,
+                last_event_at: None,
                 created_at: chrono::Utc::now(),
                 ended_at: None,
                 usage: TokenUsage::default(),

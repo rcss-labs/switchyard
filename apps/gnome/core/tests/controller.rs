@@ -72,7 +72,7 @@ fn pushed_session_events_reach_the_state_and_approvals_make_notices() {
             .expect("a change")
         {
             Change::Notice(n) => break n,
-            Change::State => continue,
+            Change::State | Change::TerminalWanted(_) => continue,
         }
     };
     assert_eq!(notice.approval_id.as_deref(), Some("appr-1"));

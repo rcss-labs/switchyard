@@ -91,6 +91,10 @@ fn session(
         known_gaps: vec![],
         outside_policy: vec![],
         uses_lfs: false,
+        terminal: TerminalStatus::None,
+        interruption: None,
+        last_message: None,
+        last_event_at: None,
         created_at: Utc::now() - Duration::minutes(age_minutes),
         ended_at: None,
         usage: TokenUsage {

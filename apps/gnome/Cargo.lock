@@ -1018,6 +1018,7 @@ dependencies = [
  "serde_json",
  "switchyard-app-core",
  "switchyard-proto",
+ "tempfile",
  "vte4",
 ]
 

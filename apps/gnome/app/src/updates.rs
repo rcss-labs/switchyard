@@ -7,6 +7,7 @@ use crate::util::*;
 use adw::prelude::*;
 use app_core::markdown::to_pango;
 use app_core::state::AppState;
+use app_core::terminalhost::{quit_dialog, QuitAnswer, QuitReason};
 use app_core::updates::{
     https_url, last_checked_text, relaunch_command, without_deleted_suffix, Banner,
 };
@@ -46,11 +47,26 @@ pub fn start_again_after_exit() -> Result<(), String> {
 
 /// "Update Now" and "Try Again": Core does the rest and reports progress.
 pub fn update_now(ctx: &Rc<Ctx>, version: &str) {
+    let state = ctx.controller.snapshot();
+    // With agents in this app's terminals the update stops them: working ones are named first.
+    if let Some(question) = quit_dialog(&state, QuitReason::Update) {
+        let (ctx, version) = (ctx.clone(), version.to_string());
+        crate::quit::present(&ctx.toasts.clone(), &question, move |answer| {
+            if answer == QuitAnswer::Quit {
+                install(&ctx, &version, true);
+            }
+        });
+        return;
+    }
+    install(ctx, version, state.direct_terminal());
+}
+
+fn install(ctx: &Rc<Ctx>, version: &str, stop_agents: bool) {
     let version = version.to_string();
     let controller = ctx.controller.clone();
     let ctx = ctx.clone();
     on_main(
-        move |done| controller.install_update(&version, done),
+        move |done| controller.install_update(&version, stop_agents, done),
         move |result| {
             if let Err(e) = result {
                 ctx.report(&e);

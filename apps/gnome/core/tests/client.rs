@@ -40,7 +40,7 @@ fn handshake_pings_and_subscribes_before_ready() {
         vec!["system.ping", "events.subscribe"]
     );
     let ready = events.lock().unwrap().iter().find_map(|e| match e {
-        ClientEvent::Ready { version } => Some(version.clone()),
+        ClientEvent::Ready { version, .. } => Some(version.clone()),
         _ => None,
     });
     assert_eq!(ready.as_deref(), Some("0.1.0-fake"));

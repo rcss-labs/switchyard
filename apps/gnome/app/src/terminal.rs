@@ -1,19 +1,28 @@
 //! One live terminal per agent. Terminals are created the first time an agent is shown and kept alive
 //! while the app runs, so switching agents never kills or restarts a terminal. The terminal runs the
-//! argv Core gives for `sessions.attach_command` (`yard attach <id>`). There is no input field of our
-//! own: all typing goes straight to the agent's own CLI.
+//! argv Core gives for `sessions.attach_command`. There is no input field of our own: all typing goes
+//! straight to the agent's own CLI.
+//!
+//! Two ways, chosen by what Core says it can do (`system.ping`):
+//! - Older Core: the argv is `yard attach <id>`, a view of the agent that lives in tmux.
+//! - Direct terminal: the argv is `yard run <id>`. The terminal is the agent's parent, so it must
+//!   exist, and keep running its program, whether it is shown or not: Core asks for one with
+//!   `terminal_wanted` and `wanted` makes it. It is dropped only when the agent is removed.
 
 use crate::ctx::Ctx;
 use crate::theme::{CARBON_BLACK, OFF_WHITE, SIGNAL_ORANGE};
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::AttachCommand;
+use app_core::terminalhost::{
+    run_argv, terminal_view, PageAction, TerminalHost, TerminalView, WantedAction, WAITING_LONG,
+};
 use app_core::viewmodel::reattach_delay;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use switchyard_proto::{method, Session, SessionState};
+use switchyard_proto::{method, Session, SessionState, TerminalStatus};
 use vte::prelude::*;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,12 +45,20 @@ struct TermPage {
     /// briefly missing, and this bounds how long the view keeps following it.
     quick_exits: Cell<u32>,
     started_at: Cell<Option<std::time::Instant>>,
+    /// What the button under the status text does (direct terminal only).
+    action: Cell<Option<PageAction>>,
+    /// Shown while a start is on its way.
+    spinner: gtk::Spinner,
+    /// Since when the agent has waited for a terminal that Core has not sent yet.
+    wanted_since: Cell<Option<std::time::Instant>>,
 }
 
 pub struct Terminals {
     pub root: gtk::Stack,
     pages: RefCell<HashMap<String, Rc<TermPage>>>,
     ctx: Rc<Ctx>,
+    /// Which agents have a terminal here, and whether their `yard run` is going (direct terminal).
+    host: RefCell<TerminalHost>,
 }
 
 fn rgba(hex: &str) -> gdk::RGBA {
@@ -116,6 +133,7 @@ impl Terminals {
             root,
             pages: RefCell::new(HashMap::new()),
             ctx,
+            host: RefCell::new(TerminalHost::default()),
         })
     }
 
@@ -128,7 +146,12 @@ impl Terminals {
         status.add_css_class("compact");
         let retry = pill_button("Reattach", true);
         retry.set_halign(gtk::Align::Center);
-        status.set_child(Some(&retry));
+        let spinner = gtk::Spinner::new();
+        spinner.set_visible(false);
+        let below = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        below.append(&spinner);
+        below.append(&retry);
+        status.set_child(Some(&below));
         stack.add_named(&status, Some("status"));
         let page = Rc::new(TermPage {
             stack,
@@ -139,6 +162,9 @@ impl Terminals {
             generation: Cell::new(0),
             quick_exits: Cell::new(0),
             started_at: Cell::new(None),
+            action: Cell::new(None),
+            spinner,
+            wanted_since: Cell::new(None),
         });
         self.root.add_named(&page.stack, Some(id));
         self.pages.borrow_mut().insert(id.to_string(), page.clone());
@@ -146,6 +172,10 @@ impl Terminals {
         let (this, agent_id, retry_page) = (Rc::downgrade(self), id.to_string(), page.clone());
         page.retry.connect_clicked(move |_| {
             let Some(this) = this.upgrade() else { return };
+            if let Some(action) = retry_page.action.get() {
+                this.run_action(&agent_id, action);
+                return;
+            }
             if let Some(session) = this
                 .ctx
                 .controller
@@ -164,6 +194,11 @@ impl Terminals {
     pub fn show(self: &Rc<Self>, session: &Session, focus: bool) {
         let page = self.page_for(&session.id);
         self.root.set_visible_child_name(&session.id);
+        if self.ctx.controller.snapshot().direct_terminal() {
+            self.show_direct(session, &page, focus);
+            return;
+        }
+        page.action.set(None);
         let phase = page.phase.borrow().clone();
         match phase {
             Phase::Idle => {
@@ -199,6 +234,8 @@ impl Terminals {
         description: &str,
         button: Option<&str>,
     ) {
+        page.spinner.set_spinning(false);
+        page.spinner.set_visible(false);
         page.status.set_icon_name(Some(icon));
         page.status.set_title(title);
         page.status
@@ -355,8 +392,195 @@ impl Terminals {
         *page.terminal.borrow_mut() = Some(terminal);
     }
 
+    // ----- direct terminal -----
+
+    /// Core asked for a terminal for this agent (`terminal_wanted`): make it, shown or not, and run
+    /// `yard run` in it. One terminal per agent: a second ask while it runs does nothing.
+    pub fn wanted(self: &Rc<Self>, id: &str) {
+        let action = self.host.borrow_mut().wanted(id);
+        if action != WantedAction::Ignore {
+            self.start_run(id, false);
+        }
+    }
+
+    /// The button of a status page.
+    fn run_action(self: &Rc<Self>, id: &str, action: PageAction) {
+        let take_over = action == PageAction::BringHere;
+        if self.host.borrow_mut().begin(id) != WantedAction::Ignore {
+            self.start_run(id, take_over);
+        }
+    }
+
+    /// Asks Core for the argv of the terminal's process and runs it in this agent's terminal.
+    fn start_run(self: &Rc<Self>, id: &str, take_over: bool) {
+        let page = self.page_for(id);
+        page.generation.set(page.generation.get() + 1);
+        let generation = page.generation.get();
+        let (this, id) = (self.clone(), id.to_string());
+        self.ctx.call::<AttachCommand>(
+            method::SESSIONS_ATTACH_COMMAND,
+            serde_json::json!({"id": id}),
+            move |result| {
+                if page.generation.get() != generation {
+                    return;
+                }
+                match result {
+                    Err(e) => {
+                        this.host.borrow_mut().ended(&id);
+                        this.ctx.report(&e);
+                        this.update_page(&id);
+                    }
+                    Ok(command) if command.argv.is_empty() => {
+                        this.host.borrow_mut().ended(&id);
+                        this.ctx
+                            .toast("Core returned an empty command for the terminal.");
+                        this.update_page(&id);
+                    }
+                    Ok(command) => this.spawn_run(&id, &page, run_argv(&command.argv, take_over)),
+                }
+            },
+        );
+    }
+
+    fn spawn_run(self: &Rc<Self>, id: &str, page: &Rc<TermPage>, argv: Vec<String>) {
+        // A terminal of an earlier run (it ended) is replaced; its scrollback goes with it.
+        if let Some(old) = page.terminal.borrow_mut().take() {
+            if let Some(holder) = old.parent() {
+                page.stack.remove(&holder);
+            }
+        }
+        let terminal = vte::Terminal::new();
+        style(&terminal);
+        clipboard_keys(&terminal);
+        let holder = gtk::ScrolledWindow::new();
+        holder.set_child(Some(&terminal));
+        holder.set_hscrollbar_policy(gtk::PolicyType::Never);
+        page.stack.add_named(&holder, Some("terminal"));
+
+        let (this, exit_id) = (self.clone(), id.to_string());
+        let generation = page.generation.get();
+        let exit_page = page.clone();
+        terminal.connect_child_exited(move |_, _status| {
+            // `yard run` ended: the agent was stopped, taken over, or never started. Closing a
+            // terminal this way is the only thing that ends a run from here; nothing is retried by
+            // itself (Core asks again with `terminal_wanted` when it wants a restart).
+            if exit_page.generation.get() == generation {
+                this.host.borrow_mut().ended(&exit_id);
+                this.update_page(&exit_id);
+            }
+        });
+
+        let env = crate::runterm::environment(&self.ctx.controller.client_id());
+        let (this, ok_id) = (self.clone(), id.to_string());
+        crate::runterm::spawn(&terminal, &argv, &env, move |result| match result {
+            Ok(_) => this.update_page(&ok_id),
+            Err(e) => {
+                this.host.borrow_mut().ended(&ok_id);
+                this.ctx
+                    .toast(&format!("Could not open the terminal: {}", e.message()));
+                this.update_page(&ok_id);
+            }
+        });
+        *page.terminal.borrow_mut() = Some(terminal);
+        self.update_page(id);
+    }
+
+    /// Shows what the page should show now, from Core's record of the agent and what is held here.
+    fn update_page(self: &Rc<Self>, id: &str) {
+        let Some(page) = self.pages.borrow().get(id).cloned() else {
+            return;
+        };
+        let Some(session) = self.ctx.controller.snapshot().agents.get(id).cloned() else {
+            return;
+        };
+        let focus = self.root.visible_child_name().as_deref() == Some(id);
+        self.show_direct(&session, &page, focus);
+    }
+
+    fn show_direct(self: &Rc<Self>, session: &Session, page: &Rc<TermPage>, focus: bool) {
+        let state = self.ctx.controller.snapshot();
+        let local = self.host.borrow().local(&session.id);
+        let waiting = local.is_none() && session.terminal == TerminalStatus::Wanted;
+        let waited = if waiting {
+            let since = page.wanted_since.get().unwrap_or_else(|| {
+                // After 10 seconds the page says why it waits instead of "Starting".
+                let (this, id) = (self.clone(), session.id.clone());
+                glib::timeout_add_seconds_local_once(WAITING_LONG.as_secs() as u32 + 1, move || {
+                    this.update_page(&id)
+                });
+                std::time::Instant::now()
+            });
+            page.wanted_since.set(Some(since));
+            since.elapsed()
+        } else {
+            page.wanted_since.set(None);
+            std::time::Duration::ZERO
+        };
+        let view = terminal_view(&state, session, local, waited);
+        page.action.set(view.action().map(|(action, _)| action));
+        let caption = view.action().map(|(_, caption)| caption);
+        match view {
+            TerminalView::Terminal => {
+                if page.terminal.borrow().is_some() {
+                    page.stack.set_visible_child_name("terminal");
+                    if focus {
+                        if let Some(t) = page.terminal.borrow().as_ref() {
+                            t.grab_focus();
+                        }
+                    }
+                }
+            }
+            TerminalView::Legacy => {}
+            TerminalView::Preparing => {
+                page.status.set_icon_name(None);
+                page.status.set_title("Preparing the workspace");
+                page.status.set_description(Some(
+                    "The terminal opens when Core has created the workspace.",
+                ));
+                page.retry.set_visible(false);
+                page.stack.set_visible_child_name("status");
+            }
+            TerminalView::Waiting {
+                title,
+                text,
+                spinner,
+            } => {
+                self.show_status(page, "content-loading-symbolic", &title, &text, caption);
+                if spinner {
+                    page.status.set_icon_name(None);
+                    page.spinner.set_visible(true);
+                    page.spinner.set_spinning(true);
+                }
+            }
+            TerminalView::Asleep { text } => self.show_status(
+                page,
+                "weather-clear-night-symbolic",
+                "Asleep",
+                &text,
+                caption,
+            ),
+            TerminalView::Elsewhere { title, text } => {
+                self.show_status(page, "window-new-symbolic", &title, &text, caption)
+            }
+            TerminalView::Stopped { text } => self.show_status(
+                page,
+                "media-playback-stop-symbolic",
+                "Stopped",
+                &text,
+                caption,
+            ),
+            TerminalView::Ended { text } => {
+                self.show_status(page, "emblem-ok-symbolic", "Finished", &text, caption)
+            }
+        }
+    }
+
     /// Drops terminals of agents that no longer exist.
     pub fn prune(&self, live: &[&String]) {
+        // Before the first list nothing is known: dropping a terminal would stop its agent.
+        if !self.ctx.controller.snapshot().loaded_once {
+            return;
+        }
         let gone: Vec<String> = self
             .pages
             .borrow()
@@ -368,6 +592,7 @@ impl Terminals {
             if let Some(page) = self.pages.borrow_mut().remove(&id) {
                 self.root.remove(&page.stack);
             }
+            self.host.borrow_mut().forget(&id);
         }
     }
 }
