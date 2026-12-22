@@ -147,9 +147,9 @@ SyDialog {
                     QQC2.BusyIndicator { running: parent.visible; implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth }
                     QQC2.Label { objectName: "suggestLooking"; text: "Finding the right repository\u2026"; opacity: 0.8 }
                 }
-                QQC2.Label { objectName: "suggestReason"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 20; wrapMode: Text.WrapAnywhere; opacity: 0.8; textFormat: Text.PlainText; text: app.suggest.reason }
-                QQC2.Label { objectName: "suggestHint"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 20; wrapMode: Text.WrapAnywhere; opacity: 0.8; textFormat: Text.PlainText; text: app.suggest.hint }
-                QQC2.Label { objectName: "suggestProblem"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 20; wrapMode: Text.WrapAnywhere; opacity: 0.8; textFormat: Text.PlainText; text: app.suggest.problem }
+                QQC2.Label { objectName: "suggestReason"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 20; wrapMode: Text.Wrap; opacity: 0.8; textFormat: Text.PlainText; text: app.suggest.reason }
+                QQC2.Label { objectName: "suggestHint"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 20; wrapMode: Text.Wrap; opacity: 0.8; textFormat: Text.PlainText; text: app.suggest.hint }
+                QQC2.Label { objectName: "suggestProblem"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 20; wrapMode: Text.Wrap; opacity: 0.8; textFormat: Text.PlainText; text: app.suggest.problem }
             }
             QQC2.TextField {
                 id: branch
