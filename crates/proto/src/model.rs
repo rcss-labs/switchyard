@@ -248,6 +248,10 @@ pub struct Session {
     /// none). A different answer at a later launch opens nothing outside the folder.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extra_folder_git: std::collections::BTreeMap<String, String>,
+    /// Names of other running agents that had this session's folder or an opened folder when the
+    /// session was created. Said once, to the owner; nothing is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_agents: Vec<String>,
     /// The opened folders the running agent was started with: its sandbox holds exactly these.
     /// A folder in `extra_folders` that is not here yet needs a restart of the agent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -339,6 +343,10 @@ pub struct ApprovalFolder {
     pub is_repo: bool,
     /// The repository has uncommitted changes.
     pub dirty: bool,
+    /// Names of other running agents that work in this folder or have it open. Only said, never
+    /// a reason to refuse.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_agents: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

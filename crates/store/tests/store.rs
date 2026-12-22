@@ -58,6 +58,7 @@ fn session(id: &str, state: SessionState) -> Session {
         extra_folders: Vec::new(),
         extra_folder_git: Default::default(),
         folders_in_agent: Vec::new(),
+        other_agents: Vec::new(),
         created_at: ts(),
         ended_at: None,
         usage: TokenUsage::default(),

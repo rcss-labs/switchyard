@@ -82,20 +82,18 @@ impl Engine {
             .agent
             .or(repo_cfg.as_ref().map(|r| r.default_agent))
             .unwrap_or(settings.default_agent);
-        if host == LOCAL_HOST {
-            if let WorkspaceRequest::Folder { path } = &req.workspace {
-                let wanted = switchyard_workspace::expand_tilde(path, &self.cfg.home);
-                if let Some(other) = self.agent_holding(&wanted) {
-                    return Err(conflict(format!(
-                        "{} is already open in the agent \"{}\"; finish or close that agent \
-                         first, or give the new one another folder or a worktree",
-                        wanted.display(),
-                        other.name
-                    )));
-                }
-            }
-        }
         let extra_folders = self.requested_folders(&host, &req).await?;
+        // other running agents in the folders of this one: told to the owner, never refused
+        let other_agents = if host == LOCAL_HOST {
+            let mut folders: Vec<std::path::PathBuf> =
+                extra_folders.iter().map(std::path::PathBuf::from).collect();
+            if let WorkspaceRequest::Folder { path } = &req.workspace {
+                folders.push(switchyard_workspace::expand_tilde(path, &self.cfg.home));
+            }
+            self.other_agents_in("", &folders)
+        } else {
+            Vec::new()
+        };
         let id = uuid::Uuid::new_v4().to_string();
         let name = req
             .name
@@ -140,6 +138,7 @@ impl Engine {
             unreviewable_files: Vec::new(),
             uses_lfs: false,
             folders_in_agent: Vec::new(),
+            other_agents,
             extra_folder_git: extra_folders
                 .iter()
                 .map(|f| {

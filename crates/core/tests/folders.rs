@@ -557,7 +557,6 @@ async fn places_that_may_never_be_opened_get_no_folder_and_are_refused_in_extra_
     ] {
         std::fs::create_dir_all(home.join(dir)).unwrap();
     }
-    let other = rig.scratch(json!({})).await;
     let s = rig.scratch(json!({})).await;
     let id = s["id"].as_str().unwrap().to_string();
     assert!(rig.screen_has(&s, "agent ready").await);
@@ -579,7 +578,6 @@ async fn places_that_may_never_be_opened_get_no_folder_and_are_refused_in_extra_
         alias.clone(),
         to_data,
         rig.cfg.data_dir.clone(),
-        PathBuf::from(other["path"].as_str().unwrap()),
         PathBuf::from(s["path"].as_str().unwrap()),
         PathBuf::from(s["path"].as_str().unwrap()).join(".."),
         PathBuf::from("relative/folder"),
@@ -600,7 +598,6 @@ async fn places_that_may_never_be_opened_get_no_folder_and_are_refused_in_extra_
         PathBuf::from("/tmp/loose.txt"),
         alias.join("loose.txt"),
         rig.cfg.data_dir.join("loose.txt"),
-        PathBuf::from(other["path"].as_str().unwrap()).join("loose.txt"),
     ] {
         let v = rig.bash(&id, &format!("touch {}", target.display())).await;
         if v["mode"] == "ask" {
@@ -960,7 +957,7 @@ async fn a_plain_folder_holding_repositories_is_neither_offered_nor_accepted() {
 }
 
 #[tokio::test]
-async fn a_new_session_in_a_folder_another_agent_has_open_is_refused_by_name() {
+async fn a_second_agent_in_a_folder_is_allowed_and_the_owner_is_told_who_else_is_there() {
     let mut rig = rig().await;
     let repo = make_repo(&rig.root.join("shared-repo"));
     let first = rig
@@ -969,6 +966,7 @@ async fn a_new_session_in_a_folder_another_agent_has_open_is_refused_by_name() {
             json!({"workspace": {"kind": "folder", "path": repo}, "name": "Fix the login"}),
         )
         .await;
+    assert!(first.get("other_agents").is_none(), "{first}");
     let first_id = first["id"].as_str().unwrap().to_string();
     for _ in 0..POLLS {
         if rig.session(&first_id).await["state"] != "preparing" {
@@ -976,50 +974,47 @@ async fn a_new_session_in_a_folder_another_agent_has_open_is_refused_by_name() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    for place in [repo.clone(), repo.join("sub")] {
-        std::fs::create_dir_all(&place).unwrap();
-        let r = rig
-            .client
-            .call(
-                1,
-                "sessions.create",
-                json!({"workspace": {"kind": "folder", "path": place}}),
-            )
-            .await;
-        assert_eq!(r["error"]["code"], error_code::CONFLICT, "{r}");
-        let message = r["error"]["message"].as_str().unwrap();
-        assert!(message.contains("Fix the login"), "{message}");
-    }
-    // a folder asked for as an extra folder too
-    let r = rig
-        .client
-        .call(
-            1,
+    let second = rig
+        .ok(
             "sessions.create",
-            json!({"workspace": {"kind": "scratch"}, "extra_folders": [repo]}),
+            json!({"workspace": {"kind": "folder", "path": repo}, "name": "Other"}),
         )
         .await;
-    assert!(
-        r["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("Fix the login"),
-        "{r}"
-    );
-}
-
-async fn told_to_go_on(s: &Value, times: usize) -> bool {
+    assert_eq!(second["other_agents"], json!(["Fix the login"]));
+    // the first agent's workspace may also be an extra folder of a third session, said the same
+    let third = rig
+        .ok(
+            "sessions.create",
+            json!({"workspace": {"kind": "scratch"}, "extra_folders": [repo], "name": "Third"}),
+        )
+        .await;
+    let names = third["other_agents"].as_array().unwrap();
+    assert!(names.contains(&json!("Fix the login")), "{third}");
+    // an approval for writing in a folder another agent works in names that agent
+    let id = third["id"].as_str().unwrap().to_string();
+    let other_repo = make_repo(&rig.root.join("held-elsewhere"));
+    let holder = rig
+        .ok(
+            "sessions.create",
+            json!({"workspace": {"kind": "folder", "path": other_repo}, "name": "Holder"}),
+        )
+        .await;
+    let _ = holder;
     for _ in 0..POLLS {
-        if agent_file(s, "stdin.log")
-            .matches("Retry the same call")
-            .count()
-            >= times
-        {
-            return true;
+        if rig.session(&id).await["state"] != "preparing" {
+            break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    false
+    let v = rig
+        .bash(&id, &format!("touch {}/x.txt", other_repo.display()))
+        .await;
+    let approval = rig.pending(&id, &v).await;
+    assert_eq!(
+        approval["folder"]["other_agents"],
+        json!(["Holder"]),
+        "{approval}"
+    );
 }
 
 #[tokio::test]
@@ -1067,4 +1062,18 @@ async fn the_commondir_an_opened_repository_needs_on_linux_goes_with_the_last_ag
     rig.ok("sessions.discard", json!({"id": second["id"]}))
         .await;
     assert!(!marker.exists(), "the last agent is gone");
+}
+
+async fn told_to_go_on(s: &Value, times: usize) -> bool {
+    for _ in 0..POLLS {
+        if agent_file(s, "stdin.log")
+            .matches("Retry the same call")
+            .count()
+            >= times
+        {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
 }

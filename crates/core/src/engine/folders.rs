@@ -59,19 +59,25 @@ fn overlap(a: &Path, b: &Path) -> bool {
 }
 
 impl Engine {
-    /// The agent that has `folder` open (as its workspace or an opened folder), if one does.
-    pub(crate) fn agent_holding(&self, folder: &Path) -> Option<Session> {
-        self.store
-            .list_sessions()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|s| s.host == LOCAL_HOST && runs_an_agent(s))
-            .find(|s| {
+    /// The names of the other running agents that have one of `folders` open, as their
+    /// workspace or an opened folder. Said to the owner; never a reason to refuse.
+    pub(crate) fn other_agents_in(&self, except: &str, folders: &[PathBuf]) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for s in self.store.list_sessions().unwrap_or_default() {
+            if s.id == except || s.host != LOCAL_HOST || !runs_an_agent(&s) {
+                continue;
+            }
+            let shares = folders.iter().any(|folder| {
                 (!s.path.is_empty() && overlap(Path::new(&s.path), folder))
                     || s.extra_folders
                         .iter()
                         .any(|f| overlap(Path::new(f), folder))
-            })
+            });
+            if shares && !names.contains(&s.name) {
+                names.push(s.name);
+            }
+        }
+        names
     }
 
     /// Everything that must stay out of reach of a folder, as known on this computer now.
@@ -95,14 +101,16 @@ impl Engine {
             }
         }
         for other in self.store.list_sessions().unwrap_or_default() {
-            if other.id != session_id && other.host == LOCAL_HOST && !other.path.is_empty() {
+            // a workspace another agent works in may be shared (it is only said); one that no
+            // agent works in any more is not the owner's to hand to a new agent through this
+            if other.id != session_id
+                && other.host == LOCAL_HOST
+                && !other.path.is_empty()
+                && !runs_an_agent(&other)
+            {
                 protected.push((
                     PathBuf::from(&other.path),
-                    if runs_an_agent(&other) {
-                        format!("it is open in the agent \"{}\"", other.name)
-                    } else {
-                        "it is another session's workspace".into()
-                    },
+                    "it is another session's workspace".into(),
                 ));
             }
         }
@@ -345,6 +353,7 @@ impl Engine {
             name,
             is_repo,
             dirty,
+            other_agents: self.other_agents_in(&session.id, std::slice::from_ref(&folder)),
         })
     }
 }

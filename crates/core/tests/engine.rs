@@ -4222,11 +4222,8 @@ async fn a_repository_gets_its_layout_back_when_its_last_agent_ends() {
     let mut rig = rig().await;
     let root = rig.cfg.home.join("switchyard");
     let repo = make_repo(&root).canonicalize().unwrap();
-    // two agents in one workspace cannot be made any more (a folder another agent has open is
-    // refused); the count over agents that have the repository as an opened folder is in
-    // tests/folders.rs
     let mut sessions = Vec::new();
-    for _ in 0..1 {
+    for _ in 0..2 {
         let s = rig
             .create(json!({"kind": "folder", "path": repo}), json!({}))
             .await;
