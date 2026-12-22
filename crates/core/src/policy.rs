@@ -21,53 +21,24 @@ pub struct Evaluation {
     pub host: Option<String>,
 }
 
-/// Session-wide grants come from stored approvals decided `session` or `always`, so they
-/// survive restarts. Each yields a grant for exactly the approved detail, which is the only kind
-/// that lifts an ask floor. A capability-wide grant is added for `session` only where one is
-/// safe: never for `local_commands`, where an approved unknown command must not open the door to
-/// every command.
-/// Does "allow for this session" cover the whole capability? Not for local commands (an approved
-/// unknown command must not open every command) and not for the network (a host approved for one
-/// call is that host: WebFetch runs outside the sandbox, and each other host is its own decision).
-/// Every other capability is the same kind of decision wherever it applies, so it stays wide.
-fn session_wide_capability(capability: Capability) -> bool {
-    !matches!(
-        capability,
-        Capability::LocalCommands | Capability::NetworkOutsideAllowlist
-    )
-}
-
+/// Grants from stored approvals decided `session` or `always`, so they survive restarts. Each
+/// covers exactly the parts the owner was shown and nothing else of the same kind: one outside
+/// file approved for the session must not open every outside file. Widening a whole capability is
+/// a policy change (`always`, or the profile), which is a separate decision.
 pub fn grants_from(approvals: &[Approval]) -> Vec<p::Grant> {
-    let mut grants = Vec::new();
-    for a in approvals {
-        // An approval covers exactly the parts it lists: the first and every `also`.
-        let parts = std::iter::once((a.capability, a.detail.as_str()))
-            .chain(a.also.iter().map(|g| (g.capability, g.detail.as_str())));
-        for (capability, detail) in parts {
-            match a.decision {
-                Some(ApprovalDecision::Session) => {
-                    grants.push(p::Grant {
-                        capability,
-                        detail: Some(detail.to_string()),
-                    });
-                    if session_wide_capability(capability) {
-                        grants.push(p::Grant {
-                            capability,
-                            detail: None,
-                        });
-                    }
-                }
-                Some(ApprovalDecision::Always) => {
-                    grants.push(p::Grant {
-                        capability,
-                        detail: Some(detail.to_string()),
-                    });
-                }
-                _ => {}
-            }
-        }
-    }
-    grants
+    approvals
+        .iter()
+        .filter(|a| {
+            matches!(
+                a.decision,
+                Some(ApprovalDecision::Session | ApprovalDecision::Always)
+            )
+        })
+        .flat_map(|a| {
+            std::iter::once(exact_grant(a.capability, &a.detail))
+                .chain(a.also.iter().map(|g| exact_grant(g.capability, &g.detail)))
+        })
+        .collect()
 }
 
 pub fn exact_grant(capability: Capability, detail: &str) -> p::Grant {
@@ -189,6 +160,30 @@ mod tests {
     use super::*;
     use chrono::Utc;
     use switchyard_proto::GatedPart;
+
+    #[test]
+    fn a_session_approval_of_one_outside_file_does_not_open_the_others() {
+        let approval = Approval {
+            host: None,
+            id: "a".into(),
+            session_id: "s".into(),
+            capability: Capability::FilesOutsideWorkspace,
+            detail: "read outside workspace: /etc/hosts".into(),
+            requested_at: Utc::now(),
+            decision: Some(ApprovalDecision::Session),
+            answered_from: None,
+            note: None,
+            decided_at: None,
+            also: vec![],
+            warning: None,
+        };
+        let grants = grants_from(&[approval]);
+        assert_eq!(grants.len(), 1, "{grants:?}");
+        assert_eq!(
+            grants[0].detail.as_deref(),
+            Some("read outside workspace: /etc/hosts")
+        );
+    }
 
     #[test]
     fn an_approval_grants_exactly_its_listed_parts() {
