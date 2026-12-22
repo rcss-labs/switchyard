@@ -564,8 +564,9 @@ fn net_step(now: Option<NetCounter>, base: Base, seconds: f64) -> Option<(f64, f
             };
             Some((rate, rate * seconds))
         }
-        // all the traffic of a young process is new
-        Base::Young => Some((rate(now.bytes, seconds), now.bytes as f64)),
+        // All the traffic of a young process is new. It is counted here once, so the rate held
+        // until nettop answers again is 0, not these bytes over again.
+        Base::Young => Some((0.0, now.bytes as f64)),
         Base::Joined => Some((0.0, 0.0)),
     }
 }
@@ -1187,6 +1188,55 @@ mod tests {
         assert_eq!(load.disk_bytes_per_second, Some(400.0));
         // 2000 bytes when first seen, 3000 more over the next two seconds
         assert_eq!(load.network_bytes_per_second, Some(500.0));
+    }
+
+    #[test]
+    fn network_bytes_of_a_young_process_are_counted_once_until_nettop_answers_again() {
+        let c = Clock::new();
+        let mut s = sampler(&c);
+        let p = info(&c, 10, 1, -1000, "sh");
+        let dd = info(&c, 11, 10, 1, "dd");
+        let mut at = |secs: u64, with_dd: bool, whole: bool| {
+            let quiet = ProcUsage {
+                network: Some(NetCounter {
+                    bytes: 0,
+                    at: c.mono + Duration::from_secs(secs),
+                }),
+                ..usage(1.0, 1, 0)
+            };
+            let mut v = vec![(p.clone(), quiet)];
+            if with_dd {
+                // nettop has answered once, at 2 s, and not since
+                v.push((
+                    dd.clone(),
+                    ProcUsage {
+                        network: Some(NetCounter {
+                            bytes: 2000,
+                            at: c.mono + Duration::from_secs(2),
+                        }),
+                        ..usage(0.0, 1, 0)
+                    },
+                ));
+            }
+            let pids: Vec<u32> = v.iter().map(|(i, _)| i.pid).collect();
+            let r = if whole {
+                reading(totals(0, secs * 10, 0), &v, &pids)
+            } else {
+                step(&v, &pids)
+            };
+            s.ingest(c.at(secs, 0), r)
+        };
+        at(0, false, true);
+        at(2, true, false);
+        at(4, true, false);
+        at(6, true, false);
+        at(8, true, false);
+        let point = at(10, true, true).unwrap();
+        // the 2000 bytes were read once; no newer reading means nothing more is known
+        assert_eq!(
+            point.sessions["s1"].network_bytes_per_second,
+            Some(200.0)
+        );
     }
 
     #[test]
