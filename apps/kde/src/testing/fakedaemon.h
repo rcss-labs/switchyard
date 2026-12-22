@@ -66,6 +66,16 @@ public:
     sy::MachineStatus machineStatus(const QString &period) const;
     sy::UsageHistory usageHistory(int days) const;
 
+    // workspace.suggest (docs/api.md "Suggested repository"). `suggestions` is keyed by a source item id; typed text
+    // gets the entry whose key it contains (case does not matter), else `noSuggestion`. A false switch answers
+    // "method not found" (an older Core); `suggestDeferred` holds the answers until the test releases them, so the
+    // "still looking" state can be seen. `suggestAsked` is what the app sent.
+    bool suggestMethod = true, suggestDeferred = false;
+    QMap<QString, QJsonObject> suggestions;
+    QJsonObject noSuggestion;
+    QList<QJsonObject> suggestAsked;
+    QJsonObject lastCreate, lastDecide; // the params of the last sessions.create and approvals.decide
+
     /// The params of the last `sessions.retry`, to check what the app asked for.
     QJsonObject lastRetry;
 

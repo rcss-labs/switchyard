@@ -16,6 +16,7 @@
 #include "client/links.h"
 #include "models/insightcontrollers.h"
 #include "models/listmodels.h"
+#include "models/suggest.h"
 
 class AppController : public QObject {
     Q_OBJECT
@@ -51,6 +52,8 @@ class AppController : public QObject {
     Q_PROPERTY(sy::UsageController *usageHistory READ usageHistory CONSTANT)
     Q_PROPERTY(sy::MachineController *machine READ machine CONSTANT)
     Q_PROPERTY(sy::ToolFilesController *toolFiles READ toolFiles CONSTANT)
+    // The repository suggested for a new agent (workspace.suggest) and the extra folders of its request.
+    Q_PROPERTY(sy::WorkspaceSuggestController *suggest READ suggest CONSTANT)
     // What extensions.list could not read, in plain words (extensions.warnings); empty when everything was read.
     Q_PROPERTY(QStringList extensionWarnings READ extensionWarnings NOTIFY extensionsChanged)
     // "system", "light" or "dark": kept in the view state and applied at once.
@@ -100,6 +103,7 @@ public:
     sy::UsageController *usageHistory() { return &m_usageHistory; }
     sy::MachineController *machine() { return &m_machine; }
     sy::ToolFilesController *toolFiles() { return &m_toolFiles; }
+    sy::WorkspaceSuggestController *suggest() { return &m_suggest; }
     QStringList extensionWarnings() const { return m_extensionWarnings; }
     /// Not owned. Replaces the system calls that open links and folders (tests).
     void setLinkOpener(sy::LinkOpener *opener) { m_opener = opener ? opener : m_systemOpener.get(); }
@@ -202,7 +206,11 @@ public:
     /// about to be replaced, so the terminal view attaches again by itself.
     Q_INVOKABLE bool restartExpected(const QString &sessionId) const;
     void forgetRestart(const QString &sessionId) { m_restartExpectedUntil.remove(sessionId); }
-    Q_INVOKABLE void decideApproval(const QString &approvalId, const QString &decision, const QString &note, const QJSValue &callback = {});
+    /// What allowing this request for the session would open ({path, name, buttonName, isRepo, dirty, opens}), or empty.
+    Q_INVOKABLE QVariantMap approvalFolder(const QString &approvalId) const;
+    /// `openFolder` (only with "session", and only for an approval that has a folder) also opens that folder for the
+    /// rest of the agent's session; otherwise it is ignored and the decision means what it always meant.
+    Q_INVOKABLE void decideApproval(const QString &approvalId, const QString &decision, const QString &note, const QJSValue &callback = {}, bool openFolder = false);
     Q_INVOKABLE void createAgent(const QVariantMap &request, const QJSValue &callback = {});
     Q_INVOKABLE void unlockAdmin(const QJSValue &callback = {});
     Q_INVOKABLE void refreshAll();
@@ -296,6 +304,7 @@ private:
     sy::UsageController m_usageHistory;
     sy::MachineController m_machine;
     sy::ToolFilesController m_toolFiles;
+    sy::WorkspaceSuggestController m_suggest;
     std::function<void()> m_leaveProceed, m_leaveCancelled;
     QStringList m_extensionWarnings;
     ThemeApplier *m_themeApplier = nullptr;

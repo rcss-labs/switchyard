@@ -27,6 +27,7 @@ template<class E> struct WireNames;
 
 enum class SourceKind { Jira, Github, Slack };
 enum class AgentKind { Claude, Codex };
+enum class SuggestConfidence { High, Medium, Low, None };
 enum class WorkspaceKind { Worktree, Folder, Scratch };
 enum class SessionState { Preparing, Planning, WaitingOnMe, Running, Review, Done, Failed };
 enum class WaitingReason { PlanReady, Approval, Question, CredentialsUnavailable };
@@ -67,6 +68,7 @@ SY_WIRE_ENUM(RuleScope, "global", "repo", "folder")
 SY_WIRE_ENUM(NoticeKind, "plan_ready", "approval_needed", "agent_finished", "agent_failed", "credentials_expiring",
              "sso_login_needed", "update_available")
 SY_WIRE_ENUM(UpdatePhase, "idle", "checking", "downloading", "installing")
+SY_WIRE_ENUM(SuggestConfidence, "high", "medium", "low", "none")
 
 template<class E> QString toWire(E value) { return WireNames<E>::names().at(int(value)); }
 template<class E> std::optional<E> fromWire(const QString &text)
@@ -125,6 +127,7 @@ struct Session {
     QStringList unreviewableFiles;    // project files that cannot be shown, with the reason; trust is then refused
     bool planFirst = false;           // the agent is gated until its plan is approved
     bool planApproved = false;        // set only by sessions.approve_plan
+    QStringList extraFolders;         // folders the owner opened for this agent besides its workspace
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -151,6 +154,12 @@ struct ApprovalPart {
     QString capability, detail;
 };
 
+/// The folder that approving a write outside the workspace would open for the rest of the session (set by Core).
+struct ApprovalFolder {
+    QString path, name;
+    bool isRepo = false, dirty = false;
+};
+
 struct Approval {
     QString id, sessionId;
     Capability capability = Capability::WorkspaceFiles;
@@ -162,6 +171,7 @@ struct Approval {
     std::optional<AnsweredFrom> answeredFrom;
     QString note;
     QString warning; // what approving really opens, in the owner's words; empty when Core has none
+    std::optional<ApprovalFolder> folder; // set when the only thing asked is writing outside the workspace of a local agent
     QDateTime decidedAt;
     bool pending() const { return !decision.has_value(); }
     static std::optional<Approval> fromJson(const QJsonObject &o);
@@ -232,6 +242,7 @@ struct Settings {
     FinishSteps finishDefaults;
     QString obsidianExportDir;
     bool checkForUpdates = true;
+    bool suggestWorkspace = true; // ask Claude Code or Codex which repository a new agent needs
     /// Everything Core sent, kept so a save returns the fields this app does not model (sandbox_agents, claude_path,
     /// codex_path, ...). Core fills a missing field with its default, so dropping one would reset the owner's choice.
     QJsonObject received;
@@ -432,6 +443,7 @@ inline constexpr auto ConnectorsSetToken = "connectors.set_token";
 inline constexpr auto UpdatesStatus = "updates.status";
 inline constexpr auto UpdatesCheck = "updates.check";
 inline constexpr auto UpdatesInstall = "updates.install";
+inline constexpr auto WorkspaceSuggest = "workspace.suggest";
 } // namespace method
 
 namespace error_code {
@@ -459,11 +471,28 @@ struct Event {
     static std::optional<Event> fromJson(const QJsonObject &o);
 };
 
+/// A repository on this computer that `workspace.suggest` proposes.
+struct RepoCandidate {
+    QString path, name;
+};
+
+/// docs/api.md "Suggested repository". Every field may be missing in the answer of another Core.
+struct WorkspaceSuggestion {
+    std::optional<RepoCandidate> primary;
+    QList<RepoCandidate> also;
+    SuggestConfidence confidence = SuggestConfidence::None;
+    QString reason;  // one plain line from outside: show as text
+    QString method;  // link, agent, none
+    QString problem; // why no suggestion could be made; empty when there is none
+    static WorkspaceSuggestion fromJson(const QJsonObject &o);
+};
+
 struct DecideApproval {
     QString id;
     ApprovalDecision decision = ApprovalDecision::Deny;
     AnsweredFrom answeredFrom = AnsweredFrom::App;
     QString note, adminToken;
+    bool openFolder = false; // with `session` and an approval that has a folder: open that folder for the rest of the session
     QJsonObject toJson() const;
 };
 
@@ -473,6 +502,7 @@ struct CreateSessionRequest {
     WorkspaceKind workspace = WorkspaceKind::Scratch;
     QString repoPath, branch, baseBranch, folderPath; // worktree / folder fields
     QString sourceItemId, agent, policy, host, firstPrompt;
+    QStringList extraFolders; // other folders the owner opens for this agent; never the main repository
     std::optional<bool> planFirst;
     QMap<Capability, RuleMode> overrides;
     QJsonObject toJson() const;

@@ -31,7 +31,8 @@ AppController::AppController(QObject *parent)
       m_usageHistory([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_machine([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                 [this](const QString &id) { return m_agents.find(id); }),
-      m_toolFiles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
+      m_toolFiles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
+      m_suggest([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
 {
     m_agentsFiltered.setSourceModel(&m_agents);
     m_agentsFiltered.setSearchRoles({"name", "branch", "host"});
@@ -438,13 +439,21 @@ bool AppController::restartExpected(const QString &sessionId) const
     return it != m_restartExpectedUntil.constEnd() && *it > QDateTime::currentDateTimeUtc();
 }
 
-void AppController::decideApproval(const QString &approvalId, const QString &decision, const QString &note, const QJSValue &callback)
+QVariantMap AppController::approvalFolder(const QString &approvalId) const
+{
+    const auto a = m_approvals.find(approvalId);
+    return a ? approvalFolderMap(*a) : QVariantMap();
+}
+
+void AppController::decideApproval(const QString &approvalId, const QString &decision, const QString &note, const QJSValue &callback, bool openFolder)
 {
     DecideApproval d;
     d.id = approvalId;
     d.decision = fromWire<ApprovalDecision>(decision).value_or(ApprovalDecision::Deny);
     d.answeredFrom = AnsweredFrom::App;
     d.note = note;
+    const auto known = m_approvals.find(approvalId);
+    d.openFolder = openFolder && d.decision == ApprovalDecision::Session && known && known->folder;
     // The restart may begin before Core answers, so expect it as soon as the owner decides.
     if (const auto a = m_approvals.find(approvalId)) { Approval decided = *a; decided.decision = d.decision; expectRestart(decided); }
     call(method::ApprovalsDecide, d.toJson().toVariantMap(), callback);
@@ -464,6 +473,7 @@ void AppController::createAgent(const QVariantMap &r, const QJSValue &callback)
     req.policy = wireString(r, "policy");
     req.host = wireString(r, "host");
     req.firstPrompt = wireString(r, "firstPrompt");
+    req.extraFolders = r.value("extraFolders").toStringList();
     if (r.contains("planFirst")) req.planFirst = r.value("planFirst").toBool();
     call(method::SessionsCreate, req.toJson().toVariantMap(), callback);
 }
@@ -518,6 +528,7 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["workspaceKind"] = toWire(s.workspaceKind);
     m["isScratch"] = s.workspaceKind == WorkspaceKind::Scratch;
     m["path"] = s.path;
+    m["extraFolders"] = s.extraFolders;
     m["repoPath"] = s.repoPath;
     m["branch"] = s.branch;
     m["baseBranch"] = s.baseBranch;
@@ -570,7 +581,9 @@ QVariantMap AppController::agentMap(const Session &s) const
         m["firstApprovalDetail"] = pending.first().detail;
         m["firstApprovalAlso"] = approvalAlso(pending.first());
         m["firstApprovalWarning"] = pending.first().warning;
+        m["firstApprovalFolder"] = approvalFolderMap(pending.first());
     } else {
+        m["firstApprovalFolder"] = QVariantMap();
         m["firstApprovalWarning"] = QString();
         m["firstApprovalAlso"] = QVariantList();
         m["firstApprovalId"] = QString();

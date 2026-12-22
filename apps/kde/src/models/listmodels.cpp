@@ -170,8 +170,18 @@ QVariantList alsoList(const Approval &a)
     return out;
 }
 
+QVariantMap approvalFolderMap(const Approval &a)
+{
+    if (!a.folder) return {};
+    const auto &f = *a.folder;
+    // The name is shown on a button, so a long one is cut there; the full path is always in `opens`.
+    const QString shortName = f.name.size() > 14 ? f.name.left(13) + QChar(0x2026) : f.name;
+    return {{"path", f.path}, {"name", f.name}, {"buttonName", shortName}, {"isRepo", f.isRepo}, {"dirty", f.dirty},
+            {"opens", QStringLiteral("Opens ") + f.path + QStringLiteral(" for the rest of this agent's session.") + (f.dirty ? QStringLiteral(" It has uncommitted changes.") : QString())}};
+}
+
 namespace ApprovalRole {
-enum { Id = Qt::UserRole + 1, SessionId, Capability, CapabilityLabel, Detail, RequestedAt, Decision, AnsweredFrom, Note, Pending, Also, Warning };
+enum { Id = Qt::UserRole + 1, SessionId, Capability, CapabilityLabel, Detail, RequestedAt, Decision, AnsweredFrom, Note, Pending, Also, Warning, Folder };
 }
 bool ApprovalTraits::before(const Approval &a, const Approval &b)
 {
@@ -183,7 +193,7 @@ QHash<int, QByteArray> ApprovalTraits::roles()
     return {{ApprovalRole::Id, "approvalId"}, {ApprovalRole::SessionId, "sessionId"}, {ApprovalRole::Capability, "capability"},
             {ApprovalRole::CapabilityLabel, "capabilityLabel"}, {ApprovalRole::Detail, "detail"},
             {ApprovalRole::RequestedAt, "requestedAt"}, {ApprovalRole::Decision, "decision"},
-            {ApprovalRole::AnsweredFrom, "answeredFrom"}, {ApprovalRole::Note, "note"}, {ApprovalRole::Pending, "pending"}, {ApprovalRole::Also, "also"}, {ApprovalRole::Warning, "warning"}};
+            {ApprovalRole::AnsweredFrom, "answeredFrom"}, {ApprovalRole::Note, "note"}, {ApprovalRole::Pending, "pending"}, {ApprovalRole::Also, "also"}, {ApprovalRole::Warning, "warning"}, {ApprovalRole::Folder, "folder"}};
 }
 QVariant ApprovalTraits::data(const Approval &a, int role)
 {
@@ -201,6 +211,7 @@ QVariant ApprovalTraits::data(const Approval &a, int role)
     case ApprovalRole::Pending: return a.pending();
     case ApprovalRole::Also: return alsoList(a);
     case ApprovalRole::Warning: return a.warning;
+    case ApprovalRole::Folder: return approvalFolderMap(a);
     }
     return {};
 }

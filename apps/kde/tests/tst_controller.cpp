@@ -132,6 +132,111 @@ private slots:
         QVERIFY(env.controller.restartExpected("s3")); // the agent is about to be replaced
     }
 
+    static Approval folderApproval(const QString &id, const QString &session, bool dirty = false)
+    {
+        Approval a;
+        a.id = id; a.sessionId = session; a.capability = Capability::FilesOutsideWorkspace; a.detail = "/home/sam/IdeaProjects/ci-tools/Jenkinsfile";
+        a.folder = ApprovalFolder{"/home/sam/IdeaProjects/ci-tools", "ci-tools", true, dirty};
+        a.requestedAt = QDateTime::currentDateTimeUtc();
+        return a;
+    }
+
+    void anApprovalWithAFolderSaysWhatItOpensAndAllowingTheFolderOpensIt()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.addApproval(folderApproval("ap20", "s3", true));
+        env.controller.selectAgent("s3");
+        QVERIFY(QTest::qWaitFor([&] { return !env.controller.selectedAgent().value("firstApprovalFolder").toMap().isEmpty(); }));
+        const auto folder = env.controller.selectedAgent().value("firstApprovalFolder").toMap();
+        QCOMPARE(folder.value("name").toString(), QString("ci-tools"));
+        QVERIFY(folder.value("opens").toString().contains("/home/sam/IdeaProjects/ci-tools"));  // the full path
+        QVERIFY(folder.value("opens").toString().contains("It has uncommitted changes"));
+        QVERIFY(env.controller.approvalFolder("ap20").value("dirty").toBool());
+        env.controller.decideApproval("ap20", "session", "", {}, true);
+        QTRY_VERIFY(env.daemon.approvals.value("ap20").decision.has_value());
+        QCOMPARE(env.daemon.lastDecide.value("decision").toString(), QString("session"));
+        QCOMPARE(env.daemon.lastDecide.value("open_folder").toBool(), true);
+        QTRY_COMPARE(env.controller.agentModel()->find("s3")->extraFolders, QStringList({"/home/sam/IdeaProjects/ci-tools"}));
+    }
+
+    void aCleanFolderDoesNotClaimUncommittedChanges()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.addApproval(folderApproval("ap21", "s3", false));
+        QTRY_VERIFY(!env.controller.approvalFolder("ap21").isEmpty());
+        QVERIFY(!env.controller.approvalFolder("ap21").value("opens").toString().contains("uncommitted"));
+    }
+
+    void onlyThisFileSendsOnceAndOpensNothing()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.addApproval(folderApproval("ap22", "s3"));
+        QTRY_VERIFY(!env.controller.approvalFolder("ap22").isEmpty());
+        env.controller.decideApproval("ap22", "once", "");
+        QTRY_VERIFY(env.daemon.approvals.value("ap22").decision.has_value());
+        QCOMPARE(env.daemon.lastDecide.value("decision").toString(), QString("once"));
+        QVERIFY(!env.daemon.lastDecide.contains("open_folder"));
+        QVERIFY(env.daemon.sessions.value("s3").extraFolders.isEmpty());
+    }
+
+    void openFolderIsNeverSentForAnApprovalWithoutOneOrForAnotherDecision()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.addApproval(folderApproval("ap23", "s3"));
+        QTRY_VERIFY(!env.controller.approvalFolder("ap23").isEmpty());
+        env.controller.decideApproval("ap23", "deny", "", {}, true); // asking for it with another decision is a mistake of the caller
+        QTRY_VERIFY(env.daemon.approvals.value("ap23").decision.has_value());
+        QVERIFY(!env.daemon.lastDecide.contains("open_folder"));
+        env.controller.decideApproval("ap1", "session", "", {}, true); // an approval without a folder
+        QTRY_VERIFY(env.daemon.approvals.value("ap1").decision.has_value());
+        QVERIFY(!env.daemon.lastDecide.contains("open_folder"));
+        QCOMPARE(env.controller.approvalFolder("ap1"), QVariantMap()); // unchanged card
+    }
+
+    void anAgentListsTheFoldersOpenedForIt()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QCOMPARE(env.controller.agentModel()->find("s3")->extraFolders, QStringList());
+        auto s = env.daemon.sessions.value("s3");
+        s.extraFolders = {"/home/sam/IdeaProjects/ci-tools"};
+        env.daemon.pushSession(s);
+        env.controller.selectAgent("s3");
+        QTRY_COMPARE(env.controller.selectedAgent().value("extraFolders").toStringList(), QStringList({"/home/sam/IdeaProjects/ci-tools"}));
+    }
+
+    void createAgentSendsTheExtraFoldersAndOnlyThose()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.controller.createAgent({{"name", "x"}, {"workspace", "scratch"}, {"extraFolders", QStringList{"/r/ci", "/r/docs"}}});
+        QTRY_VERIFY(!env.daemon.lastCreate.isEmpty());
+        QCOMPARE(env.daemon.lastCreate.value("extra_folders").toArray().size(), 2);
+        env.daemon.lastCreate = {};
+        env.controller.createAgent({{"name", "y"}, {"workspace", "scratch"}});
+        QTRY_VERIFY(!env.daemon.lastCreate.isEmpty());
+        QVERIFY(!env.daemon.lastCreate.contains("extra_folders"));
+    }
+
+    void theSuggestionComesFromCoreAndAnOlderCoreSaysNothing()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QSignalSpy filled(env.controller.suggest(), &WorkspaceSuggestController::repositorySuggested);
+        env.controller.suggest()->startForItem("i1", "claude");
+        QTRY_COMPARE(filled.size(), 1);
+        QCOMPARE(filled.at(0).at(0).toString(), QString("/home/sam/IdeaProjects/infra"));
+        QCOMPARE(env.controller.suggest()->also().size(), 2);
+        env.daemon.suggestMethod = false;
+        env.controller.suggest()->startForItem("i1", "claude");
+        QTRY_VERIFY(!env.controller.suggest()->looking());
+        QVERIFY(env.controller.suggest()->problem().isEmpty() && env.controller.suggest()->reason().isEmpty() && env.controller.suggest()->hint().isEmpty());
+    }
+
     void thePlanGateAndUnreviewableFilesReachTheAgentMap()
     {
         Env env;
