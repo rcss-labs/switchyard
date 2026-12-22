@@ -447,6 +447,14 @@ impl Api for Engine {
         self.runs_call(conn, call).await
     }
 
+    async fn is_agent(&self, conn: &crate::dispatch::Conn) -> bool {
+        // Looking up processes reads the system's tables: not on an async thread.
+        let (engine, peer) = (self.arc(), conn.peer_pid);
+        tokio::task::spawn_blocking(move || peer.is_none_or(|pid| engine.peer_is_agent(pid)))
+            .await
+            .unwrap_or(true)
+    }
+
     async fn speaks_for(&self, conn: &crate::dispatch::Conn, session_id: &str) -> bool {
         let (engine, peer, session) = (self.arc(), conn.peer_pid, session_id.to_string());
         tokio::task::spawn_blocking(move || {

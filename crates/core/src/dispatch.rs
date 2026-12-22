@@ -3,7 +3,7 @@
 use crate::admin::AdminTokens;
 use crate::api::{Api, Scope};
 use crate::bus::{EventBus, Line};
-use crate::call::Call;
+use crate::call::{Call, OPEN_TO_AGENTS};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -142,6 +142,18 @@ impl Dispatcher {
         // Who asks comes before what is asked: every agent runs as the owner's user, so neither
         // the socket's mode nor its name says who that is.
         match scope {
+            Scope::Local if !OPEN_TO_AGENTS.contains(&method) => {
+                let agent = match conn {
+                    Some(conn) => self.api.is_agent(conn).await,
+                    None => true,
+                };
+                if agent {
+                    return Err(rpc(
+                        error_code::POLICY_DENIED,
+                        format!("an agent cannot use {method}; only the owner can"),
+                    ));
+                }
+            }
             Scope::Session(own) => {
                 let its_own = match conn {
                     Some(conn) => self.api.speaks_for(conn, own).await,

@@ -50,6 +50,9 @@ impl Api for FakeApi {
     async fn session_host(&self, id: &str) -> Option<String> {
         self.hosts.lock().unwrap().get(id).cloned()
     }
+    async fn is_agent(&self, _conn: &Conn) -> bool {
+        false
+    }
     async fn speaks_for(&self, _conn: &Conn, _session_id: &str) -> bool {
         false
     }

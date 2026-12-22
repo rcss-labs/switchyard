@@ -241,6 +241,9 @@ macro_rules! calls {
             $($tv($ty),)*
         }
 
+        /// Every method of the contract.
+        pub const METHODS: &[&str] = &[$($nn,)* $($tn,)*];
+
         impl Call {
             pub fn parse(method: &str, params: &Value) -> Result<Call, RpcError> {
                 match method {
@@ -345,6 +348,43 @@ calls! {
         WorkspaceSuggest(WorkspaceSuggestParams) = "workspace.suggest",
     }
 }
+
+/// What an agent may still ask on the owner's socket: calls that decide and change nothing. What
+/// it needs beyond that is on its own socket. Everything not named here is the owner's alone, so a
+/// new method is refused until someone has thought about it.
+pub const OPEN_TO_AGENTS: &[&str] = &[
+    "agents.programs",
+    "approvals.list",
+    "connectors.list",
+    "credentials.list",
+    "events.subscribe",
+    "extensions.available",
+    "extensions.get",
+    "extensions.list",
+    "extensions.warnings",
+    "hosts.list",
+    "inbox.list",
+    "machine.status",
+    "marketplaces.list",
+    "notes.list",
+    "policies.known_gaps",
+    "policies.list",
+    "repos.list",
+    "sessions.attach_command",
+    "sessions.brief",
+    "sessions.diff",
+    "sessions.get",
+    "sessions.list",
+    "sessions.plan",
+    "sessions.rules",
+    "settings.get",
+    "system.ping",
+    "tool_files.list",
+    "tool_files.read",
+    "updates.status",
+    "usage.history",
+    "usage.summary",
+];
 
 fn err(code: i64, message: impl Into<String>) -> RpcError {
     RpcError {

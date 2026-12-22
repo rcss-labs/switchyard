@@ -28,6 +28,10 @@ pub trait Api: Send + Sync + 'static {
     /// remote caller to its own host's sessions.
     async fn session_host(&self, session_id: &str) -> Option<String>;
 
+    /// Is the process at the other end of this connection an agent, or something one started? One
+    /// that cannot be looked up counts.
+    async fn is_agent(&self, conn: &Conn) -> bool;
+
     /// May the process at the other end of this connection speak for the agent of `session_id`?
     async fn speaks_for(&self, conn: &Conn, session_id: &str) -> bool;
 
@@ -68,6 +72,10 @@ impl Api for NotIntegrated {
 
     async fn session_host(&self, _session_id: &str) -> Option<String> {
         None
+    }
+
+    async fn is_agent(&self, _conn: &Conn) -> bool {
+        true
     }
 
     async fn speaks_for(&self, _conn: &Conn, _session_id: &str) -> bool {

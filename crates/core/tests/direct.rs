@@ -2291,3 +2291,70 @@ async fn an_agent_cannot_speak_for_another_one_on_its_socket() {
     let own = calls_from_the_cli(&a, "", &calls[..1]).await;
     assert_eq!(own[0]["result"]["mode"], "allow", "{own:?}");
 }
+
+/// Everything an agent may ask on the owner's socket: it changes and decides nothing. A new
+/// method belongs here only if that is true for it.
+const AGENTS_MAY_READ: &[&str] = &[
+    "agents.programs",
+    "approvals.list",
+    "connectors.list",
+    "credentials.list",
+    "events.subscribe",
+    "extensions.available",
+    "extensions.get",
+    "extensions.list",
+    "extensions.warnings",
+    "hosts.list",
+    "inbox.list",
+    "machine.status",
+    "marketplaces.list",
+    "notes.list",
+    "policies.known_gaps",
+    "policies.list",
+    "repos.list",
+    "sessions.attach_command",
+    "sessions.brief",
+    "sessions.diff",
+    "sessions.get",
+    "sessions.list",
+    "sessions.plan",
+    "sessions.rules",
+    "settings.get",
+    "system.ping",
+    "tool_files.list",
+    "tool_files.read",
+    "updates.status",
+    "usage.history",
+    "usage.summary",
+];
+
+#[tokio::test]
+async fn an_agent_decides_and_changes_nothing_on_the_owners_socket() {
+    use switchyard_core::call::METHODS;
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = id_of(&s);
+    let _yard = rig.yard(&id).await;
+    let main = rig.cfg.socket_path.display().to_string();
+    // Real parameters for the ones that matter most: they are refused for who asks.
+    let real = |method: &str| match method {
+        "approvals.decide" => json!({"id": "a", "decision": "once", "answered_from": "app"}),
+        "sessions.discard" | "sessions.continue" => json!({"id": id}),
+        "hook.event" => json!({"session_id": id, "event": "Stop"}),
+        _ => json!({}),
+    };
+    let calls: Vec<(String, &str, Value)> = METHODS
+        .iter()
+        .map(|m| (main.clone(), *m, real(m)))
+        .collect();
+    let answers = calls_from_the_cli(&s, "", &calls).await;
+    for ((_, method, _), r) in calls.iter().zip(&answers) {
+        let refused = r["error"]["code"] == DENIED;
+        assert_eq!(refused, !AGENTS_MAY_READ.contains(method), "{method}: {r}");
+    }
+    for method in AGENTS_MAY_READ {
+        assert!(METHODS.contains(method), "{method} is gone");
+    }
+    // The owner is not hindered.
+    rig.ok("sessions.discard", json!({"id": id})).await;
+}

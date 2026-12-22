@@ -622,16 +622,6 @@ impl Engine {
             .any(|p| procs::environment_value(*p, "SWITCHYARD_SESSION_ID").is_some())
     }
 
-    fn refuse_agents(&self, conn: &Conn) -> Result<(), RpcError> {
-        if conn.peer_pid.is_some_and(|pid| !self.peer_is_agent(pid)) {
-            return Ok(());
-        }
-        Err(rpc(
-            error_code::POLICY_DENIED,
-            "an agent cannot start, take over or report runs",
-        ))
-    }
-
     /// Does `pid` belong to the agent of `session`? See [`speaks_for`].
     pub(crate) fn peer_speaks_for(&self, pid: u32, session: &str) -> bool {
         let Some(chain) = procs::ancestry(pid) else {
@@ -664,13 +654,6 @@ impl Engine {
     // ---- the methods ----
 
     pub(crate) async fn runs_call(&self, conn: &Conn, call: Call) -> ApiResult {
-        // Looking up processes reads the system's tables: not on an async thread.
-        {
-            let (engine, conn) = (self.arc(), conn.clone());
-            tokio::task::spawn_blocking(move || engine.refuse_agents(&conn))
-                .await
-                .map_err(internal)??;
-        }
         match call {
             Call::RunsClaim(p) => self.runs_claim(conn, p).await,
             Call::RunsStarted(p) => self.runs_started(Some(conn), p, None).await,
