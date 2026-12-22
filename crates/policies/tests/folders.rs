@@ -508,7 +508,10 @@ fn an_opened_worktree_commits_into_its_main_repository_but_cannot_change_its_hoo
     );
     let folder = OpenedFolder::new(wt.clone(), None);
     let common = r.extra.join(".git").canonicalize().unwrap();
-    assert_eq!(folder.git.as_ref().map(|g| g.common_dir.as_path()), Some(common.as_path()));
+    assert_eq!(
+        folder.git.as_ref().map(|g| g.common_dir.as_path()),
+        Some(common.as_path())
+    );
     let s = claude_settings(
         "yard",
         "s1",
@@ -611,7 +614,10 @@ fn two_opened_folders_of_one_repository_do_not_repeat_a_key() {
         &r.extra,
         &["worktree", "add", "-q", "-b", "w2", wt2.to_str().unwrap()],
     );
-    let paths = sandbox(&r, vec![OpenedFolder::new(wt1, None), OpenedFolder::new(wt2, None)]);
+    let paths = sandbox(
+        &r,
+        vec![OpenedFolder::new(wt1, None), OpenedFolder::new(wt2, None)],
+    );
     let normal = codex_config(
         "yard",
         "s1",
@@ -676,7 +682,10 @@ fn a_folder_without_git_cannot_get_one_made_in_it() {
     let plain = r.base.join("plain");
     std::fs::create_dir_all(&plain).unwrap();
     let (_, deny) = claude_lists(&r, OpenedFolder::new(plain.clone(), None));
-    assert!(deny.contains(&plain.join(".git").display().to_string()), "{deny:?}");
+    assert!(
+        deny.contains(&plain.join(".git").display().to_string()),
+        "{deny:?}"
+    );
 }
 
 #[test]
@@ -725,7 +734,13 @@ fn a_folder_that_runs_code_at_login_or_from_the_path_is_never_openable() {
         );
     }
     // ordinary places stay possible, also next to a hidden folder
-    for place in ["proj", "src/app", "go/src/app", "Documents/work", "dotfiles"] {
+    for place in [
+        "proj",
+        "src/app",
+        "go/src/app",
+        "Documents/work",
+        "dotfiles",
+    ] {
         let folder = l.home.join(place);
         assert_eq!(why_not_openable(&folder, &l), None, "~/{place}");
     }
@@ -762,11 +777,17 @@ fn a_search_that_hits_its_limit_or_cannot_read_something_says_no() {
     use std::os::unix::fs::PermissionsExt;
     let closed = r.base.join("closed");
     std::fs::create_dir_all(closed.join("locked")).unwrap();
-    std::fs::set_permissions(closed.join("locked"), std::fs::Permissions::from_mode(0o000))
-        .unwrap();
+    std::fs::set_permissions(
+        closed.join("locked"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
     let verdict = holds_repository(&closed);
-    std::fs::set_permissions(closed.join("locked"), std::fs::Permissions::from_mode(0o755))
-        .unwrap();
+    std::fs::set_permissions(
+        closed.join("locked"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
     // (running as root can read anything: then there is nothing unreadable)
     if !std::fs::read_dir(closed.join("locked")).is_ok() {
         assert!(verdict.is_some(), "unreadable means no");
@@ -796,12 +817,9 @@ fn a_protected_place_is_compared_by_the_name_on_disk_unicode_included() {
 // ---------- commands that destroy work in an opened folder ----------
 
 fn ask_always_item(r: &Rig, command: &str) -> Option<Classified> {
-    classify(
-        &check("Bash", json!({ "command": command }), &r.ws),
-        &r.ctx,
-    )
-    .into_iter()
-    .find(|i| i.floor == Floor::AskAlways)
+    classify(&check("Bash", json!({ "command": command }), &r.ws), &r.ctx)
+        .into_iter()
+        .find(|i| i.floor == Floor::AskAlways)
 }
 
 #[test]
@@ -943,7 +961,10 @@ fn gh_commands_that_write_ask_outside_the_sessions_own_checkout() {
         format!("cd {e} && gh release create v1"),
         format!("cd {e} && gh api -X POST repos/o/r/issues -f title=x"),
         format!("cd {e} && gh api repos/o/r/issues -f title=x"),
-        format!("cd {} && gh pr create --draft --title x --body y", r.sibling.display()),
+        format!(
+            "cd {} && gh pr create --draft --title x --body y",
+            r.sibling.display()
+        ),
         format!("cd /tmp && gh pr comment 3 --body hi"),
     ] {
         let (mode, _, reason) = bash(&r, &command);
@@ -954,10 +975,35 @@ fn gh_commands_that_write_ask_outside_the_sessions_own_checkout() {
         format!("cd {e} && gh pr view 3"),
         format!("cd {e} && gh pr list"),
         format!("cd {e} && gh api repos/o/r/issues"),
-        format!("cd {} && gh pr create --draft --title x --body y", r.ws.display()),
+        format!(
+            "cd {} && gh pr create --draft --title x --body y",
+            r.ws.display()
+        ),
         "gh pr comment 3 --body hi".to_string(),
     ] {
         let (mode, _, reason) = bash(&r, &command);
         assert_eq!(mode, M::Allow, "`{command}`: {reason}");
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_opened_folder_is_recognised_by_its_name_on_disk_whatever_the_spelling() {
+    let r = rig();
+    let upper = r.extra.to_string_lossy().replace("/extra", "/EXTRA");
+    expect(&r, &format!("touch {upper}/new.txt"), M::Allow);
+    // guarded files stay guarded under the other spelling
+    let (mode, _, reason) = bash(&r, &format!("touch {upper}/.mcp.json"));
+    assert_eq!(mode, M::Block, "{reason}");
+    // a folder whose name has accents, opened in one Unicode form and written in the other
+    let mut r = rig();
+    let decomposed = r.base.join("cafe\u{301}");
+    std::fs::create_dir_all(&decomposed).unwrap();
+    r.ctx.opened_folders = vec![std::fs::canonicalize(&decomposed).unwrap()];
+    let composed = r.base.join("caf\u{e9}");
+    expect(
+        &r,
+        &format!("touch {}/new.txt", composed.display()),
+        M::Allow,
+    );
 }

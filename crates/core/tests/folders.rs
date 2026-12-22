@@ -949,7 +949,10 @@ async fn a_plain_folder_holding_repositories_is_neither_offered_nor_accepted() {
     let s = rig.scratch(json!({})).await;
     let id = s["id"].as_str().unwrap().to_string();
     let v = rig
-        .bash(&id, &format!("touch {}/brand-new/f.txt", projects.display()))
+        .bash(
+            &id,
+            &format!("touch {}/brand-new/f.txt", projects.display()),
+        )
         .await;
     assert_eq!(v["mode"], "ask", "{v}");
     let approval = rig.pending(&id, &v).await;
@@ -996,5 +999,54 @@ async fn a_new_session_in_a_folder_another_agent_has_open_is_refused_by_name() {
             json!({"workspace": {"kind": "scratch"}, "extra_folders": [repo]}),
         )
         .await;
-    assert!(r["error"]["message"].as_str().unwrap().contains("Fix the login"), "{r}");
+    assert!(
+        r["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Fix the login"),
+        "{r}"
+    );
+}
+
+async fn told_to_go_on(s: &Value, times: usize) -> bool {
+    for _ in 0..POLLS {
+        if agent_file(s, "stdin.log")
+            .matches("Retry the same call")
+            .count()
+            >= times
+        {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_folder_added_before_core_stopped_but_never_restarted_for_is_restarted_for_at_start() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&s, "agent ready").await);
+    open_through_an_approval(&mut rig, &s, &repo).await;
+    let folder = repo.display().to_string();
+    rig.wait_settings(&s, "allowWrite", &folder, true).await;
+    assert!(told_to_go_on(&s, 1).await);
+    rig.core.take().unwrap().stop().await;
+    // as if Core had stopped right after adding the folder: the agent's sandbox lacks it
+    let store = Arc::new(Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap());
+    let mut session = store.get_session(&id).unwrap().unwrap();
+    session.folders_in_agent.clear();
+    store.upsert_session(&session).unwrap();
+    rig.core = Some(start_core(&rig.cfg, store).await);
+    rig.client = Client::connect(&rig.cfg.socket_path).await;
+    assert!(told_to_go_on(&s, 2).await, "restarted and told at start");
+    for _ in 0..POLLS {
+        if rig.session(&id).await["folders_in_agent"] == json!([folder]) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the agent was not started with the folder");
 }

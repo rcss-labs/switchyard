@@ -108,30 +108,16 @@ fn inside(inner: &Path, outer: &Path) -> bool {
 fn spellings(path: &Path) -> Vec<PathBuf> {
     let real = paths::resolve(path);
     let mut out = vec![real.clone()];
-    for other in [path.to_path_buf(), on_disk(path), on_disk(&real)] {
+    for other in [
+        path.to_path_buf(),
+        paths::on_disk(path),
+        paths::on_disk(&real),
+    ] {
         if !out.contains(&other) {
             out.push(other);
         }
     }
     out
-}
-
-/// The path with the names the disk keeps for the part that exists (letter case and Unicode
-/// form as stored, links followed), and the rest as written.
-fn on_disk(path: &Path) -> PathBuf {
-    let mut rest: Vec<std::ffi::OsString> = Vec::new();
-    let mut head = path.to_path_buf();
-    loop {
-        if let Ok(real) = std::fs::canonicalize(&head) {
-            let mut out = real;
-            out.extend(rest.iter().rev());
-            return out;
-        }
-        match head.file_name().map(|n| n.to_os_string()) {
-            Some(name) if head.pop() => rest.push(name),
-            _ => return path.to_path_buf(),
-        }
-    }
 }
 
 /// One of the folder's spellings is `place`, below it, or holds it.

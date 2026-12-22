@@ -1762,13 +1762,16 @@ fn git(e: &mut Engine, args: &[Word], detail: &str) {
     if git_destroys_work(sub, rest) {
         let mut dirs: Option<Vec<std::path::PathBuf>> = git_cwd.clone().map(|d| vec![d]);
         for dir in &repo_dirs {
-            let value = dir.text.split_once('=').map_or(dir.text.as_str(), |(f, v)| {
-                if f.starts_with("--") {
-                    v
-                } else {
-                    dir.text.as_str()
-                }
-            });
+            let value = dir
+                .text
+                .split_once('=')
+                .map_or(dir.text.as_str(), |(f, v)| {
+                    if f.starts_with("--") {
+                        v
+                    } else {
+                        dir.text.as_str()
+                    }
+                });
             match e.paths_of(value) {
                 Some(paths) => dirs.get_or_insert_with(Vec::new).extend(paths),
                 None => dirs = None,
@@ -2567,17 +2570,22 @@ fn gh_writes(a: &str, b: &str, args: &[Word]) -> bool {
         let method_changes = flag_value(args, &["-X", "--method"])
             .is_some_and(|m| !m.text.eq_ignore_ascii_case("get"));
         return method_changes
-            || has_flag(
-                args,
-                &["-f", "--raw-field", "-F", "--field", "--input"],
-            );
+            || has_flag(args, &["-f", "--raw-field", "-F", "--field", "--input"]);
     }
     if a == "auth" {
         return false;
     }
     !matches!(
         b,
-        "view" | "list" | "status" | "diff" | "checks" | "checkout" | "watch" | "clone" | "download"
+        "view"
+            | "list"
+            | "status"
+            | "diff"
+            | "checks"
+            | "checkout"
+            | "watch"
+            | "clone"
+            | "download"
     )
 }
 

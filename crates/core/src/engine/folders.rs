@@ -7,9 +7,7 @@
 
 use super::*;
 use std::path::{Path, PathBuf};
-use switchyard_policies::{
-    folder_candidates, holds_repository, why_not_openable, FolderLimits,
-};
+use switchyard_policies::{folder_candidates, holds_repository, why_not_openable, FolderLimits};
 use switchyard_proto::{ApprovalFolder, CreateSession, WorkspaceRequest, LOCAL_HOST};
 
 /// The opened folders of a session that are still fit to be written, and a line for each that is
@@ -70,7 +68,9 @@ impl Engine {
             .filter(|s| s.host == LOCAL_HOST && runs_an_agent(s))
             .find(|s| {
                 (!s.path.is_empty() && overlap(Path::new(&s.path), folder))
-                    || s.extra_folders.iter().any(|f| overlap(Path::new(f), folder))
+                    || s.extra_folders
+                        .iter()
+                        .any(|f| overlap(Path::new(f), folder))
             })
     }
 

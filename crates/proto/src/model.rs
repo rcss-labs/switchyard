@@ -248,6 +248,10 @@ pub struct Session {
     /// none). A different answer at a later launch opens nothing outside the folder.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extra_folder_git: std::collections::BTreeMap<String, String>,
+    /// The opened folders the running agent was started with: its sandbox holds exactly these.
+    /// A folder in `extra_folders` that is not here yet needs a restart of the agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders_in_agent: Vec<String>,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub ended_at: Option<DateTime<Utc>>,

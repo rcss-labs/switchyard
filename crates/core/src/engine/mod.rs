@@ -108,6 +108,8 @@ pub struct Engine {
     pub(crate) armed: Mutex<Vec<Armed>>,
     /// Sessions being resumed right now, and recent resume times (to stop a crash loop).
     pub(crate) resuming: Mutex<std::collections::HashSet<String>>,
+    /// Sessions whose agent is about to be restarted to take an opened folder.
+    pub(crate) opening_folder: Mutex<std::collections::HashSet<String>>,
     /// Sessions whose spent once-hosts are being closed right now.
     pub(crate) closing: Mutex<std::collections::HashSet<String>>,
     /// Sessions that restart on purpose with their once-hosts (an approval or the closing of a
@@ -164,6 +166,7 @@ impl Engine {
             last_events: Mutex::new(HashMap::new()),
             armed: Mutex::new(Vec::new()),
             resuming: Mutex::new(Default::default()),
+            opening_folder: Mutex::new(Default::default()),
             closing: Mutex::new(Default::default()),
             keeping_once: Mutex::new(Default::default()),
             replacing: Mutex::new(Default::default()),

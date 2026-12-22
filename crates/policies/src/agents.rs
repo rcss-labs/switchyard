@@ -159,9 +159,7 @@ impl OpenedFolder {
             .iter()
             .map(|g| self.path.join(g))
             .collect();
-        out.extend(
-            crate::gitplaces::git_places(&self.path, self.git.as_ref(), platform).read_only,
-        );
+        out.extend(crate::gitplaces::git_places(&self.path, self.git.as_ref(), platform).read_only);
         out
     }
 }

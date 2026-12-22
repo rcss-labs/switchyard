@@ -207,11 +207,15 @@ impl<'a> Engine<'a> {
     // ---------- paths ----------
 
     fn within_roots(&self, p: &std::path::Path) -> bool {
-        paths::is_within(p, &self.roots)
+        paths::is_within(p, &self.roots) || self.in_opened_folder(p)
     }
 
+    /// Inside a folder the owner opened, also when the path is spelled in another letter case
+    /// or Unicode form than the disk keeps for it.
     fn in_opened_folder(&self, p: &std::path::Path) -> bool {
-        paths::is_within(p, &self.opened)
+        !self.opened.is_empty()
+            && (paths::is_within(p, &self.opened)
+                || paths::is_within(&paths::on_disk(p), &self.opened))
     }
 
     /// A command that runs in `dirs` (or, when nothing is given, wherever it runs now) may act

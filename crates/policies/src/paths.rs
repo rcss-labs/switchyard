@@ -72,6 +72,24 @@ fn resolve_inner(path: &Path, hops: &mut u32) -> PathBuf {
     real
 }
 
+/// The path with the names the disk keeps for the part that exists (letter case and Unicode
+/// form as stored, links followed), and the rest as written.
+pub(crate) fn on_disk(path: &Path) -> PathBuf {
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut head = path.to_path_buf();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(&head) {
+            let mut out = real;
+            out.extend(rest.iter().rev());
+            return out;
+        }
+        match head.file_name().map(|n| n.to_os_string()) {
+            Some(name) if head.pop() => rest.push(name),
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 /// Resolves `raw` against `cwd` (after `~` expansion).
 pub fn resolve_against(raw: &str, cwd: &Path) -> Option<PathBuf> {
     let expanded = expand_tilde(raw)?;

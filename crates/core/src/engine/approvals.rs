@@ -58,7 +58,20 @@ impl Engine {
         };
         // An open_folder decision never answers the dialog on screen: it is gone, or about to
         // be (another decision for this folder restarts the agent).
-        let restart_flow = codex || opens_hosts || folder_to_open.is_some();
+        let restart_running = self.opening_folder.lock().unwrap().contains(&session.id)
+            || self.resuming.lock().unwrap().contains(&session.id);
+        // A folder that is already open in the running agent's sandbox needs no restart: for
+        // Claude the dialog on screen is answered like any other.
+        let open_in_agent = folder_to_open.as_ref().is_some_and(|p| {
+            !opened_now
+                && self.session(&session.id).is_ok_and(|s| {
+                    s.folders_in_agent
+                        .contains(&p.to_string_lossy().into_owned())
+                })
+        });
+        let restart_flow = codex
+            || opens_hosts
+            || (folder_to_open.is_some() && !(open_in_agent && !restart_running));
 
         // Only the newest pending approval can be the prompt on screen. Older ones are stale
         // (the agent has moved on) and are only recorded.
@@ -105,12 +118,18 @@ impl Engine {
         self.bus.publish(&Event::ApprovalDecided(decided.clone()));
         self.reset_state_if_idle(&session.id);
 
+        if opened_now {
+            self.opening_folder
+                .lock()
+                .unwrap()
+                .insert(session.id.clone());
+        }
         if restart_flow {
             // The restart and the retry nudge take a while; the owner's answer does not wait.
             if let Some(engine) = self.me.upgrade() {
                 let (ws, session, approval, d) =
                     (ws.clone(), session.clone(), approval.clone(), d.clone());
-                let folder = folder_to_open.clone().filter(|_| opened_now);
+                let folder = folder_to_open.clone().map(|p| (p, opened_now));
                 tokio::spawn(async move {
                     engine
                         .after_codex_decision(&ws, &session, &approval, &d, folder)
@@ -219,12 +238,29 @@ impl Engine {
         session: &Session,
         approval: &Approval,
         d: &DecideApproval,
-        opened_folder: Option<std::path::PathBuf>,
+        folder: Option<(std::path::PathBuf, bool)>,
     ) {
         use ApprovalDecision::*;
-        if d.open_folder && opened_folder.is_none() {
-            // The folder was opened by an earlier decision, whose restart tells the agent.
-            return;
+        let newly_opened = folder.as_ref().is_some_and(|(_, newly)| *newly);
+        let opened_folder = folder.map(|(path, _)| path);
+        if d.open_folder && !newly_opened {
+            // The folder is open already. A restart that is under way tells the agent. Without
+            // one, the agent is told here, after a restart if its sandbox does not hold the
+            // folder yet (Core stopped before the restart that was meant to follow).
+            if self.opening_folder.lock().unwrap().contains(&session.id)
+                || self.resuming.lock().unwrap().contains(&session.id)
+            {
+                return;
+            }
+            let held = opened_folder.as_ref().is_some_and(|p| {
+                self.session(&session.id).is_ok_and(|s| {
+                    s.folders_in_agent
+                        .contains(&p.to_string_lossy().into_owned())
+                })
+            });
+            if !held {
+                self.restart_with_resume(&session.id).await;
+            }
         }
         // Codex's own network proxy refuses a host that is not in its profile, whatever the hook
         // said: open exactly the approved host(s) first.
@@ -232,8 +268,9 @@ impl Engine {
             .await;
         // A folder the owner just opened is in the agent's sandbox only after a restart with its
         // conversation.
-        if opened_folder.is_some() {
+        if newly_opened {
             self.restart_with_resume(&session.id).await;
+            self.opening_folder.lock().unwrap().remove(&session.id);
         }
         let text = if d.decision == Deny {
             let note = d.note.as_deref().filter(|n| !n.trim().is_empty());

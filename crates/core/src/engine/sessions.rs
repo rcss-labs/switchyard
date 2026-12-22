@@ -139,9 +139,15 @@ impl Engine {
             outside_policy: Vec::new(),
             unreviewable_files: Vec::new(),
             uses_lfs: false,
+            folders_in_agent: Vec::new(),
             extra_folder_git: extra_folders
                 .iter()
-                .map(|f| (f.clone(), super::folders::git_record(std::path::Path::new(f))))
+                .map(|f| {
+                    (
+                        f.clone(),
+                        super::folders::git_record(std::path::Path::new(f)),
+                    )
+                })
                 .collect(),
             extra_folders,
             created_at: self.now(),
@@ -519,6 +525,7 @@ impl Engine {
         };
         // Folders the owner opened: judged again now. One that became a link elsewhere, vanished
         // or is not allowed any more is left closed, and the owner is told.
+        let mut in_agent: Vec<String> = Vec::new();
         let sandbox_paths = if session.host == LOCAL_HOST && !session.extra_folders.is_empty() {
             let usable = self.usable_folders(session, true).await;
             let recorded = session.extra_folder_git.clone();
@@ -535,6 +542,10 @@ impl Engine {
             })
             .await
             .unwrap_or_default();
+            in_agent = folders
+                .iter()
+                .map(|f| f.path.to_string_lossy().into_owned())
+                .collect();
             sandbox_paths.with_opened_folders(folders)
         } else {
             sandbox_paths
@@ -545,6 +556,8 @@ impl Engine {
                 || !s.unreviewable_files.is_empty()
                 || s.uses_lfs != scan.uses_lfs;
             s.unreviewable_files.clear();
+            let changed = changed || s.folders_in_agent != in_agent;
+            s.folders_in_agent = in_agent.clone();
             s.known_gaps = known_gaps.clone();
             s.outside_policy = outside_policy.clone();
             s.uses_lfs = scan.uses_lfs;
@@ -1514,6 +1527,38 @@ impl Engine {
 
     /// Reconciles stored sessions with what is actually running. tmux sessions survive a Core
     /// restart, so a live one is simply picked up again by the monitor.
+    /// Core stopped after a folder was added and before the agent was restarted for it: the
+    /// agent's sandbox lacks the folder. Restart it now and tell it to go on.
+    fn finish_folder_restart_later(&self, session: &Session) {
+        if session.extra_folders.is_empty() {
+            return;
+        }
+        let Some(engine) = self.me.upgrade() else {
+            return;
+        };
+        let id = session.id.clone();
+        tokio::spawn(async move {
+            let Ok(session) = engine.session(&id) else {
+                return;
+            };
+            let usable = engine.usable_folders(&session, true).await.folders;
+            let missing: Vec<String> = usable
+                .iter()
+                .map(|f| f.to_string_lossy().into_owned())
+                .filter(|f| !session.folders_in_agent.contains(f))
+                .collect();
+            if missing.is_empty() {
+                return;
+            }
+            engine.restart_with_resume(&id).await;
+            if let (Ok(ws), Ok(session)) = (engine.workspace(&session.host), engine.session(&id)) {
+                let text = "A folder that was opened for this session is now open for writing. \
+                            Retry the same call now.";
+                let _ = engine.type_into_agent(&ws, &session, text).await;
+            }
+        });
+    }
+
     pub(crate) async fn recover(&self) {
         let Ok(sessions) = self.store.list_sessions() else {
             return;
@@ -1576,6 +1621,7 @@ impl Engine {
                         }
                         // Nothing is armed after Core restarted: a once host still open is spent.
                         self.close_spent_hosts_later(&session);
+                        self.finish_folder_restart_later(&session);
                     }
                 }
                 _ => {}
