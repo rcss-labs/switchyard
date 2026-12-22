@@ -207,7 +207,6 @@ fn resolve_dir(path: &Path, label: &str, allow_link: bool) -> Place {
 /// Where a file's directory is, and the directory handle to write through.
 struct Where {
     dir: Dir,
-    dir_path: PathBuf,
     name: String,
 }
 
@@ -276,7 +275,6 @@ fn inspect(dir_path: &Path, name: &str, label: &str) -> Inspection {
                 modified: None,
                 place: Some(Where {
                     dir,
-                    dir_path: dir_path.to_path_buf(),
                     name: name.into(),
                 }),
             };
@@ -320,7 +318,6 @@ fn inspect(dir_path: &Path, name: &str, label: &str) -> Inspection {
     };
     let place = |dir| Where {
         dir,
-        dir_path: target_dir_path.clone(),
         name: target_name.clone(),
     };
 
@@ -625,8 +622,7 @@ impl ToolFiles {
         validate_syntax(&target, content)?;
 
         let _one_at_a_time = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        self.make_tool_dir(&target)?;
-        let (file, found, place) = self.describe(&target);
+        let (mut file, mut found, mut place) = self.describe(&target);
         if let Some(why) = &file.problem {
             return Err(invalid_text(why.clone()));
         }
@@ -637,19 +633,38 @@ impl ToolFiles {
         if current.as_deref() != revision {
             return Err(changed_elsewhere());
         }
-        let place = place
-            .ok_or_else(|| FileError::Internal("The folder cannot be opened safely.".into()))?;
-        if let Some(found) = &found {
-            self.back_up(&target.id(), &found.bytes)?;
+        // The tool directory is made only now that nothing else refuses the save, and taken
+        // away again if the write fails, so a refused save leaves no empty `~/.claude` behind.
+        let made = self.make_tool_dir(&target)?;
+        if made {
+            (file, found, place) = self.describe(&target);
+            if let Some(why) = &file.problem {
+                self.remove_made_dir(&target);
+                return Err(invalid_text(why.clone()));
+            }
         }
-        write_in_place(&place, content, found.as_ref().map(|f| f.mode), revision)?;
+        let written = place
+            .ok_or_else(|| FileError::Internal("The folder cannot be opened safely.".into()))
+            .and_then(|place| {
+                if let Some(found) = &found {
+                    self.back_up(&target.id(), &found.bytes)?;
+                }
+                write_in_place(&place, content, found.as_ref().map(|f| f.mode), revision)
+            });
+        if let Err(e) = written {
+            if made {
+                self.remove_made_dir(&target);
+            }
+            return Err(e);
+        }
         self.read(id)
     }
 
-    /// `~/.claude` or `~/.codex` themselves are the only folders ever created.
-    fn make_tool_dir(&self, target: &Target) -> Result<(), FileError> {
+    /// `~/.claude` or `~/.codex` themselves are the only folders ever created. True when this
+    /// call made it.
+    fn make_tool_dir(&self, target: &Target) -> Result<bool, FileError> {
         if !target.is_fixed() {
-            return Ok(());
+            return Ok(false);
         }
         let home = self.canonical_home().map_err(FileError::Internal)?;
         let dir = home.join(target.tool_dir_name());
@@ -657,13 +672,21 @@ impl ToolFiles {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::DirBuilder::new()
                 .mode(NEW_DIR_MODE)
                 .create(&dir)
+                .map(|_| true)
                 .map_err(|_| {
                     FileError::Internal(format!(
                         "{} could not be created.",
                         target.tool_dir_label()
                     ))
                 }),
-            _ => Ok(()),
+            _ => Ok(false),
+        }
+    }
+
+    /// Takes back a tool directory `make_tool_dir` made; `remove_dir` refuses one with anything in it.
+    fn remove_made_dir(&self, target: &Target) {
+        if let Ok(home) = self.canonical_home() {
+            let _ = fs::remove_dir(home.join(target.tool_dir_name()));
         }
     }
 
@@ -764,7 +787,13 @@ fn validate_syntax(target: &Target, content: &str) -> Result<(), FileError> {
     }
     let (what, line) = if target.file.ends_with(".json") {
         match serde_json::from_str::<serde_json::Value>(content) {
-            Ok(_) => return Ok(()),
+            Ok(value) if value.is_object() => return Ok(()),
+            Ok(_) => {
+                return Err(invalid_text(format!(
+                    "{} must hold a JSON object ({{ ... }}), not another kind of value. Nothing was saved.",
+                    target.file
+                )))
+            }
             Err(e) => ("JSON", e.line().max(1)),
         }
     } else {
@@ -819,19 +848,18 @@ fn write_in_place(
             Some(_) => place
                 .dir
                 .rename(&temporary, &place.name)
-                .map_err(|_| unwritable()),
-            None => fs::hard_link(
-                place.dir_path.join(&temporary),
-                place.dir_path.join(&place.name),
-            )
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    changed_elsewhere()
-                } else {
-                    unwritable()
-                }
-            }),
+                .map_err(|_| unwritable())?,
+            None => place
+                .dir
+                .link(&temporary, &place.name)
+                .map_err(|e| match e {
+                    WorkspaceError::DestinationExists(_) => changed_elsewhere(),
+                    _ => unwritable(),
+                })?,
         }
+        // the new name must survive a power cut as well as the content does
+        let _ = place.dir.sync();
+        Ok(())
     })();
     // after a rename the temporary name is gone; after a link or a failure it must go
     let _ = place.dir.unlink(&temporary);

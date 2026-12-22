@@ -241,6 +241,34 @@ impl Dir {
         Ok(())
     }
 
+    /// A new name `to` for the file `from`, both in this directory (`linkat`). Fails with
+    /// `DestinationExists` when `to` is taken, so it never replaces anything.
+    pub fn link(&self, from: &str, to: &str) -> Result<()> {
+        let (cfrom, cto) = (c_name(from)?, c_name(to)?);
+        let rc = unsafe {
+            libc::linkat(
+                self.fd.as_raw_fd(),
+                cfrom.as_ptr(),
+                self.fd.as_raw_fd(),
+                cto.as_ptr(),
+                0,
+            )
+        };
+        cvt(rc).map(|_| ()).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                WorkspaceError::DestinationExists(to.into())
+            } else {
+                e.into()
+            }
+        })
+    }
+
+    /// Flushes the directory's entries (a rename or a new name) to disk.
+    pub fn sync(&self) -> Result<()> {
+        cvt(unsafe { libc::fsync(self.fd.as_raw_fd()) })?;
+        Ok(())
+    }
+
     /// Removes a non-directory entry (a symlink is removed, not followed).
     pub fn unlink(&self, name: &str) -> Result<()> {
         let name = c_name(name)?;

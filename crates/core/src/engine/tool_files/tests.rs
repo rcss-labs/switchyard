@@ -467,6 +467,50 @@ fn only_the_tool_directory_itself_is_created_and_it_is_private() {
 }
 
 #[test]
+fn a_refused_save_does_not_leave_a_new_empty_tool_directory() {
+    let rig = rig();
+    let codex = rig.home().join(".codex");
+    // a revision for a file that does not exist: someone else's idea of it, so a conflict
+    assert!(matches!(
+        rig.files.save("codex/AGENTS.md", "hello", Some("stale")),
+        Err(FileError::Conflict(_))
+    ));
+    assert!(!codex.exists());
+    // bad syntax is refused before anything is made
+    assert!(matches!(
+        rig.files.save("codex/config.toml", "a = = 1", None),
+        Err(FileError::Invalid(_))
+    ));
+    assert!(!codex.exists());
+}
+
+#[test]
+fn settings_json_must_be_an_object_not_just_valid_json() {
+    let rig = rig();
+    fs::write(rig.claude().join("settings.json"), "{\"ok\": 1}").unwrap();
+    let current = rig.files.read("claude/settings.json").unwrap();
+    for text in ["[]", "\"text\"", "1", "null", "true"] {
+        let Err(FileError::Invalid(msg)) =
+            rig.files
+                .save("claude/settings.json", text, current.revision.as_deref())
+        else {
+            panic!("{text} was not refused")
+        };
+        assert!(
+            msg.contains("object") && msg.contains("Nothing was saved"),
+            "{msg}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(rig.claude().join("settings.json")).unwrap(),
+        "{\"ok\": 1}"
+    );
+    rig.files
+        .save("claude/settings.json", "{}", current.revision.as_deref())
+        .unwrap();
+}
+
+#[test]
 fn bad_json_and_bad_toml_name_the_line_and_leave_the_file_untouched() {
     let rig = rig();
     fs::write(rig.claude().join("settings.json"), "{\"ok\": 1}").unwrap();
