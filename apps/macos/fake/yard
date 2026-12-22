@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
-# Stand-in for `yard attach <id>` used with the fake Core. Prints a fake agent screen, a
+# Stand-in for `yard run <id>` used with the fake Core. Prints a fake agent screen, a
 # ticking uptime (so you can see the terminal was not restarted) and echoes what you type.
 set -euo pipefail
 
-usage() { echo "usage: yard attach <agent-id>" >&2; }
+usage() { echo "usage: yard run [--take-over] <agent-id>" >&2; }
 
-if [[ $# -ne 2 || "$1" != "attach" ]]; then usage; exit 2; fi
+verb="${1:-}"
+case "$verb" in
+  run) shift; if [[ "${1:-}" == "--take-over" ]]; then verb="run --take-over"; shift; fi
+       [[ $# -eq 1 ]] || { usage; exit 2; }
+       set -- run "$1" ;;
+  *) usage; exit 2 ;;
+esac
 id="$2"
 start=$(date +%s)
-# Optional: record each attach so a test can see whether a terminal was restarted.
-if [[ -n "${SWITCHYARD_FAKE_YARD_LOG:-}" ]]; then echo "attach $id pid $$ at $start" >> "$SWITCHYARD_FAKE_YARD_LOG"; fi
+# Optional: record each run so a test can see whether a terminal was restarted.
+if [[ -n "${SWITCHYARD_FAKE_YARD_LOG:-}" ]]; then echo "$verb $id pid $$ client ${SWITCHYARD_CLIENT_ID:-none} at $start" >> "$SWITCHYARD_FAKE_YARD_LOG"; fi
 
 printf '\033[38;5;208m  Switchyard fake agent\033[0m  (%s)\n' "$id"
 printf '\033[2m  This is not a real agent. It shows that the terminal is live and keeps its state.\033[0m\n\n'

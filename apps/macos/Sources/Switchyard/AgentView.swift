@@ -5,7 +5,6 @@ import SwitchyardKit
 /// context), then the terminal or the selected tab fills everything else.
 struct AgentView: View {
     @Environment(AppStore.self) private var store
-    @Environment(AppModel.self) private var model
     let session: Session
     private var showsConsent: Bool { session.needsProjectConsent && session.state == .failed && store.tab != .info }
 
@@ -18,7 +17,7 @@ struct AgentView: View {
             Group {
                 if showsConsent { ProjectConsentPane(session: session) } else {
                 switch store.tab {
-                case .terminal: TerminalPane(terminal: model.terminals.terminal(for: session.id), session: session)
+                case .terminal: DirectTerminalPane(session: session)
                 case .brief: BriefTab(session: session)
                 case .plan: PlanTab(session: session)
                 case .diff: DiffTab(session: session)
@@ -31,11 +30,6 @@ struct AgentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle(session.name)
-        .task(id: session.id) { _ = model.terminals.terminal(for: session.id) }
-        // Preparing agents have no tmux session yet, and a failed one may have been resumed: attach again.
-        .onChange(of: session.state) { _, new in
-            if new == .running || new == .planning || new == .waitingOnMe { model.terminals.terminal(for: session.id).relaunchIfDetached() }
-        }
     }
 }
 
@@ -131,12 +125,20 @@ private struct BannerRow: View {
                 Button("Approve plan") { Task { await store.approvePlan(session.id) } }.buttonStyle(SignalButtonStyle(compact: true))
                 Button("View plan") { store.tab = .plan }
             }
+        } else if session.state == .waitingOnMe, session.waitingReason == .interrupted, store.tab == .terminal, store.directTerminal {
+            // The terminal tab says it itself, with the same button.
+            EmptyView()
         } else if session.state == .waitingOnMe {
             row(tint: Brand.signalOrange, icon: "questionmark.bubble.fill") {
                 Text(session.waitingReason?.label ?? "Waiting on me").fontWeight(.semibold)
-                Text(session.waitingReason == .credentialsUnavailable ? "Sign in again (for example aws sso login), then continue in the terminal." : "Answer in the terminal.")
-                    .foregroundStyle(.secondary)
+                Text(session.waitingReason == .credentialsUnavailable ? "Sign in again (for example aws sso login), then continue in the terminal."
+                     : session.waitingReason == .terminal ? DirectWording.answerInTerminal(session.agent.label)
+                     : session.waitingReason == .interrupted ? DirectWording.interrupted : "Answer in the terminal.")
+                    .foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             } actions: {
+                if session.waitingReason == .interrupted {
+                    Button(DirectWording.continueLabel) { Task { await store.continueSession(session.id) } }.buttonStyle(SignalButtonStyle(compact: true))
+                }
                 if store.tab != .terminal { Button("Open terminal") { store.tab = .terminal } }
             }
         } else if session.state == .failed {

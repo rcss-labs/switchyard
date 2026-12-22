@@ -15,6 +15,8 @@ final class GhosttyRuntime {
     /// Where copied text goes. Tests use their own.
     var pasteboard = NSPasteboard.general
     var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// The bell of every terminal. Tests count its rings instead of hearing them.
+    let bell = Bell()
 
     /// What does not depend on the look.
     private static let settings = [
@@ -152,7 +154,7 @@ final class GhosttyRuntime {
             onMain { view?.pointer = shape }
             return true
         case GHOSTTY_ACTION_RING_BELL:
-            onMain { NSSound.beep() }
+            onMain { GhosttyRuntime.shared.bell.ring() }
             return true
         default:
             return false
@@ -183,5 +185,35 @@ final class GhosttyRuntime {
             }
             return
         }
+    }
+}
+
+
+/// The sound of a terminal's bell, a few times a second at most as in a terminal: an agent that prints
+/// bells in a loop must not make a noise without end. `play` is replaceable; it is silent while tests
+/// or a screenshot run (SWITCHYARD_NO_SOUND=1, a test bundle, a snapshot directory), whatever a test replaces.
+@MainActor
+final class Bell {
+    var maxPerSecond = 3
+    var now: () -> ContinuousClock.Instant = { .now }
+    var play: () -> Void = { if !Bell.isQuiet { NSSound.beep() } }
+
+    static var isQuiet: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return env["SWITCHYARD_NO_SOUND"] == "1" || env["SWITCHYARD_SNAPSHOT_DIR"] != nil
+            || env["XCTestConfigurationFilePath"] != nil || env["XCTestBundlePath"] != nil || NSClassFromString("XCTestCase") != nil
+            || Bundle.main.bundlePath.hasSuffix(".xctest") || Bundle.main.bundlePath.contains("swiftpm-testing")
+    }
+    private var recent: [ContinuousClock.Instant] = []
+
+    /// A bell arrived. Returns whether it made a sound.
+    @discardableResult
+    func ring() -> Bool {
+        let time = now()
+        recent.removeAll { time - $0 >= .seconds(1) }
+        guard recent.count < maxPerSecond else { return false }
+        recent.append(time)
+        play()
+        return true
     }
 }

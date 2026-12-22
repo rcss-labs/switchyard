@@ -124,6 +124,16 @@ enum Snapshotter {
                 Step(name: "send-to-agent-sheet") { store.route = .inbox; store.sendItemId = "i6" },
                 Step(name: "new-agent-sheet") { store.route = .inbox; store.showNewAgent = true },
             ]
+            if store.directTerminal {
+                // Each state of the terminal tab, with a throwaway fake `yard run`.
+                steps += [
+                    Step(name: "direct-terminal-asks") { model.terminals.start("d1"); store.open(agent: "d1") },
+                    Step(name: "direct-elsewhere") { store.open(agent: "d2") },
+                    Step(name: "direct-interrupted") { store.open(agent: "d3") },
+                    Step(name: "direct-interrupted-banner") { store.open(agent: "d3", tab: .info) },
+                    Step(name: "direct-asleep") { store.open(agent: "d4") },
+                ]
+            }
         } else {
             steps = [Step(name: "disconnected") {}]
         }
@@ -140,8 +150,7 @@ enum Snapshotter {
             if Date().timeIntervalSince(began) > 0.2 { FileHandle.standardError.write(Data("step \(step.name) waited \(Date().timeIntervalSince(began))s for data\n".utf8)) }
             capture(name: step.name, into: dir)
             if step.name == "confirmation-drive" { await Self.driveConfirmations(store: store, into: dir) }
-            if case .agent(let id) = store.route, store.tab == .terminal {
-                let v = model.terminals.terminal(for: id).view
+            if case .agent(let id) = store.route, store.tab == .terminal, let v = model.terminals.existing(id)?.view {
                 let line = "\(step.name): terminal frame \(v.frame) in superview bounds \(v.superview?.bounds ?? .zero), window \(v.window?.frame.size ?? .zero)\n"
                 if let h = FileHandle(forWritingAtPath: "\(dir)/terminal-frames.txt") ?? { FileManager.default.createFile(atPath: "\(dir)/terminal-frames.txt", contents: nil); return FileHandle(forWritingAtPath: "\(dir)/terminal-frames.txt") }() {
                     h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()

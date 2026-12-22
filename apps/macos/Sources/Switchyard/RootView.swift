@@ -42,6 +42,7 @@ struct RootView: View {
             ]
         }
         .confirmation(store.removalQuestion, onEnded: { store.cancelRemoval() })
+        .confirmation(store.pendingStop)
         .background(TerminalPruner())
     }
 }

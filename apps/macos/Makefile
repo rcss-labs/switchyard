@@ -3,7 +3,7 @@
 #   make app VERSION=1.2.3   sets CFBundleShortVersionString and CFBundleVersion
 #   make run-fake            builds, then runs the app against the fake Core
 #   make test | clean | help
-# The pkg step copies yard, switchyard-core and tmux into Contents/Helpers and re-signs.
+# The pkg step copies yard and switchyard-core into Contents/Helpers and re-signs.
 # The app finds yard in Contents/Helpers first, then on PATH, and runs without Helpers.
 
 VERSION   ?= $(shell sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' ../../Cargo.toml)
