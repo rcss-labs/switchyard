@@ -15,6 +15,9 @@ final class AppModel {
     }
 
     init() {
+        // A held letter repeats, as in Terminal.app; macOS would offer accents instead. This cannot be set
+        // for the terminals alone. Never stored, and a value the owner set for all apps is stronger.
+        UserDefaults.standard.register(defaults: ["ApplePressAndHoldEnabled": false])
         terminals = TerminalRegistry()
         let box = StoreBox()
         let notifier = SystemNotifier { action in

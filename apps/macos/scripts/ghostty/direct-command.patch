@@ -1,5 +1,5 @@
 diff --git a/src/termio/Exec.zig b/src/termio/Exec.zig
-index df57e0f..2b8e55a 100644
+index df57e0f..dd17630 100644
 --- a/src/termio/Exec.zig
 +++ b/src/termio/Exec.zig
 @@ -1849,7 +1849,10 @@ fn execCommand(
@@ -14,3 +14,13 @@ index df57e0f..2b8e55a 100644
          const passwd = passwdpkg.get(alloc) catch |err| {
              log.warn("failed to read passwd, not using a login shell err={}", .{err});
              break :darwin;
+@@ -2019,7 +2022,8 @@ fn execCommand(
+                 try args.append(alloc, "-c");
+             }
+ 
+-            try args.append(alloc, v);
++            // Switchyard: copied, the caller's text need not live as long.
++            try args.append(alloc, try alloc.dupeSentinel(u8, v, 0));
+             break :shell try args.toOwnedSlice(alloc);
+         },
+     };

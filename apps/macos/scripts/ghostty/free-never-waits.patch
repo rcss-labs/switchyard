@@ -1,0 +1,135 @@
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 369bb23..e84a331 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -130,6 +130,10 @@ pressed_key: ?input.KeyEvent = null,
+ /// for handled bindings.
+ last_binding_trigger: u64 = 0,
+ 
++/// Switchyard: set when the surface is being freed. Nothing its threads do
++/// may wait for a queue from then on.
++closing: std.atomic.Value(bool) = .init(false),
++
+ /// The terminal IO handler.
+ io: termio.Termio,
+ io_thread: termio.Thread,
+@@ -827,6 +831,8 @@ pub fn init(
+ }
+ 
+ pub fn deinit(self: *Surface) void {
++    self.closing.store(true, .release);
++
+     // Stop search thread
+     if (self.search) |*s| s.deinit();
+ 
+diff --git a/src/apprt/surface.zig b/src/apprt/surface.zig
+index 3b1a04d..8c780a1 100644
+--- a/src/apprt/surface.zig
++++ b/src/apprt/surface.zig
+@@ -197,12 +197,22 @@ pub const Mailbox = struct {
+         // Surface message sending is actually implemented on the app
+         // thread, so we have to rewrap the message with our surface
+         // pointer and send it to the app thread.
+-        return self.app.push(.{
++        const wrapped: App.Message = .{
+             .surface_message = .{
+                 .surface = self.surface,
+                 .message = msg,
+             },
+-        }, timeout);
++        };
++        // Switchyard: the app thread empties the queue, but not while it
++        // waits for this surface's threads to end.
++        if (timeout == .forever) {
++            while (!self.surface.closing.load(.acquire)) {
++                const size = self.app.push(wrapped, .{ .ns = 10 * std.time.ns_per_ms });
++                if (size > 0) return size;
++            }
++            return 0;
++        }
++        return self.app.push(wrapped, timeout);
+     }
+ };
+ 
+diff --git a/src/datastruct/blocking_queue.zig b/src/datastruct/blocking_queue.zig
+index 89ce57d..854ebff 100644
+--- a/src/datastruct/blocking_queue.zig
++++ b/src/datastruct/blocking_queue.zig
+@@ -146,6 +146,21 @@ pub fn BlockingQueue(
+             return self.len;
+         }
+ 
++        /// Switchyard: push a value, waiting for room until `stop` is set.
++        /// Returns zero when it was, and the value is not in the queue then.
++        pub fn pushUnless(
++            self: *Self,
++            io: std.Io,
++            value: T,
++            stop: *const std.atomic.Value(bool),
++        ) Size {
++            while (!stop.load(.acquire)) {
++                const size = self.push(io, value, .{ .ns = 10 * std.time.ns_per_ms });
++                if (size > 0) return size;
++            }
++            return 0;
++        }
++
+         /// Pop a value from the queue without blocking.
+         pub fn pop(self: *Self, io: std.Io) ?T {
+             self.mutex.lockUncancelable(io);
+diff --git a/src/termio/Termio.zig b/src/termio/Termio.zig
+index 49bd6e0..29393c7 100644
+--- a/src/termio/Termio.zig
++++ b/src/termio/Termio.zig
+@@ -442,7 +442,7 @@ pub fn queueMessage(
+     self.mailbox.send(msg, switch (mutex) {
+         .locked => self.renderer_state.mutex,
+         .unlocked => null,
+-    });
++    }, &self.surface_mailbox.surface.closing);
+     self.mailbox.notify();
+ }
+ 
+@@ -559,7 +559,7 @@ pub fn resize(
+     }
+ 
+     // Mail the renderer so that it can update the GPU and re-render
+-    _ = self.renderer_mailbox.push(global.io(), .{ .resize = size }, .{ .forever = {} });
++    _ = self.renderer_mailbox.pushUnless(global.io(), .{ .resize = size }, &self.surface_mailbox.surface.closing);
+     self.renderer_wakeup.notify() catch {};
+ }
+ 
+diff --git a/src/termio/mailbox.zig b/src/termio/mailbox.zig
+index a053aaa..3d7c2a0 100644
+--- a/src/termio/mailbox.zig
++++ b/src/termio/mailbox.zig
+@@ -64,6 +64,7 @@ pub const Mailbox = union(enum) {
+         self: *Mailbox,
+         msg: termio.Message,
+         mutex: ?*std.Io.Mutex,
++        closing: *const std.atomic.Value(bool),
+     ) void {
+         switch (self.*) {
+             .spsc => |*mb| send: {
+@@ -92,7 +93,7 @@ pub const Mailbox = union(enum) {
+                 // here.
+                 if (mutex) |m| m.unlock(global.io());
+                 defer if (mutex) |m| m.lockUncancelable(global.io());
+-                if (mb.queue.push(global.io(), msg, .{ .forever = {} }) == 0) msg.deinit();
++                if (mb.queue.pushUnless(global.io(), msg, closing) == 0) msg.deinit();
+             },
+         }
+     }
+diff --git a/src/termio/stream_handler.zig b/src/termio/stream_handler.zig
+index 0f1ee50..d3d18cf 100644
+--- a/src/termio/stream_handler.zig
++++ b/src/termio/stream_handler.zig
+@@ -149,7 +149,7 @@ pub const StreamHandler = struct {
+     }
+ 
+     inline fn messageWriter(self: *StreamHandler, msg: termio.Message) void {
+-        self.termio_mailbox.send(msg, self.renderer_state.mutex);
++        self.termio_mailbox.send(msg, self.renderer_state.mutex, &self.surface_mailbox.surface.closing);
+         self.termio_messaged = true;
+     }
+ 
