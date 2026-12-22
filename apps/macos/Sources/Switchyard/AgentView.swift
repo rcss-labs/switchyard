@@ -72,6 +72,10 @@ private struct HeaderRow: View {
             } else if session.state != .done {
                 Button("Finish…") { showFinish = true }
             }
+            if store.canRemove(session) {
+                Button("Remove from list", systemImage: "minus.circle") { store.requestRemoval(of: [session.id]) }
+                    .help("Takes this agent off the list. Its files are not deleted.")
+            }
         }
         .controlSize(.small)
         .padding(.horizontal, 12).padding(.vertical, 6)

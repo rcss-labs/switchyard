@@ -48,6 +48,17 @@ struct RootView: View {
         } message: {
             Text("The file has edits that are not saved yet.")
         }
+        .confirmationDialog(store.pendingRemoval?.prompt.title ?? "", isPresented: Binding(get: { store.pendingRemoval != nil }, set: { if !$0 { store.cancelRemoval() } }),
+                            titleVisibility: .visible, presenting: store.pendingRemoval) { pending in
+            Button(pending.prompt.button) {
+                let ids = pending.ids
+                store.cancelRemoval()
+                Task { await store.removeFromList(ids) }
+            }
+            Button("Cancel", role: .cancel) { store.cancelRemoval() }
+        } message: { pending in
+            Text(verbatim: pending.prompt.message)
+        }
         .onChange(of: store.sessions.map(\.id)) { _, ids in model.terminals.prune(keeping: Set(ids)) }
     }
 }
@@ -223,6 +234,10 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        // The Delete key on the selected finished agent asks to remove it from the list.
+        .onDeleteCommand {
+            if case .agent(let id) = store.route { store.requestRemoval(of: [id]) }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack {
                 Circle().fill(connectionColor).frame(width: 7, height: 7)
@@ -254,6 +269,7 @@ struct SidebarView: View {
 }
 
 private struct GroupHeader: View {
+    @Environment(AppStore.self) private var store
     let group: AgentGroup
     let count: Int
     var body: some View {
@@ -265,6 +281,11 @@ private struct GroupHeader: View {
         }
         .padding(.top, 4)
         .selectionDisabled()
+        .contextMenu {
+            if group == .done, store.removeSupported != false {
+                Button("Remove all finished") { store.requestRemoval(of: store.finishedAgentIDs) }
+            }
+        }
     }
 }
 
@@ -285,6 +306,11 @@ private struct AgentRow: View {
             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
         .padding(.vertical, 1)
+        .contextMenu {
+            if store.canRemove(session) {
+                Button("Remove from list") { store.requestRemoval(of: [session.id]) }
+            }
+        }
     }
 }
 
