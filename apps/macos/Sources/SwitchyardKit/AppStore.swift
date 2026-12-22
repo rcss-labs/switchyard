@@ -83,6 +83,7 @@ public struct Toast: Identifiable, Equatable, Sendable {
 public final class AppStore {
     public private(set) var connection: ConnectionState = .connecting
     public private(set) var hasLoaded = false
+    private var extensionsLoad: Task<Void, Never>?
     public private(set) var sessions: [Session] = [] { didSet { refreshMachineNames() } }
     public private(set) var approvals: [Approval] = []
     public private(set) var inbox: [SourceItem] = [] { didSet { refreshMachineNames() } }
@@ -348,10 +349,12 @@ public final class AppStore {
         if let rv { repos = rv }
         if let stv { settings = stv }
         await reloadConnectors()
-        await reloadExtensions()
         await reloadUpdates()
         hasLoaded = true
         reconcileRoute()
+        // On its own: Core starts the claude and codex programs for these lists, which can take long.
+        extensionsLoad?.cancel()
+        extensionsLoad = Task { [weak self] in await self?.reloadExtensions() }
         await refreshUsage()
     }
 

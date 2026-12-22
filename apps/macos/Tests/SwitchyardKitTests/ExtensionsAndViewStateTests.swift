@@ -49,7 +49,7 @@ func freshDefaults() -> UserDefaults {
         try server.start(); defer { server.stop() }
         let store = makeStore(server: server, viewState: nil)
         store.start(); defer { store.stop() }
-        #expect(await waitUntil { store.hasLoaded })
+        #expect(await waitUntil { store.hasLoaded && store.extensionsSupported == true && !store.marketplaces.isEmpty })
         #expect(store.extensionsSupported == true)
         #expect(store.extensions.contains { $0.name == "superpowers" && $0.kind == .plugin })
         #expect(!store.marketplaces.isEmpty)
@@ -108,7 +108,7 @@ func freshDefaults() -> UserDefaults {
         try server.start(); defer { server.stop() }
         let store = makeStore(server: server, viewState: nil)
         store.start(); defer { store.stop() }
-        #expect(await waitUntil { store.hasLoaded && server.subscriberCount == 1 })
+        #expect(await waitUntil { store.hasLoaded && store.extensionsSupported == true && !store.marketplaces.isEmpty && server.subscriberCount == 1 })
         let before = store.extensions.count
         server.state.addExtension(Extension(id: "x-new", kind: .skill, agent: .claude, scope: .user, name: "added-later", description: "d"))
         server.broadcast(.extensionsChanged)

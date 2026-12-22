@@ -276,7 +276,7 @@ private func loadedStore(_ state: FakeCoreState = .sample(), auth: CountingAuthe
     @Test func extensionWarningsAreLoadedAndAnOldCoreHasNone() async throws {
         let state = FakeCoreState.sample(); state.extensionWarnings = ["Codex did not answer, so its plugins were read from its settings. Something may be out of date."]
         let (server, store) = try await loadedStore(state); defer { store.stop(); server.stop() }
-        #expect(store.extensionWarnings.count == 1)
+        #expect(await waitUntil { store.extensionWarnings.count == 1 })
         state.extensionWarningsEnabled = false
         await store.reloadExtensions()
         #expect(store.extensionWarnings.isEmpty)
