@@ -9,11 +9,34 @@ permissions:
   contents: read
 
 jobs:
+  # A Mac of GitHub is needed only to build. Waiting for one just to find the built library took minutes.
+  look:
+    name: Look for the terminal library
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      kept: ${{ steps.kept.outputs.cache-hit }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Look for the built library
+        id: kept
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/macos/.ghostty
+          key: ghostty-${{ hashFiles('apps/macos/scripts/build-ghostty.sh', 'apps/macos/scripts/ghostty/*.patch') }}
+          lookup-only: true
+
   framework:
     name: Terminal library
+    needs: look
     # GitHub's Apple silicon Macs are often not available for many minutes; its Intel Macs are, and
-    # the library is built for both processors on either.
-    runs-on: macos-26-intel
+    # the library is built for both processors on either. With nothing to build any machine will do;
+    # the job is not skipped, because the jobs that need this workflow could then be skipped as well.
+    runs-on: ${{ needs.look.outputs.kept == 'true' && 'ubuntu-26.04' || 'macos-26-intel' }}
     timeout-minutes: 45
     steps:
       - name: Check out
