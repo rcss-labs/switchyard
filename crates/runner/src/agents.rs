@@ -4,7 +4,7 @@
 //! refused here, before it travels up the link, so an agent on the host cannot ask for another
 //! agent's credentials or answer its hooks. Core still checks every call independently.
 
-use crate::peer::{rpc_error, Handler, Peer};
+use crate::peer::{rpc_error, waits_for_owner, Handler, Peer};
 use crate::secure_socket::{bind_secure, peer_uid_matches, SocketGuard};
 use crate::AGENT_METHODS;
 use async_trait::async_trait;
@@ -14,7 +14,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use switchyard_proto::{error_code, RpcError};
+use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
+
+/// What one agent may have open at the same time, well below what the link carries: an agent that
+/// asks without end holds up only itself.
+const CALLS_AT_ONCE: usize = 8;
+const WAITING_AT_ONCE: usize = 32;
+/// The agent shows it to the owner as the reason why its call was denied.
+const TOO_MANY_WAIT: &str = "32 approvals of this agent are waiting already. Answer them in \
+     Switchyard, then let the agent make this call again";
 
 /// The current Core link, shared by the control socket and every agent socket.
 pub type Controller = Arc<Mutex<Option<Peer>>>;
@@ -77,6 +86,8 @@ impl AgentSockets {
             session_id: session_id.to_string(),
             controller: self.controller.clone(),
             timeout: self.timeout,
+            calls: Semaphore::new(CALLS_AT_ONCE),
+            waiting: Semaphore::new(WAITING_AT_ONCE),
         });
         let uid = self.uid;
         let task = tokio::spawn(async move {
@@ -109,10 +120,23 @@ impl AgentSockets {
     }
 }
 
+/// How long Core may take to answer. A hook that waits for the owner says how long it does; it
+/// gives up by itself a little later, so the usual time is only added as a margin.
+pub(crate) fn answer_limit(method: &str, params: &Value, usual: Duration) -> Duration {
+    const LONGEST: u64 = 3600;
+    if !waits_for_owner(method) {
+        return usual;
+    }
+    let asked = params.get("wait_seconds").and_then(Value::as_u64);
+    Duration::from_secs(asked.unwrap_or(LONGEST).min(LONGEST)) + usual
+}
+
 struct SessionHandler {
     session_id: String,
     controller: Controller,
     timeout: Duration,
+    calls: Semaphore,
+    waiting: Semaphore,
 }
 
 #[async_trait]
@@ -130,9 +154,20 @@ impl Handler for SessionHandler {
                 "this socket belongs to another session",
             ));
         }
+        let _place = if waits_for_owner(method) {
+            self.waiting
+                .try_acquire()
+                .map_err(|_| rpc_error(error_code::INTERNAL, TOO_MANY_WAIT))
+        } else {
+            let closed = |_| rpc_error(error_code::INTERNAL, "closed");
+            self.calls.acquire().await.map_err(closed)
+        }?;
         let peer = self.controller.lock().unwrap().clone();
         match peer {
-            Some(peer) if !peer.is_closed() => peer.call(method, params, self.timeout).await,
+            Some(peer) if !peer.is_closed() => {
+                let limit = answer_limit(method, &params, self.timeout);
+                peer.call(method, params, limit).await
+            }
             _ => Err(rpc_error(
                 error_code::INTERNAL,
                 "Core is unreachable from this host",

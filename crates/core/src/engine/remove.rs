@@ -61,7 +61,7 @@ impl Engine {
         not_over(session.state)?;
         let ws = self.workspace(&session.host).map_err(|e| e.message)?;
         if self.direct() {
-            if self.has_run(id) {
+            if self.run_may_remain(id).unwrap_or(false) {
                 return Err("its agent process is still running; nothing was stopped".into());
             }
             if !self.host_connected(&session.host) {
@@ -81,6 +81,10 @@ impl Engine {
             let _ = tokio::task::spawn_blocking(move || engine.ingest_session_usage(&mine)).await;
         }
 
+        // Before the row goes: a Core that stops in between still knows the repository.
+        if session.host == LOCAL_HOST && !session.path.is_empty() {
+            self.release_git_of(&session);
+        }
         {
             let _guard = self.session_lock.lock().unwrap();
             self.store

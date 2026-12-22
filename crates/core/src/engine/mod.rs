@@ -116,6 +116,10 @@ pub struct Engine {
     pub(crate) armed: Mutex<Vec<Armed>>,
     /// Sessions being resumed right now, and recent resume times (to stop a crash loop).
     pub(crate) resuming: Mutex<std::collections::HashSet<String>>,
+    /// Sessions whose agent is being started (one entry for each start).
+    pub(crate) starting: Mutex<Vec<String>>,
+    /// Held while the layout of a repository is made or given back.
+    pub(crate) git_layout: Mutex<()>,
     /// Sessions whose spent once-hosts are being closed right now.
     pub(crate) closing: Mutex<std::collections::HashSet<String>>,
     /// Sessions that restart on purpose with their once-hosts (an approval or the closing of a
@@ -182,6 +186,8 @@ impl Engine {
             direct_watch: Mutex::new(Default::default()),
             armed: Mutex::new(Vec::new()),
             resuming: Mutex::new(Default::default()),
+            starting: Mutex::default(),
+            git_layout: Mutex::default(),
             closing: Mutex::new(Default::default()),
             keeping_once: Mutex::new(Default::default()),
             replacing: Mutex::new(Default::default()),
@@ -344,10 +350,7 @@ impl Engine {
     pub(crate) fn close_session_socket(&self, session: &Session) {
         self.close_agent_socket(&session.id);
         if session.host == switchyard_proto::LOCAL_HOST && !session.path.is_empty() {
-            // Without the list nobody knows who else works there; the next start releases it.
-            if let Ok(others) = self.store.list_sessions() {
-                gitrec::release_git(session, &others);
-            }
+            self.release_git_of(session);
         } else if session.host != switchyard_proto::LOCAL_HOST {
             if let (Ok(ws), Ok(runtime)) = (
                 self.workspace(&session.host),

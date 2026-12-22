@@ -440,7 +440,9 @@ impl Engine {
                     session.clone(),
                     sandbox_paths.platform,
                 );
+                let engine = self.arc();
                 let git = tokio::task::spawn_blocking(move || {
+                    let _settling = engine.git_layout.lock().unwrap();
                     gitrec::session_git(&data_dir, &snapshot, platform)
                 })
                 .await
@@ -1724,6 +1726,7 @@ impl Engine {
         prompt: Option<String>,
     ) -> Result<(), ResumeFailure> {
         use ResumeFailure::*;
+        let _starting = self.mark_starting(id);
         let session = self.session(id).map_err(|e| Keep(e.message))?;
         let ws = self.workspace(&session.host).map_err(|e| Keep(e.message))?;
         self.drop_once_hosts(&session).await;

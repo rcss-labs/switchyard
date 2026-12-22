@@ -426,9 +426,30 @@ impl Engine {
         real.to_string_lossy().into_owned()
     }
 
-    /// Does this Core know of a process of the agent (or one that may still be adopted)?
-    pub(crate) fn has_run(&self, id: &str) -> bool {
-        self.runs().slots.get(id).is_some_and(|s| s.run.is_some())
+    /// May a process of the agent still run (or be adopted)? Also asked for a session that was
+    /// over before this Core started: its process may have outlived the Core that knew it. `None`: it was never run directly. What cannot be
+    /// read counts as a run.
+    pub(crate) fn run_may_remain(&self, id: &str) -> Option<bool> {
+        if let Some(slot) = self.runs().slots.get(id) {
+            return Some(slot.run.is_some());
+        }
+        let bytes = match std::fs::read(self.record_path(id)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => return Some(true),
+        };
+        let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
+            return Some(true);
+        };
+        // Before its process is reported, only the terminal that claimed it is known.
+        Some(
+            record
+                .run
+                .is_some_and(|run| match run.process.or(run.yard) {
+                    Some(known) => known.alive(),
+                    None => true,
+                }),
+        )
     }
 
     /// Saves the slot and makes `Session.terminal` say what it says.
