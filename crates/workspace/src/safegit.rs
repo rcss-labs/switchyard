@@ -59,6 +59,10 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// `commondir` of a main checkout, naming its own git directory. With the slash: git takes a dot
+/// alone too, but libgit2 does not.
+const OWN_COMMONDIR: &[u8] = b"./\n";
+
 /// True when some proper ancestor of `path` is `root` (by identity).
 pub fn is_strictly_inside(root: &Path, path: &Path) -> bool {
     path.ancestors()
@@ -193,6 +197,72 @@ impl Checkout {
             .ok_or_else(|| refused(&dot_git, "malformed .git file"))?
             .trim();
         Ok(fs::canonicalize(resolve_against(work, target))?)
+    }
+
+    /// Puts the files in place that say where git reads its settings, before an agent starts.
+    ///
+    /// With `hold` (Linux: its sandboxes can only protect a file that exists, and a mask in the
+    /// place of an absent one stops git) a main checkout gets a `commondir` that names the
+    /// checkout's own git directory, which changes nothing for git, and a `worktrees` directory;
+    /// a repository that uses `extensions.worktreeConfig` gets an empty `config.worktree`.
+    /// A `commondir` that leads elsewhere is replaced in Switchyard's `own` repositories and is an
+    /// error in the owner's. Call only when no agent runs in the checkout.
+    pub fn settle_pointers(&self, hold: bool, own: bool) -> Result<()> {
+        self.verify()?;
+        let dir = crate::safeio::Dir::open(&self.git_dir)?;
+        if self.git_dir == self.common_dir {
+            let file = self.git_dir.join("commondir");
+            if fs::symlink_metadata(&file).is_ok() && !self.commondir_is_harmless() {
+                if !own {
+                    return Err(refused(&file, "leads to another repository"));
+                }
+                if is_real_dir(&file) {
+                    fs::remove_dir_all(&file)?;
+                } else {
+                    fs::remove_file(&file)?;
+                }
+            }
+            if hold {
+                if fs::symlink_metadata(&file).is_err() {
+                    dir.write_new("commondir", OWN_COMMONDIR)?;
+                }
+                dir.sub_or_create("worktrees")?;
+            }
+        }
+        if hold && fs::symlink_metadata(self.git_dir.join("config.worktree")).is_err() {
+            let config = crate::view::snapshot_config(&self.common_dir.join("config"))?;
+            let used = config.iter().any(|(key, value)| {
+                key.eq_ignore_ascii_case("extensions.worktreeconfig")
+                    && !matches!(
+                        value.to_ascii_lowercase().as_str(),
+                        "false" | "no" | "off" | "0"
+                    )
+            });
+            if used {
+                dir.write_new("config.worktree", b"")?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A main checkout's `commondir` is a plain file that names its own git directory.
+    pub fn commondir_is_harmless(&self) -> bool {
+        let file = self.git_dir.join("commondir");
+        is_real_file(&file)
+            && read_line(&file)
+                .is_ok_and(|line| same_file(&resolve_against(&self.git_dir, &line), &self.git_dir))
+    }
+
+    /// Takes away the `commondir` that [`Checkout::settle_pointers`] made, and no other.
+    pub fn release_pointers(&self) -> Result<()> {
+        let file = self.git_dir.join("commondir");
+        if self.git_dir == self.common_dir
+            && is_real_file(&file)
+            && fs::read(&file)? == OWN_COMMONDIR
+        {
+            fs::remove_file(&file)?;
+        }
+        Ok(())
     }
 
     /// Re-checks that the pinned layout is still intact.

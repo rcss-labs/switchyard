@@ -269,7 +269,9 @@ impl Tmux {
                 format!("{} is not an existing directory", spec.cwd.display()),
             ));
         }
-        let mut script = String::from("set-option -g remain-on-exit on\n");
+        // The owner sees the program as in a terminal of their own, without a line of tmux.
+        let mut script =
+            String::from("set-option -g remain-on-exit on\nset-option -g status off\n");
         script.push_str(&format!(
             "new-session -d -s {} -x {} -y {} -c {}",
             quote(&spec.name)?,
@@ -738,6 +740,15 @@ mod tests {
             .tmux
             .new_session(&NewSession::new("ok3", f.dir.path(), vec![]))
             .is_err());
+    }
+
+    /// The owner sees the agent's program and nothing of tmux.
+    #[test]
+    fn a_session_has_no_status_line() {
+        let f = Fixture::new("bare");
+        f.tmux.new_session(&f.sh("bare", "sleep 30", &[])).unwrap();
+        let out = f.tmux.run(&["show-options", "-gv", "status"]).unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "off");
     }
 
     #[test]

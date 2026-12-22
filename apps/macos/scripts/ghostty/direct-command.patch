@@ -1,0 +1,16 @@
+diff --git a/src/termio/Exec.zig b/src/termio/Exec.zig
+index df57e0f..2b8e55a 100644
+--- a/src/termio/Exec.zig
++++ b/src/termio/Exec.zig
+@@ -1849,7 +1849,10 @@ fn execCommand(
+     // If we're on macOS, we have to use `login(1)` to get all of
+     // the proper environment variables set, a login shell, and proper
+     // hushlogin behavior.
+-    if (comptime builtin.target.os.tag.isDarwin()) darwin: {
++    //
++    // Switchyard: not wanted here. The command is not a login shell, and
++    // login(1) hides its exit code.
++    if (comptime false) darwin: {
+         const passwd = passwdpkg.get(alloc) catch |err| {
+             log.warn("failed to read passwd, not using a login shell err={}", .{err});
+             break :darwin;

@@ -1,17 +1,21 @@
-// Renders branding/switchyard-icon.svg into an .iconset directory.
-// usage: swift scripts/make-icon.swift <icon.svg> <output.iconset>
+// Renders the brand icon into an .iconset directory; 32 pixels and below use the simpler small icon.
+// usage: swift scripts/make-icon.swift <icon.svg> <small-icon.svg> <output.iconset>
 import AppKit
 
-guard CommandLine.arguments.count == 3 else {
-    FileHandle.standardError.write(Data("usage: make-icon.swift <icon.svg> <output.iconset>\n".utf8))
+guard CommandLine.arguments.count == 4 else {
+    FileHandle.standardError.write(Data("usage: make-icon.swift <icon.svg> <small-icon.svg> <output.iconset>\n".utf8))
     exit(2)
 }
-let svg = URL(fileURLWithPath: CommandLine.arguments[1])
-let out = URL(fileURLWithPath: CommandLine.arguments[2])
-guard let image = NSImage(contentsOf: svg) else {
-    FileHandle.standardError.write(Data("cannot read \(svg.path)\n".utf8))
-    exit(1)
+func load(_ path: String) -> NSImage {
+    guard let image = NSImage(contentsOf: URL(fileURLWithPath: path)) else {
+        FileHandle.standardError.write(Data("cannot read \(path)\n".utf8))
+        exit(1)
+    }
+    return image
 }
+let large = load(CommandLine.arguments[1])
+let small = load(CommandLine.arguments[2])
+let out = URL(fileURLWithPath: CommandLine.arguments[3])
 try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
 
 func render(pixels: Int) -> Data? {
@@ -23,7 +27,7 @@ func render(pixels: Int) -> Data? {
     NSGraphicsContext.current?.imageInterpolation = .high
     // The brand icon is a full-bleed rounded square; leave the standard margin around it.
     let inset = CGFloat(pixels) * 0.0977
-    image.draw(in: NSRect(x: inset, y: inset, width: CGFloat(pixels) - 2 * inset, height: CGFloat(pixels) - 2 * inset))
+    (pixels <= 32 ? small : large).draw(in: NSRect(x: inset, y: inset, width: CGFloat(pixels) - 2 * inset, height: CGFloat(pixels) - 2 * inset))
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])
 }

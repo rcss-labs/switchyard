@@ -122,6 +122,8 @@ pub struct AppState {
     pub update_ui: UpdateUi,
     /// Bumped whenever a list is replaced, so a screen can tell a first load from "still empty".
     pub loaded_once: bool,
+    /// None until asked; Some(false) when Core predates `sessions.remove`: nothing is offered.
+    pub remove_supported: Option<bool>,
 }
 
 /// Something worth a native notification, produced while applying an event.
@@ -164,6 +166,7 @@ impl Default for AppState {
             updates_unsupported: false,
             update_ui: UpdateUi::default(),
             loaded_once: false,
+            remove_supported: None,
         }
     }
 }

@@ -15,9 +15,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  terminal:
+    name: Mac terminal
+    uses: ./.github/workflows/terminal.yml
+
   pkg:
     name: macOS installer (.pkg)
-    # Our own Mac while scripts/mac-runner.sh runs there. A release is always built by GitHub.
+    needs: terminal
+    # Our own Mac while scripts/mac-runner.sh runs there; the same for a release.
     runs-on: ${{ vars.MAC_RUNNER || 'macos-latest' }}
     timeout-minutes: 45
     steps:
@@ -34,12 +39,24 @@ jobs:
       - name: Cache Cargo build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # The cache only finds what was kept with the same compression, and GitHub's Macs have zstd.
+      - name: Install zstd
+        run: command -v zstd || brew install --quiet zstd
+
+      - name: Get the terminal library
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/macos/.ghostty
+          key: ghostty-${{ hashFiles('apps/macos/scripts/build-ghostty.sh', 'apps/macos/scripts/ghostty/*.patch') }}
+          fail-on-cache-miss: true
+
       - name: Build
         run: packaging/macos/build-pkg.sh
 
   # Switchyard ships for Apple silicon. Without our own Mac, ci.yml uses Intel Macs, so this covers it.
   apple-silicon:
     name: Tests on Apple silicon
+    needs: terminal
     if: vars.MAC_RUNNER == ''
     runs-on: macos-latest
     timeout-minutes: 45
@@ -69,11 +86,22 @@ jobs:
         if: steps.tmux.outputs.cache-hit == 'true'
         run: touch target/macos-tmux/tmux
 
+      # The cache only finds what was kept with the same compression, and GitHub's Macs have zstd.
+      - name: Install zstd
+        run: command -v zstd || brew install --quiet zstd
+
+      - name: Get the terminal library
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/macos/.ghostty
+          key: ghostty-${{ hashFiles('apps/macos/scripts/build-ghostty.sh', 'apps/macos/scripts/ghostty/*.patch') }}
+          fail-on-cache-miss: true
+
       - name: Cache the Mac app's build
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/macos/.build
-          key: swift-${{ runner.arch }}-${{ hashFiles('apps/macos/Package.*', 'apps/macos/**/*.swift') }}
+          key: swift-${{ runner.arch }}-${{ hashFiles('apps/macos/Package.*', 'apps/macos/scripts/build-ghostty.sh', 'apps/macos/scripts/ghostty/*.patch', 'apps/macos/**/*.swift') }}
           restore-keys: swift-${{ runner.arch }}-
 
       - name: Build and test the Mac app

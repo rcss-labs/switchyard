@@ -2,11 +2,21 @@ import SwiftUI
 import SwitchyardKit
 
 struct MenuBarLabel: View {
+    /// The Switchyard mark in the menu bar's own color; a system symbol when run without the app bundle.
+    private static let mark: Image = {
+        guard let url = Bundle.main.url(forResource: "switchyard-mark", withExtension: "svg"), let image = NSImage(contentsOf: url) else {
+            return Image(systemName: "tray")
+        }
+        image.size = NSSize(width: 16 * image.size.width / image.size.height, height: 16)
+        image.isTemplate = true
+        image.accessibilityDescription = "Switchyard"
+        return Image(nsImage: image)
+    }()
     @Environment(AppStore.self) private var store
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         HStack(spacing: 3) {
-            Image(systemName: store.waitingCount > 0 ? "tray.full.fill" : "tray")
+            Self.mark
             if store.waitingCount > 0 { Text("\(store.waitingCount)") }
             if store.updatePresentation.kind == .available { Image(systemName: "arrow.up.circle.fill").accessibilityLabel("Update available") }
         }

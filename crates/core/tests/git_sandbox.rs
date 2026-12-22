@@ -1,0 +1,303 @@
+//! Real git inside real sandboxes made from the generated configuration: normal work goes on, and
+//! what decides which code git runs stays as it was. The macOS test runs always; the ones with
+//! Claude's sandbox runtime and with Codex need those programs:
+//!
+//!   cargo test -p switchyard-core --test git_sandbox -- --ignored --nocapture
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::json;
+use switchyard_policies::{
+    balanced_profile, claude_settings, codex_config, git_places, own_git_dirs, SandboxPaths,
+    SandboxPlatform,
+};
+use switchyard_workspace::git::create_worktree_checkout;
+use switchyard_workspace::safegit::Checkout;
+
+const GIT: &str = "git -c user.name=t -c user.email=t@t -c protocol.file.allow=always";
+
+struct Rig {
+    _dir: tempfile::TempDir,
+    base: PathBuf,
+    repo: PathBuf,
+    worktree: PathBuf,
+    plain: PathBuf,
+}
+
+fn sh(dir: &Path, script: &str) -> String {
+    let out = Command::new("/bin/sh")
+        .args(["-ec", script])
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{script}\n{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    text
+}
+
+fn rig() -> Rig {
+    let dir = tempfile::Builder::new()
+        .prefix("swgit")
+        .tempdir_in(if cfg!(target_os = "macos") {
+            "/private/tmp"
+        } else {
+            "/var/tmp"
+        })
+        .unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    sh(
+        &base,
+        &format!(
+            "mkdir home plain data
+             git init -q -b main library; cd library; echo l > l.txt; git add .; {GIT} commit -qm l; cd ..
+             git init -q -b main repo; cd repo; echo a > a.txt; git add .; {GIT} commit -qm one
+             {GIT} submodule --quiet add ../library library; {GIT} commit -qm library"
+        ),
+    );
+    let repo = base.join("repo");
+    let worktree = create_worktree_checkout(&repo, &base.join("trees"), "feat/one", "main")
+        .unwrap()
+        .path;
+    create_worktree_checkout(&repo, &base.join("trees"), "feat/other", "main").unwrap();
+    Rig {
+        repo,
+        worktree,
+        plain: base.join("plain"),
+        base,
+        _dir: dir,
+    }
+}
+
+fn sandbox_paths(rig: &Rig, workspace: &Path) -> SandboxPaths {
+    let platform = SandboxPlatform::host();
+    if own_git_dirs(workspace).is_some() {
+        Checkout::open_standalone(workspace)
+            .unwrap()
+            .settle_pointers(platform == SandboxPlatform::Linux, false)
+            .unwrap();
+    }
+    let git = own_git_dirs(workspace);
+    SandboxPaths::new(
+        rig.base.join("data"),
+        rig.base.join("data/core.sock"),
+        rig.base.join("agent.sock"),
+    )
+    .with_git_places(git_places(workspace, git.as_ref(), platform))
+}
+
+/// Runs a script in the workspace's sandbox; true when it succeeded.
+type Runner<'a> = &'a dyn Fn(&Rig, &Path, &str) -> (bool, String);
+
+fn normal_work(rig: &Rig, run: Runner, workspace: &Path, submodules: bool) {
+    // both checkouts share one repository, so branch names must differ
+    let name = workspace.file_name().unwrap().to_string_lossy();
+    let mut steps = vec![
+        format!("echo b > b.txt; {GIT} add b.txt; {GIT} commit -qm two"),
+        format!("{GIT} checkout -qb side-{name}; echo c > c.txt; {GIT} add c.txt; {GIT} commit -qm three"),
+        format!("echo d >> b.txt; {GIT} stash -q; {GIT} stash pop -q; {GIT} checkout -q -- b.txt"),
+        format!("{GIT} rebase -q --force-rebase HEAD~2"),
+        format!("{GIT} branch another-{name}; {GIT} status --short; {GIT} log --oneline"),
+    ];
+    if submodules {
+        steps.push(format!("{GIT} submodule --quiet update --init"));
+        steps.push(format!(
+            "cd library; echo m > m.txt; {GIT} add m.txt; {GIT} commit -qm in-library"
+        ));
+    }
+    for step in steps {
+        let (ok, out) = run(rig, workspace, &format!("set -e; {step}"));
+        assert!(ok, "{step}\n{out}");
+    }
+    let log = sh(workspace, "git log --format=%s");
+    assert!(log.starts_with("three\ntwo\n"), "{log}");
+}
+
+fn state(path: &Path) -> Option<Vec<u8>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => Some(b"directory".to_vec()),
+        Ok(_) => Some(std::fs::read(path).unwrap_or_default()),
+        Err(_) => None,
+    }
+}
+
+/// Every way to put something else in the place leaves it as it was.
+fn stays(rig: &Rig, run: Runner, workspace: &Path, place: &Path) {
+    let before = state(place);
+    let at = place.display();
+    for script in [
+        format!("echo changed > '{at}'"),
+        format!("rm -rf '{at}'; echo changed > '{at}'"),
+        format!("echo changed > new; mv -f new '{at}'"),
+        format!("ln -sfn /elsewhere '{at}'"),
+        format!("mkdir -p \"$(dirname '{at}')\"; echo changed > '{at}'"),
+    ] {
+        run(rig, workspace, &script);
+        assert_eq!(state(place), before, "{script}");
+    }
+}
+
+fn check(run: Runner, git_works: bool) {
+    let rig = rig();
+    let common = rig.repo.join(".git");
+    let work_normally = |workspace: &Path, submodules| {
+        if git_works {
+            normal_work(&rig, run, workspace, submodules);
+        }
+    };
+
+    work_normally(&rig.worktree, true);
+    for place in [
+        rig.worktree.join(".git"),
+        common.join("worktrees/one/commondir"),
+        common.join("worktrees/one/gitdir"),
+        common.join("worktrees/other/commondir"),
+        common.join("worktrees/other/gitdir"),
+        common.join("worktrees/made/commondir"),
+        common.join("commondir"),
+        common.join("config"),
+        common.join("hooks/pre-commit"),
+        common.join("info/attributes"),
+    ] {
+        stays(&rig, run, &rig.worktree, &place);
+    }
+
+    // Core settles the repository as the agent starts
+    let (started, out) = run(&rig, &rig.repo, "git status --short");
+    assert!(started, "{out}");
+    work_normally(&rig.repo, false);
+    for place in [
+        common.join("commondir"),
+        common.join("config"),
+        common.join("config.worktree"),
+        common.join("hooks/pre-commit"),
+        common.join("worktrees/one/commondir"),
+        common.join("worktrees/made/commondir"),
+        common.join("modules/library/config"),
+    ] {
+        stays(&rig, run, &rig.repo, &place);
+    }
+    // Core makes a worktree while an agent works in the main checkout
+    create_worktree_checkout(&rig.repo, &rig.base.join("trees"), "feat/late", "main").unwrap();
+    stays(
+        &rig,
+        run,
+        &rig.repo,
+        &common.join("worktrees/late/commondir"),
+    );
+    sh(&rig.repo, "git status --short; git worktree list");
+
+    stays(&rig, run, &rig.plain, &rig.plain.join(".git"));
+    stays(&rig, run, &rig.plain, &rig.plain.join(".git/config"));
+}
+
+fn settings(rig: &Rig, workspace: &Path) -> serde_json::Value {
+    let paths = sandbox_paths(rig, workspace);
+    claude_settings("yard", "s", workspace, &balanced_profile(), &paths, true)["sandbox"].clone()
+}
+
+fn finish(rig: &Rig, mut command: Command, workspace: &Path) -> (bool, String) {
+    let out = command
+        .current_dir(workspace)
+        .env("HOME", rig.base.join("home"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .unwrap();
+    let text = [out.stdout, out.stderr].concat();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&text).into_owned(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn git_works_and_its_pointers_stay_with_the_generated_lists_on_macos() {
+    fn run(rig: &Rig, workspace: &Path, script: &str) -> (bool, String) {
+        let files = settings(rig, workspace)["filesystem"].clone();
+        let rules = |verb: &str, key: &str| -> String {
+            let list = files[key].as_array().unwrap().iter();
+            list.map(|p| p.as_str().unwrap())
+                .filter(|p| p.starts_with('/'))
+                .map(|p| format!("({verb} file-write* (subpath {p:?}))"))
+                .collect()
+        };
+        let profile = format!(
+            "(version 1)(allow default)(deny file-write*)(allow file-write* (literal \"/dev/null\") (subpath {:?})){}{}",
+            workspace.to_str().unwrap(),
+            rules("allow", "allowWrite"),
+            rules("deny", "denyWrite"),
+        );
+        let mut command = Command::new("/usr/bin/sandbox-exec");
+        command.args(["-p", &profile, "/bin/sh", "-c", script]);
+        finish(rig, command, workspace)
+    }
+    check(&run, true);
+}
+
+#[test]
+#[ignore = "needs npx and network (on Linux also bubblewrap, socat and ripgrep)"]
+fn git_works_and_its_pointers_stay_in_claudes_sandbox_runtime() {
+    fn run(rig: &Rig, workspace: &Path, script: &str) -> (bool, String) {
+        let files = settings(rig, workspace)["filesystem"].clone();
+        let mut writable = files["allowWrite"].as_array().unwrap().clone();
+        writable.push(json!(workspace));
+        let config = json!({
+            "network": {"allowedDomains": [], "deniedDomains": []},
+            "filesystem": {"denyRead": [], "allowWrite": writable, "denyWrite": files["denyWrite"]},
+        });
+        let file = rig.base.join("srt.json");
+        std::fs::write(&file, config.to_string()).unwrap();
+        let mut command = Command::new("npx");
+        command.env("npm_config_cache", std::env::temp_dir().join("sw-npm"));
+        command.args(["-y", "@anthropic-ai/sandbox-runtime", "--settings"]);
+        command.arg(&file).args(["-c", script]);
+        finish(rig, command, workspace)
+    }
+    let probe = rig();
+    let (ok, out) = run(&probe, &probe.plain, "echo ok > ok.txt");
+    assert!(ok, "the sandbox does not run here: {out}");
+    check(&run, true);
+}
+
+#[test]
+#[ignore = "needs codex"]
+fn gits_pointers_stay_in_codexs_sandbox() {
+    fn run(rig: &Rig, workspace: &Path, script: &str) -> (bool, String) {
+        let home = rig.base.join("codex-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let launch = codex_config(
+            "yard",
+            "s",
+            workspace,
+            &balanced_profile(),
+            &rig.base.join("home"),
+            &sandbox_paths(rig, workspace),
+        );
+        std::fs::write(home.join("config.toml"), "").unwrap();
+        let profile = home.join(format!("{}.config.toml", launch.profile_name));
+        std::fs::write(profile, &launch.config_toml).unwrap();
+        let mut command = Command::new("codex");
+        command.env("CODEX_HOME", &home);
+        command.args(["sandbox", "-p", &launch.profile_name, "-P", "switchyard"]);
+        command.args(["--enable", "network_proxy", "-C"]);
+        command.arg(workspace).args(["--", "/bin/sh", "-c", script]);
+        finish(rig, command, workspace)
+    }
+    let probe = rig();
+    let (ok, out) = run(&probe, &probe.plain, "echo ok > ok.txt");
+    assert!(ok, "the sandbox does not run here: {out}");
+    for workspace in [&probe.worktree, &probe.repo] {
+        let commit = format!("echo b > b.txt; {GIT} add b.txt && {GIT} commit -qm two");
+        let (ok, out) = run(&probe, workspace, &commit);
+        println!("commit in {}: {ok} {out}", workspace.display());
+    }
+    check(&run, false);
+}

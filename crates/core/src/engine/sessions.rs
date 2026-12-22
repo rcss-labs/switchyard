@@ -421,15 +421,30 @@ impl Engine {
             std::path::PathBuf::from(&socket),
         );
         // a worktree commits into the main repository, which the sandbox must be told about
+        let mut git_gaps = Vec::new();
         let sandbox_paths = match session.host == LOCAL_HOST {
             true => {
-                let paths = match switchyard_policies::git_common_dir(workspace_path) {
-                    Some(dir) => sandbox_paths.with_git_common_dir(dir),
-                    None => sandbox_paths,
-                };
-                self.local_sandbox_paths(paths)
+                let (data_dir, snapshot, platform) = (
+                    self.cfg.data_dir.clone(),
+                    session.clone(),
+                    sandbox_paths.platform,
+                );
+                let git = tokio::task::spawn_blocking(move || {
+                    gitrec::session_git(&data_dir, &snapshot, platform)
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                git_gaps = git.gaps;
+                self.local_sandbox_paths(sandbox_paths.with_git_places(git.places))
             }
-            false => sandbox_paths,
+            false => {
+                git_gaps.push(
+                    "Git's settings are protected less on a remote host: a script the agent runs \
+                     there can change which settings git uses in the session's folder."
+                        .into(),
+                );
+                sandbox_paths
+            }
         };
         let isolate = self
             .load_request(&session.id)
@@ -445,13 +460,16 @@ impl Engine {
             Vec::new()
         };
         let mut known_gaps = switchyard_policies::known_gaps(session.agent, sandbox_paths.platform);
+        known_gaps.extend(git_gaps);
         // Folders the owner's own Claude settings open for writing are not the agent's to write:
         // read them again at every launch and resume (the owner's settings, and the project's own
         // once the owner consented to them).
+        let mut owner_status_line = None;
         let sandbox_paths = {
             let project = (!isolate).then_some(session.path.as_str());
             let (dirs, problems) = match (ws.home().await, ws.claude_settings(project).await) {
                 (Ok(home), Ok(files)) => {
+                    owner_status_line = super::statusline::owners(&files, Path::new(&home));
                     let found = super::extradirs::collect(&files, Path::new(&home));
                     (found.dirs, found.problems)
                 }
@@ -507,7 +525,7 @@ impl Engine {
                         profile.network_allowlist.push(h.host);
                     }
                 }
-                let settings = crate::policy::claude_settings(
+                let mut settings = crate::policy::claude_settings(
                     &yard,
                     &session.id,
                     &profile,
@@ -515,6 +533,11 @@ impl Engine {
                     &sandbox_paths,
                     sandbox,
                 );
+                // The pinned no-op keeps a project's status line from running. The owner's own runs
+                // here as it does in their terminal.
+                if let Some(line) = owner_status_line {
+                    settings["statusLine"] = line;
+                }
                 let path = format!("{private}/claude-settings.json");
                 let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
                 ws.write_file(&path, &text, 0o600).await.map_err(|e| e.0)?;
@@ -1820,13 +1843,13 @@ impl Engine {
 }
 
 /// Marks a session as being worked on, so the monitor does not try to resume it meanwhile.
-struct Busy<'a> {
+pub(crate) struct Busy<'a> {
     engine: &'a Engine,
     id: String,
 }
 
 impl Engine {
-    fn mark_busy(&self, id: &str) -> Result<Busy<'_>, RpcError> {
+    pub(crate) fn mark_busy(&self, id: &str) -> Result<Busy<'_>, RpcError> {
         if !self.resuming.lock().unwrap().insert(id.to_string()) {
             return Err(conflict("the session is busy; try again in a moment"));
         }

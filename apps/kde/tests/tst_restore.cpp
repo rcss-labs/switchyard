@@ -210,7 +210,8 @@ private slots:
         } // quitting: window, terminals and controller are destroyed
         QVERIFY2(QTest::qWaitFor([&] { return ::kill(pid, 0) != 0; }, 4000), "the attach client should end when the app quits");
         for (const auto &[method, params] : server.requests()) {
-            Q_UNUSED(params)
+            // The app asks whether Core can remove agents with an empty list, which changes nothing.
+            if (method == QLatin1String("sessions.remove") && params.value("ids").toArray().isEmpty()) continue;
             static const QRegularExpression changes(
                 R"(^sessions\.(finish|discard|retry|approve_plan|request_plan_changes|graduate|set_overrides|create|link_source)$|^approvals\.decide$|\.(save|delete|add|remove|set_token|set_enabled|install|update)$)");
             QVERIFY2(!changes.match(method).hasMatch(), qPrintable("quit must not change anything on Core, but sent " + method));

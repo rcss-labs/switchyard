@@ -370,7 +370,8 @@ impl AgentView {
     fn refresh_header(self: &Rc<Self>, state: &AppState, session: &Session) {
         let folder_exists =
             !session.path.is_empty() && std::path::Path::new(&session.path).is_dir();
-        let sig = signature(&(session, agent_key(session, state), folder_exists));
+        let removable = can_remove(state, session);
+        let sig = signature(&(session, agent_key(session, state), folder_exists, removable));
         if sig == self.header_sig.get() {
             return;
         }
@@ -432,6 +433,16 @@ impl AgentView {
             let (ctx, s, root) = (self.ctx.clone(), session.clone(), self.root.clone());
             finish.connect_clicked(move |_| dialogs::finish(&ctx, &root, &s));
             self.actions.append(&finish);
+        }
+        if can_remove(state, session) {
+            let remove = gtk::Button::with_label("Remove from list");
+            remove.set_tooltip_text(Some(
+                "Takes this agent off the list. Its files are not deleted.",
+            ));
+            remove.set_can_shrink(true);
+            let (ctx, id) = (self.ctx.clone(), session.id.clone());
+            remove.connect_clicked(move |_| ctx.command(UiCommand::RemoveAgents(vec![id.clone()])));
+            self.actions.append(&remove);
         }
     }
 

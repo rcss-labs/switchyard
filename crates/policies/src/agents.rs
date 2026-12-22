@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::gitplaces::GitPlaces;
 use serde_json::{json, Value};
 use switchyard_proto::model::{AgentKind, Capability, PolicyProfile, RuleMode};
 
@@ -83,9 +84,9 @@ pub struct SandboxPaths {
     pub main_socket: PathBuf,
     /// This session's restricted agent socket (credentials and hook methods only).
     pub agent_socket: PathBuf,
-    /// The repository's shared `.git` directory. Differs from the workspace's own `.git` for a
-    /// git worktree, where commits land in the main repository.
-    pub git_common_dir: Option<PathBuf>,
+    /// What a sandboxed command may write of the workspace's repository, and what stays read-only
+    /// (`git_places`).
+    pub git_places: GitPlaces,
     pub platform: SandboxPlatform,
     /// The user's real `$XDG_RUNTIME_DIR` (Linux): holds the session D-Bus socket, the keyring
     /// and gpg-agent sockets. Taken from the environment of the process that builds the config.
@@ -138,7 +139,7 @@ impl SandboxPaths {
             data_dir,
             main_socket,
             agent_socket,
-            git_common_dir: None,
+            git_places: GitPlaces::default(),
             platform: SandboxPlatform::host(),
             runtime_dir: env_path("XDG_RUNTIME_DIR"),
             ssh_auth_sock: env_path("SSH_AUTH_SOCK"),
@@ -167,8 +168,8 @@ impl SandboxPaths {
         self.tmux_dirs = dirs;
         self
     }
-    pub fn with_git_common_dir(mut self, dir: PathBuf) -> Self {
-        self.git_common_dir = Some(dir);
+    pub fn with_git_places(mut self, places: GitPlaces) -> Self {
+        self.git_places = places;
         self
     }
     pub fn with_platform(mut self, platform: SandboxPlatform) -> Self {
@@ -341,19 +342,8 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
             deny_write.push(real);
         }
     }
-    if let Some(common) = &paths.git_common_dir {
-        for guarded in ["hooks", "config", "config.worktree", "modules"] {
-            deny_write.push(text(&common.join(guarded)));
-        }
-        // a worktree's `.git` is a file that points at the main repository's admin directory;
-        // rewriting it would move the repository somewhere with hooks the agent controls
-        if !workspace.as_os_str().is_empty() && !workspace.join(".git").starts_with(common) {
-            deny_write.push(text(&workspace.join(".git")));
-        }
-        for needed in ["objects", "refs", "logs", "worktrees"] {
-            allow_write.push(text(&common.join(needed)));
-        }
-    }
+    deny_write.extend(paths.git_places.read_only.iter().map(|p| text(p)));
+    allow_write.extend(paths.git_places.writable.iter().map(|p| text(p)));
 
     let mut network = json!({ "allowedDomains": network_domains(profile) });
     match paths.platform {
@@ -745,22 +735,34 @@ fn codex_config_mode(
         "{} = \"write\"\n",
         toml_string(&text(&paths.agent_socket))
     ));
-    // a worktree commits into the main repository: what a commit needs is writable, hooks and
-    // configuration are read-only
-    if let Some(common) = &paths.git_common_dir {
-        for needed in ["objects", "refs", "logs", "worktrees"] {
-            toml.push_str(&format!(
-                "{} = \"{}\"\n",
-                toml_string(&text(&common.join(needed))),
-                if read_only { "read" } else { "write" }
-            ));
-        }
-        for guarded in ["hooks", "config", "config.worktree", "modules"] {
-            toml.push_str(&format!(
-                "{} = \"read\"\n",
-                toml_string(&text(&common.join(guarded)))
-            ));
-        }
+    // a worktree commits into the main repository: what a commit needs is writable; hooks,
+    // configuration and the files that say where the repository is are read-only
+    let git_writable = paths.git_places.writable.iter().map(|p| (p, !read_only));
+    // Codex keeps `.git` read-only by itself. On Linux it mounts something in the place of every
+    // entry, which it cannot do for an absent one in a read-only directory: no command would start.
+    let mountable = |place: &Path| {
+        paths.platform == SandboxPlatform::MacOs
+            || std::fs::symlink_metadata(place).is_ok()
+            || !place.components().any(|c| c.as_os_str() == ".git")
+            || place.file_name().is_some_and(|name| name == ".git")
+            || paths
+                .git_places
+                .writable
+                .iter()
+                .any(|w| place.starts_with(w))
+    };
+    let git_read_only = paths
+        .git_places
+        .read_only
+        .iter()
+        .filter(|place| mountable(place))
+        .map(|p| (p, false));
+    for (place, write) in git_writable.chain(git_read_only) {
+        toml.push_str(&format!(
+            "{} = \"{}\"\n",
+            toml_string(&text(place)),
+            if write { "write" } else { "read" }
+        ));
     }
     // links the owner made inside ~/.claude and ~/.codex: Codex sees the real path
     for real in link_targets_to_deny(workspace_root, paths) {
