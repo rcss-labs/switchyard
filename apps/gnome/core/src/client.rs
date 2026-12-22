@@ -27,6 +27,8 @@ pub enum ClientEvent {
     /// Handshake finished (ping and events.subscribe). Sent again after every reconnect: re-list everything.
     Ready {
         version: String,
+        /// What `system.ping` said Core can do; empty for an older Core.
+        capabilities: Vec<String>,
     },
     Disconnected {
         error: String,
@@ -289,6 +291,16 @@ fn run_connection(shared: &Arc<Shared>) -> Result<bool, String> {
         .and_then(Value::as_str)
         .unwrap_or("unknown")
         .to_string();
+    let capabilities: Vec<String> = ping
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(|n| n.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     handshake_request(
         shared,
         &mut handshake_writer,
@@ -301,7 +313,13 @@ fn run_connection(shared: &Arc<Shared>) -> Result<bool, String> {
     if !shared.running.load(Ordering::SeqCst) {
         return Ok(false);
     }
-    emit(shared, ClientEvent::Ready { version });
+    emit(
+        shared,
+        ClientEvent::Ready {
+            version,
+            capabilities,
+        },
+    );
 
     let mut line = String::new();
     loop {

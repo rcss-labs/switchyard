@@ -87,6 +87,8 @@ pub enum Programs {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     pub connection: Connection,
+    /// What Core said it can do in `system.ping`; empty for an older Core.
+    pub capabilities: Vec<String>,
     pub agents: BTreeMap<String, Session>,
     pub approvals: Vec<Approval>,
     pub inbox: Vec<SourceItem>,
@@ -141,6 +143,7 @@ impl Default for AppState {
     fn default() -> Self {
         AppState {
             connection: Connection::Connecting,
+            capabilities: vec![],
             agents: BTreeMap::new(),
             approvals: vec![],
             inbox: vec![],
@@ -185,6 +188,13 @@ impl AppState {
         self.agents
             .get(session_id)
             .is_some_and(|s| s.needs_project_consent)
+    }
+
+    /// Core runs agents in the app's own terminals . Without this the app can only say that the Core is too old.
+    pub fn direct_terminal(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|c| c == switchyard_proto::CAPABILITY_DIRECT_TERMINAL)
     }
 
     pub fn is_connected(&self) -> bool {
@@ -334,6 +344,8 @@ impl AppState {
                 self.upsert_approval(approval);
                 None
             }
+            // The controller hands this to the window, which owns the terminals.
+            Event::TerminalWanted { .. } => None,
             // The controller re-lists the inbox and the extensions.
             Event::InboxChanged { .. } | Event::ExtensionsChanged {} => None,
             Event::UpdateChanged(status) => {

@@ -667,6 +667,31 @@ impl AgentView {
                 text.set_text("Preparing the workspace...");
                 self.banner.append(&text);
             }
+            Banner::Interrupted => {
+                self.banner.add_css_class("info");
+                text.set_text(
+                    "This agent was stopped while it was working. A step may be half done.",
+                );
+                self.banner.append(&text);
+                let go_on = button("Continue");
+                go_on.add_css_class("suggested-action");
+                go_on.connect_clicked(move |_| continue_agent(&ctx, &id));
+                self.banner.append(&go_on);
+            }
+            Banner::AskingInTerminal { agent } => {
+                self.banner.add_css_class("info");
+                text.set_text(&format!(
+                    "{agent} is asking something. Answer it in the terminal."
+                ));
+                self.banner.append(&text);
+                let open = button("Open terminal");
+                open.connect_clicked(move |_| {
+                    if let Some(this) = this.upgrade() {
+                        this.show_tab(Tab::Terminal);
+                    }
+                });
+                self.banner.append(&open);
+            }
             Banner::Review { pr_url } => {
                 self.banner.add_css_class("info");
                 text.set_text("Draft pull request is open and waiting for review");
@@ -1263,6 +1288,16 @@ fn approve_plan(ctx: &Rc<Ctx>, id: &str) {
     ctx.call::<Session>(method::SESSIONS_APPROVE_PLAN, json!({"id": id}), move |r| {
         ctx2.handle(r, |_| ctx2.toast("Plan approved"))
     });
+}
+
+fn continue_agent(ctx: &Rc<Ctx>, id: &str) {
+    let ctx2 = ctx.clone();
+    let controller = ctx.controller.clone();
+    let id_owned = id.to_string();
+    crate::ctx::on_main(
+        move |done| controller.continue_agent(&id_owned, done),
+        move |r| ctx2.handle(r, |_| ctx2.toast("Continuing")),
+    );
 }
 
 fn retry_agent(ctx: &Rc<Ctx>, id: &str) {

@@ -23,6 +23,8 @@ pub fn waiting_reason_label(reason: WaitingReason) -> &'static str {
         WaitingReason::Approval => "approval needed",
         WaitingReason::Question => "has a question",
         WaitingReason::CredentialsUnavailable => "credentials unavailable",
+        WaitingReason::Terminal => "asking in the terminal",
+        WaitingReason::Interrupted => "stopped mid-work",
     }
 }
 
@@ -347,6 +349,14 @@ pub enum Banner {
     Review {
         pr_url: String,
     },
+    /// The run ended in the middle of a turn (the app quit, the connection dropped): the agent waits
+    /// for Continue, because a command may have run halfway and the owner decides.
+    Interrupted,
+    /// The CLI asks something Core cannot see (trust dialog, login, a network prompt): answered in the
+    /// terminal. Names the program as the owner knows it.
+    AskingInTerminal {
+        agent: &'static str,
+    },
 }
 
 /// One line per gated part of the same command. Allow covers the whole command, so each is listed.
@@ -366,20 +376,6 @@ pub fn known_gaps_lines(gaps: &[String]) -> Vec<String> {
         }
     }
     lines
-}
-
-/// How long to wait before attaching a terminal again after its attach command ended, or None to
-/// stop and offer a button. Approving a network call restarts the agent, so its tmux session is
-/// replaced and the old attach ends; the view follows by itself while the agent is still alive.
-pub fn reattach_delay(
-    state: SessionState,
-    quick_exits_in_a_row: u32,
-) -> Option<std::time::Duration> {
-    let alive = matches!(
-        state,
-        SessionState::Running | SessionState::WaitingOnMe | SessionState::Preparing
-    );
-    (alive && quick_exits_in_a_row <= 8).then(|| std::time::Duration::from_millis(1200))
 }
 
 /// The plan's Approve button stays reachable while a plan-first agent has no approved plan, whatever
@@ -416,6 +412,12 @@ pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
         }
         Some(WaitingReason::CredentialsUnavailable) => return Some(Banner::Credentials),
         Some(WaitingReason::Question) => return Some(Banner::Question),
+        Some(WaitingReason::Interrupted) => return Some(Banner::Interrupted),
+        Some(WaitingReason::Terminal) => {
+            return Some(Banner::AskingInTerminal {
+                agent: agent_kind_label(session.agent),
+            })
+        }
         _ => {}
     }
     if state.needs_consent(&session.id) {
@@ -875,13 +877,24 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_follows_a_restarted_agent_but_not_an_ended_one() {
-        assert!(reattach_delay(SessionState::Running, 1).is_some());
-        assert!(reattach_delay(SessionState::WaitingOnMe, 3).is_some());
-        assert!(reattach_delay(SessionState::Done, 1).is_none());
-        assert!(reattach_delay(SessionState::Failed, 1).is_none());
-        // A tmux session that never comes back stops being retried.
-        assert!(reattach_delay(SessionState::Running, 20).is_none());
+    fn interrupted_shows_continue_and_the_terminal_reason_points_at_the_terminal() {
+        let state = AppState::default();
+        let mut s = sample_data().sessions.remove(0);
+        s.state = SessionState::WaitingOnMe;
+        s.waiting_reason = Some(WaitingReason::Interrupted);
+        assert_eq!(banner_for(&s, &state), Some(Banner::Interrupted));
+        s.waiting_reason = Some(WaitingReason::Terminal);
+        s.agent = AgentKind::Claude;
+        assert_eq!(
+            banner_for(&s, &state),
+            Some(Banner::AskingInTerminal {
+                agent: "Claude Code"
+            })
+        );
+        assert_eq!(
+            waiting_reason_label(WaitingReason::Terminal),
+            "asking in the terminal"
+        );
     }
 
     #[test]

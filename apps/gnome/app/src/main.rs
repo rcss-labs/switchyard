@@ -12,6 +12,8 @@ mod machine;
 mod notify;
 mod polkit;
 mod programs;
+mod quit;
+mod runterm;
 mod settings;
 mod sidebar;
 mod terminal;

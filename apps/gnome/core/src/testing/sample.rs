@@ -74,7 +74,7 @@ fn session(
         branch: branch.map(str::to_string),
         base_branch: branch.map(|_| "main".to_string()),
         graduated_to: None,
-        tmux_target: format!("sy-{id}"),
+        tmux_target: String::new(),
         policy: "balanced".into(),
         overrides: BTreeMap::new(),
         state,
@@ -91,6 +91,10 @@ fn session(
         known_gaps: vec![],
         outside_policy: vec![],
         uses_lfs: false,
+        terminal: TerminalStatus::None,
+        interruption: None,
+        last_message: None,
+        last_event_at: None,
         created_at: Utc::now() - Duration::minutes(age_minutes),
         ended_at: None,
         usage: TokenUsage {
@@ -138,6 +142,8 @@ fn item(
 
 pub fn sample_data() -> FakeData {
     let mut data = FakeData::default();
+    // Agents run in the app's own terminals: a Core without this cannot run them at all.
+    data.direct_terminal = true;
     let mut docdb = session(
         "ag-docdb",
         "Move dev Mongo to DocumentDB",

@@ -22,3 +22,7 @@ gtk = { package = "gtk4", version = "0.9", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.7", features = ["v1_5"] }
 vte = { package = "vte4", version = "0.8", features = ["v0_76"] }
 ksni = { version = "0.3", features = ["blocking"] }
+
+[dev-dependencies]
+tempfile = "3"
+switchyard-app-core = { path = "../core", features = ["testing"] }
