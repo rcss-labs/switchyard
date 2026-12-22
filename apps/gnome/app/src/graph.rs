@@ -596,5 +596,13 @@ fn draw_bars(
             let _ = cr.fill();
             floor -= h;
         }
+        // Deleted agents, stacked last in neutral grey.
+        let value = day.deleted.value(state.metric);
+        if value > 0.0 {
+            let h = (plot_height * value / state.top).max(1.0);
+            paint(cr, fg, alpha * 0.45);
+            cr.rectangle(x, floor - h, bar, h);
+            let _ = cr.fill();
+        }
     }
 }

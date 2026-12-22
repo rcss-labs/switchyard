@@ -564,3 +564,38 @@ pub fn sample_tool_files() -> Vec<FakeToolFile> {
             Some("model = \"gpt-5-codex\"\napproval_policy = \"on-request\"\n"), None),
     ]
 }
+
+/// One day of usage of an agent deleted before the upgrade.
+pub fn deleted_agent_entry(day: NaiveDate, session: &str, n: usize) -> UsageEntry {
+    UsageEntry {
+        day,
+        session_id: session.into(),
+        model: None,
+        usage: TokenUsage {
+            input_tokens: 40_000 * (n as u64 + 1),
+            output_tokens: 10_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            estimated_cost_usd: 1.5 * (n as f64 + 1.0),
+            unpriced_models: vec![],
+        },
+    }
+}
+
+/// A session whose name, tool and state Core no longer knows.
+pub fn deleted_agent_session(id: &str) -> UsageSession {
+    UsageSession {
+        id: id.into(),
+        name: None,
+        agent: None,
+        repo: None,
+        state: UsageState::Deleted,
+        created_at: None,
+        ended_at: None,
+        worked_seconds: None,
+        waited_seconds: None,
+        approvals_allowed: 0,
+        approvals_denied: 0,
+        pull_request: false,
+    }
+}

@@ -131,6 +131,8 @@ pub struct FakeData {
     /// Extension ids visible to each agent, for `extensions.list` with `session_id`.
     pub extensions_by_session: HashMap<String, Vec<String>>,
     pub unpriced_models: Option<Vec<String>>,
+    /// Usage of agents deleted before the upgrade: one without a known tool, one not listed at all.
+    pub deleted_agents: bool,
     pub usage_history: Insight<UsageHistory>,
     pub machine: Insight<MachineStatus>,
     /// False makes `tool_files.*` answer method-not-found.
@@ -183,6 +185,7 @@ impl Default for FakeData {
             extensions_supported: true,
             extensions_by_session: HashMap::new(),
             unpriced_models: None,
+            deleted_agents: false,
             usage_history: Insight::Empty,
             machine: Insight::Empty,
             tool_files_supported: true,
@@ -479,7 +482,26 @@ fn usage_history(data: &FakeData, params: &Value) -> Outcome {
         Insight::Sample => super::cut_usage_history(&super::usage_history_ending(today), days),
         Insight::Fixed(history) => history.clone(),
     };
+    let mut history = history;
+    if data.deleted_agents {
+        add_deleted_agent_usage(&mut history);
+    }
     Ok(json!(history))
+}
+
+fn add_deleted_agent_usage(history: &mut UsageHistory) {
+    let mut day = history.to;
+    while day >= history.from {
+        for (n, session) in ["old-1", "gone-1"].into_iter().enumerate() {
+            history
+                .entries
+                .push(crate::testing::deleted_agent_entry(day, session, n));
+        }
+        day -= chrono::Duration::days(3);
+    }
+    history
+        .sessions
+        .push(crate::testing::deleted_agent_session("old-1"));
 }
 
 fn machine_status(data: &FakeData, params: &Value) -> Outcome {

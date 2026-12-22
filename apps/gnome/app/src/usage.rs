@@ -602,7 +602,7 @@ impl UsageView {
                 .iter()
                 .rev()
                 .take(3)
-                .map(|d| day_summary(d, metric))
+                .map(|d| day_summary(d, metric, report.has_deleted()))
                 .collect::<Vec<_>>()
                 .join(". ")
         );
@@ -657,6 +657,18 @@ impl UsageView {
             )));
             text.add_css_class("numeric");
             item.append(&text);
+            self.legend.append(&item);
+        }
+        if report.has_deleted() {
+            let text = match shown {
+                Some(day) => day.deleted.text(metric),
+                None => format_figure(metric, report.deleted_total(metric)),
+            };
+            let item = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+            item.append(&swatch("sy-grey"));
+            let label = gtk::Label::new(Some(&format!("{} {text}", DELETED_AGENTS)));
+            label.add_css_class("numeric");
+            item.append(&label);
             self.legend.append(&item);
         }
     }

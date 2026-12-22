@@ -84,6 +84,7 @@ for scheme in ${SCHEMES:-light dark}; do
     shot extensions-old-core "$scheme" extensions --no-extensions
     shot inbox "$scheme" inbox
     shot usage "$scheme" usage
+    shot usage-deleted-agents "$scheme" usage --deleted-agents
     shot usage-empty "$scheme" usage --empty
     shot usage-old-core "$scheme" usage --no-insight
     shot machine "$scheme" machine

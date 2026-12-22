@@ -19,7 +19,7 @@ fn offered() -> AvailableUpdate {
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();
@@ -32,6 +32,9 @@ fn main() {
     };
     if flags.iter().any(|f| f == "--no-connectors") {
         data.connectors = None;
+    }
+    if flags.iter().any(|f| f == "--deleted-agents") {
+        data.deleted_agents = true;
     }
     if let Some(pos) = flags.iter().position(|f| f == "--unpriced") {
         if let Some(model) = flags.get(pos + 1) {

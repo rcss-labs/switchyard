@@ -143,7 +143,11 @@ pub struct DayBar {
     pub day: NaiveDate,
     pub claude: Totals,
     pub codex: Totals,
+    /// Agents deleted before Core kept their tool, or not listed at all.
+    pub deleted: Totals,
 }
+
+pub const DELETED_AGENTS: &str = "Deleted agents";
 
 impl DayBar {
     pub fn tool(&self, kind: AgentKind) -> &Totals {
@@ -156,7 +160,7 @@ impl DayBar {
         self.tool(kind).value(metric)
     }
     pub fn total(&self, metric: Metric) -> f64 {
-        self.claude.value(metric) + self.codex.value(metric)
+        self.claude.value(metric) + self.codex.value(metric) + self.deleted.value(metric)
     }
 }
 
@@ -218,6 +222,7 @@ pub struct UsageReport {
     pub times_since: Option<DateTime<Utc>>,
     has_entries: bool,
     tool_totals: [Figures; 2],
+    deleted_totals: Figures,
     entries: Vec<EntryView>,
 }
 
@@ -258,12 +263,14 @@ impl UsageReport {
                 day,
                 claude: Totals::default(),
                 codex: Totals::default(),
+                deleted: Totals::default(),
             });
             day += Duration::days(1);
         }
 
         let mut totals = Figures::default();
         let mut tool_totals = [Figures::default(); 2];
+        let mut deleted_totals = Figures::default();
         let mut unpriced: Vec<String> = vec![];
         let mut per_session: BTreeMap<&str, (Figures, Vec<String>)> = BTreeMap::new();
         let mut entries = vec![];
@@ -272,12 +279,22 @@ impl UsageReport {
             unpriced.extend(entry.usage.unpriced_models.iter().cloned());
             let session = sessions.get(entry.session_id.as_str());
             let tool = session.and_then(|s| s.agent);
-            if let Some(tool) = tool {
-                tool_totals[tool_index(tool)].add(&entry.usage);
-                if let Some(bar) = days.iter_mut().find(|bar| bar.day == entry.day) {
-                    match tool {
-                        AgentKind::Claude => bar.claude.add(&entry.usage),
-                        AgentKind::Codex => bar.codex.add(&entry.usage),
+            // No known tool (deleted before Core kept it, or not listed): its own bucket, so the days
+            // add up to the total.
+            let bar = days.iter_mut().find(|bar| bar.day == entry.day);
+            match (tool, bar) {
+                (Some(tool), bar) => {
+                    tool_totals[tool_index(tool)].add(&entry.usage);
+                    match (tool, bar) {
+                        (AgentKind::Claude, Some(bar)) => bar.claude.add(&entry.usage),
+                        (AgentKind::Codex, Some(bar)) => bar.codex.add(&entry.usage),
+                        _ => {}
+                    }
+                }
+                (None, bar) => {
+                    deleted_totals.add(&entry.usage);
+                    if let Some(bar) = bar {
+                        bar.deleted.add(&entry.usage);
                     }
                 }
             }
@@ -298,9 +315,13 @@ impl UsageReport {
                 session_name: session
                     .map_or_else(|| DELETED_AGENT.to_string(), |s| s.display_name()),
                 tool,
-                repository: session
-                    .and_then(|s| s.repo.clone())
-                    .unwrap_or_else(|| SCRATCH.to_string()),
+                // A listed agent without a repository ran in a scratch folder; one that is not listed,
+                // or whose tool is unknown and has no repository, is simply deleted.
+                repository: match session {
+                    Some(s) if s.repo.is_some() => s.repo.clone().unwrap_or_default(),
+                    Some(s) if s.agent.is_some() => SCRATCH.to_string(),
+                    _ => DELETED_AGENTS.to_string(),
+                },
                 model: entry
                     .model
                     .as_deref()
@@ -363,6 +384,7 @@ impl UsageReport {
             times_since: history.times_since,
             has_entries: !history.entries.is_empty(),
             tool_totals,
+            deleted_totals,
             entries,
         }
     }
@@ -375,6 +397,16 @@ impl UsageReport {
     /// What one tool used in the whole period; None when no entry belongs to it.
     pub fn tool_total(&self, kind: AgentKind, metric: Metric) -> Option<f64> {
         self.tool_totals[tool_index(kind)].value(metric)
+    }
+
+    /// Some usage belongs to agents whose tool is not known (deleted ones).
+    pub fn has_deleted(&self) -> bool {
+        self.deleted_totals.tokens.is_some()
+    }
+
+    /// What those agents used in the whole period.
+    pub fn deleted_total(&self, metric: Metric) -> Option<f64> {
+        self.deleted_totals.value(metric)
     }
 
     /// Nothing was recorded in the period at all.
@@ -407,7 +439,7 @@ impl UsageReport {
                 Grouping::Tool => {
                     let label = entry
                         .tool
-                        .map_or("Unknown tool", agent_kind_label)
+                        .map_or(DELETED_AGENTS, agent_kind_label)
                         .to_string();
                     (label.clone(), label)
                 }
@@ -416,7 +448,12 @@ impl UsageReport {
             };
             let slot = rows.entry(key).or_insert(Group {
                 label,
-                repository: entry.repository.clone(),
+                // What tells two agents of one name apart: where they ran, else which they were.
+                repository: if entry.repository == DELETED_AGENTS {
+                    entry.session_id.clone()
+                } else {
+                    entry.repository.clone()
+                },
                 value: 0.0,
                 tool: None,
             });
@@ -672,13 +709,17 @@ pub fn columns_for_width(width: i32) -> Vec<AgentColumn> {
 }
 
 /// The period's hover text for a day: "Mon 21 Dec: Claude Code $4.10, Codex $1.00".
-pub fn day_summary(bar: &DayBar, metric: Metric) -> String {
-    format!(
+pub fn day_summary(bar: &DayBar, metric: Metric, show_deleted: bool) -> String {
+    let mut text = format!(
         "{}: Claude Code {}, Codex {}",
         bar.day.format("%a %-d %b"),
         bar.claude.text(metric),
         bar.codex.text(metric),
-    )
+    );
+    if show_deleted {
+        text.push_str(&format!(", {DELETED_AGENTS} {}", bar.deleted.text(metric)));
+    }
+    text
 }
 
 #[cfg(test)]
@@ -908,7 +949,7 @@ mod tests {
     #[test]
     fn a_day_reads_in_words_for_the_hover_and_the_screen_reader() {
         let r = report();
-        let text = day_summary(r.days.last().unwrap(), Metric::Cost);
+        let text = day_summary(r.days.last().unwrap(), Metric::Cost, false);
         assert!(text.contains("Dec") && text.contains("Claude Code $") && text.contains("Codex $"));
     }
 
@@ -1100,7 +1141,7 @@ mod tests {
         assert_eq!(today.claude.text(Metric::Tokens), "10");
         // A tool with no entry that day really used nothing.
         assert_eq!(today.codex.text(Metric::Cost), "$0.00");
-        let text = day_summary(today, Metric::Cost);
+        let text = day_summary(today, Metric::Cost, false);
         assert!(text.contains("Claude Code Not available"), "{text}");
         assert!(text.contains("Codex $0.00"), "{text}");
     }
@@ -1144,16 +1185,10 @@ mod tests {
             .into_iter()
             .map(|s| s.label)
             .collect();
-        assert_eq!(
-            labels,
-            [
-                "Deleted agent (Scratch folder)",
-                "Deleted agent (Scratch folder)"
-            ]
-        );
+        assert_eq!(labels, ["Deleted agent (odd)", "Deleted agent (gone)"]);
         let tools = r.shares(Grouping::Tool, Metric::Cost);
         assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0].label, "Unknown tool");
+        assert_eq!(tools[0].label, "Deleted agents");
         assert_eq!(tools[0].tool, None);
     }
 
@@ -1205,5 +1240,89 @@ mod tests {
                 ("Sonnet 5.5".to_string(), 1.0)
             ]
         );
+    }
+
+    /// One agent with no known tool, and one entry whose session is not listed at all.
+    fn with_deleted_usage() -> UsageReport {
+        let mut odd = bare_session("odd", AgentKind::Claude);
+        odd.agent = None;
+        odd.repo = Some("infra".into());
+        let mut known = bare_session("a", AgentKind::Claude);
+        known.repo = None;
+        UsageReport::new(&history_of(
+            vec![
+                entry_of("a", 1, 1, 2.0, &[]),
+                entry_of("odd", 2, 2, 3.0, &[]),
+                entry_of("gone", 3, 3, 4.0, &[]),
+            ],
+            vec![known, odd],
+        ))
+    }
+
+    #[test]
+    fn deleted_agents_are_a_third_bucket_and_the_days_add_up_to_the_total() {
+        let r = with_deleted_usage();
+        assert!(r.has_deleted());
+        assert_eq!(r.deleted_total(Metric::Cost), Some(7.0));
+        assert_eq!(r.deleted_total(Metric::Tokens), Some(10.0));
+        for metric in [Metric::Cost, Metric::Tokens] {
+            let by_days: f64 = r.days.iter().map(|d| d.total(metric)).sum();
+            assert_eq!(Some(by_days), r.totals.value(metric), "{metric:?}");
+        }
+        let today = r.days.last().unwrap();
+        assert_eq!(today.deleted.text(Metric::Cost), "$7.00");
+        let text = day_summary(today, Metric::Cost, true);
+        assert!(text.ends_with("Deleted agents $7.00"), "{text}");
+    }
+
+    #[test]
+    fn a_period_without_deleted_agents_has_no_such_bucket() {
+        assert!(!report().has_deleted());
+        assert_eq!(report().deleted_total(Metric::Cost), None);
+    }
+
+    #[test]
+    fn deleted_agents_keep_the_unpriced_rules() {
+        let mut odd = bare_session("odd", AgentKind::Claude);
+        odd.agent = None;
+        let r = UsageReport::new(&history_of(
+            vec![entry_of("odd", 1, 1, 0.0, &["x"])],
+            vec![odd],
+        ));
+        assert_eq!(
+            r.days.last().unwrap().deleted.text(Metric::Cost),
+            "Not available"
+        );
+        assert_eq!(r.deleted_total(Metric::Cost), None);
+        assert_eq!(r.deleted_total(Metric::Tokens), Some(2.0));
+    }
+
+    #[test]
+    fn by_tool_and_by_repository_deleted_agents_have_their_own_row() {
+        let r = with_deleted_usage();
+        let tools: Vec<(String, f64)> = r
+            .shares(Grouping::Tool, Metric::Cost)
+            .into_iter()
+            .map(|s| (s.label, s.value))
+            .collect();
+        assert_eq!(
+            tools,
+            [
+                ("Deleted agents".to_string(), 7.0),
+                ("Claude Code".to_string(), 2.0)
+            ]
+        );
+        let repos: Vec<(String, f64)> = r
+            .shares(Grouping::Repository, Metric::Cost)
+            .into_iter()
+            .map(|s| (s.label, s.value))
+            .collect();
+        // The listed agent without a repository is a scratch folder; the unlisted one is not.
+        assert!(repos.contains(&(SCRATCH.to_string(), 2.0)), "{repos:?}");
+        assert!(
+            repos.contains(&("Deleted agents".to_string(), 4.0)),
+            "{repos:?}"
+        );
+        assert!(repos.contains(&("infra".to_string(), 3.0)), "{repos:?}");
     }
 }
