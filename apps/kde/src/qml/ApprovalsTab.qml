@@ -94,7 +94,6 @@ Item {
                         text: card.warning
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
-                        font.bold: true
                     }
                     QQC2.Label {
                         objectName: "approvalCardFolder"
@@ -103,7 +102,6 @@ Item {
                         text: card.hasFolder ? card.folder.text : ""
                         textFormat: Text.PlainText
                         wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                        font.bold: true
                     }
                     QQC2.Label { textFormat: Text.PlainText; visible: card.note !== ""; text: "Note: " + card.note; opacity: 0.8; Layout.fillWidth: true; wrapMode: Text.Wrap }
                     RowLayout {

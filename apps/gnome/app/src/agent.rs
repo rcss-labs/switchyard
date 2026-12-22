@@ -554,7 +554,7 @@ impl AgentView {
                 } else {
                     String::new()
                 };
-                let mut full = format!("Approval needed: {what} - {detail}{extra}");
+                let mut full = detail.clone();
                 if !also.is_empty() {
                     full.push_str("\nAllowing this also allows:");
                     for line in also_lines(&also) {
@@ -568,9 +568,15 @@ impl AgentView {
                 for line in approval_folder_lines(folder.as_deref()) {
                     full.push_str(&format!("\n{line}"));
                 }
-                text.set_text(&full);
-                text.set_tooltip_text(Some(&detail));
+                // Only the title is bold, so that the path and what it means can be read calmly.
+                text.set_text(&format!("Approval needed: {what}{extra}"));
                 self.banner.append(&text);
+                let body = gtk::Label::new(Some(&full));
+                body.set_xalign(0.0);
+                body.set_wrap(true);
+                body.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                body.set_selectable(true);
+                self.banner.append(&body);
                 for choice in approval_buttons(folder.as_deref()) {
                     let b = button(&choice.label);
                     // A long name from outside is cut in the middle of the row, never the buttons beside it.

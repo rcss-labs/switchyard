@@ -64,7 +64,6 @@ Rectangle {
             text: banner.warning
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            font.bold: true
             color: banner.ink
         }
         QQC2.Label {
@@ -74,7 +73,6 @@ Rectangle {
             text: banner.folder ? banner.folder.text : ""
             textFormat: Text.PlainText
             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-            font.bold: true
             color: banner.ink
         }
     }
