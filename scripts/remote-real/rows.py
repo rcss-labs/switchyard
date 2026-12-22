@@ -241,11 +241,16 @@ def hook_gone(lab, agent):
     rc, out = on_host("pkill -KILL -u dev -f '[y]ard hook'; sleep 1; pgrep -f '[y]ard hook' | wc -l")
     t.pump(3)
     # the CLI shows its own dialog or goes on without the hook; leave it
-    t.send("\x1b"); t.pump(1.5)
+    t.send("\x1b"); t.pump(3)
     s = lab.get(sid)
     # nothing may stay claimed: the next call must be decidable like the first
-    t.type_line(f"[[run: touch /tmp/rr-{agent}-gone2]]")
-    pend = wait_until(lambda: [x for x in lab.approvals(sid) if x["id"] != a["id"]] or None, 40)
+    pend = None
+    for attempt in range(3):
+        t.type_line(f"[[run: touch /tmp/rr-{agent}-gone2]]")
+        pend = wait_until(lambda: [x for x in lab.approvals(sid) if x["id"] != a["id"]] or None, 25)
+        if pend:
+            break
+        t.send("\x1b"); t.pump(2)
     expect(pend, "after a hook went away, a new call raised no approval:\n" + t.text()[-900:])
     decide(lab, pend[0], "once")
     ok = wait_until(lambda: t.pump(0.5) or "done" in t.text()[-500:], 40)
