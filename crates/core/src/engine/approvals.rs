@@ -71,7 +71,7 @@ impl Engine {
         });
         let restart_flow = codex
             || opens_hosts
-            || (folder_to_open.is_some() && !(open_in_agent && !restart_running));
+            || (folder_to_open.is_some() && (restart_running || !open_in_agent));
 
         // Only the newest pending approval can be the prompt on screen. Older ones are stale
         // (the agent has moved on) and are only recorded.

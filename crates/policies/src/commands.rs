@@ -1642,7 +1642,7 @@ fn git_destroys_work(sub: &str, rest: &[Word]) -> bool {
                 || (!flag(&["-b", "-c", "-t", "--track", "--orphan"]) && positional.len() >= 2)
         }
         "switch" => flag(&["-f", "--force", "--discard-changes", "-C", "--force-create"]),
-        "restore" => !(flag(&["--staged", "-S"]) && !flag(&["--worktree", "-W"])),
+        "restore" => !flag(&["--staged", "-S"]) || flag(&["--worktree", "-W"]),
         "clean" => !flag(&["-n", "--dry-run"]),
         "branch" => {
             flag(&["-D", "-f", "--force"])
