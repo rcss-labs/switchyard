@@ -8,7 +8,7 @@ use app_core::state::Programs;
 use app_core::viewmodel::{agent_kind_label, program_line, ProgramLine};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use switchyard_proto::{AgentKind, Settings};
+use switchyard_proto::{AgentKind, Host, Settings};
 
 const AGENTS: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Codex];
 
