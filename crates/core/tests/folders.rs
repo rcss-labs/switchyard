@@ -892,3 +892,44 @@ async fn nothing_about_folders_is_offered_on_a_remote_host() {
         "{r}"
     );
 }
+
+#[tokio::test]
+async fn a_second_open_folder_for_the_same_folder_during_the_restart_neither_fails_oddly_nor_repeats_it(
+) {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&s, "agent ready").await);
+    let mut approvals = Vec::new();
+    for name in ["a.txt", "b.txt"] {
+        let v = rig
+            .bash(&id, &format!("touch {}/{name}", repo.display()))
+            .await;
+        approvals.push(rig.pending(&id, &v).await);
+    }
+    let decide = |a: &Value| json!({"id": a["id"], "decision": "session", "answered_from": "app", "open_folder": true});
+    rig.ok("approvals.decide", decide(&approvals[0])).await;
+    // right away, before the restart has finished
+    let r = rig
+        .client
+        .call(3, "approvals.decide", decide(&approvals[1]))
+        .await;
+    if let Some(error) = r.get("error") {
+        let code = error["code"].as_i64().unwrap();
+        assert!(
+            code == error_code::CONFLICT,
+            "only a plain conflict is acceptable: {r}"
+        );
+    }
+    assert!(rig.screen_has(&s, "(resumed").await);
+    let folder = repo.display().to_string();
+    rig.wait_settings(&s, "allowWrite", &folder, true).await;
+    assert_eq!(rig.session(&id).await["extra_folders"], json!([folder]));
+    let count = rig
+        .sandbox_list(&s, "allowWrite")
+        .iter()
+        .filter(|e| **e == folder)
+        .count();
+    assert_eq!(count, 1);
+}

@@ -358,24 +358,6 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        if write && self.items.len() == before {
-            // Claude's own file tools refuse a place that is not a working folder, and a folder
-            // opened by the owner is only written through the sandbox (shell commands).
-            let in_opened = self.resolve_text(path).is_some_and(|all| {
-                all.iter()
-                    .all(|p| self.in_opened_folder(p) && !paths::is_within(p, &self.roots[..1]))
-            });
-            if in_opened {
-                self.hard_block(
-                    Capability::FilesOutsideWorkspace,
-                    &format!(
-                        "this tool cannot change files in a folder opened for this session; use a shell command there instead ({})",
-                        short(path)
-                    ),
-                );
-                return;
-            }
-        }
         if self.items.len() == before && record_inside {
             let verb = if write { "write" } else { "read" };
             self.allow(

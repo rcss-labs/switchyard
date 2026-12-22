@@ -56,7 +56,9 @@ impl Engine {
             Some(path) => self.add_extra_folder(&session.id, path)?,
             None => false,
         };
-        let restart_flow = codex || opens_hosts || opened_now;
+        // An open_folder decision never answers the dialog on screen: it is gone, or about to
+        // be (another decision for this folder restarts the agent).
+        let restart_flow = codex || opens_hosts || folder_to_open.is_some();
 
         // Only the newest pending approval can be the prompt on screen. Older ones are stale
         // (the agent has moved on) and are only recorded.
@@ -217,6 +219,10 @@ impl Engine {
         opened_folder: Option<std::path::PathBuf>,
     ) {
         use ApprovalDecision::*;
+        if d.open_folder && opened_folder.is_none() {
+            // The folder was opened by an earlier decision, whose restart tells the agent.
+            return;
+        }
         // Codex's own network proxy refuses a host that is not in its profile, whatever the hook
         // said: open exactly the approved host(s) first.
         self.open_approved_hosts(ws, session, approval, d.decision)

@@ -248,18 +248,32 @@ fn what_protects_the_workspace_protects_an_opened_repository() {
 }
 
 #[test]
-fn a_file_tool_is_told_to_use_a_shell_command_in_an_opened_folder() {
+fn a_file_tool_is_decided_in_an_opened_folder_as_in_the_workspace() {
     let r = rig();
-    let target = r.extra.join("a.txt");
-    let v = evaluate(
-        &check("Write", json!({"file_path": target, "content": "x"}), &r.ws),
-        &r.ctx,
-        &BTreeMap::new(),
-        &[],
-    );
-    assert_eq!(v.mode, M::Block);
-    assert!(v.reason.contains("shell command"), "{}", v.reason);
+    let tool = |name: &str, path: &Path| {
+        evaluate(
+            &check(name, json!({"file_path": path, "content": "x"}), &r.ws),
+            &r.ctx,
+            &BTreeMap::new(),
+            &[],
+        )
+    };
+    for name in ["Write", "Edit", "MultiEdit", "NotebookEdit"] {
+        let v = tool(name, &r.extra.join("src/a.txt"));
+        assert_eq!(v.mode, M::Allow, "{name}: {}", v.reason);
+    }
+    // guarded files stay guarded, .git internals still ask
+    for guarded in [".claude/settings.json", ".codex/config.toml", ".mcp.json"] {
+        let v = tool("Write", &r.extra.join(guarded));
+        assert_eq!(v.mode, M::Block, "{guarded}: {}", v.reason);
+    }
+    let v = tool("Write", &r.extra.join(".git/config"));
+    assert_eq!(v.mode, M::Ask, "{}", v.reason);
+    // a sibling folder that was not opened is still refused
+    let v = tool("Write", &r.sibling.join("a.txt"));
+    assert_eq!(v.mode, M::Block, "{}", v.reason);
     // a patch applied by Codex is a sandboxed write like a shell command
+    let target = r.extra.join("a.txt");
     let patch = format!(
         "*** Begin Patch\n*** Add File: {}\n+x\n*** End Patch",
         target.display()
