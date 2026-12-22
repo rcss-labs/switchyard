@@ -53,3 +53,5 @@ int ViewState::sidebarWidth() const { return m_settings.value("window/sidebarWid
 void ViewState::setSidebarWidth(int width) { m_settings.setValue("window/sidebarWidth", width); }
 QByteArray ViewState::windowGeometry() const { return m_settings.value("window/geometry").toByteArray(); }
 void ViewState::setWindowGeometry(const QByteArray &g) { m_settings.setValue("window/geometry", g); }
+QString ViewState::relaunchedFor() const { return m_settings.value("update/relaunchedFor").toString(); }
+void ViewState::setRelaunchedFor(const QString &version) { m_settings.setValue("update/relaunchedFor", version); m_settings.sync(); }

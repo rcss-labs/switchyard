@@ -4,6 +4,7 @@
 #include <QtTest>
 
 #include "app/appcontroller.h"
+#include "app/viewstate.h"
 #include "testing/fakedaemon.h"
 
 using namespace sy;
@@ -501,6 +502,266 @@ private slots:
         QCOMPARE(env.controller.inbox()->rowCount(), 3);
         env.controller.setInboxFilter("github", false, false);
         QCOMPARE(env.controller.inbox()->rowCount(), 1);
+    }
+    // ---- updates (docs/api.md "Updates") ----
+    static bool upd(Env &env, const char *key) { return env.controller.updateInfo().value(key).toBool(); }
+    static QString updText(Env &env, const char *key) { return env.controller.updateInfo().value(key).toString(); }
+    static void startedOn(Env &env, const QString &appVersion)
+    {
+        env.controller.setAppVersion(appVersion);
+        env.controller.setExecutablePath("/opt/switchyard/bin/switchyard");
+    }
+
+    void aNewVersionIsLoadedOnConnectAndFollowsUpdateChangedEvents()
+    {
+        Env env;
+        startedOn(env, "0.1.0");
+        env.daemon.offerUpdate("0.2.0", "- Faster", "https://github.com/rcss-labs/switchyard/releases/tag/v0.2.0");
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.updateBannerVisible(); }));
+        QVERIFY(env.controller.updateSupported());
+        QCOMPARE(updText(env, "version"), QString("0.2.0"));
+        QCOMPARE(updText(env, "releaseUrl"), QString("https://github.com/rcss-labs/switchyard/releases/tag/v0.2.0"));
+        env.daemon.update.progress = 40;
+        env.daemon.update.phase = UpdatePhase::Downloading;
+        env.daemon.pushUpdate();
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.updateInfo().value("progress").toInt() == 40; }));
+        QCOMPARE(updText(env, "phase"), QString("downloading"));
+    }
+
+    void anOlderCoreWithoutUpdateMethodsShowsNoUpdateUiAndNoError()
+    {
+        Env env;
+        env.daemon.updatesMethods = false;
+        QVERIFY(env.connected());
+        QTest::qWait(200);
+        QVERIFY(!env.controller.updateSupported());
+        QVERIFY(!env.controller.updateBannerVisible());
+        QVERIFY(!env.controller.loadErrors().contains("updates"));
+        QCOMPARE(env.controller.updatedTo(), QString());
+    }
+
+    void theReleasePageIsOfferedOnlyWhenItIsHttps()
+    {
+        Env env;
+        startedOn(env, "0.1.0");
+        env.daemon.offerUpdate("0.2.0", "x", "http://example.com/release");
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.updateBannerVisible(); }));
+        QCOMPARE(updText(env, "releaseUrl"), QString());
+        env.daemon.offerUpdate("0.2.0", "x", "javascript:alert(1)");
+        QVERIFY(QTest::qWaitFor([&] { return updText(env, "releaseUrl").isEmpty() && env.controller.updateBannerVisible(); }));
+        env.daemon.offerUpdate("0.2.0", "x", "HTTPS://example.com/release");
+        QVERIFY(QTest::qWaitFor([&] { return !updText(env, "releaseUrl").isEmpty(); }));
+    }
+
+    void updateNowShowsProgressThenRestartsTheAppOnceWhenCoreIsNewer()
+    {
+        Env env;
+        startedOn(env, "0.1.0");
+        env.daemon.offerUpdate("0.2.0");
+        env.daemon.updateStepMs = 60;
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.updateBannerVisible(); }));
+        QSignalSpy relaunch(&env.controller, &AppController::relaunchRequested);
+        QList<int> seen;
+        connect(&env.controller, &AppController::updateChanged, this, [&] { seen << env.controller.updateInfo().value("progress").toInt(); });
+        env.controller.installUpdate();
+        QVERIFY(QTest::qWaitFor([&] { return relaunch.count() == 1; }, 6000));
+        QCOMPARE(env.daemon.lastInstallVersion, QString("0.2.0"));
+        QVERIFY(seen.contains(50)); // progress was shown on the way
+        QCOMPARE(relaunch.first().first().toString(), QString("0.2.0"));
+        QTest::qWait(300);
+        QCOMPARE(relaunch.count(), 1); // not again on later status loads
+        QCOMPARE(env.controller.updatedTo(), QString()); // restarting by itself: no "restart" banner
+    }
+
+    void theAppIsNotRelaunchedTwiceForTheSameVersionEvenAcrossRuns()
+    {
+        QTemporaryDir dir;
+        {
+            Env env;
+            ViewState view(dir.filePath("v.ini"));
+            env.controller.setViewState(&view);
+            startedOn(env, "0.1.0");
+            env.daemon.offerUpdate("0.2.0");
+            QVERIFY(env.connected());
+            QSignalSpy relaunch(&env.controller, &AppController::relaunchRequested);
+            env.controller.installUpdate();
+            QVERIFY(QTest::qWaitFor([&] { return relaunch.count() == 1; }, 6000));
+            view.sync();
+        }
+        // The relaunched app is still the old one (for example the files were not replaced) and the owner presses the button again.
+        Env env;
+        ViewState view(dir.filePath("v.ini"));
+        env.controller.setViewState(&view);
+        startedOn(env, "0.1.0");
+        env.daemon.update.currentVersion = "0.1.0";
+        env.daemon.offerUpdate("0.2.0");
+        QVERIFY(env.connected());
+        QSignalSpy relaunch(&env.controller, &AppController::relaunchRequested);
+        env.controller.installUpdate();
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.updatedTo() == "0.2.0"; }, 6000));
+        QCOMPARE(relaunch.count(), 0);
+    }
+
+    void aCoreNewerThanTheAppWithoutUpdateNowOffersARestartAndDoesNotRelaunch()
+    {
+        Env env;
+        startedOn(env, "0.1.0");
+        env.daemon.update.currentVersion = "0.2.0";
+        QSignalSpy relaunch(&env.controller, &AppController::relaunchRequested);
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.updatedTo() == "0.2.0"; }));
+        QTest::qWait(200);
+        QCOMPARE(relaunch.count(), 0);
+        env.controller.restartSwitchyard(); // the owner pressed "Restart Switchyard"
+        QCOMPARE(relaunch.count(), 1);
+    }
+
+    void versionsAreComparedAsNumbersNotText()
+    {
+        Env env;
+        startedOn(env, "0.9.0");
+        env.daemon.update.currentVersion = "0.10.0";
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.updatedTo() == "0.10.0"; }));
+        Env same;
+        startedOn(same, "0.10.0");
+        same.daemon.update.currentVersion = "0.9.0"; // Core older than the app: nothing to say
+        QVERIFY(same.connected());
+        QTest::qWait(200);
+        QCOMPARE(same.controller.updatedTo(), QString());
+    }
+
+    void losingTheConnectionWhileInstallingReadsAsRestartingThenFallsBack()
+    {
+        Env env;
+        startedOn(env, "0.1.0");
+        env.controller.setRestartingGrace(400);
+        env.daemon.offerUpdate("0.2.0");
+        env.daemon.installOutcome = "hold";
+        env.daemon.restartGapMs = 5000; // Core stays away
+        QVERIFY(env.connected());
+        env.controller.installUpdate();
+        QVERIFY(QTest::qWaitFor([&] { return updText(env, "phase") == "installing"; }, 4000));
+        QVERIFY(!env.controller.restarting());
+        env.daemon.finishInstall(true);
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.connectionState() != "connected"; }));
+        QVERIFY(env.controller.restarting());
+        QVERIFY(QTest::qWaitFor([&] { return !env.controller.restarting(); }, 3000)); // the normal disconnected page after the grace time
+        QVERIFY(env.controller.connectionState() != "connected");
+    }
+
+    void aDropWhileNotInstallingIsNotARestart()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.server.close();
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.connectionState() != "connected"; }));
+        QVERIFY(!env.controller.restarting());
+    }
+
+    void aCancelledInstallKeepsTheOfferWithTheErrorAndCanBeTriedAgain()
+    {
+        Env env;
+        startedOn(env, "0.1.0");
+        env.daemon.offerUpdate("0.2.0");
+        env.daemon.installOutcome = "cancelled";
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.updateBannerVisible(); }));
+        env.controller.installUpdate();
+        QVERIFY(QTest::qWaitFor([&] { return !updText(env, "error").isEmpty(); }, 4000));
+        QVERIFY(env.controller.updateBannerVisible());
+        QCOMPARE(updText(env, "version"), QString("0.2.0"));
+        QCOMPARE(updText(env, "phase"), QString("idle"));
+        env.daemon.installOutcome = "success";
+        QSignalSpy relaunch(&env.controller, &AppController::relaunchRequested);
+        env.controller.installUpdate(); // Try Again
+        QVERIFY(QTest::qWaitFor([&] { return relaunch.count() == 1; }, 6000));
+    }
+
+    void aBlockerReplacesUpdateNow()
+    {
+        Env env;
+        startedOn(env, "0.1.0");
+        env.daemon.update.blocker = "This copy was built from source and cannot update itself.";
+        env.daemon.offerUpdate("0.2.0");
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.updateBannerVisible(); }));
+        QCOMPARE(updText(env, "blocker"), env.daemon.update.blocker);
+        QVERIFY(!upd(env, "canInstall"));
+        env.controller.installUpdate(); // even if called, nothing starts
+        QTest::qWait(150);
+        QVERIFY(env.daemon.lastInstallVersion.isEmpty());
+    }
+
+    void laterHidesTheBannerUntilANewerVersionAppears()
+    {
+        Env env;
+        startedOn(env, "0.1.0");
+        env.daemon.offerUpdate("0.2.0");
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.updateBannerVisible(); }));
+        env.controller.dismissUpdate();
+        QVERIFY(!env.controller.updateBannerVisible());
+        env.daemon.pushUpdate(); // the same version again
+        QTest::qWait(150);
+        QVERIFY(!env.controller.updateBannerVisible());
+        env.daemon.offerUpdate("0.3.0");
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.updateBannerVisible(); }));
+    }
+
+    void checkNowAsksCoreAndShowsWhenItLooked()
+    {
+        Env env;
+        startedOn(env, "0.1.0");
+        QVERIFY(env.connected());
+        QVERIFY(updText(env, "lastChecked").isEmpty());
+        env.controller.checkForUpdates();
+        QVERIFY(QTest::qWaitFor([&] { return !updText(env, "lastChecked").isEmpty(); }));
+        QCOMPARE(env.server.countOf("updates.check"), 1);
+    }
+
+    void anUpdateAvailableNoticeRaisesANotificationAndAnUnknownKindDoesNot()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QSignalSpy notify(&env.controller, &AppController::notify);
+        env.daemon.pushNotice("from_the_future", "T", "B");
+        env.daemon.pushNotice("update_available", "Switchyard 0.2.0 is available", "Open Switchyard to update.");
+        QVERIFY(QTest::qWaitFor([&] { return notify.count() == 1; }));
+        QTest::qWait(100);
+        QCOMPARE(notify.count(), 1);
+        QCOMPARE(notify.first().at(0).toString(), QString("update_available"));
+    }
+
+    void theUpdateCheckSettingSurvivesTheSettingsRoundTrip()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QCOMPARE(env.controller.settings().value("check_for_updates").toBool(), true);
+        QVariantMap s = env.controller.settings();
+        s["check_for_updates"] = false;
+        std::optional<RpcResult> r;
+        env.controller.callRpc("settings.save", {{"settings", QJsonObject::fromVariantMap(s)}}, [&](const RpcResult &x) { r = x; });
+        QVERIFY(QTest::qWaitFor([&] { return r.has_value(); }));
+        QVERIFY(r->ok);
+        QCOMPARE(env.daemon.settings.checkForUpdates, false);
+        QCOMPARE(env.controller.settings().value("check_for_updates").toBool(), false);
+        // Saving some other field keeps it off.
+        s = env.controller.settings();
+        s["poll_interval_seconds"] = 300;
+        r.reset();
+        env.controller.callRpc("settings.save", {{"settings", QJsonObject::fromVariantMap(s)}}, [&](const RpcResult &x) { r = x; });
+        QVERIFY(QTest::qWaitFor([&] { return r.has_value(); }));
+        QCOMPARE(env.daemon.settings.checkForUpdates, false);
+    }
+
+    void theExecutablePathIgnoresTheDeletedMarkerLinuxAddsAfterAnUpdate()
+    {
+        QCOMPARE(AppController::installedExecutablePath("/usr/bin/switchyard (deleted)"), QString("/usr/bin/switchyard"));
+        QCOMPARE(AppController::installedExecutablePath("/usr/bin/switchyard"), QString("/usr/bin/switchyard"));
     }
 };
 

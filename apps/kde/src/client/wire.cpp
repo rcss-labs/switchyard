@@ -383,6 +383,7 @@ Settings Settings::fromJson(const QJsonObject &o)
     text("graduate_root", s.graduateRoot);
     s.finishDefaults = FinishSteps::fromJson(o.value("finish_defaults").toObject());
     text("obsidian_export_dir", s.obsidianExportDir);
+    s.checkForUpdates = flag(o, "check_for_updates", s.checkForUpdates);
     return s;
 }
 QJsonObject Settings::toJson() const
@@ -394,7 +395,47 @@ QJsonObject Settings::toJson() const
             {"enabled_sources", sources}, {"default_agent", toWire(defaultAgent)}, {"default_policy", defaultPolicy},
             {"plan_first_sourced", planFirstSourced}, {"plan_first_blank", planFirstBlank},
             {"scratch_root", scratchRoot}, {"graduate_root", graduateRoot}, {"finish_defaults", finishDefaults.toJson()},
-            {"obsidian_export_dir", obsidianExportDir}};
+            {"obsidian_export_dir", obsidianExportDir}, {"check_for_updates", checkForUpdates}};
+}
+
+UpdateStatus UpdateStatus::fromJson(const QJsonObject &o)
+{
+    UpdateStatus u;
+    u.currentVersion = str(o, "current_version");
+    u.phase = enumField(o, "phase", UpdatePhase::Idle); // an unknown phase from a newer Core counts as idle
+    const auto available = o.value("available").toObject();
+    if (!str(available, "version").isEmpty()) {
+        AvailableUpdate a;
+        a.version = str(available, "version");
+        a.notes = str(available, "notes");
+        a.url = str(available, "url");
+        a.publishedAt = parseTime(available.value("published_at"));
+        a.size = u64(available, "size");
+        u.available = a;
+    }
+    const auto progress = o.value("progress");
+    if (progress.isDouble()) u.progress = qBound(0, int(progress.toDouble()), 100);
+    u.error = str(o, "error");
+    u.blocker = str(o, "blocker");
+    u.lastChecked = parseTime(o.value("last_checked"));
+    return u;
+}
+
+QJsonObject UpdateStatus::toJson() const
+{
+    QJsonObject o{{"current_version", currentVersion}, {"phase", toWire(phase)}};
+    o.insert("progress", progress >= 0 ? QJsonValue(progress) : QJsonValue());
+    o.insert("error", error.isEmpty() ? QJsonValue() : QJsonValue(error));
+    o.insert("blocker", blocker.isEmpty() ? QJsonValue() : QJsonValue(blocker));
+    o.insert("last_checked", lastChecked.isValid() ? QJsonValue(formatTime(lastChecked)) : QJsonValue());
+    if (available) {
+        QJsonObject a{{"version", available->version}, {"notes", available->notes}, {"url", available->url}, {"size", double(available->size)}};
+        a.insert("published_at", available->publishedAt.isValid() ? QJsonValue(formatTime(available->publishedAt)) : QJsonValue());
+        o.insert("available", a);
+    } else {
+        o.insert("available", QJsonValue());
+    }
+    return o;
 }
 
 std::optional<Event> Event::fromJson(const QJsonObject &o)
@@ -425,9 +466,15 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
         e.host = *h;
     } else if (type == QLatin1String("extensions_changed")) {
         e.type = Type::ExtensionsChanged;
+    } else if (type == QLatin1String("update_changed")) {
+        e.type = Type::UpdateChanged;
+        e.update = UpdateStatus::fromJson(data);
     } else if (type == QLatin1String("notice")) {
+        // A kind this client does not know must not show up as some other kind of notification.
+        const auto kind = fromWire<NoticeKind>(str(data, "kind"));
+        if (!kind) return std::nullopt;
         e.type = Type::Notice;
-        e.noticeKind = enumField(data, "kind", NoticeKind::AgentFinished);
+        e.noticeKind = *kind;
         e.title = str(data, "title");
         e.body = str(data, "body");
         e.sessionId = str(data, "session_id");

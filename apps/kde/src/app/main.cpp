@@ -41,6 +41,9 @@ int main(int argc, char **argv)
 
     KWalletAuthenticator authenticator;
     AppController controller;
+    // Fixed now, before any update replaces the files: afterwards Linux reports this path as "... (deleted)".
+    controller.setExecutablePath(QCoreApplication::applicationFilePath());
+    controller.setAppVersion(QStringLiteral(SWITCHYARD_VERSION));
     controller.setAuthenticator(&authenticator);
     ViewState viewState(ViewState::defaultPath());
     controller.setViewState(&viewState);

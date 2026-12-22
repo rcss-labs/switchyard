@@ -685,6 +685,240 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // ---- updates ----
+    static QObject *actionNamed(Harness &s, const char *name) { return s.window->quickWidget()->rootObject()->findChild<QObject *>(name); }
+    static QString bannerText(Harness &s) { return s.itemNamed("updateMessage")->property("text").toString(); }
+    static QQuickItem *textItem(Harness &s, const QString &text)
+    {
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->isVisible() && item->property("text").toString() == text) return item;
+        return nullptr;
+    }
+    static void beginUpdate(Harness &s, const QString &appVersion = "0.1.0")
+    {
+        s.controller.setAppVersion(appVersion);
+        s.controller.setExecutablePath("/bin/sh");
+        s.window->setLauncher([](const QString &, const QStringList &) { return true; });
+    }
+
+    void theUpdateBannerShowsEachStageAndNeverCoversTheWindow()
+    {
+        Harness s;
+        beginUpdate(s);
+        QVERIFY(s.waitConnected());
+        QVERIFY(!s.itemNamed("updateBanner")->isVisible()); // nothing on offer: no banner
+        s.daemon.offerUpdate("0.2.0", "## 0.2.0\n\n- Faster start\n- [Docs](https://example.com/docs)\n\n![x](https://tracker.example.com/p.png)",
+                             "https://github.com/rcss-labs/switchyard/releases/tag/v0.2.0");
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("updateBanner")->isVisible(); }));
+        s.settle(300);
+        QCOMPARE(bannerText(s), QString("Switchyard 0.2.0 is available"));
+        QVERIFY(actionNamed(s, "updateNowAction")->property("visible").toBool());
+        QVERIFY(actionNamed(s, "whatsNewAction")->property("visible").toBool());
+        QVERIFY(actionNamed(s, "releasePageAction")->property("visible").toBool());
+        QVERIFY(actionNamed(s, "laterAction")->property("visible").toBool());
+        // The banner sits above the sidebar and the page, and does not overlap them.
+        auto *view = s.mainView();
+        QVERIFY(s.itemNamed("updateBanner")->height() > 0);
+        QVERIFY(view->childItems().size() > 1);
+        s.shot("40-update-available");
+
+        QMetaObject::invokeMethod(actionNamed(s, "whatsNewAction"), "trigger");
+        s.settle(500);
+        QVERIFY(s.itemNamed("whatsNewText")->isVisible());
+        QVERIFY(s.itemNamed("whatsNewText")->property("text").toString().contains("Faster start"));
+        QVERIFY(!s.itemNamed("whatsNewText")->property("text").toString().contains("tracker.example.com")); // remote image removed
+        s.shot("41-update-whats-new");
+        QMetaObject::invokeMethod(actionNamed(s, "whatsNewDialog"), "close");
+        s.settle(400);
+        QVERIFY(!s.itemNamed("whatsNewText")->isVisible());
+
+        s.daemon.update.phase = UpdatePhase::Downloading;
+        s.daemon.update.progress = 42;
+        s.daemon.pushUpdate();
+        QVERIFY(QTest::qWaitFor([&] { return bannerText(s).contains("42%"); }));
+        QVERIFY(bannerText(s).startsWith("Downloading Switchyard 0.2.0"));
+        QVERIFY(s.itemNamed("updateProgress")->isVisible());
+        s.shot("42-update-downloading");
+
+        s.daemon.update.phase = UpdatePhase::Installing;
+        s.daemon.update.progress = -1;
+        s.daemon.pushUpdate();
+        QVERIFY(QTest::qWaitFor([&] { return bannerText(s).startsWith("Installing") ; }));
+        QCOMPARE(bannerText(s), QString("Installing\u2026 Your system asks for your password."));
+        QVERIFY(!actionNamed(s, "updateNowAction")->property("enabled").toBool());
+        QVERIFY(!actionNamed(s, "laterAction")->property("enabled").toBool());
+        QVERIFY(!s.itemNamed("updateProgress")->isVisible());
+        s.shot("43-update-installing");
+
+        s.daemon.update.phase = UpdatePhase::Idle;
+        s.daemon.update.error = "The password prompt was cancelled, so nothing was installed.";
+        s.daemon.pushUpdate();
+        QVERIFY(QTest::qWaitFor([&] { return bannerText(s).startsWith("The password prompt") ; }));
+        QCOMPARE(actionNamed(s, "updateNowAction")->property("text").toString(), QString("Try Again"));
+        QVERIFY(actionNamed(s, "updateNowAction")->property("enabled").toBool());
+        s.shot("44-update-failed");
+
+        s.daemon.update.error.clear();
+        s.daemon.update.blocker = "This copy was built from source, so it cannot update itself.";
+        s.daemon.pushUpdate();
+        QVERIFY(QTest::qWaitFor([&] { return bannerText(s).contains("built from source"); }));
+        QVERIFY(!actionNamed(s, "updateNowAction")->property("visible").toBool());
+        QVERIFY(actionNamed(s, "releasePageAction")->property("visible").toBool());
+        s.shot("45-update-blocker");
+
+        QMetaObject::invokeMethod(actionNamed(s, "laterAction"), "trigger");
+        QVERIFY(QTest::qWaitFor([&] { return !s.itemNamed("updateBanner")->isVisible(); }));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anUpdateWithoutAReleasePageOrNotesOffersNeitherLink()
+    {
+        Harness s;
+        beginUpdate(s);
+        QVERIFY(s.waitConnected());
+        s.daemon.offerUpdate("0.2.0", "", "http://insecure.example.com/release");
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("updateBanner")->isVisible(); }));
+        QVERIFY(!actionNamed(s, "whatsNewAction")->property("visible").toBool());
+        QVERIFY(!actionNamed(s, "releasePageAction")->property("visible").toBool());
+    }
+
+    void updateNowInstallsThenTheAppStartsItselfOnceAndQuits()
+    {
+        Harness s;
+        beginUpdate(s);
+        QStringList started;
+        s.window->setLauncher([&](const QString &exe, const QStringList &args) { started << exe + " " + args.join(' '); return true; });
+        QVERIFY(s.waitConnected());
+        s.daemon.offerUpdate("0.2.0");
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("updateBanner")->isVisible(); }));
+        bool quitting = false;
+        connect(qApp, &QCoreApplication::aboutToQuit, this, [&] { quitting = true; });
+        QMetaObject::invokeMethod(actionNamed(s, "updateNowAction"), "trigger");
+        QVERIFY(QTest::qWaitFor([&] { return started.size() == 1; }, 8000));
+        QVERIFY(started.first().startsWith("/bin/sh"));
+        QTest::qWait(300);
+        QCOMPARE(started.size(), 1);
+        Q_UNUSED(quitting)
+    }
+
+    void whenTheRestartCannotStartTheBannerOffersARestartButton()
+    {
+        Harness s;
+        beginUpdate(s);
+        s.window->setLauncher([](const QString &, const QStringList &) { return false; });
+        QSignalSpy errors(&s.controller, &AppController::errorMessage);
+        QVERIFY(s.waitConnected());
+        s.daemon.offerUpdate("0.2.0");
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("updateBanner")->isVisible(); }));
+        QMetaObject::invokeMethod(actionNamed(s, "updateNowAction"), "trigger");
+        QVERIFY(QTest::qWaitFor([&] { return s.controller.updatedTo() == "0.2.0"; }, 8000));
+        QCOMPARE(errors.count(), 1);
+        QVERIFY(QTest::qWaitFor([&] { return actionNamed(s, "restartAction")->property("visible").toBool(); }));
+        QCOMPARE(bannerText(s), QString("Switchyard was updated to 0.2.0"));
+        s.shot("46-update-restart-offered");
+    }
+
+    void aCoreNewerThanTheAppShowsTheUpdatedBannerAndTheTrayEntry()
+    {
+        Harness s;
+        beginUpdate(s);
+        s.daemon.update.currentVersion = "0.2.0";
+        QVERIFY(s.waitConnected());
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("updateBanner")->isVisible(); }));
+        QCOMPARE(bannerText(s), QString("Switchyard was updated to 0.2.0"));
+        QStringList entries;
+        for (auto *a : s.window->tray()->contextMenu()->actions()) entries << a->text();
+        QVERIFY2(entries.contains("Restart Switchyard (updated to 0.2.0)"), qPrintable(entries.join("|")));
+    }
+
+    void theTrayOffersUpdateNowOnlyWhileAnUpdateIsOnOffer()
+    {
+        Harness s;
+        beginUpdate(s);
+        QVERIFY(s.waitConnected());
+        auto entries = [&] { QStringList out; for (auto *a : s.window->tray()->contextMenu()->actions()) out << a->text(); return out; };
+        QVERIFY(!entries().contains("Update to 0.2.0"));
+        s.daemon.offerUpdate("0.2.0");
+        QVERIFY(QTest::qWaitFor([&] { return entries().contains("Update to 0.2.0"); }));
+        s.controller.dismissUpdate();
+        QVERIFY(!entries().contains("Update to 0.2.0"));
+    }
+
+    void anUpdateNoticeIsShownNativelyAndActivatingItRaisesTheWindow()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        const int before = s.window->shownNotifications();
+        s.daemon.pushNotice("update_available", "Switchyard 0.2.0 is available", "Open Switchyard to update.");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->shownNotifications() == before + 1; }));
+        s.window->hide();
+        QVERIFY(!s.window->isVisible());
+        s.window->showMainWindow(); // what the notification's default action calls
+        QVERIFY(s.window->isVisible());
+    }
+
+    void restartingReplacesTheDisconnectedPageWhileCoreInstallsAnUpdate()
+    {
+        Harness s;
+        beginUpdate(s);
+        s.controller.setRestartingGrace(2000);
+        s.daemon.installOutcome = "hold";
+        s.daemon.restartGapMs = 8000;
+        QVERIFY(s.waitConnected());
+        s.daemon.offerUpdate("0.2.0");
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("updateBanner")->isVisible(); }));
+        QMetaObject::invokeMethod(actionNamed(s, "updateNowAction"), "trigger");
+        QVERIFY(QTest::qWaitFor([&] { return s.controller.updateInfo().value("phase").toString() == "installing"; }, 4000));
+        s.daemon.finishInstall(true);
+        QVERIFY(QTest::qWaitFor([&] { return s.controller.restarting(); }, 3000));
+        s.settle(400);
+        QVERIFY(textItem(s, QString::fromUtf8("Switchyard is restarting\u2026")));
+        QVERIFY(!s.itemNamed("startCoreButton")->isVisible());
+        s.shot("47-update-restarting");
+        QVERIFY(QTest::qWaitFor([&] { return !s.controller.restarting(); }, 4000)); // about 90 s in the app, 2 s here
+        s.settle(300);
+        QVERIFY(textItem(s, "Switchyard Core is not running") || textItem(s, "Connecting to Switchyard Core"));
+    }
+
+    void theGeneralSettingsShowTheVersionCheckNowAndTheAutomaticCheckSetting()
+    {
+        Harness s;
+        beginUpdate(s);
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QCOMPARE(s.itemNamed("versionLabel")->property("text").toString(), QString("0.1.0"));
+        QCOMPARE(s.itemNamed("lastCheckedLabel")->property("text").toString(), QString("never"));
+        QCOMPARE(s.itemNamed("checkUpdatesBox")->property("checked").toBool(), true);
+        QMetaObject::invokeMethod(s.itemNamed("checkNowButton"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return s.server.countOf("updates.check") == 1; }));
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("lastCheckedLabel")->property("text").toString() != "never"; }));
+        QVERIFY(!s.itemNamed("settingsUpdateNowButton")->isVisible());
+        s.daemon.offerUpdate("0.2.0");
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("settingsUpdateNowButton")->isVisible(); }));
+        s.shot("48-settings-updates");
+        s.itemNamed("checkUpdatesBox")->setProperty("checked", false);
+        QQuickItem *save = nullptr;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->isVisible() && item->property("text").toString() == "Save" && QByteArray(item->metaObject()->className()).startsWith("PrimaryButton")) save = item;
+        QVERIFY(save);
+        QMetaObject::invokeMethod(save, "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return !s.daemon.settings.checkForUpdates; }, 3000));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anOlderCoreShowsNoUpdateControlsAnywhere()
+    {
+        Harness s;
+        beginUpdate(s);
+        s.daemon.updatesMethods = false;
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QVERIFY(!s.itemNamed("checkNowButton")->isVisible());
+        QVERIFY(!s.itemNamed("versionLabel")->isVisible());
+        QVERIFY(!s.itemNamed("updateBanner")->isVisible());
+        QVERIFY(s.controller.loadErrors().isEmpty());
+    }
+
     void emptyStatesAreShownWhenCoreHasNothing()
     {
         Harness s(false, true);

@@ -17,9 +17,11 @@ Rectangle {
 
         Kirigami.PlaceholderMessage {
             Layout.fillWidth: true
-            icon.name: pane.connecting ? "network-connect" : "network-disconnect"
-            text: pane.connecting ? "Connecting to Switchyard Core" : "Switchyard Core is not running"
-            explanation: pane.connecting
+            icon.name: app.restarting ? "system-software-update" : pane.connecting ? "network-connect" : "network-disconnect"
+            text: app.restarting ? "Switchyard is restarting\u2026" : pane.connecting ? "Connecting to Switchyard Core" : "Switchyard Core is not running"
+            explanation: app.restarting
+                ? "The update is being installed. Your agents keep running, and this page goes away when Switchyard is back."
+                : pane.connecting
                 ? "Waiting for " + app.socketPath
                 : "The app shows live agents from Switchyard Core, the background service. It could not connect to " + app.socketPath + "."
                   + (app.connectionError !== "" ? "\n\n" + app.connectionError : "")
@@ -27,7 +29,7 @@ Rectangle {
         PrimaryButton {
             objectName: "startCoreButton"
             Layout.alignment: Qt.AlignHCenter
-            visible: !pane.connecting
+            visible: !pane.connecting && !app.restarting
             enabled: !app.coreStarting
             text: app.coreStarting ? "Starting..." : "Start Switchyard Core"
             icon.name: "media-playback-start"
@@ -43,7 +45,7 @@ Rectangle {
         }
         QQC2.Label {
             Layout.fillWidth: true
-            visible: !pane.connecting
+            visible: !pane.connecting && !app.restarting
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             opacity: 0.7

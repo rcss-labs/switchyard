@@ -43,7 +43,8 @@ enum class CredentialVisibility { HelperOnly, EnvVisible };
 enum class HostStatus { Connected, Connecting, Disconnected };
 enum class NoteKind { Plan, Decision, Summary };
 enum class RuleScope { Global, Repo, Folder };
-enum class NoticeKind { PlanReady, ApprovalNeeded, AgentFinished, AgentFailed, CredentialsExpiring, SsoLoginNeeded };
+enum class NoticeKind { PlanReady, ApprovalNeeded, AgentFinished, AgentFailed, CredentialsExpiring, SsoLoginNeeded, UpdateAvailable };
+enum class UpdatePhase { Idle, Checking, Downloading, Installing };
 
 SY_WIRE_ENUM(SourceKind, "jira", "github", "slack")
 SY_WIRE_ENUM(AgentKind, "claude", "codex")
@@ -63,7 +64,8 @@ SY_WIRE_ENUM(HostStatus, "connected", "connecting", "disconnected")
 SY_WIRE_ENUM(NoteKind, "plan", "decision", "summary")
 SY_WIRE_ENUM(RuleScope, "global", "repo", "folder")
 SY_WIRE_ENUM(NoticeKind, "plan_ready", "approval_needed", "agent_finished", "agent_failed", "credentials_expiring",
-             "sso_login_needed")
+             "sso_login_needed", "update_available")
+SY_WIRE_ENUM(UpdatePhase, "idle", "checking", "downloading", "installing")
 
 template<class E> QString toWire(E value) { return WireNames<E>::names().at(int(value)); }
 template<class E> std::optional<E> fromWire(const QString &text)
@@ -227,8 +229,31 @@ struct Settings {
     QString graduateRoot = QStringLiteral("~/IdeaProjects");
     FinishSteps finishDefaults;
     QString obsidianExportDir;
+    bool checkForUpdates = true;
     static Settings fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
+};
+
+/// A release newer than the installed version (model.rs AvailableUpdate).
+struct AvailableUpdate {
+    QString version;
+    QString notes; // Markdown from the release page: untrusted text
+    QString url;   // the release page
+    QDateTime publishedAt;
+    quint64 size = 0;
+};
+
+/// Result of `updates.*` and data of `update_changed` (model.rs UpdateStatus).
+struct UpdateStatus {
+    QString currentVersion; // of the running Core
+    UpdatePhase phase = UpdatePhase::Idle;
+    std::optional<AvailableUpdate> available;
+    int progress = -1;      // percent while downloading, -1 when not given
+    QString error;          // why the last check or install did not work
+    QString blocker;        // why this copy cannot update itself; empty when it can
+    QDateTime lastChecked;
+    static UpdateStatus fromJson(const QJsonObject &o);
+    QJsonObject toJson() const; // for the fake Core
 };
 
 // ---- rpc.rs ----------------------------------------------------------------------------------------
@@ -285,6 +310,9 @@ inline constexpr auto NotesExport = "notes.export";
 inline constexpr auto UsageSummary = "usage.summary";
 inline constexpr auto ConnectorsList = "connectors.list";
 inline constexpr auto ConnectorsSetToken = "connectors.set_token";
+inline constexpr auto UpdatesStatus = "updates.status";
+inline constexpr auto UpdatesCheck = "updates.check";
+inline constexpr auto UpdatesInstall = "updates.install";
 } // namespace method
 
 namespace error_code {
@@ -299,7 +327,7 @@ inline constexpr int Disconnected = -1;
 bool isAdminMethod(const QString &method);
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, ApprovalRequested, ApprovalDecided, InboxChanged, HostChanged, Notice, ExtensionsChanged };
+    enum class Type { SessionChanged, SessionRemoved, ApprovalRequested, ApprovalDecided, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Approval approval;   // ApprovalRequested, ApprovalDecided
@@ -308,6 +336,7 @@ struct Event {
     quint32 unseen = 0;  // InboxChanged
     NoticeKind noticeKind = NoticeKind::AgentFinished;
     QString title, body, sessionId; // Notice
+    UpdateStatus update; // UpdateChanged
     static std::optional<Event> fromJson(const QJsonObject &o);
 };
 

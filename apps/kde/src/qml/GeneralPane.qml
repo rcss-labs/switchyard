@@ -15,13 +15,14 @@ SettingsPane {
         planBlank.checked = app.settings.plan_first_blank === true
         scratch.text = app.settings.scratch_root || ""
         graduate.text = app.settings.graduate_root || ""
+        checkUpdates.checked = app.settings.check_for_updates !== false
     }
     Component.onCompleted: load()
     Connections { target: app; function onSettingsChanged() { pane.load() } function onConfigChanged() { pane.load() } }
     onSaveRequested: saveSettings({
         poll_interval_seconds: poll.value, default_agent: agent.currentIndex === 1 ? "codex" : "claude",
         default_policy: policy.currentText, plan_first_sourced: planSourced.checked, plan_first_blank: planBlank.checked,
-        scratch_root: scratch.text, graduate_root: graduate.text })
+        scratch_root: scratch.text, graduate_root: graduate.text, check_for_updates: checkUpdates.checked })
 
     Kirigami.FormLayout {
         Layout.fillWidth: true
@@ -32,6 +33,63 @@ SettingsPane {
         QQC2.CheckBox { id: planBlank; text: "For blank agents with a first prompt" }
         QQC2.TextField { id: scratch; Kirigami.FormData.label: "Scratch folders:"; Layout.fillWidth: true; font.family: "monospace" }
         QQC2.TextField { id: graduate; Kirigami.FormData.label: "Graduated repos go to:"; Layout.fillWidth: true; font.family: "monospace" }
+        Kirigami.Separator { visible: app.updateSupported; Kirigami.FormData.isSection: true; Kirigami.FormData.label: "Updates" }
+        QQC2.Label {
+            objectName: "versionLabel"
+            visible: app.updateSupported
+            Kirigami.FormData.label: "Version:"
+            text: app.appVersion + (app.updateInfo.currentVersion !== "" && app.updateInfo.currentVersion !== app.appVersion ? " (Core " + app.updateInfo.currentVersion + ")" : "")
+        }
+        QQC2.Label {
+            objectName: "lastCheckedLabel"
+            visible: app.updateSupported
+            Kirigami.FormData.label: "Last checked:"
+            text: app.updateInfo.lastChecked !== "" ? app.updateInfo.lastChecked : "never"
+        }
+        QQC2.CheckBox {
+            id: checkUpdates
+            objectName: "checkUpdatesBox"
+            visible: app.updateSupported
+            Kirigami.FormData.label: "New versions:"
+            text: "Look for them automatically"
+            Accessible.description: "Saved with the Save button below"
+        }
+        RowLayout {
+            visible: app.updateSupported
+            spacing: Kirigami.Units.smallSpacing
+            QQC2.Button {
+                objectName: "checkNowButton"
+                text: app.updateInfo.checking ? "Checking\u2026" : "Check Now"
+                enabled: !app.updateInfo.checking && !app.updateInfo.busy
+                onClicked: app.checkForUpdates()
+            }
+            PrimaryButton {
+                objectName: "settingsUpdateNowButton"
+                visible: app.updateInfo.available && app.updateInfo.blocker === ""
+                enabled: app.updateInfo.canInstall
+                text: app.updateInfo.error !== "" && !app.updateInfo.busy ? "Try Again" : "Update Now"
+                icon.name: "system-software-update"
+                onClicked: app.installUpdate()
+            }
+        }
+        QQC2.Label {
+            objectName: "updateStatusLabel"
+            visible: app.updateSupported && text !== ""
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 30
+            wrapMode: Text.Wrap
+            text: app.updateInfo.phase === "installing" ? "Installing\u2026 Your system asks for your password."
+                : app.updateInfo.phase === "downloading" ? "Downloading " + app.updateInfo.version + "\u2026" + (app.updateInfo.progress >= 0 ? " " + app.updateInfo.progress + "%" : "")
+                : app.updateInfo.available ? "Switchyard " + app.updateInfo.version + " is available." + (app.updateInfo.blocker !== "" ? " " + app.updateInfo.blocker : "")
+                : "Switchyard is up to date."
+        }
+        QQC2.Label {
+            objectName: "updateErrorLabel"
+            visible: app.updateSupported && app.updateInfo.error !== ""
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 30
+            wrapMode: Text.Wrap
+            text: app.updateInfo.error
+            color: Kirigami.Theme.negativeTextColor
+        }
         Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: "Usage (all agents)" }
         QQC2.Label { Kirigami.FormData.label: "Tokens in / out:"; text: app.formatTokens(app.usageToday.inputTokens || 0) + " / " + app.formatTokens(app.usageToday.outputTokens || 0) }
         QQC2.Label {

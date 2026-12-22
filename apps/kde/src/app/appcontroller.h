@@ -57,6 +57,13 @@ class AppController : public QObject {
     Q_PROPERTY(QVariantList extensions READ extensions NOTIFY extensionsChanged)
     Q_PROPERTY(QVariantList marketplaces READ marketplaces NOTIFY extensionsChanged)
     Q_PROPERTY(bool extensionsSupported READ extensionsSupported NOTIFY extensionsChanged)
+    // Updates (docs/api.md "Updates"). All of this stays hidden when Core has no updates.* methods.
+    Q_PROPERTY(bool updateSupported READ updateSupported NOTIFY updateChanged)
+    Q_PROPERTY(QVariantMap updateInfo READ updateInfo NOTIFY updateChanged)
+    Q_PROPERTY(bool updateBannerVisible READ updateBannerVisible NOTIFY updateChanged)
+    Q_PROPERTY(QString updatedTo READ updatedTo NOTIFY updateChanged)
+    Q_PROPERTY(bool restarting READ restarting NOTIFY updateChanged)
+    Q_PROPERTY(QString appVersion READ appVersion NOTIFY updateChanged)
 
 public:
     explicit AppController(QObject *parent = nullptr);
@@ -83,6 +90,24 @@ public:
     QVariantList extensions() const { return m_extensions; }
     QVariantList marketplaces() const { return m_marketplaces; }
     bool extensionsSupported() const { return m_extensionsSupported; }
+
+    bool updateSupported() const { return m_updateSupported; }
+    QVariantMap updateInfo() const;
+    bool updateBannerVisible() const;
+    /// Set when Core is newer than this app and the app was not restarted by itself: "Switchyard was updated to X".
+    QString updatedTo() const { return m_updatedTo; }
+    /// Core went away while it was installing an update: say so instead of showing the disconnected page.
+    bool restarting() const { return m_restarting; }
+    QString appVersion() const { return m_appVersion; }
+    void setAppVersion(const QString &version);
+    QString executablePath() const { return m_executablePath; }
+    /// The installed executable, fixed at startup: after an update Linux reports the replaced file as "... (deleted)".
+    void setExecutablePath(const QString &path) { m_executablePath = installedExecutablePath(path); }
+    static QString installedExecutablePath(const QString &path);
+    /// How long "restarting" is shown after the connection drops during an install (about 90 s).
+    void setRestartingGrace(int ms) { m_restartingGraceMs = ms; }
+    /// The relaunch could not start: fall back to the "updated" banner.
+    void relaunchFailed();
 
     QString connectionState() const;
     QString connectionError() const { return m_client.lastError(); }
@@ -139,6 +164,12 @@ public:
     Q_INVOKABLE void refreshConnectors();
     Q_INVOKABLE void refreshInbox(const QJSValue &callback = {});
     Q_INVOKABLE void startCore();
+    Q_INVOKABLE void installUpdate();
+    Q_INVOKABLE void checkForUpdates();
+    /// "Later": hide the banner until the app restarts or a newer version is offered.
+    Q_INVOKABLE void dismissUpdate();
+    /// "Restart Switchyard" after Core was updated.
+    Q_INVOKABLE void restartSwitchyard();
     Q_INVOKABLE void refreshExtensions();
     Q_INVOKABLE QString tabFor(const QString &agentId) const;
     Q_INVOKABLE void setTab(const QString &agentId, const QString &tab);
@@ -166,6 +197,9 @@ Q_SIGNALS:
     void coreStartChanged();
     void viewChanged();
     void extensionsChanged();
+    void updateChanged();
+    /// The app should start the installed executable again and quit (Core is newer). Emitted once per version.
+    void relaunchRequested(const QString &version);
     /// A native notification should be shown. `approvalId` is set for approval requests.
     void notify(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &approvalId);
     void agentRemoved(const QString &id);
@@ -175,6 +209,12 @@ Q_SIGNALS:
 private:
     void onReady();
     void restoreView();
+    void refreshUpdate();
+    void applyUpdate(const sy::UpdateStatus &status);
+    void evaluateVersions();
+    void setRestarting(bool on);
+    void requestRelaunch(const QString &version);
+    QString relaunchedFor() const;
     void onEvent(const sy::Event &event);
     void load(const char *method, const QString &area, QJsonObject params, std::function<void(const QJsonValue &)> apply);
     void applyResult(const QString &method, const QJsonObject &params, const QJsonValue &result);
@@ -216,6 +256,12 @@ private:
     QList<std::function<void(bool, const QString &)>> m_unlockWaiters;
     bool m_unlocking = false;
     QStringList m_coreStartCommand{QStringLiteral("systemctl"), QStringLiteral("--user"), QStringLiteral("start"), QStringLiteral("switchyard-core.service")};
+    sy::UpdateStatus m_update;
+    bool m_updateSupported = false, m_installRequested = false, m_sawInstalling = false, m_installingWhileConnected = false;
+    bool m_reconnectedAfterInstall = false, m_relaunching = false, m_restarting = false;
+    QString m_updateLocalError, m_dismissedVersion, m_updatedTo, m_appVersion, m_executablePath, m_relaunchedForMemory;
+    QTimer m_restartingTimer;
+    int m_restartingGraceMs = 90000;
     std::unique_ptr<QProcess> m_coreProcess;
     bool m_coreStarting = false;
     QString m_coreStartError;

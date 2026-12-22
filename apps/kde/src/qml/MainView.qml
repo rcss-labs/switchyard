@@ -22,8 +22,14 @@ Item {
     Shortcut { sequence: "Ctrl+N"; onActivated: view.newAgent(null) }
     Shortcut { sequence: "Ctrl+F"; onActivated: sidebar.focusSearch() }
 
+    UpdateBanner {
+        id: updateBanner
+        anchors { top: parent.top; left: parent.left; right: parent.right }
+        z: 3
+    }
+
     RowLayout {
-        anchors.fill: parent
+        anchors { top: updateBanner.bottom; left: parent.left; right: parent.right; bottom: parent.bottom }
         spacing: 0
 
         Sidebar {

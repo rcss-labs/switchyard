@@ -30,6 +30,10 @@ public:
     QVariantMap skillFilters() const;        // cli, kind, scope, text
     void setSkillFilters(const QVariantMap &filters);
 
+    /// The Core version the app last restarted itself for after an update; it never does so twice for one version.
+    QString relaunchedFor() const;
+    void setRelaunchedFor(const QString &version);
+
     int sidebarWidth() const;                // 0 when never set
     void setSidebarWidth(int width);
     QByteArray windowGeometry() const;

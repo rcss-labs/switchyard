@@ -46,6 +46,20 @@ public:
     /// The params of the last `sessions.retry`, to check what the app asked for.
     QJsonObject lastRetry;
 
+    // Updates (docs/api.md "Updates"). `update` is what updates.status answers; updates.install walks it through
+    // downloading and installing, then either finishes (Core restarts as the new version) or is cancelled.
+    sy::UpdateStatus update;
+    bool updatesMethods = true;          // false: "method not found" (an older Core)
+    QString installOutcome = "success";  // "success", "cancelled", or "hold" (stay in installing until finishInstall)
+    int updateStepMs = 20;               // time between progress steps
+    int restartGapMs = 0;                // how long the socket stays closed while Core "restarts"
+    QString lastInstallVersion;
+    /// A newer release is on offer. `url` is the release page.
+    void offerUpdate(const QString &version, const QString &notes = "- Faster start\n- Fixes", const QString &url = "https://github.com/rcss-labs/switchyard/releases/tag/v");
+    void pushUpdate();                   // push update_changed with `update`
+    void finishInstall(bool success);    // the end of the installing phase
+    void pushNotice(const QString &kind, const QString &title, const QString &body);
+
     void setDiff(const QString &sessionId, const QString &patch) { diffs[sessionId] = patch; }
 
     /// Change a session and push `session_changed`.
@@ -57,6 +71,7 @@ private:
     FakeReply requireAdmin(const QJsonObject &params, const std::function<FakeReply()> &then);
     FakeReply withSession(const QJsonObject &params, const std::function<FakeReply(sy::Session &)> &then);
     void install();
+    void stepInstall(int percent);
     int m_nextId = 100;
     FakeServer &m_server;
 };
