@@ -132,7 +132,16 @@ impl AgentView {
         switcher.set_halign(gtk::Align::Start);
         let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         tabs.add_css_class("sy-tabbar");
-        tabs.append(&switcher);
+        // The tabs need 932 px side by side, which made the whole page and the window 1021 px wide: in a
+        // narrower window the strip scrolls instead.
+        let switcher_scroll = gtk::ScrolledWindow::new();
+        switcher_scroll.set_child(Some(&switcher));
+        switcher_scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
+        switcher_scroll.set_propagate_natural_width(true);
+        switcher_scroll.set_propagate_natural_height(true);
+        switcher_scroll.set_hexpand(true);
+        switcher_scroll.set_halign(gtk::Align::Fill);
+        tabs.append(&switcher_scroll);
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         tabs.append(&spacer);
@@ -456,10 +465,6 @@ impl AgentView {
             let (ctx, s, root) = (self.ctx.clone(), session.clone(), self.root.clone());
             discard.connect_clicked(move |_| dialogs::discard(&ctx, &root, &s));
             graduate.set_can_shrink(true);
-            if let Some(reason) = app_core::otherhosts::not_yet(&session.host) {
-                graduate.set_sensitive(false);
-                graduate.set_tooltip_text(Some(&reason));
-            }
             discard.set_can_shrink(true);
             self.actions.append(&graduate);
             self.actions.append(&discard);

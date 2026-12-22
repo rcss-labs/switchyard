@@ -45,6 +45,10 @@ const MAX_QUEUED_REPORTS: usize = 256;
 pub trait Sweeper: Send + Sync + 'static {
     fn sweep_session(&self, session_id: &str, live: &HashSet<String>) -> usize;
     fn sweep_all(&self, live: &HashSet<String>) -> usize;
+    /// Is something of the session still there?
+    fn remains(&self, _session_id: &str) -> bool {
+        false
+    }
 }
 
 /// The real sweep. It ends only what is provably this Runner's own: the marker AND a
@@ -82,6 +86,9 @@ impl Sweeper for MarkerSweeper {
         switchyard_proto::sweep::sweep_all(&run_keys(live), &self.scope)
             .map(|killed| killed.len())
             .unwrap_or(0)
+    }
+    fn remains(&self, session_id: &str) -> bool {
+        switchyard_proto::sweep::session_remains(session_id, &self.scope)
     }
 }
 
@@ -744,6 +751,12 @@ impl Hub {
 
         // Register the run while no sweep is looking at sessions.
         let _gate = self.sweep_gate.lock().await;
+        if self.something_remains(&session_id).await {
+            self.release_claim(&session_id, token);
+            return Err(conflict(
+                "a process of the agent's earlier run does not end; try again in a few seconds",
+            ));
+        }
         let mut st = self.state.lock().unwrap();
         if st.controller.is_none() {
             return Err(conflict("Core is not connected to this host"));
@@ -797,6 +810,21 @@ impl Hub {
         if let Err(e) = written {
             tracing::warn!("the running agents could not be noted: {e}");
         }
+    }
+
+    /// Whether anything of the session's earlier runs is there, after one more sweep if so. The
+    /// caller holds the sweep gate.
+    async fn something_remains(&self, session_id: &str) -> bool {
+        let live = self.live_sessions(Some(session_id));
+        let (sweeper, session) = (self.sweeper.clone(), session_id.to_owned());
+        tokio::task::spawn_blocking(move || {
+            sweeper.remains(&session) && {
+                sweeper.sweep_session(&session, &live);
+                sweeper.remains(&session)
+            }
+        })
+        .await
+        .unwrap_or(true)
     }
 
     fn release_claim(&self, session_id: &str, token: u64) {

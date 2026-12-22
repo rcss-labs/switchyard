@@ -322,16 +322,12 @@ impl SuggestionField {
         self.folders.get(&self.host).cloned().unwrap_or_default()
     }
 
-    /// Ticked repositories, then added folders, as the owner sees them. None for another computer
-    /// until 0.1.3: Core refuses an agent there that names a folder.
+    /// Ticked repositories (this computer only), then added folders, as the owner sees them.
     pub fn chosen_folders(&self) -> Vec<String> {
-        if self.remote() {
-            return vec![];
-        }
         let ticked = self
             .also
             .iter()
-            .filter(|a| a.ticked)
+            .filter(|a| a.ticked && !self.remote())
             .map(|a| a.path.clone());
         let mut chosen: Vec<String> = ticked.collect();
         let mut here = self.here();
@@ -740,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_host_gets_no_question_no_boxes_and_no_folders() {
+    fn a_remote_host_gets_no_question_no_boxes_and_only_the_folders_typed_for_it() {
         let mut field = SuggestionField::for_item("i");
         let request = asked(&mut field);
         field.answer(
@@ -754,10 +750,11 @@ mod tests {
         assert_eq!(view.typed_on.as_deref(), Some("build-box"));
         assert!(view.also.is_empty() && view.added.is_empty());
         assert!(field.chosen_folders().is_empty());
-        // None until 0.1.3: Core refuses an agent on another computer that names a folder.
+        // Folders are typed on the other computer; what was chosen here never goes there.
         field.set_typed_folder("~/other");
         field.add_folder("/srv/second");
-        assert!(field.chosen_folders().is_empty());
+        assert_eq!(field.view().added, ["/srv/second"]);
+        assert_eq!(field.chosen_folders(), ["/srv/second", "~/other"]);
         field.set_host(LOCAL_HOST);
         assert_eq!(field.view().typed_on, None);
         assert_eq!(field.chosen_folders(), ["/home/dev/docs", "/home/dev/here"]);

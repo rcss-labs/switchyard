@@ -2881,6 +2881,15 @@ fn known_gaps_are_listed_per_agent_and_platform() {
     }
 }
 
+#[test]
+fn the_gaps_of_codex_on_linux_say_that_its_commands_get_no_switchyard_logins() {
+    use switchyard_proto::model::AgentKind;
+    let gaps = known_gaps(AgentKind::Codex, SandboxPlatform::Linux).join(" ");
+    assert!(gaps.contains("git") && gaps.contains("AWS"), "{gaps}");
+    assert!(gaps.contains("no local connection"), "{gaps}");
+    assert!(!gaps.contains("has not been tested"), "{gaps}");
+}
+
 // ---------- second review: pushes are allowed only in exact forms ----------
 
 #[test]

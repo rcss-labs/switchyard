@@ -4,6 +4,7 @@
 
 #include <QHash>
 #include <QPointer>
+#include <QPixmap>
 #include <QStackedWidget>
 #include <QStringList>
 #include <QTimer>
@@ -35,6 +36,9 @@ public:
     /// Types `text` into the agent's terminal as if the owner did (the end-to-end tests use it). False without a terminal.
     bool sendInput(const QString &agentId, const QString &text);
     QStringList agents() const { return m_terminals.keys(); }
+    /// Whether a picture of the screen the terminal had is kept (it is shown in place of a program that ended).
+    bool hasLastScreen(const QString &agentId) const { return !m_terminals.value(agentId).lastScreen.isNull(); }
+    bool hasEnded(const QString &agentId) const { return m_terminals.value(agentId).exited; }
 
 Q_SIGNALS:
     /// The program in the terminal ended (the agent ended, or the owner closed it).
@@ -42,9 +46,13 @@ Q_SIGNALS:
 
 private:
     struct Terminal { QWidget *page = nullptr; QPointer<KParts::ReadOnlyPart> part; // Konsole deletes the part itself when its program exits
-                     int pid = 0; bool exited = false; QStringList argv; };
+                     int pid = 0; bool exited = false; QStringList argv; QPixmap lastScreen; };
     void pollProcesses();
+    void rememberScreen();
+    void showLastScreen(const QString &agentId);
+    bool eventFilter(QObject *watched, QEvent *event) override;
     QHash<QString, Terminal> m_terminals;
     QString m_current;
     QTimer m_poll;
+    QTimer m_snapshot; // keeps a picture of the screen shown, for when the program ends and Konsole closes its view
 };

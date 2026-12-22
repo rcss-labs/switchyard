@@ -1272,7 +1272,10 @@ pub fn known_gaps(agent: AgentKind, platform: SandboxPlatform) -> Vec<String> {
         }
         (AgentKind::Codex, SandboxPlatform::Linux) => {
             gaps.push(
-                "Hiding secrets and connections from Codex has not been tested on Linux.".into(),
+                "Codex's own sandbox on Linux lets its commands open no local connection at all (seen \
+                 with Codex 0.163.0), so Switchyard's git and AWS logins do not work in them: \
+                 push and pull yourself, outside Codex."
+                    .into(),
             );
         }
     }

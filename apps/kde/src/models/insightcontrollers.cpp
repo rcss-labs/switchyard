@@ -1,5 +1,6 @@
 #include "insightcontrollers.h"
 
+#include <QFileInfo>
 #include <QLocale>
 
 #include "listmodels.h"
@@ -16,6 +17,12 @@ constexpr const char *kUnsupportedFiles = "This Switchyard Core cannot read or s
 } // namespace
 
 // ---- usage --------------------------------------------------------------------------------------------
+
+// "at least $3.00" when part of what the model did had no price; "Not available" when none had.
+static QString modelCostText(const ModelUsage &m)
+{
+    return m.cost && m.costIsLowerBound ? QStringLiteral("at least ") + formatCost(m.cost) : formatCost(m.cost);
+}
 
 UsageController::UsageController(RpcFunction rpc, QObject *parent) : QObject(parent), m_rpc(std::move(rpc)) {}
 
@@ -58,9 +65,26 @@ void UsageController::setDimension(const QString &dimension)
     rebuild();
 }
 
+void UsageController::setSplitByModel(bool on)
+{
+    if (on == m_splitByModel) return;
+    m_splitByModel = on;
+    emit viewChanged();
+    rebuild();
+}
+
+void UsageController::setSelectedModel(const QString &name)
+{
+    if (name == m_selectedModel) return;
+    m_selectedModel = name;
+    rebuild();
+}
+
 void UsageController::refresh()
 {
     const int generation = ++m_generation;
+    m_earlierHistory.reset();
+    m_earlier.clear();
     m_rpc(QString::fromLatin1(method::UsageHistoryCall), QJsonObject{{"days", m_days}}, [this, generation](const RpcResult &r) {
         if (generation != m_generation) return;
         if (!r.ok) {
@@ -70,9 +94,31 @@ void UsageController::refresh()
             return;
         }
         m_history = UsageHistory::fromJson(r.result.toObject());
+        m_historyGeneration = generation;
         m_error.clear();
+        applyEarlier();
         rebuild();
     });
+    // Twice the days, and only its first half is used: to say how this period compares with the one just before. When twice the
+    // days is more than Core keeps (366), the time before is not known in full and nothing is compared.
+    if (m_days * 2 > 366) return;
+    m_rpc(QString::fromLatin1(method::UsageHistoryCall), QJsonObject{{"days", m_days * 2}}, [this, generation](const RpcResult &r) {
+        if (generation != m_generation || !r.ok) return;
+        m_earlierHistory = UsageHistory::fromJson(r.result.toObject());
+        if (m_historyGeneration != generation) return; // the answer for the period itself is not here yet: it applies this one
+        applyEarlier();
+        rebuild();
+    });
+}
+
+void UsageController::applyEarlier()
+{
+    m_earlier.clear();
+    if (!m_earlierHistory || !m_history || !m_history->from.isValid()) return;
+    const QDate start = m_history->from.addDays(-m_days);
+    if (!m_earlierHistory->from.isValid() || m_earlierHistory->from > start) return; // the time before is not known in full
+    for (const auto &e : m_earlierHistory->entries)
+        if (e.day >= start && e.day < m_history->from) m_earlier << e;
 }
 
 void UsageController::rebuild()
@@ -82,13 +128,16 @@ void UsageController::rebuild()
     const auto &r = m_report;
     const QString period = QStringLiteral("last %1 days").arg(m_days);
 
+    m_models = buildModelReport(*m_history, m_earlier);
+    const QString compared = comparisonText(r.cost, m_models.previousCost, m_days);
     m_figures = {
         QVariantMap{{"label", "Estimated cost"}, {"value", formatCost(r.cost)},
-                    {"note", r.unpricedModels.isEmpty() ? period
+                    {"note", r.unpricedModels.isEmpty() ? (compared.isEmpty() ? period : compared)
                     : r.cost ? period + QStringLiteral(", at least: no price for ") + r.unpricedModels.join(", ")
                              : period + QStringLiteral(", no price for ") + r.unpricedModels.join(", ")}},
         QVariantMap{{"label", "Tokens"}, {"value", formatCount(r.tokens)}, {"note", QStringLiteral("in and out")}},
-        QVariantMap{{"label", "Agents worked"}, {"value", formatHours(r.workedSeconds)}, {"note", QStringLiteral("%1 agents").arg(r.sessionCount)}},
+        QVariantMap{{"label", "Read from cache"}, {"value", percentText(m_models.cacheShare())}, {"note", QStringLiteral("of what the models read")}},
+        QVariantMap{{"label", "Agents worked"}, {"value", formatHours(r.workedSeconds)}, {"note", QStringLiteral("%1 agent%2").arg(r.sessionCount).arg(r.sessionCount == 1 ? "" : "s")}},
         QVariantMap{{"label", "Waited for me"}, {"value", formatHours(r.waitedSeconds)}, {"note", QStringLiteral("approvals, plans, questions")}}};
 
     m_notes.clear();
@@ -101,28 +150,66 @@ void UsageController::rebuild()
     m_chartMessage = r.metricKnown() ? QString()
         : (m_metric == UsageMetric::Cost && r.tokens ? QStringLiteral("No cost to draw: Core has no price for the models used in these days. Tokens are shown under Tokens.")
                                                      : QStringLiteral("Nothing to draw: Core has recorded no usage in these days."));
+    const bool modelsShown = showModels();
+    const auto modelValue = [&](const ModelUsage &m, int day) { return m_metric == UsageMetric::Cost ? m.days[day].cost : double(m.days[day].tokens); };
     double top = 0;
-    for (const auto &d : r.days) top = qMax(top, d.total());
+    if (modelsShown) {
+        for (int i = 0; i < r.days.size(); ++i) {
+            double sum = 0;
+            for (const auto &m : m_models.models) sum += modelValue(m, i);
+            top = qMax(top, sum);
+        }
+    } else {
+        for (const auto &d : r.days) top = qMax(top, d.total());
+    }
     const double max = niceCeiling(top * 1.05);
     m_ticks.clear();
     for (double f : {0.0, 0.5, 1.0}) m_ticks << QVariantMap{{"fraction", f}, {"label", valueText(max * f)}};
     m_chart.clear();
-    for (const auto &d : r.days)
+    for (int i = 0; i < r.days.size(); ++i) {
+        const auto &d = r.days[i];
+        QVariantList segments;
+        double bottom = 0;
+        if (modelsShown) {
+            for (const auto &m : m_models.models) {
+                const double height = modelValue(m, i) / max;
+                if (height > 0) segments << QVariantMap{{"color", m.color}, {"bottom", bottom}, {"height", height}};
+                bottom += height;
+            }
+        } else {
+            const std::pair<const char *, double> stack[] = {{"claude", d.claude}, {"codex", d.codex}, {"other", d.other}};
+            for (const auto &[color, value] : stack) {
+                if (value > 0) segments << QVariantMap{{"color", color}, {"bottom", bottom}, {"height", value / max}};
+                bottom += value / max;
+            }
+        }
         m_chart << QVariantMap{{"day", d.day.toString(Qt::ISODate)}, {"label", dayLabel(d.day)},
                                {"claude", d.claude}, {"codex", d.codex}, {"other", d.other}, {"total", d.total()},
-                               {"claudeFraction", d.claude / max}, {"codexFraction", d.codex / max}, {"otherFraction", d.other / max}};
+                               {"claudeFraction", d.claude / max}, {"codexFraction", d.codex / max}, {"otherFraction", d.other / max},
+                               {"segments", segments}};
+    }
     const bool known = r.metricKnown();
-    m_legend = {QVariantMap{{"agent", "claude"}, {"label", "Claude Code"}, {"text", sumText(r.claudeSum(), known)}},
-                QVariantMap{{"agent", "codex"}, {"label", "Codex"}, {"text", sumText(r.codexSum(), known)}}};
-    const Sum other = r.otherSum();
-    if (other.known + other.unknown > 0)
-        m_legend << QVariantMap{{"agent", "other"}, {"label", "Deleted agents"}, {"text", sumText(other, known)}};
     Sum all;
     all.add(r.claudeSum());
     all.add(r.codexSum());
-    all.add(other);
-    m_summary = QStringLiteral("%1 per day over the last %2 days: %3 in total, Claude Code %4, Codex %5.")
-                    .arg(m_metric == UsageMetric::Cost ? "Cost" : "Tokens").arg(m_days).arg(sumText(all, known), sumText(r.claudeSum(), known), sumText(r.codexSum(), known));
+    all.add(r.otherSum());
+    m_legend.clear();
+    if (modelsShown) {
+        for (const auto &m : m_models.models)
+            m_legend << QVariantMap{{"key", "m:" + m.name}, {"agent", QString()}, {"color", m.color}, {"label", m.name},
+                                    {"text", m_metric == UsageMetric::Cost ? modelCostText(m) : formatCount(double(m.tokens()))}};
+        QStringList parts;
+        for (const auto &x : std::as_const(m_legend)) parts << x.toMap().value("label").toString() + " " + x.toMap().value("text").toString();
+        m_summary = QStringLiteral("%1 per day over the last %2 days by model: %3.").arg(m_metric == UsageMetric::Cost ? "Cost" : "Tokens").arg(m_days).arg(parts.join(", "));
+    } else {
+        m_legend = {QVariantMap{{"key", "claude"}, {"agent", "claude"}, {"color", "claude"}, {"label", "Claude Code"}, {"text", sumText(r.claudeSum(), known)}},
+                    QVariantMap{{"key", "codex"}, {"agent", "codex"}, {"color", "codex"}, {"label", "Codex"}, {"text", sumText(r.codexSum(), known)}}};
+        const Sum other = r.otherSum();
+        if (other.known + other.unknown > 0)
+            m_legend << QVariantMap{{"key", "other"}, {"agent", "other"}, {"color", "other"}, {"label", "Deleted agents"}, {"text", sumText(other, known)}};
+        m_summary = QStringLiteral("%1 per day over the last %2 days: %3 in total, Claude Code %4, Codex %5.")
+                        .arg(m_metric == UsageMetric::Cost ? "Cost" : "Tokens").arg(m_days).arg(sumText(all, known), sumText(r.claudeSum(), known), sumText(r.codexSum(), known));
+    }
 
     m_groups.clear();
     const auto groups = groupUsage(*m_history, m_dimension, m_metric);
@@ -134,8 +221,27 @@ void UsageController::rebuild()
 
     m_facts = {QVariantMap{{"name", "Agents finished"}, {"value", QString::number(r.finished)}},
                QVariantMap{{"name", "Pull requests opened"}, {"value", QString::number(r.pullRequests)}},
-               QVariantMap{{"name", "Approvals I allowed"}, {"value", QString::number(r.approvalsAllowed)}},
-               QVariantMap{{"name", "Approvals I denied"}, {"value", QString::number(r.approvalsDenied)}}};
+               QVariantMap{{"name", "Approvals I answered"}, {"value", QString::number(r.approvalsAllowed + r.approvalsDenied)}},
+               QVariantMap{{"name", "Denied"}, {"value", QString::number(r.approvalsDenied)}}};
+
+    // What it cost per day, pull request and hour, always in cost whatever the chart shows.
+    m_costFacts.clear();
+    const UsageReport costReport = m_metric == UsageMetric::Cost ? m_report : buildUsageReport(*m_history, UsageMetric::Cost);
+    if (costReport.cost) {
+        // With models that have no price the figures are at least this much.
+        const bool lower = !costReport.unpricedModels.isEmpty();
+        const auto money = [&](double v) { return (lower ? QStringLiteral("at least ") : QString()) + formatCost(v); };
+        const double cost = *costReport.cost;
+        m_costFacts << QVariantMap{{"name", "Average per day"}, {"value", money(cost / qMax(1, m_days))}};
+        if (r.pullRequests > 0) m_costFacts << QVariantMap{{"name", "Cost per pull request"}, {"value", money(cost / r.pullRequests)}};
+        if (r.workedSeconds && *r.workedSeconds > 0) m_costFacts << QVariantMap{{"name", "Cost per hour worked"}, {"value", money(cost / (double(*r.workedSeconds) / 3600.0))}};
+        const UsageDayFigures *dearest = nullptr;
+        for (const auto &d : costReport.days)
+            if (!dearest || d.total() > dearest->total()) dearest = &d;
+        if (dearest) m_costFacts << QVariantMap{{"name", "Most expensive day"}, {"value", dayLabel(dearest->day) + QStringLiteral(", ") + money(dearest->total())}};
+    }
+
+    rebuildModels();
 
     m_rows.setColumns({"Agent", "With", "Repository", "Model", "Result", "Worked", "Waited for me", "Tokens", "Cost"});
     QList<RowsModel::Row> rows;
@@ -164,8 +270,88 @@ QVariantMap UsageController::dayInfo(int index) const
     if (index < 0 || index >= m_report.days.size()) return {};
     const auto &d = m_report.days[index];
     const bool known = m_report.metricKnown();
-    return {{"label", dayLabel(d.day)}, {"claude", sumText(d.claudeSum, known)}, {"codex", sumText(d.codexSum, known)},
-            {"other", sumText(d.otherSum, known)}, {"total", sumText(d.totalSum(), known)}};
+    QVariantMap info{{"label", dayLabel(d.day)}, {"claude", sumText(d.claudeSum, known)}, {"codex", sumText(d.codexSum, known)},
+                     {"other", sumText(d.otherSum, known)}, {"total", sumText(d.totalSum(), known)}};
+    for (const auto &m : m_models.models)
+        if (index < m.days.size())
+            info.insert("m:" + m.name, m_metric == UsageMetric::Cost ? (m.cost ? formatCost(m.days[index].cost) : notAvailable()) : formatCount(double(m.days[index].tokens)));
+    return info;
+}
+
+void UsageController::rebuildModels()
+{
+    const auto &models = m_models.models;
+    const bool cost = m_metric == UsageMetric::Cost;
+    const auto dayValue = [&](const ModelUsage &m, const ModelDay &d) { return !cost ? double(d.tokens) : m.cost ? d.cost : 0.0; };
+    double top = 0;
+    for (const auto &m : models)
+        for (const auto &d : m.days) top = qMax(top, dayValue(m, d));
+
+    // The Models table: one row per model, in the order of the models, with a line of its days.
+    m_modelRows.setColumns({"Model", "Per day", "Cost", "Share", "New input", "From cache", "To cache", "Output", "Agents"}, 1);
+    m_modelRows.setDefaultSort(-1, false);
+    QList<RowsModel::Row> rows;
+    for (const auto &m : models) {
+        RowsModel::Row row;
+        row.id = m.name;
+        row.texts = {m.name, QString(), modelCostText(m), m.cost ? percentText(m_models.totalCost > 0 ? *m.cost / m_models.totalCost : 0.0) : notAvailable(),
+                     formatCount(double(m.input)), formatCount(double(m.cacheRead)), m.cacheWrite > 0 ? formatCount(double(m.cacheWrite)) : QString::fromUtf8("\u2013"),
+                     formatCount(double(m.output)), QString::number(m.agents.size())};
+        for (const auto &d : m.days) row.samples << (top > 0 ? dayValue(m, d) / top * 100.0 : 0.0); // on one scale for every model
+        row.marks = {m.color, m.color};
+        rows << row;
+    }
+    m_modelRows.setRows(rows);
+
+    // The chosen model, or the first one.
+    const ModelUsage *chosen = m_models.model(m_selectedModel);
+    if (!chosen && !models.isEmpty()) chosen = &models.first();
+    m_selectedModel = chosen ? chosen->name : QString();
+    m_modelDetail.clear();
+    if (!chosen) return;
+
+    const auto tokenShare = [&](quint64 t) { return chosen->allTokens() > 0 ? double(t) / double(chosen->allTokens()) : 0.0; }; // its parts: all four kinds
+    const auto shown = [&](std::optional<double> costValue, quint64 tokens) { return cost ? (chosen->cost && costValue ? (chosen->costIsLowerBound ? QStringLiteral("at least ") : QString()) + formatCost(costValue) : notAvailable()) : formatCount(double(tokens)); };
+    const QString tokensOfAll = percentText(m_models.totalTokens > 0 ? double(chosen->tokens()) / double(m_models.totalTokens) : 0.0);
+    QString summary = chosen->cost ? QStringLiteral("%1 of the cost with %2 of the tokens.").arg(percentText(m_models.totalCost > 0 ? *chosen->cost / m_models.totalCost : 0.0), tokensOfAll)
+                                   : QStringLiteral("%1 of the tokens. No price is known for it.").arg(tokensOfAll);
+    // No comparison when either side is partly without a price.
+    QString compared = chosen->costIsLowerBound ? QString() : comparisonText(chosen->cost, chosen->previousCost, m_days);
+    if (!compared.isEmpty()) summary += QStringLiteral(" It cost %1.").arg(compared.replace(QLatin1String("before"), QStringLiteral("the %1 days before").arg(m_days)));
+
+    QVariantList days;
+    const ModelDay *busiest = nullptr;
+    double peak = 0;
+    for (const auto &d : chosen->days) {
+        peak = qMax(peak, dayValue(*chosen, d));
+        if (!busiest || dayValue(*chosen, d) > dayValue(*chosen, *busiest)) busiest = &d;
+    }
+    for (const auto &d : chosen->days)
+        days << QVariantMap{{"label", dayLabel(d.day)}, {"fraction", peak > 0 ? dayValue(*chosen, d) / peak : 0.0}, {"text", shown(d.cost, d.tokens)}};
+
+    QVariantList parts;
+    const struct { const char *name; quint64 tokens; double strength; } kinds[] = {
+        {"Read from cache", chosen->cacheRead, 0.3}, {"Written to cache", chosen->cacheWrite, 0.55}, {"New input", chosen->input, 0.78}, {"Output", chosen->output, 1.0}};
+    for (const auto &k : kinds) {
+        if (k.tokens == 0) continue;
+        const double share = tokenShare(k.tokens);
+        parts << QVariantMap{{"name", k.name}, {"text", formatCount(double(k.tokens))}, {"fraction", share},
+                             {"share", share < 0.01 ? QStringLiteral("<1%") : percentText(share)}, {"strength", k.strength}};
+    }
+
+    QVariantList agents;
+    double agentTop = 0;
+    for (const auto &a : chosen->agents) agentTop = qMax(agentTop, cost ? a.cost.value_or(0) : double(a.tokens));
+    for (int i = 0; i < qMin(6, int(chosen->agents.size())); ++i) {
+        const auto &a = chosen->agents[i];
+        agents << QVariantMap{{"name", a.name}, {"text", shown(a.cost, a.tokens)}, {"bar", agentTop > 0 ? (cost ? a.cost.value_or(0) : double(a.tokens)) / agentTop : 0.0}};
+    }
+
+    m_modelDetail = {{"name", chosen->name}, {"color", chosen->color},
+                     {"tool", chosen->tool ? agentLabel(*chosen->tool) : chosen->usedByBothTools ? QStringLiteral("Both tools") : QString()}, {"summary", summary},
+                     {"busiest", busiest ? QVariantMap{{"label", dayLabel(busiest->day)}, {"text", shown(busiest->cost, busiest->tokens)}} : QVariantMap()},
+                     {"days", days}, {"parts", parts}, {"agentsCount", QString::number(chosen->agents.size())},
+                     {"averageCost", chosen->costIsLowerBound && chosen->costPerAgent() ? QStringLiteral("at least ") + formatCost(chosen->costPerAgent()) : formatCost(chosen->costPerAgent())}, {"topAgents", agents}};
 }
 
 // ---- machine ------------------------------------------------------------------------------------------
@@ -225,10 +411,181 @@ void MachineController::refresh()
 
 void MachineController::select(const QString &id)
 {
-    if (id == m_selected) return;
+    // Choosing an agent leaves the container, also when it is the agent that was already chosen.
+    const bool leavesContainer = !m_selectedContainer.isEmpty();
+    if (leavesContainer) {
+        m_selectedContainer.clear();
+        emit selectedContainerChanged();
+    }
+    if (id == m_selected && !leavesContainer) return;
     m_selected = id;
     emit selectedChanged();
     rebuild();
+}
+
+void MachineController::selectContainer(const QString &id)
+{
+    const MachineContainer *container = nullptr;
+    for (const auto &c : m_containers)
+        if (c.id == id) container = &c;
+    if (!container) return;
+    const bool changed = m_selectedContainer != id;
+    m_selectedContainer = id;
+    const bool agentChanged = !container->sessionId.isEmpty() && container->sessionId != m_selected;
+    if (agentChanged) { m_selected = container->sessionId; emit selectedChanged(); }
+    if (changed) emit selectedContainerChanged();
+    if (changed || agentChanged) rebuild();
+}
+
+QString MachineController::containerFilter() const
+{
+    return m_filter == ContainerFilter::Agents ? QStringLiteral("agents") : m_filter == ContainerFilter::Others ? QStringLiteral("others") : QStringLiteral("all");
+}
+
+void MachineController::setContainerFilter(const QString &filter)
+{
+    const auto f = filter == QLatin1String("agents") ? ContainerFilter::Agents : filter == QLatin1String("others") ? ContainerFilter::Others : ContainerFilter::All;
+    if (f == m_filter) return;
+    m_filter = f;
+    rebuild();
+}
+
+RowsModel *MachineController::containerGroupModel(int index)
+{
+    return index >= 0 && index < int(m_groupModels.size()) ? m_groupModels[index] : nullptr; // parented: the script never deletes it
+}
+
+namespace {
+QString arrows(QString text) { return text.replace(QLatin1String(" -> "), QString::fromUtf8(" \u2192 ")); }
+QString healthMark(ContainerHealth h)
+{
+    switch (h) {
+    case ContainerHealth::Healthy: return QStringLiteral("positive");
+    case ContainerHealth::Starting: return QStringLiteral("info");
+    case ContainerHealth::Unhealthy: return QStringLiteral("negative");
+    case ContainerHealth::None: break;
+    }
+    return QStringLiteral("neutral");
+}
+constexpr const char *kDockerNoAccess = "This account may not use Docker. Whether it may is decided by membership in the docker group, and that group gives full control of this computer, so add it only if you mean to.";
+} // namespace
+
+void MachineController::rebuildContainers(const MachineStatus &status, const QDateTime &now)
+{
+    m_containers.clear();
+    m_containerGroups.clear();
+    m_dockerFacts.clear();
+    m_agentContainers.clear();
+    m_containerDetail.clear();
+    m_containersMessage.clear();
+    m_containerSummary.clear();
+    m_dockerEngine.clear();
+    const auto docker = status.docker;
+    m_dockerState = QStringLiteral("none"); // an older Core, or no Docker on this computer: nothing is shown
+    if (docker && docker->state == DockerState::NotRunning) {
+        m_dockerState = QStringLiteral("not_running");
+        m_containersMessage = QStringLiteral("Docker is not running.");
+    } else if (docker && docker->state == DockerState::NoAccess) {
+        m_dockerState = QStringLiteral("no_access");
+        m_containersMessage = QString::fromLatin1(kDockerNoAccess);
+    } else if (docker && docker->state == DockerState::Running) {
+        m_dockerState = QStringLiteral("running");
+        m_containers = docker->containers;
+        if (m_containers.isEmpty()) m_containersMessage = QStringLiteral("No containers are running.");
+    }
+    if (!m_selectedContainer.isEmpty()) {
+        const bool there = std::any_of(m_containers.cbegin(), m_containers.cend(), [&](const MachineContainer &c) { return c.id == m_selectedContainer; });
+        if (!there) { m_selectedContainer.clear(); emit selectedContainerChanged(); } // it stopped
+    }
+    const QString graphTitle = m_period == QLatin1String("hour") ? QStringLiteral("Last hour") : QStringLiteral("Last 24 hours");
+    const QStringList titles{"Container", "State", "Image", graphTitle, "Now", "Memory", "Ports", "Up for"};
+    m_containerHeader.setColumns(titles, 3);
+    m_containerHeader.setDefaultSort(-1, false);
+    if (m_dockerState != QLatin1String("running")) {
+        for (auto &m : m_groupModels) m->setRows({});
+        return;
+    }
+
+    const auto agentName = [&](const QString &id) { const auto s = m_lookup ? m_lookup(id) : std::nullopt; return s ? s->name : id; };
+    double top = 5; // one scale for every line, so a quiet container looks quiet
+    for (const auto &c : m_containers)
+        for (const auto &v : c.cpuHistory) if (v) top = qMax(top, *v);
+    const auto groups = groupContainers(m_containers, m_filter);
+    QList<MachineContainer> shown;
+    for (const auto &g : groups) shown << g.items;
+    m_containerSummary = sy::containerSummary(shown);
+    while (m_groupModels.size() < groups.size()) m_groupModels.push_back(new RowsModel(this));
+    for (int i = 0; i < int(m_groupModels.size()); ++i) {
+        if (i >= groups.size()) { m_groupModels[i]->setRows({}); continue; }
+        const auto &g = groups[i];
+        m_containerGroups << QVariantMap{{"title", g.sessionId.isEmpty() ? QStringLiteral("Not from an agent") : agentName(g.sessionId)},
+                                         {"summary", sy::containerSummary(g.items)}, {"sessionId", g.sessionId}};
+        m_groupModels[i]->setColumns(titles, 3);
+        m_groupModels[i]->setDefaultSort(-1, false);
+        QList<RowsModel::Row> rows;
+        for (const auto &c : g.items) {
+            RowsModel::Row row;
+            row.id = c.id;
+            QStringList published;
+            for (const auto &p : c.ports) published << p.section(' ', 0, 0);
+            row.texts = {c.name, healthLabel(c.health), c.image, QString(), formatLoadPercent(c.load.cpuPercent), formatBytes(c.load.memoryBytes), published.join(QLatin1String(", ")),
+                         upFor(c.startedAt, now)};
+            for (const auto &v : c.cpuHistory) row.samples << (v ? QVariant(*v / top * 100.0) : QVariant());
+            row.accents = {false, c.health == ContainerHealth::Unhealthy};
+            row.marks = {QString(), healthMark(c.health)};
+            rows << row;
+        }
+        m_groupModels[i]->setRows(rows);
+    }
+
+    std::optional<double> cpu;
+    std::optional<quint64> memory;
+    int fromAgents = 0;
+    for (const auto &c : m_containers) {
+        if (c.load.cpuPercent) cpu = cpu.value_or(0) + *c.load.cpuPercent;
+        if (c.load.memoryBytes) memory = memory.value_or(0) + *c.load.memoryBytes;
+        if (!c.sessionId.isEmpty()) ++fromAgents;
+    }
+    m_dockerFacts = {QVariantMap{{"name", "Running"}, {"value", QStringLiteral("%1 (%2 from agents)").arg(m_containers.size()).arg(fromAgents)}},
+                     QVariantMap{{"name", "Processor"}, {"value", formatLoadPercent(cpu)}},
+                     QVariantMap{{"name", "Memory"}, {"value", formatBytes(memory)}},
+                     QVariantMap{{"name", "Images on disk"}, {"value", formatBytes(docker->imagesBytes)}},
+                     QVariantMap{{"name", "Volumes on disk"}, {"value", formatBytes(docker->volumesBytes)}}};
+    m_dockerEngine = (docker->name + QLatin1Char(' ') + docker->version).trimmed();
+    if (m_dockerEngine.isEmpty()) m_dockerEngine = QStringLiteral("Docker");
+
+    // The chosen agent's own containers, the busiest first.
+    for (const auto &g : groupContainers(m_containers, ContainerFilter::Agents))
+        if (g.sessionId == m_selected)
+            for (const auto &c : g.items)
+                m_agentContainers << QVariantMap{{"id", c.id}, {"name", c.name}, {"mark", healthMark(c.health)},
+                                                 {"text", formatLoadPercent(c.load.cpuPercent) + QString::fromUtf8(" \u00b7 ") + formatBytes(c.load.memoryBytes)}};
+
+    for (const auto &c : m_containers) {
+        if (c.id != m_selectedContainer) continue;
+        const auto session = c.sessionId.isEmpty() || !m_lookup ? std::nullopt : m_lookup(c.sessionId);
+        QVariantList facts{QVariantMap{{"name", "Processor"}, {"value", formatLoadPercent(c.load.cpuPercent)}},
+                           QVariantMap{{"name", "Memory"}, {"value", c.load.memoryBytes ? formatBytes(c.load.memoryBytes) + (c.memoryLimitBytes ? QStringLiteral(" of ") + formatBytes(c.memoryLimitBytes) : QStringLiteral(", no limit")) : notAvailable()}},
+                           QVariantMap{{"name", "Disk"}, {"value", formatRate(c.load.diskBytesPerSecond)}},
+                           QVariantMap{{"name", "Network"}, {"value", formatRate(c.load.networkBytesPerSecond)}},
+                           QVariantMap{{"name", "Up for"}, {"value", upFor(c.startedAt, now)}}};
+        if (c.restarts > 0) facts << QVariantMap{{"name", "Restarted"}, {"value", QStringLiteral("%1 time%2").arg(c.restarts).arg(c.restarts == 1 ? "" : "s")}};
+        QVariantList details;
+        const auto detail = [&](const QString &name, const QStringList &values) { if (!values.isEmpty()) details << QVariantMap{{"name", name}, {"values", values}}; };
+        detail("Image", {c.image});
+        if (!c.project.isEmpty()) detail("Compose project", {c.service.isEmpty() ? c.project : c.project + QStringLiteral(", service ") + c.service});
+        QStringList ports, mounts;
+        for (const auto &p : c.ports) ports << arrows(p);
+        for (const auto &m : c.mounts) mounts << arrows(m);
+        detail("Ports", ports);
+        if (!c.folder.isEmpty()) detail("Started from", {c.folder});
+        detail("Folders it uses", mounts);
+        detail("Volumes", c.volumes);
+        detail("ID", {c.id});
+        m_containerDetail = {{"id", c.id}, {"name", c.name}, {"mark", healthMark(c.health)}, {"healthLabel", healthLabel(c.health)},
+                             {"agentId", c.sessionId}, {"agentName", c.sessionId.isEmpty() ? QString() : session ? session->name : c.sessionId},
+                             {"why", containerWhy(c.relation, session ? QFileInfo(session->repoPath).fileName() : QString())}, {"facts", facts}, {"details", details}};
+    }
 }
 
 void MachineController::rebuild()
@@ -273,8 +630,14 @@ void MachineController::rebuild()
         }
     }
 
+    rebuildContainers(status, QDateTime::currentDateTimeUtc());
+    const bool withContainers = m_dockerState == QLatin1String("running");
+
     // The sessions table, busiest first.
-    m_sessions.setColumns({"Session", "State", m_period == "hour" ? "Processor, last hour" : "Processor, today", "Now", "Memory", "Disk writes", "Folder size"}, 2);
+    QStringList sessionColumns{"Session", "State", m_period == "hour" ? "Processor, last hour" : "Processor, today", "Now", "Memory", "Disk writes"};
+    if (withContainers) sessionColumns << "Containers";
+    sessionColumns << "Folder size";
+    m_sessions.setColumns(sessionColumns, 2);
     QList<RowsModel::Row> rows;
     for (const auto &l : loads) {
         const auto s = session(l.sessionId);
@@ -285,7 +648,12 @@ void MachineController::rebuild()
         RowsModel::Row row;
         row.id = l.sessionId;
         row.texts = {s ? s->name : l.sessionId, s ? stateLabel(s->state) : QString(), QString(), formatPercent(l.now.cpuPercent),
-                     formatBytes(l.now.memoryBytes), formatRate(l.now.diskBytesPerSecond), formatBytes(folder)};
+                     formatBytes(l.now.memoryBytes), formatRate(l.now.diskBytesPerSecond)};
+        if (withContainers) {
+            const int count = std::count_if(m_containers.cbegin(), m_containers.cend(), [&](const MachineContainer &c) { return c.sessionId == l.sessionId; });
+            row.texts << (count > 0 ? QString::number(count) : QString::fromUtf8("\u2013"));
+        }
+        row.texts << formatBytes(folder);
         row.samples = samples;
         rows << row;
     }

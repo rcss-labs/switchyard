@@ -904,13 +904,19 @@ impl Engine {
     /// The last step of a claim. For a remote session the launch goes to the host's Runner, and
     /// the caller gets the ssh command that reaches it.
     async fn hand_over(&self, session: &Session, launch: Launch) -> ApiResult {
-        if session.host == LOCAL_HOST {
-            // Before the CLI starts, not after: what an earlier run left behind has the same mark.
-            self.sweep_leftovers(&session.id, Some(&launch.run_id))
-                .await;
-            return to_value(&launch);
-        }
         let reached = async {
+            if session.host == LOCAL_HOST {
+                // Before the CLI starts, not after: what an earlier run left behind has the same
+                // mark.
+                let run_id = Some(launch.run_id.as_str());
+                if !self.sweep_leftovers(&session.id, run_id).await {
+                    return Err(conflict(
+                        "a process of the agent's earlier run does not end; it is tried again in \
+                         a few seconds",
+                    ));
+                }
+                return Ok(launch);
+            }
             let links = self
                 .links()
                 .ok_or_else(|| internal("remote hosts are not available"))?;
@@ -947,7 +953,7 @@ impl Engine {
         }
         .await;
         match reached {
-            Ok(ssh) => to_value(&ssh),
+            Ok(launch) => to_value(&launch),
             Err(e) => {
                 // Nothing started: the session waits as before, and its next message is kept.
                 let mut inner = self.runs();
@@ -1128,10 +1134,10 @@ impl Engine {
 
     /// Ends what the session's earlier runs left behind on this computer (a host's Runner does it
     /// there). `claimed` is the run whose CLI has not been started yet; without it nothing may be
-    /// running or waiting to be adopted.
-    async fn sweep_leftovers(&self, id: &str, claimed: Option<&str>) {
+    /// running or waiting to be adopted. False when something did not end.
+    async fn sweep_leftovers(&self, id: &str, claimed: Option<&str>) -> bool {
         if self.session(id).is_ok_and(|s| s.host != LOCAL_HOST) {
-            return;
+            return true;
         }
         let sweeping = self.runs().slot(id).sweeping.clone();
         let _alone = sweeping.lock().await;
@@ -1144,20 +1150,23 @@ impl Engine {
                 _ => false,
             };
             if !safe {
-                return;
+                return true;
             }
         }
         let session = id.to_string();
         // Its own socket too: another Core of this user may know the same session.
         let socket = self.agent_socket_path(id);
-        let ended = tokio::task::spawn_blocking(move || {
-            switchyard_proto::sweep::sweep_session(&session, &Default::default(), &socket)
-        })
-        .await;
-        for left in ended.into_iter().flatten().flatten() {
+        let sweep = self.cfg.sweep;
+        let Ok(ended) = tokio::task::spawn_blocking(move || sweep(&session, &socket)).await else {
+            return false;
+        };
+        let mut all_gone = true;
+        for left in ended.into_iter().flatten() {
             tracing::info!(session = id, pid = left.pid, outcome = ?left.outcome,
                 "ended a process the agent left behind");
+            all_gone &= left.outcome != switchyard_proto::sweep::Outcome::Survived;
         }
+        all_gone
     }
 
     /// The CLI ended by itself.
@@ -1710,34 +1719,38 @@ impl Engine {
 
     // ---- after a Core start ----
 
-    /// Picks a session up after Core started: a run it had may be adopted for a while; without
-    /// one the agent was cut off.
+    /// Reads the stored run of a session into its slot. Every session is loaded this way before
+    /// any of them is picked up (`recover_run`): while an agent socket stands open, a process of
+    /// a run Core has not read yet would be known by nothing but the mark in its environment.
+    pub(crate) fn load_run(&self, session: &Session) {
+        let id = session.id.as_str();
+        let record = self.load_record(id).unwrap_or_default();
+        let mut inner = self.runs();
+        let slot = inner.slot(id);
+        slot.generation = record.generation;
+        slot.turn_open = record.turn_open;
+        slot.prompt = record.prompt;
+        slot.run = record.run.map(|record| Run {
+            conn: None,
+            lost: Some(Instant::now()),
+            claimed: Instant::now(),
+            started: None,
+            // It is not known to be new, so nothing is concluded from its silence.
+            heard: true,
+            restarting: false,
+            stop: None,
+            ending: false,
+            record,
+        });
+    }
+
+    /// Picks a session up after Core started (its run was read by `load_run`): a run it had may
+    /// be adopted for a while; without one the agent was cut off.
     pub(crate) fn recover_run(&self, session: &Session) {
         let id = session.id.as_str();
-        let record = self.load_record(id);
         // An earlier version ran it in tmux, and it was ended before this (`end_old_tmux`).
         let from_tmux = !session.tmux_target.is_empty();
-        let record = record.unwrap_or_default();
-        let had_run = record.run.is_some();
-        {
-            let mut inner = self.runs();
-            let slot = inner.slot(id);
-            slot.generation = record.generation;
-            slot.turn_open = record.turn_open;
-            slot.prompt = record.prompt;
-            slot.run = record.run.map(|record| Run {
-                conn: None,
-                lost: Some(Instant::now()),
-                claimed: Instant::now(),
-                started: None,
-                // It is not known to be new, so nothing is concluded from its silence.
-                heard: true,
-                restarting: false,
-                stop: None,
-                ending: false,
-                record,
-            });
-        }
+        let had_run = self.runs().slots.get(id).is_some_and(|s| s.run.is_some());
         if had_run {
             // The agent goes on using its socket while its run is adopted.
             if session.host == LOCAL_HOST {

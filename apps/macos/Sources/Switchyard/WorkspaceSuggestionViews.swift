@@ -24,15 +24,28 @@ struct SuggestionNotes: View {
     }
 }
 
-/// "Also allow changes in": the suggested other repositories (unticked) and folders added by hand. Nothing of it is shown
-/// for another computer, where no folder can be opened yet.
+/// "Also allow changes in": the suggested other repositories (unticked) and folders added by hand. For another computer
+/// the owner types a path there (`~` allowed): no folder picker, no suggestions about repositories of this Mac.
 struct AlsoAllowFolders: View {
     let suggester: WorkspaceSuggester
     let main: String?
     let host: String
 
     var body: some View {
-        if WorkspaceSuggester.canNameFolders(on: host) { rows }
+        if host == localHostName { rows } else { remoteRows }
+    }
+
+    @ViewBuilder private var remoteRows: some View {
+        LabeledContent("Also allow changes in") {
+            HStack {
+                TextField("Folder on \(host), for example ~/shared", text: Binding(get: { suggester.typedFolder(on: host) }, set: { suggester.setTypedFolder($0, on: host) }))
+                    .textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
+                    .onSubmit { suggester.addTypedFolder(on: host) }
+                Button("Add") { suggester.addTypedFolder(on: host) }
+                    .controlSize(.small).disabled(suggester.typedFolder(on: host).trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        addedRows
     }
 
     @ViewBuilder private var rows: some View {
@@ -49,6 +62,10 @@ struct AlsoAllowFolders: View {
                 }
             }
         }
+        addedRows
+    }
+
+    @ViewBuilder private var addedRows: some View {
         ForEach(suggester.addedFolders(on: host), id: \.self) { folder in
             HStack {
                 Image(systemName: "folder").foregroundStyle(.secondary)

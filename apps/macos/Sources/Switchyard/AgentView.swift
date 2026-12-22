@@ -69,8 +69,7 @@ private struct HeaderRow: View {
             .disabled(!folder.isEnabled).help(folder.disabledReason ?? "Open this agent's folder")
             if session.workspaceKind == .scratch {
                 Button("Graduate to repo…") { showGraduate = true }
-                    .disabled(OtherComputers.notYet(session.host) != nil)
-                    .help(OtherComputers.notYet(session.host) ?? "Moves the scratch folder to a new repository")
+                    .help("Moves the scratch folder to a new repository")
                 Button("Finish & discard", role: .destructive) { confirmDiscard = true }
             } else if session.state != .done {
                 Button("Finish…") { showFinish = true }
@@ -361,11 +360,13 @@ struct GraduateSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Graduate to repo").font(.headline)
-            Text("Moves the scratch folder to a new local repo, keeps the history and makes an import commit. Adding a remote or pushing are separate steps under your policy.")
+            Text(remote
+                 ? "Moves the scratch folder to a new repo on \(session.host), keeps the history and makes an import commit. The destination is a path on \(session.host); ~ is fine. Adding a remote or pushing are separate steps under your policy."
+                 : "Moves the scratch folder to a new local repo, keeps the history and makes an import commit. Adding a remote or pushing are separate steps under your policy.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
-                TextField("Destination", text: $destination).textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
-                Button("Choose…") { if let p = pickFolder(message: "Choose where the new repo goes") { destination = p + "/" + slug } }
+                TextField(remote ? "Destination on \(session.host)" : "Destination", text: $destination).textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
+                if !remote { Button("Choose…") { if let p = pickFolder(message: "Choose where the new repo goes") { destination = p + "/" + slug } } }
             }
             HStack {
                 Spacer()
@@ -377,8 +378,10 @@ struct GraduateSheet: View {
             }
         }
         .padding(20).frame(width: 520)
-        .onAppear { destination = store.settings.graduateRoot + "/" + slug }
+        .onAppear { destination = (remote ? "~" : store.settings.graduateRoot) + "/" + slug }
     }
+
+    private var remote: Bool { session.host != localHostName }
 
     private var slug: String {
         let s = session.name.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }

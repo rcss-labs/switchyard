@@ -589,16 +589,26 @@ pub fn finish(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
 pub fn graduate(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
     let state = ctx.controller.snapshot();
     let root = state.settings.clone().unwrap_or_default().graduate_root;
-    let dialog = alert(
-        "Graduate to repo",
-        "The scratch folder moves to a new local repository, keeps its history and gets an import commit. Adding a remote or pushing are separate steps under the agent's policy.",
-        "Graduate",
-        false,
-    );
+    let remote = agent.host != switchyard_proto::LOCAL_HOST;
+    let body = if remote {
+        format!(
+            "The scratch folder moves to a new repository on {}, keeps its history and gets an import commit. The destination is a path on that computer; ~ is fine. Adding a remote or pushing are separate steps under the agent's policy.",
+            agent.host
+        )
+    } else {
+        "The scratch folder moves to a new local repository, keeps its history and gets an import commit. Adding a remote or pushing are separate steps under the agent's policy.".to_string()
+    };
+    let dialog = alert("Graduate to repo", &body, "Graduate", false);
     let list = gtk::ListBox::new();
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
-    let destination = entry_row("Destination", &graduate_destination(&root, &agent.name));
+    let suggested = if remote {
+        // The graduate root is a folder on this computer: it means nothing there.
+        graduate_destination("~", &agent.name)
+    } else {
+        graduate_destination(&root, &agent.name)
+    };
+    let destination = entry_row("Destination", &suggested);
     list.append(&destination);
     dialog.set_extra_child(Some(&list));
     let (ctx, id, parent) = (

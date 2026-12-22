@@ -66,6 +66,8 @@ public:
     QList<sy::UsageSession> usageSessions;
     QDateTime usageTimesSince;
     bool machineEmpty = false;      // Core just started: no sample yet
+    /// What machine.status says about Docker; none is an older Core. A container without `cpuHistory` gets a sample one.
+    std::optional<sy::DockerStatus> docker;
     int machineCalls = 0, usageCalls = 0;
     QString lastMachinePeriod;
     QStringList warnings;           // what extensions.warnings answers

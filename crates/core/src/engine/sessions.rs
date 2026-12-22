@@ -38,12 +38,8 @@ fn state_path(session: &Session, file: &str) -> String {
     format!("{}/.switchyard/{}", session.path, file)
 }
 
-/// The folders the owner opened for this session, for the computer it runs on to look at. None where
-/// folders cannot be opened, whatever is stored.
+/// The folders the owner opened for this session, for the computer it runs on to look at.
 pub(crate) fn stored_folders(session: &Session) -> Vec<StoredFolder> {
-    if !super::folders::may_open_folders(&session.host) {
-        return Vec::new();
-    }
     let git = |path: &str| session.extra_folder_git.get(path).cloned();
     let folders = session.extra_folders.iter();
     folders
@@ -1186,11 +1182,6 @@ impl Engine {
         if session.workspace_kind != WorkspaceKind::Scratch || session.graduated_to.is_some() {
             return Err(conflict("only a scratch session can graduate"));
         }
-        if session.host != LOCAL_HOST {
-            return Err(conflict(
-                "graduating is only supported for local scratch sessions",
-            ));
-        }
         let ws = self.workspace(&session.host)?;
         let settings = self.settings();
         let home = ws.home().await.map_err(|e| internal(e.0))?;
@@ -1369,6 +1360,14 @@ impl Engine {
         let Ok(sessions) = self.store.list_sessions() else {
             return;
         };
+        for session in &sessions {
+            if matches!(
+                session.state,
+                SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
+            ) {
+                self.load_run(session);
+            }
+        }
         for session in sessions {
             match session.state {
                 SessionState::Preparing => {

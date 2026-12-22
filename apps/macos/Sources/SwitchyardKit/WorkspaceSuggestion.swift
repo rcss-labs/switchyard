@@ -233,13 +233,12 @@ public final class WorkspaceSuggester {
         typed[host] = nil
     }
 
-    /// Whether the owner can name folders for an agent there. Not on other computers until 0.1.3: Core refuses them.
-    public static func canNameFolders(on host: String) -> Bool { host == localHostName }
+    /// The owner can name folders for an agent on any computer; on another one by typing a path there.
+    public static func canNameFolders(on host: String) -> Bool { true }
 
-    /// What goes into `extra_folders`: ticked suggestions and added folders, never the main repository. None for another
-    /// computer, also when some were chosen before the host was changed. Read as it stands: Create does not wait for Core.
+    /// What goes into `extra_folders`: ticked suggestions and added folders, never the main repository. For another
+    /// computer only the folders typed for that computer, never what was chosen for this one. Read as it stands: Create does not wait for Core.
     public func extraFolders(main: String?, host: String = localHostName) -> [String] {
-        guard Self.canNameFolders(on: host) else { return [] }
         let mainPath = main.map(Self.normal)
         var out: [String] = []
         if host == localHostName { for c in alsoOptions(main: main) where isTicked(c) { out.append(Self.normal(c.path)) } }

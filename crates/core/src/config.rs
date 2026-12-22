@@ -3,6 +3,19 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+pub type Sweep =
+    fn(
+        &str,
+        &std::path::Path,
+    ) -> Result<Vec<switchyard_proto::sweep::Killed>, switchyard_proto::sweep::SweepError>;
+
+pub fn sweep_session(
+    session: &str,
+    socket: &std::path::Path,
+) -> Result<Vec<switchyard_proto::sweep::Killed>, switchyard_proto::sweep::SweepError> {
+    switchyard_proto::sweep::sweep_session(session, &Default::default(), socket)
+}
+
 #[derive(Debug, Clone)]
 pub struct CoreConfig {
     /// How long after a Core start, or after a run's connection closed, `yard run` may adopt its
@@ -11,6 +24,9 @@ pub struct CoreConfig {
     /// A launch that waited longer than this for a terminal is built again when it is claimed: the
     /// repository's hooks, the policy and the credentials may have changed since.
     pub offer_fresh: Duration,
+    /// Ends what the earlier runs of a session left behind, given the session and its agent
+    /// socket. Another one only in tests: no process there outlives SIGKILL.
+    pub sweep: Sweep,
     pub home: PathBuf,
     /// Database, per-session state and request files.
     pub data_dir: PathBuf,
@@ -104,6 +120,7 @@ impl CoreConfig {
         Ok(Self {
             adopt_window: Duration::from_secs(5),
             offer_fresh: Duration::from_secs(30),
+            sweep: sweep_session,
             programs: std::sync::Arc::new(switchyard_runner::programs::ProgramFinder::from_env(
                 &home,
             )),

@@ -45,11 +45,15 @@ passed in as `SandboxPaths::agent_socket`; keep it outside the data directory if
   when the owner opened the home folder. Not hidden: sockets at other paths, which Switchyard cannot know.
   Hiding relies on bubblewrap masking denied paths; the owner has not confirmed it on a Linux host
   (see "What has been observed") and needs a live check (connect to the main socket from a sandboxed command, expect failure).
-- **Codex on Linux:** its sandbox lets an agent connect to every socket it can see and does not
-  enforce the `unix_sockets` list there (seen with 0.163.0). Denying the folder with the agents'
-  sockets would cut off the agent's own socket as well, and opening a folder for writing would let
-  it replace that socket and answer its own hooks. So the folder stays visible, and only Core's and
-  the Runner's check of who connects keeps one agent from speaking for another (`docs/api.md`).
+- **Codex on Linux:** its own filter refuses `socket(AF_UNIX)` for every command (EPERM, local
+  and remote, seen with 0.163.0), whatever the profile lists, so a Codex command reaches no
+  socket at all: not the other agents' sockets, and not its own. The cost is that Switchyard's git
+  and AWS logins do not work for its commands (`creds.git`, `creds.aws` need the agent's socket);
+  the owner pushes and pulls outside Codex. The hooks run outside the sandbox and are not
+  affected. Opening the sockets again (`dangerously_allow_all_unix_sockets`) would give every
+  command every socket it can see, and a command that can write in the folder with the sockets
+  could replace the agent's own, so it is not done. Core's and the Runner's check of who connects
+  (`docs/api.md`) is what keeps one agent from speaking for another.
 
 ## TLS for Go tools on macOS (`gh`, `terraform`)
 
@@ -216,7 +220,7 @@ Observed by the agent that wrote this (one machine, macOS, local tests):
   directory, `secret-tool` and the Docker socket. These tests hand the generated file and socket
   rules to the runtime directly, not through Claude Code.
 
-Not run by anyone: every Linux entry for Codex, Claude's Linux sandbox on a real desktop, whether
+Not run by anyone: Claude's Linux sandbox on a real desktop, whether
 a sandboxed script on Linux can add a skill in a subfolder, and the `[xX]` permission patterns.
 
 ## Codex on macOS: keychain tools (evidence)

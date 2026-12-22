@@ -82,10 +82,16 @@ fn private_dir(parent: &Path) -> Result<PathBuf, UpdateError> {
     raw.pop();
     use std::os::unix::ffi::OsStringExt;
     let dir = PathBuf::from(std::ffi::OsString::from_vec(raw));
-    // apt reads packages as its own unprivileged user
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
-        .map_err(io("cannot open up the private directory"))?;
+    // mkdtemp makes it 0700; it stays closed until the package has passed its check
     Ok(dir)
+}
+
+/// apt reads packages as its own unprivileged user, so a checked package is opened up.
+fn open_up(dir: &Path, file: &Path) -> Result<(), UpdateError> {
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644))
+        .map_err(io("cannot open up the checked package"))?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))
+        .map_err(io("cannot open up the private directory"))
 }
 
 fn copy_checked(from: &Path, to: &Path, package: &Package) -> Result<(), UpdateError> {
@@ -93,7 +99,7 @@ fn copy_checked(from: &Path, to: &Path, package: &Package) -> Result<(), UpdateE
     let mut target = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o644)
+        .mode(0o600)
         .open(to)
         .map_err(io("cannot copy the package"))?;
     let mut check = PackageCheck::new(package);
@@ -130,6 +136,7 @@ pub fn check(request: &Request, policy: &Policy) -> Result<Checked, UpdateError>
         dir,
     };
     copy_checked(request.package, &checked.path, package)?;
+    open_up(&checked.dir, &checked.path)?;
     Ok(checked)
 }
 
@@ -158,4 +165,54 @@ pub fn installer(package: &Path, mac: bool) -> Command {
         .env("NEEDRESTART_SUSPEND", "1")
         .current_dir("/");
     cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn package(content: &[u8], sha256: &str) -> Package {
+        Package {
+            target: "t".into(),
+            file: "p".into(),
+            size: content.len() as u64,
+            sha256: sha256.into(),
+        }
+    }
+
+    #[test]
+    fn the_copy_is_closed_to_other_accounts_until_it_is_checked() {
+        let work = tempfile::tempdir().unwrap();
+        let dir = private_dir(work.path()).unwrap();
+        assert_eq!(mode(&dir), 0o700, "folder before the check");
+
+        let source = work.path().join("source");
+        std::fs::write(&source, b"content").unwrap();
+        let copy = dir.join("p");
+        let wrong = package(b"content", &"0".repeat(64));
+        assert!(copy_checked(&source, &copy, &wrong).is_err());
+        assert_eq!(mode(&copy), 0o600, "file that failed its check");
+    }
+
+    #[test]
+    fn a_checked_copy_is_readable_by_the_installer() {
+        let work = tempfile::tempdir().unwrap();
+        let dir = private_dir(work.path()).unwrap();
+        let source = work.path().join("source");
+        std::fs::write(&source, b"content").unwrap();
+        let copy = dir.join("p");
+        let sha: String = ring::digest::digest(&ring::digest::SHA256, b"content")
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        copy_checked(&source, &copy, &package(b"content", &sha)).unwrap();
+        open_up(&dir, &copy).unwrap();
+        assert_eq!(mode(&copy), 0o644);
+        assert_eq!(mode(&dir), 0o755);
+    }
 }

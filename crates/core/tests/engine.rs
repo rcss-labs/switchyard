@@ -4335,3 +4335,32 @@ async fn codex_starts_in_a_folder_its_profile_already_trusts() {
         "{profile}"
     );
 }
+
+#[tokio::test]
+async fn a_setting_the_client_does_not_send_keeps_its_stored_value() {
+    let mut rig = rig().await;
+    let token = rig.unlock().await;
+    let mut settings = rig.ok(3, "settings.get", Value::Null).await;
+    settings["remote_control"] = json!(false);
+    rig.ok(
+        4,
+        "settings.save",
+        json!({"settings": settings, "admin_token": token}),
+    )
+    .await;
+    // an app of an older version sends back the fields it knows, and not this one
+    let mut old = rig.ok(5, "settings.get", Value::Null).await;
+    old.as_object_mut().unwrap().remove("remote_control");
+    old["poll_interval_seconds"] = json!(60);
+    rig.ok(
+        6,
+        "settings.save",
+        json!({"settings": old, "admin_token": token}),
+    )
+    .await;
+    let now = rig.ok(7, "settings.get", Value::Null).await;
+    assert_eq!(now["poll_interval_seconds"], 60);
+    assert_eq!(now["remote_control"], false, "{now}");
+    let s = rig.scratch(json!({})).await;
+    assert_ne!(s["remote_control"], true, "{s}");
+}

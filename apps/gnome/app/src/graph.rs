@@ -448,7 +448,9 @@ pub enum Fill {
 }
 
 /// The style classes of the colours of models, for swatches and bars drawn by the stylesheet.
-pub const MODEL_CSS_CLASSES: [&str; 5] = [
+pub const MODEL_CSS_CLASSES: [&str; 7] = [
+    "sy-m-rose",
+    "sy-m-olive",
     "sy-m-opus",
     "sy-m-codex",
     "sy-m-sonnet",
@@ -463,6 +465,8 @@ pub fn model_css(colour: Option<u32>) -> &'static str {
         Some(0x2F7FE0) => "sy-m-codex",
         Some(0x1F9D8B) => "sy-m-sonnet",
         Some(0xA869D6) => "sy-m-haiku",
+        Some(0xC2477F) => "sy-m-rose",
+        Some(0x6B7A1F) => "sy-m-olive",
         _ => "sy-neutral",
     }
 }
@@ -777,7 +781,13 @@ pub fn set_trend(
         let (base, strength) = fill_colour(Fill::Model(colour), ink(area));
         let values: Vec<Option<f64>> = values.iter().map(|v| Some(*v)).collect();
         let plot = (1.0, 2.0, width as f64 - 2.0, height as f64 - 4.0);
-        stroke_series(cr, &values, plot, top, (base, strength.max(0.8)), 1.4);
+        // The grey of a model without a colour stays grey; a colour is drawn full.
+        let strength = if colour.is_some() {
+            strength.max(0.8)
+        } else {
+            0.6
+        };
+        stroke_series(cr, &values, plot, top, (base, strength), 1.4);
     });
     describe(area, description);
     area.queue_draw();
