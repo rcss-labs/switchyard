@@ -14,14 +14,18 @@ use switchyard_proto::{AgentKind, TokenUsage, UsageEntry};
 pub struct AgentShare {
     pub id: String,
     pub name: String,
-    pub cost: f64,
+    /// None when no price is known for what this agent ran: unknown, never zero.
+    pub cost: Option<f64>,
+    /// Input and output, as everywhere else on the screen.
     pub tokens: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelDay {
     pub day: NaiveDate,
+    /// 0 on a day without entries, and for a model without a price.
     pub cost: f64,
+    /// Input and output.
     pub tokens: u64,
 }
 
@@ -32,27 +36,78 @@ pub struct ModelUsage {
     pub name: String,
     /// The tool, when every agent that used the model ran in the same one.
     pub tool: Option<AgentKind>,
+    /// More than one tool used it.
+    pub used_by_both_tools: bool,
     /// None when no price is known for it.
     pub cost: Option<f64>,
+    /// Part of what it did could not be priced, so the real cost is higher.
+    pub cost_is_lower_bound: bool,
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
     pub agents: Vec<AgentShare>,
     pub days: Vec<ModelDay>,
-    /// The same length of time just before; None when nothing was recorded there.
+    /// The same length of time just before; None when it did nothing then, or when part of it could not be
+    /// priced.
     pub previous_cost: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelReport {
     pub models: Vec<ModelUsage>,
+    /// What all models cost in the period before; None when nothing was recorded then, or when part of it
+    /// could not be priced.
     pub previous_cost: Option<f64>,
+    /// Of the models that have a price.
     pub total_cost: f64,
+    /// Input and output.
     pub total_tokens: u64,
+    /// The colour of each model, by name: see `colours_for`.
+    pub colours: Vec<(String, u32)>,
 }
 
 impl ModelUsage {
+    /// Input and output: what the rest of the screen calls tokens.
+    pub fn tokens(&self) -> u64 {
+        self.input + self.output
+    }
+
+    /// The cost with its caveat: "at least $3.00" when part of it had no price; None without any price.
+    pub fn cost_text(&self) -> Option<String> {
+        self.cost.map(|c| {
+            format!(
+                "{}{}",
+                if self.cost_is_lower_bound {
+                    "at least "
+                } else {
+                    ""
+                },
+                crate::viewmodel::format_cost(c)
+            )
+        })
+    }
+
+    /// How the cost compares with the period before; nothing when part of it had no price, then or now.
+    pub fn comparison_text(&self) -> Option<String> {
+        if self.cost_is_lower_bound {
+            return None;
+        }
+        comparison(self.cost, self.previous_cost)
+    }
+
+    /// The same for a narrow column: "$3.00+".
+    pub fn cost_text_short(&self) -> Option<String> {
+        self.cost.map(|c| {
+            format!(
+                "{}{}",
+                crate::viewmodel::format_cost(c),
+                if self.cost_is_lower_bound { "+" } else { "" }
+            )
+        })
+    }
+
+    /// Everything it was given or wrote, cache included.
     pub fn all_tokens(&self) -> u64 {
         self.input + self.output + self.cache_read + self.cache_write
     }
@@ -79,8 +134,14 @@ impl ModelUsage {
     }
 }
 
-fn all_tokens_of(usage: &TokenUsage) -> u64 {
-    usage.input_tokens + usage.output_tokens + usage.cache_read_tokens + usage.cache_write_tokens
+/// Input and output of an entry.
+fn tokens_of(usage: &TokenUsage) -> u64 {
+    usage.input_tokens + usage.output_tokens
+}
+
+/// An entry of a model without a price says nothing about cost; its tokens are still real.
+fn cost_known(entry: &UsageEntry) -> bool {
+    entry.usage.unpriced_models.is_empty() || entry.usage.estimated_cost_usd > 0.0
 }
 
 impl ModelReport {
@@ -101,9 +162,20 @@ impl ModelReport {
         }
         let (now, before): (Vec<&UsageEntry>, Vec<&UsageEntry>) =
             history.entries.iter().partition(|e| e.day >= first);
-        let mut earlier: BTreeMap<String, f64> = BTreeMap::new();
+        // The cost of the period before counts only when all of it could be priced and something was spent.
+        let earlier_of = |entries: &[&UsageEntry]| -> Option<f64> {
+            if entries.is_empty() || !entries.iter().all(|e| cost_known(e)) {
+                return None;
+            }
+            let total: f64 = entries.iter().map(|e| e.usage.estimated_cost_usd).sum();
+            (total > 0.0).then_some(total)
+        };
+        let mut before_by_model: BTreeMap<String, Vec<&UsageEntry>> = BTreeMap::new();
         for entry in &before {
-            *earlier.entry(label_of(entry)).or_default() += entry.usage.estimated_cost_usd;
+            before_by_model
+                .entry(label_of(entry))
+                .or_default()
+                .push(entry);
         }
         let mut grouped: BTreeMap<String, Vec<&UsageEntry>> = BTreeMap::new();
         for entry in &now {
@@ -116,14 +188,15 @@ impl ModelReport {
                     entries.iter().map(|e| pick(&e.usage)).sum()
                 };
                 // A model without a price has no cost to show; zero would be a lie.
-                let priced = entries.iter().any(|e| {
-                    e.usage.unpriced_models.is_empty() || e.usage.estimated_cost_usd > 0.0
-                });
-                let mut per_agent: BTreeMap<&str, (f64, u64)> = BTreeMap::new();
+                let known = entries.iter().filter(|e| cost_known(e)).count();
+                let priced = known > 0;
+                let mut per_agent: BTreeMap<&str, (Option<f64>, u64)> = BTreeMap::new();
                 for e in &entries {
                     let slot = per_agent.entry(e.session_id.as_str()).or_default();
-                    slot.0 += e.usage.estimated_cost_usd;
-                    slot.1 += all_tokens_of(&e.usage);
+                    if cost_known(e) {
+                        *slot.0.get_or_insert(0.0) += e.usage.estimated_cost_usd;
+                    }
+                    slot.1 += tokens_of(&e.usage);
                 }
                 let mut agents: Vec<AgentShare> = per_agent
                     .into_iter()
@@ -139,7 +212,8 @@ impl ModelReport {
                 // Biggest first; the id keeps equal costs in one order.
                 agents.sort_by(|a, b| {
                     b.cost
-                        .partial_cmp(&a.cost)
+                        .unwrap_or(0.0)
+                        .partial_cmp(&a.cost.unwrap_or(0.0))
                         .unwrap_or(Ordering::Equal)
                         .then_with(|| a.id.cmp(&b.id))
                 });
@@ -147,6 +221,7 @@ impl ModelReport {
                     .iter()
                     .filter_map(|e| sessions.get(e.session_id.as_str()).and_then(|s| s.agent))
                     .collect();
+                let tools_count = tools.len();
                 let tool = (tools.len() == 1)
                     .then(|| tools.into_iter().next())
                     .flatten();
@@ -155,7 +230,14 @@ impl ModelReport {
                     .map(|d| {
                         let of_day = entries.iter().filter(|e| e.day == *d);
                         let (cost, tokens) = of_day.fold((0.0, 0), |(c, t), e| {
-                            (c + e.usage.estimated_cost_usd, t + all_tokens_of(&e.usage))
+                            (
+                                c + if cost_known(e) {
+                                    e.usage.estimated_cost_usd
+                                } else {
+                                    0.0
+                                },
+                                t + tokens_of(&e.usage),
+                            )
                         });
                         ModelDay {
                             day: *d,
@@ -165,9 +247,16 @@ impl ModelReport {
                     })
                     .collect();
                 ModelUsage {
-                    previous_cost: (!before.is_empty())
-                        .then(|| earlier.get(&name).copied().unwrap_or(0.0)),
-                    cost: priced.then(|| entries.iter().map(|e| e.usage.estimated_cost_usd).sum()),
+                    previous_cost: before_by_model.get(&name).and_then(|e| earlier_of(e)),
+                    used_by_both_tools: tools_count > 1,
+                    cost_is_lower_bound: priced && known < entries.len(),
+                    cost: priced.then(|| {
+                        entries
+                            .iter()
+                            .filter(|e| cost_known(e))
+                            .map(|e| e.usage.estimated_cost_usd)
+                            .sum()
+                    }),
                     input: sum(|u| u.input_tokens),
                     output: sum(|u| u.output_tokens),
                     cache_read: sum(|u| u.cache_read_tokens),
@@ -179,21 +268,30 @@ impl ModelReport {
                 }
             })
             .collect();
-        // Most expensive first, then by name.
+        // Most expensive first, then the one with more tokens, then by name.
         models.sort_by(|a, b| {
             b.cost
                 .unwrap_or(0.0)
                 .partial_cmp(&a.cost.unwrap_or(0.0))
                 .unwrap_or(Ordering::Equal)
+                .then_with(|| b.tokens().cmp(&a.tokens()))
                 .then_with(|| a.name.cmp(&b.name))
         });
         ModelReport {
-            previous_cost: (!before.is_empty())
-                .then(|| before.iter().map(|e| e.usage.estimated_cost_usd).sum()),
+            colours: colours_for(models.iter().map(|m| m.name.as_str())),
+            previous_cost: earlier_of(&before),
             total_cost: models.iter().map(|m| m.cost.unwrap_or(0.0)).sum(),
-            total_tokens: models.iter().map(ModelUsage::all_tokens).sum(),
+            total_tokens: models.iter().map(ModelUsage::tokens).sum(),
             models,
         }
+    }
+
+    /// The colour of a model as 0xRRGGBB; None is the grey of "Not available" and of models that got no colour.
+    pub fn colour(&self, name: &str) -> Option<u32> {
+        self.colours
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, c)| *c)
     }
 
     pub fn model(&self, name: Option<&str>) -> Option<&ModelUsage> {
@@ -277,15 +375,15 @@ impl ModelColumn {
     /// Pixels the column needs, the model's name at least.
     pub fn width(self) -> i32 {
         match self {
-            ModelColumn::Model => 130,
-            ModelColumn::PerDay => 84,
+            ModelColumn::Model => 104,
+            ModelColumn::PerDay => 64,
             ModelColumn::Cost => 72,
-            ModelColumn::Share => 64,
-            ModelColumn::NewInput => 92,
-            ModelColumn::FromCache => 100,
-            ModelColumn::ToCache => 88,
-            ModelColumn::Output => 74,
-            ModelColumn::Agents => 72,
+            ModelColumn::Share => 60,
+            ModelColumn::NewInput => 84,
+            ModelColumn::FromCache => 90,
+            ModelColumn::ToCache => 76,
+            ModelColumn::Output => 68,
+            ModelColumn::Agents => 62,
         }
     }
 }
@@ -335,17 +433,37 @@ pub fn percent_text(share: Option<f64>) -> String {
     )
 }
 
-/// One colour per model, the same everywhere, as 0xRRGGBB. The colour follows the model, never its rank.
-/// Checked for contrast and colour blindness in light and dark. None for any other model: it takes the
-/// neutral colour of the graphs.
-pub fn model_colour(name: &str) -> Option<u32> {
-    match name {
-        "Opus 5.5" => Some(0xD96500),
-        "GPT-5 Codex" => Some(0x2F7FE0),
-        "Sonnet 5.5" => Some(0x1F9D8B),
-        "Haiku 5.5" => Some(0xA869D6),
-        _ => None,
+const FAMILY_COLOURS: [(&str, u32); 4] = [
+    ("opus", 0xD96500),
+    ("gpt", 0x2F7FE0),
+    ("sonnet", 0x1F9D8B),
+    ("haiku", 0xA869D6),
+];
+const SPARE_COLOURS: [u32; 2] = [0xC2477F, 0x6B7A1F];
+
+/// One colour per model, the same in the chart, the list and the details, as the Mac app (ModelPalette).
+/// `names` are in the order of the list, the costliest first: that one takes the colour of its family
+/// (Opus orange, GPT blue, Sonnet teal, Haiku purple); a second model of the same family and any other
+/// model take a spare colour while there are any, then none (grey). "Not available" is always grey.
+pub fn colours_for<'a>(names: impl Iterator<Item = &'a str>) -> Vec<(String, u32)> {
+    let mut taken = vec![];
+    let mut families_used = [false; 4];
+    let mut spare = 0;
+    for name in names.filter(|n| *n != NOT_AVAILABLE) {
+        let lower = name.to_lowercase();
+        let family = FAMILY_COLOURS
+            .iter()
+            .position(|(f, _)| lower.contains(f))
+            .filter(|i| !families_used[*i]);
+        if let Some(i) = family {
+            families_used[i] = true;
+            taken.push((name.to_string(), FAMILY_COLOURS[i].1));
+        } else if spare < SPARE_COLOURS.len() {
+            taken.push((name.to_string(), SPARE_COLOURS[spare]));
+            spare += 1;
+        }
     }
+    taken
 }
 
 #[cfg(test)]
@@ -527,12 +645,32 @@ mod tests {
     }
 
     #[test]
-    fn a_colour_follows_the_model_and_other_models_have_none() {
-        assert_eq!(model_colour("Opus 5.5"), Some(0xD96500));
-        assert_eq!(model_colour("GPT-5 Codex"), Some(0x2F7FE0));
-        assert_eq!(model_colour("Sonnet 5.5"), Some(0x1F9D8B));
-        assert_eq!(model_colour("Haiku 5.5"), Some(0xA869D6));
-        assert_eq!(model_colour("Mistral Large"), None);
+    fn the_costliest_model_of_a_family_takes_its_colour_the_next_ones_take_spares_then_grey() {
+        let names = [
+            "Opus 5.5",
+            "Opus 4.1",
+            "GPT-5 Codex",
+            "Not available",
+            "Sonnet 5.5",
+            "Haiku 5.5",
+            "Mistral Large",
+            "Gemini",
+        ];
+        let colours = colours_for(names.into_iter());
+        let of = |n: &str| colours.iter().find(|(m, _)| m == n).map(|(_, c)| *c);
+        assert_eq!(of("Opus 5.5"), Some(0xD96500));
+        assert_eq!(of("Opus 4.1"), Some(0xC2477F));
+        assert_eq!(of("GPT-5 Codex"), Some(0x2F7FE0));
+        assert_eq!(of("Not available"), None);
+        assert_eq!(of("Sonnet 5.5"), Some(0x1F9D8B));
+        assert_eq!(of("Haiku 5.5"), Some(0xA869D6));
+        assert_eq!(of("Mistral Large"), Some(0x6B7A1F));
+        assert_eq!(of("Gemini"), None, "no spare colour is left");
+    }
+
+    #[test]
+    fn every_column_of_the_list_fits_the_models_card_of_a_normal_window() {
+        assert_eq!(model_columns_for_width(690).len(), 9);
     }
 
     #[test]
@@ -577,5 +715,132 @@ mod tests {
         );
         assert_eq!(comparison(Some(10.0), Some(0.0)), None);
         assert_eq!(comparison(Some(10.0), None), None);
+    }
+
+    fn dated_entry(
+        day: &str,
+        id: &str,
+        model: &str,
+        (input, read): (u64, u64),
+        cost: f64,
+        unpriced: bool,
+    ) -> UsageEntry {
+        UsageEntry {
+            day: day.parse().unwrap(),
+            session_id: id.into(),
+            model: Some(model.into()),
+            usage: TokenUsage {
+                input_tokens: input,
+                output_tokens: 7,
+                cache_read_tokens: read,
+                estimated_cost_usd: cost,
+                unpriced_models: if unpriced { vec![model.into()] } else { vec![] },
+                ..Default::default()
+            },
+        }
+    }
+
+    fn history_from(entries: Vec<UsageEntry>) -> UsageHistory {
+        let mut h = mockup_usage_history(today(), 14);
+        h.sessions.clear();
+        h.entries = entries;
+        h
+    }
+
+    #[test]
+    fn a_model_with_priced_and_unpriced_versions_is_a_lower_bound_and_is_not_compared() {
+        let h = history_from(vec![
+            dated_entry("2026-12-22", "a", "claude-opus-5-5", (10, 0), 3.0, false),
+            dated_entry(
+                "2026-12-22",
+                "b",
+                "claude-opus-5-5-20260101",
+                (10, 0),
+                0.0,
+                true,
+            ),
+            dated_entry("2026-12-14", "a", "claude-opus-5-5", (10, 0), 1.0, false),
+        ]);
+        let r = ModelReport::new(&h, 7);
+        let m = &r.models[0];
+        assert_eq!(m.cost, Some(3.0));
+        assert!(m.cost_is_lower_bound);
+        assert_eq!(m.cost_text().as_deref(), Some("at least $3.00"));
+        assert_eq!(m.cost_text_short().as_deref(), Some("$3.00+"));
+        assert_eq!(m.previous_cost, Some(1.0));
+        assert_eq!(m.comparison_text(), None);
+        // The agent that ran only the unpriced version has no cost, not $0.00.
+        let b = m.agents.iter().find(|a| a.id == "b").unwrap();
+        assert_eq!(b.cost, None);
+        assert_eq!(
+            m.agents.iter().find(|a| a.id == "a").unwrap().cost,
+            Some(3.0)
+        );
+    }
+
+    #[test]
+    fn a_period_before_that_was_partly_unpriced_gives_no_comparison() {
+        let h = history_from(vec![
+            dated_entry("2026-12-22", "a", "claude-opus-5-5", (10, 0), 3.0, false),
+            dated_entry("2026-12-14", "a", "claude-opus-5-5", (10, 0), 1.0, false),
+            dated_entry(
+                "2026-12-14",
+                "b",
+                "claude-opus-5-5-20260101",
+                (10, 0),
+                0.0,
+                true,
+            ),
+        ]);
+        let r = ModelReport::new(&h, 7);
+        assert_eq!(r.models[0].previous_cost, None);
+        assert_eq!(r.previous_cost, None);
+        assert_eq!(r.models[0].comparison_text(), None);
+    }
+
+    #[test]
+    fn tokens_are_input_and_output_in_every_view_and_the_cache_only_in_what_they_were() {
+        let h = history_from(vec![dated_entry(
+            "2026-12-22",
+            "a",
+            "claude-opus-5-5",
+            (1_000_000, 49_000_000),
+            3.0,
+            false,
+        )]);
+        let r = ModelReport::new(&h, 7);
+        let u = UsageReport::new(&last_days(&h, 7));
+        let m = &r.models[0];
+        assert_eq!(m.tokens(), 1_000_007);
+        assert_eq!(r.total_tokens, 1_000_007);
+        assert_eq!(u.totals.tokens, Some(r.total_tokens));
+        assert_eq!(m.days.last().unwrap().tokens, 1_000_007);
+        assert_eq!(m.agents[0].tokens, 1_000_007);
+        assert_eq!(m.all_tokens(), 50_000_007);
+    }
+
+    #[test]
+    fn a_model_used_by_agents_that_are_gone_is_not_called_both_tools() {
+        let h = history_from(vec![
+            dated_entry(
+                "2026-12-22",
+                "gone-1",
+                "claude-opus-5-5",
+                (10, 0),
+                3.0,
+                false,
+            ),
+            dated_entry(
+                "2026-12-22",
+                "gone-2",
+                "claude-opus-5-5",
+                (10, 0),
+                1.0,
+                false,
+            ),
+        ]);
+        let m = &ModelReport::new(&h, 7).models[0];
+        assert_eq!(m.tool, None);
+        assert!(!m.used_by_both_tools);
     }
 }

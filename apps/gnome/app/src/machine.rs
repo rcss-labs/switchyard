@@ -1243,6 +1243,33 @@ impl MachineView {
         }
     }
 
+    /// For tests: the chosen container, and the containers listed, in order.
+    #[cfg(test)]
+    pub(crate) fn containers_for_test(&self) -> (Option<String>, Vec<String>) {
+        (
+            self.selected_container.borrow().clone(),
+            self.containers.ids.borrow().clone(),
+        )
+    }
+
+    /// For tests: the row of the list that is selected, as the container it shows.
+    #[cfg(test)]
+    pub(crate) fn selected_row_for_test(&self) -> Option<String> {
+        let row = self.containers.list.selected_row()?;
+        self.containers
+            .ids
+            .borrow()
+            .get(row.index().max(0) as usize)
+            .cloned()
+    }
+
+    /// For tests: what a click on the filter does.
+    #[cfg(test)]
+    pub(crate) fn set_filter_for_test(self: &Rc<Self>, filter: Filter) {
+        self.containers.filter.set(filter);
+        self.draw_all();
+    }
+
     /// For `--screen`: the container that is chosen when the first answer arrives.
     pub fn preselect_container(&self, id: &str) {
         *self.selected_container.borrow_mut() = Some(id.to_string());

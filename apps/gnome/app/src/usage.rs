@@ -216,6 +216,7 @@ impl Table {
 #[derive(Clone)]
 struct ModelRow {
     model: ModelUsage,
+    colour: Option<u32>,
     total_cost: f64,
     /// The highest day of any model, so the small lines share one scale.
     top: f64,
@@ -240,10 +241,10 @@ fn model_cell_text(column: ModelColumn, row: &ModelRow) -> String {
     let model = &row.model;
     match column {
         ModelColumn::Model | ModelColumn::PerDay => model.name.clone(),
-        ModelColumn::Cost => model.cost.map_or_else(
-            || NOT_AVAILABLE.to_string(),
-            app_core::viewmodel::format_cost,
-        ),
+        // "$3.00+" when part of the cost had no price.
+        ModelColumn::Cost => model
+            .cost_text_short()
+            .unwrap_or_else(|| NOT_AVAILABLE.to_string()),
         ModelColumn::Share => model.cost.map_or_else(
             || NOT_AVAILABLE.to_string(),
             |c| {
@@ -329,7 +330,7 @@ impl ModelTable {
                                     .map(|d| row.model.day_value(d, row.metric))
                                     .collect(),
                                 row.top,
-                                model_colour(&row.model.name),
+                                row.colour,
                                 &format!("{} per day", row.model.name),
                             );
                         }
@@ -337,7 +338,7 @@ impl ModelTable {
                     ModelColumn::Model => {
                         if let Some(line) = child.downcast_ref::<gtk::Box>() {
                             if let Some(dot) = line.first_child().and_downcast::<gtk::Box>() {
-                                set_model_swatch(&dot, model_colour(&row.model.name));
+                                set_model_swatch(&dot, row.colour);
                             }
                             if let Some(name) = line.last_child().and_downcast::<gtk::Label>() {
                                 name.set_text(&row.model.name);
@@ -1057,7 +1058,7 @@ impl UsageView {
                 .iter()
                 .map(|m| {
                     (
-                        Fill::Model(model_colour(&m.name)),
+                        Fill::Model(shown.models.colour(&m.name)),
                         m.days.iter().map(|d| m.day_value(d, metric)).collect(),
                     )
                 })
@@ -1108,6 +1109,7 @@ impl UsageView {
             .iter()
             .map(|model| {
                 glib::BoxedAnyObject::new(ModelRow {
+                    colour: models.colour(&model.name),
                     model: model.clone(),
                     total_cost: models.total_cost,
                     top,
@@ -1151,15 +1153,17 @@ impl UsageView {
         detail.root.set_visible(true);
         let metric = self.metric.get();
         let days = shown.usage.days.len().max(1);
-        let colour = model_colour(&model.name);
+        let colour = shown.models.colour(&model.name);
         detail.title.set_text(&model.name);
+        // Both tools only when both really used it; agents that are gone say nothing about their tool.
         detail.tool.set_text(match model.tool {
             Some(tool) => app_core::viewmodel::agent_kind_label(tool),
-            None => "Both tools",
+            None if model.used_by_both_tools => "Both tools",
+            None => "",
         });
         // Its share of the cost against its share of the tokens, and against the days before.
         let tokens_share = if shown.models.total_tokens > 0 {
-            model.all_tokens() as f64 / shown.models.total_tokens as f64
+            model.tokens() as f64 / shown.models.total_tokens as f64
         } else {
             0.0
         };
@@ -1174,11 +1178,13 @@ impl UsageView {
                 percent_text(Some(tokens_share))
             ),
             None => format!(
-                "{} of the tokens. No price is known for it.",
+                "{} of the tokens. No price is known for it, so its cost is not counted.",
                 percent_text(Some(tokens_share))
             ),
         };
-        if let Some(c) = comparison(model.cost, model.previous_cost) {
+        if model.cost_is_lower_bound {
+            summary.push_str(" Part of it has no price, so the cost is at least this.");
+        } else if let Some(c) = comparison(model.cost, model.previous_cost) {
             summary.push_str(&format!(
                 " It cost {}.",
                 c.replace("before", &format!("the {days} days before"))
@@ -1281,7 +1287,7 @@ impl UsageView {
             .set_text(&format!("Agents that used {}", model.name));
         clear_box(&detail.agents);
         let value_of = |a: &AgentShare| match metric {
-            Metric::Cost => a.cost,
+            Metric::Cost => a.cost.unwrap_or(0.0),
             Metric::Tokens => a.tokens as f64,
         };
         let top = model.agents.first().map_or(0.0, value_of);
@@ -1293,7 +1299,12 @@ impl UsageView {
             name.set_ellipsize(gtk::pango::EllipsizeMode::End);
             name.set_tooltip_text(Some(&agent.name));
             line.append(&name);
-            let value = gtk::Label::new(Some(&format_value(metric, value_of(agent))));
+            // An agent whose model has no price shows a dash for its cost, never $0.00.
+            let value_text = match (metric, agent.cost) {
+                (Metric::Cost, None) => "–".to_string(),
+                _ => format_value(metric, value_of(agent)),
+            };
+            let value = gtk::Label::new(Some(&value_text));
             value.add_css_class("numeric");
             line.append(&value);
             row.append(&line);
@@ -1362,7 +1373,7 @@ impl UsageView {
                     None => model_total_text(model, metric),
                 };
                 let item = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-                item.append(&swatch(model_css(model_colour(&model.name))));
+                item.append(&swatch(model_css(shown.models.colour(&model.name))));
                 let label = gtk::Label::new(Some(&format!("{} {text}", model.name)));
                 label.add_css_class("numeric");
                 item.append(&label);
@@ -1437,7 +1448,7 @@ impl UsageView {
             bar.add_css_class("sy-share");
             bar.add_css_class(if grouping == Grouping::Model {
                 // A model keeps its colour wherever it is shown.
-                model_css(model_colour(&share.label))
+                model_css(shown.models.colour(&share.label))
             } else {
                 match share.tool {
                     Some(AgentKind::Claude) => "sy-claude",
@@ -1483,8 +1494,10 @@ impl UsageView {
 /// What a model used in the whole period, for its legend: the cost, or all its tokens.
 fn model_total_text(model: &ModelUsage, metric: Metric) -> String {
     match metric {
-        Metric::Cost => format_figure(Metric::Cost, model.cost),
-        Metric::Tokens => app_core::viewmodel::format_tokens(model.all_tokens()),
+        Metric::Cost => model
+            .cost_text()
+            .unwrap_or_else(|| NOT_AVAILABLE.to_string()),
+        Metric::Tokens => app_core::viewmodel::format_tokens(model.tokens()),
     }
 }
 
