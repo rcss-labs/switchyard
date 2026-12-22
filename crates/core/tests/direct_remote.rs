@@ -265,12 +265,12 @@ async fn an_older_runner_is_shown_as_needing_an_update() {
 }
 
 /// The same table as for local agents (`every_agent_comes_back_after_...` in direct.rs).
-async fn all_come_back_after(cause: &str) {
+async fn all_come_back_after(cause: &str, everything: &[&'static str]) {
     let (mut rig, host) = remote().await;
     let conversations = host.home.join(".claude/projects/fake");
     std::fs::create_dir_all(&conversations).unwrap();
     let mut agents = Vec::new();
-    for doing in DOING {
+    for &doing in everything {
         let mut ask = created_for(doing);
         ask["host"] = json!("box");
         let id = id_of(&rig.scratch(ask).await);
@@ -281,16 +281,17 @@ async fn all_come_back_after(cause: &str) {
         }
         agents.push((doing, run));
     }
-    let stopping = (cause == "app_quit").then(|| {
+    let stopping = ["app_quit", "update"].contains(&cause).then(|| {
         let socket = rig.cfg.socket_path.clone();
+        let reason = cause.to_string();
         tokio::spawn(async move {
             let mut app = Client::connect(&socket).await;
-            ok(&mut app, "runs.stop_all", json!({"reason": "app_quit"})).await
+            ok(&mut app, "runs.stop_all", json!({"reason": reason})).await
         })
     });
     for (_, run) in &mut agents {
         let reported = match cause {
-            "app_quit" => {
+            "app_quit" | "update" => {
                 assert!(told_to_stop(&mut run.here, Duration::from_secs(10)).await);
                 "stopped"
             }
@@ -350,15 +351,92 @@ async fn all_come_back_after(cause: &str) {
 
 #[tokio::test]
 async fn every_remote_agent_comes_back_after_the_app_quit() {
-    all_come_back_after("app_quit").await;
+    all_come_back_after("app_quit", &DOING).await;
 }
 
 #[tokio::test]
 async fn every_remote_agent_comes_back_after_its_terminal_closed() {
-    all_come_back_after("terminal_closed").await;
+    all_come_back_after("terminal_closed", &DOING).await;
 }
 
 #[tokio::test]
 async fn every_remote_agent_comes_back_after_the_connection_was_lost() {
-    all_come_back_after("connection").await;
+    all_come_back_after("connection", &DOING).await;
+}
+
+#[tokio::test]
+async fn an_idle_remote_agent_comes_back_after_an_update() {
+    all_come_back_after("update", &["idle"]).await;
+}
+
+/// This computer restarts: Core, the app and ssh are gone, the other computer runs on.
+#[tokio::test]
+async fn an_idle_remote_agent_comes_back_after_a_reboot() {
+    let (mut rig, host) = remote().await;
+    let run = idle_agent(&mut rig, &host).await;
+    let id = run.id.clone();
+    rig.stop_core().await;
+    drop(run);
+    rig.start_core().await;
+    rig.wait_host("box", "connected").await;
+    let s = rig
+        .wait_for(&id, "over", |s| s.get("interruption").is_some())
+        .await;
+    // Either Core gives the run up, or the host reports first that its terminal closed.
+    let cause = s["interruption"]["cause"].as_str().unwrap().to_string();
+    assert!(
+        ["unknown", "terminal_closed"].contains(&cause.as_str()),
+        "{s}"
+    );
+    rig.check_cut_off(&id, "idle", &cause, false).await;
+
+    let mut app = Client::connect(&rig.cfg.socket_path).await;
+    ok(&mut app, "events.subscribe", Value::Null).await;
+    ok(
+        &mut app,
+        "terminals.register",
+        json!({"client_id": "after"}),
+    )
+    .await;
+    loop {
+        let line = tokio::time::timeout(Duration::from_secs(60), app.recv_forever()).await;
+        let line = line.expect("it is offered again").unwrap();
+        if line["params"]["type"] == "terminal_wanted" {
+            break;
+        }
+    }
+    let run = started(&rig, &host, &id).await;
+    rig.event(&id, "SessionStart", json!({})).await;
+    rig.check_cut_off(&id, "idle", &cause, true).await;
+    assert!(run.launch["argv"].to_string().contains("--resume"));
+}
+
+#[tokio::test]
+async fn a_core_crash_changes_nothing_for_an_idle_remote_agent() {
+    let (mut rig, host) = remote().await;
+    let mut run = idle_agent(&mut rig, &host).await;
+    let was = rig.session(&run.id).await;
+    rig.stop_core().await;
+    rig.start_core().await;
+    let mut here = Client::connect(&rig.cfg.socket_path).await;
+    let adopt = json!({"session_id": run.id, "run_id": run.run_id, "generation": run.generation,
+        "pid": run.cli.id(), "pgid": run.cli.id(),
+        "process_start_time": common::direct::start_time(run.cli.id())});
+    ok(&mut here, "runs.adopt", adopt).await;
+    rig.wait_host("box", "connected").await;
+    // Longer than the time in which a run can be adopted.
+    assert!(!told_to_stop(&mut run.there, Duration::from_millis(1500)).await);
+    let now = rig.session(&run.id).await;
+    for field in ["state", "waiting_reason", "terminal", "interruption"] {
+        assert_eq!(now[field], was[field], "{field}: {now}");
+    }
+}
+
+async fn idle_agent(rig: &mut Rig, host: &RemoteHost) -> Running {
+    let run = running(rig, host).await;
+    rig.make_it(&run.id, "idle").await;
+    let conversations = host.home.join(".claude/projects/fake");
+    std::fs::create_dir_all(&conversations).unwrap();
+    std::fs::write(conversations.join(format!("{}.jsonl", run.id)), "{}\n").unwrap();
+    run
 }
