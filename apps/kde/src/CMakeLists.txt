@@ -100,6 +100,7 @@ qt_add_qml_module(switchyard_ui
         qml/StateChip.qml
         qml/SyDialog.qml
         qml/TerminalTab.qml
+        qml/UpdateBanner.qml
 )
 target_link_libraries(switchyard_ui PUBLIC Qt6::Quick Qt6::QuickControls2)
 

@@ -4,6 +4,7 @@
 #include <QMainWindow>
 #include <QQuickWidget>
 #include <QTimer>
+#include <functional>
 
 #include "adminauth.h"
 #include "appcontroller.h"
@@ -28,6 +29,13 @@ public:
     bool canAnswerFromNotification(const QString &approvalId) const;
     int shownNotifications() const { return m_shownNotifications; }
     void showAgent(const QString &id, const QString &tab);
+    /// Brings the window back from the tray and in front: what activating a notification or the tray entry does.
+    void showMainWindow();
+    /// Starts `exe` as a separate process; false when that failed. Replaced in tests.
+    using Launcher = std::function<bool(const QString &exe, const QStringList &arguments)>;
+    void setLauncher(Launcher launcher) { m_launcher = std::move(launcher); }
+    /// Saves the view, starts the installed executable again and quits. Does not quit when the start fails.
+    void relaunch(const QString &version);
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -51,5 +59,7 @@ private:
     bool m_slotVisible = false;
     int m_shownNotifications = 0;
     bool m_quitting = false;
+    Launcher m_launcher;
+    QStringList m_arguments; // the command line this run started with, passed on to the new one
     QTimer m_geometryTimer;
 };

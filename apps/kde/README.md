@@ -89,6 +89,32 @@ carries Allow or Deny for such a request, only Open. Approving a warned request 
 session: the terminal view then attaches to the new session by itself (a terminal that ends for any other reason still
 offers Reattach).
 
+## Updates
+
+Core finds and installs new versions (docs/api.md "Updates"); the app only shows them. A quiet banner at the top of the
+window says "Switchyard X is available" with Update Now, What's New (the notes go through the same safe Markdown path as
+other third-party text), Open Release Page (https only) and Later (hides it until the app restarts or a newer version
+appears). Settings > General has the version, when Core last looked, Check Now and the automatic-check setting
+(`check_for_updates`, saved with the other admin settings). A tray entry offers the same. A Core without `updates.*`
+shows none of this and no error.
+
+While updating the banner shows the download percent, then "Installing... Your system asks for your password." with the
+actions off. A failure shows Core's plain error and Try Again. A `blocker` replaces Update Now with its text and the
+release page. If the connection drops while installing, the window says "Switchyard is restarting..." for about 90 s
+before the normal disconnected page.
+
+After reconnecting the app compares its own compiled-in version with Core's `current_version` (numeric, QVersionNumber).
+Core newer and Update Now was pressed in this run: the app starts the installed executable and quits, once per version
+(the version is stored in the view state file, so a failed update cannot make it restart in a loop). Core newer
+otherwise: "Switchyard was updated to X" with Restart Switchyard. The executable path is read at startup, because on Linux
+the replaced file shows as "... (deleted)" afterwards. The app has no single-instance lock, so the new process simply
+starts beside the old one, which quits right after. The decisions live in `AppController`; try the flow by hand with
+`SY_FAKE_UPDATE=0.2.0 switchyard-fake-core <socket>`.
+
+The app version comes from `[workspace.package]` in the root `Cargo.toml` when CMake can see it (it must be in the build
+context, as in `Dockerfile.build` and `packaging/linux/Dockerfile.deb`); a copy of `apps/kde` alone falls back to the
+literal in `CMakeLists.txt` and warns.
+
 ## Build and test (container only; the Mac has no Qt)
 
 ```sh

@@ -212,6 +212,65 @@ private slots:
         QVERIFY(future); // still listed; falls back to a default kind instead of dropping the row
     }
 
+    void anUpdateStatusReadsEveryFieldAndSurvivesMissingOnes()
+    {
+        const auto full = UpdateStatus::fromJson(obj(R"({"current_version":"0.1.0","phase":"downloading","progress":42,
+            "available":{"version":"0.2.0","notes":"- faster","url":"https:\/\/github.com\/o\/r\/releases\/tag\/v0.2.0","published_at":"2026-05-01T10:00:00Z","size":1048576},
+            "error":"x","blocker":"b","last_checked":"2026-05-02T10:00:00Z"})"));
+        QCOMPARE(full.currentVersion, QString("0.1.0"));
+        QCOMPARE(full.phase, UpdatePhase::Downloading);
+        QCOMPARE(full.progress, 42);
+        QVERIFY(full.available);
+        QCOMPARE(full.available->version, QString("0.2.0"));
+        QCOMPARE(full.available->size, quint64(1048576));
+        QCOMPARE(full.error, QString("x"));
+        QCOMPARE(full.blocker, QString("b"));
+        QVERIFY(full.lastChecked.isValid());
+        const auto bare = UpdateStatus::fromJson(obj(R"({"current_version":"0.1.0"})"));
+        QCOMPARE(bare.phase, UpdatePhase::Idle);
+        QVERIFY(!bare.available && bare.error.isEmpty() && bare.blocker.isEmpty() && bare.progress < 0 && !bare.lastChecked.isValid());
+        const auto nulls = UpdateStatus::fromJson(obj(R"({"phase":null,"available":null,"progress":null,"error":null,"blocker":null,"last_checked":null})"));
+        QVERIFY(!nulls.available && nulls.error.isEmpty() && nulls.phase == UpdatePhase::Idle);
+        const auto thin = UpdateStatus::fromJson(obj(R"({"available":{"version":"0.2.0"}})"));
+        QVERIFY(thin.available && thin.available->notes.isEmpty() && thin.available->url.isEmpty());
+        const auto noVersion = UpdateStatus::fromJson(obj(R"({"available":{"notes":"x"}})"));
+        QVERIFY(!noVersion.available); // nothing to install without a version
+    }
+
+    void anUnknownUpdatePhaseCountsAsIdle()
+    {
+        QCOMPARE(UpdateStatus::fromJson(obj(R"({"phase":"verifying"})")).phase, UpdatePhase::Idle);
+        QCOMPARE(UpdateStatus::fromJson(obj(R"({"phase":"installing"})")).phase, UpdatePhase::Installing);
+    }
+
+    void updateEventsAndNoticesAreRead()
+    {
+        const auto changed = Event::fromJson(obj(R"({"type":"update_changed","data":{"current_version":"0.1.0","phase":"installing"}})"));
+        QVERIFY(changed && changed->type == Event::Type::UpdateChanged);
+        QCOMPARE(changed->update.phase, UpdatePhase::Installing);
+        const auto notice = Event::fromJson(obj(R"({"type":"notice","data":{"kind":"update_available","title":"T","body":"B","session_id":null}})"));
+        QCOMPARE(notice->noticeKind, NoticeKind::UpdateAvailable);
+    }
+
+    void aNoticeOfAnUnknownKindIsIgnoredNotShownAsSomethingElse()
+    {
+        QVERIFY(!Event::fromJson(obj(R"({"type":"notice","data":{"kind":"from_the_future","title":"T","body":"B"}})")));
+    }
+
+    void theUpdateCheckSettingRoundTripsAndDefaultsOn()
+    {
+        QVERIFY(Settings::fromJson(obj(R"({})")).checkForUpdates);
+        const auto off = Settings::fromJson(obj(R"({"check_for_updates":false})"));
+        QVERIFY(!off.checkForUpdates);
+        QCOMPARE(off.toJson().value("check_for_updates").toBool(true), false);
+        QVERIFY(Settings::fromJson(off.toJson()).checkForUpdates == false);
+    }
+
+    void updateMethodsAreNotAdminMethods()
+    {
+        for (const char *m : {"updates.status", "updates.check", "updates.install"}) QVERIFY2(!isAdminMethod(m), m);
+    }
+
     void adminMethodsMatchTheApiTable()
     {
         for (const char *m : {"policies.save", "policies.delete", "settings.save", "credentials.save",

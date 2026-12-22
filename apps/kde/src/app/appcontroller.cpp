@@ -1,6 +1,9 @@
 #include "appcontroller.h"
 
+#include <QCoreApplication>
 #include <QDesktopServices>
+#include <QLocale>
+#include <QVersionNumber>
 #include <QUrl>
 
 #include "client/markdown.h"
@@ -31,8 +34,20 @@ AppController::AppController(QObject *parent) : QObject(parent)
     m_approvalsFiltered.setSourceModel(&m_approvals);
     m_approvalsFiltered.setFilters({{"sessionId", QString()}});
 
+    m_appVersion = QCoreApplication::applicationVersion();
+    m_executablePath = installedExecutablePath(QCoreApplication::applicationFilePath());
+    m_restartingTimer.setSingleShot(true);
+    connect(&m_restartingTimer, &QTimer::timeout, this, [this] { setRestarting(false); });
     connect(&m_client, &CoreClient::stateChanged, this, [this] {
+        if (m_client.state() == CoreClient::State::Connected) {
+            setRestarting(false);
+        } else if (m_installingWhileConnected && !m_restarting) {
+            // The installer replaces Core, so the drop is expected: for a while it is a restart, not an outage.
+            m_installingWhileConnected = false;
+            setRestarting(true);
+        }
         Q_EMIT connectionStateChanged();
+        Q_EMIT updateChanged(); // the banner is only for a connected Core
         if (m_client.state() == CoreClient::State::Disconnected) { m_adminToken.clear(); Q_EMIT adminChanged(); }
     });
     connect(&m_client, &CoreClient::ready, this, &AppController::onReady);
@@ -81,6 +96,7 @@ void AppController::load(const char *method, const QString &area, QJsonObject pa
 
 void AppController::onReady()
 {
+    m_reconnectedAfterInstall = m_installRequested && m_sawInstalling;
     refreshAll();
 }
 
@@ -126,6 +142,7 @@ void AppController::refreshAll()
     });
     refreshConnectors();
     refreshExtensions();
+    refreshUpdate();
     load(method::SettingsGet, "settings", {}, [this](const QJsonValue &v) {
         m_settings = Settings::fromJson(v.toObject());
         Q_EMIT settingsChanged();
@@ -227,6 +244,9 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::ExtensionsChanged:
         refreshExtensions();
+        break;
+    case Event::Type::UpdateChanged:
+        applyUpdate(event.update);
         break;
     case Event::Type::HostChanged:
         m_hosts.upsert(event.host);
@@ -363,6 +383,10 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
         });
     } else if (method == QLatin1String(method::ConnectorsSetToken)) {
         refreshConnectors();
+    } else if (method == QLatin1String(method::UpdatesStatus) || method == QLatin1String(method::UpdatesCheck)
+               || method == QLatin1String(method::UpdatesInstall)) {
+        if (method == QLatin1String(method::UpdatesInstall)) m_installRequested = true;
+        applyUpdate(UpdateStatus::fromJson(result.toObject()));
     } else if (method == QLatin1String(method::ReposSave)) {
         if (const auto r = RepoConfig::fromJson(result.toObject())) { m_repos.insert(r->path, *r); Q_EMIT configChanged(); }
     }
@@ -761,4 +785,180 @@ void AppController::startCore()
         finish(output.isEmpty() ? QStringLiteral("Starting Switchyard Core failed (exit code %1)").arg(code) : output);
     });
     proc->start(m_coreStartCommand.first(), m_coreStartCommand.mid(1));
+}
+
+// ---- updates ------------------------------------------------------------------------------------------
+
+QString AppController::installedExecutablePath(const QString &path)
+{
+    static const QString deleted = QStringLiteral(" (deleted)");
+    return path.endsWith(deleted) ? path.chopped(deleted.size()) : path;
+}
+
+void AppController::setAppVersion(const QString &version)
+{
+    m_appVersion = version;
+    evaluateVersions();
+    Q_EMIT updateChanged();
+}
+
+void AppController::refreshUpdate()
+{
+    m_client.call(QLatin1String(method::UpdatesStatus), {}, this, [this](const RpcResult &r) {
+        if (!r.ok) {
+            // An older Core has no updates.*: show nothing, and no error.
+            if (r.errorCode == error_code::MethodNotFound) {
+                m_updateSupported = false;
+                Q_EMIT updateChanged();
+            } else {
+                setLoadError(QStringLiteral("updates"), r.errorMessage);
+            }
+            return;
+        }
+        setLoadError(QStringLiteral("updates"), {});
+        applyUpdate(UpdateStatus::fromJson(r.result.toObject()));
+    });
+}
+
+void AppController::applyUpdate(const UpdateStatus &status)
+{
+    m_update = status;
+    m_updateSupported = true;
+    m_updateLocalError.clear();
+    if (status.phase == UpdatePhase::Installing) {
+        m_sawInstalling = true;
+        m_installingWhileConnected = m_client.state() == CoreClient::State::Connected;
+    } else {
+        m_installingWhileConnected = false;
+    }
+    // A failed install ends the request; "Try Again" makes a new one.
+    if (m_installRequested && status.phase == UpdatePhase::Idle && !status.error.isEmpty()) m_installRequested = false;
+    evaluateVersions();
+    Q_EMIT updateChanged();
+}
+
+namespace {
+QVersionNumber versionOf(QString text)
+{
+    if (text.startsWith(QLatin1Char('v'))) text.remove(0, 1);
+    return QVersionNumber::fromString(text);
+}
+} // namespace
+
+void AppController::evaluateVersions()
+{
+    const QVersionNumber core = versionOf(m_update.currentVersion), app = versionOf(m_appVersion);
+    const bool coreNewer = m_updateSupported && !core.isNull() && !app.isNull() && core > app;
+    const bool afterInstall = std::exchange(m_reconnectedAfterInstall, false);
+    if (!coreNewer) {
+        m_updatedTo.clear();
+        // Core came back as the same version: the installer did not run to the end.
+        if (afterInstall && m_installRequested && m_update.phase == UpdatePhase::Idle) {
+            m_installRequested = false;
+            m_sawInstalling = false;
+            if (m_update.error.isEmpty()) m_updateLocalError = QStringLiteral("The update was not installed.");
+        }
+        return;
+    }
+    const QString version = m_update.currentVersion;
+    if (m_installRequested && !m_relaunching && relaunchedFor() != version) {
+        m_updatedTo.clear();
+        requestRelaunch(version); // the owner pressed Update Now: finish the job by starting the new app
+        return;
+    }
+    if (!m_relaunching) m_updatedTo = version;
+}
+
+void AppController::requestRelaunch(const QString &version)
+{
+    m_relaunching = true;
+    if (m_view) m_view->setRelaunchedFor(version);
+    m_relaunchedForMemory = version;
+    Q_EMIT relaunchRequested(version);
+}
+
+QString AppController::relaunchedFor() const { return m_view ? m_view->relaunchedFor() : m_relaunchedForMemory; }
+
+void AppController::relaunchFailed()
+{
+    m_relaunching = false;
+    m_installRequested = false;
+    evaluateVersions();
+    Q_EMIT updateChanged();
+}
+
+void AppController::restartSwitchyard()
+{
+    if (m_updatedTo.isEmpty() || m_relaunching) return;
+    requestRelaunch(m_updatedTo);
+    Q_EMIT updateChanged();
+}
+
+void AppController::setRestarting(bool on)
+{
+    if (!on) m_restartingTimer.stop();
+    else m_restartingTimer.start(m_restartingGraceMs);
+    if (m_restarting == on) return;
+    m_restarting = on;
+    Q_EMIT updateChanged();
+}
+
+bool AppController::updateBannerVisible() const
+{
+    if (!m_updateSupported || !m_update.available || m_client.state() != CoreClient::State::Connected) return false;
+    const bool working = m_installRequested || m_update.phase == UpdatePhase::Downloading || m_update.phase == UpdatePhase::Installing;
+    return working || m_dismissedVersion != m_update.available->version;
+}
+
+void AppController::dismissUpdate()
+{
+    if (!m_update.available) return;
+    m_dismissedVersion = m_update.available->version;
+    Q_EMIT updateChanged();
+}
+
+QVariantMap AppController::updateInfo() const
+{
+    const bool has = m_updateSupported && m_update.available.has_value();
+    const bool idle = m_update.phase == UpdatePhase::Idle || m_update.phase == UpdatePhase::Checking;
+    const QString url = has ? m_update.available->url : QString();
+    // Release notes and links come from a web page: only an https page is offered as a link.
+    const bool https = QUrl(url).scheme().toLower() == QLatin1String("https");
+    QVariantMap m{
+        {"supported", m_updateSupported}, {"available", has}, {"currentVersion", m_update.currentVersion},
+        {"phase", toWire(m_update.phase)}, {"progress", m_update.progress},
+        {"error", m_updateLocalError.isEmpty() ? m_update.error : m_updateLocalError},
+        {"blocker", m_update.blocker}, {"lastChecked", formatTime(m_update.lastChecked)},
+        {"busy", m_update.phase == UpdatePhase::Downloading || m_update.phase == UpdatePhase::Installing},
+        {"checking", m_update.phase == UpdatePhase::Checking},
+        {"canInstall", has && idle && m_update.blocker.isEmpty()},
+        {"version", has ? m_update.available->version : QString()},
+        {"notes", has ? m_update.available->notes : QString()},
+        {"releaseUrl", https ? url : QString()},
+        {"sizeText", has && m_update.available->size > 0 ? QLocale().formattedDataSize(qint64(m_update.available->size)) : QString()}};
+    return m;
+}
+
+void AppController::installUpdate()
+{
+    if (!updateInfo().value("canInstall").toBool()) return;
+    const QString version = m_update.available->version;
+    m_updateLocalError.clear();
+    callRpc(method::UpdatesInstall, {{"version", version}}, [this](const RpcResult &r) {
+        if (r.ok) return;
+        // Not on offer any more, or already running: show what Core has now instead of a stale offer.
+        m_installRequested = false;
+        m_updateLocalError = r.errorMessage;
+        Q_EMIT updateChanged();
+        if (r.errorCode == error_code::Conflict) refreshUpdate();
+    });
+}
+
+void AppController::checkForUpdates()
+{
+    callRpc(method::UpdatesCheck, {}, [this](const RpcResult &r) {
+        if (r.ok) return;
+        m_updateLocalError = r.errorMessage;
+        Q_EMIT updateChanged();
+    });
 }

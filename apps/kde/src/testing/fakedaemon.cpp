@@ -1,6 +1,7 @@
 #include "fakedaemon.h"
 
 #include <QJsonArray>
+#include <QTimer>
 #include <QUuid>
 
 using namespace sy;
@@ -36,6 +37,7 @@ FakeDaemon::FakeDaemon(FakeServer &server, QObject *parent) : QObject(parent), m
     local.name = "local";
     local.status = HostStatus::Connected;
     hosts.insert(local.name, local);
+    update.currentVersion = "0.1.0";
     install();
 }
 
@@ -59,6 +61,61 @@ void FakeDaemon::addApproval(const Approval &approval)
     approvals.insert(approval.id, approval);
     m_server.pushEvent({{"type", "approval_requested"}, {"data", approval.toJson()}});
     setState(approval.sessionId, SessionState::WaitingOnMe, WaitingReason::Approval);
+}
+
+void FakeDaemon::offerUpdate(const QString &version, const QString &notes, const QString &url)
+{
+    sy::AvailableUpdate a;
+    a.version = version;
+    a.notes = notes;
+    a.url = url.endsWith("/v") ? url + version : url;
+    a.publishedAt = QDateTime::currentDateTimeUtc();
+    a.size = 48 * 1024 * 1024;
+    update.available = a;
+    update.phase = UpdatePhase::Idle;
+    update.error.clear();
+    pushUpdate();
+}
+
+void FakeDaemon::pushUpdate() { m_server.pushEvent({{"type", "update_changed"}, {"data", update.toJson()}}); }
+
+void FakeDaemon::pushNotice(const QString &kind, const QString &title, const QString &body)
+{
+    m_server.pushEvent({{"type", "notice"}, {"data", QJsonObject{{"kind", kind}, {"title", title}, {"body", body}, {"session_id", QJsonValue()}}}});
+}
+
+void FakeDaemon::stepInstall(int percent)
+{
+    if (update.phase != UpdatePhase::Downloading) return;
+    update.progress = percent;
+    pushUpdate();
+    if (percent < 100) {
+        QTimer::singleShot(updateStepMs, this, [this, percent] { stepInstall(percent + 25); });
+        return;
+    }
+    update.phase = UpdatePhase::Installing;
+    update.progress = -1;
+    pushUpdate();
+    if (installOutcome != "hold") QTimer::singleShot(updateStepMs, this, [this] { finishInstall(installOutcome == "success"); });
+}
+
+void FakeDaemon::finishInstall(bool success)
+{
+    if (!success) {
+        update.phase = UpdatePhase::Idle;
+        update.error = "The password prompt was cancelled, so nothing was installed.";
+        pushUpdate();
+        return;
+    }
+    // The installer replaces Core: the connection drops, and the new Core answers as the new version.
+    update.currentVersion = update.available ? update.available->version : update.currentVersion;
+    update.available.reset();
+    update.phase = UpdatePhase::Idle;
+    update.progress = -1;
+    update.error.clear();
+    m_server.close();
+    if (restartGapMs <= 0) m_server.listen();
+    else QTimer::singleShot(restartGapMs, this, [this] { m_server.listen(); });
 }
 
 FakeReply FakeDaemon::requireAdmin(const QJsonObject &params, const std::function<FakeReply()> &then)
@@ -266,6 +323,30 @@ void FakeDaemon::install()
     s.setHandler("policies.delete", [this](const QJsonObject &p) {
         return requireAdmin(p, [this, p] { policies.remove(p.value("name").toString()); return FakeReply::ok(); });
     });
+    // ---- updates ----
+    auto unsupported = [this](const std::function<FakeReply(const QJsonObject &)> &then) {
+        return [this, then](const QJsonObject &p) {
+            if (!updatesMethods) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+            return then(p);
+        };
+    };
+    s.setHandler("updates.status", unsupported([this](const QJsonObject &) { return FakeReply::ok(update.toJson()); }));
+    s.setHandler("updates.check", unsupported([this](const QJsonObject &) {
+        update.lastChecked = QDateTime::currentDateTimeUtc();
+        return FakeReply::ok(update.toJson());
+    }));
+    s.setHandler("updates.install", unsupported([this](const QJsonObject &p) {
+        const QString version = p.value("version").toString();
+        if (!update.blocker.isEmpty()) return FakeReply::error(error_code::Conflict, update.blocker);
+        if (!update.available || update.available->version != version || update.phase == UpdatePhase::Downloading || update.phase == UpdatePhase::Installing)
+            return FakeReply::error(error_code::Conflict, "that version is not on offer, or an install is already running");
+        lastInstallVersion = version;
+        update.phase = UpdatePhase::Downloading;
+        update.progress = 0;
+        update.error.clear();
+        QTimer::singleShot(updateStepMs, this, [this] { stepInstall(25); });
+        return FakeReply::ok(update.toJson());
+    }));
     s.setHandler("settings.get", [this](const QJsonObject &) { return FakeReply::ok(settings.toJson()); });
     s.setHandler("settings.save", [this](const QJsonObject &p) {
         return requireAdmin(p, [this, p] { settings = Settings::fromJson(p.value("settings").toObject()); return FakeReply::ok(settings.toJson()); });

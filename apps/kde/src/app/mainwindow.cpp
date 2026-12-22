@@ -10,10 +10,13 @@
 #include <QQuickItem>
 #include <QTimer>
 #include <QApplication>
+#include <QFileInfo>
+#include <QProcess>
 
 MainWindow::MainWindow(AppController *controller, AdminAuthenticator *authenticator, QWidget *parent)
-    : QMainWindow(parent), m_controller(controller)
+    : QMainWindow(parent), m_controller(controller), m_arguments(QCoreApplication::arguments().mid(1))
 {
+    m_launcher = [](const QString &exe, const QStringList &arguments) { return QProcess::startDetached(exe, arguments); };
     setWindowTitle(QStringLiteral("Switchyard"));
     setWindowIcon(QIcon::fromTheme(QStringLiteral("com.rcsslabs.switchyard"), QIcon(QStringLiteral(":/icons/switchyard.svg"))));
     resize(1360, 860);
@@ -56,6 +59,8 @@ MainWindow::MainWindow(AppController *controller, AdminAuthenticator *authentica
     connect(controller, &AppController::countsChanged, this, &MainWindow::updateTray);
     connect(controller, &AppController::connectionStateChanged, this, &MainWindow::updateTray);
     connect(controller, &AppController::notify, this, &MainWindow::showNotification);
+    connect(controller, &AppController::updateChanged, this, &MainWindow::rebuildTrayMenu);
+    connect(controller, &AppController::relaunchRequested, this, &MainWindow::relaunch);
     updateTray();
 }
 
@@ -100,6 +105,27 @@ void MainWindow::showAgent(const QString &id, const QString &tab)
     m_controller->openAgent(id, tab);
 }
 
+void MainWindow::showMainWindow()
+{
+    show();
+    raise();
+    activateWindow();
+}
+
+void MainWindow::relaunch(const QString &version)
+{
+    Q_UNUSED(version)
+    saveGeometryNow(); // tabs and view state are written as they change; this adds the window and flushes the file
+    const QString exe = m_controller->executablePath();
+    if (!QFileInfo(exe).isExecutable() || !m_launcher(exe, m_arguments)) {
+        Q_EMIT m_controller->errorMessage(QStringLiteral("Switchyard could not restart itself. Close it and open it again to use the new version."));
+        m_controller->relaunchFailed();
+        return;
+    }
+    m_quitting = true;
+    QApplication::quit();
+}
+
 void MainWindow::closeEvent(QCloseEvent *event)
 {
     saveGeometryNow();
@@ -142,8 +168,16 @@ void MainWindow::rebuildTrayMenu()
         const QString sessionId = approval.sessionId;
         sub->addAction(QStringLiteral("Open agent"), this, [this, sessionId] { showAgent(sessionId, QStringLiteral("approvals")); });
     }
+    const auto update = m_controller->updateInfo();
+    if (m_controller->updateBannerVisible() && update.value("canInstall").toBool()) {
+        m_trayMenu->addSeparator();
+        m_trayMenu->addAction(QStringLiteral("Update to %1").arg(update.value("version").toString()), this, [this] { showMainWindow(); m_controller->installUpdate(); });
+    } else if (!m_controller->updatedTo().isEmpty()) {
+        m_trayMenu->addSeparator();
+        m_trayMenu->addAction(QStringLiteral("Restart Switchyard (updated to %1)").arg(m_controller->updatedTo()), this, [this] { m_controller->restartSwitchyard(); });
+    }
     m_trayMenu->addSeparator();
-    m_trayMenu->addAction(QStringLiteral("Show Switchyard"), this, [this] { show(); raise(); activateWindow(); });
+    m_trayMenu->addAction(QStringLiteral("Show Switchyard"), this, [this] { showMainWindow(); });
     m_trayMenu->addAction(QStringLiteral("Quit"), this, [this] { m_quitting = true; QApplication::quit(); });
 }
 
@@ -170,6 +204,10 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
     if (!sessionId.isEmpty()) {
         auto *open = n->addDefaultAction(QStringLiteral("Open"));
         connect(open, &KNotificationAction::activated, this, [this, sessionId, tab] { showAgent(sessionId, tab); });
+    }
+    if (kind == QLatin1String("update_available")) {
+        auto *open = n->addDefaultAction(QStringLiteral("Open Switchyard"));
+        connect(open, &KNotificationAction::activated, this, [this] { showMainWindow(); });
     }
     if (approval && answerHere) {
         auto *allow = n->addAction(QStringLiteral("Allow once"));
