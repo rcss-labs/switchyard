@@ -539,6 +539,13 @@ JSONL"#
     );
     let entries = std::fs::read_to_string(r.dir.path().join("home_entries.txt")).unwrap();
     assert_eq!(entries.trim(), "auth.json");
+    assert_eq!(
+        std::fs::read_dir(r.dir.path().join("suggest"))
+            .unwrap()
+            .count(),
+        0,
+        "the folder, schema file and Codex home of a run are removed"
+    );
     let args = std::fs::read_to_string(r.dir.path().join("args.txt")).unwrap();
     assert!(args.starts_with("exec --ephemeral"), "{args}");
     assert!(args.contains("--disable goals"), "{args}");
@@ -1185,10 +1192,7 @@ fn a_readme_is_read_only_up_to_its_size_limit() {
     let a = repo(&code, "a", None);
     std::fs::write(
         a.join("README.md"),
-        format!(
-            "{}\n# Late heading\n\nLate sentence.\n",
-            "padding line\n".repeat(2000)
-        ),
+        format!("{}# Late heading\n\nLate sentence.\n", "\n".repeat(20_000)),
     )
     .unwrap();
     let got = discover(&Seeds {
