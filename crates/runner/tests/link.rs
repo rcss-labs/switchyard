@@ -781,6 +781,39 @@ struct FakeSweeper {
     log: Arc<Mutex<Vec<String>>>,
 }
 
+/// Something of the session is there for as long as this is true, whatever is done to it.
+struct Stuck(Arc<std::sync::atomic::AtomicBool>);
+
+impl Sweeper for Stuck {
+    fn sweep_session(&self, _: &str, _: &std::collections::HashSet<String>) -> usize {
+        1
+    }
+    fn sweep_all(&self, _: &std::collections::HashSet<String>) -> usize {
+        0
+    }
+    fn remains(&self, _: &str) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[tokio::test]
+async fn no_launch_is_handed_out_while_something_of_the_earlier_run_does_not_end() {
+    let stuck = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let f = start_runner_with(|c| {
+        fast()(c);
+        c.sweeper = Arc::new(Stuck(stuck.clone()));
+    });
+    let link = linked(&f, CORE_A).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    let err = run.claim("s1").await.unwrap_err();
+    assert_eq!(err.code, error_code::CONFLICT); // `yard run` claims again after this one
+    assert!(err.message.contains("does not end"), "{}", err.message);
+    // The offer waits for it.
+    stuck.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(run.claim("s1").await.unwrap()["run_id"], "r1");
+}
+
 impl Sweeper for FakeSweeper {
     fn sweep_session(&self, id: &str, live: &std::collections::HashSet<String>) -> usize {
         let mut live: Vec<_> = live.iter().cloned().collect();

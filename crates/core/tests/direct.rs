@@ -629,6 +629,38 @@ async fn what_an_agent_left_behind_is_gone_before_its_successor_starts() {
     }
 }
 
+/// Stuck in the system, say on a network disk: SIGKILL ends it only later.
+#[tokio::test]
+async fn an_agent_waits_until_the_last_process_of_its_earlier_run_has_ended() {
+    use switchyard_proto::sweep::{Killed, Outcome};
+    let mut rig = rig_with(|c| {
+        c.sweep = |session, socket| {
+            let stuck = socket.with_file_name("stuck").exists();
+            Ok(Vec::from_iter(stuck.then(|| Killed {
+                pid: 1,
+                session_id: session.into(),
+                outcome: Outcome::Survived,
+            })))
+        }
+    })
+    .await;
+    let s = rig.scratch(json!({"first_prompt": "add it"})).await;
+    let id = id_of(&s);
+    let stuck = rig.cfg.agent_socket_dir.join("stuck");
+    std::fs::write(&stuck, "").unwrap();
+    let (code, why) = rig.claim_error(&id, json!({})).await;
+    assert_eq!(code, CONFLICT);
+    assert!(why.contains("does not end"), "{why}");
+    let app = rig.app("window", None).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(file(&s, "starts.log"), "", "nothing was started");
+    // Nobody has to do anything: it comes by itself once that process is gone.
+    std::fs::remove_file(&stuck).unwrap();
+    app.hosts(&id).await;
+    until("the CLI starts", || !file(&s, "starts.log").is_empty()).await;
+    assert!(file(&s, "argv.log").contains("add it"));
+}
+
 /// The owner copied the data folder, or restored a backup, and starts a second Core on it.
 #[tokio::test]
 async fn a_core_on_a_copied_data_folder_never_ends_the_agents_of_the_other() {
