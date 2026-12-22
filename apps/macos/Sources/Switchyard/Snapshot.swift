@@ -41,6 +41,12 @@ enum Snapshotter {
                 Step(name: "agent-brief") { store.open(agent: "s1", tab: .brief) },
                 Step(name: "scratch-terminal") { store.open(agent: "s4") },
                 Step(name: "failed-agent") { store.open(agent: "s7") },
+                // Removing finished agents: the header button of a done agent, then the one question asked first.
+                Step(name: "done-agent-remove") { store.open(agent: "s12") },
+                Step(name: "remove-confirmation") { store.requestRemoval(of: ["s12"], folderExists: { _ in true }) },
+                Step(name: "remove-confirmation-closed") { store.cancelRemoval() },
+                Step(name: "remove-all-confirmation") { store.requestRemoval(of: store.finishedAgentIDs, folderExists: { _ in true }) },
+                Step(name: "remove-reset") { store.cancelRemoval(); store.route = .inbox },
                 Step(name: "approval-warning-banner") { store.open(agent: "s3", tab: .info) },
                 Step(name: "approval-warning-card") { store.open(agent: "s3", tab: .approvals) },
                 Step(name: "plan-gate-running") { store.open(agent: "s10", tab: .plan) },
