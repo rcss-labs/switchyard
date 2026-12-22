@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use switchyard_proto::model::{Capability, PolicyProfile};
 use switchyard_proto::rpc::HookCheck;
@@ -51,7 +52,8 @@ impl Context {
 }
 
 /// A floor on the verdict that no rule or override can lower.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Floor {
     /// Only what the profile says.
     None,
@@ -61,7 +63,7 @@ pub enum Floor {
     Block,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Classified {
     pub capability: Capability,
     pub detail: String,

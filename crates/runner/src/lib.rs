@@ -6,6 +6,8 @@
 pub mod agents;
 pub mod bridge;
 pub mod check;
+pub mod codexlook;
+pub mod host;
 pub mod link;
 pub use switchyard_proto::linkkey;
 pub mod ops;

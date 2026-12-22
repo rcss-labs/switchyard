@@ -3,12 +3,16 @@
 //! the local host ([`LocalBackend`]) and travel over the link for remote hosts, where the
 //! Runner executes them with [`OpExecutor`].
 
+use crate::host::{
+    self, CallToClassify, ClassifiedCall, SandboxFiles, SandboxRequest, StoredFolder, UsableFolders,
+};
 use crate::server::Executor;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use switchyard_policies::SandboxPaths;
 use switchyard_proto::{error_code, AgentKind, RpcError, RuleFile};
 use switchyard_workspace::{git, rules};
 
@@ -149,6 +153,18 @@ pub enum Op {
         repo: String,
         cwd: String,
     },
+    /// The files of an agent's sandbox, made from the facts of this computer.
+    SandboxFiles {
+        request: Box<SandboxRequest>,
+    },
+    /// What a tool call would touch, as this computer's disk shows it.
+    ClassifyCall {
+        call: Box<CallToClassify>,
+    },
+    /// Opened folders, looked at again.
+    UsableFolders {
+        folders: Vec<StoredFolder>,
+    },
     /// Claude Code and Codex on this host: found, version, logged in (`hosts.check`).
     CheckClis,
     /// The owner's Claude settings (`~/.claude/settings.json`, `settings.local.json`) and, when
@@ -194,13 +210,25 @@ pub trait OpCaller: Send + Sync + 'static {
     async fn exec(&self, op: &str, args: Value) -> Result<Value, RpcError>;
 }
 
+/// A Runner that does not know an operation. Core never makes up for it with what its own
+/// computer says.
+pub const NEEDS_UPDATE: &str = "the Switchyard Runner on this host is older than this version of \
+                                Switchyard and needs an update";
+
 pub struct RemoteBackend(pub Arc<dyn OpCaller>);
 
 #[async_trait]
 impl Backend for RemoteBackend {
     async fn run(&self, op: Op) -> OpResult<Value> {
         let (name, args) = op.to_exec();
-        Ok(self.0.exec(&name, args).await?)
+        self.0.exec(&name, args).await.map_err(|e| {
+            if e.message
+                .starts_with(&format!("bad op {name}: unknown variant"))
+            {
+                return OpError(NEEDS_UPDATE.into());
+            }
+            e.into()
+        })
     }
 }
 
@@ -231,6 +259,7 @@ pub struct LocalBackend {
     sockets: Option<Arc<crate::agents::AgentSockets>>,
     yard: PathBuf,
     programs: Option<Arc<crate::programs::ProgramFinder>>,
+    facts: SandboxPaths,
 }
 
 impl LocalBackend {
@@ -243,6 +272,7 @@ impl LocalBackend {
     pub fn new(home: PathBuf) -> Self {
         Self {
             programs: None,
+            facts: host::runner_facts(&home, &home.join(".local/state/switchyard-runner")),
             home,
             agent_socket: PathBuf::new(),
             sockets: None,
@@ -257,6 +287,13 @@ impl LocalBackend {
 
     pub fn with_agent_sockets(mut self, sockets: Arc<crate::agents::AgentSockets>) -> Self {
         self.sockets = Some(sockets);
+        self
+    }
+
+    /// What the sandboxes of this computer's agents are made from: its system, sockets and
+    /// Switchyard's own places.
+    pub fn with_facts(mut self, facts: SandboxPaths) -> Self {
+        self.facts = facts;
         self
     }
 
@@ -417,6 +454,15 @@ impl LocalBackend {
                     &programs,
                     std::time::Duration::from_secs(8)
                 ))
+            }
+            Op::SandboxFiles { request } => {
+                json!(host::sandbox_files(*request, &self.facts, &self.home))
+            }
+            Op::ClassifyCall { call } => {
+                json!(host::classify_call(*call, &self.facts, &self.home))
+            }
+            Op::UsableFolders { folders } => {
+                json!(host::usable_folders(&folders, &self.facts.own_places))
             }
             Op::ClaudeSettings { project } => {
                 let mut files = vec![
@@ -636,6 +682,21 @@ impl Workspace {
             cwd: cwd.into(),
         })
         .await
+    }
+    pub async fn sandbox_files(&self, request: SandboxRequest) -> OpResult<SandboxFiles> {
+        self.typed(Op::SandboxFiles {
+            request: Box::new(request),
+        })
+        .await
+    }
+    pub async fn classify_call(&self, call: CallToClassify) -> OpResult<ClassifiedCall> {
+        self.typed(Op::ClassifyCall {
+            call: Box::new(call.without_contents()),
+        })
+        .await
+    }
+    pub async fn usable_folders(&self, folders: Vec<StoredFolder>) -> OpResult<UsableFolders> {
+        self.typed(Op::UsableFolders { folders }).await
     }
     pub async fn claude_settings(&self, project: Option<&str>) -> OpResult<Vec<SettingsFile>> {
         self.typed(Op::ClaudeSettings {

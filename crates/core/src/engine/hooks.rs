@@ -11,6 +11,7 @@ use switchyard_proto::{
     HookPermission, HookPermissionVerdict, HookVerdict, NoticeKind, PermissionAnswer, RuleMode,
     SessionState, TerminalStatus, WaitingReason,
 };
+use switchyard_runner::host::CallToClassify;
 
 /// The longest a hook waits for the owner: an hour less the minute `yard` keeps for itself.
 const MAX_HOLD: Duration = Duration::from_secs(3540);
@@ -108,8 +109,6 @@ impl Engine {
             .filter(|a| a.session_id == session.id)
             .collect();
         let grants = crate::policy::grants_from(&mine);
-        let profile_for_retry = profile.clone();
-        let workspace = std::path::Path::new(&session.path);
         // The push URL recorded at creation, never what the agent may have written to `.git`.
         let origin_url = {
             let (dir, id) = (self.cfg.data_dir.clone(), session.id.clone());
@@ -118,39 +117,33 @@ impl Engine {
                 .ok()
                 .flatten()
         };
-        // Links inside ~/.claude and ~/.codex are resolved at every check, so a change the owner
-        // makes is seen at once. A remote host's links cannot be resolved from here.
-        let protected_links = if session.host == switchyard_proto::LOCAL_HOST {
-            let home = self.cfg.home.clone();
-            tokio::task::spawn_blocking(move || switchyard_policies::protected_link_targets(&home))
-                .await
-                .unwrap_or_default()
-        } else {
-            Vec::new()
+        // Paths, links and opened folders are looked at on the agent's own computer, at every
+        // check. What it cannot say is never replaced by what this one shows.
+        let looked = match self.workspace(&session.host) {
+            Ok(ws) => {
+                let call = CallToClassify {
+                    check: check.clone(),
+                    workspace: session.path.clone().into(),
+                    branch: session.branch.clone(),
+                    profile: profile.clone(),
+                    origin_url,
+                    folders: super::sessions::stored_folders(&session),
+                };
+                ws.classify_call(call).await.map_err(|e| e.0)
+            }
+            Err(e) => Err(e.message),
         };
-        // Folders the owner opened are looked at again at every check: one that became a link
-        // elsewhere is not written to.
-        let opened_folders = self.usable_folders(&session).await.folders;
-        let own_places = if session.host == switchyard_proto::LOCAL_HOST {
-            self.own_places()
-        } else {
-            Vec::new()
+        let items = match looked {
+            Ok(classified) => classified.items,
+            Err(why) => {
+                return block(
+                    Capability::LocalCommands,
+                    format!("this call could not be checked: {why}"),
+                )
+            }
         };
         let evaluate = |grants: &[switchyard_policies::Grant]| {
-            crate::policy::evaluate(
-                &check,
-                workspace,
-                session.branch.clone(),
-                profile_for_retry.clone(),
-                &session.overrides,
-                grants,
-                crate::policy::Surroundings {
-                    origin_url: origin_url.clone(),
-                    protected_links: protected_links.clone(),
-                    opened_folders: opened_folders.clone(),
-                    own_places: own_places.clone(),
-                },
-            )
+            crate::policy::evaluate(&check, &items, &profile, &session.overrides, grants)
         };
         // Approved-once calls (Codex) are checked and used up under one lock, so two parallel
         // retries cannot both pass. Entries are per session, capability and exact detail, and
@@ -172,20 +165,12 @@ impl Engine {
                 && evaluate(&grants).verdict.mode != RuleMode::Allow
             {
                 // Use up the grant of every part this call needed, not just the deciding one.
-                let parts = crate::policy::parts_of(
-                    &check,
-                    workspace,
-                    session.branch.clone(),
-                    profile_for_retry.clone(),
-                    &opened_folders,
-                    &own_places,
-                );
                 armed.retain(|a| {
                     !(a.session_id == session.id
                         && a.call.as_ref().is_none_or(|c| *c == call)
-                        && parts
+                        && items
                             .iter()
-                            .any(|(c, d)| *c == a.capability && *d == a.detail))
+                            .any(|i| i.capability == a.capability && i.detail == a.detail))
                 });
             }
             eval
@@ -218,7 +203,7 @@ impl Engine {
                     // The folder an approval could open comes from the policy decision, never
                     // from the text of a command, and only when the outside write is all that
                     // is asked.
-                    let may_open = profile_for_retry
+                    let may_open = profile
                         .rules
                         .get(&Capability::FilesOutsideWorkspace)
                         .is_some_and(|r| r.approvable);

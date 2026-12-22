@@ -14,6 +14,7 @@ use switchyard_core::app::{self, CoreHandle};
 use switchyard_core::config::CoreConfig;
 use switchyard_core::engine::updates::UpdateConfig;
 use switchyard_intake::{FakeHttp, HttpResponse};
+use switchyard_policies::SandboxPlatform;
 use switchyard_proto::Launch;
 use switchyard_secrets::{Broker, CommandOutput, CommandRunner, CommandSpec, Platform, Secret};
 use switchyard_store::Store;
@@ -655,6 +656,8 @@ impl Drop for App {
 pub struct RemoteHost {
     pub home: PathBuf,
     pub run_dir: PathBuf,
+    /// The system that computer has, whatever the one here is.
+    pub platform: SandboxPlatform,
     stop: Option<tokio::sync::watch::Sender<bool>>,
 }
 
@@ -705,10 +708,15 @@ impl RemoteHost {
     }
 
     pub fn start(root: &Path, yard: &str) -> RemoteHost {
+        Self::start_on(root, yard, SandboxPlatform::Linux)
+    }
+
+    pub fn start_on(root: &Path, yard: &str, platform: SandboxPlatform) -> RemoteHost {
         use std::os::unix::fs::PermissionsExt;
         let mut host = RemoteHost {
             home: root.join("box"),
             run_dir: root.join("boxrun"),
+            platform,
             stop: None,
         };
         for dir in [&host.home, &host.run_dir] {
@@ -747,7 +755,10 @@ impl RemoteHost {
             config.expected_uid,
             config.upstream_timeout,
         );
+        let facts = switchyard_runner::host::runner_facts(&self.home, &self.run_dir)
+            .with_platform(self.platform);
         let backend = LocalBackend::new(self.home.clone())
+            .with_facts(facts)
             .with_programs(programs)
             .with_agent_socket(config.agent_socket.clone())
             .with_agent_sockets(sockets.clone())

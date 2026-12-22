@@ -6,11 +6,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use switchyard_intake::finish::{draft_pr_in_repo, tagged_comment, DraftPr, SystemCommandRunner};
 use switchyard_intake::{brief, obsidian};
+use switchyard_policies::SandboxPaths;
 use switchyard_proto::{
     AgentKind, Capability, CreateSession, CredentialKind, CredentialVisibility, FinishSteps, Note,
     NoteKind, NoticeKind, RuleMode, SessionState, SourceItem, WaitingReason, WorkspaceKind,
     WorkspaceRequest, LOCAL_HOST,
 };
+use switchyard_runner::host::{SandboxRequest, StoredFolder};
 use switchyard_workspace::launch::{self, LaunchSpec};
 use switchyard_workspace::{expand_tilde, git};
 
@@ -34,6 +36,18 @@ pub(crate) struct LaunchOptions {
 /// Where the agent's brief lives: inside the workspace, readable by the agent.
 fn state_path(session: &Session, file: &str) -> String {
     format!("{}/.switchyard/{}", session.path, file)
+}
+
+/// The folders the owner opened for this session, for the computer it runs on to look at.
+pub(crate) fn stored_folders(session: &Session) -> Vec<StoredFolder> {
+    let git = |path: &str| session.extra_folder_git.get(path).cloned();
+    let folders = session.extra_folders.iter();
+    folders
+        .map(|path| StoredFolder {
+            path: path.clone(),
+            git: git(path).unwrap_or_default(),
+        })
+        .collect()
 }
 
 impl Engine {
@@ -455,42 +469,25 @@ impl Engine {
         }
         let private = self.private_dir(session, ws).await?;
         let mut codex_home_env = None;
-        let workspace_path = Path::new(&session.path);
-        let sandbox_paths = crate::policy::SandboxPaths::new(
-            self.cfg.data_dir.clone(),
-            self.cfg.socket_path.clone(),
-            std::path::PathBuf::from(&socket),
-        );
         // a worktree commits into the main repository, which the sandbox must be told about
-        let mut git_gaps = Vec::new();
-        let sandbox_paths = match session.host == LOCAL_HOST {
-            true => {
-                let (data_dir, snapshot, platform) = (
-                    self.cfg.data_dir.clone(),
-                    session.clone(),
-                    sandbox_paths.platform,
-                );
-                let engine = self.arc();
-                let git = tokio::task::spawn_blocking(move || {
-                    let _settling = engine.git_layout.lock().unwrap();
-                    gitrec::session_git(&data_dir, &snapshot, platform)
-                })
-                .await
-                .map_err(|e| e.to_string())?;
-                git_gaps = git.gaps;
-                self.local_sandbox_paths(sandbox_paths.with_git_places(git.places))
-            }
-            false => {
-                git_gaps.push(
+        let git = if session.host == LOCAL_HOST {
+            let (data_dir, snapshot, engine) =
+                (self.cfg.data_dir.clone(), session.clone(), self.arc());
+            tokio::task::spawn_blocking(move || {
+                let _settling = engine.git_layout.lock().unwrap();
+                let platform = switchyard_policies::SandboxPlatform::host();
+                gitrec::session_git(&data_dir, &snapshot, platform)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        } else {
+            gitrec::SessionGit {
+                places: Default::default(),
+                gaps: vec![
                     "Git's settings are protected less on a remote host: a script the agent runs \
                      there can change which settings git uses in the session's folder."
                         .into(),
-                );
-                // `<Runner's directory>/agents/<session>.sock`
-                match Path::new(&socket).parent().and_then(Path::parent) {
-                    Some(dir) => sandbox_paths.with_runner_dirs(vec![dir.to_path_buf()]),
-                    None => sandbox_paths,
-                }
+                ],
             }
         };
         let isolate = self
@@ -506,15 +503,13 @@ impl Engine {
         } else {
             Vec::new()
         };
-        let mut known_gaps = switchyard_policies::known_gaps(session.agent, sandbox_paths.platform);
-        known_gaps.extend(git_gaps);
         // Folders the owner's own Claude settings open for writing are not the agent's to write:
         // read them again at every launch and resume (the owner's settings, and the project's own
         // once the owner consented to them).
         let mut owner_status_line = None;
-        let sandbox_paths = {
+        let (extra_dirs, extra_dir_gaps) = {
             let project = (!isolate).then_some(session.path.as_str());
-            let (dirs, problems) = match (ws.home().await, ws.claude_settings(project).await) {
+            match (ws.home().await, ws.claude_settings(project).await) {
                 (Ok(home), Ok(files)) => {
                     owner_status_line = super::statusline::owners(&files, Path::new(&home));
                     let found = super::extradirs::collect(&files, Path::new(&home));
@@ -528,57 +523,46 @@ impl Engine {
                         e.0
                     )],
                 ),
-            };
-            known_gaps.extend(problems);
-            sandbox_paths.with_extra_dirs(dirs)
+            }
         };
-        // Links the owner made inside ~/.claude and ~/.codex (a dotfiles repository): the sandbox
-        // sees the real path, so the targets are protected too. Resolved at every launch and
-        // resume. No Runner operation resolves paths, so a remote host cannot be covered.
-        let sandbox_paths = if session.host == LOCAL_HOST {
-            let home = self.cfg.home.clone();
-            let links = tokio::task::spawn_blocking(move || {
-                switchyard_policies::protected_link_targets(&home)
+        // Hosts the owner approved for this session are open in the agent's own sandbox.
+        let mut opened = profile.clone();
+        for h in self.net_hosts(session, ws).await {
+            if !opened.network_allowlist.contains(&h.host) {
+                opened.network_allowlist.push(h.host);
+            }
+        }
+        // Made on the agent's computer, from its system, links, sockets and folders. The folders
+        // the owner opened are looked at again there: one that became a link elsewhere or vanished
+        // is left closed, and the owner is told.
+        let files = ws
+            .sandbox_files(SandboxRequest {
+                agent: session.agent,
+                session_id: session.id.clone(),
+                yard: yard.clone(),
+                agent_socket: PathBuf::from(&socket),
+                workspace: PathBuf::from(&session.path),
+                profile: opened,
+                folders: stored_folders(session),
+                extra_dirs,
+                git_places: git.places,
+                sandbox: self.settings().sandbox_agents,
+                // Until the plan is approved Codex gets a read-only profile; approving writes the
+                // normal one and restarts it with its conversation.
+                read_only: self.plan_gated(session),
+                model_is_chosen: spec.model.is_some(),
             })
             .await
-            .unwrap_or_default();
-            sandbox_paths.with_protected_links(links)
-        } else {
-            known_gaps.push(
-                "Links inside ~/.claude or ~/.codex on this host are not followed, so a file they \
-                 point to is not protected from the agent."
-                    .into(),
-            );
-            sandbox_paths
-        };
-        // Folders the owner opened: looked at again now. One that became a link elsewhere or
-        // vanished is left closed, and the owner is told.
-        let mut in_agent: Vec<String> = Vec::new();
-        let sandbox_paths = if session.host == LOCAL_HOST && !session.extra_folders.is_empty() {
-            let usable = self.usable_folders(session).await;
-            known_gaps.extend(usable.gaps);
-            in_agent = usable
-                .folders
-                .iter()
-                .map(|f| f.to_string_lossy().into_owned())
-                .collect();
-            let recorded = session.extra_folder_git.clone();
-            let folders = tokio::task::spawn_blocking(move || {
-                let open = |f: std::path::PathBuf| {
-                    let git = recorded.get(&*f.to_string_lossy());
-                    switchyard_policies::OpenedFolder::new(f, git.map_or("", String::as_str))
-                };
-                usable.folders.into_iter().map(open).collect::<Vec<_>>()
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            sandbox_paths
-                .with_opened_folders(folders)
-                .with_own_places(self.own_places())
-                .with_home(self.cfg.home.clone())
-        } else {
-            sandbox_paths
-        };
+            .map_err(|e| e.0)?;
+        let mut known_gaps = files.known_gaps;
+        known_gaps.extend(git.gaps);
+        known_gaps.extend(extra_dir_gaps);
+        known_gaps.extend(files.folder_gaps);
+        let in_agent: Vec<String> = files
+            .folders
+            .iter()
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect();
         let _ = self.update_session(&session.id, |s| {
             let changed = s.known_gaps != known_gaps
                 || s.outside_policy != outside_policy
@@ -592,95 +576,47 @@ impl Engine {
             s.uses_lfs = scan.uses_lfs;
             changed
         });
-        let sandbox = self.settings().sandbox_agents;
-        match session.agent {
-            AgentKind::Claude => {
-                // Hosts the owner approved for this session are open in Claude's own sandbox.
-                let mut profile = profile.clone();
-                for h in self.net_hosts(session, ws).await {
-                    if !profile.network_allowlist.contains(&h.host) {
-                        profile.network_allowlist.push(h.host);
-                    }
-                }
-                let mut settings = crate::policy::claude_settings(
-                    &yard,
-                    &session.id,
-                    &profile,
-                    workspace_path,
-                    &sandbox_paths,
-                    sandbox,
-                );
-                // The pinned no-op keeps a project's status line from running. The owner's own runs
-                // here as it does in their terminal.
-                if let Some(line) = owner_status_line {
-                    settings["statusLine"] = line;
-                }
-                let path = format!("{private}/claude-settings.json");
-                let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-                ws.write_file(&path, &text, 0o600).await.map_err(|e| e.0)?;
-                spec.claude_settings_path = Some(path.into());
-                // Without these the owner's own permission mode and MCP servers still apply.
-                spec.extra_args = switchyard_policies::claude_launch_args(
-                    &switchyard_policies::ClaudeLaunchOptions {
-                        mcp_config: None,
-                        project: if isolate {
-                            switchyard_policies::ProjectConfig::Isolate
-                        } else {
-                            switchyard_policies::ProjectConfig::Keep
-                        },
+        if let Some(mut settings) = files.claude {
+            // The pinned no-op keeps a project's status line from running. The owner's own runs
+            // here as it does in their terminal.
+            if let Some(line) = owner_status_line {
+                settings["statusLine"] = line;
+            }
+            let path = format!("{private}/claude-settings.json");
+            let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+            ws.write_file(&path, &text, 0o600).await.map_err(|e| e.0)?;
+            spec.claude_settings_path = Some(path.into());
+            // Without these the owner's own permission mode and MCP servers still apply.
+            spec.extra_args = switchyard_policies::claude_launch_args(
+                &switchyard_policies::ClaudeLaunchOptions {
+                    mcp_config: None,
+                    project: if isolate {
+                        switchyard_policies::ProjectConfig::Isolate
+                    } else {
+                        switchyard_policies::ProjectConfig::Keep
                     },
-                );
-            }
-            AgentKind::Codex => {
-                let home = ws.home().await.map_err(|e| e.0)?;
-                // Hosts the owner approved for this session are open in Codex's own proxy.
-                let mut profile = profile.clone();
-                for h in self.net_hosts(session, ws).await {
-                    if !profile.network_allowlist.contains(&h.host) {
-                        profile.network_allowlist.push(h.host);
-                    }
-                }
-                // Until the plan is approved Codex gets a read-only profile; approving writes the
-                // normal one and restarts it with its conversation.
-                let read_only = self.plan_gated(session);
-                let files = crate::policy::codex_config(
-                    &yard,
-                    &session.id,
-                    &profile,
-                    Path::new(&session.path),
-                    Path::new(&home),
-                    &sandbox_paths,
-                    read_only,
-                );
-                // A remote host's own file is not read: its agents start with Codex's defaults.
-                let config_toml = if session.host == LOCAL_HOST {
-                    let own = Path::new(&home).join(".codex/config.toml");
-                    super::codexlook::with_owners_look(
-                        &files.config_toml,
-                        &own,
-                        spec.model.is_some(),
-                    )
-                } else {
-                    files.config_toml
-                };
-                let codex_home = private.clone();
-                ws.write_file(
-                    &format!("{codex_home}/{}.config.toml", files.profile_name),
-                    &config_toml,
-                    0o600,
+                },
+            );
+        }
+        if let Some(codex) = files.codex {
+            let home = ws.home().await.map_err(|e| e.0)?;
+            let codex_home = private.clone();
+            ws.write_file(
+                &format!("{codex_home}/{}.config.toml", codex.profile_name),
+                &codex.config_toml,
+                0o600,
+            )
+            .await
+            .map_err(|e| e.0)?;
+            // The profile lives in a private CODEX_HOME; keep the user's login usable there.
+            let _ = ws
+                .link_file(
+                    &format!("{home}/.codex/auth.json"),
+                    &format!("{codex_home}/auth.json"),
                 )
-                .await
-                .map_err(|e| e.0)?;
-                // The profile lives in a private CODEX_HOME; keep the user's login usable there.
-                let _ = ws
-                    .link_file(
-                        &format!("{home}/.codex/auth.json"),
-                        &format!("{codex_home}/auth.json"),
-                    )
-                    .await;
-                spec.codex_args = files.args;
-                codex_home_env = Some(codex_home);
-            }
+                .await;
+            spec.codex_args = codex.args;
+            codex_home_env = Some(codex_home);
         }
         spec.env = self
             .session_env(session, &profile, &yard, &socket, ws, &private)
@@ -1922,12 +1858,15 @@ impl Engine {
         ws.project_scan(&session.path).await.unwrap_or_default()
     }
 
-    /// The paths of Core's own sockets and the owner's agent sockets the sandbox must hide.
-    fn local_sandbox_paths(
-        &self,
-        paths: crate::policy::SandboxPaths,
-    ) -> crate::policy::SandboxPaths {
-        let mut paths = paths;
+    /// What the sandboxes of this computer's agents are made from: Core's own places, and the
+    /// owner's agent sockets the sandbox must hide.
+    pub(crate) fn local_facts(&self) -> SandboxPaths {
+        let mut paths = SandboxPaths::new(
+            self.cfg.data_dir.clone(),
+            self.cfg.socket_path.clone(),
+            PathBuf::new(),
+        )
+        .with_own_places(self.own_places());
         if let Some(sock) = std::env::var_os("SSH_AUTH_SOCK").filter(|s| !s.is_empty()) {
             paths = paths.with_ssh_auth_sock(PathBuf::from(sock));
         }

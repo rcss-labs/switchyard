@@ -23,7 +23,7 @@ pub use agents::{
     OpenedFolder, ProjectConfig, SandboxPaths, SandboxPlatform, UNPINNABLE_CLAUDE_KEYS,
 };
 pub use classify::{classify, Classified, Context, Floor};
-pub use evaluate::{evaluate, Grant};
+pub use evaluate::{decide, evaluate, Grant};
 pub use folders::{about_folder, folder_candidates, is_own_place, leads_to, visible};
 pub use gitfiles::GitDirs;
 pub use gitplaces::{git_places, outside_git_record, own_git_dirs, GitPlaces};
