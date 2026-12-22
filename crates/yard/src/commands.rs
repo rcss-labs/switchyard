@@ -51,6 +51,9 @@ pub enum Command {
         /// Stop the agent where it runs now and resume it here
         #[arg(long)]
         take_over: bool,
+        /// The window this terminal belongs to (default: SWITCHYARD_CLIENT_ID)
+        #[arg(long)]
+        client_id: Option<String>,
     },
     /// Start a new agent session
     New(NewArgs),
@@ -341,8 +344,9 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
             session,
             host,
             take_over,
+            client_id,
         } => {
-            let code = crate::run::run(&ctx, &session, take_over, host)?;
+            let code = crate::run::run(&ctx, &session, take_over, host, client_id)?;
             let _ = out.flush();
             std::process::exit(code)
         }
@@ -421,7 +425,7 @@ fn core_offers_direct_terminals(ctx: &Ctx) -> bool {
 fn attach(ctx: &Ctx, session: &str) -> Result<(), Failure> {
     if core_offers_direct_terminals(ctx) {
         // The agent moves to this terminal: stop it where it runs, resume it here.
-        let code = crate::run::run(ctx, session, true, false)?;
+        let code = crate::run::run(ctx, session, true, false, None)?;
         std::process::exit(code);
     }
     let result = ctx.call(method::SESSIONS_ATTACH_COMMAND, json!({"id": session}))?;
