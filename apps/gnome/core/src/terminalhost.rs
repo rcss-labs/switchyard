@@ -72,63 +72,86 @@ impl TerminalHost {
     }
 }
 
+/// The words of the terminal's states, the macOS app's letter for letter (`DirectWording` in
+/// apps/macos/Sources/SwitchyardKit/DirectPaneState.swift; a test compares them with that file).
+pub mod wording {
+    pub const STARTING: &str = "Starting…";
+    pub const WAITING: &str = "Waiting to start. Other agents are starting first.";
+    pub const ELSEWHERE: &str = "This agent is open in another window.";
+    pub const BRING_HERE: &str = "Bring it here";
+    pub const INTERRUPTED: &str =
+        "This agent was stopped while it was working. A step may be half done.";
+    pub const CONTINUE: &str = "Continue";
+    pub const ASLEEP: &str = "Not used for 3 days.";
+    pub const START: &str = "Start";
+    pub const CORE_TOO_OLD: &str = "This Switchyard Core is too old to run agents in this app. Update Switchyard, then open the app again.";
+    pub const NO_TERMINAL: &str = "This agent has no terminal.";
+    /// Under the last screen of a terminal whose program ended. The macOS app only keeps the screen.
+    pub const ENDED: &str = "This agent's terminal has ended.";
+}
+
 /// The button of a page that has no terminal to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageAction {
-    /// Run `yard run <id>` now: before Core's turn for it comes, or for an agent that is asleep.
-    StartNow,
+    /// Run `yard run <id>` now: for an agent that is asleep, or whose terminal ended.
+    Start,
     /// Run `yard run <id> --take-over`: the agent moves here.
     BringHere,
-    /// Run `yard run <id>` again.
-    StartAgain,
+    /// `sessions.continue`: an interrupted agent goes on with its conversation.
+    Continue,
 }
 
 /// What an agent's page shows in place of its terminal, or the terminal itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalView {
     /// Core predates the direct terminal: there is no way to run an agent, so the page says to update.
-    CoreTooOld { title: String, text: String },
+    CoreTooOld { text: String },
     /// The workspace is still being made.
     Preparing,
     /// Our terminal: show it.
     Terminal,
-    /// A start is waiting for Core (resumes go two at a time) or for a terminal.
-    Waiting {
-        title: String,
-        text: String,
-        /// The launch is on its way: show a spinner.
-        spinner: bool,
-    },
+    /// The program in our terminal ended: its last screen stays and the message, with Start unless
+    /// the agent is over, sits below it.
+    TerminalEnded { text: String, can_start: bool },
+    /// A launch is on its way ("Starting…"), or has not come for a while.
+    Waiting { text: String, spinner: bool },
     /// Nobody used it for days, so Core does not bring it back: selecting it shows this, Start runs it.
     Asleep { text: String },
     /// A run is live in another window or in the owner's own terminal.
-    Elsewhere { title: String, text: String },
-    /// The run here ended and nothing is offered.
-    Stopped { text: String },
-    /// Cut off in the middle of its work: the banner above has Continue, nothing here to press.
+    Elsewhere { text: String },
+    /// Cut off in the middle of its work: Continue.
     Interrupted { text: String },
-    /// The agent is over; its last message is what is left.
-    Ended { text: String },
+    /// Nothing runs and nothing is expected.
+    NoTerminal { text: String },
 }
 
 impl TerminalView {
     /// The button under the text, with its caption.
     pub fn action(&self) -> Option<(PageAction, &'static str)> {
         match self {
-            TerminalView::Waiting { .. } => Some((PageAction::StartNow, "Start now")),
-            TerminalView::Asleep { .. } => Some((PageAction::StartNow, "Start")),
-            TerminalView::Elsewhere { .. } => Some((PageAction::BringHere, "Bring it here")),
-            TerminalView::Stopped { .. } => Some((PageAction::StartAgain, "Start again")),
+            TerminalView::Asleep { .. } => Some((PageAction::Start, wording::START)),
+            TerminalView::Elsewhere { .. } => Some((PageAction::BringHere, wording::BRING_HERE)),
+            TerminalView::Interrupted { .. } => Some((PageAction::Continue, wording::CONTINUE)),
+            TerminalView::TerminalEnded {
+                can_start: true, ..
+            } => Some((PageAction::Start, wording::START)),
             _ => None,
         }
     }
+}
+
+/// Whether the banner above the tabs offers Continue: always, unless the terminal tab shows the page
+/// with the same button. `pane` is what the terminal tab shows now, None on another tab.
+pub fn banner_offers_continue(pane: Option<&TerminalView>) -> bool {
+    !matches!(pane, Some(TerminalView::Interrupted { .. }))
 }
 
 /// What the page of `session` shows, given what this client holds for it.
 /// After this long without a launch the page stops saying "Starting" and says why it waits.
 pub const WAITING_LONG: Duration = Duration::from_secs(10);
 
-/// `waited` is how long the agent has been waiting for its terminal to start.
+/// `waited` is how long the agent has been waiting for its terminal to start. The order is the
+/// macOS app's (`DirectPaneState.of`).
 pub fn terminal_view(
     state: &AppState,
     session: &Session,
@@ -137,8 +160,7 @@ pub fn terminal_view(
 ) -> TerminalView {
     if !state.direct_terminal() {
         return TerminalView::CoreTooOld {
-            title: "Update Switchyard's Core".into(),
-            text: "This version of Switchyard opens agents in its own terminals, and the Core it is talking to cannot do that yet. Update Switchyard.".into(),
+            text: wording::CORE_TOO_OLD.into(),
         };
     }
     if session.state == SessionState::Preparing {
@@ -148,56 +170,61 @@ pub fn terminal_view(
         session.state,
         SessionState::Done | SessionState::Failed | SessionState::Review
     );
-    match (local, session.terminal) {
-        // Our run is going: this is the one place the agent can be seen.
-        (Some(Local::Running), _) => TerminalView::Terminal,
-        // The agent is over: what it printed stays readable while this app runs.
-        (Some(Local::Ended), _) if over => TerminalView::Terminal,
-        (_, TerminalStatus::Live) => TerminalView::Elsewhere {
-            title: "Open in another window".into(),
-            text: "This agent is open in another window.".into(),
-        },
-        (_, TerminalStatus::Elsewhere) => TerminalView::Elsewhere {
-            title: "Open in another window".into(),
-            text: "This agent is open in another window.".into(),
-        },
-        (_, TerminalStatus::Wanted) => waiting(waited),
-        (None, TerminalStatus::None) if over => TerminalView::Ended {
-            text: session
-                .last_message
-                .clone()
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or_else(|| "The agent has ended.".into()),
-        },
-        (Some(Local::Ended), TerminalStatus::None) => TerminalView::Stopped {
-            text: "The agent stopped. Its conversation is kept.".into(),
-        },
-        (_, TerminalStatus::None) if session.waiting_reason == Some(WaitingReason::Interrupted) => {
-            TerminalView::Interrupted {
-                text: "Press Continue above to let it go on.".into(),
-            }
-        }
-        (None, TerminalStatus::None) if unused_for_days(session, Utc::now()) => {
-            TerminalView::Asleep {
-                text: "Not used for 3 days.".into(),
-            }
-        }
-        // Core brings these back by itself, two at a time.
-        (None, TerminalStatus::None) => waiting(waited),
+    // Our run is going: this is the one place the agent can be seen.
+    if local == Some(Local::Running) {
+        return TerminalView::Terminal;
+    }
+    if session.waiting_reason == Some(WaitingReason::Interrupted) {
+        return TerminalView::Interrupted {
+            text: wording::INTERRUPTED.into(),
+        };
+    }
+    if matches!(
+        session.terminal,
+        TerminalStatus::Live | TerminalStatus::Elsewhere
+    ) {
+        return TerminalView::Elsewhere {
+            text: wording::ELSEWHERE.into(),
+        };
+    }
+    if session.terminal == TerminalStatus::None
+        && unused_for_days(session, Utc::now())
+        && matches!(
+            session.state,
+            SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
+        )
+    {
+        return TerminalView::Asleep {
+            text: wording::ASLEEP.into(),
+        };
+    }
+    if local == Some(Local::Ended) {
+        return TerminalView::TerminalEnded {
+            text: wording::ENDED.into(),
+            can_start: !over,
+        };
+    }
+    let working = matches!(
+        session.state,
+        SessionState::Preparing | SessionState::Running | SessionState::Planning
+    );
+    if session.terminal == TerminalStatus::Wanted || working {
+        return waiting(waited);
+    }
+    TerminalView::NoTerminal {
+        text: wording::NO_TERMINAL.into(),
     }
 }
 
 fn waiting(waited: Duration) -> TerminalView {
     if waited < WAITING_LONG {
         TerminalView::Waiting {
-            title: "Starting…".into(),
-            text: String::new(),
+            text: wording::STARTING.into(),
             spinner: true,
         }
     } else {
         TerminalView::Waiting {
-            title: "Waiting to start".into(),
-            text: "Waiting to start. Other agents are starting first.".into(),
+            text: wording::WAITING.into(),
             spinner: false,
         }
     }
@@ -424,30 +451,29 @@ mod tests {
         let s = agent("x", SessionState::Running, TerminalStatus::Elsewhere);
         let state = direct_state(vec![s.clone()]);
         let view = terminal_view(&state, &s, None, Duration::ZERO);
-        assert!(matches!(view, TerminalView::Elsewhere { .. }));
+        assert_eq!(
+            view,
+            TerminalView::Elsewhere {
+                text: "This agent is open in another window.".into()
+            }
+        );
         assert_eq!(
             view.action(),
             Some((PageAction::BringHere, "Bring it here"))
         );
-        // A run live in a terminal of another registered window says so in the contract's words.
+        // A run live in a terminal of another registered window says the same.
         let live = agent("y", SessionState::Running, TerminalStatus::Live);
-        match terminal_view(&state, &live, None, Duration::ZERO) {
-            TerminalView::Elsewhere { title, text } => {
-                assert_eq!(title, "Open in another window");
-                assert_eq!(text, "This agent is open in another window.");
-            }
-            other => panic!("{other:?}"),
-        }
+        assert_eq!(terminal_view(&state, &live, None, Duration::ZERO), view);
         // The same agent in our own terminal is just the terminal.
         assert_eq!(
             terminal_view(&state, &live, Some(Local::Running), Duration::ZERO),
             TerminalView::Terminal
         );
         // Taken away from us: our run ended and Core says it lives elsewhere.
-        assert!(matches!(
+        assert_eq!(
             terminal_view(&state, &live, Some(Local::Ended), Duration::ZERO),
-            TerminalView::Elsewhere { .. }
-        ));
+            view
+        );
     }
 
     #[test]
@@ -463,27 +489,27 @@ mod tests {
     }
 
     #[test]
-    fn a_start_that_waits_says_so_and_can_be_forced() {
+    fn a_start_that_waits_says_so_and_has_no_button() {
         let s = agent("w", SessionState::Running, TerminalStatus::Wanted);
         let state = direct_state(vec![s.clone()]);
         // At first the launch is on its way: a spinner and "Starting…".
-        match terminal_view(&state, &s, None, Duration::from_secs(2)) {
-            TerminalView::Waiting { title, spinner, .. } => {
-                assert_eq!(title, "Starting…");
-                assert!(spinner);
+        assert_eq!(
+            terminal_view(&state, &s, None, Duration::from_secs(2)),
+            TerminalView::Waiting {
+                text: "Starting…".into(),
+                spinner: true
             }
-            other => panic!("{other:?}"),
-        }
-        // After 10 seconds it says why it waits, and can be forced.
+        );
+        // After 10 seconds it says why it waits. Like the macOS app it offers nothing to press.
         let view = terminal_view(&state, &s, None, WAITING_LONG);
-        match &view {
-            TerminalView::Waiting { text, spinner, .. } => {
-                assert_eq!(text, "Waiting to start. Other agents are starting first.");
-                assert!(!spinner);
+        assert_eq!(
+            view,
+            TerminalView::Waiting {
+                text: "Waiting to start. Other agents are starting first.".into(),
+                spinner: false
             }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(view.action(), Some((PageAction::StartNow, "Start now")));
+        );
+        assert_eq!(view.action(), None);
         // A terminal that is already running is shown, whatever else Core says meanwhile.
         assert_eq!(
             terminal_view(&state, &s, Some(Local::Running), Duration::ZERO),
@@ -492,64 +518,103 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_not_used_for_three_days_shows_start_and_one_whose_run_ended_is_stopped() {
+    fn an_agent_not_used_for_three_days_shows_start() {
         let mut s = agent("z", SessionState::WaitingOnMe, TerminalStatus::None);
         s.created_at = Utc::now() - chrono::Duration::days(9);
         s.last_event_at = Some(Utc::now() - chrono::Duration::hours(73));
         let state = direct_state(vec![s.clone()]);
         let view = terminal_view(&state, &s, None, Duration::ZERO);
-        match &view {
-            TerminalView::Asleep { text } => {
-                assert_eq!(text, "Not used for 3 days.")
+        assert_eq!(
+            view,
+            TerminalView::Asleep {
+                text: "Not used for 3 days.".into()
             }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(view.action(), Some((PageAction::StartNow, "Start")));
-        assert!(matches!(
-            terminal_view(&state, &s, Some(Local::Ended), Duration::ZERO),
-            TerminalView::Stopped { .. }
-        ));
+        );
+        assert_eq!(view.action(), Some((PageAction::Start, "Start")));
     }
 
-    /// Core brings it back by itself, two at a time: this one waits for its turn.
+    /// The agent is waiting for the owner and nothing is expected to start it: the macOS app says
+    /// there is no terminal and offers nothing, and so does this one.
     #[test]
-    fn an_agent_used_lately_that_has_no_run_yet_is_waiting_and_not_called_asleep() {
+    fn an_agent_used_lately_with_no_run_has_no_terminal_and_is_not_called_asleep() {
         let mut s = agent("n", SessionState::WaitingOnMe, TerminalStatus::None);
         s.created_at = Utc::now() - chrono::Duration::days(9);
         s.last_event_at = Some(Utc::now() - chrono::Duration::hours(71));
         let state = direct_state(vec![s.clone()]);
         let view = terminal_view(&state, &s, None, WAITING_LONG);
-        assert!(matches!(view, TerminalView::Waiting { .. }), "{view:?}");
+        assert_eq!(
+            view,
+            TerminalView::NoTerminal {
+                text: "This agent has no terminal.".into()
+            }
+        );
+        assert_eq!(view.action(), None);
         // Made today and never used: not "unused for days" either.
         s.created_at = Utc::now();
         s.last_event_at = None;
-        let view = terminal_view(&state, &s, None, WAITING_LONG);
-        assert!(matches!(view, TerminalView::Waiting { .. }), "{view:?}");
+        assert_eq!(terminal_view(&state, &s, None, WAITING_LONG), view);
+        // Working, with no terminal yet: Core's launch is on its way.
+        let working = agent("r", SessionState::Running, TerminalStatus::None);
+        assert!(matches!(
+            terminal_view(&state, &working, None, Duration::ZERO),
+            TerminalView::Waiting { spinner: true, .. }
+        ));
     }
 
     #[test]
-    fn an_interrupted_agent_is_not_called_asleep() {
+    fn an_interrupted_agent_offers_continue_on_its_page_and_the_banner_then_leaves_it_out() {
         let mut s = agent("i", SessionState::WaitingOnMe, TerminalStatus::None);
         s.waiting_reason = Some(WaitingReason::Interrupted);
         let state = direct_state(vec![s.clone()]);
         let view = terminal_view(&state, &s, None, Duration::ZERO);
-        assert!(matches!(view, TerminalView::Interrupted { .. }), "{view:?}");
-        assert_eq!(view.action(), None);
+        assert_eq!(
+            view,
+            TerminalView::Interrupted {
+                text: "This agent was stopped while it was working. A step may be half done."
+                    .into()
+            }
+        );
+        assert_eq!(view.action(), Some((PageAction::Continue, "Continue")));
+        // The banner has the button unless the terminal tab shows the page that has it.
+        assert!(!banner_offers_continue(Some(&view)));
+        assert!(banner_offers_continue(None));
+        assert!(banner_offers_continue(Some(&TerminalView::Terminal)));
+        // Not asleep, however long ago it was used.
+        s.last_event_at = Some(Utc::now() - chrono::Duration::days(9));
+        assert!(matches!(
+            terminal_view(&state, &s, None, Duration::ZERO),
+            TerminalView::Interrupted { .. }
+        ));
     }
 
+    /// The program ended: the last screen stays, the message and Start sit below it, and Start is
+    /// not offered once the agent is over.
     #[test]
-    fn a_finished_agent_shows_its_last_message_and_keeps_its_old_terminal() {
-        let mut s = agent("d", SessionState::Done, TerminalStatus::None);
-        s.last_message = Some("All three files are updated.".into());
+    fn a_terminal_that_ended_keeps_its_screen_and_offers_start_unless_the_agent_is_over() {
+        let s = agent("e", SessionState::WaitingOnMe, TerminalStatus::None);
         let state = direct_state(vec![s.clone()]);
-        match terminal_view(&state, &s, None, Duration::ZERO) {
-            TerminalView::Ended { text } => assert_eq!(text, "All three files are updated."),
-            other => panic!("{other:?}"),
-        }
-        // The screen it left behind stays readable while this app runs.
+        let view = terminal_view(&state, &s, Some(Local::Ended), Duration::ZERO);
         assert_eq!(
-            terminal_view(&state, &s, Some(Local::Ended), Duration::ZERO),
-            TerminalView::Terminal
+            view,
+            TerminalView::TerminalEnded {
+                text: "This agent's terminal has ended.".into(),
+                can_start: true
+            }
+        );
+        assert_eq!(view.action(), Some((PageAction::Start, "Start")));
+        for over in [SessionState::Done, SessionState::Failed, SessionState::Review] {
+            let done = agent("d", over, TerminalStatus::None);
+            let view = terminal_view(&state, &done, Some(Local::Ended), Duration::ZERO);
+            assert_eq!(view.action(), None, "{over:?}");
+            assert!(matches!(view, TerminalView::TerminalEnded { .. }));
+        }
+        // An agent that is over and never had a terminal here has none.
+        let done = agent("d", SessionState::Done, TerminalStatus::None);
+        assert_eq!(
+            terminal_view(&state, &done, None, Duration::ZERO),
+            TerminalView::NoTerminal {
+                text: "This agent has no terminal.".into()
+            }
         );
         let preparing = agent("p", SessionState::Preparing, TerminalStatus::None);
         assert_eq!(
@@ -565,9 +630,11 @@ mod tests {
         state.capabilities.clear();
         assert!(!state.direct_terminal());
         let too_old = terminal_view(&state, &s, None, Duration::ZERO);
-        assert!(
-            matches!(too_old, TerminalView::CoreTooOld { .. }),
-            "{too_old:?}"
+        assert_eq!(
+            too_old,
+            TerminalView::CoreTooOld {
+                text: "This Switchyard Core is too old to run agents in this app. Update Switchyard, then open the app again.".into()
+            }
         );
         // Whatever the agent's record says, an old Core cannot run it.
         let mut odd = s.clone();
@@ -575,6 +642,27 @@ mod tests {
         assert_eq!(terminal_view(&state, &odd, None, Duration::ZERO), too_old);
         // Nothing runs here, so quitting asks nothing.
         assert!(quit_dialog(&state, QuitReason::Quit).is_none());
+    }
+
+    /// The words are the macOS app's: they are looked up in its source, so a change there shows up here.
+    #[test]
+    fn the_words_are_the_ones_in_the_mac_app() {
+        let mac = include_str!("../../../macos/Sources/SwitchyardKit/DirectPaneState.swift");
+        for text in [
+            wording::STARTING,
+            wording::WAITING,
+            wording::ELSEWHERE,
+            wording::BRING_HERE,
+            wording::INTERRUPTED,
+            wording::CONTINUE,
+            wording::ASLEEP,
+            wording::START,
+            wording::CORE_TOO_OLD,
+        ] {
+            assert!(mac.contains(&format!("\"{text}\"")), "{text}");
+        }
+        let pane = include_str!("../../../macos/Sources/Switchyard/DirectTerminalPane.swift");
+        assert!(pane.contains(&format!("\"{}\"", wording::NO_TERMINAL)));
     }
 
     #[test]

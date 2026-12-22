@@ -13,7 +13,8 @@ use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::AttachCommand;
 use app_core::terminalhost::{
-    run_argv, terminal_view, PageAction, TerminalHost, TerminalView, WantedAction, WAITING_LONG,
+    run_argv, terminal_view, wording, PageAction, TerminalHost, TerminalView, WantedAction,
+    WAITING_LONG,
 };
 use gtk::{gdk, gio, glib, pango};
 use std::cell::{Cell, RefCell};
@@ -23,7 +24,14 @@ use switchyard_proto::{method, Session, TerminalStatus};
 use vte::prelude::*;
 
 struct TermPage {
+    /// The stack of this page, and below it the bar of a terminal whose program ended.
+    outer: gtk::Box,
     stack: gtk::Stack,
+    ended_bar: gtk::Box,
+    ended_text: gtk::Label,
+    ended_button: gtk::Button,
+    /// What the page shows now (None before the first time), for the banner above.
+    view: RefCell<Option<TerminalView>>,
     status: adw::StatusPage,
     retry: gtk::Button,
     terminal: RefCell<Option<vte::Terminal>>,
@@ -38,6 +46,8 @@ struct TermPage {
 
 pub struct Terminals {
     pub root: gtk::Stack,
+    /// Told when what an agent's page shows changed (the banner offers Continue only when the page does not).
+    on_pane_changed: RefCell<Option<Box<dyn Fn(&str)>>>,
     pages: RefCell<HashMap<String, Rc<TermPage>>>,
     ctx: Rc<Ctx>,
     /// Which agents have a terminal here, and whether their `yard run` is going (direct terminal).
@@ -181,6 +191,51 @@ fn clipboard_keys(terminal: &vte::Terminal) {
     terminal.add_controller(keys);
 }
 
+/// The right-click menu of a terminal: Copy and Paste, as in every GNOME terminal.
+pub(crate) fn context_menu_model() -> gio::Menu {
+    let menu = gio::Menu::new();
+    menu.append(Some("Copy"), Some("term.copy"));
+    menu.append(Some("Paste"), Some("term.paste"));
+    menu
+}
+
+/// Adds the right-click menu to `terminal` and returns the popover so a test can look at it. Copy is
+/// offered only while something is selected. The menu opens even when the program in the terminal asks
+/// for the mouse, which is why the click is caught before the terminal sees it.
+pub(crate) fn context_menu(terminal: &vte::Terminal) -> gtk::PopoverMenu {
+    let popover = gtk::PopoverMenu::from_model(Some(&context_menu_model()));
+    popover.set_parent(terminal);
+    popover.set_has_arrow(false);
+    popover.set_halign(gtk::Align::Start);
+    let actions = gio::SimpleActionGroup::new();
+    let copy = gio::SimpleAction::new("copy", None);
+    let target = terminal.clone();
+    copy.connect_activate(move |_, _| target.copy_clipboard_format(vte::Format::Text));
+    let paste = gio::SimpleAction::new("paste", None);
+    let target = terminal.clone();
+    paste.connect_activate(move |_, _| target.paste_clipboard());
+    actions.add_action(&copy);
+    actions.add_action(&paste);
+    terminal.insert_action_group("term", Some(&actions));
+    let (target, copy_action) = (terminal.clone(), copy.clone());
+    terminal.connect_selection_changed(move |_| copy_action.set_enabled(target.has_selection()));
+    copy.set_enabled(terminal.has_selection());
+
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_SECONDARY);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let menu = popover.clone();
+    click.connect_pressed(move |gesture, _, x, y| {
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        menu.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        menu.popup();
+    });
+    terminal.add_controller(click);
+    let owned = popover.clone();
+    terminal.connect_destroy(move |_| owned.unparent());
+    popover
+}
+
 impl Terminals {
     pub fn new(ctx: Rc<Ctx>) -> Rc<Terminals> {
         let root = gtk::Stack::new();
@@ -193,6 +248,7 @@ impl Terminals {
         root.add_named(&none, Some("none"));
         let this = Rc::new(Terminals {
             root,
+            on_pane_changed: RefCell::new(None),
             pages: RefCell::new(HashMap::new()),
             ctx,
             host: RefCell::new(TerminalHost::default()),
@@ -258,8 +314,29 @@ impl Terminals {
         below.append(&retry);
         status.set_child(Some(&below));
         stack.add_named(&status, Some("status"));
+        // Below the last screen of a terminal whose program ended: what happened, and Start.
+        let ended_bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        ended_bar.add_css_class("toolbar");
+        ended_bar.set_visible(false);
+        let ended_text = gtk::Label::new(None);
+        ended_text.set_wrap(true);
+        ended_text.set_xalign(0.0);
+        ended_text.set_hexpand(true);
+        let ended_button = pill_button(wording::START, true);
+        ended_button.set_valign(gtk::Align::Center);
+        ended_bar.append(&ended_text);
+        ended_bar.append(&ended_button);
+        let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        stack.set_vexpand(true);
+        outer.append(&stack);
+        outer.append(&ended_bar);
         let page = Rc::new(TermPage {
+            outer,
             stack,
+            ended_bar,
+            ended_text,
+            ended_button,
+            view: RefCell::new(None),
             status,
             retry,
             terminal: RefCell::new(None),
@@ -268,13 +345,20 @@ impl Terminals {
             spinner,
             wanted_since: Cell::new(None),
         });
-        self.root.add_named(&page.stack, Some(id));
+        self.root.add_named(&page.outer, Some(id));
         self.pages.borrow_mut().insert(id.to_string(), page.clone());
         // The button of a status page does what the page offers (start, bring here).
         let (this, agent_id, retry_page) = (Rc::downgrade(self), id.to_string(), page.clone());
         page.retry.connect_clicked(move |_| {
             let Some(this) = this.upgrade() else { return };
             if let Some(action) = retry_page.action.get() {
+                this.run_action(&agent_id, action);
+            }
+        });
+        let (this, agent_id, bar_page) = (Rc::downgrade(self), id.to_string(), page.clone());
+        page.ended_button.connect_clicked(move |_| {
+            let Some(this) = this.upgrade() else { return };
+            if let Some(action) = bar_page.action.get() {
                 this.run_action(&agent_id, action);
             }
         });
@@ -286,6 +370,15 @@ impl Terminals {
         let page = self.page_for(&session.id);
         self.root.set_visible_child_name(&session.id);
         self.show_direct(session, &page, focus);
+    }
+
+    /// What the terminal page of `id` shows now; None before it was shown.
+    pub fn pane_view(&self, id: &str) -> Option<TerminalView> {
+        self.pages.borrow().get(id)?.view.borrow().clone()
+    }
+
+    pub fn set_on_pane_changed(&self, f: impl Fn(&str) + 'static) {
+        *self.on_pane_changed.borrow_mut() = Some(Box::new(f));
     }
 
     fn show_status(
@@ -300,8 +393,11 @@ impl Terminals {
         page.spinner.set_visible(false);
         page.status.set_icon_name(Some(icon));
         page.status.set_title(title);
-        page.status
-            .set_description(Some(&gtk::glib::markup_escape_text(description)));
+        page.status.set_description(if description.is_empty() {
+            None
+        } else {
+            Some(&gtk::glib::markup_escape_text(description))
+        });
         match button {
             Some(text) => {
                 page.retry.set_label(text);
@@ -325,6 +421,14 @@ impl Terminals {
 
     /// The button of a status page.
     fn run_action(self: &Rc<Self>, id: &str, action: PageAction) {
+        if action == PageAction::Continue {
+            let (ctx, controller, id) = (self.ctx.clone(), self.ctx.controller.clone(), id.to_string());
+            crate::ctx::on_main(
+                move |done| controller.continue_agent(&id, done),
+                move |r| ctx.handle(r, |_| ctx.toast("Continuing")),
+            );
+            return;
+        }
         let take_over = action == PageAction::BringHere;
         if self.host.borrow_mut().begin(id) != WantedAction::Ignore {
             self.start_run(id, take_over);
@@ -369,9 +473,11 @@ impl Terminals {
                 page.stack.remove(&holder);
             }
         }
+        page.ended_bar.set_visible(false);
         let terminal = vte::Terminal::new();
         prepare(&terminal);
         clipboard_keys(&terminal);
+        context_menu(&terminal);
         let holder = gtk::ScrolledWindow::new();
         holder.set_child(Some(&terminal));
         holder.set_hscrollbar_policy(gtk::PolicyType::Never);
@@ -443,8 +549,12 @@ impl Terminals {
             std::time::Duration::ZERO
         };
         let view = terminal_view(&state, session, local, waited);
-        page.action.set(view.action().map(|(action, _)| action));
-        let caption = view.action().map(|(_, caption)| caption);
+        let action = view.action();
+        page.action.set(action.map(|(action, _)| action));
+        let caption = action.map(|(_, caption)| caption);
+        let changed = page.view.borrow().as_ref() != Some(&view);
+        *page.view.borrow_mut() = Some(view.clone());
+        page.ended_bar.set_visible(false);
         match view {
             TerminalView::Terminal => {
                 if page.terminal.borrow().is_some() {
@@ -456,12 +566,24 @@ impl Terminals {
                     }
                 }
             }
-            TerminalView::CoreTooOld { title, text } => {
+            // The last screen stays and says what happened below it. Without a terminal (it never
+            // opened) the page says it instead.
+            TerminalView::TerminalEnded { text, .. } => {
+                if page.terminal.borrow().is_some() {
+                    page.stack.set_visible_child_name("terminal");
+                    page.ended_text.set_text(&text);
+                    page.ended_button.set_visible(caption.is_some());
+                    page.ended_bar.set_visible(true);
+                } else {
+                    self.show_status(page, "utilities-terminal-symbolic", &text, "", caption);
+                }
+            }
+            TerminalView::CoreTooOld { text } => {
                 self.show_status(
                     page,
                     "software-update-available-symbolic",
-                    &title,
                     &text,
+                    "",
                     None,
                 );
             }
@@ -474,12 +596,8 @@ impl Terminals {
                 page.retry.set_visible(false);
                 page.stack.set_visible_child_name("status");
             }
-            TerminalView::Waiting {
-                title,
-                text,
-                spinner,
-            } => {
-                self.show_status(page, "content-loading-symbolic", &title, &text, caption);
+            TerminalView::Waiting { text, spinner } => {
+                self.show_status(page, "content-loading-symbolic", &text, "", caption);
                 if spinner {
                     page.status.set_icon_name(None);
                     page.spinner.set_visible(true);
@@ -489,29 +607,27 @@ impl Terminals {
             TerminalView::Asleep { text } => self.show_status(
                 page,
                 "weather-clear-night-symbolic",
-                "Asleep",
                 &text,
+                "",
                 caption,
             ),
-            TerminalView::Elsewhere { title, text } => {
-                self.show_status(page, "window-new-symbolic", &title, &text, caption)
+            TerminalView::Elsewhere { text } => {
+                self.show_status(page, "window-new-symbolic", &text, "", caption)
             }
-            TerminalView::Stopped { text } => self.show_status(
-                page,
-                "media-playback-stop-symbolic",
-                "Stopped",
-                &text,
-                caption,
-            ),
             TerminalView::Interrupted { text } => self.show_status(
                 page,
                 "media-playback-pause-symbolic",
-                "Stopped",
                 &text,
-                None,
+                "",
+                caption,
             ),
-            TerminalView::Ended { text } => {
-                self.show_status(page, "emblem-ok-symbolic", "Finished", &text, caption)
+            TerminalView::NoTerminal { text } => {
+                self.show_status(page, "utilities-terminal-symbolic", &text, "", None)
+            }
+        }
+        if changed {
+            if let Some(f) = self.on_pane_changed.borrow().as_ref() {
+                f(&session.id);
             }
         }
     }
@@ -548,7 +664,7 @@ impl Terminals {
             .collect();
         for id in gone {
             if let Some(page) = self.pages.borrow_mut().remove(&id) {
-                self.root.remove(&page.stack);
+                self.root.remove(&page.outer);
             }
             self.host.borrow_mut().forget(&id);
         }
