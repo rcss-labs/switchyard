@@ -35,18 +35,25 @@ SWITCHYARD_UPDATE_PUBLIC_KEY="$(openssl pkey -in "$work/key.pem" -pubout -outfor
 export SWITCHYARD_UPDATE_PUBLIC_KEY SWITCHYARD_UPDATE_URL=http://127.0.0.1:8765
 
 # Only Core, yard and the helper take part in an update, and other checks build and install the
-# complete packages. The desktop app (Linux) and the remote Runner are stand-ins here.
+# complete packages. The desktop app and the remote Runner are stand-ins, and the programs are
+# built without optimisation, which takes a fraction of the time.
 mkdir -p "$work/runner"
 for arch in amd64 arm64; do cp /bin/ls "$work/runner/switchyard-runner-linux-$arch"; done
 export SWITCHYARD_RUNNER_SOURCE="$work/runner"
+export CARGO_PROFILE_DEV_DEBUG=0
 build() {
+    cargo build --locked -p switchyard-core -p yard -p switchyard-update
     if $mac; then
-        packaging/macos/build-pkg.sh --version "$1" --output "$2"
-        export SWITCHYARD_APP="$repo_root/apps/macos/build/Switchyard.app"
+        local app="$work/Switchyard.app"
+        mkdir -p "$app/Contents/MacOS"
+        cp target/debug/yard "$app/Contents/MacOS/Switchyard"
+        sed -e "s/@VERSION@/$1/g" -e 's/@BUNDLE_ID@/com.rcsslabs.switchyard/g' -e 's/@MIN_OS@/15.0/g' \
+            apps/macos/Resources/Info.plist.in >"$app/Contents/Info.plist"
+        SWITCHYARD_APP="$app" SWITCHYARD_BIN_SOURCE="$repo_root/target/debug" \
+            packaging/macos/build-pkg.sh --version "$1" --output "$2"
     else
-        cargo build --release --locked -p switchyard-core -p yard -p switchyard-update
-        install -D -m 0755 target/release/yard "$work/app/usr/bin/switchyard"
-        packaging/linux/build-deb.sh --desktop gnome --bin-dir target/release --runner-dir "$work/runner" \
+        install -D -m 0755 target/debug/yard "$work/app/usr/bin/switchyard"
+        packaging/linux/build-deb.sh --desktop gnome --bin-dir target/debug --runner-dir "$work/runner" \
             --app-root "$work/app" --out-dir "$2" --version "$1"
     fi
 }

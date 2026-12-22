@@ -1,3 +1,5 @@
+# Everything a pull request has to pass. Kept under five minutes: the complete packages are built
+# by packages.yml after a merge and again by release.yml before anything is published.
 name: ci
 
 on:
@@ -10,7 +12,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   rust:
@@ -88,22 +90,6 @@ jobs:
       - name: Build and test in container
         run: docker build --file apps/kde/Dockerfile.build --target verify .
 
-  pkg:
-    name: macOS installer (.pkg)
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Cache Cargo build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Build
-        run: packaging/macos/build-pkg.sh
-
   gnome-container:
     name: GNOME app (container build and tests)
     runs-on: ubuntu-26.04
@@ -116,25 +102,6 @@ jobs:
 
       - name: Build and test in container
         run: docker build --file apps/gnome/Dockerfile.build --target verify .
-
-  deb:
-    name: Linux package (.deb, ${{ matrix.desktop }}, ${{ matrix.arch }})
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        desktop: [gnome, kde]
-        arch: [amd64, arm64]
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # No package comes out unless it installs and removes cleanly.
-      - name: Build and install-test
-        run: packaging/linux/build-deb-container.sh --desktop ${{ matrix.desktop }}
 
   update:
     name: Update an installed copy (${{ matrix.os }})
@@ -164,6 +131,19 @@ jobs:
 
       - name: Cache Cargo build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Keep the built tmux (macOS)
+        id: tmux
+        if: runner.os == 'macOS'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/macos-tmux
+          key: tmux-${{ runner.arch }}-${{ hashFiles('packaging/macos/build-tmux.sh') }}
+
+      # The checkout makes the build script look newer than the binary it made.
+      - name: Use the kept tmux
+        if: steps.tmux.outputs.cache-hit == 'true'
+        run: touch target/macos-tmux/tmux
 
       - name: Install, publish a newer version locally, update
         run: packaging/release/test-update.sh

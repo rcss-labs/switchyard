@@ -41,7 +41,10 @@ def call(conn, method, params=None):
     request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
     s.sendall((json.dumps(request) + "\n").encode())
     while True:
-        line = json.loads(f.readline() or sys.exit("connection closed during " + method))
+        text = f.readline()
+        if not text:
+            raise ConnectionError("closed during " + method)
+        line = json.loads(text)
         if line.get("id") == 1:
             if "error" in line:
                 sys.exit(f"{method}: {line['error']}")
@@ -80,11 +83,14 @@ def main():
 
     end = time.time() + 120
     while True:
-        conn = connect(path)
-        version = call(conn, "system.ping")["version"]
+        try:
+            conn = connect(path)
+            version = call(conn, "system.ping")["version"]
+        except OSError as e:  # the old Core is just stopping
+            version = str(e)
         if version == new:
             break
-        assert time.time() < end, f"Core is still {version}"
+        assert time.time() < end, f"Core did not become {new}: {version}"
         time.sleep(1)
     print("Core is now", version)
     status = call(conn, "updates.check")

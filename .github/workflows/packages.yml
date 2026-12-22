@@ -1,0 +1,51 @@
+# Builds and install-tests all five release packages after every merge, so a broken one is found
+# before release day. release.yml does the same again and publishes nothing if it fails.
+name: packages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pkg:
+    name: macOS installer (.pkg)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build
+        run: packaging/macos/build-pkg.sh
+
+  deb:
+    name: Linux package (.deb, ${{ matrix.desktop }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        desktop: [gnome, kde]
+        arch: [amd64, arm64]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No package comes out unless it installs and removes cleanly.
+      - name: Build and install-test
+        run: packaging/linux/build-deb-container.sh --desktop ${{ matrix.desktop }}
