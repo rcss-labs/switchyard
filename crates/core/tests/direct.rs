@@ -2412,25 +2412,20 @@ async fn an_agent_cannot_speak_for_another_one_on_its_socket() {
 /// method belongs here only if that is true for it.
 const AGENTS_MAY_READ: &[&str] = &[
     "agents.programs",
-    "approvals.list",
     "connectors.list",
-    "credentials.list",
     "events.subscribe",
     "extensions.available",
     "extensions.get",
     "extensions.list",
     "extensions.warnings",
     "hosts.list",
-    "inbox.list",
     "machine.status",
     "marketplaces.list",
-    "notes.list",
     "policies.known_gaps",
     "policies.list",
     "repos.list",
     "sessions.attach_command",
     "sessions.brief",
-    "sessions.diff",
     "sessions.get",
     "sessions.list",
     "sessions.plan",
@@ -2439,9 +2434,6 @@ const AGENTS_MAY_READ: &[&str] = &[
     "system.ping",
     "tool_files.list",
     "tool_files.read",
-    "updates.status",
-    "usage.history",
-    "usage.summary",
 ];
 
 #[tokio::test]

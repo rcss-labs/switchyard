@@ -564,32 +564,6 @@ async fn an_answer_that_comes_before_the_hook_still_reaches_it() {
     }
 }
 
-/// What an agent may read on the owner's socket is what it can use there; the lists that hold
-/// other agents' commands, the inbox, notes, usage and the credential names are the owner's.
-#[tokio::test]
-async fn an_agent_reads_only_what_it_needs_on_the_owner_socket() {
-    let mut rig = rig().await;
-    let id = rig.add("claude", "none");
-    for method in [
-        "approvals.list",
-        "credentials.list",
-        "inbox.list",
-        "notes.list",
-        "sessions.diff",
-        "updates.status",
-        "usage.history",
-        "usage.summary",
-    ] {
-        let mut agent = Client::connect_as(&id, &rig.socket).await;
-        let r = agent.call(1, method, json!({})).await;
-        assert_eq!(r["error"]["code"], -32003, "{method}: {r}");
-    }
-    let mut agent = Client::connect_as(&id, &rig.socket).await;
-    let r = agent.call(1, "sessions.list", json!({})).await;
-    assert!(r.get("error").is_none(), "{r}");
-    rig.core.stop().await;
-}
-
 /// Many calls wait at once: each hook gets the answer to its own call and nothing else.
 #[tokio::test]
 async fn thirty_six_waiting_hooks_each_get_their_own_answer() {
