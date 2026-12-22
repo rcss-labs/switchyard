@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SwiftUI
 import Testing
 import SwitchyardKit
@@ -11,7 +12,7 @@ import SwitchyardKit
         dir = NSTemporaryDirectory() + "sy-terminal-\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         // Never the owner's clipboard or browser.
-        GhosttyRuntime.shared.pasteboard = NSPasteboard(name: .init("switchyard-tests"))
+        GhosttyRuntime.shared.pasteboard = NSPasteboard(name: .init("switchyard-tests-\(getpid())"))
         GhosttyRuntime.shared.pasteboard.clearContents()
         GhosttyRuntime.shared.openLink = { _ in Issue.record("a link was opened") }
     }
@@ -158,6 +159,29 @@ import SwitchyardKit
         #expect(!terminal.view.isDrawing)
         #expect(terminal.view.screenText.contains("all-written"))
         await terminal.end()
+    }
+
+    /// Ghostty reads the command on a thread of its own, often after the start has returned. With every
+    /// processor busy that thread comes late, and must still find the command as it was given.
+    @Test func theCommandIsIntactWhenItIsReadLate() async throws {
+        let stop = OSAllocatedUnfairLock(initialState: false)
+        for _ in 0..<(ProcessInfo.processInfo.activeProcessorCount * 3) {
+            let busy = Thread { while !stop.withLock({ $0 }) { for _ in 0..<10_000 { _ = getpid() } } }
+            busy.qualityOfService = .userInteractive
+            busy.start()
+        }
+        defer { stop.withLock { $0 = true } }
+        for round in 0..<3 {
+            let terminals = (0..<30).map { number in
+                let program = TerminalProgram(arguments: ["/usr/bin/touch", "\(dir)/ran-\(round)-\(number)"], environment: ["PATH": "/usr/bin:/bin"])
+                return AgentTerminal(agentId: "s\(number)") { program }
+            }
+            for _ in 0..<400 where terminals.contains(where: { !$0.exited }) { try await Task.sleep(for: .milliseconds(50)) }
+            let missing = terminals.indices.filter { !FileManager.default.fileExists(atPath: "\(dir)/ran-\(round)-\($0)") }
+            #expect(missing.isEmpty, "round \(round)")
+            #expect(terminals.allSatisfy { $0.exitCode == 0 })
+            for terminal in terminals { await terminal.end() }
+        }
     }
 
     @Test func theExitStatusIsTheProgramsOwn() async throws {

@@ -6,6 +6,18 @@ use std::time::Duration;
 use switchyard_proto::{Approval, ApprovalDecision, DecideApproval, SessionState};
 use switchyard_runner::ops::Answered;
 
+const GRANTED: &str = "The approval was granted. Retry the same call now.";
+
+/// Is this answer carried out by a restart (the host has to be opened in the agent's sandbox)? A
+/// hook that waits for it must then deny the call, or it would run without the host and again
+/// after the restart.
+pub(crate) fn answered_by_restart(approval: &Approval) -> bool {
+    approval
+        .decision
+        .is_some_and(|d| d != ApprovalDecision::Deny)
+        && !super::nethosts::approved_hosts(approval).is_empty()
+}
+
 impl Engine {
     pub(crate) fn approvals_list(&self, p: ApprovalsListParams) -> ApiResult {
         let mut approvals = self.store.list_approvals().map_err(store_err)?;
@@ -46,33 +58,50 @@ impl Engine {
         // with the old terminal, so it is never answered on screen.
         let opens_hosts = d.decision != ApprovalDecision::Deny
             && !super::nethosts::approved_hosts(&approval).is_empty();
-        let restart_flow = codex || opens_hosts;
+        // A directly run agent is answered by its own hook, which waits for the decision recorded
+        // below, except when the answer needs a restart.
+        let direct = self.direct();
+        let restart_flow = (codex && !direct) || opens_hosts;
 
         // Only the newest pending approval can be the prompt on screen. Older ones are stale
         // (the agent has moved on) and are only recorded.
         let newest = self.pending_for(&session.id).last().map(|a| a.id.clone());
-        let answer_on_screen = !restart_flow
+        let answer_on_screen = !direct
+            && !restart_flow
             && newest.as_deref() == Some(approval.id.as_str())
             && matches!(
                 session.state,
                 SessionState::WaitingOnMe | SessionState::Running
             );
-        let ws = self.workspace(&session.host)?;
+        let ws = if direct && !restart_flow {
+            None
+        } else {
+            Some(self.workspace(&session.host)?)
+        };
         if answer_on_screen {
-            self.confirm_prompt(&ws, &session, &approval, d.decision)
+            let ws = ws.as_ref().expect("a workspace for an answer on screen");
+            self.confirm_prompt(ws, &session, &approval, d.decision)
                 .await?;
         }
         let shown = self.shown_text(&approval);
 
+        // No hook waits any longer and the turn is over: the agent was told to ask again later.
+        let late = direct
+            && d.decision != ApprovalDecision::Deny
+            && !self.hook_waits_for(&approval.id)
+            && self.turn_is_over(&session.id);
+        // "Allow once" is one ticket: for the hook that waits, else for the same call made again.
+        let ticket = direct && d.decision == ApprovalDecision::Once && !opens_hosts && !late;
         let decided = self
-            .store
-            .decide_approval(
-                &approval.id,
-                d.decision,
-                d.answered_from,
-                d.note.as_deref(),
-                self.now(),
-            )
+            .decide_with_ticket(&approval.id, ticket, || {
+                self.store.decide_approval(
+                    &approval.id,
+                    d.decision,
+                    d.answered_from,
+                    d.note.as_deref(),
+                    self.now(),
+                )
+            })
             .map_err(store_err)?;
         let hosts_open = !super::nethosts::approved_hosts(&approval).is_empty();
         if d.decision == ApprovalDecision::Always && !hosts_open {
@@ -88,11 +117,16 @@ impl Engine {
         self.bus.publish(&Event::ApprovalDecided(decided.clone()));
         self.reset_state_if_idle(&session.id);
 
+        if direct {
+            if opens_hosts || late {
+                self.tell_granted(&session, vec![decided.clone()]);
+            }
+            return to_value(&decided);
+        }
         if restart_flow {
             // The restart and the retry nudge take a while; the owner's answer does not wait.
-            if let Some(engine) = self.me.upgrade() {
-                let (ws, session, approval, d) =
-                    (ws.clone(), session.clone(), approval.clone(), d.clone());
+            if let (Some(engine), Some(ws)) = (self.me.upgrade(), ws.clone()) {
+                let (session, approval, d) = (session.clone(), approval.clone(), d.clone());
                 tokio::spawn(async move {
                     engine
                         .after_codex_decision(&ws, &session, &approval, &d)
@@ -102,6 +136,7 @@ impl Engine {
         }
         if answer_on_screen {
             // The check above passed moments ago; this re-checks and sends in one step.
+            let ws = ws.as_ref().expect("a workspace for an answer on screen");
             let outcome = ws
                 .tmux_answer(&session.tmux_target, d.decision, Some(&shown))
                 .await
@@ -111,11 +146,61 @@ impl Engine {
             {
                 if !note.trim().is_empty() {
                     tokio::time::sleep(Duration::from_millis(700)).await;
-                    let _ = self.type_into_agent(&ws, &session, note).await;
+                    let _ = self.type_into_agent(ws, &session, note).await;
                 }
             }
         }
         to_value(&decided)
+    }
+
+    /// Restarts a directly run agent to make approved calls that no hook waits for: the host has
+    /// to be opened in its sandbox first, or it has ended its turn since it asked.
+    pub(crate) fn tell_granted(&self, session: &Session, approvals: Vec<Approval>) {
+        let (engine, session) = (self.arc(), session.clone());
+        tokio::spawn(async move {
+            for approval in &approvals {
+                let decision = approval.decision.unwrap_or(ApprovalDecision::Deny);
+                if let Ok(ws) = engine.workspace(&session.host) {
+                    engine
+                        .open_approved_hosts(&ws, &session, approval, decision)
+                        .await;
+                }
+                if decision == ApprovalDecision::Once {
+                    engine.arm(&session, approval);
+                }
+            }
+            engine.restart_run(&session.id, Some(GRANTED.into())).await;
+        });
+    }
+
+    /// Lets the approved call pass once when it is made again.
+    fn arm(&self, session: &Session, approval: &Approval) {
+        let call = self.asked_call(&approval.id);
+        // One entry per part: a compound command is retried as a whole.
+        let parts = std::iter::once((
+            approval.capability,
+            approval.detail.clone(),
+            approval.host.clone(),
+        ))
+        .chain(
+            approval
+                .also
+                .iter()
+                .map(|g| (g.capability, g.detail.clone(), g.host.clone())),
+        );
+        let mut armed = self.armed.lock().unwrap();
+        for (capability, detail, host) in parts {
+            armed.push(super::Armed {
+                call: call.clone(),
+                session_id: session.id.clone(),
+                capability,
+                detail,
+                host,
+                expires: std::time::Instant::now() + self.cfg.once_retry_ttl,
+            });
+        }
+        drop(armed);
+        self.watch_once_hosts(session);
     }
 
     /// Codex was denied with "wait and retry": arm the exact call so its retry passes (a `once`
@@ -140,32 +225,9 @@ impl Engine {
             )
         } else {
             if d.decision == Once {
-                // One entry per part: a compound command is retried as a whole.
-                let parts = std::iter::once((
-                    approval.capability,
-                    approval.detail.clone(),
-                    approval.host.clone(),
-                ))
-                .chain(
-                    approval
-                        .also
-                        .iter()
-                        .map(|g| (g.capability, g.detail.clone(), g.host.clone())),
-                );
-                let mut armed = self.armed.lock().unwrap();
-                for (capability, detail, host) in parts {
-                    armed.push(super::Armed {
-                        session_id: session.id.clone(),
-                        capability,
-                        detail,
-                        host,
-                        expires: std::time::Instant::now() + self.cfg.once_retry_ttl,
-                    });
-                }
-                drop(armed);
-                self.watch_once_hosts(session);
+                self.arm(session, approval);
             }
-            "The approval was granted. Retry the same call now.".to_string()
+            GRANTED.to_string()
         };
         let _ = self.type_into_agent(ws, session, &text).await;
     }

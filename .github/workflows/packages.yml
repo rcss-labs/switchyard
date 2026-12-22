@@ -22,7 +22,7 @@ jobs:
   pkg:
     name: macOS installer (.pkg)
     needs: terminal
-    # Our own Mac while scripts/mac-runner.sh runs there. A release is always built by GitHub.
+    # Our own Mac while scripts/mac-runner.sh runs there; the same for a release.
     runs-on: ${{ vars.MAC_RUNNER || 'macos-latest' }}
     timeout-minutes: 45
     steps:

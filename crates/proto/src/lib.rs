@@ -4,11 +4,13 @@
 //! (mirrored by hand) the SwiftUI and Qt clients. See `docs/api.md`.
 //! Field names are snake_case on the wire; enums are snake_case strings.
 
+pub mod clock;
 pub mod insight;
 pub mod linkkey;
 pub mod model;
 pub mod process;
 pub mod rpc;
+pub mod sweep;
 
 pub use insight::*;
 pub use model::*;

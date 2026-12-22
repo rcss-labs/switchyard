@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::gitplaces::GitPlaces;
 use serde_json::{json, Value};
 use switchyard_proto::model::{AgentKind, Capability, PolicyProfile, RuleMode};
 
@@ -26,6 +27,13 @@ pub struct HookOutput {
 
 /// Longer than `yard hook check`'s own 5 s deadline, short enough to notice a hang.
 const PRE_TOOL_TIMEOUT_SECONDS: u64 = 30;
+
+/// How long a hook that waits for the owner may run (a directly run agent: the held Claude
+/// `PermissionRequest` hook and the held Codex `PreToolUse` check).
+const HELD_HOOK_TIMEOUT_SECONDS: u64 = 3600;
+/// `yard` answers this long before the CLI would cut the hook off: a Codex hook that is cut off
+/// lets the call go on, so the hook must always get to say "deny" (or, for Claude, nothing) itself.
+const HELD_HOOK_WAIT_SECONDS: u64 = 3540;
 
 /// Paths under the home directory an agent must never read (design 9, credentials on disk).
 pub(crate) const HOME_SECRET_PATHS: &[(&str, bool)] = &[
@@ -83,9 +91,9 @@ pub struct SandboxPaths {
     pub main_socket: PathBuf,
     /// This session's restricted agent socket (credentials and hook methods only).
     pub agent_socket: PathBuf,
-    /// The repository's shared `.git` directory. Differs from the workspace's own `.git` for a
-    /// git worktree, where commits land in the main repository.
-    pub git_common_dir: Option<PathBuf>,
+    /// What a sandboxed command may write of the workspace's repository, and what stays read-only
+    /// (`git_places`).
+    pub git_places: GitPlaces,
     pub platform: SandboxPlatform,
     /// The user's real `$XDG_RUNTIME_DIR` (Linux): holds the session D-Bus socket, the keyring
     /// and gpg-agent sockets. Taken from the environment of the process that builds the config.
@@ -105,6 +113,9 @@ pub struct SandboxPaths {
     /// `protected_link_targets`). The lexical `~/.claude` and `~/.codex` are denied by name, but
     /// a sandbox sees the real path, so the targets of owner-made links are denied too.
     pub protected_links: Vec<PathBuf>,
+    /// The agent runs directly in a terminal (no tmux): its state comes from hook events alone
+    /// and approvals are answered by hooks that wait. Off: the events and hooks of before.
+    pub direct_state: bool,
 }
 
 impl SandboxPaths {
@@ -138,14 +149,19 @@ impl SandboxPaths {
             data_dir,
             main_socket,
             agent_socket,
-            git_common_dir: None,
+            git_places: GitPlaces::default(),
             platform: SandboxPlatform::host(),
             runtime_dir: env_path("XDG_RUNTIME_DIR"),
             ssh_auth_sock: env_path("SSH_AUTH_SOCK"),
             tmux_dirs,
             extra_dirs: Vec::new(),
             protected_links: Vec::new(),
+            direct_state: false,
         }
+    }
+    pub fn with_direct_state(mut self, direct: bool) -> Self {
+        self.direct_state = direct;
+        self
     }
     pub fn with_runtime_dir(mut self, dir: PathBuf) -> Self {
         self.runtime_dir = Some(dir);
@@ -167,8 +183,8 @@ impl SandboxPaths {
         self.tmux_dirs = dirs;
         self
     }
-    pub fn with_git_common_dir(mut self, dir: PathBuf) -> Self {
-        self.git_common_dir = Some(dir);
+    pub fn with_git_places(mut self, places: GitPlaces) -> Self {
+        self.git_places = places;
         self
     }
     pub fn with_platform(mut self, platform: SandboxPlatform) -> Self {
@@ -341,19 +357,8 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
             deny_write.push(real);
         }
     }
-    if let Some(common) = &paths.git_common_dir {
-        for guarded in ["hooks", "config", "config.worktree", "modules"] {
-            deny_write.push(text(&common.join(guarded)));
-        }
-        // a worktree's `.git` is a file that points at the main repository's admin directory;
-        // rewriting it would move the repository somewhere with hooks the agent controls
-        if !workspace.as_os_str().is_empty() && !workspace.join(".git").starts_with(common) {
-            deny_write.push(text(&workspace.join(".git")));
-        }
-        for needed in ["objects", "refs", "logs", "worktrees"] {
-            allow_write.push(text(&common.join(needed)));
-        }
-    }
+    deny_write.extend(paths.git_places.read_only.iter().map(|p| text(p)));
+    allow_write.extend(paths.git_places.writable.iter().map(|p| text(p)));
 
     let mut network = json!({ "allowedDomains": network_domains(profile) });
     match paths.platform {
@@ -411,6 +416,19 @@ fn hook_entry(yard: &str, session: &str, verb: &str, fail_closed: bool) -> Value
         hook["statusMessage"] = json!("Checking Switchyard policy");
     }
     hook
+}
+
+/// The `PermissionRequest` hook: it waits for the owner's answer in the app. It is not fail
+/// closed (Claude shows its own dialog when it says nothing), and `yard` itself denies when Core
+/// is gone.
+fn permission_hook_entry(yard: &str, session: &str) -> Value {
+    json!({
+        "type": "command",
+        "command": yard,
+        "args": ["hook", "permission", "--agent", "claude", "--session", session,
+                 "--wait-seconds", HELD_HOOK_WAIT_SECONDS.to_string()],
+        "timeout": HELD_HOOK_TIMEOUT_SECONDS,
+    })
 }
 
 /// Real targets of the owner's links in `~/.claude` and `~/.codex`, except one that holds the
@@ -593,6 +611,26 @@ pub fn claude_settings(
     if sandbox {
         settings["sandbox"] = claude_sandbox(workspace_root, profile, paths);
     }
+    if paths.direct_state {
+        let report = |matcher: bool| {
+            let mut entry = json!({ "hooks": [hook_entry(yard_path, session_id, "event", false)] });
+            if matcher {
+                entry["matcher"] = json!("*");
+            }
+            json!([entry])
+        };
+        let hooks = settings["hooks"]
+            .as_object_mut()
+            .expect("hooks is an object");
+        for name in ["SessionStart", "SessionEnd", "Interrupt", "StopFailure"] {
+            hooks.insert(name.to_string(), report(false));
+        }
+        hooks.insert("PostToolUseFailure".to_string(), report(true));
+        hooks.insert(
+            "PermissionRequest".to_string(),
+            json!([{ "matcher": "*", "hooks": [permission_hook_entry(yard_path, session_id)] }]),
+        );
+    }
     settings
 }
 
@@ -745,22 +783,34 @@ fn codex_config_mode(
         "{} = \"write\"\n",
         toml_string(&text(&paths.agent_socket))
     ));
-    // a worktree commits into the main repository: what a commit needs is writable, hooks and
-    // configuration are read-only
-    if let Some(common) = &paths.git_common_dir {
-        for needed in ["objects", "refs", "logs", "worktrees"] {
-            toml.push_str(&format!(
-                "{} = \"{}\"\n",
-                toml_string(&text(&common.join(needed))),
-                if read_only { "read" } else { "write" }
-            ));
-        }
-        for guarded in ["hooks", "config", "config.worktree", "modules"] {
-            toml.push_str(&format!(
-                "{} = \"read\"\n",
-                toml_string(&text(&common.join(guarded)))
-            ));
-        }
+    // a worktree commits into the main repository: what a commit needs is writable; hooks,
+    // configuration and the files that say where the repository is are read-only
+    let git_writable = paths.git_places.writable.iter().map(|p| (p, !read_only));
+    // Codex keeps `.git` read-only by itself. On Linux it mounts something in the place of every
+    // entry, which it cannot do for an absent one in a read-only directory: no command would start.
+    let mountable = |place: &Path| {
+        paths.platform == SandboxPlatform::MacOs
+            || std::fs::symlink_metadata(place).is_ok()
+            || !place.components().any(|c| c.as_os_str() == ".git")
+            || place.file_name().is_some_and(|name| name == ".git")
+            || paths
+                .git_places
+                .writable
+                .iter()
+                .any(|w| place.starts_with(w))
+    };
+    let git_read_only = paths
+        .git_places
+        .read_only
+        .iter()
+        .filter(|place| mountable(place))
+        .map(|p| (p, false));
+    for (place, write) in git_writable.chain(git_read_only) {
+        toml.push_str(&format!(
+            "{} = \"{}\"\n",
+            toml_string(&text(place)),
+            if write { "write" } else { "read" }
+        ));
     }
     // links the owner made inside ~/.claude and ~/.codex: Codex sees the real path
     for real in link_targets_to_deny(workspace_root, paths) {
@@ -791,20 +841,38 @@ fn codex_config_mode(
     for d in network_domains(profile) {
         toml.push_str(&format!("{} = \"allow\"\n", toml_string(&d)));
     }
-    for (event, verb, matcher) in [
+    let mut events: Vec<(&str, &str, Option<&str>)> = vec![
         ("PreToolUse", "check", Some(".*")),
         ("PostToolUse", "event", Some(".*")),
         ("UserPromptSubmit", "event", None),
         ("Stop", "event", None),
-    ] {
+    ];
+    if paths.direct_state {
+        events.extend([
+            ("SessionStart", "event", None),
+            ("SessionEnd", "event", None),
+            ("Interrupt", "event", None),
+            ("PermissionRequest", "permission", Some(".*")),
+        ]);
+    }
+    for (event, verb, matcher) in events {
+        // a directly run Codex waits inside its policy check and its permission hook
+        let held = paths.direct_state && (verb == "check" || verb == "permission");
         toml.push_str(&format!("\n[[hooks.{event}]]\n"));
         if let Some(m) = matcher {
             toml.push_str(&format!("matcher = {}\n", toml_string(m)));
         }
         toml.push_str(&format!("\n[[hooks.{event}.hooks]]\ntype = \"command\"\n"));
+        let mut line = command(verb);
+        let timeout = if held {
+            line.push_str(&format!(" --wait-seconds {HELD_HOOK_WAIT_SECONDS}"));
+            HELD_HOOK_TIMEOUT_SECONDS
+        } else {
+            PRE_TOOL_TIMEOUT_SECONDS
+        };
         toml.push_str(&format!(
-            "command = {}\ntimeout = {PRE_TOOL_TIMEOUT_SECONDS}\n",
-            toml_string(&command(verb))
+            "command = {}\ntimeout = {timeout}\n",
+            toml_string(&line)
         ));
         if event == "PreToolUse" {
             toml.push_str("statusMessage = \"Checking Switchyard policy\"\n");

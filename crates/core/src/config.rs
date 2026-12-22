@@ -3,8 +3,21 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// The one switch between agents in tmux (`false`) and agents that `yard run` starts directly in a
+/// terminal (`true`, docs/direct-terminal.md). It becomes `true` when every part works together
+/// (task T11). `SWITCHYARD_DIRECT_TERMINAL=1` turns it on for one Core, for development.
+pub const DIRECT_TERMINAL: bool = false;
+
 #[derive(Debug, Clone)]
 pub struct CoreConfig {
+    /// Offer launches to `yard run` instead of starting tmux; see [`DIRECT_TERMINAL`].
+    pub direct_terminal: bool,
+    /// How long after a Core start, or after a run's connection closed, `yard run` may adopt its
+    /// run before the agent counts as interrupted.
+    pub adopt_window: Duration,
+    /// A launch that waited longer than this for a terminal is built again when it is claimed: the
+    /// repository's hooks, the policy and the credentials may have changed since.
+    pub offer_fresh: Duration,
     pub home: PathBuf,
     /// Database, per-session state and request files.
     pub data_dir: PathBuf,
@@ -67,6 +80,13 @@ impl CoreConfig {
         let locate = switchyard_runner::tools::locate;
         let tmux_socket = data_dir.join("tmux").join("server.sock");
         Ok(Self {
+            direct_terminal: match std::env::var("SWITCHYARD_DIRECT_TERMINAL").as_deref() {
+                Ok("1") => true,
+                Ok("0") => false,
+                _ => DIRECT_TERMINAL,
+            },
+            adopt_window: Duration::from_secs(5),
+            offer_fresh: Duration::from_secs(30),
             programs: std::sync::Arc::new(switchyard_runner::programs::ProgramFinder::from_env(
                 &home,
             )),

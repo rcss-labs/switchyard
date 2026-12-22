@@ -3,6 +3,7 @@
 
 mod admin;
 mod approvals;
+pub(crate) mod asked;
 mod creds;
 mod ext;
 pub(crate) mod extradirs;
@@ -12,7 +13,10 @@ mod inbox;
 mod machine;
 mod monitor;
 mod nethosts;
+mod procs;
 mod programs;
+pub(crate) mod runs;
+mod remove;
 mod sessions;
 mod statusline;
 mod tool_files;
@@ -82,8 +86,10 @@ fn is_over(state: SessionState) -> bool {
     )
 }
 
-/// An approved-once Codex call waiting for its single retry.
+/// An approved-once call waiting for its single retry.
 pub(crate) struct Armed {
+    /// The whole call; `None` for an agent in tmux, where only the parts below are compared.
+    pub call: Option<asked::ToolCall>,
     pub session_id: String,
     pub capability: switchyard_proto::Capability,
     pub detail: String,
@@ -102,6 +108,8 @@ pub struct Engine {
     pub(crate) links: OnceLock<Arc<HostLinks>>,
     /// Last hook event name per session, for state inference.
     pub(crate) last_events: Mutex<HashMap<String, String>>,
+    /// Which directly run agents have said their first hook event since their run started.
+    pub(crate) direct_watch: Mutex<hooks::DirectWatch>,
     /// What the agent's own prompt shows for a pending approval (the raw command, path or URL),
     /// which differs from the classifier's `detail`. Lost on restart; the detail is the fallback.
     pub(crate) screen_text: Mutex<HashMap<String, String>>,
@@ -120,6 +128,8 @@ pub struct Engine {
     pub(crate) watching: Mutex<std::collections::HashSet<String>>,
     /// Hosts a session may not call because a spent once-host is being closed before its turn.
     pub(crate) refusing: Mutex<std::collections::HashMap<String, Vec<String>>>,
+    pub(crate) runs: runs::RunTable,
+    pub(crate) asked: Mutex<asked::AskedCalls>,
     pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
     pub(crate) resume_notes: Mutex<HashMap<String, String>>,
     pub(crate) scrollback_saved: Mutex<HashMap<String, std::time::Instant>>,
@@ -162,6 +172,7 @@ impl Engine {
             prices: PriceTable::builtin(),
             links: OnceLock::new(),
             last_events: Mutex::new(HashMap::new()),
+            direct_watch: Mutex::new(Default::default()),
             armed: Mutex::new(Vec::new()),
             resuming: Mutex::new(Default::default()),
             closing: Mutex::new(Default::default()),
@@ -169,6 +180,8 @@ impl Engine {
             replacing: Mutex::new(Default::default()),
             watching: Mutex::new(Default::default()),
             refusing: Mutex::new(Default::default()),
+            runs: runs::RunTable::new(),
+            asked: Mutex::new(Default::default()),
             resume_log: Mutex::new(HashMap::new()),
             resume_notes: Mutex::new(HashMap::new()),
             scrollback_saved: Mutex::new(HashMap::new()),
@@ -204,7 +217,7 @@ impl Engine {
     }
 
     /// Starts (or keeps) the session's own socket and returns its path.
-    pub(crate) fn open_agent_socket(&self, session_id: &str) -> Result<PathBuf, String> {
+    pub fn open_agent_socket(&self, session_id: &str) -> Result<PathBuf, String> {
         use std::os::unix::fs::DirBuilderExt;
         let path = self.agent_socket_path(session_id);
         let mut sockets = self.agent_sockets.lock().unwrap();
@@ -253,6 +266,9 @@ impl Engine {
         }
         self.recover().await;
         let mut tasks = self.tasks.lock().unwrap();
+        if self.direct() {
+            tasks.push(tokio::spawn(runs::runs_loop(self.clone())));
+        }
         tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
         tasks.push(tokio::spawn(usage::usage_loop(self.clone())));
         tasks.push(tokio::spawn(machine::machine_loop(self.clone())));
@@ -297,7 +313,9 @@ impl Engine {
     /// Closes the session's agent socket, here or on its host.
     pub(crate) fn close_session_socket(&self, session: &Session) {
         self.close_agent_socket(&session.id);
-        if session.host != switchyard_proto::LOCAL_HOST {
+        if session.host == switchyard_proto::LOCAL_HOST && !session.path.is_empty() {
+            gitrec::release_git(session, &self.store.list_sessions().unwrap_or_default());
+        } else if session.host != switchyard_proto::LOCAL_HOST {
             if let (Ok(ws), Ok(runtime)) = (
                 self.workspace(&session.host),
                 tokio::runtime::Handle::try_current(),
@@ -360,11 +378,12 @@ impl Engine {
     /// Workspace operations for the host a session runs on.
     pub(crate) fn workspace(&self, host: &str) -> Result<Workspace, RpcError> {
         if host == switchyard_proto::LOCAL_HOST {
-            let tmux_binary = self
-                .cfg
-                .tmux_binary
-                .clone()
-                .ok_or_else(|| internal("tmux was not found beside Core or on PATH"))?;
+            let tmux_binary = match self.cfg.tmux_binary.clone() {
+                Some(binary) => binary,
+                // never run: nothing asks for tmux then
+                None if self.direct() => PathBuf::from("/nonexistent/tmux"),
+                None => return Err(internal("tmux was not found beside Core or on PATH")),
+            };
             let tmux = self.local_tmux(&tmux_binary)?;
             let backend = LocalBackend::new(tmux, self.cfg.home.clone())
                 .with_programs(self.cfg.programs.clone())
@@ -392,6 +411,26 @@ impl Engine {
 
 #[async_trait]
 impl Api for Engine {
+    fn capabilities(&self) -> Vec<String> {
+        self.direct()
+            .then(|| switchyard_proto::CAPABILITY_DIRECT_TERMINAL.to_string())
+            .into_iter()
+            .collect()
+    }
+
+    async fn connection_call(&self, conn: &crate::dispatch::Conn, call: Call) -> ApiResult {
+        if !self.direct() {
+            return Err(unknown_method(&call));
+        }
+        self.runs_call(conn, call).await
+    }
+
+    fn disconnected(&self, conn: &crate::dispatch::Conn, core_is_stopping: bool) {
+        if self.direct() {
+            self.connection_ended(conn, core_is_stopping);
+        }
+    }
+
     async fn call(&self, scope: &Scope, call: Call) -> ApiResult {
         // Remote links only ever reach hook and credential methods (enforced by the dispatcher).
         match call {
@@ -403,6 +442,20 @@ impl Api for Engine {
             Call::SessionsRequestPlanChanges(p) => {
                 self.sessions_request_plan_changes(&p.id, &p.note).await
             }
+            Call::SessionsContinue(p) if self.direct() => self.sessions_continue(&p.id).await,
+            // From a Runner's link: the dispatcher checked that the session is on that host.
+            Call::RunsExited(p) if self.direct() => self.runs_exited(p),
+            Call::RunsStarted(p) if self.direct() => match scope {
+                Scope::Host(host) => self.runs_started(None, p, Some(host.as_str())).await,
+                _ => Err(invalid("this call needs a connection")),
+            },
+            Call::SessionsContinue(_)
+            | Call::RunsClaim(_)
+            | Call::RunsStarted(_)
+            | Call::RunsExited(_)
+            | Call::RunsAdopt(_)
+            | Call::RunsStopAll(_)
+            | Call::TerminalsRegister(_) => Err(unknown_method(&call)),
             Call::SessionsRetry(p) => self.sessions_retry(p).await,
             Call::PoliciesKnownGaps(p) => {
                 let platform = match p.host.as_deref() {
@@ -417,6 +470,7 @@ impl Api for Engine {
             Call::SessionsFinish(p) => self.sessions_finish(&p.id, p.steps).await,
             Call::SessionsGraduate(p) => self.sessions_graduate(&p.id, p.destination).await,
             Call::SessionsDiscard(p) => self.sessions_discard(&p.id).await,
+            Call::SessionsRemove(p) => self.sessions_remove(p.ids).await,
             Call::SessionsLinkSource(p) => self.sessions_link_source(&p.id, &p.source_item_id),
             Call::SessionsSetOverrides(p) => self.sessions_set_overrides(&p.id, p.overrides),
             Call::SessionsBrief(p) => self.session_markdown(&p.id, "brief.md").await,
@@ -427,6 +481,12 @@ impl Api for Engine {
             Call::ApprovalsDecide(d) => self.approvals_decide(d).await,
             Call::HookCheck(check) => self.hook_check(check).await,
             Call::HookEvent(event) => self.hook_event(event).await,
+            // Only the session's own agent socket (or its host's link) waits on its approvals.
+            Call::HookPermission(_) if matches!(scope, Scope::Local) => Err(rpc(
+                error_code::POLICY_DENIED,
+                "hook.permission is served on the agent's own socket only",
+            )),
+            Call::HookPermission(p) => self.hook_permission(p).await,
             Call::CredsAws(p) => self.creds_aws(scope, p).await,
             Call::CredsGit(p) => self.creds_git(p).await,
             Call::InboxList(p) => self.inbox_list(p.include_dismissed.unwrap_or(false)),
@@ -490,7 +550,7 @@ impl Api for Engine {
                 self.check_for_update(false).await;
                 to_value(&self.update_status())
             }
-            Call::UpdatesInstall(p) => self.arc().install_update(&p.version),
+            Call::UpdatesInstall(p) => self.arc().install_update(&p.version, p.stop_agents),
             Call::SystemPing | Call::EventsSubscribe | Call::AdminUnlock => {
                 Err(internal("handled by the dispatcher"))
             }
@@ -508,6 +568,13 @@ impl Api for Engine {
     async fn shutdown(&self) {
         self.stop_background();
     }
+}
+
+fn unknown_method(call: &Call) -> RpcError {
+    rpc(
+        error_code::METHOD_NOT_FOUND,
+        format!("unknown method {}", call.method()),
+    )
 }
 
 pub(crate) fn empty() -> ApiResult {

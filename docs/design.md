@@ -537,9 +537,9 @@ Both apps have the same structure and differ only in platform conventions.
 
 Contrast rules: text on Signal Orange is Carbon Black, never white (white on `#F57400` is about 2.6:1). Orange *text* on light backgrounds uses a darker shade, `#A84F00`, for 4.5:1. Informational banners (plan ready) stay blue so they don't compete with approvals.
 
-**Logo.** A Y-shaped switch — a straight track with a branch line leaving it — with a Signal Orange flag at the branch. The wordmark is "Switchyard" in a heavy geometric sans, Carbon Black. The app icon is the mark in Off-white on a Graphite rounded square; the favicon is the same at small sizes.
+**Logo.** A Y-shaped switch — a straight track with a branch line leaving it — with a Signal Orange flag at the branch. The wordmark is "Switchyard" in a heavy geometric sans, black, or white on dark backgrounds. The app icon is the mark in Off-white on a Graphite rounded square with a thin rim; the favicon, for small sizes, has no rim and a larger mark.
 
-![Switchyard logo, app icon and favicon](../branding/switchyard-brand.png)
+![Switchyard logo](../branding/switchyard-logo.svg)
 
-Vector files: `branding/switchyard-mark.svg`, `branding/switchyard-icon.svg` (redrawn from the brand sheet).
+Files and which to use where: `branding/README.md`.
 

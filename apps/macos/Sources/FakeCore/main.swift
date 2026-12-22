@@ -43,7 +43,7 @@ while let arg = args.popFirst() {
     }
 }
 try FileManager.default.createDirectory(atPath: (socketPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-let server = FakeCoreServer(socketPath: socketPath, state: empty ? .empty() : basic ? .sample() : .sample(warnedApproval: true, gatedCases: true))
+let server = FakeCoreServer(socketPath: socketPath, state: empty ? .empty() : basic ? .sample() : .sample(warnedApproval: true, gatedCases: true, finishedCases: true))
 server.state.setUpdateScenario(update)
 for agent in missing { server.state.installedPrograms[agent] = nil }
 server.state.programsEnabled = programsEnabled

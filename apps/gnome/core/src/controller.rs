@@ -547,6 +547,44 @@ impl Controller {
         self.load_usage();
         self.load_extensions();
         self.load_update_status();
+        self.probe_remove_support();
+    }
+
+    /// Older Cores answer -32601; a current one refuses an empty list with -32602, so asking with
+    /// none changes nothing and tells which Core this is.
+    fn probe_remove_support(&self) {
+        let this = self.clone();
+        self.inner.client.call_typed(
+            method::SESSIONS_REMOVE,
+            json!({"ids": []}),
+            move |result: RpcResult<Value>| match result {
+                Err(RpcError::Disconnected) => {}
+                Err(e) if e.is_method_not_found() => {
+                    this.update(|s| s.remove_supported = Some(false))
+                }
+                _ => this.update(|s| s.remove_supported = Some(true)),
+            },
+        );
+    }
+
+    /// Takes finished agents off the list. Core keeps any it may not remove and says why in the
+    /// result; the local list follows what Core answered.
+    pub fn remove_agents(
+        &self,
+        ids: Vec<String>,
+        done: impl FnOnce(RpcResult<RemoveSessionsResult>) + Send + 'static,
+    ) {
+        let this = self.clone();
+        self.request(
+            method::SESSIONS_REMOVE,
+            json!({"ids": ids}),
+            move |result: RpcResult<RemoveSessionsResult>| {
+                if matches!(&result, Err(e) if e.is_method_not_found()) {
+                    this.update(|s| s.remove_supported = Some(false));
+                }
+                done(result)
+            },
+        );
     }
 
     // ----- calls -----
@@ -687,10 +725,20 @@ impl Controller {
                     s.agents.insert(result.session.id.clone(), result.session);
                 }
             }
+            // The agent ends and stays on the list as done, as Core has it; removing is a step of its own.
             SESSIONS_DISCARD => {
-                if let Some(id) = key {
-                    s.agents.remove(id);
-                    s.approvals.retain(|a| a.session_id != id);
+                if let Some(agent) = key.and_then(|id| s.agents.get_mut(id)) {
+                    agent.state = SessionState::Done;
+                    agent.waiting_reason = None;
+                }
+            }
+            SESSIONS_REMOVE => {
+                if let Ok(result) = serde_json::from_value::<RemoveSessionsResult>(decode(value)) {
+                    for id in &result.removed {
+                        s.agents.remove(id);
+                    }
+                    s.approvals
+                        .retain(|a| !result.removed.contains(&a.session_id));
                 }
             }
             APPROVALS_DECIDE => {

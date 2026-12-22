@@ -167,13 +167,17 @@ import FakeCoreKit
         #expect(await waitUntil { store.hasLoaded && store.directTerminal && store.updateStatus?.available != nil })
         var working = try #require(store.session("s3")); working.state = .running; working.terminal = .live
         store.apply(.sessionChanged(working))
-        var asked: [QuitQuestion] = []
-        store.confirmQuit = { asked.append($0); return false }
-        await store.installUpdate()
-        #expect(asked.count == 1 && asked[0].reason == .update)
+        let cancelled = Task { await store.installUpdate() }
+        #expect(await waitUntil { store.pendingStop != nil })
+        let question = try #require(store.pendingStop)
+        #expect(question.title == "Update now?" && question.buttons.map(\.title) == ["Cancel", "Update"])
+        question.resolve(.button(0))
+        await cancelled.value
         #expect(order.value.isEmpty, "Cancel changes nothing")
-        store.confirmQuit = { _ in true }
-        await store.installUpdate()
+        let agreed = Task { await store.installUpdate() }
+        #expect(await waitUntil { store.pendingStop != nil })
+        store.pendingStop?.resolve(.button(1))
+        await agreed.value
         #expect(order.value.first == "runs.stop_all")
         #expect(order.value.contains("updates.install"))
     }

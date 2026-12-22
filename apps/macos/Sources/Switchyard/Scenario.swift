@@ -24,6 +24,7 @@ enum Scenario {
     }
 
     static func run(_ name: String, model: AppModel, dir: String) async {
+        if name.hasPrefix("direct-") { await DirectScenario.run(name, model: model, dir: dir); return }
         let store = model.store
         NSApp.appearance = NSAppearance(named: .aqua)
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)

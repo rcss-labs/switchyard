@@ -48,9 +48,11 @@ struct ProjectConsentPane: View {
             }
             .padding(20).frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity)
         }
-        .confirmationDialog("Discard \"\(session.name)\"?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-            Button("Discard", role: .destructive) { Task { _ = await store.discard(session.id) } }
-        } message: { Text("The agent ends and its workspace is removed. This cannot be undone.") }
+        .confirmation(isPresented: $confirmDiscard, title: "Discard \"\(session.name)\"?", message: "The agent ends and its workspace is removed. This cannot be undone.") {
+            let id = session.id
+            return [ConfirmationButton(title: "Discard", role: .destructive) { Task { _ = await store.discard(id) } },
+                    ConfirmationButton(title: "Cancel", role: .cancel) {}]
+        }
     }
 
     private func run(_ work: () async -> Void) async { working = true; await work(); working = false }

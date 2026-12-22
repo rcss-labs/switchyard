@@ -710,7 +710,13 @@ impl Runner {
 
 /// Runs the session's agent on this terminal until it ends. The return value is the exit code of
 /// `yard run`: the CLI's own, or 128 plus the signal.
-pub fn run(ctx: &Ctx, session: &str, take_over: bool, host_side: bool) -> Result<i32, Failure> {
+pub fn run(
+    ctx: &Ctx,
+    session: &str,
+    take_over: bool,
+    host_side: bool,
+    client_id: Option<String>,
+) -> Result<i32, Failure> {
     // SAFETY: isatty on descriptor 0.
     if unsafe { libc::isatty(0) } != 1 {
         return Err(Failure::new(
@@ -727,8 +733,8 @@ pub fn run(ctx: &Ctx, session: &str, take_over: bool, host_side: bool) -> Result
     let mut runner = Runner {
         socket,
         session: session.to_string(),
-        client_id: std::env::var("SWITCHYARD_CLIENT_ID")
-            .ok()
+        client_id: client_id
+            .or_else(|| std::env::var("SWITCHYARD_CLIENT_ID").ok())
             .filter(|s| !s.is_empty()),
         terminal_env: terminal_env(),
         saved: SavedTerminal::save(),

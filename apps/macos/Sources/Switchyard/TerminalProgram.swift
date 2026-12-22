@@ -10,10 +10,12 @@ struct TerminalProgram: Equatable {
     var folder: String?
 
     /// `yard attach`, for an agent that lives in Core.
-    static func attach(to agentId: String, yard: String) -> TerminalProgram {
-        var environment = ProcessInfo.processInfo.environment
+    static func attach(to agentId: String, yard: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> TerminalProgram {
+        var environment = environment
         environment["TERM"] = "xterm-256color"
         environment["COLORTERM"] = "truecolor"
+        // An app started from the Dock has no language, and tmux then shows no character beyond ASCII.
+        if ["LC_ALL", "LC_CTYPE", "LANG"].allSatisfy({ environment[$0, default: ""].isEmpty }) { environment["LANG"] = "en_US.UTF-8" }
         environment["SWITCHYARD_SOCKET"] = CoreClient.defaultSocketPath()
         return TerminalProgram(arguments: [yard, "attach", agentId], environment: environment)
     }

@@ -18,7 +18,7 @@ public let balancedProfile: PolicyProfile = {
 
 extension FakeCoreState {
     /// Sample workspace used by the FakeCore executable, the screenshots and the tests.
-    public static func sample(now: Date = Date(), connectors: Bool = true, extensions: Bool = true, knownGaps: Bool = true, warnedApproval: Bool = false, gatedCases: Bool = false) -> FakeCoreState {
+    public static func sample(now: Date = Date(), connectors: Bool = true, extensions: Bool = true, knownGaps: Bool = true, warnedApproval: Bool = false, gatedCases: Bool = false, finishedCases: Bool = false) -> FakeCoreState {
         func ago(_ m: Double) -> Date { now.addingTimeInterval(-m * 60) }
         func usage(_ i: UInt64, _ o: UInt64, _ c: Double) -> TokenUsage {
             var u = TokenUsage(); u.inputTokens = i; u.outputTokens = o; u.cacheReadTokens = i * 4; u.estimatedCostUsd = c; return u
@@ -52,6 +52,13 @@ extension FakeCoreState {
                     outsidePolicy: ["Hook PreToolUse: ./scripts/audit.sh", "Hook SessionStart: make bootstrap", "MCP server: internal-search (npx internal-search-mcp)"],
                     needsProjectConsent: true),
         ]
+        if finishedCases {
+            sessions += [
+                // A finished scratch agent: its folder may still be there, or not.
+                Session(id: "s12", name: "Scratch sketch of the retry helper", agent: .claude, workspaceKind: .scratch,
+                        path: "~/switchyard/scratch/s12", tmuxTarget: "sy-s12", state: .done, createdAt: ago(900), endedAt: ago(700), usage: usage(15_000, 2_000, 0.2)),
+            ]
+        }
         if gatedCases {
             sessions += [
                 // Settings Core could not read: trust is refused, only isolating or discarding is possible.

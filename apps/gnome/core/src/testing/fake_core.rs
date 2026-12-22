@@ -143,6 +143,10 @@ pub struct FakeData {
     pub update: FakeUpdate,
     pub usage_by_session: BTreeMap<String, TokenUsage>,
     pub admin_token: String,
+    /// False makes `sessions.remove` answer method-not-found, like an older Core.
+    pub remove_supported: bool,
+    /// Agents whose process is still alive: `sessions.remove` keeps them.
+    pub live_agents: Vec<String>,
     pub inbox_refresh_errors: Vec<String>,
     /// Every request seen, in order. Parameters are kept so tests can check what was sent.
     pub requests: Vec<(String, Value)>,
@@ -194,6 +198,8 @@ impl Default for FakeData {
             update: FakeUpdate::default(),
             usage_by_session: BTreeMap::new(),
             admin_token: "fake-admin-token".into(),
+            remove_supported: true,
+            live_agents: vec![],
             inbox_refresh_errors: vec![],
             requests: vec![],
             failing_methods: vec![],
@@ -791,12 +797,76 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             events.push(Event::SessionChanged(s.clone()));
             ok(json!(s))
         }
+        // Like Core: the agent ends and stays on the list as done until it is removed.
         SESSIONS_DISCARD => {
             let id = str_param(params, "id")?.to_string();
-            session_mut(data, &id)?;
-            data.sessions.retain(|s| s.id != id);
-            events.push(Event::SessionRemoved { id });
+            let s = session_mut(data, &id)?;
+            s.state = SessionState::Done;
+            s.waiting_reason = None;
+            events.push(Event::SessionChanged(s.clone()));
             ok(json!({}))
+        }
+        SESSIONS_REMOVE if !data.remove_supported => {
+            Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
+        }
+        SESSIONS_REMOVE => {
+            let ids: Vec<String> = params
+                .get("ids")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if ids.is_empty() || ids.len() > 1000 {
+                return Err((
+                    error_code::INVALID_PARAMS,
+                    "ids must hold 1 to 1000 session ids".into(),
+                ));
+            }
+            let mut result = RemoveSessionsResult::default();
+            let mut freed = false;
+            for id in ids {
+                let reason = match data.sessions.iter().find(|s| s.id == id) {
+                    None => Some("there is no such agent (it may already be removed)"),
+                    Some(s) if !matches!(s.state, SessionState::Done | SessionState::Failed) => {
+                        Some("it has not finished yet: finish or discard it first")
+                    }
+                    Some(_) if data.live_agents.contains(&id) => {
+                        Some("its agent process is still running; nothing was stopped")
+                    }
+                    Some(_) => None,
+                };
+                if let Some(reason) = reason {
+                    result.kept.push(KeptSession {
+                        id,
+                        reason: reason.into(),
+                    });
+                    continue;
+                }
+                data.sessions.retain(|s| s.id != id);
+                data.approvals.retain(|a| a.session_id != id);
+                for item in data
+                    .inbox
+                    .iter_mut()
+                    .filter(|i| i.session_id.as_deref() == Some(id.as_str()))
+                {
+                    item.session_id = None;
+                    freed = true;
+                }
+                events.push(Event::SessionRemoved { id: id.clone() });
+                result.removed.push(id);
+            }
+            if freed {
+                let unseen = data
+                    .inbox
+                    .iter()
+                    .filter(|i| !i.seen && !i.dismissed)
+                    .count() as u32;
+                events.push(Event::InboxChanged { unseen });
+            }
+            ok(json!(result))
         }
         SESSIONS_LINK_SOURCE => {
             let id = str_param(params, "id")?.to_string();

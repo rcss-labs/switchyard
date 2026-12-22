@@ -37,7 +37,6 @@ final class AppModel {
         store.startTerminal = { [terminals] id in terminals.start(id) }
         terminals.onEnded = { [store] id in store.terminalEnded(id) }
         terminals.onLiveChange = { count in LiveRuns.set(count > 0) }
-        store.confirmQuit = { QuitDialog.ask($0) }
         store.relaunchHandler = { AppRelauncher.relaunch() }
         store.onAgentRestart = { [terminals] id in terminals.existing(id)?.expectRestart() }
         store.start()
@@ -143,21 +142,6 @@ enum LiveRuns {
     }
 }
 
-/// The one question before working agents are stopped (Cmd+Q, the menu bar, an update): Cancel or go on.
-@MainActor
-enum QuitDialog {
-    static func ask(_ question: QuitQuestion) -> Bool {
-        let alert = NSAlert()
-        alert.messageText = question.title
-        alert.informativeText = question.message
-        let go = alert.addButton(withTitle: question.confirmTitle)
-        let cancel = alert.addButton(withTitle: "Cancel")
-        cancel.keyEquivalent = "\u{1b}"
-        _ = go
-        return alert.runModal() == .alertFirstButtonReturn
-    }
-}
-
 /// Why macOS asks the app to quit. Logout, restart and shutdown cannot wait for an answer.
 enum QuitCause {
     case owner, system
@@ -176,17 +160,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Closes the terminals before the app goes away, so that their programs can end properly.
     var onTerminate: (@MainActor (QuitCause) async -> Void)?
     /// Asks, once, when agents are working: the question and whether the owner agreed.
-    var mayStopAgents: (@MainActor () -> Bool)?
+    var askToStop: (@MainActor () async -> Bool)?
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
             let cause = QuitCause.current
             // Logout and shutdown cannot wait for an answer: nothing is asked, the agents are stopped correctly.
             if cause == .owner {
                 guard UnsavedEdits.mayQuit(verb: "Quit", gerund: "Quitting") else { return .terminateCancel }
-                guard mayStopAgents?() ?? true else { return .terminateCancel }
             }
             guard let onTerminate else { return .terminateNow }
             Task { @MainActor in
+                // Asked once, as a sheet of the window (shown if it was closed); nothing is stopped unless the owner agrees.
+                if cause == .owner, let askToStop, !(await askToStop()) { sender.reply(toApplicationShouldTerminate: false); return }
                 await onTerminate(cause)
                 sender.reply(toApplicationShouldTerminate: true)
             }
@@ -211,7 +196,7 @@ struct SwitchyardApp: App {
                 .onAppear {
                     ClientDefaults.theme.apply()
                     model.notifier.activate()
-                    delegate.mayStopAgents = { model.store.mayStopAgents(for: .quit) }
+                    delegate.askToStop = { await model.store.askToStop(for: .quit) }
                     // Agents first stop the way their CLI expects (Core waits at most 10 s), then the terminals close.
                     // At logout and shutdown the whole wait is shorter than the 20 s the system gives.
                     delegate.onTerminate = { cause in

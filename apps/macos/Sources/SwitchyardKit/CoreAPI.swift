@@ -168,6 +168,10 @@ extension CoreClient {
         return try await call("sessions.graduate", params: idParams(id, extra))
     }
     public func discardSession(_ id: String) async throws { try await call("sessions.discard", params: idParams(id)) }
+    /// Takes finished sessions off the list; never deletes files or stops anything (docs/api.md, "Removing sessions").
+    public func removeSessions(_ ids: [String]) async throws -> RemoveSessionsResult {
+        try await call("sessions.remove", params: ["ids": .array(ids.map { .string($0) })])
+    }
     public func linkSource(_ id: String, sourceItemId: String) async throws -> Session {
         try await call("sessions.link_source", params: idParams(id, ["source_item_id": .string(sourceItemId)]))
     }

@@ -91,7 +91,7 @@ public final class AppStore {
     public private(set) var connection: ConnectionState = .connecting
     public private(set) var hasLoaded = false
     private var extensionsLoad: Task<Void, Never>?
-    public private(set) var sessions: [Session] = [] { didSet { refreshMachineNames() } }
+    public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames() } }
     public private(set) var approvals: [Approval] = []
     public private(set) var inbox: [SourceItem] = [] { didSet { refreshMachineNames() } }
     public private(set) var hosts: [AgentHost] = []
@@ -104,6 +104,12 @@ public final class AppStore {
     /// nil until asked; false when Core answers method-not-found (an older Core).
     public private(set) var connectorsSupported: Bool?
     public var toast: Toast?
+    /// nil until asked; false when Core answers method-not-found (an older Core): nothing is offered.
+    public internal(set) var removeSupported: Bool?
+    /// What the owner is being asked about: removing finished agents from the list.
+    public internal(set) var pendingRemoval: PendingRemoval? { didSet { if pendingRemoval?.token != oldValue?.token { removalQuestion = makeRemovalQuestion() } } }
+    /// The question for the open request, made once per request so a view can tell it from the next one.
+    public internal(set) var removalQuestion: ConfirmationQuestion?
 
     // MARK: Updates
     public private(set) var updateStatus: UpdateStatus?
@@ -248,11 +254,28 @@ public final class AppStore {
         return working.isEmpty ? nil : QuitQuestion(reason: reason, agents: working.map { title(for: $0) })
     }
 
-    /// Asks the app (once) when the working agents would be stopped. True when nothing is lost or the owner agreed.
-    public var confirmQuit: (@MainActor (QuitQuestion) -> Bool)?
-    public func mayStopAgents(for reason: QuitReason) -> Bool {
+    /// The question on screen before working agents are stopped (quit, update), if any. Shown by the window as a sheet.
+    public private(set) var pendingStop: ConfirmationQuestion?
+    @ObservationIgnored private var stopAnswer: CheckedContinuation<Bool, Never>?
+
+    /// Asks once when working agents would be stopped: true when nothing is lost or the owner pressed the confirming
+    /// button. Cancel, or a question taken away by code, is false. The window is shown so the question has a place.
+    public func askToStop(for reason: QuitReason) async -> Bool {
         guard let question = quitQuestion(reason: reason) else { return true }
-        return confirmQuit?(question) ?? true
+        stopAnswer?.resume(returning: false); stopAnswer = nil
+        onShowMainWindow?()
+        return await withCheckedContinuation { continuation in
+            stopAnswer = continuation
+            pendingStop = ConfirmationQuestion(title: question.title, message: question.message, buttons: [
+                ConfirmationButton(title: "Cancel", role: .cancel) { [weak self] in self?.finishStopQuestion(false) },
+                ConfirmationButton(title: question.confirmTitle) { [weak self] in self?.finishStopQuestion(true) },
+            ])
+        }
+    }
+
+    private func finishStopQuestion(_ go: Bool) {
+        pendingStop = nil
+        stopAnswer?.resume(returning: go); stopAnswer = nil
     }
 
     /// Stops every agent run correctly and waits at most `limit`. False when Core did not finish in time.
@@ -453,6 +476,7 @@ public final class AppStore {
         if let stv { settings = stv }
         await reloadConnectors()
         await reloadUpdates()
+        await probeRemoveSupport()
         await detectDirectTerminal()
         hasLoaded = true
         reconcileRoute()
@@ -598,7 +622,7 @@ public final class AppStore {
     public func installUpdate() async {
         guard let version = updateStatus?.available?.version else { return }
         // The agents stop and come back with their conversation, so the owner is asked once.
-        guard mayStopAgents(for: .update) else { return }
+        guard await askToStop(for: .update) else { return }
         _ = await stopAllRuns(reason: .update)
         ownerStartedUpdate = true
         let eventsBefore = updateEvents
@@ -661,8 +685,7 @@ public final class AppStore {
             pumpTerminalStarts()
         case .sessionRemoved(let id):
             if directTerminal { terminalEnded(id) }
-            sessions.removeAll { $0.id == id }
-            if route == .agent(id) { route = .inbox }
+            dropFromList([id])
         case .approvalRequested(let a), .approvalDecided(let a): upsert(a)
         case .inboxChanged: Task { await reloadInbox() }
         case .extensionsChanged: Task { await reloadExtensions() }
@@ -802,9 +825,10 @@ public final class AppStore {
         let s = await run { try await client.graduateSession(id, destination: destination) }
         apply(s); return s != nil
     }
+    /// The agent ends but stays on the list as done, as Core has it; removing it is a separate step.
     public func discard(_ id: String) async -> Bool {
         let done: Void? = await run { try await client.discardSession(id) }
-        if done != nil { sessions.removeAll { $0.id == id }; route = .inbox }
+        if done != nil, let s = try? await client.getSession(id) { upsert(s) }
         return done != nil
     }
     public func finish(_ id: String, steps: FinishSteps) async -> FinishResult? {

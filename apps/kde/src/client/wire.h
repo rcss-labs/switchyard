@@ -392,6 +392,7 @@ inline constexpr auto SessionsRetry = "sessions.retry";
 inline constexpr auto SessionsFinish = "sessions.finish";
 inline constexpr auto SessionsGraduate = "sessions.graduate";
 inline constexpr auto SessionsDiscard = "sessions.discard";
+inline constexpr auto SessionsRemove = "sessions.remove";
 inline constexpr auto SessionsLinkSource = "sessions.link_source";
 inline constexpr auto SessionsSetOverrides = "sessions.set_overrides";
 inline constexpr auto SessionsBrief = "sessions.brief";
