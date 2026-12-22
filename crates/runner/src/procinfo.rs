@@ -53,10 +53,11 @@ pub fn lineage(pid: u32) -> (Vec<u32>, bool) {
 
 /// Whether `pid` has the agent marker in its environment. `None` when that cannot be told.
 ///
-/// A process of another user (sshd, init) cannot be read and cannot be an agent either: agents
-/// run as this user. Counting it as unknown would refuse every `yard run --host`, which always
-/// runs under the root-owned sshd of its session. An unreadable process of this user stays
-/// unknown, and that fails closed.
+/// Every `yard run --host` runs under the sshd of its connection, which hides its environment:
+/// the root-owned one (another user, so it cannot be an agent, which runs as this user) and the
+/// one that changed to this user (it hides itself, and is called `sshd` or `sshd-session`).
+/// Counting them as unknown would refuse every claim on a real host. Any other process of this
+/// user that cannot be read stays unknown, and that fails closed.
 #[cfg(target_os = "linux")]
 fn carries_marker(pid: u32) -> Option<bool> {
     use std::os::unix::fs::MetadataExt;
@@ -65,7 +66,11 @@ fn carries_marker(pid: u32) -> Option<bool> {
         Err(_) => {
             let owner = std::fs::metadata(format!("/proc/{pid}")).ok()?.uid();
             // SAFETY: geteuid has no memory effects.
-            return (owner != unsafe { libc::geteuid() }).then_some(false);
+            if owner != unsafe { libc::geteuid() } {
+                return Some(false);
+            }
+            let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+            return name.trim().starts_with("sshd").then_some(false);
         }
     };
     let prefix = format!("{SESSION_MARKER}=");
@@ -143,6 +148,43 @@ mod tests {
             assert_eq!(carries_marker(other), Some(false), "pid {other}");
         }
         assert_eq!(carries_marker(u32::MAX - 1), None, "no such process");
+    }
+
+    /// A forked child that hides its environment (as sshd's session process does after it has
+    /// changed user) and carries the name `name`. Returns its pid; the caller kills it.
+    #[cfg(target_os = "linux")]
+    fn hidden_child_named(name: &'static [u8]) -> libc::pid_t {
+        // SAFETY: the child calls only prctl and pause, which are async-signal-safe.
+        unsafe {
+            let pid = libc::fork();
+            if pid == 0 {
+                libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+                libc::prctl(libc::PR_SET_NAME, name.as_ptr(), 0, 0, 0);
+                loop {
+                    libc::pause();
+                }
+            }
+            assert!(pid > 0);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            pid
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_sshd_session_of_our_own_user_is_not_an_agent_but_another_unreadable_process_is_unknown() {
+        let sshd = hidden_child_named(b"sshd\0");
+        let other = hidden_child_named(b"worker\0");
+        let (of_sshd, of_other) = (carries_marker(sshd as u32), carries_marker(other as u32));
+        for pid in [sshd, other] {
+            // SAFETY: plain signals to children this test made.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, std::ptr::null_mut(), 0);
+            }
+        }
+        assert_eq!(of_sshd, Some(false), "sshd of this user");
+        assert_eq!(of_other, None, "anything else unreadable fails closed");
     }
 
     #[test]

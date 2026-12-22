@@ -111,7 +111,7 @@ class Rpc:
 
 class Term:
     """`yard run <session>` on a pty of 120x40, with a screen that can be read like the owner would."""
-    def __init__(self, session_id, extra_args=(), cols=120, rows=40, env_extra=None):
+    def __init__(self, session_id, extra_args=(), cols=120, rows=40, env_extra=None, argv=None, cwd=None):
         self.screen = pyte.Screen(cols, rows)
         self.stream = pyte.ByteStream(self.screen)
         self.raw = b""
@@ -120,7 +120,10 @@ class Term:
         env.update(env_extra or {})
         pid, fd = pty.fork()
         if pid == 0:
-            os.execve(YARD, [YARD, "run", *extra_args, session_id], env)
+            if cwd:
+                os.chdir(cwd)
+            args = argv or [YARD, "run", *extra_args, session_id]
+            os.execve(args[0], args, env)
         self.pid, self.fd = pid, fd
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         self.status = None

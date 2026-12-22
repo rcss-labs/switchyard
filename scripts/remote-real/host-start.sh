@@ -18,5 +18,20 @@ ln -sf /opt/sy/switchyard-runner /home/dev/.local/bin/switchyard-runner
 ln -sf /opt/sy/switchyard-runner /home/dev/.local/bin/yard
 chown -R dev:dev /home/dev/.local
 su dev -c 'git config --global user.email test@example.com; git config --global user.name test; git config --global init.defaultBranch main'
+# Codex 0.163 ignores OPENAI_BASE_URL and cannot log in with a made-up key at its first screen, so
+# its stand-in is a four-line shim ahead of the real codex on the owner's PATH. Everything it
+# starts is the real program. (Claude Code takes ANTHROPIC_BASE_URL from the environment above.)
+install -d -o dev -g dev /home/dev/shim
+cat > /home/dev/shim/codex <<'SH'
+#!/bin/sh
+exec /usr/local/bin/codex -c 'openai_base_url="http://sy-rr-api:8080/v1"' "$@"
+SH
+chmod 755 /home/dev/shim/codex; chown dev:dev /home/dev/shim/codex
+for f in .profile .bashrc; do
+  { echo 'export PATH="$HOME/shim:$PATH"'; cat /home/dev/$f 2>/dev/null; } > /tmp/$f.new
+  install -m 644 -o dev -g dev /tmp/$f.new /home/dev/$f
+done
+su dev -c 'python3 /rr/seed-claude.py'
+su dev -c 'echo sk-made-up-for-the-test | codex login --with-api-key' >/dev/null 2>&1
 touch /tmp/host-ready
 exec /usr/sbin/sshd -D -e
