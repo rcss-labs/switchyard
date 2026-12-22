@@ -1399,6 +1399,7 @@ dependencies = [
  "serde",
  "serde_json",
  "switchyard-proto",
+ "switchyard-usage",
  "tempfile",
  "thiserror",
  "tokio",
@@ -1440,6 +1441,7 @@ dependencies = [
  "serde_json",
  "switchyard-policies",
  "switchyard-proto",
+ "switchyard-usage",
  "switchyard-workspace",
  "tempfile",
  "thiserror",
@@ -1491,6 +1493,17 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "switchyard-usage"
+version = "0.1.2"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "switchyard-proto",
+ "tempfile",
 ]
 
 [[package]]

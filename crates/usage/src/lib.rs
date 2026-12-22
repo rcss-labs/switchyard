@@ -21,7 +21,6 @@
 //! listed in `UsageReport::unpriced_models` so callers can tell "unknown"
 //! from "free".
 
-use crate::error::IntakeError;
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -446,6 +445,36 @@ impl DayZone for LocalZone {
     }
 }
 
+/// The calendar of another computer, as the instants its days begin. A log is read where it lies,
+/// but its days are the owner's; a time zone by name would need the same rules on both computers.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DayTable(Vec<(NaiveDate, DateTime<Utc>)>);
+
+impl DayTable {
+    /// The days from `first` to `last` in `zone`.
+    pub fn of(zone: &dyn DayZone, first: NaiveDate, last: NaiveDate) -> Self {
+        let days = first.iter_days().take_while(|day| *day <= last);
+        Self(days.map(|day| (day, zone.midnight(day))).collect())
+    }
+}
+
+/// What lies before or after the table counts for its first or last day.
+impl DayZone for DayTable {
+    fn day_of(&self, at: DateTime<Utc>) -> NaiveDate {
+        let next = self.0.partition_point(|(_, begins)| *begins <= at);
+        let day = self.0.get(next.saturating_sub(1));
+        day.map_or_else(|| at.date_naive(), |(day, _)| *day)
+    }
+    fn midnight(&self, day: NaiveDate) -> DateTime<Utc> {
+        let known = self.0.iter().find(|(d, _)| *d == day);
+        let utc = || day.and_hms_opt(0, 0, 0).expect("midnight exists").and_utc();
+        known.map_or_else(utc, |(_, begins)| *begins)
+    }
+    fn id(&self) -> String {
+        "table".into()
+    }
+}
+
 /// A zone given as its offset from UTC at each instant. For tests, and for fixed offsets.
 pub struct OffsetZone {
     id: String,
@@ -692,7 +721,7 @@ pub fn parse_claude_file(
     path: &Path,
     day: Option<NaiveDate>,
     prices: &PriceTable,
-) -> Result<UsageReport, IntakeError> {
+) -> std::io::Result<UsageReport> {
     Ok(parse_claude_transcript(
         &std::fs::read_to_string(path)?,
         day,
@@ -704,7 +733,7 @@ pub fn parse_codex_file(
     path: &Path,
     day: Option<NaiveDate>,
     prices: &PriceTable,
-) -> Result<UsageReport, IntakeError> {
+) -> std::io::Result<UsageReport> {
     Ok(parse_codex_session(
         &std::fs::read_to_string(path)?,
         day,
@@ -1175,12 +1204,30 @@ mod tests {
     }
 
     #[test]
+    fn a_table_of_days_cuts_like_the_zone_it_was_made_from() {
+        // the clocks go forward by an hour at 02:00 UTC on the second day
+        let change = Utc.with_ymd_and_hms(2026, 3, 29, 1, 0, 0).unwrap();
+        let zone = OffsetZone::new("summer", move |at| if at < change { 3600 } else { 7200 });
+        let day = |d| NaiveDate::from_ymd_opt(2026, 3, d).unwrap();
+        let table = DayTable::of(&zone, day(27), day(31));
+        let sent = serde_json::to_string(&table).unwrap();
+        let table: DayTable = serde_json::from_str(&sent).unwrap();
+        let start = Utc.with_ymd_and_hms(2026, 3, 27, 0, 0, 0).unwrap();
+        for minutes in (0..4 * 24 * 60).step_by(10) {
+            let at = start + Duration::minutes(minutes);
+            assert_eq!(table.day_of(at), zone.day_of(at), "{at}");
+        }
+        assert_eq!(table.day_of(start - Duration::days(9)), day(27));
+        assert_eq!(table.day_of(start + Duration::days(99)), day(31));
+    }
+
+    #[test]
     fn missing_file_is_an_io_error() {
         let err = parse_claude_file(
             Path::new("/nonexistent/x.jsonl"),
             None,
             &PriceTable::builtin(),
         );
-        assert!(matches!(err, Err(IntakeError::Io(_))));
+        assert!(err.is_err());
     }
 }

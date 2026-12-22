@@ -70,6 +70,10 @@ impl Engine {
             let engine = self.arc();
             let mine = session.clone();
             let _ = tokio::task::spawn_blocking(move || engine.ingest_session_usage(&mine)).await;
+        } else {
+            let mine = vec![session.clone()];
+            let read = self.ingest_usage_of(&session.host, mine).await;
+            read.map_err(|e| format!("its usage could not be read on {}: {e}", session.host))?;
         }
 
         // Before the row goes: a Core that stops in between still knows the repository.

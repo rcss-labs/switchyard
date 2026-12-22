@@ -15,12 +15,12 @@ pub mod ops;
 pub mod peer;
 pub mod procinfo;
 pub mod programs;
-pub mod rollouts;
 pub mod runs;
 pub mod secure_socket;
 pub mod server;
 pub mod ssh;
 pub mod tools;
+pub mod usage;
 pub mod wire;
 
 /// Version of the Core <-> Runner link protocol. Version 1 started agents in tmux; neither side

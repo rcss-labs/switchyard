@@ -39,7 +39,6 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use switchyard_intake::usage::PriceTable;
 use switchyard_intake::HttpClient;
 use switchyard_proto::SessionState;
 use switchyard_proto::{error_code, Event, PolicyProfile, RpcError, Session, Settings};
@@ -107,7 +106,6 @@ pub struct Engine {
     pub(crate) broker: Arc<Broker>,
     pub(crate) http: Arc<dyn HttpClient>,
     pub(crate) extensions: Arc<switchyard_extensions::Extensions>,
-    pub(crate) prices: PriceTable,
     pub(crate) links: OnceLock<Arc<HostLinks>>,
     /// Last hook event name per session, for state inference.
     pub(crate) last_events: Mutex<HashMap<String, String>>,
@@ -185,7 +183,6 @@ impl Engine {
             broker,
             extensions,
             http,
-            prices: PriceTable::builtin(),
             links: OnceLock::new(),
             last_events: Mutex::new(HashMap::new()),
             direct_watch: Mutex::new(Default::default()),

@@ -102,8 +102,15 @@ pub fn check_cli(
     let login = match agent {
         AgentKind::Claude => run_limited(&path, &["auth", "status", "--json"], &path_var, limit)
             .and_then(|f| claude_logged_in(&f.stdout)),
-        AgentKind::Codex => run_limited(&path, &["login", "status"], &path_var, limit)
-            .and_then(|f| f.status.success().then_some(true)),
+        AgentKind::Codex => {
+            run_limited(&path, &["login", "status"], &path_var, limit).and_then(|f| {
+                match f.status.code() {
+                    Some(0) => Some(true),
+                    Some(1) => Some(false),
+                    _ => None,
+                }
+            })
+        }
     };
     let problem = match (version.is_some(), login) {
         (false, _) => Some(format!("{name} did not answer --version.")),
@@ -177,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn logged_out_claude_is_false_and_unreadable_codex_is_unknown() {
+    fn a_logged_out_cli_is_told_from_one_that_cannot_say() {
         let d = tempfile::tempdir().unwrap();
         tool(
             d.path(),
@@ -194,6 +201,16 @@ mod tests {
         assert!(out[0].problem.as_deref().unwrap().contains("not logged in"));
         assert_eq!(out[1].logged_in, None, "not guessed as 'no'");
         assert!(out[1].problem.is_none());
+
+        // logged out, Codex ends with 1 and says so on stderr
+        tool(
+            d.path(),
+            "codex",
+            r#"case "$1" in --version) echo "codex-cli 0.163.0";; login) echo "Not logged in" >&2; exit 1;; esac"#,
+        );
+        let out = check_clis(&finder(d.path()), Duration::from_secs(5));
+        assert_eq!(out[1].logged_in, Some(false));
+        assert!(out[1].problem.as_deref().unwrap().contains("not logged in"));
     }
 
     #[test]

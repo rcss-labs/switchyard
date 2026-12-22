@@ -23,6 +23,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 switchyard-workspace.workspace = true
 switchyard-policies.workspace = true
+switchyard-usage.workspace = true
 toml = { version = "1.2.3", default-features = false, features = ["parse", "display", "serde"] }
 async-trait = "0.1"
 yard = { path = "../yard" }

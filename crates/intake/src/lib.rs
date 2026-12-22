@@ -10,7 +10,7 @@ pub mod jira;
 pub mod obsidian;
 pub mod slack;
 pub mod source;
-pub mod usage;
+pub use switchyard_usage as usage;
 
 pub use error::IntakeError;
 pub use http::{FakeHttp, HttpClient, HttpRequest, HttpResponse, ReqwestClient, RetryPolicy};

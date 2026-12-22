@@ -9,6 +9,7 @@ use crate::host::{
     SandboxRequest, StoredFolder, UsableFolders,
 };
 use crate::server::Executor;
+use crate::usage::{self, UsageAsk, UsageRead};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -16,6 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use switchyard_policies::SandboxPaths;
 use switchyard_proto::{error_code, AgentKind, RpcError, RuleFile};
+use switchyard_usage::DayTable;
 use switchyard_workspace::{git, rules};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +142,13 @@ pub enum Op {
     HasCodexConversation {
         session_id: String,
         id: String,
+    },
+    /// Token totals per day of these sessions, from the CLIs' own logs. `days` is the calendar of
+    /// Core's computer, `zone` its name in the marks.
+    Usage {
+        sessions: Vec<UsageAsk>,
+        zone: String,
+        days: DayTable,
     },
     /// Removes the private directory of a session that is over.
     ForgetSession {
@@ -481,7 +490,15 @@ impl LocalBackend {
             }
             Op::HasCodexConversation { session_id, id } => {
                 let dir = gitrec::session_dir(&self.facts.data_dir, &session_id);
-                json!(dir.is_some_and(|dir| crate::rollouts::has_conversation(&dir, &id)))
+                json!(dir.is_some_and(|dir| crate::usage::has_conversation(&dir, &id)))
+            }
+            Op::Usage {
+                sessions,
+                zone,
+                days,
+            } => {
+                let read = |ask| usage::read(&self.home, &self.facts.data_dir, ask, &zone, &days);
+                json!(sessions.iter().filter_map(read).collect::<Vec<_>>())
             }
             Op::ForgetSession { session_id } => {
                 let dir = gitrec::session_dir(&self.facts.data_dir, &session_id)
@@ -725,6 +742,19 @@ impl Workspace {
         self.typed(Op::HasCodexConversation {
             session_id: session_id.into(),
             id: id.into(),
+        })
+        .await
+    }
+    pub async fn usage(
+        &self,
+        sessions: Vec<UsageAsk>,
+        zone: String,
+        days: DayTable,
+    ) -> OpResult<Vec<UsageRead>> {
+        self.typed(Op::Usage {
+            sessions,
+            zone,
+            days,
         })
         .await
     }

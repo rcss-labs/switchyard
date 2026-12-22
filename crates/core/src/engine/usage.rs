@@ -2,15 +2,17 @@
 
 use super::*;
 use chrono::NaiveDate;
-use std::path::PathBuf;
-use switchyard_intake::usage::{parse_claude_days, parse_codex_days, DayZone, LocalZone};
-use switchyard_proto::{SessionState, UsageSummary};
-use switchyard_runner::rollouts::collect_rollouts;
+use switchyard_intake::usage::{DayTable, DayZone, LocalZone};
+use switchyard_proto::{SessionState, UsageSummary, LOCAL_HOST};
+use switchyard_runner::usage::{UsageAsk, UsageRead};
 
 /// The calendar days are cut in, and what each session's logs looked like when they were last read.
 pub(crate) struct IngestState {
     zone: std::sync::Mutex<Arc<dyn DayZone>>,
-    seen: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    seen: std::sync::Mutex<HashMap<String, String>>,
+    /// Sessions of other hosts that were read after they were over: which end that was, and in
+    /// which zone. One that was started again and has ended since is asked for again.
+    settled: std::sync::Mutex<HashMap<String, String>>,
 }
 
 impl Default for IngestState {
@@ -18,14 +20,35 @@ impl Default for IngestState {
         Self {
             zone: std::sync::Mutex::new(Arc::new(LocalZone)),
             seen: Default::default(),
+            settled: Default::default(),
         }
     }
 }
 
+fn end_of(s: &Session, zone: &str) -> String {
+    format!("{:?} {zone}", s.ended_at)
+}
+
 pub(super) async fn usage_loop(engine: Arc<Engine>) {
     let mut ticker = tokio::time::interval(engine.cfg.usage_interval);
+    // One question at a time for each host: a slow one keeps nobody waiting.
+    let mut asked: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
     loop {
         ticker.tick().await;
+        let hosts = engine.links().map(|l| l.hosts()).unwrap_or_default();
+        asked.retain(|_, asking| !asking.is_finished());
+        for host in hosts.into_iter().map(|h| h.name) {
+            if !engine.host_connected(&host) || asked.contains_key(&host) {
+                continue;
+            }
+            let (engine, name) = (engine.clone(), host.clone());
+            let asking = tokio::spawn(async move {
+                if let Err(e) = engine.ingest_host_usage(&name).await {
+                    tracing::debug!(host = %name, "usage not read: {e}");
+                }
+            });
+            asked.insert(host, asking);
+        }
         let e = engine.clone();
         let _ = tokio::task::spawn_blocking(move || {
             e.note_alive();
@@ -34,16 +57,6 @@ pub(super) async fn usage_loop(engine: Arc<Engine>) {
         })
         .await;
     }
-}
-
-/// `<projects>/<project-dir>/<session-id>.jsonl`; Claude names the file after `--session-id`.
-fn find_transcript(projects: &std::path::Path, session_id: &str) -> Option<PathBuf> {
-    let file = format!("{session_id}.jsonl");
-    std::fs::read_dir(projects)
-        .ok()?
-        .flatten()
-        .map(|d| d.path().join(&file))
-        .find(|p| p.is_file())
 }
 
 impl Engine {
@@ -57,106 +70,112 @@ impl Engine {
         *self.usage_ingest.zone.lock().unwrap() = zone;
     }
 
-    /// Reads the agents' logs of local sessions. A session whose logs have not changed since the
-    /// last read here (and whose time zone is the same) costs nothing.
+    /// Reads the agents' logs of this computer's sessions. A session whose logs have not changed
+    /// since the last read here (and whose time zone is the same) costs nothing.
     pub fn ingest_usage(&self) {
         let Ok(sessions) = self.store.list_sessions() else {
             return;
         };
         for s in sessions {
-            if s.host == switchyard_proto::LOCAL_HOST {
+            if s.host == LOCAL_HOST {
                 self.ingest_session_usage(&s);
             }
         }
     }
 
-    /// Claude: the transcript named after the session. Codex: the rollout files in the
-    /// session's private CODEX_HOME (`sessions/YYYY/MM/DD/rollout-*.jsonl`); after a resume there
-    /// are several, read in order as one log so cumulative totals carry on.
-    fn session_logs(&self, s: &Session) -> Vec<PathBuf> {
-        match s.agent {
-            switchyard_proto::AgentKind::Claude if s.state != SessionState::Preparing => {
-                find_transcript(&self.cfg.home.join(".claude/projects"), &s.id)
-                    .into_iter()
-                    .collect()
-            }
-            switchyard_proto::AgentKind::Codex => {
-                let root = self
-                    .cfg
-                    .data_dir
-                    .join("sessions")
-                    .join(&s.id)
-                    .join(".switchyard/sessions");
-                let mut files = Vec::new();
-                collect_rollouts(&root, 0, &mut files);
-                files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-                files
-            }
-            _ => Vec::new(),
+    fn ask_for(&self, s: &Session) -> UsageAsk {
+        UsageAsk {
+            id: s.id.clone(),
+            agent: s.agent,
+            seen: self.usage_ingest.seen.lock().unwrap().get(&s.id).cloned(),
         }
     }
 
-    /// Reads the whole log once, cuts it into local days and replaces ALL the session's usage
-    /// rows in one step, so a session never has days cut in two ways. Nothing is replaced when
-    /// the log is gone or holds less than what is recorded (a shortened log).
     pub(crate) fn ingest_session_usage(&self, s: &Session) {
-        let files = self.session_logs(s);
-        if files.is_empty() {
+        if s.state == SessionState::Preparing {
             return;
         }
         let zone = self.zone();
-        let mut fingerprint = zone.id();
-        for file in &files {
-            let Ok(meta) = std::fs::metadata(file) else {
-                return;
-            };
-            fingerprint.push_str(&format!(
-                "|{}:{}:{:?}",
-                file.display(),
-                meta.len(),
-                meta.modified().ok()
-            ));
+        let (home, data) = (&self.cfg.home, &self.cfg.data_dir);
+        let read = switchyard_runner::usage::read(home, data, &self.ask_for(s), &zone.id(), &*zone);
+        if let Some(read) = read {
+            self.record_usage(s, read);
         }
-        if self.usage_ingest.seen.lock().unwrap().get(&s.id) == Some(&fingerprint) {
-            return;
+    }
+
+    /// The same for the sessions of another host, whose Runner reads the logs there and sends
+    /// totals. One question for all of them, without those that are over and were read since.
+    pub(crate) async fn ingest_host_usage(&self, host: &str) -> Result<(), String> {
+        let zone = self.zone().id();
+        let mut sessions = self.store.list_sessions().map_err(|e| e.to_string())?;
+        {
+            let settled = self.usage_ingest.settled.lock().unwrap();
+            sessions.retain(|s| {
+                s.host == host
+                    && s.state != SessionState::Preparing
+                    && !(super::is_over(s.state) && settled.get(&s.id) == Some(&end_of(s, &zone)))
+            });
         }
-        let texts: Option<Vec<String>> = files
-            .iter()
-            .map(|f| std::fs::read_to_string(f).ok())
-            .collect();
-        let Some(texts) = texts else {
-            return;
+        self.ingest_usage_of(host, sessions).await
+    }
+
+    /// Every session must be of `host`.
+    pub(crate) async fn ingest_usage_of(
+        &self,
+        host: &str,
+        sessions: Vec<Session>,
+    ) -> Result<(), String> {
+        let Some(first) = sessions.iter().map(|s| s.created_at).min() else {
+            return Ok(());
         };
-        let text = texts.join("\n");
-        let parsed = match s.agent {
-            switchyard_proto::AgentKind::Claude => parse_claude_days(&text, &*zone, &self.prices),
-            switchyard_proto::AgentKind::Codex => parse_codex_days(&text, &*zone, &self.prices),
-        };
-        let days: switchyard_store::UsageDays = parsed
-            .into_iter()
-            .map(|(day, report)| {
-                let mut usage = report.usage;
-                usage.unpriced_models = report.unpriced_models;
-                (day, (usage, report.models))
-            })
-            .collect();
+        let zone = self.zone();
+        let day = chrono::Duration::days(1);
+        let days = DayTable::of(
+            &*zone,
+            zone.day_of(first - day),
+            zone.day_of(self.now() + day),
+        );
+        let asks = sessions.iter().map(|s| self.ask_for(s)).collect();
+        let ws = self.workspace(host).map_err(|e| e.message)?;
+        let read = ws.usage(asks, zone.id(), days).await.map_err(|e| e.0)?;
+        let engine = self.arc();
+        tokio::task::spawn_blocking(move || {
+            let mut read: HashMap<String, UsageRead> =
+                read.into_iter().map(|r| (r.id.clone(), r)).collect();
+            for s in &sessions {
+                if let Some(read) = read.remove(&s.id) {
+                    engine.record_usage(s, read);
+                }
+                let mut settled = engine.usage_ingest.settled.lock().unwrap();
+                if super::is_over(s.state) {
+                    settled.insert(s.id.clone(), end_of(s, &zone.id()));
+                } else {
+                    settled.remove(&s.id);
+                }
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())
+    }
+
+    /// Replaces ALL the session's usage rows in one step, so a session never has days cut in two
+    /// ways. Nothing is replaced when the log holds less than what is recorded (a shortened log).
+    fn record_usage(&self, s: &Session, read: UsageRead) {
         let tokens = |u: &switchyard_proto::TokenUsage| {
             u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens
         };
-        let found: u64 = days.values().map(|(u, _)| tokens(u)).sum();
+        let found: u64 = read.days.values().map(|(u, _)| tokens(u)).sum();
         let recorded = self
             .store
             .usage_for_session(&s.id)
             .map(|u| tokens(&u))
             .unwrap_or(u64::MAX);
-        if found >= recorded && self.store.replace_session_usage(&s.id, &days).is_err() {
+        if found >= recorded && self.store.replace_session_usage(&s.id, &read.days).is_err() {
             return;
         }
-        self.usage_ingest
-            .seen
-            .lock()
-            .unwrap()
-            .insert(s.id.clone(), fingerprint);
+        let mut seen = self.usage_ingest.seen.lock().unwrap();
+        seen.insert(s.id.clone(), read.mark);
+        drop(seen);
         // The session carries its total over all days; observers hear when it changes.
         if let Ok(total) = self.store.usage_for_session(&s.id) {
             if total != s.usage {

@@ -71,11 +71,13 @@ The sandbox files of an agent and the paths of its tool calls depend on the comp
 | `diff {…}` | The diff, read from the recorded repository, never from where the agent's `.git` points |
 | `release_git`, `release_left_git` | Gives the owner's repository its layout back when no agent works there; the second one after a reconnect |
 | `has_codex_conversation {…}` | Whether Codex has the conversation, before it is resumed |
+| `usage {sessions, zone, days}` | Token totals per day and model of these sessions, for those whose logs have changed |
 | `forget_session {session_id}` | Removes the whole private folder of a session that is over |
 
 - **Core decides.** Rules, overrides, grants, approvals and the verdict stay in Core. The Runner gets the rules of the session with each call and stores nothing.
 - **One question per tool call.** `hook.check` comes up the link, Core asks `classify_call` once, and answers: two round trips instead of one, so each checked tool call costs one more round trip of the ssh connection (30 ms on a link with 30 ms). The text a file tool writes is left out of the question.
 - **No answer means no.** When the link is down, the Runner fails or does not know the operation, the call is blocked with the reason, and a launch fails with it. A Runner that does not know an operation is reported as needing an update.
+- **Usage.** The Runner reads the logs of Claude Code and Codex and sends totals; nothing that was said leaves the host. `days` holds the instants at which the days of Core's time zone begin, so days are cut as on Core's computer. An answer holds all days of a session and replaces what is recorded: nothing is counted twice after a reconnect, a resume or a Runner restart, and what was used while the link was down is in the next answer. Core asks every connected host once a minute, asks about an agent that is over once more, and again before it is removed; if that last question fails, the agent is kept with the reason.
 - **An agent cannot answer for the Runner.** The answers travel only on the link (`control.sock`, which needs the link key and is hidden from the sandbox); the agents' sockets serve none of this, and the Runner's folder and `~/.local/share/switchyard` are closed to agents.
 
 ## Connection management

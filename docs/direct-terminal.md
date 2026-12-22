@@ -194,7 +194,7 @@ The table is the same for every cause: the app quit (`app_quit`), the terminal o
 | Agent survives a disconnect or a sleeping laptop | Yes (tmux) | No longer; resume by itself (above). Owner's decision. |
 | Attach while the link is down | Works (plain ssh + tmux) | Needs the link (the launch comes through it). |
 | Finding the agent programs, choosing which one (`agents.programs`) | This computer only | Runner op `programs` (the Runner already has the search) + `host` param; a chosen path per host. |
-| CLI login state | Not checked | `hosts.check` (above). |
+| CLI login state | `hosts.check`; Codex by the exit code of `codex login status` (0 yes, 1 no, else unknown) | Done. |
 | Machine screen (load per session) | Local sessions only | Runner op `sample {pids}`; `machine.status` takes `host`. |
 | Suggested repository for a new agent (workspaces.md) | This computer only | Runner op `repo_candidates` with the same limits; `host` param on the suggestion call. |
 | Extra folders (`extra_folders`, `open_folder`) | As on this computer: the Runner resolves and checks them | Done (`check_folder`, `folder_to_offer`, `agents_in`, `usable_folders`). |
@@ -203,7 +203,8 @@ The table is the same for every cause: the app quit (`app_quit`), the terminal o
 | Graduate a scratch agent | Refused | Allowed once the layout record exists on the host. |
 | Draft pull request at finish | Skipped | Core opens it with the remote URL from the host's record. |
 | Plan text from the transcript file | Payload text only | Runner op `read_transcript`, limited to the CLI's own folders. |
-| Usage history, global files, skills and plugins of the host | This computer's files (to be confirmed per screen) | `host` param; out of scope here, listed so it is not forgotten. |
+| Usage history | The Runner sends totals per day | Done (`usage`). |
+| Global files, skills and plugins of the host | This computer's files | See the next section. |
 | Sandbox | Counts as Linux; hosts must be Linux with the packages of sandbox.md | Unchanged. A macOS host is not supported; say so in `hosts.add`. |
 | tmux required on the host | Yes | Removed from `yard host add`. |
 
