@@ -1039,6 +1039,38 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("endedBar") && s.itemNamed("endedBar")->isVisible(); }, 8000));
         QTest::qWait(1500);
         QVERIFY(s.itemNamed("endedBar")->isVisible()); // still waiting for the owner's click
+        QVERIFY(shown(s, "reopenButton")); // a running agent can be opened again
+    }
+
+    // A finished agent is not run again from the terminal tab: nothing is offered, only the words.
+    void aFinishedAgentIsNotOfferedAnotherRunAndAnIdleOneSaysItHasNoTerminal()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s6", "terminal"); // done
+        s.settle(600);
+        QVERIFY(shown(s, "terminalIdle"));
+        QCOMPARE(textOf(s.itemNamed("terminalIdle")), QString("This agent has no terminal."));
+        QVERIFY(!shown(s, "startButton"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aTerminalThatEndedOnAFinishedAgentKeepsItsScreenAndOffersNothing()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 8000));
+        s.settle(900);
+        s.daemon.sessions["s3"].state = SessionState::Done; // the agent finished with its program
+        s.controller.refreshAll();
+        ::kill(s.window->terminalHost()->processId("s3"), SIGKILL);
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("endedBar") && s.itemNamed("endedBar")->isVisible(); }, 8000));
+        s.settle(600);
+        QVERIFY(!shown(s, "reopenButton"));
+        QVERIFY(s.window->terminalHost()->hasLastScreen("s3"));
+        QVERIFY(s.window->terminalHost()->isVisible()); // the last screen is still on show
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
     void aFailedAgentThatNeverStartedCanBeDiscardedFromTheFailureNotice()
@@ -1777,6 +1809,34 @@ private slots:
         s.controller.usageHistory()->setSplitByModel(true);
         s.settle(300);
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // No heading of a table is cut, at the widths a laptop gives: a column that does not fit goes instead.
+    void noHeadingOfTheNewTablesIsCutAt1440Or1280()
+    {
+        for (const QSize size : {QSize(1440, 900), QSize(1280, 800)}) {
+            Harness s;
+            s.window->resize(size);
+            QVERIFY(s.waitConnected());
+            s.openUsage();
+            s.settle(500);
+            auto cutHeadings = [&](const char *table) {
+                QStringList cut;
+                auto *root = s.itemNamed(table);
+                if (!root) return QStringList{QString("no %1").arg(table)};
+                for (auto *item : visualItems(root))
+                    if (item->isVisible() && item->parentItem() && item->parentItem()->width() > 1 && item->property("truncated").toBool() && item->property("font").value<QFont>().bold()) // a column that is left out has no width
+                        cut << item->property("text").toString();
+                return cut;
+            };
+            QVERIFY2(cutHeadings("modelsTable").isEmpty(), qPrintable(QString("%1x%2 models: %3").arg(size.width()).arg(size.height()).arg(cutHeadings("modelsTable").join(", "))));
+            QVERIFY2(cutHeadings("usageTable").isEmpty(), qPrintable(QString("%1x%2 agents: %3").arg(size.width()).arg(size.height()).arg(cutHeadings("usageTable").join(", "))));
+            s.openMachine();
+            s.settle(500);
+            QVERIFY2(cutHeadings("containerTitles").isEmpty(), qPrintable(QString("%1x%2 containers: %3").arg(size.width()).arg(size.height()).arg(cutHeadings("containerTitles").join(", "))));
+            QVERIFY2(cutHeadings("sessionsTable").isEmpty(), qPrintable(QString("%1x%2 sessions: %3").arg(size.width()).arg(size.height()).arg(cutHeadings("sessionsTable").join(", "))));
+            QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+        }
     }
 
     void remoteControlIsOnForClaudeOffForCodexAndLeftOutByAnOlderCore()

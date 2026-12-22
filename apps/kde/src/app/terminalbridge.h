@@ -53,4 +53,5 @@ private:
     QSet<QString> m_attaching;
     QString m_error;
     QSet<QString> m_exited;
+    QString m_lastStatus;
 };
