@@ -3,6 +3,7 @@
 //! the local host ([`LocalBackend`]) and travel over the link for remote hosts, where the
 //! Runner executes them with [`OpExecutor`].
 
+use crate::gitrec::{self, GitRecord, GitSession, SessionGit};
 use crate::host::{
     self, AgentFolders, CallToClassify, CheckedFolder, ClassifiedCall, FolderToOffer, SandboxFiles,
     SandboxRequest, StoredFolder, UsableFolders,
@@ -112,9 +113,37 @@ pub enum Op {
         graduate_root: String,
         name: String,
     },
+    /// Against the repository recorded for the session, when there is one.
     Diff {
+        session_id: String,
         path: String,
         base: String,
+    },
+    /// Pins the git layout and push URL of a new workspace; returns the URL.
+    RecordGit {
+        session: GitSession,
+    },
+    /// What the sandbox may write of the session's repository; makes its layout safe for that.
+    SessionGit {
+        session: GitSession,
+    },
+    /// An agent ended: its repository gets its layout back unless others work in it.
+    ReleaseGit {
+        session: GitSession,
+        in_use: Vec<String>,
+    },
+    /// The same for what a crash or a lost connection left; each with whether an agent may run.
+    ReleaseLeftGit {
+        sessions: Vec<(GitSession, bool)>,
+    },
+    /// Does Codex have this conversation in the session's private `CODEX_HOME`?
+    HasCodexConversation {
+        session_id: String,
+        id: String,
+    },
+    /// Removes the private directory of a session that is over.
+    ForgetSession {
+        session_id: String,
     },
     WriteFile {
         path: String,
@@ -129,11 +158,6 @@ pub enum Op {
     },
     /// Hooks, MCP servers and LFS use of a repository.
     ProjectScan {
-        path: String,
-    },
-    /// `remote.origin.url` of a checkout, read without running git (the config is parsed from a
-    /// private copy); `null` when there is none.
-    OriginUrl {
         path: String,
     },
     /// Does Claude have a transcript for this conversation under `~/.claude/projects`?
@@ -383,8 +407,15 @@ impl LocalBackend {
                 git::graduate(&p(&scratch_root), &p(&path), &p(&graduate_root), &name)?
                     .to_string_lossy()
             ),
-            Op::Diff { path, base } => {
-                let d = git::diff_vs_base(&p(&path), &base)?;
+            Op::Diff {
+                session_id,
+                path,
+                base,
+            } => {
+                let d = match GitRecord::load(&self.facts.data_dir, &session_id) {
+                    Some(record) => git::diff_checkout_vs_base(&record.checkout, &base)?,
+                    None => git::diff_vs_base(&p(&path), &base)?,
+                };
                 json!(DiffResult {
                     base: d.base,
                     patch: d.patch
@@ -430,15 +461,35 @@ impl LocalBackend {
                 json!(linked)
             }
             Op::ProjectScan { path } => json!(switchyard_workspace::project::scan(&p(&path))),
-            Op::OriginUrl { path } => {
-                use switchyard_workspace::safegit::Checkout;
-                let path = p(&path);
-                let checkout = Checkout::open_main(&path)
-                    .or_else(|_| Checkout::open_standalone(&path))
-                    .ok();
-                json!(checkout
-                    .and_then(|c| c.read_remote_url("origin").ok())
-                    .map(|u| u.as_str().to_string()))
+            Op::RecordGit { session } => {
+                let record = GitRecord::capture(&self.facts.data_dir, &session);
+                json!(record.and_then(|r| r.push_url))
+            }
+            Op::SessionGit { session } => json!(gitrec::session_git(
+                &self.facts.data_dir,
+                &session,
+                self.facts.platform
+            )),
+            Op::ReleaseGit { session, in_use } => {
+                gitrec::release_git(&session, &in_use);
+                json!({})
+            }
+            Op::ReleaseLeftGit { sessions } => {
+                let (git, runs): (Vec<GitSession>, Vec<bool>) = sessions.into_iter().unzip();
+                gitrec::release_left_git(&self.facts.data_dir, &git, |at| runs[at]);
+                json!({})
+            }
+            Op::HasCodexConversation { session_id, id } => {
+                let dir = gitrec::session_dir(&self.facts.data_dir, &session_id);
+                json!(dir.is_some_and(|dir| crate::rollouts::has_conversation(&dir, &id)))
+            }
+            Op::ForgetSession { session_id } => {
+                let dir = gitrec::session_dir(&self.facts.data_dir, &session_id)
+                    .ok_or_else(|| OpError("that is not the id of a session".into()))?;
+                match std::fs::remove_dir_all(dir) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => json!({}),
+                }
             }
             Op::HasTranscript { id } => {
                 let projects = self.home.join(".claude/projects");
@@ -656,8 +707,36 @@ impl Workspace {
         })
         .await
     }
-    pub async fn diff(&self, path: &str, base: &str) -> OpResult<DiffResult> {
+    pub async fn record_git(&self, session: GitSession) -> OpResult<Option<String>> {
+        self.typed(Op::RecordGit { session }).await
+    }
+    pub async fn session_git(&self, session: GitSession) -> OpResult<SessionGit> {
+        self.typed(Op::SessionGit { session }).await
+    }
+    pub async fn release_git(&self, session: GitSession, in_use: Vec<String>) -> OpResult<()> {
+        let done = self.typed::<Value>(Op::ReleaseGit { session, in_use });
+        done.await.map(|_| ())
+    }
+    pub async fn release_left_git(&self, sessions: Vec<(GitSession, bool)>) -> OpResult<()> {
+        let done = self.typed::<Value>(Op::ReleaseLeftGit { sessions });
+        done.await.map(|_| ())
+    }
+    pub async fn has_codex_conversation(&self, session_id: &str, id: &str) -> OpResult<bool> {
+        self.typed(Op::HasCodexConversation {
+            session_id: session_id.into(),
+            id: id.into(),
+        })
+        .await
+    }
+    pub async fn forget_session(&self, session_id: &str) -> OpResult<()> {
+        let done = self.typed::<Value>(Op::ForgetSession {
+            session_id: session_id.into(),
+        });
+        done.await.map(|_| ())
+    }
+    pub async fn diff(&self, session_id: &str, path: &str, base: &str) -> OpResult<DiffResult> {
         self.typed(Op::Diff {
+            session_id: session_id.into(),
             path: path.into(),
             base: base.into(),
         })
@@ -687,9 +766,6 @@ impl Workspace {
         path: &str,
     ) -> OpResult<switchyard_workspace::project::ProjectScan> {
         self.typed(Op::ProjectScan { path: path.into() }).await
-    }
-    pub async fn origin_url(&self, path: &str) -> OpResult<Option<String>> {
-        self.typed(Op::OriginUrl { path: path.into() }).await
     }
     pub async fn has_transcript(&self, id: &str) -> OpResult<bool> {
         self.typed(Op::HasTranscript { id: id.into() }).await

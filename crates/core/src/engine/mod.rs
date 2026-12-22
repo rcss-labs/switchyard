@@ -120,6 +120,8 @@ pub struct Engine {
     pub(crate) starting: Mutex<Vec<String>>,
     /// Held while the layout of a repository is made or given back.
     pub(crate) git_layout: Mutex<()>,
+    /// The same for each other host, held while it is asked.
+    pub(crate) git_turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// What became of the tmux server of an earlier version when Core started.
     old_tmux: Mutex<switchyard_proto::oldtmux::OldServer>,
     /// Folders (session, path) that an approval opened and that the restart of the agent, which is
@@ -191,6 +193,7 @@ impl Engine {
             resuming: Mutex::new(Default::default()),
             starting: Mutex::default(),
             git_layout: Mutex::default(),
+            git_turns: Mutex::default(),
             old_tmux: Mutex::new(switchyard_proto::oldtmux::OldServer::None),
             opening_folder: Mutex::default(),
             keeping_once: Mutex::new(Default::default()),
@@ -369,9 +372,12 @@ impl Engine {
                 self.workspace(&session.host),
                 tokio::runtime::Handle::try_current(),
             ) {
-                let id = session.id.clone();
+                let (engine, session) = (self.arc(), session.clone());
                 runtime.spawn(async move {
-                    let _ = ws.close_agent_socket(&id).await;
+                    let _ = ws.close_agent_socket(&session.id).await;
+                    if !session.path.is_empty() {
+                        engine.release_git_on_host(&session, &ws).await;
+                    }
                 });
             }
         }

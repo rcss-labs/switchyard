@@ -112,7 +112,7 @@ impl Engine {
         // The push URL recorded at creation, never what the agent may have written to `.git`.
         let origin_url = {
             let (dir, id) = (self.cfg.data_dir.clone(), session.id.clone());
-            tokio::task::spawn_blocking(move || super::gitrec::GitRecord::origin_url(&dir, &id))
+            tokio::task::spawn_blocking(move || super::gitrec::origin_url(&dir, &id))
                 .await
                 .ok()
                 .flatten()

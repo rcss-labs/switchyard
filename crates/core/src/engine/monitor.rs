@@ -1,12 +1,23 @@
 //! Watches for agents that say nothing, and the state changes that all of Core shares.
 
 use super::*;
-use switchyard_proto::{NoticeKind, SessionState, WaitingReason};
+use switchyard_proto::{HostStatus, NoticeKind, SessionState, WaitingReason};
 
 pub(super) async fn monitor_loop(engine: Arc<Engine>) {
     let mut ticker = tokio::time::interval(engine.cfg.monitor_interval);
+    let mut connected: Vec<String> = Vec::new();
     loop {
         ticker.tick().await;
+        let hosts = engine.links().map(|l| l.hosts()).unwrap_or_default();
+        let up = hosts
+            .into_iter()
+            .filter(|h| h.status == HostStatus::Connected);
+        let up: Vec<String> = up.map(|h| h.name).collect();
+        for host in up.iter().filter(|h| !connected.contains(h)) {
+            let (engine, host) = (engine.clone(), host.clone());
+            tokio::spawn(async move { engine.release_left_git_on(&host).await });
+        }
+        connected = up;
         let Ok(sessions) = engine.store.list_sessions() else {
             continue;
         };
@@ -27,7 +38,7 @@ impl Engine {
             || self.links().is_some_and(|l| {
                 l.hosts()
                     .iter()
-                    .any(|h| h.name == host && h.status == switchyard_proto::HostStatus::Connected)
+                    .any(|h| h.name == host && h.status == HostStatus::Connected)
             })
     }
 

@@ -66,6 +66,12 @@ The sandbox files of an agent and the paths of its tool calls depend on the comp
 | `folder_to_offer {path}` | The folder an approval can open for a path outside the workspace: real path, repository or not, uncommitted changes, what a special folder is |
 | `check_folder {path}` | One folder the owner named or approved, resolved, or why it cannot be opened |
 | `agents_in {…}` | Which of the given agents already work in a folder |
+| `record_git {session}` | Pins the git layout of a new workspace in the session's private folder there; answers the origin URL |
+| `session_git {session}` | What the sandbox may write of the recorded repository, judged at every launch |
+| `diff {…}` | The diff, read from the recorded repository, never from where the agent's `.git` points |
+| `release_git`, `release_left_git` | Gives the owner's repository its layout back when no agent works there; the second one after a reconnect |
+| `has_codex_conversation {…}` | Whether Codex has the conversation, before it is resumed |
+| `forget_session {session_id}` | Removes the whole private folder of a session that is over |
 
 - **Core decides.** Rules, overrides, grants, approvals and the verdict stay in Core. The Runner gets the rules of the session with each call and stores nothing.
 - **One question per tool call.** `hook.check` comes up the link, Core asks `classify_call` once, and answers: two round trips instead of one, so each checked tool call costs one more round trip of the ssh connection (30 ms on a link with 30 ms). The text a file tool writes is left out of the question.

@@ -199,7 +199,7 @@ The table is the same for every cause: the app quit (`app_quit`), the terminal o
 | Suggested repository for a new agent (workspaces.md) | This computer only | Runner op `repo_candidates` with the same limits; `host` param on the suggestion call. |
 | Extra folders (`extra_folders`, `open_folder`) | As on this computer: the Runner resolves and checks them | Done (`check_folder`, `folder_to_offer`, `agents_in`, `usable_folders`). |
 | Links inside `~/.claude`/`~/.codex` protected | Yes, resolved on the host | Done (`sandbox_files`). |
-| Git layout pinned at start; diff against it | Local only | Runner op to record and read the layout. |
+| Git layout pinned at start; diff against it | Recorded, judged and given back by the Runner | Done (`record_git`, `session_git`, `diff`, `release_git`). |
 | Graduate a scratch agent | Refused | Allowed once the layout record exists on the host. |
 | Draft pull request at finish | Skipped | Core opens it with the remote URL from the host's record. |
 | Plan text from the transcript file | Payload text only | Runner op `read_transcript`, limited to the CLI's own folders. |

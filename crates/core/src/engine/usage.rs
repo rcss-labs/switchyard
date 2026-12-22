@@ -5,6 +5,7 @@ use chrono::NaiveDate;
 use std::path::PathBuf;
 use switchyard_intake::usage::{parse_claude_days, parse_codex_days, DayZone, LocalZone};
 use switchyard_proto::{SessionState, UsageSummary};
+use switchyard_runner::rollouts::collect_rollouts;
 
 /// The calendar days are cut in, and what each session's logs looked like when they were last read.
 pub(crate) struct IngestState {
@@ -43,28 +44,6 @@ fn find_transcript(projects: &std::path::Path, session_id: &str) -> Option<PathB
         .flatten()
         .map(|d| d.path().join(&file))
         .find(|p| p.is_file())
-}
-
-pub(crate) fn collect_rollouts(dir: &std::path::Path, depth: u8, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_dir() && depth < 3 {
-            collect_rollouts(&path, depth + 1, out);
-        } else if kind.is_file()
-            && path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
-        {
-            out.push(path);
-        }
-    }
 }
 
 impl Engine {

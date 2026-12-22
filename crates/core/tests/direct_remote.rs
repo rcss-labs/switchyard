@@ -3,7 +3,7 @@
 mod common;
 
 use common::direct::{
-    created_for, id_of, rig_with, with_secret, RemoteHost, Rig, DOING, MARKER_SECRET,
+    created_for, id_of, rig_with, until, with_secret, RemoteHost, Rig, DOING, MARKER_SECRET,
 };
 use common::Client;
 use serde_json::{json, Value};
@@ -558,4 +558,196 @@ async fn a_call_is_blocked_when_the_agents_computer_cannot_look_at_it() {
     assert_eq!(verdict["mode"], "block", "{verdict}");
     let reason = verdict["reason"].as_str().unwrap();
     assert!(reason.contains("could not be checked"), "{reason}");
+}
+
+// ---- what is recorded and kept on the agent's computer ----
+
+fn private_folder(host: &RemoteHost, id: &str) -> std::path::PathBuf {
+    host.home.join(".local/share/switchyard/sessions").join(id)
+}
+
+fn git(repo: &std::path::Path, args: &[&str]) {
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(repo);
+    command.args(["-c", "user.name=t", "-c", "user.email=t@example.com"]);
+    command.args(args);
+    switchyard_proto::process::close_inherited_fds(&mut command);
+    let done = command.output().unwrap();
+    assert!(done.status.success(), "{args:?}: {done:?}");
+}
+
+/// A repository of the owner's on that computer, with one commit on `main`.
+fn repo_there(host: &RemoteHost, name: &str) -> std::path::PathBuf {
+    let repo = host.home.join(name);
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), format!("{name}\n")).unwrap();
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    std::fs::canonicalize(repo).unwrap()
+}
+
+/// What an agent can do in its folder: from now on it is a complete checkout of `other`, not just a
+/// broken pointer.
+fn point_at(folder: &std::path::Path, other: &std::path::Path) {
+    let made = other.with_extension("checkout");
+    git(other, &["worktree", "add", "-q", made.to_str().unwrap()]);
+    let entry = std::fs::read_to_string(made.join(".git")).unwrap();
+    std::fs::write(folder.join(".git"), &entry).unwrap();
+    let entry = std::path::Path::new(entry.trim().strip_prefix("gitdir: ").unwrap());
+    let back = format!("{}/.git\n", folder.display());
+    std::fs::write(entry.join("gitdir"), back).unwrap();
+}
+
+const NO_STEPS: &str = r#"{"open_draft_pr": false, "comment_back": false,
+                           "export_to_obsidian": false, "remove_worktree": false}"#;
+
+async fn finish(rig: &mut Rig, id: &str) {
+    let steps: Value = serde_json::from_str(NO_STEPS).unwrap();
+    rig.ok("sessions.finish", json!({"id": id, "steps": steps}))
+        .await;
+}
+
+#[tokio::test]
+async fn a_remote_worktree_can_commit_and_its_diff_is_read_from_the_recorded_repository() {
+    let (mut rig, host) = remote().await;
+    let repo = repo_there(&host, "app");
+    let workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "feat/x"});
+    let s = rig
+        .create(workspace, json!({"host": "box", "first_prompt": "x"}))
+        .await;
+    let id = id_of(&s);
+    let path = std::path::PathBuf::from(s["path"].as_str().unwrap());
+
+    let settings: Value =
+        serde_json::from_str(&written(&host, &id, "claude-settings.json")).unwrap();
+    let writable = settings["sandbox"]["filesystem"]["allowWrite"].to_string();
+    let objects = repo.join(".git/objects").display().to_string();
+    assert!(writable.contains(&objects), "{objects} in {writable}");
+    let hooks = repo.join(".git/hooks").display().to_string();
+    assert!(!writable.contains(&hooks), "{writable}");
+    let gaps = s["known_gaps"].to_string();
+    for said_before in ["protected less", "not fully protected", "does not lead to"] {
+        assert!(!gaps.contains(said_before), "{gaps}");
+    }
+
+    std::fs::write(path.join("a.txt"), "changed\n").unwrap();
+    let diff = rig.ok("sessions.diff", json!({"id": id})).await;
+    assert!(diff["patch"].as_str().unwrap().contains("+changed"));
+
+    let other = repo_there(&host, "secret");
+    point_at(&path, &other);
+    let r = rig.client.call(2, "sessions.diff", json!({"id": id})).await;
+    assert!(r.get("error").is_some(), "{r}");
+    assert!(!r.to_string().contains("secret\\n"), "{r}");
+}
+
+#[tokio::test]
+async fn an_agent_that_points_its_folder_at_another_repository_does_not_get_that_one() {
+    let (mut rig, host) = remote().await;
+    let repo = repo_there(&host, "app");
+    let other = repo_there(&host, "other");
+    let workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "feat/x"});
+    let ask = json!({"host": "box", "first_prompt": "x"});
+    let s = rig.create(workspace, ask).await;
+    let id = id_of(&s);
+    let run = started(&rig, &host, &id).await;
+    rig.make_it(&id, "working").await;
+    let conversations = host.home.join(".claude/projects/fake");
+    std::fs::create_dir_all(&conversations).unwrap();
+    std::fs::write(conversations.join(format!("{id}.jsonl")), "{}\n").unwrap();
+
+    let path = std::path::PathBuf::from(s["path"].as_str().unwrap());
+    point_at(&path, &other);
+
+    drop(run);
+    let over = |s: &Value| s.get("interruption").is_some();
+    rig.wait_for(&id, "over", over).await;
+    let _run = started(&rig, &host, &id).await;
+    let settings: Value =
+        serde_json::from_str(&written(&host, &id, "claude-settings.json")).unwrap();
+    let writable = settings["sandbox"]["filesystem"]["allowWrite"].to_string();
+    let closed = other.join(".git").display().to_string();
+    assert!(!writable.contains(&closed), "{closed} in {writable}");
+    let gaps = rig.session(&id).await["known_gaps"].to_string();
+    assert!(gaps.contains("does not lead to the repository"), "{gaps}");
+}
+
+#[tokio::test]
+async fn a_repository_on_a_host_gets_its_layout_back_when_nobody_works_there() {
+    let (mut rig, host) = remote().await;
+    let repo = repo_there(&host, "app");
+    let commondir = repo.join(".git/commondir"); // how the sandbox of a Linux host holds it
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let workspace = json!({"kind": "folder", "path": repo});
+        let ask = json!({"host": "box", "first_prompt": "x"});
+        ids.push(id_of(&rig.create(workspace, ask).await));
+    }
+    assert!(commondir.exists(), "made for the agents");
+    finish(&mut rig, &ids[0]).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(commondir.exists(), "the other one still works there");
+
+    // Core stops before the host heard that the second one is over.
+    rig.stop_core().await;
+    let store = rig.store();
+    let mut s = store.get_session(&ids[1]).unwrap().unwrap();
+    s.state = switchyard_proto::SessionState::Failed;
+    store.upsert_session(&s).unwrap();
+    drop(store);
+    rig.start_core().await;
+    rig.wait_host("box", "connected").await;
+    until("the layout is given back", || !commondir.exists()).await;
+}
+
+#[tokio::test]
+async fn removing_a_remote_agent_takes_its_whole_private_folder_and_nothing_else() {
+    let (mut rig, host) = remote().await;
+    let s = rig
+        .scratch(json!({"host": "box", "agent": "codex", "first_prompt": "x"}))
+        .await;
+    let (id, path) = (id_of(&s), s["path"].as_str().unwrap().to_string());
+    let folder = private_folder(&host, &id);
+    let deep = folder.join(".switchyard/sessions/2026/01/02");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("rollout-x.jsonl"), "{}").unwrap();
+    finish(&mut rig, &id).await;
+    let removed = rig.ok("sessions.remove", json!({"ids": [id]})).await;
+    assert_eq!(removed["removed"][0], *id, "{removed}");
+    assert!(!folder.exists());
+    assert!(!rig.cfg.data_dir.join("sessions").join(&id).exists());
+    assert!(std::path::Path::new(&path).is_dir(), "the work stays");
+}
+
+#[tokio::test]
+async fn a_codex_conversation_missing_on_the_host_is_not_resumed_blindly() {
+    let (mut rig, host) = remote().await;
+    let s = rig
+        .scratch(json!({"host": "box", "agent": "codex", "first_prompt": "the task"}))
+        .await;
+    let id = id_of(&s);
+    let run = started(&rig, &host, &id).await;
+    for event in ["UserPromptSubmit", "Stop"] {
+        rig.event(&id, event, json!({"session_id": "conv-9"})).await;
+    }
+    let day = private_folder(&host, &id).join(".switchyard/sessions/2026/01/02");
+    std::fs::create_dir_all(&day).unwrap();
+    let file = day.join("rollout-2026-01-02T03-04-05-conv-9.jsonl");
+    std::fs::write(&file, "{}\n").unwrap();
+    drop(run);
+    let over = |s: &Value| s.get("interruption").is_some();
+    rig.wait_for(&id, "over", over).await;
+    let run = started(&rig, &host, &id).await;
+    let argv = run.launch["argv"].to_string();
+    assert!(argv.contains("conv-9"), "{argv}");
+    rig.event(&id, "SessionStart", json!({"session_id": "conv-9"}))
+        .await;
+    drop(run);
+    rig.wait_for(&id, "over", over).await;
+
+    std::fs::remove_file(&file).unwrap();
+    let (code, why) = rig.claim_error(&id, json!({})).await;
+    assert_eq!(code, error_code::CONFLICT);
+    assert!(why.contains("conversation is gone"), "{why}");
 }

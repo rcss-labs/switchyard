@@ -2,6 +2,7 @@
 
 use serde_json::{json, Value};
 use std::sync::Arc;
+use switchyard_runner::gitrec::GitSession;
 use switchyard_runner::ops::{LocalBackend, Op, OpExecutor, Workspace};
 use switchyard_runner::server::Executor;
 
@@ -122,14 +123,21 @@ fn ops_round_trip_through_the_exec_shape() {
 }
 
 #[tokio::test]
-async fn the_origin_url_of_a_checkout_is_read_for_remote_sessions() {
+async fn recording_a_checkout_pins_its_origin_and_forgetting_the_session_removes_the_record() {
     let f = fixture();
     let root = f.dir.path().join("scratch");
     let path =
         f.ws.init_scratch(root.to_str().unwrap(), "o1")
             .await
             .unwrap();
-    assert_eq!(f.ws.origin_url(&path).await.unwrap(), None);
+    let session = GitSession {
+        id: "o1".into(),
+        path: path.clone(),
+        kind: switchyard_proto::WorkspaceKind::Scratch,
+        repo: None,
+        graduated: false,
+    };
+    assert_eq!(f.ws.record_git(session.clone()).await.unwrap(), None);
     let git = |args: &[&str]| {
         assert!(std::process::Command::new("git")
             .args(args)
@@ -140,9 +148,15 @@ async fn the_origin_url_of_a_checkout_is_read_for_remote_sessions() {
     };
     git(&["remote", "add", "origin", "https://github.com/acme/app.git"]);
     assert_eq!(
-        f.ws.origin_url(&path).await.unwrap().as_deref(),
+        f.ws.record_git(session).await.unwrap().as_deref(),
         Some("https://github.com/acme/app.git")
     );
+    f.ws.forget_session("o1").await.unwrap();
+    f.ws.forget_session("o1").await.unwrap(); // gone is fine
+    for id in ["", "..", "../o1", "a/b"] {
+        assert!(f.ws.forget_session(id).await.is_err(), "{id:?}");
+    }
+    assert!(std::path::Path::new(&path).is_dir(), "the work stays");
 }
 
 /// A Runner from before an operation was added.

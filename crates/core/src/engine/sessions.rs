@@ -287,25 +287,7 @@ impl Engine {
                 true
             })
             .map_err(|e| e.message)?;
-        if session.host == LOCAL_HOST {
-            // Pin the git layout and push URL now; the agent controls the workspace from here on.
-            let (data_dir, snapshot, repo) = (
-                self.cfg.data_dir.clone(),
-                session.clone(),
-                session.repo_path.clone(),
-            );
-            let _ = tokio::task::spawn_blocking(move || {
-                gitrec::GitRecord::capture(&data_dir, &snapshot, repo.as_deref())
-            })
-            .await;
-        } else if let Ok(Some(url)) = ws.origin_url(&path).await {
-            // A remote host: read on the host now, before the agent can change its config.
-            let (data_dir, id) = (self.cfg.data_dir.clone(), id.to_string());
-            let _ = tokio::task::spawn_blocking(move || {
-                gitrec::GitRecord::save_origin(&data_dir, &id, &url)
-            })
-            .await;
-        }
+        self.record_git(&session, &ws).await?;
 
         if let Some(item) = &source {
             let text = brief::render(item, &[]);
@@ -462,26 +444,7 @@ impl Engine {
         let private = self.private_dir(session, ws).await?;
         let mut codex_home_env = None;
         // a worktree commits into the main repository, which the sandbox must be told about
-        let git = if session.host == LOCAL_HOST {
-            let (data_dir, snapshot, engine) =
-                (self.cfg.data_dir.clone(), session.clone(), self.arc());
-            tokio::task::spawn_blocking(move || {
-                let _settling = engine.git_layout.lock().unwrap();
-                let platform = switchyard_policies::SandboxPlatform::host();
-                gitrec::session_git(&data_dir, &snapshot, platform)
-            })
-            .await
-            .map_err(|e| e.to_string())?
-        } else {
-            gitrec::SessionGit {
-                places: Default::default(),
-                gaps: vec![
-                    "Git's settings are protected less on a remote host: a script the agent runs \
-                     there can change which settings git uses in the session's folder."
-                        .into(),
-                ],
-            }
-        };
+        let git = self.session_git(session, ws).await?;
         let isolate = self
             .load_request(&session.id)
             .and_then(|r| r.isolate_project)
@@ -984,20 +947,9 @@ impl Engine {
             return Err(conflict("the session has no workspace yet"));
         }
         let base = session.base_branch.clone().unwrap_or_else(|| "main".into());
-        if session.host == LOCAL_HOST {
-            if let Some(record) = gitrec::GitRecord::load(&self.cfg.data_dir, id) {
-                let diff = tokio::task::spawn_blocking(move || {
-                    switchyard_workspace::git::diff_checkout_vs_base(&record.checkout, &base)
-                })
-                .await
-                .map_err(internal)?
-                .map_err(internal)?;
-                return Ok(json!({"base": diff.base, "patch": diff.patch}));
-            }
-        }
         let ws = self.workspace(&session.host)?;
         let diff = ws
-            .diff(&session.path, &base)
+            .diff(id, &session.path, &base)
             .await
             .map_err(|e| internal(e.0))?;
         Ok(json!({"base": diff.base, "patch": diff.patch}))
@@ -1549,21 +1501,21 @@ impl Engine {
         // What the agent CLI has for this session. An error here stops the resume with the state
         // kept: not knowing is not the same as having nothing.
         let conversation = match (&session.conversation_id, session.agent) {
-            (Some(conv), AgentKind::Claude) => match ws.has_transcript(conv).await {
-                Ok(true) => Some(conv.clone()),
-                Ok(false) => None,
-                Err(e) => {
-                    return Err(Keep(format!(
-                        "could not look for the conversation: {}",
-                        e.0
-                    )))
+            (Some(conv), agent) => {
+                let found = match agent {
+                    AgentKind::Claude => ws.has_transcript(conv).await,
+                    AgentKind::Codex => ws.has_codex_conversation(&session.id, conv).await,
+                };
+                match found {
+                    Ok(true) => Some(conv.clone()),
+                    Ok(false) => None,
+                    Err(e) => {
+                        return Err(Keep(format!(
+                            "could not look for the conversation: {}",
+                            e.0
+                        )))
+                    }
                 }
-            },
-            (Some(conv), AgentKind::Codex) => {
-                // No Runner operation looks into a remote CODEX_HOME, so there it is assumed.
-                let looked_for = session.host == LOCAL_HOST;
-                (!looked_for || self.codex_conversation_exists(&session, conv).await)
-                    .then(|| conv.clone())
             }
             (None, _) => None,
         };
@@ -1684,29 +1636,6 @@ impl Engine {
         self.launch_agent(session, &ws, options)
             .await
             .map_err(ResumeFailure::Keep)
-    }
-
-    /// Codex writes one file per conversation in the session's private `CODEX_HOME`, with the
-    /// conversation's id at the end of its name.
-    async fn codex_conversation_exists(&self, session: &Session, conversation: &str) -> bool {
-        let root = self
-            .cfg
-            .data_dir
-            .join("sessions")
-            .join(&session.id)
-            .join(".switchyard/sessions");
-        let ending = format!("-{conversation}.jsonl");
-        tokio::task::spawn_blocking(move || {
-            let mut files = Vec::new();
-            super::usage::collect_rollouts(&root, 0, &mut files);
-            files.iter().any(|f| {
-                f.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.ends_with(&ending))
-            })
-        })
-        .await
-        .unwrap_or(false)
     }
 
     /// Resumes a session whose agent is gone, unless it keeps vanishing.

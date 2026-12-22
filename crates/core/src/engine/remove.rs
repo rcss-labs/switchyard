@@ -5,14 +5,6 @@
 use super::*;
 use switchyard_proto::{KeptSession, RemoveSessionsResult, LOCAL_HOST};
 
-/// Files Core keeps for a session on a remote host, inside its private directory.
-const REMOTE_PRIVATE_FILES: &[&str] = &[
-    "scrollback.txt",
-    "claude-settings.json",
-    "aws-config",
-    "net-hosts.json",
-];
-
 /// How long removing waits for a session that something else is working on.
 const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -138,12 +130,9 @@ impl Engine {
         self.forget_run(id);
 
         if session.host != LOCAL_HOST {
-            if let Ok(dir) = self.private_dir(session, ws).await {
-                for name in REMOTE_PRIVATE_FILES {
-                    let _ = ws.remove_file(&format!("{dir}/{name}")).await;
-                }
+            if let Err(e) = ws.forget_session(id).await {
+                tracing::warn!(session = %id, "files left on {}: {}", session.host, e.0);
             }
-            return;
         }
         let _ = std::fs::remove_file(self.agent_socket_path(id));
         let _ = std::fs::remove_file(self.cfg.requests_dir().join(format!("{id}.json")));
