@@ -772,6 +772,7 @@ pub fn add_folder_approval(data: &mut FakeData, long: bool, dirty: bool) {
             dirty,
             other_agents: vec![],
             only_whole_folder: false,
+            no_dialog: false,
         }),
     });
     if let Some(s) = data.sessions.iter_mut().find(|s| s.id == "ag-docdb") {

@@ -97,7 +97,7 @@ pub fn evaluate(
 }
 
 /// Claude's tools that write files by themselves, outside its sandbox.
-fn is_file_tool(name: &str) -> bool {
+pub(crate) fn is_file_tool(name: &str) -> bool {
     matches!(name, "Write" | "Edit" | "MultiEdit" | "NotebookEdit")
 }
 

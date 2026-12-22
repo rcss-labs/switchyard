@@ -1059,6 +1059,7 @@ mod tests {
             dirty,
             other_agents: vec![],
             only_whole_folder: false,
+            no_dialog: false,
         }
     }
 

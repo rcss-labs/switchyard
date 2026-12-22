@@ -226,9 +226,11 @@ async fn an_outside_write_offers_its_repository_and_opening_it_allows_the_whole_
 async fn a_session_decision_without_open_folder_still_means_exactly_that_file() {
     let mut rig = rig().await;
     let repo = make_repo(&rig.root.join("other-repo"));
-    let (id, yard) = working(&mut rig, json!({})).await;
-    let command = format!("touch {}/one.txt", repo.display());
-    let verdict = rig.bash(&id, &command).await;
+    // Only Claude's file tools can be allowed one file, and only while some folder is open.
+    let open = make_repo(&rig.root.join("open-repo"));
+    let (id, yard) = working(&mut rig, json!({"extra_folders": [open]})).await;
+    let file = repo.join("one.txt");
+    let verdict = write_tool(&mut rig, &id, "Write", &file).await;
     let approval = pending(&mut rig, &id, &verdict).await;
     assert!(approval["folder"].is_object(), "offered all the same");
     rig.ok(
@@ -239,19 +241,63 @@ async fn a_session_decision_without_open_folder_still_means_exactly_that_file() 
     // nothing is started again and no folder is opened
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert_eq!(yard.starts(), 1);
-    assert_eq!(rig.session(&id).await["extra_folders"], Value::Null);
+    assert_eq!(rig.session(&id).await["extra_folders"], json!([open]));
     assert!(!sandbox_list(&rig, &id, "allowWrite")
         .iter()
         .any(|e| e.contains("other-repo")));
     assert_eq!(
-        rig.bash(&id, &command).await["mode"],
+        write_tool(&mut rig, &id, "Write", &file).await["mode"],
         "allow",
         "that exact file"
     );
-    let other = rig
-        .bash(&id, &format!("touch {}/two.txt", repo.display()))
-        .await;
+    let other = write_tool(&mut rig, &id, "Write", &repo.join("two.txt")).await;
     assert_eq!(other["mode"], "ask", "another file is another question");
+}
+
+/// The hook could say yes to one file, but the sandbox around the command would refuse the write.
+#[tokio::test]
+async fn a_shell_command_outside_can_only_be_allowed_the_whole_folder() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let open = make_repo(&rig.root.join("open-repo"));
+    for agent in ["claude", "codex"] {
+        for folders in [json!([]), json!([open])] {
+            let ask = json!({"agent": agent, "extra_folders": folders});
+            let (id, _yard) = working(&mut rig, ask).await;
+            let case = format!("{agent} with {folders}");
+            let command = format!("touch {}/one.txt", repo.display());
+            let verdict = rig.bash(&id, &command).await;
+            let approval = pending(&mut rig, &id, &verdict).await;
+            assert_eq!(approval["folder"]["only_whole_folder"], true, "{case}");
+            assert_eq!(verdict["no_dialog"], Value::Null, "its hook waits: {case}");
+            for decision in ["once", "session"] {
+                let answer =
+                    json!({"id": approval["id"], "decision": decision, "answered_from": "app"});
+                let code = rig.err("approvals.decide", answer).await.0;
+                assert_eq!(code, error_code::INVALID_PARAMS, "{decision}, {case}");
+            }
+        }
+    }
+}
+
+/// A command's hook waits for the answer, a file tool's does not: they are not one question, and
+/// only the one nobody waits for outlives the turn.
+#[tokio::test]
+async fn the_question_of_a_shell_command_is_its_own_and_ends_with_the_turn() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let (id, _yard) = working(&mut rig, json!({"first_prompt": "x"})).await;
+    let command = format!("touch {}/one.txt", repo.display());
+    let shell = rig.bash(&id, &command).await;
+    pending(&mut rig, &id, &shell).await;
+    let file = write_tool(&mut rig, &id, "Write", &repo.join("two.txt")).await;
+    assert_ne!(file["approval_id"], shell["approval_id"]);
+
+    rig.event(&id, "Stop", json!({})).await;
+    let decision = pending(&mut rig, &id, &shell).await["decision"].clone();
+    assert_eq!(decision, "deny", "the command is not made any more");
+    let decision = pending(&mut rig, &id, &file).await["decision"].clone();
+    assert_eq!(decision, Value::Null, "still waits for the owner");
 }
 
 #[tokio::test]

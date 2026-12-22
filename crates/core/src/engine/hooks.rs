@@ -45,12 +45,9 @@ fn live(state: SessionState) -> bool {
     )
 }
 
-/// The question can only be answered with the whole folder or no, and no dialog is on screen for it.
-pub(crate) fn only_whole_folder(approval: &Approval) -> bool {
-    approval
-        .folder
-        .as_ref()
-        .is_some_and(|f| f.only_whole_folder)
+/// No dialog is on screen for this question and no hook waits for its answer.
+fn asked_without_dialog(approval: &Approval) -> bool {
+    approval.folder.as_ref().is_some_and(|f| f.no_dialog)
 }
 
 /// Claude was started with `blockWritesOutsideWorkingDirectories` (`claude_settings`): so it is
@@ -205,6 +202,7 @@ impl Engine {
                 );
             };
             folder.only_whole_folder = true;
+            folder.no_dialog = true;
             verdict.mode = RuleMode::Ask;
             verdict.capability = Capability::FilesOutsideWorkspace;
             verdict.no_dialog = true;
@@ -222,7 +220,7 @@ impl Engine {
                 // Every file in the folder is the same question, and no hook waits for its answer.
                 existing = mine.iter().find(|a| {
                     a.decision.is_none()
-                        && only_whole_folder(a)
+                        && asked_without_dialog(a)
                         && a.folder.as_ref().is_some_and(|f| f.path == folder.path)
                 });
             } else {
@@ -247,7 +245,15 @@ impl Engine {
                 None => {
                     let folder = match (folder, &eval.outside_write) {
                         (None, Some(path)) if may_open => {
-                            self.folder_for_write(&session, path).await
+                            let folder = self.folder_for_write(&session, path).await;
+                            // The hook can let one file through, the sandbox around a command
+                            // cannot. Only Claude's file tools work outside of it.
+                            let sandboxed = session.agent != AgentKind::Claude
+                                || !crate::policy::is_file_tool(&check.tool_name);
+                            folder.map(|folder| ApprovalFolder {
+                                only_whole_folder: sandboxed,
+                                ..folder
+                            })
                         }
                         (folder, _) => folder,
                     };
@@ -528,7 +534,7 @@ impl Engine {
                 SessionState::WaitingOnMe,
                 Some(WaitingReason::PlanReady | WaitingReason::CredentialsUnavailable)
             )
-        ) || self.pending_for(id).iter().any(only_whole_folder)
+        ) || self.pending_for(id).iter().any(asked_without_dialog)
             || !matches!(
                 seen.state,
                 SessionState::Running | SessionState::WaitingOnMe | SessionState::Planning
@@ -777,7 +783,7 @@ impl Engine {
     /// waits for the owner's answer in Switchyard, also after the turn has ended.
     fn resolve_dialogs(&self, session_id: &str, decision: ApprovalDecision) {
         for approval in self.pending_for(session_id) {
-            if !only_whole_folder(&approval) {
+            if !asked_without_dialog(&approval) {
                 self.settle(&approval.id, decision, None);
             }
         }

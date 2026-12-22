@@ -150,6 +150,7 @@ impl Engine {
             dirty: found.dirty,
             other_agents,
             only_whole_folder: false,
+            no_dialog: false,
         })
     }
 }

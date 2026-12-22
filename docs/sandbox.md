@@ -339,7 +339,9 @@ are denied. Codex does not read Claude's settings, so nothing is generated for i
 
 Write, Edit, MultiEdit and NotebookEdit outside the workspace raise an approval that can only open the
 whole folder (`only_whole_folder`): Claude refuses the one file whatever is answered
-(`blockWritesOutsideWorkingDirectories`). See "Folders the owner opened for a session".
+(`blockWritesOutsideWorkingDirectories`). The same holds for every shell command of Claude and Codex,
+also while a folder is open: the hook could allow the one file, but the sandbox around the command
+still refuses the write. See "Folders the owner opened for a session".
 
 ## Skills, plugins and the rest of the repository-settings family
 

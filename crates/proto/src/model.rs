@@ -526,10 +526,13 @@ pub struct ApprovalFolder {
     /// a reason to refuse.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_agents: Vec<String>,
-    /// The tool that asked cannot be allowed one file: the answers are to open the folder
-    /// (`session` with `open_folder`) or to deny.
+    /// One file cannot be allowed, because something else than the hook would still refuse the
+    /// write: the answers are to open the folder (`session` with `open_folder`) or to deny.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub only_whole_folder: bool,
+    /// The agent shows no dialog and no hook waits: the question stays open when the turn ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_dialog: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

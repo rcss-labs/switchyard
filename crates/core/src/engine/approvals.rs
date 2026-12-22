@@ -50,9 +50,12 @@ impl Engine {
             return Err(conflict("the approval is already decided"));
         }
         let session = self.session(&approval.session_id)?;
-        // Claude shows no dialog for this one, and could not write the one file if it were allowed.
-        let in_words = super::hooks::only_whole_folder(&approval);
-        if in_words && d.decision != ApprovalDecision::Deny && !d.open_folder {
+        // The one file could not be written if it were allowed.
+        let only_whole_folder = approval
+            .folder
+            .as_ref()
+            .is_some_and(|f| f.only_whole_folder);
+        if only_whole_folder && d.decision != ApprovalDecision::Deny && !d.open_folder {
             return Err(invalid(
                 "this tool cannot be allowed one file: open the folder or deny",
             ));

@@ -909,6 +909,7 @@ fn allowing_a_folder_sends_open_folder_and_the_agent_lists_it_afterwards() {
         dirty: false,
         other_agents: vec![],
         only_whole_folder: false,
+        no_dialog: false,
     });
     let r = rig(data);
     start_and_load(&r);

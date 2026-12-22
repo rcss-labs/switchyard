@@ -83,6 +83,8 @@ async fn an_approval_opens_a_folder_on_the_agents_computer_and_says_which_one_it
         ("name", json!("other-repo on box")),
         ("is_repo", json!(true)),
         ("dirty", json!(true)),
+        // the host's sandbox would refuse the one file as well
+        ("only_whole_folder", json!(true)),
     ] {
         assert_eq!(offered[field], value, "{field}: {approval}");
     }
