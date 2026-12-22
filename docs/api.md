@@ -77,10 +77,31 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `updates.status` | none | `UpdateStatus` |
 | `updates.check` | none | `UpdateStatus`, after looking for a new release now |
 | `updates.install` | `{version}` | `UpdateStatus`, at once; the rest arrives as `update_changed` events (see "Updates") |
+| `workspace.suggest` | `{source_item_id?, text?, agent?}` (one of the first two) | `WorkspaceSuggestion` (see "Suggested repository"); -32001 for an unknown item. App socket only |
 
 New in this revision, all additive: `Session.failure_reason` (string or null, set when `state` is `failed`); `TokenUsage.unpriced_models` (models seen in the transcripts with no price; their cost counts as 0, so the total is a lower bound); `connectors.*`. Clients must ignore unknown fields and default these when absent.
 
 "Send to agent" is `sessions.create` with a `source_item_id`.
+
+## Suggested repository
+
+`workspace.suggest` proposes which repository on this computer a new agent needs. It never fails because a suggestion failed: that is an answer with `method: "none"` and a `problem` in words. It is not on an agent's socket (-32003).
+
+`WorkspaceSuggestion`: `primary` (`{path, name}` or null), `also` (other `{path, name}` the work may touch, at most 5), `confidence` (`high`, `medium`, `low`, `none`), `reason` (one plain line, at most 200 characters; untrusted, show it as text), `method` (`link`, `agent`, `none`), `problem` (string or null).
+
+- **Candidates**: saved repositories (`repos.list`), repositories of earlier local sessions, and git repositories directly inside the folders those live in and inside `graduate_root`. Never the children of the home folder (or of a folder above it), no deeper walk, no links followed, no worktrees; at most 200, most recently used first.
+- **`link`**: the item's URL, else its text, names a pull request, issue or repository URL whose host and `owner/name` are the origin of exactly one candidate. No program runs. Two candidates with the same origin, or several repositories in the text, are not a match.
+- **`agent`**: otherwise one headless call to `claude` or `codex` (`agent`, default `default_agent`; the program is the one `agents.programs` shows) chooses by id (`r1`, `r2`, ...). An id that is not in the list is dropped, so ticket text can only choose among known repositories, never produce a path. It runs in a new empty private folder with a small environment (no AWS or other credentials). Claude Code runs with the smallest model and no tools. Codex runs read-only with its shell, web search, plugins, apps and browser features turned off, in a private `CODEX_HOME` that holds only a link to the owner's login, so the owner's own `AGENTS.md`, skills and settings are not read and nothing is written into `~/.codex`; a feature is turned off by name only when the installed `codex features list` shows it (an unknown name is an error). An older CLI that refuses one of the other options gives a `problem`; it is never run with fewer limits. The whole call, waiting for a place included, is limited to 25 seconds; then the program and its child processes are killed. At most 2 programs run at once; callers asking about the same item share one run and its result; a newer question typed into a form (no inbox item) replaces an older one that is still waiting. Answers are kept in memory for an item and its `updated_at`, and are asked for again when the item, its text or the repositories change. Stopping Core ends a running call at once; Core empties `<data>/suggest` when it starts.
+- **`none`**: no program, an error, unreadable output or no answer in time: `problem` says which.
+
+Setting `suggest_workspace` (default true; old stored settings load with it on). Off: only the link rule applies and nothing is sent anywhere.
+
+What is sent to the AI provider (Anthropic for Claude Code, OpenAI for Codex, through the owner's own login): the text of the item (title and body, or the typed text, cut at 8 KB) and, for each candidate, its folder name, the last two parts of the path of its `origin` (`owner/name`; never a user name or password, never the full URL) and a description of at most 200 characters (first heading and first sentence of its README). Paths of repositories and file contents are not sent. Measured with the installed versions (Claude Code 2.1.355, Codex 0.163.0) by pointing each at a local capture server, the requests also carry what the CLI adds on its own:
+
+- Claude Code: the path of its working folder (a private folder under `<data>/suggest`, so the path of Core's data directory and with it the owner's user name), the platform, shell and OS version, and the e-mail address of the logged-in account. The owner's `CLAUDE.md` and home folder are not sent.
+- Codex: nothing of the owner's folders, `AGENTS.md`, skills or time zone (see above). Its own tool and instruction text is sent, as for any Codex call.
+
+Neither CLI keeps a conversation (`--no-session-persistence`, `--ephemeral`).
 
 ## Updates
 

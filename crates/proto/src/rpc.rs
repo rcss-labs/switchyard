@@ -188,6 +188,7 @@ pub mod method {
     pub const UPDATES_STATUS: &str = "updates.status";
     pub const UPDATES_CHECK: &str = "updates.check";
     pub const UPDATES_INSTALL: &str = "updates.install";
+    pub const WORKSPACE_SUGGEST: &str = "workspace.suggest";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -300,6 +301,14 @@ mod tests {
         let summary: UsageSummary =
             serde_json::from_value(json!({"total": usage, "by_session": {}})).unwrap();
         assert!(summary.unpriced_models.is_empty());
+    }
+
+    #[test]
+    fn settings_stored_before_the_suggestion_switch_still_load_with_it_on() {
+        let old = json!({"poll_interval_seconds": 300, "sandbox_agents": false});
+        let settings: Settings = serde_json::from_value(old).unwrap();
+        assert!(settings.suggest_workspace);
+        assert_eq!(settings.poll_interval_seconds, 300);
     }
 
     #[test]
