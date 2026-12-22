@@ -33,7 +33,48 @@ pub struct CoreConfig {
     pub usage_interval: Duration,
     /// How often `machine.status` samples the computer; `None` turns sampling off (tests).
     pub machine_interval: Option<Duration>,
+    pub docker: DockerConfig,
     pub updates: crate::engine::updates::UpdateConfig,
+}
+
+/// Which Docker Core looks at for `machine.status`, and how often (docs/api.md, "Containers").
+#[derive(Debug, Clone)]
+pub struct DockerConfig {
+    pub socket: DockerSocketChoice,
+    /// Between two looks while somebody has the machine screen open.
+    pub rhythm: Duration,
+    /// How long after the last `machine.status` of the owner Core keeps looking.
+    pub linger: Duration,
+    /// Between two light looks after that, while containers run (for their history).
+    pub idle_every: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DockerSocketChoice {
+    /// `DOCKER_HOST`, the Docker context, then the usual places.
+    Discover,
+    /// Only this socket (tests).
+    Only(PathBuf),
+    /// Never look (tests).
+    Off,
+}
+
+impl DockerConfig {
+    pub fn standard() -> Self {
+        Self {
+            socket: DockerSocketChoice::Discover,
+            rhythm: Duration::from_secs(10),
+            linger: Duration::from_secs(120),
+            idle_every: Duration::from_secs(60),
+        }
+    }
+
+    pub fn off() -> Self {
+        Self {
+            socket: DockerSocketChoice::Off,
+            ..Self::standard()
+        }
+    }
 }
 
 impl CoreConfig {
@@ -84,6 +125,7 @@ impl CoreConfig {
             monitor_interval: Duration::from_secs(2),
             usage_interval: Duration::from_secs(60),
             machine_interval: Some(Duration::from_secs(10)),
+            docker: DockerConfig::standard(),
             updates: crate::engine::updates::UpdateConfig::for_this_system(),
         })
     }

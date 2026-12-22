@@ -2442,3 +2442,50 @@ async fn an_agent_decides_and_changes_nothing_on_the_owners_socket() {
     // The owner is not hindered.
     rig.ok("sessions.discard", json!({"id": id})).await;
 }
+
+/// Docker is the owner's business: an agent that asks for the machine gets the computer and the
+/// agents, but nothing about containers, on the owner's socket; its own socket does not serve it.
+#[tokio::test]
+async fn an_agent_gets_the_machine_without_docker() {
+    let d = common::docker_fake::FakeDocker::start();
+    common::one_container(&d);
+    let docker = common::docker_config(&d, Duration::from_secs(30), Duration::from_secs(30));
+    let mut rig = rig_with(|c| {
+        c.machine_interval = Some(Duration::from_millis(300));
+        c.docker = docker;
+    })
+    .await;
+    let s = rig.scratch(json!({})).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    // the owner sees the container
+    let mut owner = Value::Null;
+    for n in 0..60u64 {
+        owner = rig
+            .client
+            .call(1 + n, "machine.status", json!({"period": "hour"}))
+            .await["result"]
+            .clone();
+        if owner["docker"]["state"] == "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(owner["docker"]["containers"][0]["name"], "web", "{owner}");
+
+    let main = rig.cfg.socket_path.display().to_string();
+    let own = yard.launch().env["SWITCHYARD_SOCKET"].clone();
+    let calls = [
+        (main.clone(), "machine.status", json!({"period": "hour"})),
+        (main, "machine.status", json!({"period": "day"})),
+        (own, "machine.status", json!({"period": "hour"})),
+    ];
+    let answers = calls_from_the_cli(&s, "", &calls).await;
+    for r in &answers[..2] {
+        assert!(r["result"]["cores"].is_number(), "{r}");
+        let result = r["result"].as_object().unwrap();
+        assert!(!result.contains_key("docker"), "{r}");
+        assert!(!r.to_string().contains("web"), "{r}");
+    }
+    assert_eq!(error(&answers[2]).0, DENIED, "{}", answers[2]);
+}

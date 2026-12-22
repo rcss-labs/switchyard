@@ -123,6 +123,7 @@ pub fn config(root: &Path) -> CoreConfig {
         monitor_interval: Duration::from_millis(150),
         usage_interval: Duration::from_secs(3600),
         machine_interval: None,
+        docker: switchyard_core::config::DockerConfig::off(),
         updates: UpdateConfig {
             first_check: Duration::from_secs(3600),
             releases_url: "http://127.0.0.1:9".into(),
