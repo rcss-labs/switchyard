@@ -89,9 +89,9 @@ import SwitchyardKit
         #expect(terminal.view.screenText.contains("pasted text"))
     }
 
-    private func key(_ characters: String, code: UInt16, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+    private func key(_ characters: String, code: UInt16, _ flags: NSEvent.ModifierFlags = [], held: Bool = false) -> NSEvent {
         NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
-                         context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+                         context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: held, keyCode: code)!
     }
 
     /// Typed keys, an input method's text and Shift-Return arrive as Terminal.app would send them.
@@ -163,6 +163,134 @@ import SwitchyardKit
 
     /// Ghostty reads the command on a thread of its own, often after the start has returned. With every
     /// processor busy that thread comes late, and must still find the command as it was given.
+    /// Freeing a terminal waits for its threads, on the main thread, which also empties their messages.
+    private func givesUpAfter(_ seconds: Double, _ work: () async throws -> Void) async rethrows {
+        let done = OSAllocatedUnfairLock(initialState: false)
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
+            if !done.withLock({ $0 }) { fatalError("the app hangs while a terminal closes") }
+        }
+        defer { done.withLock { $0 = true } }
+        try await work()
+    }
+
+    /// Each makes Ghostty's threads send messages: a bell, a title, a folder, a pointer, colours, questions.
+    @Test(arguments: ["\\a", "\\033]2;title\\007", "\\033]7;file:///tmp\\007", "\\033]22;pointer\\007", "\\033]11;#101010\\007",
+                      "\\033[c", "\\033[6n", "\\033[18t", "\\033]52;c;YQ==\\007"])
+    func aTerminalClosesWhileItsProgramFloodsIt(_ output: String) async throws {
+        let flood = "text=$(printf '\(output)%.0s' $(seq 200)); while :; do printf %s \"$text\"; done"
+        try await givesUpAfter(60) {
+            // Removed.
+            let one = try terminal(flood)
+            try await Task.sleep(for: .milliseconds(400))
+            await one.end(limit: .milliseconds(300))
+            // Quit, with several open.
+            let path = dir + "/yard"
+            let registry = TerminalRegistry { _ in TerminalProgram(arguments: [path], environment: ["PATH": "/usr/bin:/bin"]) }
+            for number in 0..<4 { _ = registry.terminal(for: "s\(number)") }
+            try await Task.sleep(for: .milliseconds(400))
+            await registry.endAll()
+            // Restarted, after a program that left much to read behind.
+            let restarted = try terminal("text=$(printf '\(output)%.0s' $(seq 5000)); for i in 1 2 3 4 5 6; do printf %s \"$text\"; done")
+            for _ in 0..<5 {
+                for _ in 0..<200 where !restarted.exited { try await Task.sleep(for: .milliseconds(10)) }
+                restarted.launch()
+            }
+            await restarted.end(limit: .milliseconds(300))
+        }
+    }
+
+    /// What an ended terminal still had to say is not taken for a report of the next one.
+    @Test func aNewTerminalHearsNothingOfTheLastOne() async throws {
+        let path = dir + "/yard"
+        for _ in 0..<20 {
+            let old = try terminal("sleep 30")
+            try await Task.sleep(for: .milliseconds(100))
+            await old.end()
+            try "#!/bin/sh\nsleep 30\n".write(toFile: path, atomically: true, encoding: .utf8)
+            let new = try terminal("sleep 30")
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(!new.exited)
+            await new.end()
+        }
+    }
+
+    /// Ghostty's tmux mode would type commands, with Enter, into the program.
+    @Test func printedTextNeverTypesIntoTheProgram() async throws {
+        let terminal = try terminal("""
+        stty raw -echo min 0 time 15
+        printf '\\033P1000p%%begin 1 1 0\\n%%end 1 1 0\\n%%session-changed $1 x\\n'
+        typed=$(dd bs=1 count=200 2>/dev/null | od -An -c | tr -d ' \\n')
+        printf '\\033\\\\'
+        stty sane; echo; echo "typed=[$typed]"; sleep 30
+        """)
+        defer { terminal.terminate() }
+        #expect(try await shows("typed=[", terminal))
+        #expect(terminal.view.screenText.contains("typed=[]"), "\(terminal.view.screenText)")
+    }
+
+    /// A window that has the keyboard, which a test's own window never gets.
+    private final class ActiveWindow: NSWindow {
+        var active = true
+        override var isKeyWindow: Bool { active }
+    }
+
+    private func clipboard(after wait: String, focused: Bool = true, active: Bool = true, press: Bool = true) async throws -> String? {
+        GhosttyRuntime.shared.pasteboard.clearContents()
+        GhosttyRuntime.shared.pasteboard.setString("owner's text", forType: .string)
+        let terminal = try terminal("""
+        stty raw -echo min 0 time 20; echo ready
+        dd bs=1 count=1 of=/dev/null 2>/dev/null
+        \(wait)
+        printf '\\033]52;c;ZnJvbSBhZ2VudA==\\007sent'; sleep 30
+        """)
+        defer { terminal.terminate() }
+        let window = ActiveWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.active = active
+        window.contentView = terminal.view
+        window.makeFirstResponder(focused ? terminal.view : nil)
+        #expect(try await shows("ready", terminal))
+        if press { terminal.view.keyDown(with: key("c", code: 8)) }
+        #expect(try await shows("sent", terminal))
+        try await Task.sleep(for: .milliseconds(200))
+        return GhosttyRuntime.shared.pasteboard.string(forType: .string)
+    }
+
+    /// The owner copies in the agent's own interface; on another computer that is its only way to the clipboard.
+    @Test func aProgramCopiesOnlyRightAfterTheOwnerActedInItsTerminal() async throws {
+        #expect(try await clipboard(after: "") == "from agent")
+        #expect(try await clipboard(after: "", press: false) == "owner's text", "nobody touched it")
+        #expect(try await clipboard(after: "sleep 1.3") == "owner's text", "too long after")
+        #expect(try await clipboard(after: "", focused: false) == "owner's text", "the keyboard is elsewhere")
+        #expect(try await clipboard(after: "", active: false) == "owner's text", "another window or app is in front")
+    }
+
+    /// As in Terminal.app, and without the accents that text fields offer.
+    @Test func aHeldKeyRepeats() async throws {
+        let terminal = try terminal("""
+        stty raw -echo; echo ready
+        bytes=$(dd bs=1 count=6 2>/dev/null); stty sane; echo "bytes=[$bytes]"; sleep 30
+        """)
+        defer { terminal.terminate() }
+        let window = window(terminal.view)
+        window.makeFirstResponder(terminal.view)
+        #expect(try await shows("ready", terminal))
+        terminal.view.keyDown(with: key("e", code: 14))
+        for _ in 0..<5 { terminal.view.keyDown(with: key("e", code: 14, held: true)) }
+        #expect(try await shows("bytes=[eeeeee]", terminal), "\(terminal.view.screenText)")
+    }
+
+    @Test func aClosedTerminalDoesNotStartAgain() async throws {
+        let terminal = try terminal("echo run >> runs; exit 1")
+        for _ in 0..<100 where !terminal.exited { try await Task.sleep(for: .milliseconds(20)) }
+        // A new start is now due in a second.
+        await terminal.end()
+        try await Task.sleep(for: .milliseconds(1500))
+        terminal.launch()
+        #expect(terminal.processId == nil)
+        #expect(try String(contentsOfFile: dir + "/runs", encoding: .utf8) == "run\n")
+    }
+
     @Test func theCommandIsIntactWhenItIsReadLate() async throws {
         let stop = OSAllocatedUnfairLock(initialState: false)
         for _ in 0..<(ProcessInfo.processInfo.activeProcessorCount * 3) {
@@ -179,7 +307,7 @@ import SwitchyardKit
             for _ in 0..<400 where terminals.contains(where: { !$0.exited }) { try await Task.sleep(for: .milliseconds(50)) }
             let missing = terminals.indices.filter { !FileManager.default.fileExists(atPath: "\(dir)/ran-\(round)-\($0)") }
             #expect(missing.isEmpty, "round \(round)")
-            #expect(terminals.allSatisfy { $0.exitCode == 0 })
+            #expect(terminals.allSatisfy { $0.exitCode == 0 }, "\(terminals.map { $0.exitCode ?? -1 })")
             for terminal in terminals { await terminal.end() }
         }
     }

@@ -28,6 +28,9 @@ pub struct HookOutput {
 /// Longer than `yard hook check`'s own 5 s deadline, short enough to notice a hang.
 const PRE_TOOL_TIMEOUT_SECONDS: u64 = 30;
 
+/// The most that Codex gives its `SessionEnd` and `Interrupt` hooks; it warns about more.
+const CODEX_END_HOOK_TIMEOUT_SECONDS: u64 = 3;
+
 /// How long a hook that waits for the owner may run (a directly run agent: the held Claude
 /// `PermissionRequest` hook and the held Codex `PreToolUse` check).
 const HELD_HOOK_TIMEOUT_SECONDS: u64 = 3600;
@@ -890,6 +893,8 @@ fn codex_config_mode(
         let timeout = if held {
             line.push_str(&format!(" --wait-seconds {HELD_HOOK_WAIT_SECONDS}"));
             HELD_HOOK_TIMEOUT_SECONDS
+        } else if matches!(event, "SessionEnd" | "Interrupt") {
+            CODEX_END_HOOK_TIMEOUT_SECONDS
         } else {
             PRE_TOOL_TIMEOUT_SECONDS
         };

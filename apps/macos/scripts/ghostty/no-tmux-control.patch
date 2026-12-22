@@ -1,0 +1,17 @@
+diff --git a/src/terminal/dcs.zig b/src/terminal/dcs.zig
+index 7269cd1..744eb0a 100644
+--- a/src/terminal/dcs.zig
++++ b/src/terminal/dcs.zig
+@@ -51,7 +51,12 @@ pub const Handler = struct {
+         return switch (dcs.intermediates.len) {
+             0 => switch (dcs.final) {
+                 // Tmux control mode
++                //
++                // Switchyard: never. It lets printed text make the terminal
++                // type commands into the program.
+                 'p' => tmux: {
++                    if (comptime true) break :tmux null;
++
+                     if (comptime !build_options.tmux_control_mode) {
+                         log.debug("tmux control mode not enabled in build, ignoring", .{});
+                         break :tmux null;

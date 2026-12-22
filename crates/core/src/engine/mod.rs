@@ -4,6 +4,7 @@
 mod admin;
 mod approvals;
 pub(crate) mod asked;
+mod codexlook;
 mod creds;
 mod ext;
 pub(crate) mod extradirs;
