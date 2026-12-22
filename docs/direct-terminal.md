@@ -209,9 +209,11 @@ The table is the same for every cause: the app quit (`app_quit`), the terminal o
 | Sandbox | Counts as Linux; hosts must be Linux with the packages of sandbox.md | Unchanged. A macOS host is not supported; say so in `hosts.add`. |
 | tmux required on the host | Yes | Removed from `yard host add`. |
 
-### Not yet for agents on a remote computer, planned for 0.1.3
+### Agents on a remote computer: what works since 0.1.3, and what is still open
 
-The apps say so where the function is; nothing fails without a word. In every case the rule stays: the Runner looks and acts on the host, Core decides, and an older Runner is reported as needing an update.
+Done in 0.1.3: extra folders (the Runner resolves them on the host and the immediate yes for Claude's own prompt is judged there, by the host's paths), turning a scratch agent into a project (the folder moves on the host, never over an existing one), `yard host remove NAME --drop-agents` for a host that never comes back (only while it is not connected), and a message to run `yard host add` again when it was interrupted. A host added with `--no-install` needs the Runner at `~/.local/bin/switchyard-runner`.
+
+The rest is not done. The apps say so where the function is; nothing fails without a word. In every case the rule stays: the Runner looks and acts on the host, Core decides, and an older Runner is reported as needing an update.
 
 | Missing | Place in the code | Approach |
 |---|---|---|
@@ -220,7 +222,6 @@ The apps say so where the function is; nothing fails without a word. In every ca
 | Skills, plugins and global files of the host | `crates/core/src/engine/ext.rs`, `crates/core/src/engine/tool_files/` | Both work on a home folder: run them in the Runner behind ops with the same checks, `host` on `extensions.*` and `tool_files.*`, a host picker on the two pages, the admin unlock for writing as today. |
 | Path of `claude` and `codex` for each host | Settings `claude_path`, `codex_path`; `crates/core/src/engine/programs.rs`, `crates/runner/src/check.rs` | A path for each host in `Host`, checked by the Runner when it is saved and passed with the launch. Until then the Runner finds the programs by itself. |
 | Draft pull request at finish | `sessions_finish` in `crates/core/src/engine/sessions.rs` skips it with a warning; `draft_pr_in_repo` in `crates/intake/src/finish.rs` needs the repository here | Core opens it from here with the origin, branch and base that were recorded on the host; the push goes through the host's git with the credential helper. No token goes to the host. |
-| Graduate a scratch agent | `sessions_graduate` in `crates/core/src/engine/sessions.rs` refuses | An op `graduate {from, to}` that moves the folder on the host and never over an existing one; the agent restarts in the new folder. |
 
 ## 8. Migration
 
