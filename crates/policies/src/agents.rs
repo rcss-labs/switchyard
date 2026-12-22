@@ -646,7 +646,6 @@ pub fn claude_settings(
             "disableBypassPermissionsMode": "disable",
             "disableAutoMode": "disable",
             "deny": deny,
-            "blockWritesOutsideWorkingDirectories": true,
         },
         "disableAutoMode": "disable",
         // a repository's `.mcp.json` servers are not trusted just because it asks
@@ -663,6 +662,19 @@ pub fn claude_settings(
         "disableSkillShellExecution": true,
         "defaultShell": "bash",
     });
+    if paths.opened_folders.is_empty() {
+        settings["permissions"]["blockWritesOutsideWorkingDirectories"] = json!(true);
+    } else {
+        // That lock has no exception for one folder that lets all of it be written: listed as a
+        // working directory, its `.claude` and `.mcp.json` stay closed to the shell and its
+        // settings files to every tool (seen with 2.1.355). So a session with an opened folder goes
+        // without it: outside, the file tools meet the PreToolUse hook alone, which fails closed.
+        // Claude still asks before it writes what it calls protected (`.git`, `.vscode`, ...),
+        // whatever that hook says; this one answers for the opened folders.
+        settings["hooks"]["PermissionRequest"] = json!([{
+            "matcher": "*", "hooks": [hook_entry(yard_path, session_id, "permission", false)]
+        }]);
+    }
     if sandbox {
         settings["sandbox"] = claude_sandbox(workspace_root, profile, paths);
     }

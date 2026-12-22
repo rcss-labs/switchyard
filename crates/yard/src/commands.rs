@@ -215,6 +215,19 @@ pub enum HookCommand {
         #[arg(long, value_parser = parse_agent)]
         agent: Option<AgentKind>,
     },
+    /// PermissionRequest hook (Claude): answers its own prompt with yes for a folder the owner opened
+    /// for the session. Prints nothing otherwise, also on every error, so the prompt is shown.
+    Permission {
+        /// Switchyard session id (default: $SWITCHYARD_SESSION_ID)
+        #[arg(long)]
+        session: Option<String>,
+        /// Seconds to wait for Core (1 to 60)
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=60))]
+        timeout_secs: u64,
+        /// Calling agent (accepted for symmetry with `check`)
+        #[arg(long, value_parser = parse_agent)]
+        agent: Option<AgentKind>,
+    },
     /// Report an agent event (Stop, PostToolUse, ...) with the CLI's JSON on stdin. Never fails the agent.
     Event {
         /// Event name; default: hook_event_name from stdin
@@ -345,6 +358,17 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
             timeout_secs,
             agent,
         }) => hook_check(Some(ctx.socket), session, timeout_secs, agent, out),
+        Command::Hook(HookCommand::Permission {
+            session,
+            timeout_secs,
+            ..
+        }) => {
+            let decision = ask_core(Some(ctx.socket), session, timeout_secs, true);
+            match hook::permission_output(&decision) {
+                Some(answer) => writeln!(out, "{answer}").map_err(io_failure),
+                None => Ok(()),
+            }
+        }
         Command::Hook(HookCommand::Event { event, session, .. }) => {
             hook_event(&ctx, event, session)
         }
@@ -687,6 +711,31 @@ fn connector(ctx: &Ctx, command: ConnectorCommand, out: &mut dyn Write) -> Resul
     }
 }
 
+/// Core's verdict on the call on stdin.
+fn ask_core(
+    socket: Option<PathBuf>,
+    session: Option<String>,
+    timeout_secs: u64,
+    permission_request: bool,
+) -> Result<switchyard_proto::HookVerdict, String> {
+    let timeout = Duration::from_secs(timeout_secs);
+    let session = paths::session_id(session);
+    // The whole decision runs against one deadline, stdin included.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let stdin = hook::read_stdin_capped(std::io::stdin());
+        let _ = tx.send(hook::decide(
+            stdin,
+            session,
+            socket.as_deref(),
+            timeout,
+            permission_request,
+        ));
+    });
+    rx.recv_timeout(timeout + Duration::from_secs(1))
+        .unwrap_or_else(|_| Err("hook check did not finish in time".to_string()))
+}
+
 fn hook_check(
     socket: Option<PathBuf>,
     session: Option<String>,
@@ -694,17 +743,7 @@ fn hook_check(
     agent: Option<AgentKind>,
     out: &mut dyn Write,
 ) -> Result<(), Failure> {
-    let timeout = Duration::from_secs(timeout_secs);
-    let session = paths::session_id(session);
-    // The whole decision runs against one deadline, stdin included.
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let stdin = hook::read_stdin_capped(std::io::stdin());
-        let _ = tx.send(hook::decide(stdin, session, socket.as_deref(), timeout));
-    });
-    let decision = rx
-        .recv_timeout(timeout + Duration::from_secs(1))
-        .unwrap_or_else(|_| Err("hook check did not finish in time".to_string()));
+    let decision = ask_core(socket, session, timeout_secs, false);
     if agent == Some(AgentKind::Codex) {
         let outcome = hook::codex_outcome(decision);
         if let Some(value) = &outcome.stdout {

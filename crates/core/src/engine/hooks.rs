@@ -26,6 +26,20 @@ fn live(state: SessionState) -> bool {
     )
 }
 
+/// The question can only be answered with the whole folder or no, and no dialog is on screen for it.
+pub(crate) fn only_whole_folder(approval: &Approval) -> bool {
+    approval
+        .folder
+        .as_ref()
+        .is_some_and(|f| f.only_whole_folder)
+}
+
+/// Claude was started with `blockWritesOutsideWorkingDirectories` (`claude_settings`): so it is
+/// without an opened folder.
+fn refuses_outside_file_tools(session: &Session) -> bool {
+    session.agent == AgentKind::Claude && session.folders_in_agent.is_empty()
+}
+
 fn block(capability: Capability, reason: impl Into<String>) -> ApiResult {
     to_value(&HookVerdict {
         mode: RuleMode::Block,
@@ -33,6 +47,8 @@ fn block(capability: Capability, reason: impl Into<String>) -> ApiResult {
         reason: reason.into(),
         approval_id: None,
         also: Vec::new(),
+        no_dialog: false,
+        in_opened_folder: false,
     })
 }
 
@@ -157,25 +173,68 @@ impl Engine {
             eval
         };
         let mut verdict = eval.verdict;
+        if check.permission_request {
+            verdict.in_opened_folder = crate::policy::writes_only_in_opened(
+                &check,
+                workspace,
+                profile_for_retry.clone(),
+                &opened_folders,
+                &self.own_places(),
+            );
+            return to_value(&verdict);
+        }
+        // The folder an approval could open comes from the policy decision, never from the text of
+        // a command, and only when the outside write is all that is asked.
+        let may_open = profile_for_retry
+            .rules
+            .get(&Capability::FilesOutsideWorkspace)
+            .is_some_and(|r| r.approvable);
+        // Without an opened folder Claude refuses its file tools outside the workspace, whatever
+        // the hook answers, and shows no dialog. Only opening a folder changes that.
+        let mut folder = None;
+        if let Some(path) = eval
+            .file_tool_outside
+            .as_ref()
+            .filter(|_| verdict.mode != RuleMode::Block && refuses_outside_file_tools(&session))
+        {
+            if may_open {
+                folder = self.folder_for_write(&session, path).await;
+            }
+            let Some(folder) = &mut folder else {
+                return block(
+                    Capability::FilesOutsideWorkspace,
+                    format!(
+                        "{} is outside the workspace, in a place that cannot be opened for this session. Write inside the workspace instead.",
+                        path.display()
+                    ),
+                );
+            };
+            folder.only_whole_folder = true;
+            verdict.mode = RuleMode::Ask;
+            verdict.capability = Capability::FilesOutsideWorkspace;
+            verdict.no_dialog = true;
+        }
         if verdict.mode == RuleMode::Ask {
             let existing = mine.iter().find(|a| {
+                let asked = a.folder.as_ref().filter(|f| f.only_whole_folder);
                 a.decision.is_none()
-                    && a.capability == verdict.capability
-                    && a.detail == eval.detail
+                    && match (&folder, asked) {
+                        // every file in the folder is the same question
+                        (Some(wanted), Some(asked)) => wanted.path == asked.path,
+                        (None, None) => {
+                            a.capability == verdict.capability && a.detail == eval.detail
+                        }
+                        _ => false,
+                    }
             });
             let approval = match existing {
                 Some(a) => a.clone(),
                 None => {
-                    // The folder an approval could open comes from the policy decision, never
-                    // from the text of a command, and only when the outside write is all that
-                    // is asked.
-                    let may_open = profile_for_retry
-                        .rules
-                        .get(&Capability::FilesOutsideWorkspace)
-                        .is_some_and(|r| r.approvable);
-                    let folder = match (&eval.outside_write, may_open) {
-                        (Some(path), true) => self.folder_for_write(&session, path).await,
-                        _ => None,
+                    let folder = match (folder, &eval.outside_write) {
+                        (None, Some(path)) if may_open => {
+                            self.folder_for_write(&session, path).await
+                        }
+                        (folder, _) => folder,
                     };
                     let approval = Approval {
                         id: uuid::Uuid::new_v4().to_string(),
@@ -284,7 +343,7 @@ impl Engine {
         match event.event.as_str() {
             "PostToolUse" => self.resolve_after_tool(&session, &event.payload),
             "Stop" if prompts_on_screen => {
-                self.resolve_pending(&session.id, ApprovalDecision::Deny);
+                self.resolve_dialogs(&session.id, ApprovalDecision::Deny);
                 // The turn is over: hosts opened for one call close again.
                 self.close_spent_hosts_later(&session);
             }
@@ -293,7 +352,7 @@ impl Engine {
             // dialog still up: only when the dialog is gone from the screen was it dismissed.
             "UserPromptSubmit" if prompts_on_screen => {
                 if !self.dialog_on_screen(&session).await {
-                    self.resolve_pending(&session.id, ApprovalDecision::Deny)
+                    self.resolve_dialogs(&session.id, ApprovalDecision::Deny)
                 }
                 // A spent host must not serve this turn.
                 let prompt = event
@@ -335,6 +394,7 @@ impl Engine {
                 .to_string(),
             tool_input: payload.get("tool_input").cloned().unwrap_or_default(),
             cwd: None,
+            permission_request: false,
         };
         let ran = crate::policy::fallback_detail(&check);
         for approval in self.pending_for(&session.id) {
@@ -349,6 +409,17 @@ impl Engine {
     pub(crate) fn resolve_pending(&self, session_id: &str, decision: ApprovalDecision) {
         for approval in self.pending_for(session_id) {
             self.settle(&approval.id, decision);
+        }
+        self.reset_state_if_idle(session_id);
+    }
+
+    /// Like `resolve_pending`, for the approvals Claude shows a dialog for. One it shows none for
+    /// waits for the owner's answer in Switchyard, also after the turn has ended.
+    fn resolve_dialogs(&self, session_id: &str, decision: ApprovalDecision) {
+        for approval in self.pending_for(session_id) {
+            if !only_whole_folder(&approval) {
+                self.settle(&approval.id, decision);
+            }
         }
         self.reset_state_if_idle(session_id);
     }

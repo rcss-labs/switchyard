@@ -81,6 +81,7 @@ fn check(tool: &str, input: Value, cwd: &Path) -> HookCheck {
         tool_name: tool.into(),
         tool_input: input,
         cwd: Some(cwd.to_string_lossy().into()),
+        permission_request: false,
     }
 }
 
@@ -270,9 +271,9 @@ fn a_file_tool_is_decided_in_an_opened_folder_as_in_the_workspace() {
     }
     let v = tool("Write", &r.extra.join(".git/config"));
     assert_eq!(v.mode, M::Ask, "{}", v.reason);
-    // a sibling folder that was not opened is still refused
+    // a sibling folder that was not opened is a question of its own
     let v = tool("Write", &r.sibling.join("a.txt"));
-    assert_eq!(v.mode, M::Block, "{}", v.reason);
+    assert_eq!(v.mode, M::Ask, "{}", v.reason);
     // a patch applied by Codex is a sandboxed write like a shell command
     let target = r.extra.join("a.txt");
     let patch = format!(
@@ -1076,4 +1077,39 @@ fn gh_with_a_named_repository_asks_unless_it_is_the_recorded_origin() {
         let (mode, _, reason) = bash(&r, command);
         assert_eq!(mode, M::Allow, "`{command}`: {reason}");
     }
+}
+
+#[test]
+fn a_call_counts_as_inside_opened_folders_only_when_all_it_writes_really_is() {
+    let r = rig();
+    let inside = |tool: &str, input: Value| {
+        switchyard_policies::writes_only_in_opened(&check(tool, input, &r.ws), &r.ctx, &[])
+    };
+    let write = |path: PathBuf| inside("Write", json!({"file_path": path, "content": "x"}));
+    let bash = |command: String| inside("Bash", json!({ "command": command }));
+    let (e, ws) = (r.extra.display(), r.ws.display());
+    assert!(write(r.extra.join(".git/hooks/pre-commit")));
+    assert!(write(r.extra.join(".claude/settings.json")));
+    assert!(bash(format!("cd {e} && echo x > .git/hooks/pre-commit")));
+    // every operand of `cp` counts as written, so this keeps Claude's own prompt
+    assert!(!bash(format!("cp {ws}/a {e}/.mcp.json")));
+
+    assert!(
+        !write(r.ws.join(".vscode/settings.json")),
+        "the workspace keeps its rules"
+    );
+    assert!(!write(r.sibling.join("a.txt")));
+    assert!(!bash(format!("echo x > {e}/a; echo x > {ws}/.vscode/b")));
+    assert!(!bash(format!("echo x > {e}/a; echo x > \"$SOMEWHERE\"/b")));
+    assert!(!bash("ls".into()), "nothing is written");
+    // a link inside the folder that leads out of it
+    std::os::unix::fs::symlink(&r.sibling, r.extra.join("out")).unwrap();
+    assert!(!write(r.extra.join("out/a.txt")));
+    assert!(!write(r.extra.join("../sibling/a.txt")));
+    // Switchyard's own places stay out, also inside an opened folder
+    let own = [r.extra.join("data")];
+    let call = |path: PathBuf| check("Write", json!({"file_path": path}), &r.ws);
+    let judged = |path| switchyard_policies::writes_only_in_opened(&call(path), &r.ctx, &own);
+    assert!(!judged(r.extra.join("data/switchyard.db")));
+    assert!(judged(r.extra.join("other.txt")));
 }

@@ -76,6 +76,10 @@ pub struct Classified {
 }
 
 pub fn classify(check: &HookCheck, ctx: &Context) -> Vec<Classified> {
+    judged(check, ctx).finish()
+}
+
+fn judged<'a>(check: &HookCheck, ctx: &'a Context) -> Engine<'a> {
     let mut engine = Engine::new(ctx, check.cwd.as_deref());
     let input = &check.tool_input;
     let tool = check.tool_name.as_str();
@@ -136,7 +140,21 @@ pub fn classify(check: &HookCheck, ctx: &Context) -> Vec<Classified> {
         t if t.starts_with("mcp__") => engine.mcp_tool(t, input),
         other => engine.ask(Capability::LocalCommands, &format!("unknown tool {other}")),
     }
-    engine.finish()
+    engine
+}
+
+/// Everything the call writes, as far as the call shows it, really lies in folders the owner opened
+/// and outside `own`, Switchyard's own places. False when nothing is written, or when a place
+/// cannot be told from the call.
+pub fn writes_only_in_opened(check: &HookCheck, ctx: &Context, own: &[PathBuf]) -> bool {
+    let engine = judged(check, ctx);
+    let own: Vec<PathBuf> = own.iter().map(|p| crate::paths::resolve(p)).collect();
+    !engine.writes_unknown
+        && !engine.writes.is_empty()
+        && engine.writes.iter().all(|p| {
+            let spelled = [p.clone(), crate::paths::on_disk(p)];
+            engine.in_opened_folder(p) && !spelled.iter().any(|p| crate::paths::is_within(p, &own))
+        })
 }
 
 fn str_field(input: &Value, keys: &[&str]) -> Option<String> {

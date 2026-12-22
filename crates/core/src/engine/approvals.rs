@@ -26,6 +26,13 @@ impl Engine {
             return Err(conflict("the approval is already decided"));
         }
         let session = self.session(&approval.session_id)?;
+        // Claude shows no dialog for this one, and could not write the one file if it were allowed.
+        let in_words = super::hooks::only_whole_folder(&approval);
+        if in_words && d.decision != ApprovalDecision::Deny && !d.open_folder {
+            return Err(invalid(
+                "this tool cannot be allowed one file: open the folder or deny",
+            ));
+        }
         // Opening a folder is its own decision, and only ever for what Core offered with the
         // approval: the folder is never taken from the request.
         let folder_to_open = self.folder_to_open(&session, &approval, &d).await?;
@@ -70,12 +77,17 @@ impl Engine {
                 })
         });
         let restart_flow = codex
+            || in_words
             || opens_hosts
             || (folder_to_open.is_some() && (restart_running || !open_in_agent));
 
         // Only the newest pending approval can be the prompt on screen. Older ones are stale
         // (the agent has moved on) and are only recorded.
-        let newest = self.pending_for(&session.id).last().map(|a| a.id.clone());
+        let pending = self.pending_for(&session.id);
+        let newest = pending
+            .iter()
+            .rfind(|a| !super::hooks::only_whole_folder(a))
+            .map(|a| a.id.clone());
         let answer_on_screen = !restart_flow
             && newest.as_deref() == Some(approval.id.as_str())
             && matches!(

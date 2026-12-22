@@ -22,7 +22,7 @@ pub use agents::{
     git_common_dir, known_gaps, ClaudeLaunchOptions, CodexLaunch, HookOutput, OpenedFolder,
     ProjectConfig, SandboxPaths, SandboxPlatform, UNPINNABLE_CLAUDE_KEYS,
 };
-pub use classify::{classify, Classified, Context, Floor};
+pub use classify::{classify, writes_only_in_opened, Classified, Context, Floor};
 pub use evaluate::{evaluate, Grant};
 pub use folders::{folder_candidates, holds_repository, why_not_openable, FolderLimits};
 pub use gitfiles::GitDirs;

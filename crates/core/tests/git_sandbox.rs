@@ -9,8 +9,8 @@ use std::process::Command;
 
 use serde_json::json;
 use switchyard_policies::{
-    balanced_profile, claude_settings, codex_config, git_places, own_git_dirs, SandboxPaths,
-    SandboxPlatform,
+    balanced_profile, claude_settings, codex_config, git_places, own_git_dirs, OpenedFolder,
+    SandboxPaths, SandboxPlatform,
 };
 use switchyard_workspace::git::create_worktree_checkout;
 use switchyard_workspace::safegit::Checkout;
@@ -43,10 +43,12 @@ fn sh(dir: &Path, script: &str) -> String {
 }
 
 fn rig() -> Rig {
+    // Not in a temporary folder: Codex lets every command write all of `/tmp` and `$TMPDIR`, so
+    // nothing there says what the generated lists allow.
     let dir = tempfile::Builder::new()
         .prefix("swgit")
         .tempdir_in(if cfg!(target_os = "macos") {
-            "/private/tmp"
+            "/Users/Shared"
         } else {
             "/var/tmp"
         })
@@ -267,29 +269,36 @@ fn git_works_and_its_pointers_stay_in_claudes_sandbox_runtime() {
     check(&run, true);
 }
 
+/// Runs a script in `folder`, with `codex sandbox` and the profile made for a session.
+fn in_codexs_sandbox(
+    rig: &Rig,
+    workspace: &Path,
+    paths: &SandboxPaths,
+    folder: &Path,
+    script: &str,
+) -> (bool, String) {
+    let home = rig.base.join("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let user = rig.base.join("home");
+    let launch = codex_config("yard", "s", workspace, &balanced_profile(), &user, paths);
+    std::fs::write(home.join("config.toml"), "").unwrap();
+    let profile = home.join(format!("{}.config.toml", launch.profile_name));
+    std::fs::write(profile, &launch.config_toml).unwrap();
+    let mut command = Command::new("codex");
+    command.env("CODEX_HOME", &home);
+    command.args(["sandbox", "-p", &launch.profile_name, "-P", "switchyard"]);
+    command.args(["--enable", "network_proxy", "-C"]);
+    command.arg(workspace).args(["--", "/bin/sh", "-c"]);
+    command.arg(format!("cd '{}' && {script}", folder.display()));
+    finish(rig, command, workspace)
+}
+
 #[test]
 #[ignore = "needs codex"]
 fn gits_pointers_stay_in_codexs_sandbox() {
     fn run(rig: &Rig, workspace: &Path, script: &str) -> (bool, String) {
-        let home = rig.base.join("codex-home");
-        std::fs::create_dir_all(&home).unwrap();
-        let launch = codex_config(
-            "yard",
-            "s",
-            workspace,
-            &balanced_profile(),
-            &rig.base.join("home"),
-            &sandbox_paths(rig, workspace),
-        );
-        std::fs::write(home.join("config.toml"), "").unwrap();
-        let profile = home.join(format!("{}.config.toml", launch.profile_name));
-        std::fs::write(profile, &launch.config_toml).unwrap();
-        let mut command = Command::new("codex");
-        command.env("CODEX_HOME", &home);
-        command.args(["sandbox", "-p", &launch.profile_name, "-P", "switchyard"]);
-        command.args(["--enable", "network_proxy", "-C"]);
-        command.arg(workspace).args(["--", "/bin/sh", "-c", script]);
-        finish(rig, command, workspace)
+        let paths = sandbox_paths(rig, workspace);
+        in_codexs_sandbox(rig, workspace, &paths, workspace, script)
     }
     let probe = rig();
     let (ok, out) = run(&probe, &probe.plain, "echo ok > ok.txt");
@@ -300,4 +309,40 @@ fn gits_pointers_stay_in_codexs_sandbox() {
         println!("commit in {}: {ok} {out}", workspace.display());
     }
     check(&run, false);
+}
+
+/// The workspace is a plain folder and `folder` is opened for the session.
+fn opened_paths(rig: &Rig, folder: &Path) -> SandboxPaths {
+    let recorded = own_git_dirs(folder).map(|git| git.common_dir);
+    if recorded.is_some() {
+        Checkout::open_standalone(folder)
+            .unwrap()
+            .settle_pointers(SandboxPlatform::host() == SandboxPlatform::Linux, false)
+            .unwrap();
+    }
+    let recorded = recorded.map(|dir| dir.to_string_lossy().into_owned());
+    let opened = OpenedFolder::new(folder.to_path_buf(), recorded.as_deref());
+    sandbox_paths(rig, &rig.plain).with_opened_folders(vec![opened])
+}
+
+#[test]
+#[ignore = "needs codex"]
+fn an_opened_folder_can_be_worked_in_with_codexs_sandbox() {
+    fn run(rig: &Rig, folder: &Path, script: &str) -> (bool, String) {
+        let paths = opened_paths(rig, folder);
+        in_codexs_sandbox(rig, &rig.plain, &paths, folder, script)
+    }
+    let probe = rig();
+    let docs = probe.base.join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    for folder in [&docs, &probe.worktree, &probe.repo] {
+        let (ok, out) = run(&probe, folder, "echo b > b.txt");
+        println!("write in {}: {ok} {out}", folder.display());
+        let (ok, out) = run(
+            &probe,
+            folder,
+            &format!("{GIT} add b.txt && {GIT} commit -qm two"),
+        );
+        println!("commit in {}: {ok} {out}", folder.display());
+    }
 }

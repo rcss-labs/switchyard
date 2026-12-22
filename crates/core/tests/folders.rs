@@ -1121,3 +1121,152 @@ async fn a_repository_an_earlier_agent_finished_in_can_be_opened_for_another_age
     let approval = rig.pending(&id, &v).await;
     assert_eq!(approval["folder"]["path"], repo.display().to_string());
 }
+
+// ---------- Claude's file tools ----------
+
+/// Runs a file tool that writes `path`, in the way Claude's hook reports it.
+async fn write_tool(rig: &mut Rig, id: &str, tool: &str, path: &Path) -> Value {
+    rig.hook(id, tool, json!({"file_path": path, "content": "x"}))
+        .await
+}
+
+/// What the session's Claude is told about writes outside the workspace.
+fn refuses_outside_writes(rig: &Rig, s: &Value) -> bool {
+    rig.settings(s)["permissions"]["blockWritesOutsideWorkingDirectories"] == json!(true)
+}
+
+#[tokio::test]
+async fn a_file_tool_outside_the_workspace_asks_for_the_folder_and_works_there_once_it_is_open() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let second = make_repo(&rig.root.join("second-repo"));
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&s, "agent ready").await);
+    assert!(refuses_outside_writes(&rig, &s));
+
+    let verdict = write_tool(&mut rig, &id, "Write", &repo.join("new/a.txt")).await;
+    let approval = rig.pending(&id, &verdict).await;
+    assert_eq!(verdict["no_dialog"], true, "Claude shows none: {verdict}");
+    assert_eq!(approval["folder"]["path"], json!(repo));
+    assert_eq!(approval["folder"]["only_whole_folder"], true, "{approval}");
+    // another file there is the same question
+    let again = write_tool(&mut rig, &id, "Edit", &repo.join("a.txt")).await;
+    assert_eq!(again["approval_id"], approval["id"]);
+
+    // the agent ends its turn as it was told: the question stays
+    rig.ok(
+        "hook.event",
+        json!({"session_id": id, "event": "Stop", "payload": {}}),
+    )
+    .await;
+    assert_eq!(rig.pending(&id, &verdict).await["decision"], Value::Null);
+    // one file is no possible answer, only the folder
+    for decision in ["once", "session"] {
+        let answer = json!({"id": approval["id"], "decision": decision, "answered_from": "app"});
+        let code = rig.err("approvals.decide", answer).await;
+        assert_eq!(code, error_code::INVALID_PARAMS, "{decision}");
+    }
+    rig.ok(
+        "approvals.decide",
+        json!({"id": approval["id"], "decision": "session", "answered_from": "app",
+               "open_folder": true}),
+    )
+    .await;
+    assert!(rig.screen_has(&s, "(resumed").await);
+    assert!(agent_file_has(&s, "stdin.log", "Retry the same call").await);
+    assert!(
+        !refuses_outside_writes(&rig, &s),
+        "Claude would refuse the opened folder too"
+    );
+
+    for path in [repo.join("new/a.txt"), repo.join("b.txt")] {
+        let verdict = write_tool(&mut rig, &id, "Write", &path).await;
+        assert_eq!(verdict["mode"], "allow", "{verdict}");
+    }
+    let shell = rig
+        .bash(&id, &format!("touch {}/c.txt", repo.display()))
+        .await;
+    assert_eq!(shell["mode"], "allow", "{shell}");
+    // a second folder is still asked for; now Claude shows its dialog, and one file is possible
+    let verdict = write_tool(&mut rig, &id, "Write", &second.join("a.txt")).await;
+    let approval = rig.pending(&id, &verdict).await;
+    assert_eq!(verdict["no_dialog"], Value::Null);
+    assert_eq!(approval["folder"]["path"], json!(second));
+    assert_eq!(approval["folder"]["only_whole_folder"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_denied_folder_is_told_to_claude_in_words() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&s, "agent ready").await);
+    let verdict = write_tool(&mut rig, &id, "Write", &repo.join("a.txt")).await;
+    let approval = rig.pending(&id, &verdict).await;
+    rig.ok(
+        "approvals.decide",
+        json!({"id": approval["id"], "decision": "deny", "answered_from": "app",
+               "note": "use the workspace"}),
+    )
+    .await;
+    assert!(agent_file_has(&s, "stdin.log", "denied. Reason: use the workspace").await);
+    assert!(refuses_outside_writes(&rig, &s));
+}
+
+#[tokio::test]
+async fn a_file_tool_is_refused_with_a_reason_where_no_folder_can_be_opened() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&s, "agent ready").await);
+    let data = rig.cfg.data_dir.join("loose.txt");
+    let verdict = write_tool(&mut rig, &id, "Write", &data).await;
+    assert_eq!(verdict["mode"], "block", "{verdict}");
+    let list = rig.ok("approvals.list", json!({"session_id": id})).await;
+    assert_eq!(list, json!([]));
+}
+
+#[tokio::test]
+async fn claude_refuses_outside_writes_again_when_no_opened_folder_is_left() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let s = rig.scratch(json!({"extra_folders": [repo]})).await;
+    assert!(rig.screen_has(&s, "agent ready").await);
+    assert!(!refuses_outside_writes(&rig, &s));
+    std::fs::rename(&repo, rig.root.join("moved")).unwrap();
+    rig.tmux.kill_server().unwrap();
+    assert!(rig.screen_has(&s, "(resumed").await);
+    assert!(refuses_outside_writes(&rig, &s));
+}
+
+#[tokio::test]
+async fn claudes_own_prompt_is_answered_only_for_an_opened_folder() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let sibling = make_repo(&rig.root.join("sibling-repo"));
+    let s = rig.scratch(json!({"extra_folders": [repo]})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&s, "agent ready").await);
+    let workspace = PathBuf::from(s["path"].as_str().unwrap());
+    for (path, yes) in [
+        (repo.join(".vscode/tasks.json"), true),
+        (workspace.join(".vscode/tasks.json"), false),
+        (sibling.join("a.txt"), false),
+        (rig.cfg.data_dir.join("x"), false),
+    ] {
+        let verdict = rig
+            .ok(
+                "hook.check",
+                json!({"session_id": id, "tool_name": "Write", "permission_request": true,
+                       "tool_input": {"file_path": path, "content": "x"}}),
+            )
+            .await;
+        let said = verdict["mode"] == "allow" && verdict["in_opened_folder"] == true;
+        assert_eq!(said, yes, "{}: {verdict}", path.display());
+    }
+    // asking about Claude's prompt asks the owner nothing
+    let list = rig.ok("approvals.list", json!({"session_id": id})).await;
+    assert_eq!(list, json!([]));
+}

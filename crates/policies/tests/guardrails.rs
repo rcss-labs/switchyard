@@ -82,6 +82,7 @@ fn hook(f: &Fixture, tool: &str, input: Value) -> HookCheck {
         tool_name: tool.into(),
         tool_input: input,
         cwd: Some(f.ws.to_string_lossy().into()),
+        permission_request: false,
     }
 }
 
@@ -267,8 +268,7 @@ fn file_tools_inside_and_outside_the_workspace() {
         json!({"file_path": "src/a.rs", "old_string": "a", "new_string": "b"}),
     );
     assert_eq!(v.0, M::Allow);
-    // Claude refuses these tools outside the workspace whatever is answered
-    // (blockWritesOutsideWorkingDirectories), so the hook says no at once and says why
+    // the same question a shell write raises, so the owner can open the folder
     for (tool, input) in [
         ("Write", json!({"file_path": "/etc/hosts", "content": "x"})),
         (
@@ -288,10 +288,10 @@ fn file_tools_inside_and_outside_the_workspace() {
         let (m, c, r) = verdict(&f, tool, input.clone());
         assert_eq!(
             (m, c),
-            (M::Block, C::FilesOutsideWorkspace),
+            (M::Ask, C::FilesOutsideWorkspace),
             "{tool} {input} ({r})"
         );
-        assert!(r.contains("inside the workspace"), "{r}");
+        assert!(r.contains("write outside workspace: /"), "{r}");
     }
     // reading outside stays a question, and so does a shell write (the sandbox bounds it)
     assert_eq!(
@@ -309,20 +309,20 @@ fn symlink_escapes_are_outside() {
         "Write",
         json!({"file_path": f.ws.join("link/new.txt"), "content": "x"}),
     );
-    assert_eq!(v.0, M::Block, "write through a directory symlink");
+    assert_eq!(v.0, M::Ask, "write through a directory symlink");
     let v = verdict(
         &f,
         "Edit",
         json!({"file_path": "filelink", "old_string": "a", "new_string": "b"}),
     );
-    assert_eq!(v.0, M::Block, "write through a file symlink");
+    assert_eq!(v.0, M::Ask, "write through a file symlink");
     // `..` after a symlink walks the real parent, not the lexical one
     let v = verdict(
         &f,
         "Write",
         json!({"file_path": f.ws.join("link/../x"), "content": "x"}),
     );
-    assert_eq!(v.0, M::Block);
+    assert_eq!(v.0, M::Ask);
     expect(&f, "cat link/secret.txt", M::Ask);
     expect(&f, "echo hi > link/x", M::Ask);
 }
@@ -1825,6 +1825,8 @@ fn hook_output_adapters_fail_closed() {
         reason: reason.into(),
         approval_id: None,
         also: vec![],
+        no_dialog: false,
+        in_opened_folder: false,
     };
     let claude_allow = claude_hook_output(&v(M::Allow, "ok"));
     assert_eq!(claude_allow.exit_code, 0);

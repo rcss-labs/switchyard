@@ -59,6 +59,20 @@ fn overlap(a: &Path, b: &Path) -> bool {
 }
 
 impl Engine {
+    /// Switchyard's own data and sockets: with them an agent could approve things by itself.
+    pub(crate) fn own_places(&self) -> Vec<PathBuf> {
+        let sockets = [&self.cfg.socket_path, &self.cfg.tmux_socket];
+        [&self.cfg.data_dir, &self.cfg.agent_socket_dir]
+            .into_iter()
+            .cloned()
+            .chain(
+                sockets
+                    .iter()
+                    .filter_map(|s| s.parent().map(Path::to_path_buf)),
+            )
+            .collect()
+    }
+
     /// The names of the other running agents that have one of `folders` open, as their
     /// workspace or an opened folder. Said to the owner; never a reason to refuse.
     pub(crate) fn other_agents_in(&self, except: &str, folders: &[PathBuf]) -> Vec<String> {
@@ -340,6 +354,7 @@ impl Engine {
             is_repo,
             dirty,
             other_agents: self.other_agents_in(&session.id, std::slice::from_ref(&folder)),
+            only_whole_folder: false,
         })
     }
 }

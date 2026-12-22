@@ -270,6 +270,10 @@ pub struct HookCheck {
     pub tool_input: Value,
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Claude is about to show its own permission prompt for this call and asks whether it has to
+    /// (its `PermissionRequest` hook). The answer changes nothing and asks the owner nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub permission_request: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -282,6 +286,13 @@ pub struct HookVerdict {
     /// Every other gated part of a compound command (capability and detail).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<crate::model::GatedPart>,
+    /// With `ask`: Claude shows no dialog for this call, so it is told to wait for the owner's
+    /// answer in Switchyard, like Codex.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_dialog: bool,
+    /// Answer to `permission_request`: all this call writes lies in folders the owner opened.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_opened_folder: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

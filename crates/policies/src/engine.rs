@@ -48,6 +48,10 @@ pub(crate) struct Engine<'a> {
     /// A virtualenv inside the workspace was activated earlier in the same script.
     pub venv_active: bool,
     pub items: Vec<Classified>,
+    /// Every place a command or tool writes, resolved, whatever is decided about it.
+    pub writes: Vec<PathBuf>,
+    /// Something is written to a place that cannot be told from the call.
+    pub writes_unknown: bool,
     pub depth: u32,
 }
 
@@ -156,6 +160,8 @@ impl<'a> Engine<'a> {
             head_hints: Vec::new(),
             venv_active: false,
             items: Vec::new(),
+            writes: Vec::new(),
+            writes_unknown: false,
             depth: 0,
         }
     }
@@ -212,7 +218,7 @@ impl<'a> Engine<'a> {
 
     /// Inside a folder the owner opened, also when the path is spelled in another letter case
     /// or Unicode form than the disk keeps for it.
-    fn in_opened_folder(&self, p: &std::path::Path) -> bool {
+    pub fn in_opened_folder(&self, p: &std::path::Path) -> bool {
         !self.opened.is_empty()
             && (paths::is_within(p, &self.opened)
                 || paths::is_within(&paths::on_disk(p), &self.opened))
@@ -287,6 +293,7 @@ impl<'a> Engine<'a> {
             return;
         }
         if word.starts_unresolved() {
+            self.writes_unknown |= write;
             if strict {
                 self.ask(
                     Capability::FilesOutsideWorkspace,
@@ -298,6 +305,7 @@ impl<'a> Engine<'a> {
         // use the literal prefix when part of the word is unknown
         let mut candidate = text.to_string();
         if let Some(at) = word.first_unresolved {
+            self.writes_unknown |= write;
             candidate = text.chars().take(at).collect();
             if strict && !candidate.is_empty() {
                 // the unknown part may hold `..` or a whole new path
@@ -333,6 +341,9 @@ impl<'a> Engine<'a> {
     }
 
     pub fn check_resolved(&mut self, p: &std::path::Path, write: bool, shown: &str) {
+        if write {
+            self.writes.push(p.to_path_buf());
+        }
         if let Some(why) = paths::secret_location(p) {
             self.block(&format!("{why}: {}", short(shown)));
             return;
@@ -389,20 +400,16 @@ impl<'a> Engine<'a> {
         let word = Word::literal(path);
         self.check_path(&word, write, true);
         if write {
-            // Claude refuses its own write tools outside the workspace whatever is answered
-            // (blockWritesOutsideWorkingDirectories), so asking would be a pointless question
+            // Without a place there is no folder the owner could open, and nothing to show them
             for item in &mut self.items[before..] {
                 if item.capability == Capability::FilesOutsideWorkspace
                     && item.floor == Floor::Ask
-                    && (item.detail.starts_with("write outside workspace")
-                        || item.detail.starts_with("path cannot be resolved")
+                    && (item.detail.starts_with("path cannot be resolved")
                         || item.detail.starts_with("path not statically known"))
                 {
                     item.floor = Floor::Block;
-                    item.detail = format!(
-                        "this tool cannot change files outside the workspace; write inside the workspace instead ({})",
-                        item.detail
-                    );
+                    item.detail =
+                        format!("give this tool the full path of the file ({})", item.detail);
                 }
             }
         }

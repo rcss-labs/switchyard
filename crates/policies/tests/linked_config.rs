@@ -259,6 +259,7 @@ fn evaluate_write(links: &[PathBuf], workspace: &Path, tool: &str, input: Value)
         tool_name: tool.into(),
         tool_input: input,
         cwd: Some(workspace.to_string_lossy().into()),
+        permission_request: false,
     };
     let v = evaluate(&check, &ctx, &BTreeMap::new(), &[]);
     (v.mode, v.capability, v.reason)

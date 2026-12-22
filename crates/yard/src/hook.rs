@@ -88,9 +88,29 @@ pub fn verdict_output(verdict: &HookVerdict) -> Value {
     let reason = format!("Switchyard: {}", verdict.reason);
     match verdict.mode {
         RuleMode::Allow => output("allow", &reason),
+        RuleMode::Ask if verdict.no_dialog => output(
+            "deny",
+            &format!(
+                "{reason}. This needs the owner's approval in Switchyard, which was asked for. Do not write it another way: stop and wait until you are told that it was granted, then retry the same call."
+            ),
+        ),
         RuleMode::Ask => output("ask", &reason),
         RuleMode::Block => output("deny", &reason),
     }
+}
+
+/// The answer to Claude's own permission prompt (`PermissionRequest`): yes for what the owner has
+/// opened, and nothing otherwise, so that the prompt is shown.
+pub fn permission_output(decision: &Result<HookVerdict, String>) -> Option<Value> {
+    let verdict = decision.as_ref().ok()?;
+    (verdict.mode == RuleMode::Allow && verdict.in_opened_folder).then(|| {
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PermissionRequest",
+                "decision": { "behavior": "allow" },
+            }
+        })
+    })
 }
 
 /// Reads stdin with a size cap. Over the cap is an error, not a truncation.
@@ -112,6 +132,7 @@ pub fn decide(
     session: Option<String>,
     socket: Option<&Path>,
     timeout: Duration,
+    permission_request: bool,
 ) -> Result<HookVerdict, String> {
     let input = stdin.and_then(|b| parse_input(&b))?;
     let session_id = session.ok_or("no session id; pass --session or set SWITCHYARD_SESSION_ID")?;
@@ -121,6 +142,7 @@ pub fn decide(
         tool_name: input.tool_name,
         tool_input: input.tool_input,
         cwd: input.cwd,
+        permission_request,
     };
     let params = serde_json::to_value(&request).unwrap_or(Value::Null);
     match client::call(
@@ -146,7 +168,7 @@ pub fn check(
     socket: Option<&Path>,
     timeout: Duration,
 ) -> Value {
-    match decide(stdin, session, socket, timeout) {
+    match decide(stdin, session, socket, timeout, false) {
         Ok(verdict) => verdict_output(&verdict),
         Err(e) => deny_output(&e),
     }
@@ -200,6 +222,8 @@ mod tests {
             reason: "because".into(),
             approval_id: None,
             also: Vec::new(),
+            no_dialog: false,
+            in_opened_folder: false,
         }
     }
 
@@ -224,6 +248,30 @@ mod tests {
                 "only hookSpecificOutput at top level"
             );
         }
+    }
+
+    #[test]
+    fn a_question_without_a_dialog_tells_claude_to_wait() {
+        let mut v = verdict(RuleMode::Ask);
+        v.no_dialog = true;
+        let out = verdict_output(&v);
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+        let reason = &out["hookSpecificOutput"]["permissionDecisionReason"];
+        assert!(reason.as_str().unwrap().contains("retry the same call"));
+    }
+
+    #[test]
+    fn claudes_own_prompt_is_only_ever_answered_with_yes_for_an_opened_folder() {
+        let mut v = verdict(RuleMode::Allow);
+        assert_eq!(permission_output(&Ok(v.clone())), None);
+        v.in_opened_folder = true;
+        let said = permission_output(&Ok(v.clone())).unwrap();
+        assert_eq!(said["hookSpecificOutput"]["decision"]["behavior"], "allow");
+        for mode in [RuleMode::Ask, RuleMode::Block] {
+            v.mode = mode;
+            assert_eq!(permission_output(&Ok(v.clone())), None);
+        }
+        assert_eq!(permission_output(&Err("Core is unreachable".into())), None);
     }
 
     #[test]
