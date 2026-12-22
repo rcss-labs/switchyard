@@ -168,6 +168,7 @@ impl Probe for LinuxProbe {
             out.insert(
                 pid,
                 ProcUsage {
+                    child_cpu_nanos: Some(stat.child_ticks * 1_000_000_000 / self.ticks_per_second),
                     cpu_nanos: Some(stat.cpu_ticks * 1_000_000_000 / self.ticks_per_second),
                     memory_bytes: read(&format!("/proc/{pid}/statm"))
                         .and_then(|t| parse_statm_private(&t, self.page_size)),

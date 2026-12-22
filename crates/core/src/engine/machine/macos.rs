@@ -188,34 +188,35 @@ impl Probe for MacProbe {
         pids.truncate(got.max(0) as usize / 4);
         pids.into_iter()
             .filter(|p| *p > 0)
-            .filter_map(|pid| {
-                let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-                let want = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-                // SAFETY: `info` is `want` bytes.
-                let got = unsafe {
-                    libc::proc_pidinfo(
-                        pid,
-                        libc::PROC_PIDTBSDINFO,
-                        0,
-                        (&mut info as *mut libc::proc_bsdinfo).cast::<c_void>(),
-                        want,
-                    )
-                };
-                if got != want {
-                    return None;
-                }
-                let name = c_name(&info.pbi_name)
-                    .filter(|n| !n.is_empty())
-                    .or_else(|| c_name(&info.pbi_comm))
-                    .unwrap_or_default();
-                Some(ProcInfo {
-                    pid: pid as u32,
-                    ppid: info.pbi_ppid,
-                    start_unix_micros: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
-                    name,
-                })
-            })
+            .filter_map(process_info)
             .collect()
+    }
+
+    fn tree(&mut self, roots: &[u32]) -> Vec<ProcInfo> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut stack: Vec<i32> = roots.iter().map(|p| *p as i32).collect();
+        while let Some(pid) = stack.pop() {
+            if !seen.insert(pid) {
+                continue;
+            }
+            let Some(info) = process_info(pid) else {
+                continue;
+            };
+            out.push(info);
+            let mut kids = [0i32; 1024];
+            // SAFETY: the buffer is 4096 bytes; the answer is the number of pids written.
+            let found = unsafe {
+                libc::proc_listchildpids(
+                    pid,
+                    kids.as_mut_ptr().cast(),
+                    std::mem::size_of_val(&kids) as i32,
+                )
+            };
+            let n = (found.max(0) as usize).min(kids.len());
+            stack.extend(kids[..n].iter().filter(|k| **k > 0));
+        }
+        out
     }
 
     fn usage(&mut self, pids: &[u32]) -> HashMap<u32, ProcUsage> {
@@ -247,14 +248,16 @@ impl Probe for MacProbe {
                 continue;
             }
             let (num, den) = self.timebase;
+            let to_nanos = |t: u64| (u128::from(t) * u128::from(num) / u128::from(den)) as u64;
             out.insert(
                 pid,
                 ProcUsage {
-                    cpu_nanos: Some(
-                        ((u128::from(ru.ri_user_time) + u128::from(ru.ri_system_time))
-                            * u128::from(num)
-                            / u128::from(den)) as u64,
-                    ),
+                    // in the same mach time units as the process's own time
+                    child_cpu_nanos: Some(to_nanos(
+                        ru.ri_child_user_time
+                            .saturating_add(ru.ri_child_system_time),
+                    )),
+                    cpu_nanos: Some(to_nanos(ru.ri_user_time.saturating_add(ru.ri_system_time))),
                     memory_bytes: Some(ru.ri_phys_footprint),
                     disk_bytes: Some(
                         ru.ri_diskio_bytesread
@@ -267,6 +270,35 @@ impl Probe for MacProbe {
         }
         out
     }
+}
+
+fn process_info(pid: i32) -> Option<ProcInfo> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let want = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: `info` is `want` bytes.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast::<c_void>(),
+            want,
+        )
+    };
+    // 5 is SZOMB: ended and waiting to be collected, its counters are gone
+    if got != want || info.pbi_status == 5 {
+        return None;
+    }
+    let name = c_name(&info.pbi_name)
+        .filter(|n| !n.is_empty())
+        .or_else(|| c_name(&info.pbi_comm))
+        .unwrap_or_default();
+    Some(ProcInfo {
+        pid: pid as u32,
+        ppid: info.pbi_ppid,
+        start_unix_micros: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+        name,
+    })
 }
 
 fn process_alive(pid: u32) -> bool {
@@ -483,6 +515,30 @@ mod tests {
             ours.saturating_sub(theirs) < 1 << 30,
             "ours {ours} theirs {theirs}"
         );
+    }
+
+    #[test]
+    fn the_tree_below_a_process_is_found_without_reading_the_whole_table() {
+        use super::Probe;
+        let mut shell = std::process::Command::new("sh")
+            .args(["-c", "sleep 30 & sleep 30 & wait"])
+            .spawn()
+            .unwrap();
+        let mut probe = super::MacProbe::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let tree = loop {
+            let tree = probe.tree(&[shell.id()]);
+            if tree.len() >= 3 || std::time::Instant::now() > deadline {
+                break tree;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let _ = shell.kill();
+        let _ = shell.wait();
+        let sleeps = tree.iter().filter(|p| p.name == "sleep").count();
+        assert_eq!(sleeps, 2, "{tree:?}");
+        assert_eq!(tree.len(), 3);
+        assert!(tree.iter().any(|p| p.pid == shell.id()));
     }
 
     #[test]

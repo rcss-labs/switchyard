@@ -35,6 +35,8 @@ struct Folder {
 struct Inner {
     sampler: Sampler,
     folders: HashMap<String, Folder>,
+    /// `(session id, pane pid)` as of the last whole-computer reading; tmux is asked only then.
+    panes: Vec<(String, u32)>,
 }
 
 /// Everything `machine.status` keeps between samples.
@@ -48,6 +50,7 @@ impl MachineState {
             inner: Mutex::new(Inner {
                 sampler: Sampler::new(interval.unwrap_or(DEFAULT_INTERVAL), Utc::now()),
                 folders: HashMap::new(),
+                panes: Vec::new(),
             }),
         }
     }
@@ -58,14 +61,19 @@ pub(super) async fn machine_loop(engine: Arc<Engine>) {
         return;
     };
     let probe = Arc::new(Mutex::new(probe::system_probe()));
-    let mut ticker = tokio::time::interval(interval);
+    // the processes are read every step, the whole computer and tmux every point
+    let mut ticker =
+        tokio::time::interval((interval / sampler::STEPS_PER_POINT).max(Duration::from_millis(1)));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut n = 0u32;
     loop {
         ticker.tick().await;
+        let whole = n.is_multiple_of(sampler::STEPS_PER_POINT);
+        n = n.wrapping_add(1);
         let (e, p) = (engine.clone(), probe.clone());
         let _ = tokio::task::spawn_blocking(move || {
             let mut probe = p.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            e.sample_machine(&mut **probe);
+            e.sample_machine(&mut **probe, whole);
         })
         .await;
     }
@@ -84,10 +92,15 @@ fn local_midnight(now: DateTime<Utc>) -> DateTime<Utc> {
 
 /// Reads the platform once: whole-computer counters, the process table and the counters of
 /// every process in the trees below the given pane pids.
-fn collect_reading(probe: &mut dyn Probe, panes: &[(String, u32)]) -> (Reading, Instant) {
-    let totals = probe.totals();
+fn collect_reading(
+    probe: &mut dyn Probe,
+    panes: &[(String, u32)],
+    whole: bool,
+) -> (Reading, Instant) {
+    let totals = whole.then(|| probe.totals());
     let taken = Instant::now();
-    let table = probe.processes();
+    let roots: Vec<u32> = panes.iter().map(|(_, pid)| *pid).collect();
+    let table = probe.tree(&roots);
     let sessions: Vec<(String, Vec<u32>)> = panes
         .iter()
         .map(|(id, root)| (id.clone(), descendants(&table, &[*root])))
@@ -165,9 +178,13 @@ fn build_status(inner: &Inner, period: MachinePeriod, disk_free: Option<u64>) ->
 
 impl Engine {
     /// One sample. Blocking: call it off the async threads.
-    fn sample_machine(&self, probe: &mut dyn Probe) {
-        let panes = self.live_local_panes();
-        let (reading, _taken) = collect_reading(probe, &panes);
+    fn sample_machine(&self, probe: &mut dyn Probe, whole: bool) {
+        if whole {
+            let panes = self.live_local_panes();
+            self.machine.inner.lock().unwrap().panes = panes;
+        }
+        let panes = self.machine.inner.lock().unwrap().panes.clone();
+        let (reading, _taken) = collect_reading(probe, &panes, whole);
         let wall = Utc::now();
         let tick = Tick {
             mono: Instant::now(),
@@ -181,8 +198,10 @@ impl Engine {
             .unwrap()
             .sampler
             .ingest(tick, reading);
-        for id in live {
-            self.measure_folder_if_due(&id);
+        if whole {
+            for id in live {
+                self.measure_folder_if_due(&id);
+            }
         }
     }
 
@@ -296,6 +315,7 @@ mod tests {
                         *p,
                         ProcUsage {
                             cpu_nanos: Some(self.step * 1_000_000_000),
+                            child_cpu_nanos: None,
                             memory_bytes: Some(1000),
                             disk_bytes: Some(self.step * 100),
                             disk_written_bytes: Some(self.step * 50),
@@ -316,7 +336,8 @@ mod tests {
             asked: vec![],
             step: 0,
         };
-        let (reading, _) = collect_reading(&mut fake, &[("s1".into(), 100), ("gone".into(), 999)]);
+        let (reading, _) =
+            collect_reading(&mut fake, &[("s1".into(), 100), ("gone".into(), 999)], true);
         assert_eq!(fake.asked, vec![100, 101]);
         assert_eq!(reading.sessions, vec![("s1".to_string(), vec![100, 101])]);
     }
@@ -330,11 +351,12 @@ mod tests {
         let mut inner = Inner {
             sampler: Sampler::new(Duration::from_secs(10), Utc::now()),
             folders: HashMap::new(),
+            panes: Vec::new(),
         };
         let base = Instant::now();
         let wall = Utc::now();
         for i in 0..3u64 {
-            let (reading, _) = collect_reading(&mut fake, &[("s1".into(), 100)]);
+            let (reading, _) = collect_reading(&mut fake, &[("s1".into(), 100)], true);
             let tick = Tick {
                 mono: base + Duration::from_secs(10 * i),
                 wall: wall + chrono::Duration::seconds(10 * i as i64),
@@ -411,6 +433,7 @@ mod tests {
         let inner = Inner {
             sampler: Sampler::new(Duration::from_secs(10), Utc::now()),
             folders: HashMap::new(),
+            panes: Vec::new(),
         };
         let json = serde_json::to_value(build_status(&inner, MachinePeriod::Day, None)).unwrap();
         assert_eq!(json["history"], serde_json::json!([]));
@@ -433,10 +456,10 @@ mod tests {
         let mut last = None;
         let begin = Instant::now();
         for _ in 0..2 {
-            let (reading, taken) = collect_reading(&mut *probe, &[("me".into(), me)]);
-            assert!(reading.totals.cores > 0);
-            assert!(reading.totals.memory_total > 0);
-            assert!(reading.totals.cpu_total_ticks > 0);
+            let (reading, taken) = collect_reading(&mut *probe, &[("me".into(), me)], true);
+            assert!(reading.totals.unwrap().cores > 0);
+            assert!(reading.totals.unwrap().memory_total > 0);
+            assert!(reading.totals.unwrap().cpu_total_ticks > 0);
             let pids = &reading.sessions[0].1;
             assert!(pids.contains(&me));
             assert!(pids.contains(&child.id()), "child missing from {pids:?}");
@@ -461,49 +484,142 @@ mod tests {
         assert!(sampler.sessions()[0].process_count >= 2);
     }
 
-    /// Prints what one sample costs on this computer: `cargo test -p switchyard-core
-    /// machine::tests::cost -- --ignored --nocapture`.
+    /// A shell that starts one-second busy children back to back: no single process lives
+    /// across two readings, yet the work must be there. Compared with what the kernel says
+    /// the shell and its collected children used, so a loaded machine does not make it flaky.
     #[test]
-    #[ignore = "a measurement, not a check"]
-    fn cost_of_one_sample() {
-        fn cpu_seconds(who: i32) -> f64 {
+    fn short_lived_busy_children_are_not_lost() {
+        fn children_cpu() -> f64 {
             // SAFETY: `ru` is a valid out-parameter.
             let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-            unsafe { libc::getrusage(who, &mut ru) };
+            unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut ru) };
             let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
             t(ru.ru_utime) + t(ru.ru_stime)
         }
+        let busy = if std::process::Command::new("perl")
+            .arg("-v")
+            .stdout(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            "perl -e '$t = time + 1; 1 while time < $t'"
+        } else {
+            "i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done"
+        };
+        let script = format!("while :; do {busy}; done");
+        let before = children_cpu();
+        let began = Instant::now();
+        let mut shell = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .spawn()
+            .unwrap();
+        let mut probe = probe::system_probe();
+        let mut sampler = Sampler::new(Duration::from_secs(4), Utc::now());
+        let panes = [("loop".to_string(), shell.id())];
+        let wall = Utc::now();
+        let mut cores_seconds = 0.0;
+        let mut covered = 0.0;
+        let step = sampler.step();
+        let cores = f64::from(system_cores());
+        for n in 0..16u32 {
+            let whole = n.is_multiple_of(sampler::STEPS_PER_POINT);
+            let (reading, taken) = collect_reading(&mut *probe, &panes, whole);
+            let tick = Tick {
+                mono: taken,
+                wall: wall + chrono::Duration::from_std(began.elapsed()).unwrap(),
+                day_start: local_midnight(wall),
+            };
+            if let Some(point) = sampler.ingest(tick, reading) {
+                let cpu = point.sessions["loop"].cpu_percent.expect("cpu is known");
+                cores_seconds += cpu / 100.0 * cores * 4.0;
+                covered += 4.0;
+            }
+            std::thread::sleep(step);
+        }
+        let ran = began.elapsed().as_secs_f64();
+        let _ = shell.kill();
+        let _ = shell.wait();
+        let truth = (children_cpu() - before) / ran;
+        let seen = cores_seconds / covered;
+        println!("seen {seen:.2} cores, the kernel says {truth:.2}");
+        assert!(covered >= 8.0, "only {covered} s covered by points");
+        if truth > 0.3 {
+            assert!(
+                seen > 0.7 * truth && seen < 1.15 * truth,
+                "seen {seen:.2} cores, the kernel says {truth:.2}"
+            );
+        }
+        // and a loop of full-core children is about one core
+        assert!(seen > 0.1, "{seen}");
+    }
+
+    /// Prints what the sampling costs with five busy-looking sessions of 30 processes each:
+    /// `cargo test -p switchyard-core machine::tests::cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn cost_of_sampling() {
+        fn cpu_seconds() -> f64 {
+            // SAFETY: `ru` is a valid out-parameter.
+            let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+            unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
+            let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
+            t(ru.ru_utime) + t(ru.ru_stime)
+        }
+        let mut shells: Vec<std::process::Child> = (0..5)
+            .map(|_| {
+                std::process::Command::new("sh")
+                    .args(["-c", "for i in $(seq 29); do sleep 600 & done; wait"])
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        std::thread::sleep(Duration::from_secs(1));
+        let panes: Vec<(String, u32)> = shells
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (format!("s{i}"), c.id()))
+            .collect();
         let mut probe = probe::system_probe();
         let mut sampler = Sampler::new(Duration::from_secs(10), Utc::now());
-        let me = std::process::id();
         let wall = Utc::now();
         let begin = Instant::now();
-        let mut spent = 0.0;
-        let n = 12;
+        let (mut steps, mut whole_steps) = (0.0, 0.0);
+        let (mut step_cost, mut whole_cost) = (0.0, 0.0);
+        let n = 31u32;
         for i in 0..n {
-            let before = cpu_seconds(libc::RUSAGE_SELF);
-            let (reading, taken) = collect_reading(&mut *probe, &[("me".into(), me)]);
+            let whole = i.is_multiple_of(sampler::STEPS_PER_POINT);
+            let before = cpu_seconds();
+            let (reading, taken) = collect_reading(&mut *probe, &panes, whole);
             let tick = Tick {
                 mono: taken,
                 wall: wall + chrono::Duration::from_std(begin.elapsed()).unwrap(),
                 day_start: local_midnight(wall),
             };
-            let point = sampler.ingest(tick, reading);
-            let cost = cpu_seconds(libc::RUSAGE_SELF) - before;
+            sampler.ingest(tick, reading);
+            let cost = cpu_seconds() - before;
             if i > 0 {
-                spent += cost;
+                if whole {
+                    whole_steps += 1.0;
+                    whole_cost += cost;
+                } else {
+                    steps += 1.0;
+                    step_cost += cost;
+                }
             }
-            println!(
-                "sample {i}: {:.1} ms of cpu, {:?}",
-                cost * 1000.0,
-                point.map(|p| p.total)
-            );
-            std::thread::sleep(Duration::from_secs(10));
+            std::thread::sleep(sampler.step());
         }
+        for c in &mut shells {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        // one point = four plain steps and one whole-computer step
+        let per_point = step_cost / steps * 4.0 + whole_cost / whole_steps;
         println!(
-            "average {:.1} ms per sample = {:.4} % of one core at 10 s",
-            spent / f64::from(n - 1) * 1000.0,
-            spent / f64::from(n - 1) / 10.0 * 100.0
+            "plain step {:.1} ms, whole step {:.1} ms; {:.1} ms per 10 s = {:.3} % of one core",
+            step_cost / steps * 1000.0,
+            whole_cost / whole_steps * 1000.0,
+            per_point * 1000.0,
+            per_point / 10.0 * 100.0
         );
     }
 }
