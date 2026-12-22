@@ -150,6 +150,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // refusing would cancel the logout: it joins the quit and goes on when that is done.
             if cause == .system, AppQuit.phase == .leaving {
                 AppQuit.systemWaits = true
+                // A restart sets its own limit only once the new app has started, which may never happen.
+                AppQuit.endAtTheLatest()
                 return .terminateLater
             }
             if cause == .owner, mustAsk?() == true, let askToStop {
