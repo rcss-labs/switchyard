@@ -147,7 +147,8 @@ impl Engine {
             agent_started: false,
             needs_project_consent: false,
             plan_first: false,
-            remote_control: false,
+            remote_control: agent == AgentKind::Claude
+                && req.remote_control.unwrap_or(settings.remote_control),
             plan_approved: false,
             consented_hooks: None,
             outside_policy: Vec::new(),
@@ -446,6 +447,27 @@ impl Engine {
                 spec.executable = Some(path);
             }
         }
+        // A Claude that does not know the flag would not start at all: leave it out then, and also
+        // when that cannot be told. The choice stays stored, so a later start tries again.
+        let mut remote_control_gap = None;
+        if session.agent == AgentKind::Claude && session.remote_control {
+            match ws
+                .help_names_flag(session.agent, spec.executable.as_deref(), "--remote-control")
+                .await
+            {
+                Some(true) => spec.remote_control = true,
+                Some(false) => {
+                    remote_control_gap = Some(
+                        "Remote Control is off: this Claude Code does not know it. Update Claude Code, then restart the agent.",
+                    )
+                }
+                None => {
+                    remote_control_gap = Some(
+                        "Remote Control is off: Claude Code could not be asked whether it knows it.",
+                    )
+                }
+            }
+        }
         let private = self.private_dir(session, ws).await?;
         let mut codex_home_env = None;
         // a worktree commits into the main repository, which the sandbox must be told about
@@ -517,6 +539,7 @@ impl Engine {
         let mut known_gaps = files.known_gaps;
         known_gaps.extend(git.gaps);
         known_gaps.extend(extra_dir_gaps);
+        known_gaps.extend(remote_control_gap.map(str::to_string));
         known_gaps.extend(files.folder_gaps);
         let in_agent: Vec<String> = files
             .folders

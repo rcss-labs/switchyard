@@ -1,6 +1,12 @@
 #!/bin/sh
 # Fake agent CLI for directly run agents: records how it was started, leaves a conversation file
 # like the real ones, and runs as its own child whatever a test puts into .switchyard/do.
+# Core asks `--help` which flags exist (it runs with the test's home as HOME).
+if [ "$1" = "--help" ]; then
+  echo "Usage: claude [options]"
+  [ -e "$HOME/.fake-claude-without-remote-control" ] || echo "  --remote-control [name]  Start with Remote Control"
+  exit 0
+fi
 dir="$PWD/.switchyard"
 mkdir -p "$dir"
 env | sort > "$dir/env.log"

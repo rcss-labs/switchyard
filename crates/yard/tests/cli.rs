@@ -470,6 +470,29 @@ fn a_response_of_several_mebibytes_is_read() {
 }
 
 #[test]
+fn new_can_turn_remote_control_on_or_off_and_otherwise_leaves_it_to_the_setting() {
+    let core = fake_core(|_| Reply::Result(session_json()));
+    for (flag, want) in [
+        (Some("--remote-control"), json!(true)),
+        (Some("--no-remote-control"), json!(false)),
+        (None, json!(null)),
+    ] {
+        let args: Vec<&str> = ["new"].into_iter().chain(flag).collect();
+        let out = yard(&core.socket, &args, "", &[]);
+        assert_eq!(out.status.code(), Some(0));
+        let sent = core.requests.lock().unwrap().last().unwrap()["params"].clone();
+        assert_eq!(sent.get("remote_control").unwrap_or(&json!(null)), &want);
+    }
+    let both = yard(
+        &core.socket,
+        &["new", "--remote-control", "--no-remote-control"],
+        "",
+        &[],
+    );
+    assert_eq!(both.status.code(), Some(2));
+}
+
+#[test]
 fn new_builds_the_create_request() {
     let core = fake_core(|_| Reply::Result(session_json()));
     let out = yard(
