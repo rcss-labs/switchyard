@@ -3,8 +3,7 @@ import Testing
 @testable import SwitchyardKit
 
 /// Which terminals start, and when (docs/direct-terminal.md section 6): two at a time, the one on
-/// screen first, then the ones that were working, then the most recently used; agents that were not
-/// used for three days wait for a click.
+/// screen first, then the ones that were working, then the most recently used.
 struct TerminalStartPlannerTests {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private func session(_ id: String, usedAgo: TimeInterval = 60, working: Bool = false, state: SessionState = .running) -> Session {
@@ -44,21 +43,15 @@ struct TerminalStartPlannerTests {
         #expect(plan(&p, all, onScreen: "shown") == ["shown", "was-working", "recent", "old"])
     }
 
-    @Test func anAgentUnusedForThreeDaysWaitsForAClickEvenOnScreen() {
-        let all = [session("asleep", usedAgo: 3 * 86_400 + 60), session("awake", usedAgo: 3600)]
-        var p = TerminalStartPlanner(maxActive: 4)
-        all.forEach { p.want($0.id) }
-        #expect(plan(&p, all) == ["awake"])
-        #expect(p.isAsleep("asleep"))
-        // the owner selects it
-        let woke = p.wake("asleep")
-        #expect(woke)
-        #expect(!p.isAsleep("asleep"))
-        #expect(plan(&p, all).isEmpty, "not started a second time")
-        var q = TerminalStartPlanner()
-        q.want("asleep")
-        #expect(plan(&q, all, onScreen: "asleep").isEmpty, "selecting it does not start it")
-        #expect(q.isAsleep("asleep"))
+    @Test func startOpensATerminalWithoutAnOfferAndTheOfferOpensNoSecondOne() {
+        let all = [session("a")]
+        var p = TerminalStartPlanner()
+        p.wake("a")
+        p.want("a")
+        #expect(plan(&p, all).isEmpty)
+        p.ended("a")
+        p.want("a")
+        #expect(plan(&p, all) == ["a"])
     }
 
     @Test func aWantedAgentIsStartedOnceAndAgainAfterItsTerminalEnded() {
@@ -73,13 +66,12 @@ struct TerminalStartPlannerTests {
         #expect(plan(&p, all, at: now.addingTimeInterval(61)) == ["a"])
     }
 
-    @Test func queuedAndAsleepAreVisibleToTheScreen() {
-        let all = ["a", "b", "c"].map { session($0) } + [session("z", usedAgo: 4 * 86_400)]
+    @Test func theOnesThatWaitAreVisibleToTheScreen() {
+        let all = ["a", "b", "c"].map { session($0) }
         var p = TerminalStartPlanner()
         all.forEach { p.want($0.id) }
         _ = plan(&p, all)
         #expect(p.isQueued("c"))
-        #expect(p.isAsleep("z"))
         #expect(!p.isQueued("a"))
     }
 
@@ -95,8 +87,8 @@ struct DirectPaneStateTests {
     private func session(_ state: SessionState = .running, terminal: TerminalStatus = .none, reason: WaitingReason? = nil) -> Session {
         Session(id: "a", name: "a", state: state, createdAt: Date(), terminal: terminal).with { $0.waitingReason = reason }
     }
-    private func pane(_ s: Session, live: Bool = false, exited: Bool = false, queued: Bool = false, asleep: Bool = false) -> DirectPaneState {
-        .of(s, terminalLive: live, terminalExited: exited, queued: queued, asleep: asleep)
+    private func pane(_ s: Session, live: Bool = false, exited: Bool = false, failed: Bool = false, queued: Bool = false) -> DirectPaneState {
+        .of(s, terminalLive: live, terminalExited: exited, terminalFailed: failed, queued: queued)
     }
 
     @Test func aRunningTerminalIsShown() { #expect(pane(session(terminal: .live), live: true) == .terminal) }
@@ -108,16 +100,33 @@ struct DirectPaneStateTests {
         #expect(pane(session(.waitingOnMe, reason: .interrupted)) == .interrupted)
         #expect(pane(session(.waitingOnMe, reason: .interrupted), exited: true) == .interrupted)
     }
-    @Test func waitingAsleepAndStarting() {
+    @Test func waitingAndStarting() {
         #expect(pane(session(terminal: .wanted), queued: true) == .waiting)
-        #expect(pane(session(terminal: .wanted), asleep: true) == .asleep)
         #expect(pane(session(terminal: .wanted)) == .starting)
         #expect(pane(session(.preparing)) == .starting)
         #expect(pane(session(.done)) == .idle)
     }
+    @Test func anAgentUnusedForThreeDaysShowsStart() {
+        func old(_ state: SessionState = .waitingOnMe, hours: Double, terminal: TerminalStatus = .none, reason: WaitingReason? = nil) -> Session {
+            session(state, terminal: terminal, reason: reason).with {
+                $0.createdAt = Date().addingTimeInterval(-9 * 86_400); $0.lastEventAt = Date().addingTimeInterval(-hours * 3600)
+            }
+        }
+        for state in [SessionState.waitingOnMe, .running, .planning] { #expect(pane(old(state, hours: 73)) == .asleep) }
+        #expect(pane(old(hours: 73), exited: true) == .asleep, "nothing else would offer to start it again")
+        #expect(pane(old(.running, hours: 71)) != .asleep)
+        #expect(pane(session()) != .asleep, "made today and never used")
+        // Whatever Core already does with it goes first.
+        #expect(pane(old(hours: 73, terminal: .live), live: true) == .terminal)
+        #expect(pane(old(hours: 73, terminal: .wanted)) == .starting)
+        #expect(pane(old(hours: 73, terminal: .elsewhere)) == .elsewhere)
+        #expect(pane(old(hours: 73, reason: .interrupted)) == .interrupted)
+        #expect(pane(old(.done, hours: 73)) == .idle)
+        #expect(pane(old(hours: 73), failed: true) == .terminal, "the terminal says why it could not be opened")
+    }
     @Test func anEndedTerminalKeepsShowingItsLastOutput() { #expect(pane(session(.done), exited: true) == .terminal) }
     @Test func aCoreWithoutDirectTerminalsGetsAClearMessageInsteadOfASecondWay() {
-        #expect(DirectPaneState.of(session(.running, terminal: .live), terminalLive: false, terminalExited: false, queued: false, asleep: false, coreOffers: false) == .coreTooOld)
+        #expect(DirectPaneState.of(session(.running, terminal: .live), terminalLive: false, terminalExited: false, queued: false, coreOffers: false) == .coreTooOld)
         #expect(DirectWording.coreTooOld.contains("too old"))
     }
     @Test func theWordsAreTheSharedOnes() {

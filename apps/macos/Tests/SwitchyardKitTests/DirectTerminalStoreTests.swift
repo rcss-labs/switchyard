@@ -83,6 +83,7 @@ import FakeCoreKit
         #expect(store.queuedTerminals.count == 1)
     }
 
+    /// Core does not offer an agent that nobody used for three days, so Start works without an offer.
     @Test func anAgentUnusedForDaysWaitsUntilStartIsPressed() async throws {
         let core = try server(capable: true); defer { core.stop() }
         let store = makeStore(server: core)
@@ -90,17 +91,29 @@ import FakeCoreKit
         store.startTerminal = { started.append($0) }
         store.start(); defer { store.stop() }
         #expect(await waitUntil { store.hasLoaded && store.directTerminal })
-        var old = try #require(store.session("s3"))
-        old.lastEventAt = Date().addingTimeInterval(-4 * 86_400)
-        store.apply(.sessionChanged(old))
-        store.apply(.terminalWanted(sessionId: "s3"))
-        #expect(started.isEmpty)
-        #expect(store.asleepTerminals == ["s3"])
         store.open(agent: "s3")
+        #expect(await waitUntil { core.receivedMethods.filter { $0 == "terminals.register" }.count >= 2 })
         #expect(started.isEmpty, "selecting it does not start it")
         store.wakeTerminal("s3")
         #expect(started == ["s3"])
-        #expect(store.asleepTerminals.isEmpty)
+        store.apply(.terminalWanted(sessionId: "s3"))
+        #expect(started == ["s3"], "an offer that comes now is for the terminal that is there")
+    }
+
+    /// Core alone decides which agents come back: what it offers is started.
+    @Test func whatCoreOffersIsStartedHoweverOldItIs() async throws {
+        let core = try server(capable: true); defer { core.stop() }
+        let store = makeStore(server: core)
+        var started: [String] = []
+        store.startTerminal = { started.append($0) }
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && store.directTerminal })
+        var old = try #require(store.session("s3"))
+        old.createdAt = Date().addingTimeInterval(-9 * 86_400)
+        old.lastEventAt = Date().addingTimeInterval(-4 * 86_400)
+        store.apply(.sessionChanged(old))
+        store.apply(.terminalWanted(sessionId: "s3"))   // "Continue", for example
+        #expect(started == ["s3"])
     }
 
     @Test func quittingNamesTheWorkingAgentsOnlyAndStopsThemAfterwards() async throws {

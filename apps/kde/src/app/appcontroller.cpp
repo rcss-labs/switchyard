@@ -632,7 +632,7 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["terminal"] = toWire(s.terminal);
     m["interruptedWhileWorking"] = s.interruption && s.interruption->wasWorking;
     m["lastMessage"] = s.lastMessage;
-    m["quietDays"] = s.lastEventAt.isValid() ? static_cast<int>(s.lastEventAt.daysTo(QDateTime::currentDateTimeUtc())) : 0;
+    m["unusedForDays"] = unusedForDays(s, QDateTime::currentDateTimeUtc());
     m["prUrl"] = s.prUrl;
     m["prLinkAllowed"] = !linkToOpen(s.prUrl, jiraBase()).isEmpty();
     const auto folder = folderActionFor(s);

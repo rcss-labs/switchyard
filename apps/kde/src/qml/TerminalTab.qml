@@ -101,7 +101,7 @@ Item {
             wrapMode: Text.Wrap
             visible: terminals.mode === "idle" && terminals.error === ""
             color: "white"
-            text: tab.agent.quietDays >= 3 ? "Not used for " + tab.agent.quietDays + " days." : "This agent is not running in a terminal right now."
+            text: tab.agent.waitingReason === "interrupted" ? "Press Continue above to let it go on." : tab.agent.unusedForDays ? "Not used for 3 days." : "This agent is not running in a terminal right now."
         }
         QQC2.Label {
             objectName: "terminalElsewhere"
@@ -117,7 +117,7 @@ Item {
         QQC2.Button {
             objectName: "startButton"
             Layout.alignment: Qt.AlignHCenter
-            visible: terminals.mode === "idle" && terminals.error === ""
+            visible: terminals.mode === "idle" && terminals.error === "" && tab.agent.waitingReason !== "interrupted"
             text: "Start"
             icon.name: "media-playback-start"
             onClicked: terminals.reattach()

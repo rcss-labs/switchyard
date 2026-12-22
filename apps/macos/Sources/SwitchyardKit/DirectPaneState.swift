@@ -19,16 +19,23 @@ public enum DirectPaneState: Equatable, Sendable {
     /// Core is older than this app: it still runs agents some other way, which this app no longer does.
     case coreTooOld
 
-    public static func of(_ session: Session, terminalLive: Bool, terminalExited: Bool, queued: Bool, asleep: Bool, coreOffers: Bool = true) -> DirectPaneState {
+    public static func of(_ session: Session, terminalLive: Bool, terminalExited: Bool, terminalFailed: Bool = false, queued: Bool, now: Date = Date(), coreOffers: Bool = true) -> DirectPaneState {
         if !coreOffers { return .coreTooOld }
         if terminalLive { return .terminal }
         if session.waitingReason == .interrupted { return .interrupted }
-        if asleep { return .asleep }
         if session.terminal == .elsewhere || session.terminal == .live { return .elsewhere }
+        if terminalFailed { return .terminal } // it says why it could not be opened
+        if session.terminal == .none && isAsleep(session, now: now) { return .asleep }
         if terminalExited { return .terminal }
         if queued { return .waiting }
         if session.terminal == .wanted || [.preparing, .running, .planning].contains(session.state) { return .starting }
         return .idle
+    }
+
+    /// Core does not bring back an agent that nobody used for three days; its terminal starts with Start.
+    static func isAsleep(_ session: Session, now: Date) -> Bool {
+        guard [.planning, .running, .waitingOnMe].contains(session.state) else { return false }
+        return now.timeIntervalSince(max(session.lastEventAt ?? session.createdAt, session.createdAt)) > 3 * 86_400
     }
 }
 

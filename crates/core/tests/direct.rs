@@ -1200,7 +1200,7 @@ async fn a_closed_terminal_is_not_opened_again_in_the_same_app_but_in_another() 
 }
 
 #[tokio::test]
-async fn an_agent_nobody_used_for_days_sleeps_until_it_is_opened() {
+async fn an_agent_nobody_used_for_days_sleeps_until_start_is_pressed() {
     let mut rig = rig().await;
     let s = rig.scratch(json!({"first_prompt": "x"})).await;
     let id = id_of(&s);
@@ -1221,8 +1221,17 @@ async fn an_agent_nobody_used_for_days_sleeps_until_it_is_opened() {
     let app = rig.app("app", None).await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(app.wanted().is_empty(), "asleep");
+    // Selecting it shows its page, with Start.
     app.show(&id);
-    app.hosts(&id).await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(app.wanted().is_empty(), "looking at it does not start it");
+    assert!(rig.session(&id).await.get("terminal").is_none());
+    // Start: the app opens a terminal for it, unasked.
+    let started = Yard::claim(&rig.cfg, &id, json!({"client_id": "app"}))
+        .await
+        .unwrap();
+    assert!(started.launch().argv.contains(&"--resume".to_string()));
+    rig.wait_terminal(&id, "live").await;
 }
 
 #[tokio::test]
