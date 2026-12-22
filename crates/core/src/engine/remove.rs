@@ -60,18 +60,17 @@ impl Engine {
         let session = read()?;
         not_over(session.state)?;
         let ws = self.workspace(&session.host).map_err(|e| e.message)?;
-        if self.direct() {
-            if self.run_may_remain(id).unwrap_or(false) {
-                return Err("its agent process is still running; nothing was stopped".into());
-            }
-            if !self.host_connected(&session.host) {
-                return Err(format!(
-                    "it could not be checked whether its agent still runs: {} is not connected",
-                    session.host
-                ));
-            }
-        } else {
-            self.nothing_in_tmux(&session, &ws).await?;
+        let may_run = self
+            .run_may_remain(id)
+            .unwrap_or_else(|| self.old_agent_remains(&session).is_some());
+        if may_run {
+            return Err("its agent process is still running; nothing was stopped".into());
+        }
+        if !self.host_connected(&session.host) {
+            return Err(format!(
+                "it could not be checked whether its agent still runs: {} is not connected",
+                session.host
+            ));
         }
 
         // The last of its usage is recorded before the logs Core reads it from are deleted.
@@ -108,28 +107,6 @@ impl Engine {
         Ok(())
     }
 
-    async fn nothing_in_tmux(&self, session: &Session, ws: &Workspace) -> Result<(), String> {
-        match ws.tmux_status(&session.tmux_target).await {
-            Ok(Some(pane)) if !pane.dead => {
-                return Err("its agent process is still running; nothing was stopped".into());
-            }
-            // A finished process waiting to be collected: only its leftover window goes.
-            Ok(Some(_)) => {
-                let _ = ws.tmux_kill(&session.tmux_target).await;
-            }
-            Ok(None) => {}
-            // "No tmux server" is not an error (it answers None above). Any other failure means we cannot
-            // tell whether the agent still runs, and a running agent is never dropped from the list.
-            Err(e) => {
-                return Err(format!(
-                    "it could not be checked whether its agent still runs: {}",
-                    e.0
-                ));
-            }
-        }
-        Ok(())
-    }
-
     /// The item the session was working on can be sent again.
     fn free_inbox_item(&self, session: &Session) -> bool {
         let Some(item_id) = &session.source_item_id else {
@@ -148,18 +125,11 @@ impl Engine {
     async fn forget_session(&self, session: &Session, ws: &Workspace) {
         let id = session.id.as_str();
         self.close_session_socket(session);
-        self.scrollback_saved.lock().unwrap().remove(id);
         self.last_events.lock().unwrap().remove(id);
-        self.screen_text.lock().unwrap().remove(id);
         self.resume_log.lock().unwrap().remove(id);
         self.resume_notes.lock().unwrap().remove(id);
         self.refusing.lock().unwrap().remove(id);
-        for set in [
-            &self.keeping_once,
-            &self.closing,
-            &self.watching,
-            &self.replacing,
-        ] {
+        for set in [&self.keeping_once, &self.watching] {
             set.lock().unwrap().remove(id);
         }
         self.armed.lock().unwrap().retain(|a| a.session_id != id);

@@ -438,33 +438,6 @@ fn creds_git_relays_input_and_prints_core_output() {
     );
 }
 
-#[test]
-fn attach_execs_the_argv_from_core() {
-    let core = fake_core(|_| Reply::Result(json!({"argv": ["/bin/echo", "attached", "a b"]})));
-    let out = yard(&core.socket, &["attach", "sy-1"], "", &[]);
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "attached a b\n");
-    let requests = core.requests.lock().unwrap();
-    assert_eq!(
-        requests[0]["method"], "system.ping",
-        "asks what Core offers first"
-    );
-    assert_eq!(requests[1]["params"], json!({"id": "sy-1"}));
-}
-
-#[test]
-fn attach_refuses_an_invalid_command() {
-    for reply in [
-        json!({"argv": []}),
-        json!({"argv": [""]}),
-        json!({"argv": ["x", 5]}),
-        json!({}),
-    ] {
-        let core = fake_core(move |_| Reply::Result(reply.clone()));
-        let out = yard(&core.socket, &["attach", "s"], "", &[]);
-        assert_eq!(out.status.code(), Some(1));
-    }
-}
-
 fn session_json() -> Value {
     json!({
         "id": "sy-1", "name": "fix thing", "agent": "claude", "host": "local", "workspace_kind": "scratch",

@@ -1,5 +1,5 @@
-//! Workspaces for agents: git worktrees, scratch folders, tmux sessions, agent
-//! launch commands, state inference and rule-file discovery.
+//! Workspaces for agents: git worktrees, scratch folders, agent
+//! launch commands and rule-file discovery.
 //!
 //! Everything here is synchronous and runs subprocesses with argv only (never a
 //! shell string). Async callers should wrap calls in `spawn_blocking`.
@@ -11,8 +11,6 @@ pub mod refs;
 pub mod rules;
 pub mod safegit;
 pub mod safeio;
-pub mod state;
-pub mod tmux;
 pub mod view;
 
 #[cfg(test)]

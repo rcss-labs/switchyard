@@ -278,9 +278,79 @@ fn check_scope(scope: &Path) -> Result<PathBuf, SweepError> {
     }
 }
 
+/// The caller and everything above it, with the processes that are nobody's to end.
+pub(crate) fn own_ancestry() -> HashSet<u32> {
+    let mut at = std::process::id();
+    let mut line = HashSet::from([0, 1, at]);
+    while let Some(i) = sys::identity(at) {
+        if !line.insert(i.ppid) {
+            break;
+        }
+        at = i.ppid;
+    }
+    line
+}
+
+/// `(pid, parent)` of every process that can be looked up.
+pub(crate) fn parents() -> Vec<(u32, u32)> {
+    sys::list_pids()
+        .into_iter()
+        .filter_map(|p| sys::identity(p).map(|i| (p, i.ppid)))
+        .collect()
+}
+
+/// Was the process started with an agent socket at or below `root` (resolved)?
+pub(crate) fn uses_socket(pid: u32, root: &Path) -> bool {
+    sys::environment(pid).is_some_and(|env| socket_is_below(&env, root))
+}
+
+/// Is there a process of this session with that very agent socket (resolved)?
+pub(crate) fn marked(session_id: &str, socket: &Path) -> bool {
+    is_valid_session_id(session_id) && !scan(&|s| s == session_id, Some(socket)).is_empty()
+}
+
+/// One process of this user, signalled only while it is the one that was opened. Whose it is, the
+/// caller has to know.
+pub(crate) struct Handle {
+    pub pid: u32,
+    start: u64,
+    #[cfg(target_os = "linux")]
+    pidfd: Option<std::os::fd::OwnedFd>,
+}
+
+impl Handle {
+    pub fn open(pid: u32) -> Option<Self> {
+        #[cfg(target_os = "linux")]
+        let pidfd = sys::pidfd_open(pid);
+        let now = sys::identity(pid).filter(|i| i.ours && pid > 1)?;
+        Some(Self {
+            pid,
+            start: now.start,
+            #[cfg(target_os = "linux")]
+            pidfd,
+        })
+    }
+
+    pub fn is_there(&self) -> bool {
+        same_process(sys::identity(self.pid).as_ref(), self.start)
+    }
+
+    pub fn signal(&self, sig: i32) -> bool {
+        if !self.is_there() {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(fd) = &self.pidfd {
+            return sys::pidfd_signal(fd, sig);
+        }
+        // SAFETY: plain kill(2) on a pid whose identity was checked just above.
+        unsafe { libc::kill(self.pid as i32, sig) == 0 }
+    }
+}
+
 /// The path with every link resolved. A socket file may be gone already, so when the path itself
 /// does not resolve its parent directory is resolved and the name put back.
-fn resolve(path: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve(path: &Path) -> Option<PathBuf> {
     if let Ok(resolved) = std::fs::canonicalize(path) {
         return Some(resolved);
     }

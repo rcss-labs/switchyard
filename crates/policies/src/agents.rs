@@ -171,7 +171,7 @@ impl SandboxPaths {
             tmux_dirs,
             extra_dirs: Vec::new(),
             protected_links: Vec::new(),
-            direct_state: false,
+            direct_state: true,
             runner_dirs,
         }
     }

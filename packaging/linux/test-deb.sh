@@ -20,7 +20,7 @@ name="$(dpkg-deb --field "$package" Package)"
 apt-get update -q
 apt-get install -y -q --no-install-recommends systemd "$package"
 
-for program in switchyard switchyard-core yard tmux; do
+for program in switchyard switchyard-core yard; do
     command -v "$program"
     if ldd "$(command -v "$program")" | grep "not found"; then
         echo "test-deb.sh: $program has missing libraries" >&2

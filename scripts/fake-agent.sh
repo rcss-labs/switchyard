@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # A stand-in for `claude` used by scripts/e2e.sh. It takes the same arguments Core passes to
 # Claude (--settings <file>, -- <prompt>), asks the real `yard hook check` about every command
-# it is told to run, and shows a Claude-style permission dialog when the answer is "ask".
+# it is told to run. When the answer is "ask" it runs `yard hook permission`, which waits for the
+# owner's answer, as Claude does while its own dialog is open.
 #
-# Input lines (typed into its tmux pane):
+# Input lines (typed into its terminal):
 #   run <command>   gate <command> through the PreToolUse hook, then "run" it
 #   work            report a turn that has started (UserPromptSubmit), so the agent shows as working
 #   probe           try main-only methods through $SWITCHYARD_SOCKET; prints the outcome
@@ -41,37 +42,20 @@ h = json.load(open(sys.argv[1]))["hooks"]["Stop"][0]["hooks"][0]
 print(shlex.join([h["command"]] + h.get("args", [])))
 ' "$settings")"
 
+permission_command="$(python3 -c '
+import json, sys
+import shlex
+h = json.load(open(sys.argv[1]))["hooks"]["PermissionRequest"][0]["hooks"][0]
+print(shlex.join([h["command"]] + h.get("args", [])))
+' "$settings")"
+
 # Like Claude, leave a transcript once there is a conversation.
 if [[ -n "$conv" ]]; then
   mkdir -p "$HOME/.claude/projects/fake" && echo '{}' > "$HOME/.claude/projects/fake/$conv.jsonl"
 fi
-# Claude's trust dialog: no numbers, "No, exit" preselected, arrows move, Enter confirms.
-trust_dialog() {
-  local on=no key rest
-  while true; do
-    printf '\033[H\033[2J Trust this folder?\n\n %s\n\n Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions\n\n' "$PWD"
-    if [[ $on == no ]]; then printf ' ❯ No, exit\n   Yes, I trust this folder\n'; else printf '   No, exit\n ❯ Yes, I trust this folder\n'; fi
-    printf '\n enter to confirm · esc to cancel\n'
-    IFS= read -rs -n1 key
-    if [[ $key == $'\033' ]]; then
-      IFS= read -rs -n2 rest
-      if [[ $on == no ]]; then on=yes; else on=no; fi
-    elif [[ -z $key ]]; then
-      TRUST_ANSWER=$on
-      return
-    fi
-  done
-}
-# Like the real thing, a folder it has not met gets the trust dialog first (No preselected).
-if [[ ! -f .switchyard/trusted ]]; then
-  mkdir -p .switchyard
-  trust_dialog
-  [[ "$TRUST_ANSWER" == yes ]] || exit 1
-  touch .switchyard/trusted
-fi
 echo "fake agent ready${resumed:+ (resumed $conv)}"
-printf '❯ \0337\033[2mrun the curl again\033[0m\0338\n'
 
+[[ -n "$prompt" ]] && echo "prompt: $prompt"
 if [[ "$prompt" == *"Plan first"* ]]; then
   payload="$(python3 -c 'import json; print(json.dumps({"hook_event_name": "Stop", "last_assistant_message": "# Plan\n1. do the thing"}))')"
   printf '%s' "$payload" | bash -c "$event_command"
@@ -81,9 +65,9 @@ fi
 pretool_json() {
   python3 -c '
 import json, sys
-print(json.dumps({"session_id": "agent-own-id", "hook_event_name": "PreToolUse", "cwd": ".",
+print(json.dumps({"session_id": "agent-own-id", "hook_event_name": sys.argv[2], "cwd": ".",
                   "tool_name": "Bash", "tool_input": {"command": sys.argv[1]}}))
-' "$1"
+' "$1" "${2:-PreToolUse}"
 }
 
 while IFS= read -r line; do
@@ -94,11 +78,11 @@ while IFS= read -r line; do
 import json, sys
 print(json.load(sys.stdin)["hookSpecificOutput"]["permissionDecision"])')"
       if [[ "$decision" == "ask" ]]; then
-        rule() { printf '%*s\n' 120 '' | tr ' ' "$1"; }
-        printf '\n%s\n Bash command\n Run it\n\n%s\n %s\n%s\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel\n%s %s ─\n' "$(rule ─)" "$(rule ╌)" "$command" "$(rule ╌)" "$(rule ─)" "$name"
-        IFS= read -r -n1 key
-        if [[ "$key" == "1" ]]; then decision=allow; else decision=deny; fi
-        echo "key: $key"
+        echo "asking: $command"
+        decision="$(pretool_json "$command" PermissionRequest | bash -c "$permission_command" | python3 -c '
+import json, sys
+text = sys.stdin.read().strip()
+print(json.loads(text)["hookSpecificOutput"]["decision"]["behavior"] if text else "unanswered")')"
       fi
       echo "decision: $decision for: $command"
       if [[ "$decision" == "allow" ]]; then

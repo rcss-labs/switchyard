@@ -165,13 +165,17 @@ and the configuration themselves.
   `permissions.deny` patterns ignore letter case: checked live with 2.1.353, where `Read(**/.env)`
   also refused `.ENV`.
 
-## Secret tools, sockets and tmux (configured)
+## Secret tools, sockets and terminals (configured)
 
 - `denyRead` / Codex `deny`: `security`, `pbpaste`, `op`, `pass`, `bw` and friends (macOS), and
   `secret-tool`, `kwallet-query`, `xclip`, `wl-paste` and friends (Linux); the session bus,
   keyring, gnupg and ssh-agent sockets under the real `XDG_RUNTIME_DIR`; `SSH_AUTH_SOCK`;
-  `/Library/Keychains`; the tmux socket directories (`/tmp/tmux-UID`, `/private/tmp/tmux-UID`,
-  `$TMUX_TMPDIR/tmux-UID`).
+  `/Library/Keychains`; the owner's tmux socket directories (`/tmp/tmux-UID`,
+  `/private/tmp/tmux-UID`, `$TMUX_TMPDIR/tmux-UID`): whoever reaches such a socket can type into a
+  shell outside the sandbox. Switchyard itself does not use tmux.
+- Terminals: what an agent prints reaches the terminal that shows it, outside the sandbox. KDE's
+  Konsole part lets printed text replace the clipboard, as Konsole itself does; Switchyard does not
+  change that.
 
 ## What has been observed, and what is only configured
 

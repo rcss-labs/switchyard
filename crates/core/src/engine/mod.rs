@@ -14,6 +14,7 @@ mod inbox;
 mod machine;
 mod monitor;
 mod nethosts;
+mod oldtmux;
 mod procs;
 mod programs;
 mod remove;
@@ -44,7 +45,6 @@ use switchyard_proto::{error_code, Event, PolicyProfile, RpcError, Session, Sett
 use switchyard_runner::ops::{Backend, LocalBackend, RemoteBackend, Workspace};
 use switchyard_secrets::Broker;
 use switchyard_store::{Store, StoreError};
-use switchyard_workspace::tmux::Tmux;
 use tokio::sync::watch;
 
 pub type ApiResult = Result<Value, RpcError>;
@@ -89,7 +89,7 @@ fn is_over(state: SessionState) -> bool {
 
 /// An approved-once call waiting for its single retry.
 pub(crate) struct Armed {
-    /// The whole call; `None` for an agent in tmux, where only the parts below are compared.
+    /// The whole call; `None` when it is not known any more (Core was restarted since).
     pub call: Option<asked::ToolCall>,
     pub session_id: String,
     pub capability: switchyard_proto::Capability,
@@ -111,9 +111,6 @@ pub struct Engine {
     pub(crate) last_events: Mutex<HashMap<String, String>>,
     /// Which directly run agents have said their first hook event since their run started.
     pub(crate) direct_watch: Mutex<hooks::DirectWatch>,
-    /// What the agent's own prompt shows for a pending approval (the raw command, path or URL),
-    /// which differs from the classifier's `detail`. Lost on restart; the detail is the fallback.
-    pub(crate) screen_text: Mutex<HashMap<String, String>>,
     pub(crate) armed: Mutex<Vec<Armed>>,
     /// Sessions being resumed right now, and recent resume times (to stop a crash loop).
     pub(crate) resuming: Mutex<std::collections::HashSet<String>>,
@@ -121,14 +118,11 @@ pub struct Engine {
     pub(crate) starting: Mutex<Vec<String>>,
     /// Held while the layout of a repository is made or given back.
     pub(crate) git_layout: Mutex<()>,
-    /// Sessions whose spent once-hosts are being closed right now.
-    pub(crate) closing: Mutex<std::collections::HashSet<String>>,
+    /// What became of the tmux server of an earlier version when Core started.
+    old_tmux: Mutex<switchyard_proto::oldtmux::OldServer>,
     /// Sessions that restart on purpose with their once-hosts (an approval or the closing of a
     /// spent host): any other resume drops them.
     pub(crate) keeping_once: Mutex<std::collections::HashSet<String>>,
-    /// Sessions whose agent is being replaced to close a spent once-host: a prompt that arrives
-    /// now went to the old agent.
-    pub(crate) replacing: Mutex<std::collections::HashSet<String>>,
     /// Sessions with a watcher that closes their once-hosts when the approved call expires.
     pub(crate) watching: Mutex<std::collections::HashSet<String>>,
     /// Hosts a session may not call because a spent once-host is being closed before its turn.
@@ -143,7 +137,6 @@ pub struct Engine {
     host_clis: Mutex<HashMap<String, Vec<switchyard_proto::CliCheck>>>,
     pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
     pub(crate) resume_notes: Mutex<HashMap<String, String>>,
-    pub(crate) scrollback_saved: Mutex<HashMap<String, std::time::Instant>>,
     pub(crate) dispatcher: OnceLock<Arc<crate::dispatch::Dispatcher>>,
     /// Per-session agent sockets of local sessions.
     pub(crate) agent_sockets: Mutex<HashMap<String, crate::server::AgentSocket>>,
@@ -189,9 +182,8 @@ impl Engine {
             resuming: Mutex::new(Default::default()),
             starting: Mutex::default(),
             git_layout: Mutex::default(),
-            closing: Mutex::new(Default::default()),
+            old_tmux: Mutex::new(switchyard_proto::oldtmux::OldServer::None),
             keeping_once: Mutex::new(Default::default()),
-            replacing: Mutex::new(Default::default()),
             watching: Mutex::new(Default::default()),
             refusing: Mutex::new(Default::default()),
             runs: runs::RunTable::new(),
@@ -200,10 +192,8 @@ impl Engine {
             host_clis: Mutex::new(HashMap::new()),
             resume_log: Mutex::new(HashMap::new()),
             resume_notes: Mutex::new(HashMap::new()),
-            scrollback_saved: Mutex::new(HashMap::new()),
             dispatcher: OnceLock::new(),
             agent_sockets: Mutex::new(HashMap::new()),
-            screen_text: Mutex::new(HashMap::new()),
             session_lock: Mutex::new(()),
             stop: watch::channel(false).0,
             usage_ingest: usage::IngestState::default(),
@@ -227,17 +217,22 @@ impl Engine {
         let short: String = session_id
             .chars()
             .filter(|c| c.is_ascii_alphanumeric())
-            .take(if self.direct() { 10 } else { 16 })
+            .take(10)
             .collect();
-        if self.direct() {
-            // A process that has this path in its environment belongs to this Core, not to
-            // another one of the same user that knows the same session (from a copied data
-            // folder). In tmux the name stays: running agents keep it over an update.
-            return self
-                .cfg
-                .agent_socket_dir
-                .join(format!("{short}{}.sock", self.folder_tag));
-        }
+        // A process that has this path in its environment belongs to this Core, not to another
+        // one of the same user that knows the same session (from a copied data folder).
+        self.cfg
+            .agent_socket_dir
+            .join(format!("{short}{}.sock", self.folder_tag))
+    }
+
+    /// The name that agents in tmux had, which only depends on the session.
+    pub(crate) fn old_agent_socket_path(&self, session_id: &str) -> PathBuf {
+        let short: String = session_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(16)
+            .collect();
         self.cfg.agent_socket_dir.join(format!("{short}.sock"))
     }
 
@@ -299,13 +294,12 @@ impl Engine {
                 }
             }
         }
+        self.end_old_tmux().await;
         self.recover().await;
         self.release_left_git().await;
         self.recovered.send_replace(true);
         let mut tasks = self.tasks.lock().unwrap();
-        if self.direct() {
-            tasks.push(tokio::spawn(runs::runs_loop(self.clone())));
-        }
+        tasks.push(tokio::spawn(runs::runs_loop(self.clone())));
         tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
         tasks.push(tokio::spawn(usage::usage_loop(self.clone())));
         tasks.push(tokio::spawn(machine::machine_loop(self.clone())));
@@ -397,32 +391,10 @@ impl Engine {
         Ok(())
     }
 
-    /// The private tmux server: its socket lives in a 0700 directory of Core's own.
-    pub(crate) fn local_tmux(&self, binary: &std::path::Path) -> Result<Tmux, RpcError> {
-        use std::os::unix::fs::DirBuilderExt;
-        if let Some(dir) = self.cfg.tmux_socket.parent() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)
-                .map_err(internal)?;
-        }
-        Ok(Tmux::new(self.cfg.tmux_server.clone())
-            .with_binary(binary.to_string_lossy())
-            .with_socket(self.cfg.tmux_socket.clone()))
-    }
-
     /// Workspace operations for the host a session runs on.
     pub(crate) fn workspace(&self, host: &str) -> Result<Workspace, RpcError> {
         if host == switchyard_proto::LOCAL_HOST {
-            let tmux_binary = match self.cfg.tmux_binary.clone() {
-                Some(binary) => binary,
-                // never run: nothing asks for tmux then
-                None if self.direct() => PathBuf::from("/nonexistent/tmux"),
-                None => return Err(internal("tmux was not found beside Core or on PATH")),
-            };
-            let tmux = self.local_tmux(&tmux_binary)?;
-            let backend = LocalBackend::new(tmux, self.cfg.home.clone())
+            let backend = LocalBackend::new(self.cfg.home.clone())
                 .with_programs(self.cfg.programs.clone())
                 .with_agent_socket(self.cfg.socket_path.clone())
                 .with_yard(self.cfg.yard_binary.clone());
@@ -449,23 +421,15 @@ impl Engine {
 #[async_trait]
 impl Api for Engine {
     fn capabilities(&self) -> Vec<String> {
-        self.direct()
-            .then(|| switchyard_proto::CAPABILITY_DIRECT_TERMINAL.to_string())
-            .into_iter()
-            .collect()
+        vec![switchyard_proto::CAPABILITY_DIRECT_TERMINAL.to_string()]
     }
 
     async fn connection_call(&self, conn: &crate::dispatch::Conn, call: Call) -> ApiResult {
-        if !self.direct() {
-            return Err(unknown_method(&call));
-        }
         self.runs_call(conn, call).await
     }
 
     fn disconnected(&self, conn: &crate::dispatch::Conn, core_is_stopping: bool) {
-        if self.direct() {
-            self.connection_ended(conn, core_is_stopping);
-        }
+        self.connection_ended(conn, core_is_stopping);
     }
 
     async fn call(&self, scope: &Scope, call: Call) -> ApiResult {
@@ -479,32 +443,27 @@ impl Api for Engine {
             Call::SessionsRequestPlanChanges(p) => {
                 self.sessions_request_plan_changes(&p.id, &p.note).await
             }
-            Call::SessionsContinue(p) if self.direct() => self.sessions_continue(&p.id).await,
+            Call::SessionsContinue(p) => self.sessions_continue(&p.id).await,
             // From a Runner's link: the dispatcher checked that the session is on that host.
-            Call::RunsExited(p) if self.direct() => {
+            Call::RunsExited(p) => {
                 self.wait_recovered().await;
                 self.runs_exited(p)
             }
-            Call::RunsStarted(p) if self.direct() => match scope {
+            Call::RunsStarted(p) => match scope {
                 Scope::Host(host) => {
                     self.wait_recovered().await;
                     self.runs_started(None, p, Some(host.as_str())).await
                 }
                 _ => Err(invalid("this call needs a connection")),
             },
-            Call::RunsAdopt(p) if self.direct() => {
+            Call::RunsAdopt(p) => {
                 self.wait_recovered().await;
                 self.runs_adopt_on_host(p)
             }
-            Call::HostsCheck(p) if self.direct() => self.hosts_check(&p.name).await,
-            Call::SessionsContinue(_)
-            | Call::RunsClaim(_)
-            | Call::RunsStarted(_)
-            | Call::RunsExited(_)
-            | Call::RunsAdopt(_)
-            | Call::HostsCheck(_)
-            | Call::RunsStopAll(_)
-            | Call::TerminalsRegister(_) => Err(unknown_method(&call)),
+            Call::HostsCheck(p) => self.hosts_check(&p.name).await,
+            Call::RunsClaim(_) | Call::RunsStopAll(_) | Call::TerminalsRegister(_) => {
+                Err(unknown_method(&call))
+            }
             Call::SessionsRetry(p) => self.sessions_retry(p).await,
             Call::PoliciesKnownGaps(p) => {
                 let platform = match p.host.as_deref() {

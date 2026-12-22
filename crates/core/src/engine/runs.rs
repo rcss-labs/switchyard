@@ -6,9 +6,6 @@
 //! has to survive a Core restart (which run holds a session, whether a turn is open, a prompt
 //! that has not reached the CLI yet) is kept in one small file per session, without the
 //! environment of the launch.
-//!
-//! Everything here answers "not running", and the methods are unknown to clients, while the
-//! switch (`CoreConfig::direct_terminal`) is off.
 
 use super::procs::{self, ProcId};
 use super::sessions::{LaunchOptions, ResumeFailure};
@@ -57,7 +54,6 @@ pub(crate) enum StopCause {
 
 /// What Core knows about a session's CLI process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // read by the state table (task T4)
 pub(crate) enum RunLiveness {
     /// Nothing runs and nothing is offered.
     None,
@@ -161,6 +157,9 @@ struct Slot {
     /// The client whose terminal was closed under the agent; it is not asked to open it again.
     closed_by: Option<u64>,
     next_try: Option<Instant>,
+    /// Its agent may still run in the terminal an earlier version gave it: it is started again
+    /// only when the owner says so.
+    held: Option<String>,
 }
 
 impl Slot {
@@ -196,8 +195,9 @@ struct Client {
     conn: Conn,
     client_id: String,
     on_screen: Option<String>,
-    /// It is quitting: it gets no more terminals to open until it registers again.
-    quitting: bool,
+    /// It is quitting, or waits for an update: it gets no more terminals to open until it
+    /// registers again, or until the update did not happen.
+    quitting: Option<StopReason>,
 }
 
 #[derive(Default)]
@@ -214,7 +214,7 @@ impl Inner {
     }
 
     fn usable(&self, c: &Client, id: &str) -> bool {
-        !c.quitting
+        c.quitting.is_none()
             && !c.conn.is_gone()
             && self.slots.get(id).and_then(|s| s.closed_by) != Some(c.conn.id)
     }
@@ -249,7 +249,7 @@ fn turn_after(event: &str) -> Option<bool> {
     }
 }
 
-fn is_live(state: SessionState) -> bool {
+pub(super) fn is_live(state: SessionState) -> bool {
     matches!(
         state,
         SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
@@ -277,11 +277,6 @@ fn base_env(home: &std::path::Path) -> BTreeMap<String, String> {
 }
 
 impl Engine {
-    /// The switch: agents run in terminals through `yard run` instead of in tmux.
-    pub(crate) fn direct(&self) -> bool {
-        self.cfg.direct_terminal
-    }
-
     fn runs(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.runs.inner.lock().unwrap()
     }
@@ -343,9 +338,6 @@ impl Engine {
     /// Every hook call of an agent goes through here (`hook.check` as `PreToolUse`): it is how
     /// Core knows whether a turn was cut off when the run ends.
     pub(crate) fn note_hook_event(&self, id: &str, event: &str) {
-        if !self.direct() {
-            return;
-        }
         let mut save = None;
         {
             let mut inner = self.runs();
@@ -474,7 +466,7 @@ impl Engine {
 
     // ---- offering ----
 
-    /// The last step of `launch_agent`: what tmux was told to start is now offered to whoever
+    /// The last step of `launch_agent`: the launch is offered to whoever
     /// hosts the session's terminal.
     pub(crate) async fn offer_launch(
         &self,
@@ -497,6 +489,11 @@ impl Engine {
             // The owner's shell may have to be asked where the program is.
             let (program, path) = tokio::task::spawn_blocking(move || {
                 let program = if name.contains('/') {
+                    if !std::path::Path::new(&name).is_file() {
+                        return Err(format!(
+                            "{name} does not exist. Correct its path, then retry."
+                        ));
+                    }
                     PathBuf::from(&name)
                 } else {
                     programs.find(&name).ok_or_else(|| {
@@ -662,7 +659,10 @@ impl Engine {
                 "nothing to start: the agent failed ({}). Retry it first",
                 s.failure_reason.as_deref().unwrap_or("no reason recorded")
             ),
-            _ => return None,
+            _ => {
+                let held = self.runs().slots.get(&s.id).and_then(|s| s.held.clone())?;
+                format!("nothing to start yet: {held}")
+            }
         }))
     }
 
@@ -1261,7 +1261,7 @@ impl Engine {
                     conn: conn.clone(),
                     client_id: p.client_id.clone(),
                     on_screen: p.on_screen,
-                    quitting: false,
+                    quitting: None,
                 });
             }
             inner
@@ -1292,7 +1292,7 @@ impl Engine {
                     || c.conn.id == conn.id
                     || (c.conn.peer_pid.is_some() && c.conn.peer_pid == conn.peer_pid)
                 {
-                    c.quitting = true;
+                    c.quitting = Some(p.reason);
                 }
             }
         }
@@ -1387,7 +1387,13 @@ impl Engine {
 
     /// This Core goes on: its agents are offered again.
     pub(crate) fn update_did_not_happen(&self) {
-        self.runs().updating = false;
+        {
+            let mut inner = self.runs();
+            inner.updating = false;
+            for c in &mut inner.clients {
+                c.quitting = c.quitting.filter(|r| *r != StopReason::Update);
+            }
+        }
         self.runs.kick();
     }
 
@@ -1398,6 +1404,15 @@ impl Engine {
             || session.waiting_reason != Some(WaitingReason::Interrupted)
         {
             return Err(conflict("the agent was not interrupted"));
+        }
+        // The owner was told what may still run, and wants it all the same.
+        let held = self.runs().slot(id).held.take();
+        if held.is_some() {
+            let _ = self.update_session(id, |s| {
+                s.tmux_target.clear();
+                s.failure_reason = None;
+                true
+            });
         }
         if !self
             .restart_run(
@@ -1604,8 +1619,8 @@ impl Engine {
     pub(crate) fn recover_run(&self, session: &Session) {
         let id = session.id.as_str();
         let record = self.load_record(id);
-        // Its agent ran in tmux under an earlier Core, which this one does not talk to.
-        let from_tmux = record.is_none() && !session.tmux_target.is_empty();
+        // An earlier version ran it in tmux, and it was ended before this (`end_old_tmux`).
+        let from_tmux = !session.tmux_target.is_empty();
         let record = record.unwrap_or_default();
         let had_run = record.run.is_some();
         {
@@ -1640,16 +1655,45 @@ impl Engine {
             self.interrupted(id, InterruptionCause::Unknown);
         } else if from_tmux {
             self.interrupted(id, InterruptionCause::Update);
-            let _ = self.update_session(id, |s| {
-                s.tmux_target.clear();
-                true
-            });
+            match self.old_agent_remains(session) {
+                Some(why) => self.hold(session, &why),
+                None => {
+                    let _ = self.update_session(id, |s| {
+                        s.tmux_target.clear();
+                        s.failure_reason = None; // of an earlier start
+                        true
+                    });
+                }
+            }
         }
         self.slot_changed(id);
-        // No run waits to be adopted, so whatever carries the session's mark is a leftover (also
-        // an agent that an earlier Core started in tmux: two would share one conversation).
+        // No run waits to be adopted, so whatever carries the session's mark is a leftover.
         let (engine, id) = (self.arc(), id.to_string());
         tokio::spawn(async move { engine.sweep_leftovers(&id, None).await });
+    }
+
+    /// Two agents in one conversation would spoil it, so nothing starts by itself.
+    fn hold(&self, session: &Session, why: &str) {
+        let why = format!(
+            "The agent may still run in the terminal that the earlier version of Switchyard gave \
+             it ({why}). End it there, then press Continue."
+        );
+        self.runs().slot(&session.id).held = Some(why.clone());
+        // The gate is partly known from the state that changes here.
+        let gated = self.plan_gated(session);
+        let _ = self.update_session(&session.id, |s| {
+            s.plan_first |= gated;
+            s.state = SessionState::WaitingOnMe;
+            s.waiting_reason = Some(WaitingReason::Interrupted);
+            s.failure_reason = Some(why.clone());
+            true
+        });
+        self.notice(
+            NoticeKind::AgentFailed,
+            session,
+            "the agent was not continued",
+            &why,
+        );
     }
 
     // ---- the loop ----
@@ -1724,6 +1768,7 @@ impl Engine {
                             && slot.offer.is_none()
                             && slot.claimer.is_none_or(|c| c.until < Instant::now())
                             && slot.waiting_conn.is_none()
+                            && slot.held.is_none()
                             && slot.next_try.is_none_or(|t| t < Instant::now());
                         if !idle {
                             return None;

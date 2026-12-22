@@ -100,7 +100,7 @@ Agents already write the code well. What is missing is the layer around them: in
 | Terminal first | The embedded terminal takes most of the window; everything else is compressed into a few rows above it | owner |
 | Real CLI in the terminal | The terminal shows Claude Code's / Codex's own interface; the app adds no input field of its own | owner |
 | Scratch agents | A blank agent can run in an empty scratch folder; it either graduates into a repo on the local machine (done by the agent) or is finished and discarded | owner |
-| Terminal substrate | tmux, one private tmux server per host | **(call)** |
+| Terminal substrate | none: the CLI runs directly in the terminal that shows it (`docs/direct-terminal.md`) | owner |
 | IPC | JSON-RPC 2.0 over a Unix socket + event stream | **(call)** |
 | Settings tiers | Admin settings (Touch ID / KWallet unlock) vs per-agent overrides | **(call)** |
 | Remote model | Same daemon runs on the remote host, local app connects over SSH | **(call)** |
@@ -115,12 +115,13 @@ flowchart LR
     CLI["yard CLI"]
     D["Switchyard Core (Rust)"]
     DB[(SQLite)]
-    TM["tmux server<br/>-L switchyard"]
+    TM["Terminals in the app<br/>yard run"]
     SB["Secrets broker"]
     GUI <-- "JSON-RPC / UDS" --> D
     CLI <-- "JSON-RPC / UDS" --> D
     D --- DB
-    D --> TM
+    GUI --> TM
+    TM <-- "launch, exit" --> D
     D --- SB
   end
   subgraph Sources
@@ -130,12 +131,14 @@ flowchart LR
     OP[1Password Agents vault]; KC[Keychain / KWallet]; SSO[AWS SSO]
   end
   subgraph Remote["Remote Debian host"]
-    RD["Switchyard Runner"]; RT["tmux"]
+    RD["Switchyard Runner"]; RT["yard run --host"]
   end
   D -- poll --> Sources
   SB --> Stores
   D <-- "SSH tunnel" --> RD
-  RD --> RT
+  TM -- "ssh -t" --> RT
+  RD <-- "launch, exit" --> RT
+  RT --> RC["claude / codex"]
   TM --> CC["claude"] & CX["codex"]
 ```
 
@@ -145,23 +148,24 @@ flowchart LR
 |---|---|
 | **Switchyard** | The desktop app. macOS: SwiftUI + AppKit where needed, menu bar extra, terminals via Ghostty's terminal library, looking like Terminal.app. Kubuntu: Qt 6, QML + Kirigami, tray via KStatusNotifierItem, terminals via the Konsole KPart (fallback: QTermWidget). A client of Switchyard Core; holds no state of its own. |
 | **Switchyard Core** (`switchyard-core`) | The Rust daemon on my machine. Runs as a launchd agent on macOS and a systemd user unit on Linux. Owns agents, tasks, worktrees and scratch folders, the secrets broker, intake pollers, notifications and the SQLite store. |
-| **Switchyard Runner** (`switchyard-runner`) | The remote execution component on a remote Debian/Ubuntu host. Runs tmux sessions, worktrees and scratch folders there and forwards credential-helper and hook calls back to Core over the SSH tunnel. Holds no secrets, no intake and no policy store **(call)**. |
+| **Switchyard Runner** (`switchyard-runner`) | The remote execution component on a remote Debian/Ubuntu host. Makes worktrees and scratch folders there, hands launches to the terminals that ssh opens, and forwards credential-helper and hook calls back to Core over the SSH tunnel. Holds no secrets, no intake and no policy store **(call)**. |
 | **Switchyard Policies** | The guardrails and permissions layer inside Core: policy profiles, capability rules (allow / ask / block), admin vs per-agent settings, approvals, and the generators that turn a policy into Claude Code permissions + hook and Codex sandbox / approval config. |
 | **`yard`** | The CLI over Core's API: `yard attach <agent>`, `yard approve`, `yard new`, `yard host add`, and the hook / credential-helper entry points that agents call. |
 
-### 4.2 Terminal model (call)
+### 4.2 Terminal model
 
-Every agent runs inside a tmux session on a private tmux server (`tmux -L switchyard`). The embedded terminal in each GUI runs `yard attach <session-id>`, which attaches to that tmux session, locally or through the SSH tunnel to a remote host. This gives:
+An agent is the CLI itself, running directly in the terminal that shows it, with nothing in between. The app opens a terminal on `yard run <session-id>`; that process asks Core for the launch (arguments, environment, folder), starts Claude Code or Codex on its own pty and reports how it ends. For a remote host the terminal runs `ssh -t`, and `yard run --host` does the same there with the Runner. The full design is in `docs/direct-terminal.md`; the methods are in `docs/api.md`, "Direct terminal". This gives:
 
-- the same mechanism on Mac, KDE and remote hosts;
-- agents that survive GUI restarts, daemon restarts and laptop disconnects;
-- the option to attach from any plain terminal (`yard attach`) or pop out to iTerm/Konsole.
+- the same mechanism on Mac, KDE, GNOME and remote hosts;
+- exactly the interface of the CLI, drawn by the CLI;
+- agents that survive a restart of Core, but not of the app: quitting stops them, and they come back with their conversation when the app opens again;
+- one place per agent: `yard attach` moves it to any plain terminal, stopping it where it was.
 
-The embedded terminal shows the agent's own terminal UI exactly as it runs: Claude Code's or Codex's own prompt box, tool-call output and permission prompts. Switchyard draws nothing inside the terminal and adds no input field of its own. A gated action can be answered in two places: in the agent's own permission prompt in the terminal, or in the app's approval banner, notification or menu bar / tray. Both go through the daemon, which records the decision.
+Switchyard draws nothing inside the terminal, types nothing into it and adds no input field of its own. A gated action can be answered in the app's approval banner, notification or menu bar / tray, and with Claude Code also in its own prompt in the terminal. Both go through Core, which records the decision.
 
-The daemon reads pane state (`tmux capture-pane`, pane activity) and the agents' own hook events to work out whether an agent is running, idle or waiting on input.
+Core knows whether an agent is running, idle or waiting for input from the agent's own hook events, never from what is on the screen.
 
-**Reopening.** Closing the app leaves every agent running. After a reboot or crash, Core resumes unfinished agents with the CLI's own resume feature (`claude --resume`, `codex resume`) in the same workspace and under the same policy. The app reopens on the agent and tab that were last open.
+**Reopening.** After a quit, a reboot or a crash, Core offers unfinished agents again with the CLI's own resume feature (`claude --resume`, `codex resume`) in the same workspace and under the same policy. The app reopens on the agent and tab that were last open.
 
 ### 4.3 IPC (call)
 
@@ -173,7 +177,7 @@ JSON-RPC 2.0 over a Unix domain socket (`$XDG_RUNTIME_DIR/switchyard.sock` / `~/
 |---|---|
 | SourceItem | source (jira/github/slack), external id, URL, title, body snapshot, status, seen/dismissed |
 | Task | id, title, source item, repo, host, created, state |
-| Session (shown as "agent") | id, name, source item (optional; none = manual), agent (claude/codex), host, workspace kind (worktree / folder / scratch), path, branch, graduated-to path, tmux target, policy profile, overrides, state, started/ended, token usage |
+| Session (shown as "agent") | id, name, source item (optional; none = manual), agent (claude/codex), host, workspace kind (worktree / folder / scratch), path, branch, graduated-to path, policy profile, overrides, state, started/ended, token usage |
 | PolicyProfile | name, capability rules (allow / ask / block), admin-locked flags, cred bindings |
 | Approval | session, capability, request detail, decision (once/this agent/always/deny), answered from (app / terminal), by, at |
 | CredentialBinding | name, kind (aws-role / 1password / keychain / kwallet / env), reference, TTL, visibility (helper-only / env-visible) |
@@ -314,7 +318,7 @@ Rule files are guidance. Enforcement comes from four layers:
 ### 9.1 Delivery
 
 - **Credential helpers (preferred).** AWS: `credential_process = yard creds aws --session <id>` in a per-agent `AWS_CONFIG_FILE`. Git: `yard creds git` as the credential helper. Each call goes to the daemon, which checks policy every time.
-- **Environment variables.** For simple API keys. Injected only into that agent's tmux environment. These are **visible to the agent** (`env`, `echo $X`), so each binding has a visibility flag; high-value keys should use a helper or a local proxy instead **(call)**.
+- **Environment variables.** For simple API keys. Injected only into that agent's environment. These are **visible to the agent** (`env`, `echo $X`), so each binding has a visibility flag; high-value keys should use a helper or a local proxy instead **(call)**.
 
 ### 9.2 AWS
 
@@ -456,7 +460,7 @@ Both apps have the same structure and differ only in platform conventions.
 
 | Part | Choice |
 |---|---|
-| Daemon / CLI | Rust, tokio, rusqlite, serde, `git` CLI for worktrees **(call)**, tmux |
+| Daemon / CLI | Rust, tokio, rusqlite, serde, `git` CLI for worktrees **(call)** |
 | AWS | aws-sdk-rust (SSO, STS) |
 | 1Password | `op` CLI with service account token, or 1Password SDK |
 | Keychain / KWallet | `security-framework` crate on macOS; Secret Service / KWallet D-Bus on Linux |
@@ -468,7 +472,7 @@ Both apps have the same structure and differ only in platform conventions.
 ## 18. v1 scope (proposal)
 
 **M1 — Core**
-- Switchyard Core + `yard`, SQLite, tmux sessions, worktrees and scratch folders, Claude Code + Codex launch.
+- Switchyard Core + `yard`, SQLite, agents in terminals, worktrees and scratch folders, Claude Code + Codex launch.
 
 **M2 — Mac app**
 - Sidebar + focus pane, terminal-first layout with the embedded CLI, New agent (blank, incl. scratch graduate / discard), Waiting on me, menu bar, notifications.

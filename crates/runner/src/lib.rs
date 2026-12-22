@@ -19,12 +19,9 @@ pub mod ssh;
 pub mod tools;
 pub mod wire;
 
-/// Newest version of the Core <-> Runner link protocol. 2 has launches and runs and no tmux; a
-/// Runner also speaks 1 to a Core that asks for it (the tmux operations, until they are removed).
+/// Version of the Core <-> Runner link protocol. Version 1 started agents in tmux; neither side
+/// speaks it any more, and each says that the other needs an update.
 pub const LINK_PROTOCOL: u32 = 2;
-
-/// The oldest protocol a Runner still serves.
-pub const MIN_LINK_PROTOCOL: u32 = 1;
 
 /// Methods a remote `yard` may call through the Runner. Everything else is refused
 /// by the Runner and, independently, by Core.

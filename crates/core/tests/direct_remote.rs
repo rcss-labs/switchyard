@@ -2,7 +2,9 @@
 
 mod common;
 
-use common::direct::{id_of, rig_with, with_secret, RemoteHost, Rig, MARKER_SECRET};
+use common::direct::{
+    created_for, id_of, rig_with, with_secret, RemoteHost, Rig, DOING, MARKER_SECRET,
+};
 use common::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -28,7 +30,7 @@ struct Running {
     generation: u64,
     launch: Value,
     /// The connection of the `yard run` here.
-    _here: Client,
+    here: Client,
     /// The connection of the `yard run --host` there.
     there: Client,
     cli: std::process::Child,
@@ -52,7 +54,11 @@ async fn running(rig: &mut Rig, host: &RemoteHost) -> Running {
     let s = rig
         .scratch(json!({"host": "box", "first_prompt": "x", "policy": "with-secret"}))
         .await;
-    let id = id_of(&s);
+    started(rig, host, &id_of(&s)).await
+}
+
+/// Both sides of `yard run` for an agent that waits for a terminal.
+async fn started(rig: &Rig, host: &RemoteHost, id: &str) -> Running {
     let mut here = Client::connect(&rig.cfg.socket_path).await;
     let ssh = ok(&mut here, "runs.claim", json!({"session_id": id})).await;
     assert_eq!(ssh["kind"], "ssh", "{ssh}");
@@ -62,7 +68,7 @@ async fn running(rig: &mut Rig, host: &RemoteHost) -> Running {
         .iter()
         .map(|a| a.as_str().unwrap())
         .collect();
-    assert_eq!(argv[argv.len() - 3..], ["run", "--host", &id]);
+    assert_eq!(argv[argv.len() - 3..], ["run", "--host", id]);
     assert!(!ssh.to_string().contains(MARKER_SECRET), "no secret here");
 
     let mut there = host.run_socket().await;
@@ -77,11 +83,11 @@ async fn running(rig: &mut Rig, host: &RemoteHost) -> Running {
     ok(&mut here, "runs.started", started.clone()).await;
     ok(&mut there, "runs.started", started).await;
     Running {
-        id,
+        id: id.to_string(),
         run_id: launch["run_id"].as_str().unwrap().into(),
         generation: launch["generation"].as_u64().unwrap(),
         launch,
-        _here: here,
+        here,
         there,
         cli,
     }
@@ -258,21 +264,101 @@ async fn an_older_runner_is_shown_as_needing_an_update() {
     );
 }
 
-#[tokio::test]
-async fn with_the_switch_off_core_talks_to_hosts_as_before() {
-    let mut host = None;
-    let mut rig = rig_with(|c| {
-        let root = c.home.parent().unwrap().to_path_buf();
-        c.direct_terminal = false;
-        c.tmux_binary = Some("/usr/bin/false".into());
-        c.ssh_binary = RemoteHost::ssh(&root);
-        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
-    })
+/// The same table as for local agents (`every_agent_comes_back_after_...` in direct.rs).
+async fn all_come_back_after(cause: &str) {
+    let (mut rig, host) = remote().await;
+    let conversations = host.home.join(".claude/projects/fake");
+    std::fs::create_dir_all(&conversations).unwrap();
+    let mut agents = Vec::new();
+    for doing in DOING {
+        let mut ask = created_for(doing);
+        ask["host"] = json!("box");
+        let id = id_of(&rig.scratch(ask).await);
+        let run = started(&rig, &host, &id).await;
+        rig.make_it(&id, doing).await;
+        if doing != "unused" {
+            std::fs::write(conversations.join(format!("{id}.jsonl")), "{}\n").unwrap();
+        }
+        agents.push((doing, run));
+    }
+    let stopping = (cause == "app_quit").then(|| {
+        let socket = rig.cfg.socket_path.clone();
+        tokio::spawn(async move {
+            let mut app = Client::connect(&socket).await;
+            ok(&mut app, "runs.stop_all", json!({"reason": "app_quit"})).await
+        })
+    });
+    for (_, run) in &mut agents {
+        let reported = match cause {
+            "app_quit" => {
+                assert!(told_to_stop(&mut run.here, Duration::from_secs(10)).await);
+                "stopped"
+            }
+            other => other,
+        };
+        // ssh ends with 255 when its connection is lost.
+        let exit = json!({"session_id": run.id, "run_id": run.run_id, "cause": reported,
+                          "exit_code": if cause == "connection" { 255 } else { 0 }});
+        ok(&mut run.here, "runs.exited", exit).await;
+        // The other side sees its terminal close, whatever the reason was, and its CLI may end
+        // cleanly. That report comes second and changes nothing.
+        let late = json!({"session_id": run.id, "run_id": run.run_id, "exit_code": 0,
+                          "cause": "terminal_closed"});
+        ok(&mut run.there, "runs.exited", late).await;
+    }
+    if let Some(stopping) = stopping {
+        assert_eq!(stopping.await.unwrap()["remaining"], 0);
+    }
+    for (doing, run) in &agents {
+        rig.check_cut_off(&run.id, doing, cause, false).await;
+    }
+    let mut to_come: Vec<(&str, String)> =
+        agents.iter().map(|(d, run)| (*d, run.id.clone())).collect();
+    drop(agents); // their connections too
+
+    let mut app = Client::connect(&rig.cfg.socket_path).await;
+    ok(&mut app, "events.subscribe", Value::Null).await;
+    ok(
+        &mut app,
+        "terminals.register",
+        json!({"client_id": "after"}),
+    )
     .await;
-    let mut host = host.unwrap();
-    host.stop_runner().await;
-    let asked = old_runner(&host);
-    // An older Runner still does everything this Core asks of it.
-    rig.add_host("box").await;
-    assert_eq!(asked.lock().unwrap().first(), Some(&1));
+    // Offers made before the subscription are asked for again; so nothing is missed.
+    let mut back = Vec::new();
+    while !to_come.is_empty() {
+        let line = tokio::time::timeout(Duration::from_secs(60), app.recv_forever())
+            .await
+            .unwrap_or_else(|_| panic!("never came back: {to_come:?}"))
+            .unwrap();
+        if line["params"]["type"] != "terminal_wanted" {
+            continue;
+        }
+        let id = line["params"]["data"]["session_id"].as_str().unwrap();
+        let Some(at) = to_come.iter().position(|(_, of)| of == id) else {
+            continue;
+        };
+        let (doing, id) = to_come.remove(at);
+        let run = started(&rig, &host, &id).await;
+        rig.event(&id, "SessionStart", json!({})).await;
+        rig.check_cut_off(&id, doing, cause, true).await;
+        let resumes = run.launch["argv"].to_string().contains("--resume");
+        assert_eq!(resumes, doing != "unused", "{doing}");
+        back.push(run);
+    }
+}
+
+#[tokio::test]
+async fn every_remote_agent_comes_back_after_the_app_quit() {
+    all_come_back_after("app_quit").await;
+}
+
+#[tokio::test]
+async fn every_remote_agent_comes_back_after_its_terminal_closed() {
+    all_come_back_after("terminal_closed").await;
+}
+
+#[tokio::test]
+async fn every_remote_agent_comes_back_after_the_connection_was_lost() {
+    all_come_back_after("connection").await;
 }

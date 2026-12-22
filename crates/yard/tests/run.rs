@@ -537,6 +537,38 @@ fn closing_the_pty_stops_child_and_reports_terminal_closed() {
     assert!(!alive(pid), "the CLI must be gone");
 }
 
+/// The CLI sees the end of its input at the same moment and may be gone first. That is still a
+/// closed terminal and not an agent that ended by itself.
+#[test]
+fn a_child_that_ends_with_its_terminal_is_reported_as_terminal_closed() {
+    for kind in ["local", "ssh"] {
+        for code in [0, 129, 255] {
+            let rig = Rig::new();
+            let log = rig.p("log.txt");
+            let cli = rig.cli(
+                "cli",
+                &format!(
+                    "trap '' HUP\necho ready >> \"$1\"\nwhile read -r x; do :; done\nexit {code}"
+                ),
+            );
+            let mut l = launch("r1", 1, vec![cli, log.to_string_lossy().into()], base_env());
+            l["kind"] = json!(kind);
+            rig.core.queue(l);
+            let mut yard = rig.run("s1");
+            wait_until("the CLI", 20, || read_file(&log).contains("ready"));
+            started_pid(&rig.core, 1);
+            yard.pty.hangup();
+            yard.wait(20);
+            let exited = rig.core.wait_request("runs.exited", 1);
+            assert_eq!(
+                exited["cause"], "terminal_closed",
+                "{kind}, {code}: {exited}"
+            );
+            assert_eq!(rig.core.requests("runs.claim").len(), 1);
+        }
+    }
+}
+
 #[test]
 fn orphan_left_by_child_is_killed() {
     let rig = Rig::new();
@@ -826,7 +858,7 @@ fn sighup_ends_a_yard_that_waits_for_the_host() {
 }
 
 #[test]
-fn attach_takes_over_when_core_offers_direct_terminals() {
+fn attach_moves_the_agent_to_this_terminal() {
     let rig = Rig::new();
     let cli = rig.cli("cli", "exit 0");
     rig.core.queue(launch("r1", 1, vec![cli], base_env()));

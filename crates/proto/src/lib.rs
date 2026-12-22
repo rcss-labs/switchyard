@@ -8,6 +8,7 @@ pub mod clock;
 pub mod insight;
 pub mod linkkey;
 pub mod model;
+pub mod oldtmux;
 pub mod process;
 pub mod rpc;
 pub mod sweep;

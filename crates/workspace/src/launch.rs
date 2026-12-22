@@ -1,8 +1,7 @@
-//! Argv and environment for starting `claude` and `codex` in a tmux pane.
+//! Argv and environment for starting `claude` and `codex` in a terminal.
 //!
 //! Flags were checked against `claude --help` (2.1.353) and `codex --help`
-//! (0.163.0). The result feeds [`crate::tmux::NewSession`]; nothing here runs a
-//! process or builds a shell string.
+//! (0.163.0). Nothing here runs a process or builds a shell string.
 
 use crate::{Result, WorkspaceError};
 use std::collections::BTreeMap;

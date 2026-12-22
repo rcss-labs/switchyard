@@ -22,7 +22,7 @@ if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
     for runtime_dir in /run/user/*; do
         uid="${runtime_dir##*/}"
         [ -S "$runtime_dir/systemd/private" ] && [ "$uid" -ge 1000 ] || continue
-        # Not fatal: Core also starts at the next login. Agents survive a restart in tmux.
+        # Not fatal: Core also starts at the next login.
         systemctl --user -M "$uid@.host" daemon-reload || true
         if [ -z "$2" ]; then
             systemctl --user -M "$uid@.host" start switchyard-core.service || true

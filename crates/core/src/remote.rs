@@ -8,9 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use switchyard_proto::{Event, Host, HostStatus, RpcError};
-use switchyard_runner::link::{
-    process_core_id, supervise_with, CoreIdentity, LinkHandle, LinkStatus, LinkTimings,
-};
+use switchyard_runner::link::{process_core_id, supervise_as, LinkHandle, LinkStatus, LinkTimings};
 use switchyard_runner::ssh::{Connector, SshConnector, SshOptions, SshTargetError};
 
 struct Entry {
@@ -33,7 +31,7 @@ pub struct HostLinks {
     /// Where each host's link key lives (`<name>.key`).
     key_dir: Option<std::path::PathBuf>,
     links: Mutex<HashMap<String, Entry>>,
-    identity: CoreIdentity,
+    core_id: String,
 }
 
 /// The name by which hosts know this Core again after a restart: they stop the runs of a Core
@@ -95,12 +93,12 @@ impl HostLinks {
             ssh,
             key_dir: None,
             links: Mutex::new(HashMap::new()),
-            identity: process_core_id().to_string().into(),
+            core_id: process_core_id().to_string(),
         }
     }
 
-    pub fn with_identity(mut self, identity: CoreIdentity) -> Self {
-        self.identity = identity;
+    pub fn with_core_id(mut self, core_id: String) -> Self {
+        self.core_id = core_id;
         self
     }
 
@@ -174,8 +172,8 @@ impl HostLinks {
                 status: host_status(&status),
             }));
         });
-        let handle = supervise_with(
-            self.identity.clone(),
+        let handle = supervise_as(
+            self.core_id.clone(),
             connector,
             handler,
             self.timings.clone(),

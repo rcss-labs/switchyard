@@ -1,5 +1,5 @@
 //! State of a directly run agent comes from hook events alone (docs/direct-terminal.md,
-//! section 3): no tmux, no screen. Sessions are written straight into the store; Core runs for
+//! section 3): no screen. Sessions are written straight into the store; Core runs for
 //! real behind its socket.
 
 mod common;
@@ -37,10 +37,6 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
-    rig_with(true).await
-}
-
-async fn rig_with(direct_terminal: bool) -> Rig {
     let dir = private_tempdir();
     let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join("home")).unwrap();
@@ -48,14 +44,11 @@ async fn rig_with(direct_terminal: bool) -> Rig {
     std::fs::create_dir_all(&run).unwrap();
     std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     let cfg = CoreConfig {
-        direct_terminal,
         adopt_window: Duration::from_secs(5),
         offer_fresh: Duration::from_secs(30),
         home: root.join("home"),
         data_dir: root.join("data"),
         socket_path: run.join("core.sock"),
-        tmux_server: format!("swy-direct-{}", std::process::id()),
-        tmux_binary: None,
         yard_binary: PathBuf::from("/usr/bin/true"),
         ssh_binary: PathBuf::from("/usr/bin/ssh"),
         claude_executable: None,
@@ -67,10 +60,7 @@ async fn rig_with(direct_terminal: bool) -> Rig {
         codex_executable: None,
         user: "tester".into(),
         agent_socket_dir: root.join("agents"),
-        prompt_wait: Duration::from_millis(500),
-        close_idle_limit: Duration::from_secs(6),
         secret_timeout: Duration::from_millis(800),
-        tmux_socket: root.join("tmux/server.sock"),
         once_retry_ttl: Duration::from_secs(2),
         monitor_interval: Duration::from_millis(150),
         usage_interval: Duration::from_secs(3600),
@@ -332,19 +322,6 @@ async fn no_session_start_in_time_is_terminal_reason_and_first_event_clears_it()
     rig.core.stop().await;
 }
 
-#[tokio::test]
-async fn a_session_that_is_not_run_directly_is_left_to_the_old_way() {
-    let mut rig = rig_with(false).await;
-    let id = rig.add("claude", "none");
-    rig.event(&id, "Stop", json!({"last_assistant_message": "x"}))
-        .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let s = rig.session(&id);
-    assert!(working(&s), "{s:?}");
-    assert!(s.last_message.is_none());
-    rig.core.stop().await;
-}
-
 async fn decide(rig: &Rig, approval: &str, decision: &str, note: Option<&str>) -> Value {
     let mut params = json!({"id": approval, "decision": decision, "answered_from": "app"});
     if let Some(n) = note {
@@ -378,7 +355,7 @@ async fn permission_hook_returns_app_decision() {
             rig.session(&id).waiting_reason,
             Some(switchyard_proto::WaitingReason::Approval)
         );
-        // with no terminal tmux and no prompt on screen: the app's answer is only recorded
+        // with no prompt on screen: the app's answer is only recorded
         let r = decide(&rig, &approval, decision, note).await;
         assert!(r.get("error").is_none(), "{r}");
         let answer = loop {
