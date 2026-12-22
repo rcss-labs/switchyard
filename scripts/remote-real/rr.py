@@ -239,5 +239,5 @@ def restart_runner(env=""):
     """(Re)starts the Runner daemon on the remote computer as the service would: detached, and
     with the environment given (`env` is shell text such as 'ANTHROPIC_API_KEY=x')."""
     on_host("pkill -u dev -f '[s]witchyard-runner serve'; sleep 1; true")
-    rc, out = on_host(f"cd ~ && {env} RUST_LOG=${{RUST_LOG:-info}} setsid nohup switchyard-runner serve > ~/runner.log 2>&1 < /dev/null & sleep 1; pgrep -f '[s]witchyard-runner serve'")
+    rc, out = on_host(f"cd ~; ( {env} RUST_LOG=${{RUST_LOG:-info}} setsid nohup switchyard-runner serve > ~/runner.log 2>&1 < /dev/null & ) > /dev/null 2>&1; sleep 1; pgrep -f '[s]witchyard-runner serve'")
     assert rc == 0, out

@@ -51,9 +51,23 @@ pub fn lineage(pid: u32) -> (Vec<u32>, bool) {
     (seen, false)
 }
 
+/// Whether `pid` has the agent marker in its environment. `None` when that cannot be told.
+///
+/// A process of another user (sshd, init) cannot be read and cannot be an agent either: agents
+/// run as this user. Counting it as unknown would refuse every `yard run --host`, which always
+/// runs under the root-owned sshd of its session. An unreadable process of this user stays
+/// unknown, and that fails closed.
 #[cfg(target_os = "linux")]
 fn carries_marker(pid: u32) -> Option<bool> {
-    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    use std::os::unix::fs::MetadataExt;
+    let environ = match std::fs::read(format!("/proc/{pid}/environ")) {
+        Ok(environ) => environ,
+        Err(_) => {
+            let owner = std::fs::metadata(format!("/proc/{pid}")).ok()?.uid();
+            // SAFETY: geteuid has no memory effects.
+            return (owner != unsafe { libc::geteuid() }).then_some(false);
+        }
+    };
     let prefix = format!("{SESSION_MARKER}=");
     Some(
         environ
@@ -108,6 +122,28 @@ pub fn is_agent_process(pid: u32, runs: &[RunProcess], check_marker: bool) -> bo
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
+
+    /// A process of another user, such as the root-owned sshd a real host has above every
+    /// `yard run --host`. Without one (a test run as the only user) the test has nothing to check.
+    #[cfg(target_os = "linux")]
+    fn pid_of_another_user() -> Option<u32> {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no memory effects.
+        let me = unsafe { libc::geteuid() };
+        std::fs::read_dir("/proc").ok()?.flatten().find_map(|e| {
+            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            (e.metadata().ok()?.uid() != me).then_some(pid)
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_of_another_user_is_not_an_agent_but_an_unreadable_one_of_ours_is_unknown() {
+        if let Some(other) = pid_of_another_user() {
+            assert_eq!(carries_marker(other), Some(false), "pid {other}");
+        }
+        assert_eq!(carries_marker(u32::MAX - 1), None, "no such process");
+    }
 
     #[test]
     fn lineage_reaches_this_process_through_a_child() {
