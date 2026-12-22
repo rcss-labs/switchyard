@@ -27,7 +27,7 @@ struct TerminalProgram: Equatable {
     /// Only names of variables are in it, never values: other users can see the arguments of a process.
     var shellCommand: String {
         // Ghostty's own additions, and the app's variables it passes on.
-        let added = ["TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERMINFO", "GHOSTTY_RESOURCES_DIR", "GHOSTTY_BIN_DIR",
+        let added = ["COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERMINFO", "GHOSTTY_RESOURCES_DIR", "GHOSTTY_BIN_DIR",
                      "GHOSTTY_SHELL_FEATURES", "GHOSTTY_SURFACE_ID", "XDG_DATA_DIRS", "MANPATH", "OLDPWD"]
         let names = Set(added).union(ProcessInfo.processInfo.environment.keys)
             .subtracting(environment.keys).filter { $0.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil }.sorted()
