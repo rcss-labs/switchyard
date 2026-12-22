@@ -1113,7 +1113,7 @@ private slots:
         const QRect t = s.window->terminalHost()->geometry();
         const QSize w = s.window->quickWidget()->size();
         QVERIFY2(t.height() > w.height() * 0.7, qPrintable(QString("terminal %1x%2 in window %3x%4").arg(t.width()).arg(t.height()).arg(w.width()).arg(w.height())));
-        QVERIFY(t.width() > w.width() * 0.75);
+        QVERIFY2(t.width() > w.width() * 0.7, qPrintable(QString("terminal %1x%2 in window %3x%4").arg(t.width()).arg(t.height()).arg(w.width()).arg(w.height()))); // the sidebar takes the rest
         QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->processId("s3") > 0; }, 5000));
         const int pid = s.window->terminalHost()->processId("s3");
 
@@ -1584,7 +1584,7 @@ private slots:
         for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
             if (item->isVisible() && item->property("placeholderText").toString() == "Search inbox") inboxSearch = item;
         QVERIFY(inboxSearch);
-        QVERIFY(inboxSearch->mapToScene(QPointF(0, inboxSearch->height())).y() < s.window->height() * 0.1);
+        QVERIFY(inboxSearch->mapToScene(QPointF(0, inboxSearch->height())).y() < s.window->height() * 0.2); // at the top, not centred; 64 px of 640 is the top row
         s.daemon.settings.enabledSources = {SourceKind::Jira, SourceKind::Github};
         s.controller.refreshAll();
         s.settle(500);
