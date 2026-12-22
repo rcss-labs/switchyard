@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
 use serde_json::{json, Value};
+mod common;
+use common::codex_config;
 use switchyard_policies::*;
 
 const SERVER: &str = r#"

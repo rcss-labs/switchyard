@@ -3,7 +3,6 @@
 
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
 use switchyard_policies as p;
 use switchyard_proto::{
     Approval, ApprovalDecision, Capability, HookCheck, HookVerdict, PolicyProfile, RuleMode,
@@ -51,35 +50,16 @@ pub fn exact_grant(capability: Capability, detail: &str) -> p::Grant {
     }
 }
 
-/// What the policy needs to know about the computer, resolved by the caller.
-pub struct Surroundings {
-    /// The push URL Core recorded when it created the workspace.
-    pub origin_url: Option<String>,
-    /// Real targets of links in `~/.claude` and `~/.codex` (`protected_link_targets`).
-    pub protected_links: Vec<std::path::PathBuf>,
-    /// Folders the owner opened for this session.
-    pub opened_folders: Vec<std::path::PathBuf>,
-    /// Switchyard's own data and sockets, closed also in an opened folder.
-    pub own_places: Vec<std::path::PathBuf>,
-}
-
+/// `items` is the call as its agent's computer classified it.
 pub fn evaluate(
     check: &HookCheck,
-    workspace: &Path,
-    branch: Option<String>,
-    profile: PolicyProfile,
+    items: &[p::Classified],
+    profile: &PolicyProfile,
     overrides: &BTreeMap<Capability, RuleMode>,
     grants: &[p::Grant],
-    around: Surroundings,
 ) -> Evaluation {
-    let mut ctx = p::Context::new(workspace.to_path_buf(), branch, profile);
-    ctx.origin_url = around.origin_url;
-    ctx.protected_links = around.protected_links;
-    ctx.opened_folders = around.opened_folders;
-    ctx.own_places = around.own_places;
-    let verdict = p::evaluate(check, &ctx, overrides, grants);
+    let verdict = p::decide(items, profile, overrides, grants);
     // The verdict's reason names the item that decided it; its detail is what a grant must match.
-    let items = p::classify(check, &ctx);
     let chosen = items
         .iter()
         .find(|c| verdict.reason == format!("{}: {}", c.capability.label(), c.detail))
@@ -109,24 +89,6 @@ pub fn evaluate(
     }
 }
 
-/// Every gated part of a check as (capability, exact detail), for using up approved-once grants.
-pub fn parts_of(
-    check: &HookCheck,
-    workspace: &Path,
-    branch: Option<String>,
-    profile: PolicyProfile,
-    opened_folders: &[std::path::PathBuf],
-    own_places: &[std::path::PathBuf],
-) -> Vec<(Capability, String)> {
-    let mut ctx = p::Context::new(workspace.to_path_buf(), branch, profile);
-    ctx.opened_folders = opened_folders.to_vec();
-    ctx.own_places = own_places.to_vec();
-    p::classify(check, &ctx)
-        .into_iter()
-        .map(|c| (c.capability, c.detail))
-        .collect()
-}
-
 /// Used when the classifier has no detail: the command, path or URL in the tool input.
 pub fn fallback_detail(check: &HookCheck) -> String {
     for key in ["command", "file_path", "path", "url", "notebook_path"] {
@@ -142,48 +104,6 @@ pub fn validate_overrides(
     overrides: &BTreeMap<Capability, RuleMode>,
 ) -> Result<(), String> {
     p::validate_overrides(profile, overrides).map_err(|e| format!("{e:?}"))
-}
-
-pub use p::SandboxPaths;
-
-/// Claude Code's settings for one session. The OS sandbox is on unless `sandbox` is false.
-pub fn claude_settings(
-    yard: &str,
-    session_id: &str,
-    profile: &PolicyProfile,
-    workspace: &Path,
-    paths: &SandboxPaths,
-    sandbox: bool,
-) -> Value {
-    p::claude_settings(yard, session_id, workspace, profile, paths, sandbox)
-}
-
-pub struct CodexFiles {
-    pub args: Vec<String>,
-    pub config_toml: String,
-    pub profile_name: String,
-}
-
-pub fn codex_config(
-    yard: &str,
-    session_id: &str,
-    profile: &PolicyProfile,
-    workspace: &Path,
-    home: &Path,
-    paths: &SandboxPaths,
-    read_only: bool,
-) -> CodexFiles {
-    let make = if read_only {
-        p::codex_config_read_only
-    } else {
-        p::codex_config
-    };
-    let launch = make(yard, session_id, workspace, profile, home, paths);
-    CodexFiles {
-        args: launch.args,
-        config_toml: launch.config_toml,
-        profile_name: launch.profile_name,
-    }
 }
 
 #[cfg(test)]

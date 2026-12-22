@@ -1414,6 +1414,7 @@ dependencies = [
  "switchyard-proto",
  "tempfile",
  "thiserror",
+ "toml",
 ]
 
 [[package]]
@@ -1438,11 +1439,13 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "switchyard-policies",
  "switchyard-proto",
  "switchyard-workspace",
  "tempfile",
  "thiserror",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "yard",

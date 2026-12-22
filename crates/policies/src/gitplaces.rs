@@ -17,7 +17,7 @@ const GUARDED: &[&str] = &["hooks", "config", "config.worktree", "modules"];
 
 /// Absolute paths for the generated sandboxes. A read-only place wins over a writable one that
 /// holds it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GitPlaces {
     pub writable: Vec<PathBuf>,
     pub read_only: Vec<PathBuf>,

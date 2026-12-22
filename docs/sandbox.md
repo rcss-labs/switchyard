@@ -98,6 +98,12 @@ only in `network.unix_sockets`, never a `write` entry: on Linux Codex takes ever
 folder and does not start when one is a file. It therefore has to lie outside the data directory,
 which is `deny`. The git places (see "Git") are `write` and `read`.
 
+On Linux Codex mounts something over every entry. A mount on a link (`~/.ssh` that leads into a
+dotfiles folder), a second one on the same file (`/bin/pass` and `/usr/bin/pass`,
+`/var/run/docker.sock` and `/run/docker.sock`) or one inside a closed folder fails, and then no
+command starts. So the profile names every place by its real path, once, and leaves out what lies in
+a closed folder (`mountable_places`). Closing the real path closes every link to it.
+
 From the owner's own `~/.codex/config.toml` the profile takes four values by name, so that an agent
 starts as the owner is used to: `tui.theme`, `tui.status_line`, `model` and
 `model_reasoning_effort`. None of them changes the provider, the sandbox or an approval (Codex

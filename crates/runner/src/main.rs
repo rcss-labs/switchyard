@@ -113,7 +113,9 @@ async fn serve() -> i32 {
     config.sweeper = Arc::new(switchyard_runner::runs::MarkerSweeper::new(
         default_dir().join("agents"),
     ));
+    let facts = switchyard_runner::host::runner_facts(&home, &default_dir());
     let backend = LocalBackend::new(home)
+        .with_facts(facts)
         .with_programs(programs)
         .with_agent_socket(config.agent_socket.clone())
         .with_agent_sockets(sockets.clone())

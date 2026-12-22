@@ -203,6 +203,8 @@ final class Bell {
         return env["SWITCHYARD_NO_SOUND"] == "1" || env["SWITCHYARD_SNAPSHOT_DIR"] != nil
             || env["XCTestConfigurationFilePath"] != nil || env["XCTestBundlePath"] != nil || NSClassFromString("XCTestCase") != nil
             || Bundle.main.bundlePath.hasSuffix(".xctest") || Bundle.main.bundlePath.contains("swiftpm-testing")
+            // With Xcode the test runner lies in a folder that says nothing; its own name does.
+            || ProcessInfo.processInfo.processName.hasPrefix("swiftpm-testing") || ProcessInfo.processInfo.processName == "xctest"
     }
     private var recent: [ContinuousClock.Instant] = []
 

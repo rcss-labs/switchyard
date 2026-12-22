@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::gitplaces::GitPlaces;
+use crate::paths::{mountable_places, Access};
 use serde_json::{json, Value};
 use switchyard_proto::model::{AgentKind, Capability, PolicyProfile, RuleMode};
 
@@ -811,7 +812,7 @@ pub fn claude_settings(
 }
 
 /// How to start `codex` for one session.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CodexLaunch {
     /// Extra argv for `codex` (profile, working root, hook trust, features).
     pub args: Vec<String>,
@@ -930,35 +931,36 @@ fn codex_config_mode(
     };
     let paths = if read_only { &closed_paths } else { paths };
     let still_closed = |place: &Path| paths.still_closed(workspace_root, &text(place));
+    let mut places: Vec<(PathBuf, Access)> = Vec::new();
     for (p, _) in HOME_SECRET_PATHS {
         for entry in still_closed(&home.join(p)) {
-            toml.push_str(&format!("{} = \"deny\"\n", toml_string(&entry)));
+            places.push((entry.into(), Access::Deny));
         }
     }
     // Core's data and sockets, and the sockets that give control of the host
     for hidden in [&paths.data_dir, &paths.main_socket] {
-        toml.push_str(&format!("{} = \"deny\"\n", toml_string(&text(hidden))));
+        places.push((hidden.clone(), Access::Deny));
     }
     for socket in CONTAINER_SOCKETS {
         let abs = match socket.strip_prefix("~/") {
             Some(rest) => text(&home.join(rest)),
             None => socket.to_string(),
         };
-        toml.push_str(&format!("{} = \"deny\"\n", toml_string(&abs)));
+        places.push((abs.into(), Access::Deny));
     }
     for hidden in dedupe(secret_tools(paths.platform)) {
-        toml.push_str(&format!("{} = \"deny\"\n", toml_string(&hidden)));
+        places.push((hidden.into(), Access::Deny));
     }
     // Codex's table takes literal paths: the wildcard forms are only for Claude's sandbox
     for hidden in session_secrets(paths)
         .into_iter()
         .filter(|p| !p.contains('*'))
     {
-        toml.push_str(&format!("{} = \"deny\"\n", toml_string(&hidden)));
+        places.push((hidden.into(), Access::Deny));
     }
     if paths.platform == SandboxPlatform::MacOs {
         for entry in still_closed(Path::new("/Library/Keychains")) {
-            toml.push_str(&format!("{} = \"deny\"\n", toml_string(&entry)));
+            places.push((entry.into(), Access::Deny));
         }
     }
     // This session's own socket is deliberately not an entry here: it is a file, and on Linux
@@ -989,27 +991,30 @@ fn codex_config_mode(
         .filter(|place| matches!(paths.overlap(workspace_root, &text(place)), Overlap::None))
         .map(|p| (p, false));
     for (place, write) in git_writable.chain(git_read_only) {
-        toml.push_str(&format!(
-            "{} = \"{}\"\n",
-            toml_string(&text(place)),
-            if write { "write" } else { "read" }
-        ));
+        let access = if write { Access::Write } else { Access::Read };
+        places.push((place.clone(), access));
     }
     // links the owner made inside ~/.claude and ~/.codex: Codex sees the real path
     for real in link_targets_to_deny(workspace_root, paths) {
         for entry in still_closed(&real) {
-            push_filesystem_entry(&mut toml, Path::new(&entry), "read");
+            places.push((entry.into(), Access::Read));
         }
     }
     // Folders the owner opened. Written before the sub-table below.
     for folder in &paths.opened_folders {
-        push_filesystem_entry(&mut toml, &folder.path, "write");
+        places.push((folder.path.clone(), Access::Write));
         for place in &folder.outside_git {
-            push_filesystem_entry(&mut toml, place, "write");
+            places.push((place.clone(), Access::Write));
         }
     }
     for own in paths.own_in_opened() {
-        push_filesystem_entry(&mut toml, &own, "deny");
+        places.push((own, Access::Deny));
+    }
+    if paths.platform == SandboxPlatform::Linux {
+        places = mountable_places(places, crate::paths::resolve);
+    }
+    for (place, access) in &places {
+        push_filesystem_entry(&mut toml, place, access);
     }
     toml.push_str("\n[permissions.switchyard.filesystem.\":workspace_roots\"]\n");
     for pattern in [
@@ -1101,7 +1106,12 @@ fn codex_config_mode(
 
 /// One `"path" = "access"` line of the Codex profile. The first entry for a path stands: TOML
 /// keys must be unique.
-fn push_filesystem_entry(toml: &mut String, path: &Path, access: &str) {
+fn push_filesystem_entry(toml: &mut String, path: &Path, access: &Access) {
+    let access = match access {
+        Access::Deny => "deny",
+        Access::Read => "read",
+        Access::Write => "write",
+    };
     let key = format!("{} = ", toml_string(&text(path)));
     if !toml.contains(&format!("\n{key}")) {
         toml.push_str(&format!("{key}\"{access}\"\n"));

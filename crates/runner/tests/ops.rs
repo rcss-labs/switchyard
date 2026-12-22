@@ -144,3 +144,30 @@ async fn the_origin_url_of_a_checkout_is_read_for_remote_sessions() {
         Some("https://github.com/acme/app.git")
     );
 }
+
+/// A Runner from before an operation was added.
+struct OlderRunner;
+
+#[async_trait::async_trait]
+impl switchyard_runner::ops::OpCaller for OlderRunner {
+    async fn exec(
+        &self,
+        op: &str,
+        _args: serde_json::Value,
+    ) -> Result<serde_json::Value, switchyard_proto::RpcError> {
+        let e = Op::from_exec(&format!("no_{op}"), serde_json::json!({})).unwrap_err();
+        Err(switchyard_proto::RpcError {
+            code: switchyard_proto::error_code::INVALID_PARAMS,
+            message: e.0.replace("no_", ""),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_runner_that_does_not_know_an_operation_needs_an_update() {
+    let ws = Workspace(Arc::new(switchyard_runner::ops::RemoteBackend(Arc::new(
+        OlderRunner,
+    ))));
+    let e = ws.usable_folders(Vec::new()).await.unwrap_err();
+    assert!(e.0.contains("needs an update"), "{e}");
+}

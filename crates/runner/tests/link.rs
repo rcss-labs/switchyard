@@ -2043,7 +2043,9 @@ async fn the_agent_of_a_killed_yard_run_is_gone_before_its_successor_is_handed_o
     let kit = HostKit::new();
     let link = linked(&f, CORE_A).await;
     let mut launch = launch_json("r1", 1, "x");
-    launch["argv"] = json!([kit.cli("fake-codex", "exec sleep 60")]);
+    // It ignores the hangup of its terminal and, on Linux, the signal for the death of its parent.
+    let stubborn = kit.cli("fake-codex", "trap '' HUP TERM\nexec sleep 60");
+    launch["argv"] = json!([stubborn]);
     launch["env"]["SWITCHYARD_SESSION_ID"] = json!("s1");
     launch["env"]["SWITCHYARD_SOCKET"] = json!(f.dir.path().join("agents/s1.sock"));
     offer_with(&link, "s1", launch, 1).await.unwrap();

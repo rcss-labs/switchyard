@@ -839,7 +839,7 @@ impl Hub {
         .ok_or_else(|| {
             rpc_error(
                 error_code::POLICY_DENIED,
-                "an agent cannot start or adopt a run",
+                "an agent cannot start or adopt a run (and `yard run --host` is only recognised when OpenSSH's sshd logged it in: agents on this computer need OpenSSH's server)",
             )
         })
     }

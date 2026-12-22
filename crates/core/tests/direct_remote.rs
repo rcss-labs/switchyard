@@ -8,15 +8,20 @@ use common::direct::{
 use common::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
+use switchyard_policies::SandboxPlatform;
 use switchyard_proto::error_code;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 async fn remote() -> (Rig, RemoteHost) {
+    remote_on(SandboxPlatform::Linux).await
+}
+
+async fn remote_on(platform: SandboxPlatform) -> (Rig, RemoteHost) {
     let mut host = None;
     let mut rig = rig_with(|c| {
         let root = c.home.parent().unwrap().to_path_buf();
         c.ssh_binary = RemoteHost::ssh(&root);
-        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+        host = Some(RemoteHost::start_on(&root, "/usr/bin/false", platform));
         with_secret(c);
     })
     .await;
@@ -501,4 +506,118 @@ async fn an_agent_of_a_host_whose_old_one_was_ended_comes_back_by_itself() {
     let (rig, host, id) = after_an_update_from_tmux(None).await;
     let run = started(&rig, &host, &id).await;
     assert!(run.launch["argv"].to_string().contains("--resume"));
+}
+
+// ---- the facts of the agent's own computer ----
+
+/// What Core wrote for the newest launch, as the CLI on the other computer reads it.
+fn written(host: &RemoteHost, id: &str, name: &str) -> String {
+    let dir = host.home.join(".local/share/switchyard/sessions");
+    let path = dir.join(id).join(".switchyard").join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn codex_profile(host: &RemoteHost, id: &str) -> String {
+    let dir = host.home.join(".local/share/switchyard/sessions");
+    let files = std::fs::read_dir(dir.join(id).join(".switchyard")).unwrap();
+    let mut names = files.flatten().map(|e| e.file_name());
+    let name = names.find(|n| n.to_string_lossy().ends_with(".config.toml"));
+    written(host, id, name.unwrap().to_str().unwrap())
+}
+
+#[tokio::test]
+async fn a_remote_agents_sandbox_is_made_from_the_facts_of_its_own_computer() {
+    let (mut rig, host) = remote().await;
+    // a dotfiles repository there: Core's own computer has no such link
+    let dotfiles = host.home.join("dotfiles");
+    std::fs::create_dir_all(&dotfiles).unwrap();
+    std::fs::write(dotfiles.join("rules.md"), "x").unwrap();
+    std::fs::create_dir_all(host.home.join(".claude")).unwrap();
+    std::os::unix::fs::symlink(
+        dotfiles.join("rules.md"),
+        host.home.join(".claude/CLAUDE.md"),
+    )
+    .unwrap();
+    let rules = std::fs::canonicalize(dotfiles.join("rules.md")).unwrap();
+    let there = host.home.join(".local/share/switchyard");
+    let here = rig.cfg.data_dir.display().to_string();
+
+    for agent in ["claude", "codex"] {
+        let s = rig
+            .scratch(json!({"host": "box", "agent": agent, "first_prompt": "x"}))
+            .await;
+        let id = id_of(&s);
+        let text = match agent {
+            "claude" => written(&host, &id, "claude-settings.json"),
+            _ => codex_profile(&host, &id),
+        };
+        for place in [&there, &host.run_dir.join("control.sock"), &rules] {
+            let place = format!("\"{}\"", place.display());
+            assert!(text.contains(&place), "{agent}: {place} in {text}");
+        }
+        assert!(!text.contains(&here), "{agent}: {here} in {text}");
+
+        // the hook knows the link as well
+        let command = format!("echo x >> {}", rules.display());
+        let verdict = rig.bash(&id, &command).await;
+        assert_eq!(verdict["mode"], "block", "{agent}: {verdict}");
+    }
+}
+
+/// Core on a Mac with a Linux host, and the other way round: whichever system runs this test, one
+/// of the two hosts has the other one.
+#[tokio::test]
+async fn a_remote_agents_sandbox_is_the_one_of_its_own_system() {
+    for platform in [SandboxPlatform::Linux, SandboxPlatform::MacOs] {
+        let linux = platform == SandboxPlatform::Linux;
+        let (mut rig, host) = remote_on(platform).await;
+        let id = id_of(
+            &rig.scratch(json!({"host": "box", "first_prompt": "x"}))
+                .await,
+        );
+        let text = written(&host, &id, "claude-settings.json");
+        let settings: Value = serde_json::from_str(&text).unwrap();
+        let network = &settings["sandbox"]["network"];
+        assert_eq!(
+            network["allowAllUnixSockets"], linux,
+            "{platform:?}: {network}"
+        );
+        assert_eq!(text.contains("/run/user/*/bus"), linux, "{platform:?}");
+        assert_eq!(
+            text.contains("\"/Library/Keychains\""),
+            !linux,
+            "{platform:?}"
+        );
+        let gaps = rig.session(&id).await["known_gaps"].clone();
+        let expected =
+            switchyard_policies::known_gaps(switchyard_proto::AgentKind::Claude, platform);
+        for gap in expected {
+            assert!(
+                gaps.to_string().contains(&json!(gap).to_string()),
+                "{platform:?}: {gaps}"
+            );
+        }
+
+        let request = json!({"host": "box", "agent": "codex", "first_prompt": "x"});
+        let id = id_of(&rig.scratch(request).await);
+        let text = codex_profile(&host, &id);
+        assert_eq!(
+            text.contains("/run/dbus/system_bus_socket"),
+            linux,
+            "{platform:?}: {text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_is_blocked_when_the_agents_computer_cannot_look_at_it() {
+    let (mut rig, mut host) = remote().await;
+    let run = running(&mut rig, &host).await;
+    assert_eq!(rig.bash(&run.id, "ls").await["mode"], "allow");
+    host.stop_runner().await;
+    rig.wait_host("box", "connecting").await;
+    let verdict = rig.bash(&run.id, "ls").await;
+    assert_eq!(verdict["mode"], "block", "{verdict}");
+    let reason = verdict["reason"].as_str().unwrap();
+    assert!(reason.contains("could not be checked"), "{reason}");
 }

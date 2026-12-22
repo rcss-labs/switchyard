@@ -4,7 +4,6 @@
 mod admin;
 mod approvals;
 pub(crate) mod asked;
-mod codexlook;
 mod creds;
 mod ext;
 pub(crate) mod extradirs;
@@ -414,6 +413,7 @@ impl Engine {
     pub(crate) fn workspace(&self, host: &str) -> Result<Workspace, RpcError> {
         if host == switchyard_proto::LOCAL_HOST {
             let backend = LocalBackend::new(self.cfg.home.clone())
+                .with_facts(self.local_facts())
                 .with_programs(self.cfg.programs.clone())
                 .with_agent_socket(self.cfg.socket_path.clone())
                 .with_yard(self.cfg.yard_binary.clone());
