@@ -36,10 +36,21 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Attach this terminal to an agent's tmux session (locally or through the SSH link)
+    /// Move an agent to this terminal (resumes it here; with an older Core: attach to its tmux session)
     Attach {
         /// Session id
         session: String,
+    },
+    /// Run an agent's CLI in this terminal. Started by Switchyard's terminals, not by hand
+    Run {
+        /// Session id
+        session: String,
+        /// On a remote host: claim the launch from the Runner instead of Core
+        #[arg(long)]
+        host: bool,
+        /// Stop the agent where it runs now and resume it here
+        #[arg(long)]
+        take_over: bool,
     },
     /// Start a new agent session
     New(NewArgs),
@@ -255,7 +266,7 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn new(message: impl Into<String>) -> Self {
+    pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             code: EXIT_FAILURE,
@@ -277,8 +288,8 @@ impl From<CallError> for Failure {
     }
 }
 
-struct Ctx {
-    socket: PathBuf,
+pub struct Ctx {
+    pub socket: PathBuf,
 }
 
 impl Ctx {
@@ -326,6 +337,15 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
     let ctx = Ctx { socket };
     match cli.command {
         Command::Attach { session } => attach(&ctx, &session),
+        Command::Run {
+            session,
+            host,
+            take_over,
+        } => {
+            let code = crate::run::run(&ctx, &session, take_over, host)?;
+            let _ = out.flush();
+            std::process::exit(code)
+        }
         Command::New(args) => new_session(&ctx, args, out),
         Command::List { json } => list(&ctx, json, out),
         Command::Approve(args) => approve(&ctx, args, out),
@@ -386,7 +406,24 @@ pub fn attach_argv(result: &Value) -> Result<Vec<String>, Failure> {
     Ok(argv)
 }
 
+/// Core offers launches (and no tmux) when `system.ping` says so.
+fn core_offers_direct_terminals(ctx: &Ctx) -> bool {
+    ctx.call(method::SYSTEM_PING, json!({}))
+        .ok()
+        .and_then(|v| v.get("capabilities").cloned())
+        .and_then(|c| c.as_array().cloned())
+        .is_some_and(|c| {
+            c.iter()
+                .any(|n| n == switchyard_proto::CAPABILITY_DIRECT_TERMINAL)
+        })
+}
+
 fn attach(ctx: &Ctx, session: &str) -> Result<(), Failure> {
+    if core_offers_direct_terminals(ctx) {
+        // The agent moves to this terminal: stop it where it runs, resume it here.
+        let code = crate::run::run(ctx, session, true, false)?;
+        std::process::exit(code);
+    }
     let result = ctx.call(method::SESSIONS_ATTACH_COMMAND, json!({"id": session}))?;
     let argv = attach_argv(&result)?;
     // exec replaces this process; it only returns on failure.
