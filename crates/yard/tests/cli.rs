@@ -322,6 +322,29 @@ fn hook_event_never_fails_the_agent() {
     assert_eq!(req["params"]["payload"]["x"], 1);
 }
 
+/// Codex ends the hooks of these two events after 3 s. Core has the event by then, and works on it
+/// whether or not the hook still waits.
+#[test]
+fn the_report_of_an_ending_agent_is_over_before_codex_cuts_it_off() {
+    for event in ["SessionEnd", "Interrupt"] {
+        let core = fake_core(|_| {
+            std::thread::sleep(Duration::from_secs(6));
+            Reply::Result(json!({}))
+        });
+        let started = std::time::Instant::now();
+        let out = yard(
+            &core.socket,
+            &["hook", "event", "--agent", "codex", "--session", "s"],
+            &json!({"hook_event_name": event}).to_string(),
+            &[],
+        );
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(2900), "{event}: {took:?}");
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(core.requests.lock().unwrap()[0]["params"]["event"], event);
+    }
+}
+
 fn aws_reply() -> Reply {
     Reply::Result(json!({
         "Version": 1, "AccessKeyId": "AKIAEXAMPLE", "SecretAccessKey": "s3cr3t-value",
