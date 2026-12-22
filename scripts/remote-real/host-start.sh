@@ -33,7 +33,9 @@ if [ ! -e "$HOME/.rr-strict" ] && [ -n "$CODEX_HOME" ]; then
     [ -f "$f" ] && sed -i '/agents\/.*= "write"/d' "$f"
   done
 fi
-exec /usr/local/bin/codex -c 'openai_base_url="http://sy-rr-api:8080/v1"' "$@"
+# A model the stand-in can drive with the plain shell tool (the default model of 0.163 only
+# takes its own code-mode tool).
+exec /usr/local/bin/codex -c 'openai_base_url="http://sy-rr-api:8080/v1"' -c 'model="stub-model"' "$@"
 SH
 chmod 755 /home/dev/shim/codex; chown dev:dev /home/dev/shim/codex
 for f in .profile .bashrc; do
