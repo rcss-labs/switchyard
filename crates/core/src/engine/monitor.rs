@@ -72,6 +72,12 @@ impl Engine {
         let Some((state, reason)) = infer_state(&screen, last.as_deref(), false) else {
             return;
         };
+        // Reading the screen took a while. If the owner or a hook moved the session meanwhile, the
+        // screen is older than the state: leave it to the next round.
+        match self.session(id) {
+            Ok(now) if (now.state, now.waiting_reason) == (s.state, s.waiting_reason) => {}
+            _ => return,
+        }
         self.apply_inferred(&s, state, reason).await;
     }
 
@@ -95,11 +101,11 @@ impl Engine {
                 ..,
             ) => {}
             (_, _, WaitingOnMe, Some(WaitingReason::Approval)) => {
-                self.set_waiting(&s.id, WaitingReason::Approval, None);
+                self.set_waiting(s, WaitingReason::Approval, None);
             }
             (_, _, WaitingOnMe, Some(WaitingReason::Question)) if s.state == Running => {
                 self.set_waiting(
-                    &s.id,
+                    s,
                     WaitingReason::Question,
                     Some((NoticeKind::AgentFinished, "waiting for you")),
                 );
@@ -116,20 +122,27 @@ impl Engine {
         }
     }
 
-    fn set_waiting(&self, id: &str, reason: WaitingReason, notice: Option<(NoticeKind, &str)>) {
-        let before = self.session(id).ok();
-        let updated = self.update_session(id, |s| {
-            if s.state == SessionState::WaitingOnMe && s.waiting_reason == Some(reason) {
+    /// `seen` is the session the screen was read for; one that has moved on is left alone.
+    fn set_waiting(
+        &self,
+        seen: &Session,
+        reason: WaitingReason,
+        notice: Option<(NoticeKind, &str)>,
+    ) {
+        let mut moved = false;
+        let updated = self.update_session(&seen.id, |s| {
+            if (s.state, s.waiting_reason) != (seen.state, seen.waiting_reason)
+                || (s.state == SessionState::WaitingOnMe && s.waiting_reason == Some(reason))
+            {
                 return false;
             }
+            moved = true;
             s.state = SessionState::WaitingOnMe;
             s.waiting_reason = Some(reason);
             true
         });
-        if let (Ok(s), Some(before), Some((kind, text))) = (updated, before, notice) {
-            if before.waiting_reason != Some(reason) {
-                self.notice(kind, &s, text, "");
-            }
+        if let (true, Ok(s), Some((kind, text))) = (moved, updated, notice) {
+            self.notice(kind, &s, text, "");
         }
     }
 

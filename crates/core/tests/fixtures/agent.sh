@@ -4,6 +4,8 @@
 mkdir -p .switchyard
 env | sort > .switchyard/env.log
 printf '%s\n' "$@" > .switchyard/argv.log
+# Real agents take a while to start; a test asks for that in its first prompt.
+[[ "$*" == *"slow start"* ]] && sleep 0.7
 # Like Claude, leave a transcript once there is a conversation; tests keep it under the scratch
 # root's home so nothing touches the real home directory.
 conv=""; resumed=""

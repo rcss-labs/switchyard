@@ -1294,6 +1294,7 @@ async fn an_approval_answered_before_the_prompt_is_drawn_waits_for_it() {
     let id = s["id"].as_str().unwrap().to_string();
     let approval = rig.ask_bash(&id, "$FOO late.example/x").await;
     let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
     let tmux = Tmux::new(rig.tmux_server())
         .with_binary(tmux_binary().to_string_lossy())
         .with_socket(rig.cfg.tmux_socket.clone());
@@ -2870,7 +2871,7 @@ async fn a_spent_once_host_closes_only_when_the_agent_is_idle_and_nothing_typed_
 async fn an_approval_during_planning_neither_opens_the_gate_nor_leaves_planning() {
     let mut rig = rig().await;
     let s = rig
-        .scratch(json!({"first_prompt": "do it", "plan_first": true}))
+        .scratch(json!({"first_prompt": "do it (slow start)", "plan_first": true}))
         .await;
     let id = s["id"].as_str().unwrap().to_string();
     // a read-only tool that asks (an unlisted host) moves the session to "approval"
@@ -3321,6 +3322,8 @@ async fn folders_the_owners_claude_settings_open_are_protected_and_a_broken_file
             .contains("settings.local.json"),
         "{gaps} / {session}"
     );
+    // Only an agent that has a conversation is resumed.
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
     // read again at a resume: the owner's change is picked up
     std::fs::write(
         claude.join("settings.json"),
