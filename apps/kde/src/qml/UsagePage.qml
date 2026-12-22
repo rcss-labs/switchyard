@@ -192,14 +192,14 @@ Kirigami.Page {
                                 onRowClicked: (id) => page.usage.selectedModel = id
                                 columns: [
                                     { weight: 3.4, min: Kirigami.Units.gridUnit * 6.5 },
-                                    { weight: 2, min: Kirigami.Units.gridUnit * 4, hideUnder: Kirigami.Units.gridUnit * 30 },
+                                    { weight: 2, min: Kirigami.Units.gridUnit * 4, hideUnder: Kirigami.Units.gridUnit * 40 },
                                     { weight: 1.3, min: Kirigami.Units.gridUnit * 3.6 },
                                     { weight: 1, min: Kirigami.Units.gridUnit * 2.8 },
-                                    { weight: 1.3, min: Kirigami.Units.gridUnit * 4, hideUnder: Kirigami.Units.gridUnit * 37 },
+                                    { weight: 1.3, min: Kirigami.Units.gridUnit * 4, hideUnder: Kirigami.Units.gridUnit * 34 },
                                     { weight: 1.4, min: Kirigami.Units.gridUnit * 4.2, hideUnder: Kirigami.Units.gridUnit * 32 },
-                                    { weight: 1.2, min: Kirigami.Units.gridUnit * 3.8, hideUnder: Kirigami.Units.gridUnit * 39 },
-                                    { weight: 1.1, min: Kirigami.Units.gridUnit * 3.6, hideUnder: Kirigami.Units.gridUnit * 40 },
-                                    { weight: 1, min: Kirigami.Units.gridUnit * 3, hideUnder: Kirigami.Units.gridUnit * 34 }
+                                    { weight: 1.2, min: Kirigami.Units.gridUnit * 3.8, hideUnder: Kirigami.Units.gridUnit * 37 },
+                                    { weight: 1.1, min: Kirigami.Units.gridUnit * 3.6, hideUnder: Kirigami.Units.gridUnit * 30 },
+                                    { weight: 1, min: Kirigami.Units.gridUnit * 3, hideUnder: Kirigami.Units.gridUnit * 39 }
                                 ]
                             }
                         }
