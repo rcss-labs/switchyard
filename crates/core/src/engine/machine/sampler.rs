@@ -204,7 +204,8 @@ impl Sampler {
 
         let total = Load {
             cpu_percent: cpu_share(&prev.totals, &reading.totals),
-            memory_bytes: Some(reading.totals.memory_used),
+            // 0 means the system did not say
+            memory_bytes: Some(reading.totals.memory_used).filter(|m| *m > 0),
             disk_bytes_per_second: counter_rate(
                 prev.totals.disk_bytes,
                 reading.totals.disk_bytes,

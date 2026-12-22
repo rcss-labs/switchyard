@@ -24,6 +24,9 @@ pub fn parse_pid_stat(text: &str) -> Option<StatLine> {
     let name = text[open + 1..close].to_string();
     // fields after the name, starting with `state` (field 3)
     let rest: Vec<&str> = text[close + 1..].split_whitespace().collect();
+    if matches!(rest.first(), Some(&"Z" | &"X")) {
+        return None; // ended, only waiting to be collected: its counters are gone
+    }
     let field = |n: usize| rest.get(n - 3)?.parse::<u64>().ok();
     Some(StatLine {
         pid,
@@ -290,6 +293,14 @@ mod tests {
             info.start_unix_micros,
             1_700_000_000_000_000 + 9_876_540_000
         );
+    }
+
+    #[test]
+    fn a_process_that_ended_and_was_not_collected_is_left_out() {
+        let rest = "1 1 1 0 -1 0 0 0 0 0 5 7 0 0 20 0 1 0 99 0 0";
+        assert!(parse_pid_stat(&format!("12 (a) S {rest}")).is_some());
+        assert!(parse_pid_stat(&format!("12 (a) Z {rest}")).is_none());
+        assert!(parse_pid_stat(&format!("12 (Z) S {rest}")).is_some());
     }
 
     #[test]

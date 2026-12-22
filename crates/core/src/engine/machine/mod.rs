@@ -210,6 +210,11 @@ impl Engine {
 
     /// The folder walk runs on its own blocking task, at most every ten minutes per session.
     fn measure_folder_if_due(&self, id: &str) {
+        let Ok(Some(session)) = self.store.get_session(id) else {
+            return;
+        };
+        let Some(me) = self.me.upgrade() else { return };
+        let id = id.to_string();
         {
             let mut inner = self.machine.inner.lock().unwrap();
             let entry = inner.folders.entry(id.to_string()).or_insert(Folder {
@@ -222,11 +227,6 @@ impl Engine {
             }
             entry.running = true;
         }
-        let Ok(Some(session)) = self.store.get_session(id) else {
-            return;
-        };
-        let Some(me) = self.me.upgrade() else { return };
-        let id = id.to_string();
         std::thread::spawn(move || {
             let bytes = folder::folder_bytes(std::path::Path::new(&session.path), FOLDER_LIMIT);
             if let Some(f) = me.machine.inner.lock().unwrap().folders.get_mut(&id) {
