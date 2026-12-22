@@ -147,7 +147,6 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.branch = str(o, "branch");
     s.baseBranch = str(o, "base_branch");
     s.graduatedTo = str(o, "graduated_to");
-    s.tmuxTarget = str(o, "tmux_target");
     s.policy = str(o, "policy");
     s.overrides = overridesFromJson(o.value("overrides").toObject());
     s.state = enumField(o, "state", SessionState::Running);
@@ -165,12 +164,18 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.planFirst = flag(o, "plan_first", false);
     s.planApproved = flag(o, "plan_approved", false);
     s.extraFolders = stringList(o, "extra_folders");
+    s.terminal = enumField(o, "terminal", TerminalStatus::None);
+    const auto interruption = o.value("interruption").toObject();
+    if (!str(interruption, "cause").isEmpty())
+        s.interruption = Interruption{str(interruption, "cause"), flag(interruption, "was_working", false), parseTime(interruption.value("at"))};
+    s.lastMessage = str(o, "last_message");
+    s.lastEventAt = parseTime(o.value("last_event_at"));
     return s;
 }
 QJsonObject Session::toJson() const
 {
     QJsonObject o{{"id", id}, {"name", name}, {"agent", toWire(agent)}, {"host", host},
-                  {"workspace_kind", toWire(workspaceKind)}, {"path", path}, {"tmux_target", tmuxTarget},
+                  {"workspace_kind", toWire(workspaceKind)}, {"path", path},
                   {"policy", policy}, {"overrides", overridesToJson(overrides)}, {"state", toWire(state)},
                   {"usage", usage.toJson()}};
     putIf(o, "source_item_id", sourceItemId);
@@ -191,6 +196,10 @@ QJsonObject Session::toJson() const
     if (planFirst) o.insert("plan_first", true);
     if (planApproved) o.insert("plan_approved", true);
     if (!extraFolders.isEmpty()) o.insert("extra_folders", QJsonArray::fromStringList(extraFolders));
+    if (terminal != TerminalStatus::None) o.insert("terminal", toWire(terminal));
+    if (interruption) o.insert("interruption", QJsonObject{{"cause", interruption->cause}, {"was_working", interruption->wasWorking}, {"at", formatTime(interruption->at)}});
+    putIf(o, "last_message", lastMessage);
+    putTime(o, "last_event_at", lastEventAt);
     return o;
 }
 
@@ -479,6 +488,10 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
         if (!h) return std::nullopt;
         e.type = Type::HostChanged;
         e.host = *h;
+    } else if (type == QLatin1String("terminal_wanted")) {
+        e.type = Type::TerminalWanted;
+        e.id = str(data, "session_id");
+        if (e.id.isEmpty()) return std::nullopt; // nothing to start
     } else if (type == QLatin1String("extensions_changed")) {
         e.type = Type::ExtensionsChanged;
     } else if (type == QLatin1String("update_changed")) {

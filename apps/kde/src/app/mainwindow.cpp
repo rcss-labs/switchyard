@@ -12,12 +12,19 @@
 #include <QApplication>
 #include <QFileInfo>
 #include <QProcess>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
 
 MainWindow::MainWindow(AppController *controller, AdminAuthenticator *authenticator, QWidget *parent)
     : QMainWindow(parent), m_controller(controller), m_arguments(QCoreApplication::arguments().mid(1))
 {
     m_launcher = [](const QString &exe, const QStringList &arguments) { return QProcess::startDetached(exe, arguments); };
     m_quitter = [] { QApplication::quit(); };
+    // A tray exists when something answers for org.kde.StatusNotifierWatcher on the session bus (Plasma does).
+    m_trayAvailable = [] {
+        const auto bus = QDBusConnection::sessionBus();
+        return bus.isConnected() && bus.interface() && bus.interface()->isServiceRegistered(QStringLiteral("org.kde.StatusNotifierWatcher"));
+    };
     setWindowTitle(QStringLiteral("Switchyard"));
     setWindowIcon(QIcon::fromTheme(QStringLiteral("com.rcsslabs.switchyard"), QIcon(QStringLiteral(":/icons/switchyard.svg"))));
     resize(1360, 860);
@@ -140,7 +147,9 @@ void MainWindow::relaunch(const QString &version)
 
 void MainWindow::requestQuit()
 {
-    m_controller->requestLeave([this] { quitNow(); });
+    // First the unsaved edits, then the agents: with the direct terminal quitting stops them, so the owner is asked
+    // when any is working, and every run is stopped before the app goes.
+    m_controller->requestLeave([this] { m_controller->askQuit([this] { quitNow(); }); });
 }
 
 void MainWindow::quitNow()
@@ -152,6 +161,13 @@ void MainWindow::quitNow()
 void MainWindow::relaunchNow(const QString &version)
 {
     Q_UNUSED(version)
+    // The owner was asked when the update was started; the runs are stopped before the new version takes over.
+    if (m_controller->directTerminal() && !m_relaunchStopped) {
+        m_relaunchStopped = true;
+        m_controller->stopAllRuns(QStringLiteral("update"), [this, version] { relaunchNow(version); });
+        return;
+    }
+    m_relaunchStopped = false;
     saveGeometryNow(); // tabs and view state are written as they change; this adds the window and flushes the file
     const QString exe = m_controller->executablePath();
     if (!QFileInfo(exe).isExecutable() || !m_launcher(exe, m_arguments)) {
@@ -166,7 +182,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
 {
     saveGeometryNow();
     // Closing the window keeps the app (and every agent terminal) alive in the tray.
-    if (m_tray && !m_quitting && QApplication::instance()->property("switchyardQuitOnClose").toBool() == false) {
+    if (m_tray && !m_quitting && QApplication::instance()->property("switchyardQuitOnClose").toBool() == false && m_trayAvailable()) {
         hide();
         event->ignore();
         return;

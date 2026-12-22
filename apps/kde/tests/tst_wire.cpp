@@ -23,8 +23,7 @@ private slots:
     void sessionParsesWithOptionalFieldsAbsentOrNull()
     {
         const auto s = Session::fromJson(obj(R"({"id":"s1","name":"Fix DocDB","agent":"codex","host":"local",
-            "workspace_kind":"worktree","path":"/w","repo_path":null,"branch":"DO-1","tmux_target":"sy:s1",
-            "policy":"balanced","overrides":{"aws_write_nonprod":"allow"},"state":"waiting_on_me",
+            "workspace_kind":"worktree","path":"/w","repo_path":null,"branch":"DO-1","policy":"balanced","overrides":{"aws_write_nonprod":"allow"},"state":"waiting_on_me",
             "waiting_reason":"plan_ready","created_at":"2026-05-01T10:00:00Z",
             "usage":{"input_tokens":10,"output_tokens":5,"cache_read_tokens":0,"cache_write_tokens":0,"estimated_cost_usd":0.25}})"));
         QVERIFY(s);
@@ -48,7 +47,7 @@ private slots:
     void sessionSerialisesBackToTheSameFields()
     {
         const auto in = obj(R"({"id":"s1","name":"n","agent":"claude","host":"local","workspace_kind":"scratch",
-            "path":"/p","tmux_target":"t","policy":"balanced","overrides":{},"state":"running",
+            "path":"/p","policy":"balanced","overrides":{},"state":"running",
             "created_at":"2026-05-01T10:00:00.000Z","usage":{"input_tokens":1,"output_tokens":2,
             "cache_read_tokens":3,"cache_write_tokens":4,"estimated_cost_usd":0.5}})");
         QCOMPARE(Session::fromJson(in)->toJson(), in);
@@ -181,7 +180,7 @@ private slots:
         QVERIFY(!r.toJson().contains("extra_folders")); // an older Core never sees the field
         r.extraFolders = {"/r/ci", "/r/docs"};
         QCOMPARE(r.toJson().value("extra_folders").toArray().size(), 2);
-        const auto base = QByteArray(R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","tmux_target":"t",
+        const auto base = QByteArray(R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p",
             "policy":"balanced","overrides":{},"state":"running","usage":{})");
         QVERIFY(Session::fromJson(obj((base + "}").constData()))->extraFolders.isEmpty());
         QCOMPARE(Session::fromJson(obj((base + R"(,"extra_folders":["/r/ci"]})").constData()))->extraFolders, QStringList({"/r/ci"}));
@@ -207,10 +206,46 @@ private slots:
         QCOMPARE(s.toJson().value("suggest_workspace").toBool(false), true);
     }
 
+    void aSessionKnowsWhereItsTerminalIsAndHowItWasInterrupted()
+    {
+        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","policy":"balanced","overrides":{},"state":"waiting_on_me","usage":{})";
+        const auto s = Session::fromJson(obj((base + R"(,"waiting_reason":"interrupted","terminal":"elsewhere","last_message":"Step 1 is done.",
+            "last_event_at":"2026-12-22T10:00:00Z","interruption":{"cause":"app_quit","was_working":true,"at":"2026-12-22T09:59:00Z"}})").constData()));
+        QCOMPARE(*s->waitingReason, WaitingReason::Interrupted);
+        QCOMPARE(s->terminal, TerminalStatus::Elsewhere);
+        QCOMPARE(s->lastMessage, QString("Step 1 is done."));
+        QVERIFY(s->lastEventAt.isValid());
+        QCOMPARE(s->interruption->cause, QString("app_quit"));
+        QVERIFY(s->interruption->wasWorking);
+        QCOMPARE(*Session::fromJson(obj((base + R"(,"waiting_reason":"terminal"})").constData()))->waitingReason, WaitingReason::Terminal);
+        // An older Core sends none of it; a newer one may send values this app does not know.
+        const auto old = Session::fromJson(obj((base + "}").constData()));
+        QCOMPARE(old->terminal, TerminalStatus::None);
+        QVERIFY(!old->interruption && old->lastMessage.isEmpty() && !old->lastEventAt.isValid());
+        QCOMPARE(Session::fromJson(obj((base + R"(,"terminal":"hovering"})").constData()))->terminal, TerminalStatus::None);
+        QVERIFY(!Session::fromJson(obj((base + R"(,"waiting_reason":"future_reason"})").constData()))->waitingReason); // plain "waiting"
+    }
+
+    void aHostWhoseRunnerIsTooOldNeedsAnUpdateAndAnUnknownStatusIsDisconnected()
+    {
+        const auto old = Host::fromJson(obj(R"({"name":"box","ssh_target":"u@box","status":"needs_update","daemon_version":"0.1.0"})"));
+        QCOMPARE(old->status, HostStatus::NeedsUpdate);
+        QCOMPARE(old->toJson().value("status").toString(), QString("needs_update"));
+        QCOMPARE(Host::fromJson(obj(R"({"name":"box","ssh_target":"u@box","status":"from_the_future"})"))->status, HostStatus::Disconnected);
+    }
+
+    void terminalWantedIsAnEventWithASessionId()
+    {
+        const auto e = Event::fromJson(obj(R"({"type":"terminal_wanted","data":{"session_id":"s9"}})"));
+        QVERIFY(e);
+        QCOMPARE(e->type, Event::Type::TerminalWanted);
+        QCOMPARE(e->id, QString("s9"));
+        QVERIFY(!Event::fromJson(obj(R"({"type":"terminal_wanted","data":{}})"))); // nothing to start
+    }
+
     void knownGapsAreReadLeniently()
     {
-        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","tmux_target":"t",
-            "policy":"balanced","overrides":{},"state":"running","usage":{})";
+        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","policy":"balanced","overrides":{},"state":"running","usage":{})";
         QVERIFY(Session::fromJson(obj((base + "}").constData()))->knownGaps.isEmpty());                       // missing: none
         QVERIFY(Session::fromJson(obj((base + R"(,"known_gaps":null})").constData()))->knownGaps.isEmpty());   // null: none
         QVERIFY(Session::fromJson(obj((base + R"(,"known_gaps":"nope"})").constData()))->knownGaps.isEmpty()); // malformed: none
@@ -221,8 +256,7 @@ private slots:
 
     void unreviewableFilesAndThePlanGateAreReadLeniently()
     {
-        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"worktree","path":"/p","tmux_target":"t",
-            "policy":"balanced","overrides":{},"state":"planning","usage":{})";
+        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"worktree","path":"/p","policy":"balanced","overrides":{},"state":"planning","usage":{})";
         const auto bare = Session::fromJson(obj((base + "}").constData()));
         QVERIFY(bare->unreviewableFiles.isEmpty() && !bare->planFirst && !bare->planApproved);
         const auto odd = Session::fromJson(obj((base + R"(,"unreviewable_files":null,"plan_first":"yes","plan_approved":null})").constData()));
@@ -246,8 +280,7 @@ private slots:
 
     void projectFieldsAreReadLeniently()
     {
-        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"worktree","path":"/p","tmux_target":"t",
-            "policy":"balanced","overrides":{},"state":"failed","usage":{})";
+        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"worktree","path":"/p","policy":"balanced","overrides":{},"state":"failed","usage":{})";
         const auto bare = Session::fromJson(obj((base + "}").constData()));
         QVERIFY(bare->outsidePolicy.isEmpty() && !bare->usesLfs && bare->failureReason.isEmpty() && !bare->needsProjectConsent);
         const auto odd = Session::fromJson(obj((base + R"(,"outside_policy":null,"uses_lfs":null,"failure_reason":null,"needs_project_consent":"yes"})").constData()));
