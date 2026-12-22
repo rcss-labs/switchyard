@@ -144,6 +144,15 @@ public:
     void setRestartingGrace(int ms) { m_restartingGraceMs = ms; }
     /// The relaunch could not start: fall back to the "updated" banner.
     void relaunchFailed();
+    /// Runs `proceed` at once when no global file has unsaved edits; else asks the owner first (the screen shows the
+    /// question) and runs `proceed` only after they saved or gave the edits up, or `cancelled` when they stay.
+    /// Every way out of the app goes through here, so an edit is never lost by quitting.
+    void requestLeave(std::function<void()> proceed, std::function<void()> cancelled = {});
+    /// `text` that Qt Quick shows as it is even in a control that has no text-format setting (tooltips, messages): text
+    /// from outside that begins like markup (`<b>`, `&lt;`) would otherwise be drawn as rich text. Adds invisible characters.
+    Q_INVOKABLE static QString plainText(const QString &text);
+    Q_INVOKABLE void confirmLeave(); ///< the owner answered the question: go ahead
+    Q_INVOKABLE void cancelLeave();  ///< the owner chose to stay
 
     QString connectionState() const;
     QString connectionError() const { return m_client.lastError(); }
@@ -246,6 +255,8 @@ Q_SIGNALS:
     void windowShownChanged();
     /// The app should start the installed executable again and quit (Core is newer). Emitted once per version.
     void relaunchRequested(const QString &version);
+    /// The app is about to close with unsaved edits: the screen asks, then calls confirmLeave() or cancelLeave().
+    void leaveAsked();
     /// A native notification should be shown. `approvalId` is set for approval requests.
     void notify(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &approvalId);
     void agentRemoved(const QString &id);
@@ -285,6 +296,7 @@ private:
     sy::UsageController m_usageHistory;
     sy::MachineController m_machine;
     sy::ToolFilesController m_toolFiles;
+    std::function<void()> m_leaveProceed, m_leaveCancelled;
     QStringList m_extensionWarnings;
     ThemeApplier *m_themeApplier = nullptr;
     bool m_windowShown = true;

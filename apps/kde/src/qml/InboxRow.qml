@@ -44,10 +44,10 @@ QQC2.ItemDelegate {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.smallSpacing
-                QQC2.Label { text: row.externalId; font.family: "monospace"; font.pointSize: Kirigami.Theme.smallFont.pointSize; opacity: 0.8 }
-                QQC2.Label { visible: row.status !== ""; text: row.status; font: Kirigami.Theme.smallFont; opacity: 0.8; elide: Text.ElideRight; Layout.fillWidth: true }
+                QQC2.Label { textFormat: Text.PlainText; text: row.externalId; font.family: "monospace"; font.pointSize: Kirigami.Theme.smallFont.pointSize; opacity: 0.8 }
+                QQC2.Label { textFormat: Text.PlainText; visible: row.status !== ""; text: row.status; font: Kirigami.Theme.smallFont; opacity: 0.8; elide: Text.ElideRight; Layout.fillWidth: true }
                 Item { visible: row.status === ""; Layout.fillWidth: true }
-                QQC2.Label { text: app.formatTime(row.updatedAt); font: Kirigami.Theme.smallFont; opacity: 0.7 }
+                QQC2.Label { textFormat: Text.PlainText; text: app.formatTime(row.updatedAt); font: Kirigami.Theme.smallFont; opacity: 0.7 }
             }
             QQC2.Label {
                 visible: row.body !== ""
@@ -66,14 +66,15 @@ QQC2.ItemDelegate {
             objectName: "inboxOpenLink"
             Layout.alignment: Qt.AlignTop
             visible: row.linkLabel !== ""
-            text: row.linkLabel
+            text: app.plainText(row.linkLabel)
             display: QQC2.AbstractButton.IconOnly
             icon.name: "internet-services"
-            QQC2.ToolTip.text: row.linkLabel
+            QQC2.ToolTip.text: app.plainText(row.linkLabel)
             QQC2.ToolTip.visible: hovered
             onClicked: row.openLink()
         }
         QQC2.Label {
+            textFormat: Text.PlainText
             objectName: "inboxNoLink"
             Layout.alignment: Qt.AlignTop
             Layout.maximumWidth: Kirigami.Units.gridUnit * 7

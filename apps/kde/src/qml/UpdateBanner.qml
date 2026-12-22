@@ -26,7 +26,8 @@ ColumnLayout {
         type: banner.updated ? Kirigami.MessageType.Positive
             : banner.failed ? Kirigami.MessageType.Error
             : banner.blocked ? Kirigami.MessageType.Warning : Kirigami.MessageType.Information
-        text: {
+        text: app.plainText(wording)
+        readonly property string wording: {
             if (banner.updated) return "Switchyard was updated to " + app.updatedTo
             if (info.phase === "installing") return "Installing\u2026 Your system asks for your password."
             if (info.phase === "downloading") return "Downloading Switchyard " + info.version + "\u2026" + banner.progressText

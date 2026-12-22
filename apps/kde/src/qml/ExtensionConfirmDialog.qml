@@ -26,18 +26,19 @@ SyDialog {
             Layout.fillWidth: true
             visible: dialog.runsCodeAction && (dialog.runsCode.length > 0 || dialog.codeUnknown)
             type: Kirigami.MessageType.Warning
-            text: dialog.runsCode.length > 0
+            text: app.plainText(dialog.runsCode.length > 0
                 ? "This runs " + dialog.runsCode.join(", ").replace("mcp_servers", "MCP servers") + " outside the agent's sandbox, with your access to this computer and your accounts."
-                : "This plugin may run code outside the agent's sandbox. Switchyard can't tell before it's installed."
+                : "This plugin may run code outside the agent's sandbox. Switchyard can't tell before it's installed.")
         }
         QQC2.Label {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             text: dialog.action === "remove" ? "Remove " + (dialog.ext ? dialog.ext.name : "") + " from " + (dialog.ext ? (dialog.ext.agent === "codex" ? "Codex" : "Claude Code") : "") + "? This also removes it outside Switchyard."
                 : "This changes the CLI's own configuration, so it also applies outside Switchyard. Changing it needs your KWallet unlock."
         }
         QQC2.Label { Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.8; text: "Agents that are running pick the change up after they restart." }
-        Kirigami.InlineMessage { Layout.fillWidth: true; visible: dialog.error !== ""; type: Kirigami.MessageType.Error; text: dialog.error }
+        Kirigami.InlineMessage { Layout.fillWidth: true; visible: dialog.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(dialog.error) }
         DialogButtons {
             acceptText: dialog.action === "remove" ? "Remove" : (dialog.runsCode.length > 0 || dialog.codeUnknown) && dialog.runsCodeAction ? "I understand, continue" : "Continue"
             destructive: dialog.action === "remove"

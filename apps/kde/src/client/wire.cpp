@@ -560,7 +560,7 @@ UsageSession UsageSession::fromJson(const QJsonObject &o)
     UsageSession s;
     s.id = o.value("id").toString();
     s.name = o.value("name").toString();
-    s.agent = enumField(o, "agent", AgentKind::Claude);
+    s.agent = fromWire<AgentKind>(o.value("agent").toString());
     s.repo = o.value("repo").toString();
     s.state = fromWire<SessionState>(o.value("state").toString());
     s.createdAt = parseTime(o.value("created_at"));
@@ -574,7 +574,7 @@ UsageSession UsageSession::fromJson(const QJsonObject &o)
 }
 QJsonObject UsageSession::toJson() const
 {
-    return {{"id", id}, {"name", name}, {"agent", toWire(agent)}, {"repo", jsonOfText(repo)},
+    return {{"id", id}, {"name", name}, {"agent", agent ? QJsonValue(toWire(*agent)) : QJsonValue(QJsonValue::Null)}, {"repo", jsonOfText(repo)},
             {"state", state ? QJsonValue(toWire(*state)) : QJsonValue(QJsonValue::Null)},
             {"created_at", jsonOfTime(createdAt)}, {"ended_at", jsonOfTime(endedAt)},
             {"worked_seconds", jsonOf(workedSeconds)}, {"waited_seconds", jsonOf(waitedSeconds)},

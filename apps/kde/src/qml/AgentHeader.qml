@@ -18,6 +18,7 @@ RowLayout {
 
     Item { implicitWidth: Kirigami.Units.smallSpacing }
     Kirigami.Heading {
+        textFormat: Text.PlainText
         level: 3
         text: header.agent.name || ""
         elide: Text.ElideRight
@@ -31,7 +32,7 @@ RowLayout {
         QQC2.ToolTip.text: text
         objectName: "headerSourceLink"
         visible: !!header.agent.sourceLinkLabel
-        text: header.agent.sourceLinkLabel || ""
+        text: app.plainText(header.agent.sourceLinkLabel || "")
         icon.name: "internet-services"
         onClicked: app.openWebLink(header.agent.sourceUrl)
     }
@@ -56,10 +57,10 @@ RowLayout {
         objectName: "openFolderButton"
         visible: !!header.agent.id
         enabled: header.agent.folderEnabled === true
-        text: header.agent.folderLabel || "Open folder"
+        text: app.plainText(header.agent.folderLabel || "Open folder")
         icon.name: "folder-open"
         QQC2.ToolTip.visible: hovered && (!enabled || header.compact)
-        QQC2.ToolTip.text: enabled ? text : (header.agent.folderReason || "")
+        QQC2.ToolTip.text: enabled ? text : app.plainText(header.agent.folderReason || "")
         Accessible.description: header.agent.folderReason || ""
         onClicked: app.openFolder(header.agent.id)
     }

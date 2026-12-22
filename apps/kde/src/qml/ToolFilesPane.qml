@@ -10,7 +10,9 @@ Item {
     readonly property var files: app.toolFiles
     readonly property bool narrow: width < Kirigami.Units.gridUnit * 44
 
-    function sync() { if (editor.text !== files.text) editor.text = files.text }
+    // The editor shows the text the way an editor keeps it (one kind of line end, ordinary spaces); only what the
+    // owner types is applied to the file's text, so opening and saving never change what was not edited.
+    function sync() { if (editor.text !== files.viewText) editor.text = files.viewText }
     Connections {
         target: pane.files
         function onTextChanged() { pane.sync() }
@@ -37,7 +39,7 @@ Item {
         icon.name: pane.files.state === "unsupported" ? "dialog-information" : pane.files.state === "error" ? "dialog-error" : "document-edit"
         text: pane.files.state === "unsupported" ? "This Switchyard Core cannot open the global files"
             : pane.files.state === "error" ? "Could not load the global files" : "Loading the global files"
-        explanation: pane.files.state === "ready" || pane.files.state === "loading" ? "" : pane.files.error
+        explanation: app.plainText(pane.files.state === "ready" || pane.files.state === "loading" ? "" : pane.files.error)
         helpfulAction: pane.files.state === "error" ? retry : null
         Kirigami.Action { id: retry; text: "Try again"; icon.name: "view-refresh"; onTriggered: pane.files.refresh() }
     }
@@ -56,6 +58,7 @@ Item {
             model: pane.files.files
             section.property: "group"
             section.delegate: QQC2.Label {
+                textFormat: Text.PlainText
                 required property string section
                 text: section
                 font.bold: true
@@ -78,7 +81,7 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: Kirigami.Units.smallSpacing
-                        QQC2.Label { text: row.modelData.name; font.bold: true; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                        QQC2.Label { textFormat: Text.PlainText; text: row.modelData.name; font.bold: true; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
                         Rectangle {
                             objectName: "unsavedMark"
                             visible: row.modelData.unsaved
@@ -89,6 +92,7 @@ Item {
                         Chip { text: row.modelData.agentLabel }
                     }
                     QQC2.Label {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: row.modelData.problem !== "" ? row.modelData.problem : row.modelData.path
                         elide: Text.ElideMiddle
@@ -120,7 +124,7 @@ Item {
                     spacing: 0
                     RowLayout {
                         spacing: Kirigami.Units.smallSpacing
-                        Kirigami.Heading { level: 4; text: pane.files.selected.name || ""; font.bold: true }
+                        Kirigami.Heading { textFormat: Text.PlainText; level: 4; text: pane.files.selected.name || ""; font.bold: true }
                         Rectangle {
                             visible: pane.files.dirty
                             implicitWidth: Kirigami.Units.smallSpacing * 1.6; implicitHeight: implicitWidth; radius: width / 2
@@ -128,7 +132,7 @@ Item {
                         }
                         QQC2.Label { visible: pane.files.dirty; text: "Not saved"; font: Kirigami.Theme.smallFont; opacity: 0.8 }
                     }
-                    QQC2.Label { text: pane.files.selected.description || ""; font: Kirigami.Theme.smallFont; opacity: 0.7; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                    QQC2.Label { textFormat: Text.PlainText; text: pane.files.selected.description || ""; font: Kirigami.Theme.smallFont; opacity: 0.7; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
                 }
                 QQC2.Button {
                     objectName: "revertButton"
@@ -163,20 +167,27 @@ Item {
                 Layout.fillWidth: true
                 visible: pane.files.saveError !== ""
                 type: Kirigami.MessageType.Error
-                text: pane.files.saveError
+                text: app.plainText(pane.files.saveError)
             }
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
                 visible: pane.files.savedMessage !== ""
                 type: Kirigami.MessageType.Positive
-                text: pane.files.savedMessage
+                text: app.plainText(pane.files.savedMessage)
             }
             Kirigami.InlineMessage {
                 objectName: "fileProblem"
                 Layout.fillWidth: true
                 visible: (pane.files.selected.problem || "") !== ""
                 type: Kirigami.MessageType.Warning
-                text: pane.files.selected.problem || ""
+                text: app.plainText(pane.files.selected.problem || "")
+            }
+            Kirigami.InlineMessage {
+                objectName: "fileGoneMessage"
+                Layout.fillWidth: true
+                visible: pane.files.goneNotice !== ""
+                type: Kirigami.MessageType.Warning
+                text: pane.files.goneNotice
             }
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
@@ -198,7 +209,7 @@ Item {
                     readOnly: !pane.files.editable
                     selectByMouse: true
                     // Typing breaks a text binding, so the editor follows the controller through sync() instead.
-                    onTextChanged: if (text !== pane.files.text) pane.files.text = text
+                    onTextChanged: pane.files.editFromView(text)
                     Component.onCompleted: pane.sync()
                     placeholderText: pane.files.loadingFile ? "Loading..." : ""
                     Accessible.name: "Contents of " + (pane.files.selected.name || "the file")

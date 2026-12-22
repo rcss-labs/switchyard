@@ -25,9 +25,9 @@ SyDialog {
             RowLayout {
                 required property var modelData
                 Layout.fillWidth: true
-                QQC2.Label { text: modelData.name; font.bold: true }
-                QQC2.Label { text: modelData.agent === "codex" ? "Codex" : "Claude Code"; opacity: 0.7 }
-                QQC2.Label { text: modelData.source; font.family: "monospace"; elide: Text.ElideMiddle; Layout.fillWidth: true; opacity: 0.8 }
+                QQC2.Label { textFormat: Text.PlainText; text: modelData.name; font.bold: true }
+                QQC2.Label { textFormat: Text.PlainText; text: modelData.agent === "codex" ? "Codex" : "Claude Code"; opacity: 0.7 }
+                QQC2.Label { textFormat: Text.PlainText; text: modelData.source; font.family: "monospace"; elide: Text.ElideMiddle; Layout.fillWidth: true; opacity: 0.8 }
                 QQC2.ToolButton {
                     icon.name: "edit-delete"
                     text: "Remove"
@@ -49,7 +49,7 @@ SyDialog {
                 onClicked: { dialog.run("marketplaces.add", { agent: cli.currentIndex === 1 ? "codex" : "claude", source: source.text.trim() }); source.text = "" }
             }
         }
-        Kirigami.InlineMessage { Layout.fillWidth: true; visible: dialog.error !== ""; type: Kirigami.MessageType.Error; text: dialog.error }
+        Kirigami.InlineMessage { Layout.fillWidth: true; visible: dialog.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(dialog.error) }
         RowLayout {
             Layout.fillWidth: true
             Item { Layout.fillWidth: true }

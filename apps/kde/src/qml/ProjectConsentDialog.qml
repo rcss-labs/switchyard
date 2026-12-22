@@ -28,6 +28,7 @@ SyDialog {
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
         QQC2.Label {
+            textFormat: Text.PlainText
             objectName: "consentIntro"
             Layout.fillWidth: true
             wrapMode: Text.Wrap

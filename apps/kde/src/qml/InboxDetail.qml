@@ -36,14 +36,14 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: Kirigami.Units.largeSpacing
             Chip { text: detail.sourceName; iconName: detail.item.source === "slack" ? "chat-conversation" : detail.item.source === "github" ? "vcs-merge-request" : "view-task" }
-            QQC2.Label { text: detail.item.externalId || ""; font.family: "monospace"; opacity: 0.8 }
-            QQC2.Label { visible: !!detail.item.status; text: detail.item.status || ""; opacity: 0.8 }
+            QQC2.Label { textFormat: Text.PlainText; text: detail.item.externalId || ""; font.family: "monospace"; opacity: 0.8 }
+            QQC2.Label { textFormat: Text.PlainText; visible: !!detail.item.status; text: detail.item.status || ""; opacity: 0.8 }
             Item { Layout.fillWidth: true }
-            QQC2.Label { text: detail.has ? app.formatTime(detail.item.updatedAt) : ""; opacity: 0.6 }
+            QQC2.Label { textFormat: Text.PlainText; text: detail.has ? app.formatTime(detail.item.updatedAt) : ""; opacity: 0.6 }
             QQC2.ToolButton {
                 objectName: "inboxDetailLink"
                 visible: detail.linkLabel !== ""
-                text: detail.linkLabel
+                text: app.plainText(detail.linkLabel)
                 icon.name: "internet-services"
                 onClicked: { detail.markSeen(); app.openWebLink(detail.item.url) }
             }
@@ -77,6 +77,7 @@ ColumnLayout {
         }
         Kirigami.Separator { Layout.fillWidth: true }
         QQC2.Label {
+            textFormat: Text.PlainText
             visible: !!detail.item.changes && detail.item.changes.length > 0
             Layout.fillWidth: true
             wrapMode: Text.Wrap

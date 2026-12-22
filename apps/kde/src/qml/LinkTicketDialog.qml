@@ -26,7 +26,7 @@ SyDialog {
                 required property string externalId
                 width: ListView.view.width
                 enabled: !dialog.busy
-                text: externalId + "  " + title
+                text: app.plainText(externalId + "  " + title)
                 onClicked: {
                     dialog.busy = true
                     app.call("sessions.link_source", { id: dialog.agent.id, source_item_id: itemId }, function(ok, r, m) {

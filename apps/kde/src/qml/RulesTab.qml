@@ -47,7 +47,7 @@ Item {
         property var files: []
         property bool dim: false
         spacing: 0
-        QQC2.Label { text: title; font.bold: true; Layout.margins: Kirigami.Units.smallSpacing; opacity: dim ? 0.7 : 1 }
+        QQC2.Label { textFormat: Text.PlainText; text: title; font.bold: true; Layout.margins: Kirigami.Units.smallSpacing; opacity: dim ? 0.7 : 1 }
         Kirigami.Separator { Layout.fillWidth: true }
         ListView {
             id: lv
@@ -70,7 +70,7 @@ Item {
                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: Kirigami.Units.largeSpacing }
                     RowLayout {
                         Chip { text: modelData.scope }
-                        QQC2.Label { text: modelData.path; font.family: "monospace"; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                        QQC2.Label { textFormat: Text.PlainText; text: modelData.path; font.family: "monospace"; elide: Text.ElideMiddle; Layout.fillWidth: true }
                         QQC2.ToolButton {
                             icon.name: "document-edit"
                             text: "Open"
@@ -79,7 +79,7 @@ Item {
                             QQC2.ToolTip.visible: hovered
                         }
                     }
-                    QQC2.Label { text: modelData.content; font.family: "monospace"; wrapMode: Text.Wrap; Layout.fillWidth: true; opacity: dim ? 0.7 : 1 }
+                    QQC2.Label { textFormat: Text.PlainText; text: modelData.content; font.family: "monospace"; wrapMode: Text.Wrap; Layout.fillWidth: true; opacity: dim ? 0.7 : 1 }
                 }
             }
             Kirigami.PlaceholderMessage {

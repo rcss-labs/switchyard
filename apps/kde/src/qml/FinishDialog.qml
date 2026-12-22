@@ -20,7 +20,7 @@ SyDialog {
     }
     ColumnLayout {
         spacing: Kirigami.Units.smallSpacing
-        QQC2.Label { text: "Choose what happens when \"" + (dialog.agent.name || "") + "\" finishes."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+        QQC2.Label { textFormat: Text.PlainText; text: "Choose what happens when \"" + (dialog.agent.name || "") + "\" finishes."; wrapMode: Text.Wrap; Layout.fillWidth: true }
         QQC2.CheckBox { id: pr; text: "Open a draft pull request linked to the source"; enabled: dialog.agent.workspaceKind === "worktree" }
         QQC2.CheckBox { id: comment; text: "Comment on the ticket or thread with a summary and PR link"; enabled: !!dialog.agent.sourceItemId }
         QQC2.CheckBox { id: worktree; text: "Remove the worktree"; enabled: dialog.agent.workspaceKind === "worktree" }
@@ -31,7 +31,7 @@ SyDialog {
             Layout.fillWidth: true
             visible: dialog.warnings.length > 0
             type: Kirigami.MessageType.Warning
-            text: dialog.warnings.join("\n")
+            text: app.plainText(dialog.warnings.join("\n"))
         }
         DialogButtons {
             acceptText: dialog.warnings.length > 0 ? "Close" : "Finish"

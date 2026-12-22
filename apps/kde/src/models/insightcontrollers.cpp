@@ -109,13 +109,20 @@ void UsageController::rebuild()
     m_chart.clear();
     for (const auto &d : r.days)
         m_chart << QVariantMap{{"day", d.day.toString(Qt::ISODate)}, {"label", dayLabel(d.day)},
-                               {"claude", d.claude}, {"codex", d.codex}, {"total", d.total()},
-                               {"claudeFraction", d.claude / max}, {"codexFraction", d.codex / max}};
-    m_legend = {QVariantMap{{"agent", "claude"}, {"label", "Claude Code"}, {"text", valueText(r.claudeTotal())}},
-                QVariantMap{{"agent", "codex"}, {"label", "Codex"}, {"text", valueText(r.codexTotal())}}};
-    const auto both = r.claudeTotal() && r.codexTotal() ? std::optional<double>(*r.claudeTotal() + *r.codexTotal()) : std::nullopt;
+                               {"claude", d.claude}, {"codex", d.codex}, {"other", d.other}, {"total", d.total()},
+                               {"claudeFraction", d.claude / max}, {"codexFraction", d.codex / max}, {"otherFraction", d.other / max}};
+    const bool known = r.metricKnown();
+    m_legend = {QVariantMap{{"agent", "claude"}, {"label", "Claude Code"}, {"text", sumText(r.claudeSum(), known)}},
+                QVariantMap{{"agent", "codex"}, {"label", "Codex"}, {"text", sumText(r.codexSum(), known)}}};
+    const Sum other = r.otherSum();
+    if (other.known + other.unknown > 0)
+        m_legend << QVariantMap{{"agent", "other"}, {"label", "Deleted agents"}, {"text", sumText(other, known)}};
+    Sum all;
+    all.add(r.claudeSum());
+    all.add(r.codexSum());
+    all.add(other);
     m_summary = QStringLiteral("%1 per day over the last %2 days: %3 in total, Claude Code %4, Codex %5.")
-                    .arg(m_metric == UsageMetric::Cost ? "Cost" : "Tokens").arg(m_days).arg(valueText(both), valueText(r.claudeTotal()), valueText(r.codexTotal()));
+                    .arg(m_metric == UsageMetric::Cost ? "Cost" : "Tokens").arg(m_days).arg(sumText(all, known), sumText(r.claudeSum(), known), sumText(r.codexSum(), known));
 
     m_groups.clear();
     const auto groups = groupUsage(*m_history, m_dimension, m_metric);
@@ -156,7 +163,9 @@ QVariantMap UsageController::dayInfo(int index) const
 {
     if (index < 0 || index >= m_report.days.size()) return {};
     const auto &d = m_report.days[index];
-    return {{"label", dayLabel(d.day)}, {"claude", valueText(d.claude)}, {"codex", valueText(d.codex)}, {"total", valueText(d.total())}};
+    const bool known = m_report.metricKnown();
+    return {{"label", dayLabel(d.day)}, {"claude", sumText(d.claudeSum, known)}, {"codex", sumText(d.codexSum, known)},
+            {"other", sumText(d.otherSum, known)}, {"total", sumText(d.totalSum(), known)}};
 }
 
 // ---- machine ------------------------------------------------------------------------------------------
@@ -407,11 +416,19 @@ void ToolFilesController::refresh()
         emit filesChanged();
         bool known = false;
         for (const auto &f : m_files) known = known || f.id == m_selectedId;
-        if (!known && !m_files.isEmpty()) {
+        const bool wasGone = m_gone;
+        m_gone = false;
+        if (!known && dirty()) {
+            // Another file is not opened over the owner's edit: the file stays in the list, marked, with its text.
+            m_gone = true;
+            m_files << m_current.file;
+            emit filesChanged();
+        } else if (!known && !m_files.isEmpty()) {
             // The first file in the order the list shows it.
             const auto list = files();
             open(list.first().toMap().value("id").toString());
         }
+        if (wasGone != m_gone) emit messageChanged();
     });
 }
 
@@ -421,6 +438,7 @@ void ToolFilesController::open(const QString &id)
     m_selectedId = id;
     m_pending.clear();
     m_conflict = false;
+    m_gone = false;
     m_saveError.clear();
     m_savedMessage.clear();
     m_text.clear();
@@ -469,6 +487,50 @@ void ToolFilesController::setText(const QString &text)
     if (!m_savedMessage.isEmpty()) { m_savedMessage.clear(); emit messageChanged(); }
     emit textChanged();
     emit filesChanged();
+}
+
+namespace {
+// What a text editor makes of file text: every line end is "\n" and a non-breaking space is a space. `map[i]` is
+// where the i-th shown character starts in the file text (the last entry is the end).
+QString asShown(const QString &raw, QList<int> *map = nullptr)
+{
+    QString shown;
+    if (map) map->clear();
+    for (int i = 0; i < raw.size(); ++i) {
+        const QChar c = raw[i];
+        if (map) map->append(i);
+        if (c == QLatin1Char('\r')) {
+            shown += QLatin1Char('\n');
+            if (i + 1 < raw.size() && raw[i + 1] == QLatin1Char('\n')) ++i;
+        } else if (c == QChar(0x2028) || c == QChar(0x2029)) {
+            shown += QLatin1Char('\n');
+        } else if (c == QChar(0x00A0)) {
+            shown += QLatin1Char(' ');
+        } else {
+            shown += c;
+        }
+    }
+    if (map) map->append(raw.size());
+    return shown;
+}
+} // namespace
+
+QString ToolFilesController::viewText() const { return asShown(m_text); }
+
+void ToolFilesController::editFromView(const QString &view)
+{
+    if (!editable()) return;
+    QList<int> map;
+    const QString shown = asShown(m_text, &map);
+    if (view == shown) return; // the editor only echoed what it was given
+    int prefix = 0;
+    const int limit = qMin(shown.size(), view.size());
+    while (prefix < limit && shown[prefix] == view[prefix]) ++prefix;
+    int suffix = 0;
+    while (suffix < limit - prefix && shown[shown.size() - 1 - suffix] == view[view.size() - 1 - suffix]) ++suffix;
+    QString inserted = view.mid(prefix, view.size() - prefix - suffix);
+    if (m_text.contains(QLatin1String("\r\n"))) inserted.replace(QLatin1Char('\n'), QLatin1String("\r\n")); // new lines end like the rest
+    setText(m_text.left(map[prefix]) + inserted + m_text.mid(map[shown.size() - suffix]));
 }
 
 void ToolFilesController::requestSelect(const QString &id)

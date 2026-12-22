@@ -17,6 +17,7 @@ MainWindow::MainWindow(AppController *controller, AdminAuthenticator *authentica
     : QMainWindow(parent), m_controller(controller), m_arguments(QCoreApplication::arguments().mid(1))
 {
     m_launcher = [](const QString &exe, const QStringList &arguments) { return QProcess::startDetached(exe, arguments); };
+    m_quitter = [] { QApplication::quit(); };
     setWindowTitle(QStringLiteral("Switchyard"));
     setWindowIcon(QIcon::fromTheme(QStringLiteral("com.rcsslabs.switchyard"), QIcon(QStringLiteral(":/icons/switchyard.svg"))));
     resize(1360, 860);
@@ -133,6 +134,23 @@ void MainWindow::showMainWindow()
 
 void MainWindow::relaunch(const QString &version)
 {
+    // Unsaved edits in a global file are asked about first; staying puts the "updated" banner back instead.
+    m_controller->requestLeave([this, version] { relaunchNow(version); }, [this] { m_controller->relaunchFailed(); });
+}
+
+void MainWindow::requestQuit()
+{
+    m_controller->requestLeave([this] { quitNow(); });
+}
+
+void MainWindow::quitNow()
+{
+    m_quitting = true;
+    m_quitter();
+}
+
+void MainWindow::relaunchNow(const QString &version)
+{
     Q_UNUSED(version)
     saveGeometryNow(); // tabs and view state are written as they change; this adds the window and flushes the file
     const QString exe = m_controller->executablePath();
@@ -141,8 +159,7 @@ void MainWindow::relaunch(const QString &version)
         m_controller->relaunchFailed();
         return;
     }
-    m_quitting = true;
-    QApplication::quit();
+    quitNow();
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)
@@ -152,6 +169,12 @@ void MainWindow::closeEvent(QCloseEvent *event)
     if (m_tray && !m_quitting && QApplication::instance()->property("switchyardQuitOnClose").toBool() == false) {
         hide();
         event->ignore();
+        return;
+    }
+    if (!m_quitting) {
+        // Closing the window ends the app here: ask about unsaved edits first, then close for real.
+        event->ignore();
+        requestQuit();
         return;
     }
     QMainWindow::closeEvent(event);
@@ -197,7 +220,7 @@ void MainWindow::rebuildTrayMenu()
     }
     m_trayMenu->addSeparator();
     m_trayMenu->addAction(QStringLiteral("Show Switchyard"), this, [this] { showMainWindow(); });
-    m_trayMenu->addAction(QStringLiteral("Quit"), this, [this] { m_quitting = true; QApplication::quit(); });
+    m_trayMenu->addAction(QStringLiteral("Quit"), this, [this] { requestQuit(); });
 }
 
 bool MainWindow::canAnswerFromNotification(const QString &approvalId) const

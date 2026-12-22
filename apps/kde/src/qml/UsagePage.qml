@@ -75,10 +75,10 @@ Kirigami.Page {
                         : page.usage.state === "error" ? "Could not load the usage history"
                         : page.usage.state === "loading" ? "Loading usage"
                         : "No usage in these " + page.usage.days + " days"
-                    explanation: page.usage.state === "unsupported" ? page.usage.error
+                    explanation: app.plainText(page.usage.state === "unsupported" ? page.usage.error
                         : page.usage.state === "error" ? page.usage.error
                         : page.usage.state === "loading" ? ""
-                        : "Cost, tokens and time appear here once an agent has run. Core starts counting when it starts."
+                        : "Cost, tokens and time appear here once an agent has run. Core starts counting when it starts.")
                     helpfulAction: page.usage.state === "error" ? retry : null
                     Kirigami.Action { id: retry; text: "Try again"; icon.name: "view-refresh"; onTriggered: page.usage.refresh() }
                 }
@@ -104,7 +104,7 @@ Kirigami.Page {
                     Layout.fillWidth: true
                     visible: page.usage.state === "ready" && page.usage.notes.length > 0
                     type: Kirigami.MessageType.Information
-                    text: page.usage.notes.join("\n")
+                    text: app.plainText(page.usage.notes.join("\n"))
                 }
 
                 GridLayout {
@@ -124,6 +124,7 @@ Kirigami.Page {
                             Layout.fillWidth: true
                             trailing: [
                                 QQC2.Label {
+                                    textFormat: Text.PlainText
                                     text: chart.hovered >= 0 ? page.usage.chart[chart.hovered].label : "Total"
                                     opacity: 0.7
                                 },
@@ -132,8 +133,9 @@ Kirigami.Page {
                                     RowLayout {
                                         required property var modelData
                                         spacing: Kirigami.Units.smallSpacing
-                                        Rectangle { width: Kirigami.Units.smallSpacing * 2; height: width; radius: 2; color: modelData.agent === "codex" ? chart.codexColor : chart.claudeColor }
+                                        Rectangle { width: Kirigami.Units.smallSpacing * 2; height: width; radius: 2; color: modelData.agent === "codex" ? chart.codexColor : modelData.agent === "other" ? chart.otherColor : chart.claudeColor }
                                         QQC2.Label {
+                                            textFormat: Text.PlainText
                                             text: modelData.label + " " + (chart.hovered >= 0 ? page.usage.dayInfo(chart.hovered)[modelData.agent] : modelData.text)
                                             font.features: { "tnum": 1 }
                                         }
@@ -141,6 +143,7 @@ Kirigami.Page {
                                 }
                             ]
                             QQC2.Label {
+                                textFormat: Text.PlainText
                                 objectName: "chartMessage"
                                 visible: page.usage.chartMessage !== ""
                                 Layout.fillWidth: true
@@ -201,6 +204,7 @@ Kirigami.Page {
                                 Accessible.name: "Group by"
                             }
                             QQC2.Label {
+                                textFormat: Text.PlainText
                                 objectName: "groupsMessage"
                                 visible: page.usage.groupsMessage !== ""
                                 Layout.fillWidth: true
@@ -216,9 +220,9 @@ Kirigami.Page {
                                     spacing: 2
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        QQC2.Label { text: modelData.name; elide: Text.ElideRight; Layout.fillWidth: true }
-                                        QQC2.Label { text: modelData.note; opacity: 0.6; font: Kirigami.Theme.smallFont }
-                                        QQC2.Label { text: modelData.text; Layout.minimumWidth: Kirigami.Units.gridUnit * 3.5; horizontalAlignment: Text.AlignRight }
+                                        QQC2.Label { textFormat: Text.PlainText; text: modelData.name; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        QQC2.Label { textFormat: Text.PlainText; text: modelData.note; opacity: 0.6; font: Kirigami.Theme.smallFont }
+                                        QQC2.Label { textFormat: Text.PlainText; text: modelData.text; Layout.minimumWidth: Kirigami.Units.gridUnit * 3.5; horizontalAlignment: Text.AlignRight }
                                     }
                                     Rectangle {
                                         Layout.fillWidth: true

@@ -55,7 +55,7 @@ SettingsPane {
         Layout.fillWidth: true
         visible: app.loadErrors.connectors !== undefined
         type: Kirigami.MessageType.Error
-        text: "Could not load connectors: " + app.loadErrors.connectors
+        text: app.plainText("Could not load connectors: " + app.loadErrors.connectors)
         actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshConnectors() }
     }
     ColumnLayout {

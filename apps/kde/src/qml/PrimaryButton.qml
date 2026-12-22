@@ -28,6 +28,7 @@ QQC2.AbstractButton {
             implicitHeight: Kirigami.Units.iconSizes.small
         }
         QQC2.Label {
+            textFormat: Text.PlainText
             text: control.text
             color: Brand.carbon
             font.bold: true

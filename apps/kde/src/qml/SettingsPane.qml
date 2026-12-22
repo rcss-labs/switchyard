@@ -27,13 +27,13 @@ ColumnLayout {
     }
 
     spacing: Kirigami.Units.largeSpacing
-    Kirigami.Heading { level: 2; text: pane.title }
+    Kirigami.Heading { textFormat: Text.PlainText; level: 2; text: pane.title }
 
     Kirigami.InlineMessage {
         Layout.fillWidth: true
         visible: pane.admin
         type: app.adminUnlocked ? Kirigami.MessageType.Positive : Kirigami.MessageType.Information
-        text: app.adminUnlocked ? "Admin settings are unlocked for a few minutes." : "These are admin settings. Changing them asks you to unlock with KWallet."
+        text: app.plainText(app.adminUnlocked ? "Admin settings are unlocked for a few minutes." : "These are admin settings. Changing them asks you to unlock with KWallet.")
         actions: Kirigami.Action {
             visible: !app.adminUnlocked
             text: "Unlock now"
@@ -46,6 +46,7 @@ ColumnLayout {
         visible: pane.showSave
         PrimaryButton { text: pane.saving ? "Saving..." : pane.saveText; enabled: !pane.saving; onClicked: pane.saveRequested() }
         QQC2.Label {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             text: pane.message

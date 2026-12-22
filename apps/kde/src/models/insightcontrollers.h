@@ -71,6 +71,13 @@ signals:
 private:
     void rebuild();
     QString valueText(std::optional<double> v) const { return m_metric == UsageMetric::Cost ? formatCost(v) : formatCount(v); }
+    /// A figure with what is known of it: "Not available" when nothing is, "at least ..." when part is (cost only).
+    QString sumText(const Sum &sum, bool metricKnown) const
+    {
+        if (!metricKnown || !sum.isKnown()) return notAvailable();
+        const QString text = valueText(sum.value);
+        return m_metric == UsageMetric::Cost && sum.isLowerBound() ? QStringLiteral("at least ") + text : text;
+    }
     RpcFunction m_rpc;
     int m_days = 30, m_generation = 0;
     UsageMetric m_metric = UsageMetric::Cost;
@@ -167,6 +174,8 @@ class ToolFilesController : public QObject {
     Q_PROPERTY(QString savedMessage READ savedMessage NOTIFY messageChanged)
     Q_PROPERTY(QString pendingSelect READ pendingSelect NOTIFY pendingChanged)
     Q_PROPERTY(QString dirtyName READ dirtyName NOTIFY textChanged)
+    Q_PROPERTY(QString viewText READ viewText NOTIFY textChanged) // `text` as a text editor shows it
+    Q_PROPERTY(QString goneNotice READ goneNotice NOTIFY messageChanged) // the open file left the list while it had unsaved edits
 public:
     explicit ToolFilesController(RpcFunction rpc, QObject *parent = nullptr);
     QString state() const { return m_state; }
@@ -176,6 +185,12 @@ public:
     QVariantMap selected() const;
     QString text() const { return m_text; }
     void setText(const QString &text);
+    /// `text` the way an editor shows it: one kind of line end and ordinary spaces. Never written back as it is.
+    QString viewText() const;
+    /// The editor's text changed. Applies only what the owner edited to `text`, so line ends and non-breaking
+    /// spaces that the editor does not keep stay as they were in the file.
+    Q_INVOKABLE void editFromView(const QString &viewText);
+    QString goneNotice() const { return m_gone ? QStringLiteral("This file is not in the list any more, so it was probably deleted or renamed. Your unsaved text is still here.") : QString(); }
     bool dirty() const { return m_loaded && m_text != m_savedText; }
     bool editable() const { return m_loaded && m_current.file.problem.isEmpty(); }
     bool loadingFile() const { return m_loading; }
@@ -212,6 +227,7 @@ private:
     void open(const QString &id);
     void setState(const QString &state, const QString &error = {});
     RpcFunction m_rpc;
+    bool m_gone = false;
     QString m_state = QStringLiteral("loading"), m_error, m_selectedId, m_text, m_savedText, m_saveError, m_savedMessage, m_pending;
     QList<ToolFile> m_files;
     ToolFileContent m_current;

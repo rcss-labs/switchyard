@@ -35,8 +35,9 @@ SyDialog {
             Kirigami.SearchField { id: query; Layout.fillWidth: true; placeholderText: "Search plugins"; onAccepted: dialog.search(); onTextChanged: searchTimer.restart() }
             Timer { id: searchTimer; interval: 300; onTriggered: dialog.search() }
         }
-        Kirigami.InlineMessage { Layout.fillWidth: true; visible: dialog.error !== ""; type: Kirigami.MessageType.Error; text: dialog.error }
+        Kirigami.InlineMessage { Layout.fillWidth: true; visible: dialog.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(dialog.error) }
         QQC2.Label {
+            textFormat: Text.PlainText
             visible: !dialog.loading && dialog.error === "" && dialog.plugins.length === 0
             Layout.fillWidth: true
             wrapMode: Text.Wrap
@@ -54,11 +55,11 @@ SyDialog {
                     Layout.fillWidth: true
                     spacing: 0
                     RowLayout {
-                        QQC2.Label { text: modelData.name; font.bold: true }
-                        QQC2.Label { text: modelData.version ? "v" + modelData.version : ""; opacity: 0.7 }
-                        QQC2.Label { text: (modelData.agent === "codex" ? "Codex" : "Claude Code") + " - " + modelData.marketplace; opacity: 0.7 }
+                        QQC2.Label { textFormat: Text.PlainText; text: modelData.name; font.bold: true }
+                        QQC2.Label { textFormat: Text.PlainText; text: modelData.version ? "v" + modelData.version : ""; opacity: 0.7 }
+                        QQC2.Label { textFormat: Text.PlainText; text: (modelData.agent === "codex" ? "Codex" : "Claude Code") + " - " + modelData.marketplace; opacity: 0.7 }
                     }
-                    QQC2.Label { text: modelData.description; wrapMode: Text.Wrap; Layout.fillWidth: true; opacity: 0.85 }
+                    QQC2.Label { textFormat: Text.PlainText; text: modelData.description; wrapMode: Text.Wrap; Layout.fillWidth: true; opacity: 0.85 }
                 }
                 QQC2.Label { visible: modelData.installed; text: "Installed"; opacity: 0.7 }
                 QQC2.Button {

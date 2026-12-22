@@ -16,19 +16,28 @@ Panel {
     readonly property color agentsColor: Brand.signalOrange
     readonly property color selectedColor: Kirigami.Theme.highlightColor
     function colorFor(key) { return key === "all" ? allColor : key === "agents" ? agentsColor : selectedColor }
-    function figure(item) { return hoverInfo ? hoverInfo.items.find(i => i.key === item.key).text : item.current }
+    // The figures under the pointer belong to the series of the moment they were read; a series that is not among
+    // them (the data changed under the pointer) falls back to its newest figure instead of failing.
+    function figure(item) {
+        if (!item) return ""
+        const shown = hoverInfo ? hoverInfo.items.find(i => i.key === item.key) : undefined
+        return shown ? shown.text : item.current
+    }
+    // New figures arrive while the pointer rests: read them again, so the values and the line follow the data.
+    onGraphChanged: if (pointer.hovered && plot.width > 0) hoverInfo = app.machine.hover(graphIndex, pointer.point.position.x / plot.width)
 
     Accessible.role: Accessible.Grouping
     Accessible.name: graph.title || ""
 
     RowLayout {
         Layout.fillWidth: true
-        Kirigami.Heading { level: 4; text: card.graph.title || ""; font.bold: true }
-        QQC2.Label { visible: card.hoverInfo !== null; text: card.hoverInfo ? card.hoverInfo.time : ""; opacity: 0.7 }
+        Kirigami.Heading { textFormat: Text.PlainText; level: 4; text: card.graph.title || ""; font.bold: true }
+        QQC2.Label { textFormat: Text.PlainText; visible: card.hoverInfo !== null; text: card.hoverInfo ? card.hoverInfo.time : ""; opacity: 0.7 }
         Item { Layout.fillWidth: true }
         QQC2.Label {
+            textFormat: Text.PlainText
             objectName: "graphCurrent"
-            text: card.hoverInfo ? card.figure(card.graph.series[0]) : (card.graph.current || "")
+            text: card.hoverInfo && card.graph.series ? card.figure(card.graph.series[0]) : (card.graph.current || "")
             font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.4
             font.weight: Font.DemiBold
             opacity: text === "Not available" ? 0.6 : 1
@@ -67,6 +76,7 @@ Panel {
             Repeater {
                 model: card.graph.ticks || []
                 QQC2.Label {
+                    textFormat: Text.PlainText
                     required property var modelData
                     y: Math.max(0, Math.min(parent.height - height, (1 - modelData.fraction) * parent.height - height / 2))
                     text: modelData.label
@@ -82,6 +92,7 @@ Panel {
         Repeater {
             model: card.graph.xLabels || []
             QQC2.Label {
+                textFormat: Text.PlainText
                 required property var modelData
                 required property int index
                 Layout.fillWidth: true
@@ -101,8 +112,8 @@ Panel {
                 required property var modelData
                 spacing: Kirigami.Units.smallSpacing
                 Rectangle { width: Kirigami.Units.smallSpacing * 1.6; height: width; radius: width / 2; color: card.colorFor(modelData.key) }
-                QQC2.Label { text: modelData.label; opacity: 0.7; elide: Text.ElideRight; Layout.maximumWidth: Kirigami.Units.gridUnit * 9 }
-                QQC2.Label { text: card.figure(modelData); opacity: text === "Not available" ? 0.6 : 1 }
+                QQC2.Label { textFormat: Text.PlainText; text: modelData.label; opacity: 0.7; elide: Text.ElideRight; Layout.maximumWidth: Kirigami.Units.gridUnit * 9 }
+                QQC2.Label { textFormat: Text.PlainText; text: card.figure(modelData); opacity: text === "Not available" ? 0.6 : 1 }
             }
         }
     }

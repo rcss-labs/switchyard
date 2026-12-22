@@ -251,8 +251,8 @@ struct UsageEntry {
 };
 
 struct UsageSession {
-    QString id, name;
-    AgentKind agent = AgentKind::Claude;
+    QString id, name; // name is empty when Core has none (a deleted agent)
+    std::optional<AgentKind> agent; // none when Core does not say
     QString repo; // empty for scratch folders
     std::optional<SessionState> state; // none when the session was discarded
     QDateTime createdAt, endedAt;

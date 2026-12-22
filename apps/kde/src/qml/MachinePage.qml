@@ -70,9 +70,9 @@ Kirigami.Page {
                     text: page.machine.state === "unsupported" ? "This Switchyard Core does not report machine load"
                         : page.machine.state === "error" ? "Could not load the machine load"
                         : "Collecting data"
-                    explanation: page.machine.state === "unsupported" || page.machine.state === "error" ? page.machine.error
+                    explanation: app.plainText(page.machine.state === "unsupported" || page.machine.state === "error" ? page.machine.error
                         : page.machine.state === "collecting" ? "The first figures appear within 10 seconds. Core keeps the last hour in full and the last day as one-minute averages, and starts over when it restarts."
-                        : "Asking Core for the machine load."
+                        : "Asking Core for the machine load.")
                     helpfulAction: page.machine.state === "error" ? retry : null
                     Kirigami.Action { id: retry; text: "Try again"; icon.name: "view-refresh"; onTriggered: page.machine.refresh() }
                 }
@@ -95,14 +95,15 @@ Kirigami.Page {
                             columnSpacing: Kirigami.Units.largeSpacing
                             rowSpacing: Kirigami.Units.largeSpacing
                             Repeater {
-                                model: page.machine.graphs
+                                // A fixed count, so the cards stay put and take new figures in place: the figures under
+                                // a pointer must not vanish at every poll.
+                                model: page.machine.graphs.length
                                 MachineGraphCard {
-                                    required property var modelData
                                     required property int index
                                     Layout.fillWidth: true
                                     Layout.preferredWidth: 1
                                     Layout.alignment: Qt.AlignTop
-                                    graph: modelData
+                                    graph: page.machine.graphs[index] || ({})
                                     graphIndex: index
                                     plotHeight: Math.max(Kirigami.Units.gridUnit * 5, Math.min(Kirigami.Units.gridUnit * 30, (page.height - Kirigami.Units.gridUnit * 22) / page.graphRows - Kirigami.Units.gridUnit * 9))
                                 }
@@ -152,6 +153,7 @@ Kirigami.Page {
                                 onClicked: app.openAgent(page.machine.selectedId, "terminal")
                             }
                             QQC2.Label {
+                                textFormat: Text.PlainText
                                 visible: text !== ""
                                 Layout.fillWidth: true
                                 wrapMode: Text.Wrap
@@ -176,7 +178,7 @@ Kirigami.Page {
                             visible: page.machine.selectedId !== ""
                             title: "Its processes"
                             Layout.fillWidth: true
-                            trailing: QQC2.Label { text: page.machine.processSummary; opacity: 0.7 }
+                            trailing: QQC2.Label { textFormat: Text.PlainText; text: page.machine.processSummary; opacity: 0.7 }
                             Repeater { model: page.machine.processes; FactRow { required property var modelData; name: modelData.name; value: modelData.value } }
                             QQC2.Label { visible: page.machine.processes.length === 0; text: "No process of this agent is running."; opacity: 0.7 }
                         }

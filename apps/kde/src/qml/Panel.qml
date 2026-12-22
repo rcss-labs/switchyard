@@ -24,7 +24,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             visible: panel.title !== "" || trailingRow.children.length > 0
-            Kirigami.Heading { level: 4; text: panel.title; font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
+            Kirigami.Heading { textFormat: Text.PlainText; level: 4; text: panel.title; font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
             RowLayout { id: trailingRow; spacing: Kirigami.Units.largeSpacing }
         }
         ColumnLayout { id: body; Layout.fillWidth: true; spacing: Kirigami.Units.smallSpacing }

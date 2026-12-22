@@ -75,6 +75,7 @@ Rectangle {
                 width: ListView.view ? ListView.view.width : 0
                 height: Kirigami.Units.gridUnit * 1.6
                 QQC2.Label {
+                    textFormat: Text.PlainText
                     Layout.leftMargin: Kirigami.Units.smallSpacing
                     text: section + " (" + (app.groupCounts[section] || 0) + ")"
                     font: { const f = Kirigami.Theme.smallFont; f.bold = true; return f }
@@ -111,8 +112,9 @@ Rectangle {
                     ColumnLayout {
                         spacing: 0
                         Layout.fillWidth: true
-                        QQC2.Label { text: row.name; elide: Text.ElideRight; Layout.fillWidth: true; font.bold: row.state === "waiting_on_me" }
+                        QQC2.Label { textFormat: Text.PlainText; text: row.name; elide: Text.ElideRight; Layout.fillWidth: true; font.bold: row.state === "waiting_on_me" }
                         QQC2.Label {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             opacity: 0.7
@@ -129,8 +131,8 @@ Rectangle {
                 anchors.centerIn: parent
                 width: parent.width - Kirigami.Units.largeSpacing * 2
                 visible: list.count === 0
-                text: app.agentCount === 0 ? "No agents yet" : "No matching agents"
-                explanation: app.agentCount === 0 ? "Choose New agent, or send an inbox item to an agent." : "Nothing matches the search."
+                text: app.plainText(app.agentCount === 0 ? "No agents yet" : "No matching agents")
+                explanation: app.plainText(app.agentCount === 0 ? "Choose New agent, or send an inbox item to an agent." : "Nothing matches the search.")
             }
         }
 
@@ -176,7 +178,7 @@ Rectangle {
             contentItem: RowLayout {
                 Kirigami.Icon { source: "network-server"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
                 QQC2.Label { text: "Hosts"; Layout.fillWidth: true }
-                QQC2.Label { text: app.hostCount; opacity: 0.7 }
+                QQC2.Label { textFormat: Text.PlainText; text: app.hostCount; opacity: 0.7 }
             }
         }
         QQC2.ItemDelegate {
@@ -198,6 +200,7 @@ Rectangle {
                 color: app.connectionState === "connected" ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.negativeTextColor
             }
             QQC2.Label {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 elide: Text.ElideRight
                 font: Kirigami.Theme.smallFont

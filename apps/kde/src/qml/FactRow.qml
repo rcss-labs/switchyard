@@ -11,6 +11,6 @@ RowLayout {
     spacing: Kirigami.Units.largeSpacing
     Accessible.role: Accessible.StaticText
     Accessible.name: name + ": " + value
-    QQC2.Label { text: parent.name; Layout.fillWidth: true; elide: Text.ElideRight }
-    QQC2.Label { text: parent.value; opacity: value === "Not available" ? 0.6 : 1; horizontalAlignment: Text.AlignRight }
+    QQC2.Label { textFormat: Text.PlainText; text: parent.name; Layout.fillWidth: true; elide: Text.ElideRight }
+    QQC2.Label { textFormat: Text.PlainText; text: parent.value; opacity: value === "Not available" ? 0.6 : 1; horizontalAlignment: Text.AlignRight }
 }
