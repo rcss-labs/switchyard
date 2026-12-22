@@ -18,7 +18,7 @@ concurrency:
 jobs:
   check:
     name: Check the version
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -63,7 +63,7 @@ jobs:
   deb:
     name: Linux package (${{ matrix.desktop }}, ${{ matrix.arch }})
     needs: check
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 60
     strategy:
       matrix:
@@ -90,7 +90,7 @@ jobs:
   publish:
     name: Sign and publish
     needs: [check, pkg, deb]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     # Holds the signing key; only tags v* may use it.
     environment: release

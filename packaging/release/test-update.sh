@@ -34,11 +34,20 @@ openssl genpkey -algorithm ed25519 -out "$work/key.pem"
 SWITCHYARD_UPDATE_PUBLIC_KEY="$(openssl pkey -in "$work/key.pem" -pubout -outform DER | tail -c 32 | base64)"
 export SWITCHYARD_UPDATE_PUBLIC_KEY SWITCHYARD_UPDATE_URL=http://127.0.0.1:8765
 
+# Only Core, yard and the helper take part in an update, and other checks build and install the
+# complete packages. The desktop app (Linux) and the remote Runner are stand-ins here.
+mkdir -p "$work/runner"
+for arch in amd64 arm64; do cp /bin/ls "$work/runner/switchyard-runner-linux-$arch"; done
+export SWITCHYARD_RUNNER_SOURCE="$work/runner"
 build() {
     if $mac; then
         packaging/macos/build-pkg.sh --version "$1" --output "$2"
+        export SWITCHYARD_APP="$repo_root/apps/macos/build/Switchyard.app"
     else
-        packaging/linux/build-deb-container.sh --desktop gnome --version "$1" --output "$2"
+        cargo build --release --locked -p switchyard-core -p yard -p switchyard-update
+        install -D -m 0755 target/release/yard "$work/app/usr/bin/switchyard"
+        packaging/linux/build-deb.sh --desktop gnome --bin-dir target/release --runner-dir "$work/runner" \
+            --app-root "$work/app" --out-dir "$2" --version "$1"
     fi
 }
 set_version() {
@@ -61,7 +70,15 @@ packaging/release/make-manifest.sh --version "$new" --dir "$release" --key "$wor
 cp "$release"/update.json* "$site/latest/download/"
 python3 -m http.server 8765 --bind 127.0.0.1 --directory "$site" >"$work/http.log" 2>&1 &
 server=$!
-trap 'kill "$server"' EXIT
+finish() {
+    local code=$?
+    kill "$server" || true
+    if [[ $code -ne 0 && $mac == false ]]; then
+        systemctl --user show switchyard-core.service -p ActiveState,SubState,Result,ExecMainStatus,NRestarts || true
+        journalctl --user -u switchyard-core.service --no-pager --lines 20 --output cat || true
+    fi
+}
+trap finish EXIT
 
 if $mac; then
     sudo installer -pkg "$work/old/Switchyard-$old.pkg" -target /

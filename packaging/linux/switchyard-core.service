@@ -20,14 +20,10 @@ RestartSec=5
 # sessions keep running and are recovered when Core comes back.
 KillMode=process
 
-# Hardening that keeps the daemon usable for its job: agents write to the home
-# directory, and git, ssh and tmux need the usual user environment. Agents inherit
-# these settings, so NoNewPrivileges is left out: it would break an approved sudo.
-ProtectSystem=full
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-LockPersonality=yes
+# No sandboxing options here. In a user's own service manager ProtectSystem and the
+# like need a user namespace, which Ubuntu's AppArmor refuses, so Core would not start;
+# LockPersonality and other filters switch NoNewPrivileges on, which breaks sudo and
+# the update's password prompt for everything Core starts. Agents have their own sandbox.
 
 [Install]
 WantedBy=default.target

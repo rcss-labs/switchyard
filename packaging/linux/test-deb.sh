@@ -41,6 +41,11 @@ if /usr/lib/switchyard/switchyard-update-helper /etc/hostname /etc/hostname "$pa
 fi
 test -x /usr/lib/switchyard/runner/switchyard-runner-linux-arm64
 systemd-analyze --user verify /usr/lib/systemd/user/switchyard-core.service
+# These stop a user service from starting on Ubuntu; a container cannot show that.
+if grep -E '^(Protect|Private|LockPersonality|NoNewPrivileges|Restrict|SystemCall)' /usr/lib/systemd/user/switchyard-core.service; then
+    echo "test-deb.sh: the service has sandboxing options that a user service cannot use" >&2
+    exit 1
+fi
 
 apt-get remove -y -q "$name"
 if [[ -e /usr/bin/switchyard-core || -e /usr/lib/systemd/user/switchyard-core.service || -e /usr/lib/switchyard ]]; then

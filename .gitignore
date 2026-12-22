@@ -4,3 +4,6 @@ publish.sh
 .build/
 /build/
 .switchyard/
+
+# Personal notes for Claude Code
+CLAUDE.local.md

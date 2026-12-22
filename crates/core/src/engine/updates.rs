@@ -18,8 +18,7 @@ use tokio::io::AsyncWriteExt;
 pub enum Elevate {
     /// macOS's own administrator dialog.
     MacDialog,
-    /// polkit's dialog. Started as a unit of its own, because Core's service sees `/usr` read-only
-    /// and is restarted by the package.
+    /// polkit's dialog. Started as a unit of its own, because the package restarts Core's service.
     Polkit,
     /// Runs the helper as it is (tests).
     None,
