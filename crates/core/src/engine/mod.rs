@@ -9,12 +9,15 @@ pub(crate) mod extradirs;
 mod gitrec;
 mod hooks;
 mod inbox;
+mod machine;
 mod monitor;
 mod nethosts;
 mod programs;
 mod sessions;
+mod tool_files;
 pub mod updates;
 mod usage;
+mod usage_history;
 
 use crate::api::{Api, Scope};
 use crate::bus::EventBus;
@@ -245,6 +248,7 @@ impl Engine {
         let mut tasks = self.tasks.lock().unwrap();
         tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
         tasks.push(tokio::spawn(usage::usage_loop(self.clone())));
+        tasks.push(tokio::spawn(machine::machine_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         Ok(())
@@ -440,6 +444,11 @@ impl Api for Engine {
             }
             Call::NotesExport(p) => self.notes_export(&p.session_id),
             Call::UsageSummary(p) => self.usage_summary(p.day.as_deref()),
+            Call::UsageHistory(p) => self.usage_history(p.days).await,
+            Call::MachineStatus(p) => self.machine_status(p.period).await,
+            Call::ToolFilesList => self.tool_files_list().await,
+            Call::ToolFilesRead(p) => self.tool_files_read(p.id).await,
+            Call::ToolFilesSave(p) => self.tool_files_save(p).await,
             Call::ConnectorsList => self.connectors_list().await,
             Call::ConnectorsSetToken(p) => self.connectors_set_token(p).await,
             Call::ExtensionsList(p) => self.extensions_list(p).await,

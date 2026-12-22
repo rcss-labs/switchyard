@@ -66,6 +66,11 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `notes.list` | `{session_id}` | `Note[]` |
 | `notes.export` | `{session_id}` | `{path}` |
 | `usage.summary` | `{day?: "YYYY-MM-DD"}` | `{total: TokenUsage, by_session: {id: TokenUsage}, unpriced_models: string[]}` |
+| `usage.history` | `{days: 1..=366}` | `UsageHistory` (see "Usage history") |
+| `machine.status` | `{period: "hour" or "day"}` | `MachineStatus` (see "Machine") |
+| `tool_files.list` | none | `ToolFile[]` (see "Files of the AI tools") |
+| `tool_files.read` | `{id}` | `{file: ToolFile, content: string, revision: string or null}` |
+| `tool_files.save` (admin) | `{id, content, revision: string or null}` | `{file, content, revision}`; -32005 if the file changed since `revision`, -32602 if a settings file would not parse |
 | `connectors.list` | none | `{name, is_set}[]` for `jira`, `github`, `slack`, `onepassword`; never values |
 | `connectors.set_token` (admin) | `{name, token}` | `{}`; stored in the platform secret store, never echoed or logged |
 | `updates.status` | none | `UpdateStatus` |
@@ -137,6 +142,50 @@ Core is started by launchd or systemd with a short `PATH`, so it asks the owner'
 The settings `claude_path` and `codex_path` (strings, default empty: automatic) name a program on this computer and always win. `~/` is allowed. `settings.save` refuses a new value that is not a full path to an executable file (-32602, the message says why). If a set path stops working later, the agent becomes `failed` with a reason that names the setting; no other copy is started instead.
 
 `agents.programs` returns for each agent `{agent, source: "setting" | "found" | "missing", path: string | null, problem: string | null}`. `path` is the full path in use. With `source: "setting"` and a `problem`, the set path no longer works. The call can take a few seconds the first time.
+
+## Usage history
+
+`usage.history {days}` covers the last `days` local calendar days, today included:
+
+```json
+{"from":"2026-11-23","to":"2026-12-22","times_since":"2026-12-22T08:00:00Z",
+ "entries":[{"day":"2026-12-22","session_id":"s1","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_write_tokens":4,"estimated_cost_usd":0.5,"unpriced_models":[]}}],
+ "sessions":[{"id":"s1","name":"Move dev Mongo","agent":"claude","repo":"infra","state":"running","created_at":"...","ended_at":null,
+              "worked_seconds":5400,"waited_seconds":600,"approvals_allowed":3,"approvals_denied":1,"pull_request":true}]}
+```
+
+- `model` is null for days recorded before Core kept the model. A day and session has either entries with a model or one without, never both, so entries can be summed.
+- `sessions` lists every session with an entry in the period or active in it. A session that was discarded keeps its name, agent and repository here (`state` null).
+- `worked_seconds` (preparing, planning, running) and `waited_seconds` (waiting on me) count only time inside the period. They are null when no state change was recorded for the session. `times_since` is when recording began: figures do not cover earlier time.
+- `repo` is the last path component of the repository, null for scratch folders.
+
+## Machine
+
+Core samples this computer every 10 seconds and keeps the last hour in full and the last 24 hours as one-minute averages, in memory only (a restart of Core starts over).
+
+```json
+{"cores":12,"memory_total_bytes":38654705664,"disk_free_bytes":212000000000,"interval_seconds":10,
+ "history":[{"at":"...","total":{"cpu_percent":47.0,"memory_bytes":1,"disk_bytes_per_second":2.0,"network_bytes_per_second":3.0},
+             "sessions":{"s1":{"cpu_percent":27.0,"memory_bytes":1,"disk_bytes_per_second":2.0,"network_bytes_per_second":1.0}}}],
+ "sessions":[{"session_id":"s1","processes":[{"name":"cargo","count":2,"cpu_percent":17.0,"memory_bytes":1}],"process_count":9,"folder_bytes":1900000000}],
+ "today":{"busiest_at":"...","busiest_cpu_percent":88.0,"peak_memory_bytes":1,"agents_written_bytes":1,"since":"..."}}
+```
+
+- `cpu_percent` is a share of the whole computer (0 to 100), never of one core. `disk_bytes_per_second` is reads and writes together. The newest entry of `history` is "now"; it is empty until the first sample.
+- A session's load is its tmux pane process and everything below it. Only sessions on this computer are included.
+- **A null figure means the system does not tell** (for example a process that hides its counters). Clients show "Not available" for it; they never estimate it. Per-session network traffic comes from `/usr/bin/nettop` on macOS and from the TCP counters of the session's own sockets on Linux, so on Linux it leaves out UDP (QUIC). A process that starts and ends between two samples is not seen.
+- `processes` are grouped by name, the heaviest first, at most 8. `folder_bytes` is measured in the background at most every 10 minutes and is null until then.
+- There is no event for new samples. Clients poll every 10 seconds, only while the screen is visible.
+
+## Files of the AI tools
+
+The owner's global Claude Code and Codex files, for viewing and editing. `ToolFile` is `{id, agent, kind: "instructions"|"agent"|"command"|"settings", name, path, exists, modified_at, size, problem}`.
+
+- The set is fixed by Core; a client sends an `id` from the list, never a path: `~/.claude/{CLAUDE.md,settings.json,agents/*.md,commands/*.md}` and `~/.codex/{AGENTS.md,config.toml}`. `CLAUDE.md`, `AGENTS.md`, `settings.json` and `config.toml` are listed even when missing (`exists: false`, `revision` null); saving creates them.
+- A symlink is followed when its target is a regular file of the same user; `path` is then the target, and saving writes there and keeps the link. Anything else unreadable (not UTF-8, larger than 1 MiB, another owner) is listed with `problem` in the owner's words and cannot be read or saved.
+- `revision` identifies the content that was read. Saving compares it with the file on disk, so an edit made elsewhere is never overwritten. The write is atomic and keeps the file's mode. The previous content is kept in Core's data directory (`tool-files-backup`, mode 0700, the last 10 per file).
+- `settings.json` must parse as JSON and `config.toml` as TOML; otherwise nothing is written and the message names the line.
+- These files can hold secrets: content is never logged and never put in an event. The per-agent sockets do not serve these methods.
 
 ## Skills and plugins
 
