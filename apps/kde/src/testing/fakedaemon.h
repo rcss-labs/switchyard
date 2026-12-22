@@ -1,5 +1,7 @@
 // A stateful fake Switchyard Core: implements docs/api.md on top of FakeServer with in-memory data.
 #pragma once
+#include <QPointer>
+#include <QLocalSocket>
 
 #include <QMap>
 
@@ -72,6 +74,12 @@ public:
     QStringList capabilities;
     bool stopAllDefer = false;
     QList<QJsonObject> registered, stopAllCalls, continueCalls;
+    // Runs, as `yard run` talks to Core: runs.claim answers `launch` (a Launch, docs/api.md) and the claiming connection is
+    // the run's connection; runs.started and runs.exited are recorded. runs.stop_all sends `stop` to every live run and
+    // answers when each has reported runs.exited.
+    QJsonObject launch;
+    QList<QJsonObject> claims, startedRuns, exitedRuns;
+    QMap<QString, QPointer<QLocalSocket>> runLinks; // session id -> its run's connection, while live
     /// Push `terminal_wanted` for a session and mark it as waiting for a terminal.
     void wantTerminal(const QString &sessionId);
 
@@ -87,6 +95,7 @@ public:
     int restartGapMs = 0;                // how long the socket stays closed while Core "restarts"
     QString lastInstallVersion;
     QJsonObject lastInstallParams;
+    QString installRefusal; // when set, updates.install answers -32005 with it, whatever the params
     /// A newer release is on offer. `url` is the release page.
     void offerUpdate(const QString &version, const QString &notes = "- Faster start\n- Fixes", const QString &url = "https://github.com/rcss-labs/switchyard/releases/tag/v");
     void pushUpdate();                   // push update_changed with `update`

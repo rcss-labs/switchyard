@@ -161,7 +161,26 @@ void FakeDaemon::install()
     s.setHandler("runs.stop_all", [this](const QJsonObject &p) {
         if (!capabilities.contains("direct_terminal")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
         stopAllCalls << p;
-        return stopAllDefer ? FakeReply::defer() : FakeReply::ok(QJsonObject{{"stopped", 0}, {"remaining", 0}});
+        if (stopAllDefer) return FakeReply::defer();
+        int live = 0;
+        for (auto it = runLinks.begin(); it != runLinks.end(); ++it)
+            if (it.value()) { m_server.notify(it.value(), "stop"); ++live; }
+        return live ? FakeReply::defer() : FakeReply::ok(QJsonObject{{"stopped", 0}, {"remaining", 0}});
+    });
+    s.setHandler("runs.claim", [this](const QJsonObject &p) {
+        if (!capabilities.contains("direct_terminal")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        claims << p;
+        runLinks.insert(p.value("session_id").toString(), m_server.callerSocket());
+        return FakeReply::ok(launch);
+    });
+    s.setHandler("runs.started", [this](const QJsonObject &p) { startedRuns << p; return FakeReply::ok(); });
+    s.setHandler("runs.exited", [this](const QJsonObject &p) {
+        exitedRuns << p;
+        runLinks.remove(p.value("session_id").toString());
+        bool anyLive = false;
+        for (const auto &l : std::as_const(runLinks)) anyLive |= !l.isNull();
+        if (!anyLive) m_server.release("runs.stop_all", FakeReply::ok(QJsonObject{{"stopped", exitedRuns.size()}, {"remaining", 0}}));
+        return FakeReply::ok();
     });
     s.setHandler("sessions.continue", [this](const QJsonObject &p) {
         if (!capabilities.contains("direct_terminal")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
@@ -373,6 +392,7 @@ void FakeDaemon::install()
     s.setHandler("updates.install", unsupported([this](const QJsonObject &p) {
         const QString version = p.value("version").toString();
         lastInstallParams = p;
+        if (!installRefusal.isEmpty()) return FakeReply::error(error_code::Conflict, installRefusal);
         if (capabilities.contains("direct_terminal") && !p.value("stop_agents").toBool())
             for (const auto &x : sessions) if (x.state == SessionState::Running) return FakeReply::error(error_code::Conflict, "agents are running; stop them first");
         if (!update.blocker.isEmpty()) return FakeReply::error(error_code::Conflict, update.blocker);

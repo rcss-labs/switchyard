@@ -12,6 +12,12 @@ Item {
 
     Rectangle { anchors.fill: parent; color: Brand.carbon }
 
+    // "Starting..." while the launch is on its way; after 10 s without one, it is queued behind other agents.
+    property bool waitedLong: false
+    readonly property bool waiting: terminals.mode === "waiting"
+    onWaitingChanged: waitedLong = false
+    Timer { interval: 10000; running: tab.waiting; onTriggered: tab.waitedLong = true }
+
     TerminalSlot {
         id: slot
         anchors.fill: parent
@@ -58,7 +64,7 @@ Item {
         visible: !terminals.ready && !terminals.exited
         spacing: Kirigami.Units.largeSpacing
 
-        QQC2.BusyIndicator { Layout.alignment: Qt.AlignHCenter; running: visible && terminals.error === "" && terminals.unavailableReason === "" && (terminals.mode === "" || terminals.mode === "waiting"); visible: running }
+        QQC2.BusyIndicator { Layout.alignment: Qt.AlignHCenter; running: visible && terminals.error === "" && terminals.unavailableReason === "" && (terminals.mode === "" || (terminals.mode === "waiting" && !tab.waitedLong)); visible: running }
         // Direct terminal: why there is no terminal here. The run itself is started by Core's offer, not by looking at it.
         QQC2.Label {
             objectName: "terminalWaiting"
@@ -69,7 +75,7 @@ Item {
             wrapMode: Text.Wrap
             visible: terminals.mode === "waiting" && terminals.error === ""
             color: "white"
-            text: "Waiting to start. The terminal opens as soon as Switchyard has made it."
+            text: tab.waitedLong ? "Waiting to start. Other agents are starting first." : "Starting\u2026"
         }
         QQC2.Label {
             objectName: "terminalIdle"
@@ -80,7 +86,7 @@ Item {
             wrapMode: Text.Wrap
             visible: terminals.mode === "idle" && terminals.error === ""
             color: "white"
-            text: "This agent is not running in a terminal right now."
+            text: tab.agent.quietDays >= 3 ? "Not used for " + tab.agent.quietDays + " days." : "This agent is not running in a terminal right now."
         }
         QQC2.Label {
             objectName: "terminalElsewhere"
@@ -91,7 +97,15 @@ Item {
             wrapMode: Text.Wrap
             visible: terminals.mode === "elsewhere" && terminals.error === ""
             color: "white"
-            text: "Open in another window. This agent runs in a terminal outside this one (another Switchyard window, or yard in your own terminal). It is shown in one place at a time."
+            text: "This agent is open in another window."
+        }
+        QQC2.Button {
+            objectName: "startButton"
+            Layout.alignment: Qt.AlignHCenter
+            visible: terminals.mode === "idle" && terminals.error === ""
+            text: "Start"
+            icon.name: "media-playback-start"
+            onClicked: terminals.reattach()
         }
         QQC2.Button {
             objectName: "bringHereButton"

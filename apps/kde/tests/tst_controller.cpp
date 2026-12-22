@@ -268,6 +268,21 @@ private slots:
         QCOMPARE(env.daemon.lastInstallParams.value("stop_agents").toBool(), true);
     }
 
+    void coreRefusingTheInstallEvenWithStopAgentsIsShownAndTheAgentsAreLeftAlone()
+    {
+        Env env(true);
+        QVERIFY(env.connected());
+        env.daemon.offerUpdate("0.2.0");
+        QTRY_VERIFY(env.controller.updateInfo().value("canInstall").toBool());
+        env.daemon.installRefusal = "An agent is still stopping.";
+        env.controller.installUpdate();
+        env.controller.confirmQuit();
+        QTRY_COMPARE(env.daemon.lastInstallParams.value("stop_agents").toBool(), true);
+        QTRY_COMPARE(env.controller.updateInfo().value("error").toString(), QString("An agent is still stopping."));
+        QCOMPARE(env.daemon.stopAllCalls.size(), 0); // nothing was stopped by the app
+        QVERIFY(env.controller.agentModel()->find("s3")->state != SessionState::Failed);
+    }
+
     void updatingWithAnOlderCoreSendsTheInstallAsBefore()
     {
         Env env;

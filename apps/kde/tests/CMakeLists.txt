@@ -27,3 +27,9 @@ set_tests_properties(tst_restore PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscre
 # Runs the app against the real Core; driven by scripts/e2e-core.sh (it skips without that setup), so it is not a ctest test.
 add_executable(tst_e2e tst_e2e.cpp)
 target_link_libraries(tst_e2e PRIVATE switchyard_kde switchyard_ui switchyard_uiplugin Qt6::Test Qt6::QuickWidgets Qt6::QuickControls2 Qt6::Widgets)
+
+# The real `yard run` in a real Konsole part against the fake Core. Skips without the yard binary (SY_YARD).
+add_executable(tst_direct tst_direct.cpp)
+target_link_libraries(tst_direct PRIVATE switchyard_kde switchyard_testing switchyard_ui switchyard_uiplugin Qt6::Test Qt6::QuickWidgets Qt6::QuickControls2 Qt6::Widgets)
+add_test(NAME tst_direct COMMAND tst_direct)
+set_tests_properties(tst_direct PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 200)

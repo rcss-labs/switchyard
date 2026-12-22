@@ -111,9 +111,10 @@ void TerminalBridge::attach(const QString &id, bool takeOver)
             QStringList argv;
             for (const auto &v : r.result.toObject().value("argv").toArray()) argv << v.toString();
             if (m_controller->directTerminal() && !argv.isEmpty()) {
-                // The terminal runs `yard run <id>`, which claims the launch. It is told which client it runs for.
+                // The terminal runs `yard run <id>`, which claims the launch. yard reads which client it runs for from
+                // SWITCHYARD_CLIENT_ID (not a secret); the Konsole part cannot set one, so `env` does.
                 if (takeOver) argv << QStringLiteral("--take-over");
-                argv << QStringLiteral("--client-id") << m_controller->clientId();
+                argv = QStringList{QStringLiteral("env"), QStringLiteral("SWITCHYARD_CLIENT_ID=") + m_controller->clientId()} + argv;
             }
             m_error = m_host->ensureTerminal(id, argv);
             if (m_error.isEmpty() && m_controller->restartExpected(id)) {

@@ -13,7 +13,7 @@ SyDialog {
     readonly property bool updating: reason === "update"
     readonly property int count: agents.length
     property bool answered: false
-    title: updating ? "Update and stop agents?" : "Quit and stop agents?"
+    title: updating ? "Update now?" : "Quit Switchyard?"
     preferredWidth: Kirigami.Units.gridUnit * 30
     onOpened: answered = false
     onClosed: if (!answered) app.cancelQuit()
@@ -26,25 +26,31 @@ SyDialog {
             objectName: "quitMessage"
             textFormat: Text.PlainText
             Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            text: (dialog.count === 1 ? "1 agent is working. " : dialog.count + " agents are working. ")
-                + (dialog.updating ? "Updating" : "Quitting") + (dialog.count === 1 ? " stops it now. It comes back" : " stops them now. They come back")
-                + " with their conversation when Switchyard " + (dialog.updating ? "opens again" : "opens")
-                + ", and " + (dialog.count === 1 ? "waits" : "wait") + " for you to press Continue."
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            text: (dialog.count === 1 ? "\u201c" + dialog.agents[0] + "\u201d is working. " + (dialog.updating ? "Updating" : "Quitting") + " stops it."
+                : dialog.count + " agents are working. " + (dialog.updating ? "Updating" : "Quitting") + " stops them.")
         }
         QQC2.Label {
             objectName: "quitAgents"
             textFormat: Text.PlainText
             Layout.fillWidth: true
-            wrapMode: Text.Wrap
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
             font.bold: true
-            text: dialog.agents.slice(0, 8).map(n => "\u2022 " + n).join("\n") + (dialog.count > 8 ? "\n\u2022 and " + (dialog.count - 8) + " more" : "")
+            visible: dialog.count > 1
+            text: dialog.agents.slice(0, 5).map(n => "\u2022 " + n).join("\n") + (dialog.count > 5 ? "\nand " + (dialog.count - 5) + " more" : "")
+        }
+        QQC2.Label {
+            objectName: "quitAfter"
+            textFormat: Text.PlainText
+            Layout.fillWidth: true
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            text: "When you open Switchyard again, they come back with their conversation. Press Continue to let them go on."
         }
         RowLayout {
             Layout.fillWidth: true
             Item { Layout.fillWidth: true }
             QQC2.Button { objectName: "quitCancel"; text: "Cancel"; onClicked: dialog.close() }
-            PrimaryButton { objectName: "quitConfirm"; text: dialog.updating ? "Stop and update" : "Quit"; onClicked: { dialog.answered = true; dialog.close(); app.confirmQuit() } }
+            PrimaryButton { objectName: "quitConfirm"; text: dialog.updating ? "Update" : "Quit"; onClicked: { dialog.answered = true; dialog.close(); app.confirmQuit() } }
         }
     }
 }

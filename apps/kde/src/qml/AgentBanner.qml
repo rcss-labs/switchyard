@@ -92,6 +92,8 @@ Rectangle {
             objectName: "bannerMessage"
             Layout.fillWidth: true
             elide: Text.ElideRight
+            wrapMode: banner.kind === "approval" ? Text.NoWrap : Text.Wrap // long texts wrap in a narrow window, never cut off
+            maximumLineCount: banner.kind === "approval" ? 1 : 2
             color: banner.ink
             font.bold: banner.kind !== "approval"
             font.family: banner.kind === "approval" ? "monospace" : Kirigami.Theme.defaultFont.family
@@ -99,8 +101,8 @@ Rectangle {
                 switch (banner.kind) {
                 case "approval": return banner.agent.firstApprovalDetail
                     + (banner.agent.pendingApprovalCount > 1 ? "  (+" + (banner.agent.pendingApprovalCount - 1) + " more)" : "")
-                case "interrupted": return "Stopped in the middle of its work. It may have left a step half done; continue when you are ready."
-                case "terminal": return "The agent is asking something in the terminal"
+                case "interrupted": return "This agent was stopped while it was working. A step may be half done."
+                case "terminal": return (banner.agent.agent === "codex" ? "Codex" : "Claude Code") + " is asking something. Answer it in the terminal."
                 case "plan": return "Plan ready for review"
                 case "credentials": return "Credentials unavailable: the agent is paused until credentials can be issued again"
                 case "question": return "The agent has a question. Answer it in the terminal."

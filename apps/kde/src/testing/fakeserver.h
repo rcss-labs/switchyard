@@ -7,6 +7,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QObject>
+#include <QPointer>
 #include <functional>
 
 struct FakeReply {
@@ -33,6 +34,10 @@ public:
     /// Answer the oldest deferred request for `method`.
     bool release(const QString &method, const FakeReply &reply);
     void pushEvent(const QJsonObject &event);
+    /// While a handler runs: the connection the request came from (a run's connection is the one that claimed it).
+    QLocalSocket *callerSocket() const { return m_caller; }
+    /// A notification (no id) to one connection, as Core sends `stop` and `restart` to a run.
+    void notify(QLocalSocket *socket, const QString &method);
     void dropClients();
     int clientCount() const { return m_clients.size(); }
     QList<QPair<QString, QJsonObject>> requests() const { return m_log; }
@@ -45,6 +50,7 @@ private:
     void onReadyRead(QLocalSocket *socket);
     void send(QLocalSocket *socket, const QJsonObject &object);
     QString m_path;
+    QLocalSocket *m_caller = nullptr;
     QLocalServer m_server;
     QList<QLocalSocket *> m_clients;
     QHash<QLocalSocket *, QByteArray> m_buffers;

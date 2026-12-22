@@ -554,6 +554,7 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["terminal"] = toWire(s.terminal);
     m["interruptedWhileWorking"] = s.interruption && s.interruption->wasWorking;
     m["lastMessage"] = s.lastMessage;
+    m["quietDays"] = s.lastEventAt.isValid() ? static_cast<int>(s.lastEventAt.daysTo(QDateTime::currentDateTimeUtc())) : 0;
     m["prUrl"] = s.prUrl;
     m["prLinkAllowed"] = !linkToOpen(s.prUrl, jiraBase()).isEmpty();
     const auto folder = folderActionFor(s);
@@ -1028,7 +1029,7 @@ QStringList AppController::workingAgentNames() const
 {
     QStringList names;
     for (const auto &a : m_agents.all())
-        if (a.state == SessionState::Running || a.state == SessionState::Planning) names << (a.name.isEmpty() ? a.id : a.name);
+        if (a.state == SessionState::Running || a.state == SessionState::Planning || a.state == SessionState::Preparing) names << (a.name.isEmpty() ? a.id : a.name);
     return names;
 }
 

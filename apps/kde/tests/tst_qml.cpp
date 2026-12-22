@@ -1321,8 +1321,8 @@ private slots:
         QVERIFY(!s.window->terminalHost()->isVisible()); // made, not shown
         // yard run is told which client it runs for, so Core can tell this terminal from one in another window.
         const auto argv = hostArgv(s, "s3");
-        QVERIFY(argv.size() >= 2);
-        QCOMPARE(argv.mid(argv.size() - 2), QStringList({"--client-id", s.controller.clientId()}));
+        QVERIFY(argv.size() >= 3);
+        QCOMPARE(argv.mid(0, 2), QStringList({"env", "SWITCHYARD_CLIENT_ID=" + s.controller.clientId()}));
         QVERIFY(!argv.contains("--take-over"));
     }
 
@@ -1335,7 +1335,7 @@ private slots:
         QCOMPARE(s.window->terminalHost()->agents().size(), 0);
         s.controller.openAgent("s3", "terminal");
         QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 8000));
-        QVERIFY(!hostArgv(s, "s3").contains("--client-id")); // exactly the attach command of today
+        QVERIFY(!hostArgv(s, "s3").contains("env")); // exactly the attach command of today
         s.window->terminalHost()->dropTerminal("s3");
         s.window->terminalBridge()->reattach();
         QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 8000));
@@ -1350,8 +1350,10 @@ private slots:
         s.daemon.pushSession(x);
         s.controller.openAgent("s3", "terminal");
         QVERIFY(QTest::qWaitFor([&] { return shown(s, "terminalWaiting"); }, 3000));
-        QVERIFY(s.itemNamed("terminalWaiting")->property("text").toString().startsWith("Waiting to start"));
+        QCOMPARE(s.itemNamed("terminalWaiting")->property("text").toString(), QString("Starting\u2026"));
         QVERIFY(!s.window->terminalHost()->hasTerminal("s3")); // it does not start a run by itself
+        s.shot("70-terminal-starting");
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("terminalWaiting")->property("text").toString().startsWith("Waiting to start. Other agents"); }, 12000)); // no launch within 10 s
         s.shot("70-terminal-waiting-to-start");
         s.daemon.wantTerminal("s3"); // now Core asks this window
         QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 5000));
@@ -1367,7 +1369,7 @@ private slots:
         s.daemon.pushSession(x);
         s.controller.openAgent("s3", "terminal");
         QVERIFY(QTest::qWaitFor([&] { return shown(s, "terminalElsewhere"); }, 3000));
-        QVERIFY(s.itemNamed("terminalElsewhere")->property("text").toString().startsWith("Open in another window"));
+        QCOMPARE(s.itemNamed("terminalElsewhere")->property("text").toString(), QString("This agent is open in another window."));
         QVERIFY(!s.window->terminalHost()->hasTerminal("s3")); // starting one would take the agent away without being asked
         s.shot("71-terminal-in-another-window");
         QVERIFY(shown(s, "bringHereButton"));
@@ -1388,11 +1390,34 @@ private slots:
         s.daemon.pushSession(x);
         s.controller.openAgent("s3", "terminal");
         QVERIFY(QTest::qWaitFor([&] { return shown(s, "continueButton"); }, 3000));
-        QVERIFY(s.itemNamed("bannerMessage")->property("text").toString().startsWith("Stopped in the middle of its work"));
+        QCOMPARE(s.itemNamed("bannerMessage")->property("text").toString(), QString("This agent was stopped while it was working. A step may be half done."));
+        QVERIFY(!s.itemNamed("bannerMessage")->property("truncated").toBool()); // wraps, is not cut off
         s.shot("72-agent-interrupted-continue");
         QMetaObject::invokeMethod(s.itemNamed("continueButton"), "clicked");
         QVERIFY(QTest::qWaitFor([&] { return s.daemon.continueCalls.size() == 1; }, 3000));
         QVERIFY(QTest::qWaitFor([&] { return !shown(s, "continueButton"); }, 3000));
+    }
+
+    void anAgentNotUsedForDaysOffersStartAndTheAnswerNeededBannerNamesTheAgent()
+    {
+        Harness s(true, true, true);
+        QVERIFY(s.waitConnected());
+        auto x = s.daemon.sessions.value("s3");
+        x.terminal = TerminalStatus::None;
+        x.lastEventAt = QDateTime::currentDateTimeUtc().addDays(-3);
+        s.daemon.pushSession(x);
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "terminalIdle"); }, 3000));
+        QCOMPARE(s.itemNamed("terminalIdle")->property("text").toString(), QString("Not used for 3 days."));
+        QVERIFY(shown(s, "startButton"));
+        s.shot("74-terminal-not-used-for-3-days");
+        x.terminal = TerminalStatus::Live;
+        x.state = SessionState::WaitingOnMe;
+        x.waitingReason = WaitingReason::Terminal;
+        s.daemon.pushSession(x);
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("bannerMessage") && s.itemNamed("bannerMessage")->property("text").toString().endsWith("is asking something. Answer it in the terminal."); }, 3000));
+        QVERIFY(s.itemNamed("bannerMessage")->property("text").toString().startsWith("Claude Code") || s.itemNamed("bannerMessage")->property("text").toString().startsWith("Codex"));
+        s.shot("75-banner-answer-in-terminal");
     }
 
     void anOlderCoreNeverShowsContinueOrTheNewWaitingTexts()
@@ -1418,7 +1443,9 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return shown(s, "quitMessage"); }, 3000));
         const QString text = s.itemNamed("quitMessage")->property("text").toString();
         QVERIFY(text.contains("2 agents are working"));
-        QVERIFY(text.contains("stops them now") && text.contains("come back with their conversation"));
+        QVERIFY(text.endsWith("Quitting stops them."));
+        QVERIFY(s.itemNamed("quitAfter")->property("text").toString().contains("they come back with their conversation. Press Continue to let them go on."));
+        QCOMPARE(s.itemNamed("quitConfirm")->property("text").toString(), QString("Quit"));
         QVERIFY(s.itemNamed("quitAgents")->property("text").toString().contains("Jenkins agent image"));
         QVERIFY(s.itemNamed("quitAgents")->property("text").toString().contains("Scratch: parse CloudTrail"));
         s.shot("73-quit-dialog");
