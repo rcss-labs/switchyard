@@ -245,7 +245,7 @@ mod tests {
     /// A forked child that hides its environment (as sshd's session process does after it has
     /// changed user) and carries the name `name`. Returns its pid; the caller kills it.
     #[cfg(target_os = "linux")]
-    fn hidden_child_named(name: &'static [u8]) -> libc::pid_t {
+    fn hidden_child_named(name: &'static std::ffi::CStr) -> libc::pid_t {
         // SAFETY: the child calls only prctl and pause, which are async-signal-safe.
         unsafe {
             let pid = libc::fork();
@@ -276,7 +276,7 @@ mod tests {
                 let grandchild = libc::fork();
                 if grandchild == 0 {
                     libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
-                    libc::prctl(libc::PR_SET_NAME, b"sshd\0".as_ptr(), 0, 0, 0);
+                    libc::prctl(libc::PR_SET_NAME, c"sshd".as_ptr(), 0, 0, 0);
                     let me = libc::getpid();
                     libc::write(fds[1], &me as *const _ as *const libc::c_void, 4);
                     loop {
@@ -296,7 +296,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_hidden_process_that_calls_itself_sshd_is_unknown_whether_orphaned_or_not() {
-        let child = hidden_child_named(b"sshd\0");
+        let child = hidden_child_named(c"sshd");
         let orphan = orphan_named_sshd();
         let (of_child, of_orphan) = (carries_marker(child as u32), carries_marker(orphan));
         for pid in [child as u32, orphan] {
