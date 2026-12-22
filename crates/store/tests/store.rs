@@ -871,6 +871,28 @@ fn approvals_are_counted_inside_the_period_by_decision() {
 }
 
 #[test]
+fn an_approval_counts_on_the_day_it_was_decided_not_the_day_it_was_asked() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .upsert_session(&session("s1", SessionState::Running))
+        .unwrap();
+    store.set_usage_total("s1", day(2), &usage(1)).unwrap();
+    for (id, asked, decided) in [
+        ("late", at(1, 23, 0), at(2, 0, 30)),
+        ("early", at(2, 23, 0), at(3, 0, 30)),
+    ] {
+        let mut a = approval(id);
+        a.requested_at = asked;
+        store.upsert_approval(&a).unwrap();
+        store
+            .decide_approval(id, ApprovalDecision::Once, AnsweredFrom::App, None, decided)
+            .unwrap();
+    }
+    let s = &history(&store, day(2), day(2), at(6, 0, 0)).sessions[0];
+    assert_eq!((s.approvals_allowed, s.approvals_denied), (1, 0));
+}
+
+#[test]
 fn pull_request_is_true_once_the_session_recorded_one_and_stays_after_discarding() {
     let store = Store::open_in_memory().unwrap();
     let mut s = session("s1", SessionState::Running);

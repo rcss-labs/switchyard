@@ -14,10 +14,13 @@ impl Engine {
             zone.midnight(from),
             zone.midnight(to.succ_opt().unwrap_or(to)),
         );
-        let history = self
-            .store
-            .usage_history(from, to, period, now)
-            .map_err(store_err)?;
+        // SQLite blocks: not on an async thread.
+        let store = self.store.clone();
+        let history =
+            tokio::task::spawn_blocking(move || store.usage_history(from, to, period, now))
+                .await
+                .map_err(internal)?
+                .map_err(store_err)?;
         to_value(&history)
     }
 }

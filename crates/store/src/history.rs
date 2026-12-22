@@ -288,22 +288,44 @@ impl Store {
         };
         let mut allowed: HashMap<String, u32> = HashMap::new();
         let mut denied: HashMap<String, u32> = HashMap::new();
-        let approvals: Vec<Approval> = list_docs(
-            &conn,
-            "SELECT data FROM approvals WHERE decision IS NOT NULL ORDER BY requested_at, id",
-            [],
-        )?;
-        for a in approvals {
-            let when = a.decided_at.unwrap_or(a.requested_at);
-            if when < period_start || when > period_end {
-                continue;
+        // The database narrows it to decisions around the period (a second to spare either way);
+        // the exact bounds are checked on the parsed times. Only three columns are read.
+        let deny = enum_text(&ApprovalDecision::Deny);
+        let (from_text, to_text) = (
+            timestamp(period_start - chrono::Duration::seconds(1)),
+            timestamp(period_end + chrono::Duration::seconds(1)),
+        );
+        {
+            let mut stmt = conn.prepare(
+                "SELECT session_id, decision,
+                        COALESCE(json_extract(data, '$.decided_at'), requested_at)
+                 FROM approvals
+                 WHERE decision IS NOT NULL
+                   AND julianday(COALESCE(json_extract(data, '$.decided_at'), requested_at))
+                       BETWEEN julianday(?1) AND julianday(?2)",
+            )?;
+            let rows = stmt.query_map([&from_text, &to_text], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (session_id, decision, when) = row?;
+                let Some(when) = parse_time(&when) else {
+                    continue;
+                };
+                if when < period_start || when > period_end {
+                    continue;
+                }
+                let counter = if decision == deny {
+                    &mut denied
+                } else {
+                    &mut allowed
+                };
+                *counter.entry(session_id).or_default() += 1;
             }
-            let counter = if a.decision == Some(ApprovalDecision::Deny) {
-                &mut denied
-            } else {
-                &mut allowed
-            };
-            *counter.entry(a.session_id).or_default() += 1;
         }
 
         let mut stmt = conn.prepare(
