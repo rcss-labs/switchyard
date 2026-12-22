@@ -79,6 +79,19 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     let hosts = host_names(&state);
 
     let content = pref_page_box();
+    let prompt_group = group(
+        "What should it do?",
+        "Optional. Empty means the agent starts at a blank terminal.",
+    );
+    let (prompt, prompt_frame) = text_view(80);
+    prompt_group.add(&prompt_frame);
+    let plan_first = adw::SwitchRow::new();
+    plan_first.set_title("Plan first");
+    plan_first
+        .set_subtitle("Ask for a plan and wait for approval. Skipped without a first prompt.");
+    plan_first.set_active(defaults.plan_first);
+    prompt_group.add(&plan_first);
+    content.append(&prompt_group);
     let basics = group(
         "",
         "A blank agent starts at a terminal with no ticket behind it.",
@@ -142,20 +155,6 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     let gaps_note = Rc::new(KnownGapsNote::new());
     content.append(&gaps_note.root);
     watch_known_gaps(ctx, &gaps_note, &agent, &host, &hosts);
-
-    let prompt_group = group(
-        "First prompt",
-        "Optional. Empty means the agent starts at a blank terminal.",
-    );
-    let (prompt, prompt_frame) = text_view(80);
-    prompt_group.add(&prompt_frame);
-    let plan_first = adw::SwitchRow::new();
-    plan_first.set_title("Plan first");
-    plan_first
-        .set_subtitle("Ask for a plan and wait for approval. Skipped without a first prompt.");
-    plan_first.set_active(defaults.plan_first);
-    prompt_group.add(&plan_first);
-    content.append(&prompt_group);
 
     let update_visibility = {
         let (workspace, repo, picker, branch, folder, warning, scratch_hint) = (

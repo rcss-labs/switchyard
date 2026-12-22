@@ -17,6 +17,12 @@ fn stylesheet(dark: bool) -> String {
     } else {
         ORANGE_TEXT_ON_LIGHT
     };
+    // The orange of Claude Code and the blue of Codex (and of the chosen agent), deeper on light backgrounds.
+    let (tool_orange, tool_blue) = if dark {
+        (SIGNAL_ORANGE, "#62a0ea")
+    } else {
+        ("#D96100", "#1c71d8")
+    };
     format!(
         r#"
 @define-color accent_bg_color {SIGNAL_ORANGE};
@@ -68,6 +74,20 @@ fn stylesheet(dark: bool) -> String {
 .subtitle, .sy-secondary {{ font-size: 0.88em; }}
 .sy-group-header.failed {{ color: @error_color; opacity: 1; }}
 .sy-hint {{ font-size: 0.9em; opacity: 0.75; }}
+
+.sy-panel {{ padding: 12px; }}
+.sy-swatch {{ min-width: 9px; min-height: 9px; border-radius: 3px; }}
+.sy-swatch.sy-claude {{ background: {tool_orange}; }}
+.sy-swatch.sy-codex {{ background: {tool_blue}; }}
+.sy-swatch.sy-grey {{ background: alpha(currentColor, 0.55); }}
+progressbar.sy-share > trough {{ min-height: 4px; }}
+progressbar.sy-share > trough > progress {{ min-height: 4px; }}
+progressbar.sy-claude > trough > progress {{ background: {tool_orange}; }}
+progressbar.sy-codex > trough > progress {{ background: {tool_blue}; }}
+progressbar.sy-neutral > trough > progress {{ background: alpha(currentColor, 0.45); }}
+columnview.sy-table {{ background: transparent; }}
+columnview.sy-table > listview > row {{ min-height: 30px; }}
+
 "#
     )
 }
@@ -88,6 +108,16 @@ pub fn install() {
     let provider = Rc::new(RefCell::new(provider));
     manager.connect_dark_notify(move |m| {
         provider.borrow().load_from_string(&stylesheet(m.is_dark()));
+    });
+}
+
+/// Applies the owner's colour scheme choice at once. "System" follows the desktop.
+pub fn apply_choice(theme: app_core::viewstate::Theme) {
+    use app_core::viewstate::Theme;
+    adw::StyleManager::default().set_color_scheme(match theme {
+        Theme::System => adw::ColorScheme::Default,
+        Theme::Light => adw::ColorScheme::ForceLight,
+        Theme::Dark => adw::ColorScheme::ForceDark,
     });
 }
 

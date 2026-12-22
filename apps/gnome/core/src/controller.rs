@@ -3,11 +3,12 @@
 //!
 //! Callbacks and the listener run on the connection thread. The GTK app hops them onto the main loop.
 
+use crate::api_types::insight_method;
 use crate::api_types::*;
 use crate::client::{Client, ClientConfig, ClientEvent};
 use crate::error::{RpcError, RpcResult};
 use crate::secret::Secret;
-use crate::state::{AppState, Area, Connection, Connectors, Notice, Programs};
+use crate::state::{AppState, Area, Connection, Connectors, Notice, Programs, Remote};
 use crate::updates;
 use chrono::{DateTime, Duration, Utc};
 use serde::de::DeserializeOwned;
@@ -22,6 +23,16 @@ pub enum Change {
     /// Anything in `AppState` may have changed: re-read a snapshot.
     State,
     Notice(Notice),
+}
+
+/// Stores an answer in a `Remote`. A dropped connection leaves what was there.
+fn apply_remote<T>(slot: &mut Remote<T>, result: RpcResult<T>) {
+    match result {
+        Ok(value) => *slot = Remote::Loaded(Arc::new(value)),
+        Err(e) if e.is_method_not_found() => *slot = Remote::Unsupported,
+        Err(RpcError::Disconnected) => {}
+        Err(e) => *slot = Remote::Failed(e.user_message()),
+    }
 }
 
 pub type Listener = Arc<dyn Fn(Change) + Send + Sync>;
@@ -247,6 +258,99 @@ impl Controller {
                 if let Ok(list) = result {
                     this.update(|s| s.marketplaces = list);
                 }
+                // Core's warnings describe the most recent list, so they are read after both.
+                this.load_extension_warnings();
+            },
+        );
+    }
+
+    /// Asks for the last `days` days of usage. The answer is dropped if another period was asked since.
+    pub fn load_usage_history(&self, days: u32) {
+        self.update(|s| s.history_days = days);
+        let this = self.clone();
+        self.inner.client.call_typed(
+            insight_method::USAGE_HISTORY,
+            json!({"days": days}),
+            move |result: RpcResult<UsageHistory>| {
+                this.update(|s| {
+                    if s.history_days == days {
+                        apply_remote(&mut s.history, result);
+                    }
+                })
+            },
+        );
+    }
+
+    /// Asks for the machine's load. The screen calls this every ten seconds while it is shown.
+    pub fn load_machine(&self, period: MachinePeriod) {
+        self.update(|s| s.machine_period = period);
+        let this = self.clone();
+        self.inner.client.call_typed(
+            insight_method::MACHINE_STATUS,
+            json!({"period": period}),
+            move |result: RpcResult<MachineStatus>| {
+                this.update(|s| {
+                    if s.machine_period == period {
+                        apply_remote(&mut s.machine, result);
+                    }
+                })
+            },
+        );
+    }
+
+    pub fn load_tool_files(&self) {
+        let this = self.clone();
+        self.inner.client.call_typed(
+            insight_method::TOOL_FILES_LIST,
+            json!({}),
+            move |result: RpcResult<Vec<ToolFile>>| {
+                this.update(|s| apply_remote(&mut s.tool_files, result))
+            },
+        );
+    }
+
+    pub fn read_tool_file(
+        &self,
+        id: &str,
+        done: impl FnOnce(RpcResult<ToolFileContent>) + Send + 'static,
+    ) {
+        self.inner
+            .client
+            .call_typed(insight_method::TOOL_FILES_READ, json!({"id": id}), done);
+    }
+
+    /// Saves a file of the AI tools. Needs the admin unlock; `revision` is the one that was read (None
+    /// for a file that did not exist). On success the list is read again, so sizes and dates are current.
+    pub fn save_tool_file(
+        &self,
+        id: &str,
+        content: &str,
+        revision: Option<String>,
+        done: impl FnOnce(RpcResult<ToolFileContent>) + Send + 'static,
+    ) {
+        let this = self.clone();
+        self.request_admin::<ToolFileContent>(
+            insight_method::TOOL_FILES_SAVE,
+            json!({"id": id, "content": content, "revision": revision}),
+            move |result| {
+                if result.is_ok() {
+                    this.load_tool_files();
+                }
+                done(result);
+            },
+        );
+    }
+
+    fn load_extension_warnings(&self) {
+        let this = self.clone();
+        self.inner.client.call_typed(
+            method::EXTENSIONS_WARNINGS,
+            json!({}),
+            move |result: RpcResult<Vec<String>>| match result {
+                Ok(list) => this.update(|s| s.extension_warnings = list),
+                // An older Core has no warnings to show; that is not an error.
+                Err(RpcError::Disconnected) => {}
+                Err(_) => this.update(|s| s.extension_warnings.clear()),
             },
         );
     }

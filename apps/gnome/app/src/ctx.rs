@@ -120,6 +120,13 @@ pub enum UiCommand {
     OpenAgent(String, Option<Tab>),
     OpenSettings(SettingsPage),
     OpenExtensions,
+    /// Skills & Plugins on its "Global files" tab.
+    OpenGlobalFiles,
+    OpenUsage,
+    OpenMachine,
+    UsagePeriod(u32),
+    UsageMetric(app_core::usage::Metric),
+    MachinePeriod(switchyard_proto::MachinePeriod),
     NewAgent,
     SendToAgent(String),
     FocusSearch,

@@ -680,6 +680,9 @@ pub fn sample_data() -> FakeData {
         },
     ]);
     data.unpriced_models = Some(vec![]);
+    data.usage_history = super::Insight::Sample;
+    data.machine = super::Insight::Sample;
+    data.tool_files = super::sample_tool_files();
     data.usage_by_session = data
         .sessions
         .iter()

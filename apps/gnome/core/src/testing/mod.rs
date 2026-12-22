@@ -2,7 +2,12 @@
 //! `switchyard-fake-core` binary that feeds the screenshots.
 
 mod fake_core;
+mod insight_sample;
 mod sample;
 
-pub use fake_core::{FakeCore, FakeData, FakeUpdate, InstallOutcome};
+pub use fake_core::{FakeCore, FakeData, FakeUpdate, Insight, InstallOutcome};
+pub use insight_sample::{
+    cut_usage_history, sample_machine, sample_tool_files, sample_usage_history,
+    usage_history_ending, FakeToolFile,
+};
 pub use sample::sample_data;

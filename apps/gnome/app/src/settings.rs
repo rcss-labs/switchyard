@@ -12,6 +12,7 @@ use app_core::forms::*;
 use app_core::markdown::escape;
 use app_core::state::{AppState, Area, Connectors};
 use app_core::viewmodel::*;
+use app_core::viewstate::Theme;
 use app_core::Secret;
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
@@ -25,7 +26,9 @@ const MODES: [RuleMode; 3] = [RuleMode::Allow, RuleMode::Ask, RuleMode::Block];
 pub struct SettingsView {
     pub root: gtk::Box,
     ctx: Rc<Ctx>,
-    sections: gtk::ListBox,
+    tab_buttons: Vec<(SettingsPage, gtk::ToggleButton)>,
+    dropdown: gtk::DropDown,
+    switching: Cell<bool>,
     stack: gtk::Stack,
     current: Cell<SettingsPage>,
     page_signature: Cell<u64>,
@@ -100,34 +103,54 @@ fn admin_note(ctx: &Ctx) -> gtk::Box {
 
 impl SettingsView {
     pub fn new(ctx: Rc<Ctx>) -> Rc<SettingsView> {
-        let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let sections = gtk::ListBox::new();
-        sections.add_css_class("navigation-sidebar");
-        sections.set_selection_mode(gtk::SelectionMode::Single);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        // The categories as tabs along the top. They become a drop-down when the strip would not fit.
+        let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        strip.add_css_class("linked");
+        strip.set_halign(gtk::Align::Center);
+        let mut tab_buttons: Vec<(SettingsPage, gtk::ToggleButton)> = vec![];
         for page in SettingsPage::ALL {
-            let row = gtk::ListBoxRow::new();
-            let l = label(page.label());
-            l.set_margin_top(8);
-            l.set_margin_bottom(8);
-            l.set_margin_start(8);
-            l.set_margin_end(24);
-            row.set_child(Some(&l));
-            row.set_widget_name(page.name());
-            sections.append(&row);
+            let button = gtk::ToggleButton::with_label(page.label());
+            if let Some((_, first)) = tab_buttons.first() {
+                button.set_group(Some(first));
+            }
+            strip.append(&button);
+            tab_buttons.push((page, button));
         }
-        let side = scrolled(&sections);
-        side.set_hexpand(false);
-        side.set_width_request(190);
-        root.append(&side);
-        root.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        let labels: Vec<&str> = SettingsPage::ALL.iter().map(|p| p.label()).collect();
+        let dropdown = gtk::DropDown::from_strings(&labels);
+        dropdown.set_halign(gtk::Align::Center);
+        dropdown.set_visible(false);
+        let tab_bin = adw::BreakpointBin::new();
+        tab_bin.set_width_request(200);
+        tab_bin.set_height_request(36);
+        let tab_holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        tab_holder.set_margin_top(8);
+        tab_holder.set_margin_bottom(8);
+        tab_holder.append(&strip);
+        tab_holder.append(&dropdown);
+        tab_bin.set_child(Some(&tab_holder));
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            760.0,
+            adw::LengthUnit::Px,
+        ));
+        narrow.add_setter(&strip, "visible", Some(&false.to_value()));
+        narrow.add_setter(&dropdown, "visible", Some(&true.to_value()));
+        tab_bin.add_breakpoint(narrow);
+        root.append(&tab_bin);
+        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let stack = gtk::Stack::new();
         stack.set_hexpand(true);
+        stack.set_vexpand(true);
         root.append(&stack);
 
         let view = Rc::new(SettingsView {
             root,
             ctx,
-            sections,
+            tab_buttons,
+            dropdown,
+            switching: Cell::new(false),
             stack,
             current: Cell::new(SettingsPage::General),
             page_signature: Cell::new(0),
@@ -135,13 +158,22 @@ impl SettingsView {
             update_group: RefCell::new(None),
             programs_group: RefCell::new(None),
         });
-        let weak = Rc::downgrade(&view);
-        view.sections.connect_row_selected(move |_, row| {
-            if let (Some(v), Some(row)) = (weak.upgrade(), row) {
-                if let Some(page) = SettingsPage::from_name(row.widget_name().as_str()) {
-                    if v.current.get() != page {
+        for (page, button) in view.tab_buttons.iter() {
+            let (weak, page) = (Rc::downgrade(&view), *page);
+            button.connect_toggled(move |b| {
+                if let Some(v) = weak.upgrade() {
+                    if b.is_active() && !v.switching.get() && v.current.get() != page {
                         v.show_page(page);
                     }
+                }
+            });
+        }
+        let weak = Rc::downgrade(&view);
+        view.dropdown.connect_selected_notify(move |d| {
+            if let Some(v) = weak.upgrade() {
+                let page = SettingsPage::ALL[d.selected() as usize % SettingsPage::ALL.len()];
+                if !v.switching.get() && v.current.get() != page {
+                    v.show_page(page);
                 }
             }
         });
@@ -153,21 +185,15 @@ impl SettingsView {
         if page == SettingsPage::Agents {
             self.ctx.controller.load_programs();
         }
-        if let Some(row) = self.row_for(page) {
-            self.sections.select_row(Some(&row));
+        self.switching.set(true);
+        if let Some((_, button)) = self.tab_buttons.iter().find(|(p, _)| *p == page) {
+            button.set_active(true);
         }
+        if let Some(index) = SettingsPage::ALL.iter().position(|p| *p == page) {
+            self.dropdown.set_selected(index as u32);
+        }
+        self.switching.set(false);
         self.rebuild();
-    }
-
-    fn row_for(&self, page: SettingsPage) -> Option<gtk::ListBoxRow> {
-        let mut child = self.sections.first_child();
-        while let Some(widget) = child {
-            if widget.widget_name() == page.name() {
-                return widget.downcast::<gtk::ListBoxRow>().ok();
-            }
-            child = widget.next_sibling();
-        }
-        None
     }
 
     fn rebuild(self: &Rc<Self>) {
@@ -186,7 +212,14 @@ impl SettingsView {
         if let Some(old) = self.stack.child_by_name("page") {
             self.stack.remove(&old);
         }
-        let holder = scrolled(&clamped(&content, 720));
+        let holder = scrolled(&clamped(
+            &content,
+            if page == SettingsPage::General {
+                1180
+            } else {
+                860
+            },
+        ));
         self.stack.add_named(&holder, Some("page"));
         self.stack.set_visible_child_name("page");
         self.page_signature.set(self.live_signature(&state));
@@ -303,9 +336,33 @@ impl SettingsView {
         }
         let s = state.settings.clone().unwrap_or_default();
         let policies = policy_choices(state);
+        // Two columns when there is room, one below that.
+        let main = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        let side = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        let appearance = group("Appearance", "");
+        let theme_row = combo_row(
+            "Theme",
+            &Theme::ALL.map(Theme::label),
+            Theme::ALL
+                .iter()
+                .position(|t| *t == self.ctx.view.borrow().theme())
+                .unwrap_or(0) as u32,
+        );
+        let ctx = self.ctx.clone();
+        // Kept by this app, not by Core, and applied at once.
+        theme_row.connect_selected_notify(move |row| {
+            let theme = Theme::ALL[row.selected() as usize % Theme::ALL.len()];
+            if ctx.view.borrow().theme() != theme {
+                ctx.view.borrow_mut().theme = Some(theme.name().into());
+                ctx.save_view();
+                crate::theme::apply_choice(theme);
+            }
+        });
+        appearance.add(&theme_row);
+        main.append(&appearance);
         let updates = UpdateGroup::new(self.ctx.clone(), s.check_for_updates);
         updates.refresh(state);
-        column.append(&updates.group);
+        side.append(&updates.group);
         let check_for_updates = updates.switch.clone();
         *self.update_group.borrow_mut() = Some(updates);
         let defaults = group(
@@ -330,7 +387,7 @@ impl SettingsView {
         defaults.add(&agent);
         defaults.add(&policy);
         defaults.add(&poll);
-        column.append(&defaults);
+        main.append(&defaults);
 
         let plan = group(
             "Plan first",
@@ -348,7 +405,7 @@ impl SettingsView {
         );
         plan.add(&sourced);
         plan.add(&blank);
-        column.append(&plan);
+        main.append(&plan);
 
         let folders = group("Folders", "");
         let scratch = entry_row("Scratch agents live in", &s.scratch_root);
@@ -357,7 +414,8 @@ impl SettingsView {
         add_folder_button(&graduate, &self.root);
         folders.add(&scratch);
         folders.add(&graduate);
-        column.append(&folders);
+        side.append(&folders);
+        column.append(&two_columns(&main, &side, 900.0, 440));
 
         self.save_settings_bar(&column, move |s| {
             s.default_agent = AGENTS[agent.selected() as usize % 2];

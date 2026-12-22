@@ -5,7 +5,10 @@ mod ctx;
 mod dialogs;
 mod disconnected;
 mod extensions;
+mod files;
+mod graph;
 mod inbox;
+mod machine;
 mod notify;
 mod polkit;
 mod programs;
@@ -15,6 +18,7 @@ mod terminal;
 mod theme;
 mod tray;
 mod updates;
+mod usage;
 mod util;
 mod window;
 
@@ -37,7 +41,7 @@ fn main() -> glib::ExitCode {
         glib::Char::from(0u8),
         glib::OptionFlags::NONE,
         glib::OptionArg::String,
-        "Open straight to a screen: inbox, agent:ID[:TAB], settings[:PAGE], new-agent, send:ITEM",
+        "Open straight to a screen: inbox, usage, machine, files, agent:ID[:TAB], settings[:PAGE], new-agent, send:ITEM",
         Some("SCREEN"),
     );
     let screen: Rc<RefCell<Option<String>>> = Rc::default();

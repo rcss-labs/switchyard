@@ -1,7 +1,7 @@
 //! Serves sample data on a socket so the app can be run and screenshotted without a real Core.
 //! usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty]
 
-use app_core::testing::{sample_data, FakeCore, FakeData};
+use app_core::testing::{sample_data, FakeCore, FakeData, Insight};
 use std::path::PathBuf;
 use switchyard_proto::{AgentKind, AvailableUpdate, ProgramSource, UpdatePhase};
 
@@ -19,7 +19,7 @@ fn offered() -> AvailableUpdate {
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--fail METHOD] [--no-updates] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();
@@ -37,6 +37,16 @@ fn main() {
         if let Some(model) = flags.get(pos + 1) {
             data.unpriced_models = Some(vec![model.clone()]);
         }
+    }
+    if flags.iter().any(|f| f == "--no-insight") {
+        data.usage_history = Insight::Unsupported;
+        data.machine = Insight::Unsupported;
+        data.tool_files_supported = false;
+    }
+    if flags.iter().any(|f| f == "--warnings") {
+        data.extension_warnings = Some(vec![
+            "Codex did not answer, so its plugins were read from its settings. Something may be out of date.".into(),
+        ]);
     }
     if flags.iter().any(|f| f == "--no-extensions") {
         data.extensions_supported = false;

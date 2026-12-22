@@ -3,6 +3,7 @@
 
 use crate::updates::{self, Banner, UpdateMenuEntry, UpdateUi};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Instant;
 use switchyard_proto::*;
 
@@ -38,6 +39,27 @@ pub enum Connectors {
     Loaded(Vec<ConnectorStatus>),
 }
 
+/// An answer of a method that may be missing from an older Core. Big answers sit behind an `Arc`, so
+/// taking a snapshot of the state stays cheap.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Remote<T> {
+    NotAsked,
+    Loaded(Arc<T>),
+    /// Core predates the method (-32601): the screen says so in a plain sentence.
+    Unsupported,
+    /// Core answered with an error, in words for the owner.
+    Failed(String),
+}
+
+impl<T> Remote<T> {
+    pub fn loaded(&self) -> Option<&T> {
+        match self {
+            Remote::Loaded(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
 /// Which `claude` and `codex` this computer uses (`agents.programs`). Asked only when Settings opens.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Programs {
@@ -66,6 +88,17 @@ pub struct AppState {
     pub usage: Option<UsageSummary>,
     pub extensions: Vec<Extension>,
     pub marketplaces: Vec<Marketplace>,
+    /// What the last `extensions.list`, `extensions.available` or `marketplaces.list` could not read.
+    pub extension_warnings: Vec<String>,
+    /// `usage.history` for the Usage screen, asked when it opens or its period changes.
+    pub history: Remote<UsageHistory>,
+    /// The number of days `history` was asked for.
+    pub history_days: u32,
+    /// `machine.status` for the Machine screen, asked every ten seconds while it is shown.
+    pub machine: Remote<MachineStatus>,
+    pub machine_period: MachinePeriod,
+    /// `tool_files.list` for the Global files tab.
+    pub tool_files: Remote<Vec<ToolFile>>,
     /// Core predates the skills and plugins methods: the page explains instead of listing.
     pub extensions_unsupported: bool,
     pub load_errors: BTreeMap<Area, String>,
@@ -107,6 +140,12 @@ impl Default for AppState {
             usage: None,
             extensions: vec![],
             marketplaces: vec![],
+            extension_warnings: vec![],
+            history: Remote::NotAsked,
+            history_days: 30,
+            machine: Remote::NotAsked,
+            machine_period: MachinePeriod::Hour,
+            tool_files: Remote::NotAsked,
             extensions_unsupported: false,
             load_errors: BTreeMap::new(),
             update: None,
