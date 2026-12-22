@@ -176,7 +176,10 @@ impl Engine {
                     })
                 };
                 // Also one that was answered before this hook came.
-                let answered = asked.0.iter().find(|(id, a)| fits(id) && (usable(a) || early(a)));
+                let answered = asked
+                    .0
+                    .iter()
+                    .find(|(id, a)| fits(id) && (usable(a) || early(a)));
                 pending
                     .into_iter()
                     .map(|a| a.id)

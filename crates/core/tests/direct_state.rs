@@ -616,12 +616,19 @@ async fn thirty_six_waiting_hooks_each_get_their_own_answer() {
     }
     for (n, _, hook) in &mut hooks {
         let answer = loop {
-            let v = hook.recv().await.unwrap_or_else(|| panic!("hook {n} lost its connection"));
+            let v = hook
+                .recv()
+                .await
+                .unwrap_or_else(|| panic!("hook {n} lost its connection"));
             if v["id"] == *n + 10 {
                 break v["result"]["answer"].clone();
             }
         };
-        assert_eq!(answer, if *n % 2 == 0 { "allow" } else { "deny" }, "hook {n}");
+        assert_eq!(
+            answer,
+            if *n % 2 == 0 { "allow" } else { "deny" },
+            "hook {n}"
+        );
     }
     rig.core.stop().await;
 }
