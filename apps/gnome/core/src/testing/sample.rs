@@ -85,6 +85,7 @@ fn session(
         needs_project_consent: false,
         agent_started: true,
         plan_first: false,
+        remote_control: false,
         plan_approved: false,
         unreviewable_files: vec![],
         consented_hooks: None,
@@ -697,6 +698,7 @@ pub fn sample_data() -> FakeData {
     data.unpriced_models = Some(vec![]);
     data.usage_history = super::Insight::Sample;
     data.machine = super::Insight::Sample;
+    data.docker = super::FakeDocker::Sample;
     data.tool_files = super::sample_tool_files();
     data.usage_by_session = data
         .sessions

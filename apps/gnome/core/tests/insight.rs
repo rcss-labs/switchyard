@@ -16,9 +16,60 @@ fn the_usage_history_is_asked_for_the_chosen_number_of_days() {
         "7 days",
         |s| matches!(&s.history, Remote::Loaded(h) if (h.to - h.from).num_days() == 6),
     );
-    assert_eq!(r.core.last_params("usage.history").unwrap()["days"], 7);
     let s = r.controller.snapshot();
     assert_eq!(s.history_days, 7);
+}
+
+#[test]
+fn twice_the_days_are_asked_for_too_so_the_period_before_can_be_compared() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    r.controller.load_usage_history(7);
+    wait_for_state(
+        &r.controller,
+        "twice the days",
+        |s| matches!(&s.history_with_before, Remote::Loaded(h) if (h.to - h.from).num_days() == 13),
+    );
+    let asked: Vec<i64> = r
+        .core
+        .data()
+        .requests
+        .iter()
+        .filter(|(m, _)| m == "usage.history")
+        .filter_map(|(_, p)| p["days"].as_i64())
+        .collect();
+    assert!(asked.contains(&7) && asked.contains(&14), "{asked:?}");
+    // The figures of the page come from the days asked for, not from the longer answer.
+    let s = r.controller.snapshot();
+    assert!(matches!(&s.history, Remote::Loaded(h) if (h.to - h.from).num_days() == 6));
+}
+
+#[test]
+fn at_most_366_days_are_asked_for() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    r.controller.load_usage_history(300);
+    wait_for_state(
+        &r.controller,
+        "capped",
+        |s| matches!(&s.history_with_before, Remote::Loaded(h) if (h.to - h.from).num_days() == 365),
+    );
+}
+
+#[test]
+fn a_core_that_sets_remote_control_says_so_and_an_older_one_does_not() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    assert!(r.controller.snapshot().remote_control_known);
+
+    let mut old = sample_data();
+    old.settings_without_remote_control = true;
+    let r = rig(old);
+    start_and_load(&r);
+    let s = r.controller.snapshot();
+    assert!(!s.remote_control_known);
+    // Serde fills the default, so a form would start with it on: the screens must not offer it.
+    assert!(s.settings.unwrap().remote_control);
 }
 
 #[test]

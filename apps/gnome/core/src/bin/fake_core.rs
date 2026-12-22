@@ -3,10 +3,12 @@
 
 use app_core::testing::{
     add_folder_approval, add_special_folder_approval, sample_data, sample_suggestion, FakeCore,
-    FakeData, FakeSuggest, Insight,
+    FakeData, FakeDocker, FakeSuggest, Insight,
 };
 use std::path::PathBuf;
-use switchyard_proto::{AgentKind, AvailableUpdate, ProgramSource, UpdatePhase};
+use switchyard_proto::{
+    AgentKind, AvailableUpdate, DockerState, DockerStatus, ProgramSource, UpdatePhase,
+};
 
 /// A release on offer, for the update screens.
 fn offered() -> AvailableUpdate {
@@ -22,7 +24,7 @@ fn offered() -> AvailableUpdate {
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--folder-approval [long] [dirty]]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--folder-approval [long] [dirty]] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();
@@ -62,6 +64,28 @@ fn main() {
         if let Some(model) = flags.get(pos + 1) {
             data.unpriced_models = Some(vec![model.clone()]);
         }
+    }
+    // Docker as Core reports it: nothing at all, or one of its states.
+    if let Some(pos) = flags.iter().position(|f| f == "--docker") {
+        data.docker = match flags.get(pos + 1).map(String::as_str) {
+            Some("none") => FakeDocker::Absent,
+            Some("not-installed") => FakeDocker::State(DockerState::NotInstalled),
+            Some("not-running") => FakeDocker::State(DockerState::NotRunning),
+            Some("no-access") => FakeDocker::State(DockerState::NoAccess),
+            Some("empty") => FakeDocker::Fixed(DockerStatus {
+                state: DockerState::Running,
+                name: Some("Docker Engine".into()),
+                version: Some("29.1.3".into()),
+                images_bytes: Some(1_200_000_000),
+                volumes_bytes: Some(0),
+                containers: vec![],
+            }),
+            _ => FakeDocker::Sample,
+        };
+    }
+    // A Core that predates the setting `remote_control`.
+    if flags.iter().any(|f| f == "--no-remote-control") {
+        data.settings_without_remote_control = true;
     }
     if flags.iter().any(|f| f == "--no-insight") {
         data.usage_history = Insight::Unsupported;
