@@ -187,6 +187,7 @@ mod tests {
             agent_started: false,
             needs_project_consent: false,
             plan_first: false,
+            remote_control: false,
             plan_approved: false,
             consented_hooks: None,
             outside_policy: Vec::new(),

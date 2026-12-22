@@ -215,11 +215,6 @@ impl SuggestUi {
         for row in self.also_rows.borrow_mut().drain(..) {
             self.also_group.remove(&row);
         }
-        // No folder can be opened on another computer yet.
-        self.also_group.set_visible(view.typed_on.is_none());
-        if view.typed_on.is_some() {
-            return;
-        }
         let mut rows: Vec<gtk::Widget> = vec![];
         for choice in &view.also {
             let row = adw::ActionRow::new();
@@ -256,11 +251,36 @@ impl SuggestUi {
             row.add_suffix(&remove);
             rows.push(row.upcast());
         }
-        rows.push(self.add_row());
+        rows.push(match &view.typed_on {
+            Some(host) => self.typed_row(host),
+            None => self.add_row(),
+        });
         for row in &rows {
             self.also_group.add(row);
         }
         *self.also_rows.borrow_mut() = rows;
+    }
+
+    /// Another computer has no folder to pick from here: the owner types a path on it, `~` allowed.
+    fn typed_row(self: &Rc<Self>, host: &str) -> gtk::Widget {
+        let row = adw::EntryRow::new();
+        row.set_title(&format!("Folder on {host}, for example ~/shared"));
+        row.set_show_apply_button(true);
+        row.set_text(&self.field.borrow().typed_folder());
+        let weak = Rc::downgrade(self);
+        row.connect_changed(move |r| {
+            if let Some(ui) = weak.upgrade() {
+                ui.field.borrow_mut().set_typed_folder(&r.text());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        row.connect_apply(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.field.borrow_mut().add_typed_folder();
+                ui.render();
+            }
+        });
+        row.upcast()
     }
 
     fn add_row(self: &Rc<Self>) -> gtk::Widget {

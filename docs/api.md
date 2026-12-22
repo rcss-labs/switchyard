@@ -22,8 +22,8 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `sessions.approve_plan` | `{id}` | `Session` (-32005 unless `waiting_on_me`/`plan_ready`) |
 | `sessions.request_plan_changes` | `{id, note}` | `Session` |
 | `sessions.retry` | `{id, start_over?, trust_project_hooks?, isolate_project?}` | `Session` (see "Agents keep their state" and "Repository hooks") |
-| `sessions.finish` | `{id, steps?: FinishSteps}` | `{session, warnings: string[]}` |
-| `sessions.graduate` | `{id, destination?}` | `Session` |
+| `sessions.finish` | `{id, steps?: FinishSteps}` | `{session, warnings: string[]}`. `open_draft_pr` works for an agent on a host too: the host pushes the branch with its own git access, Core opens the pull request; what fails is a warning |
+| `sessions.graduate` | `{id, destination?}` | `Session`; `destination` is the full path of the new folder (`~` is fine), without it the folder goes into `graduate_root` under the session's name; for a session on a host the folder moves on that host and `destination` is read there |
 | `sessions.discard` | `{id}` | `{}`. Scratch sessions; or any session whose agent never started (`needs_project_consent`, or failed while preparing): only the worktree and branch Core created are removed (refused if the worktree has changes), never a folder the owner supplied. A worktree or folder session whose agent ran needs `sessions.finish` (conflict error says so). |
 | `sessions.remove` | `{ids: string[]}` (1 to 1000) | `{removed: string[], kept: {id, reason}[]}`. Local socket only, never an agent's. Takes sessions off the list for good (see "Removing sessions"). |
 | `sessions.link_source` | `{id, source_item_id}` | `Session` |
@@ -51,15 +51,15 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `policies.save` (admin) | `{profile}` | `PolicyProfile` |
 | `policies.delete` (admin) | `{name}` | `{}` |
 | `settings.get` | none | `Settings` |
-| `settings.save` (admin) | `{settings}` | `Settings` |
+| `settings.save` (admin) | `{settings}`; a key that is missing keeps its stored value | `Settings` |
 | `extensions.warnings` | none | `string[]`: what the most recent `extensions.list`, `extensions.available` or `marketplaces.list` could not read, in plain words (see "Skills and plugins") |
 | `agents.programs` | none | `AgentProgram[]`, Claude Code then Codex; this computer only (see "Finding the agent programs") |
 | `credentials.list` | none | `CredentialBinding[]` |
 | `credentials.save` (admin) | `{binding}` | `CredentialBinding` |
 | `credentials.delete` (admin) | `{name}` | `{}` |
 | `hosts.list` | none | `Host[]` |
-| `hosts.add` (admin) | `{name, ssh_target}` | `Host` |
-| `hosts.remove` (admin) | `{name}` | `{}` |
+| `hosts.add` (admin) | `{name, ssh_target, claude_path?, codex_path?}` | `Host`; the same name and target again changes the stored host (see "Finding the agent programs") |
+| `hosts.remove` (admin) | `{name, drop_agents?: bool}` | `{}`; -32005 while an agent runs there. With `drop_agents: true` Core also forgets every agent of that host in any state (its own records only; nothing is touched on that computer), and only while the host is not connected: -32005 otherwise |
 | `hosts.check` | `{name}` | `HostCheck`: link state and, for each CLI on the host, found, version, logged in (see "Direct terminal") |
 | `repos.list` | none | `RepoConfig[]` |
 | `repos.save` | `{repo}` | `RepoConfig` |
@@ -130,7 +130,7 @@ Each local session has its own socket, mode 0600 in a private directory outside 
 
 **Whose socket it is.** A socket only answers the agent it belongs to. Core looks at the process that connects: the nearest agent above it has to be this session's own run (`yard run` or its CLI), and a process that is below no run has to carry this session's mark (`SWITCHYARD_SESSION_ID`) and no other. Anything else, and a process that cannot be read, is -32003. The Runner checks the same way on its host. For Claude Code on Linux the folder with the sockets is also hidden in the sandbox, except the session's own socket (`docs/sandbox.md`).
 
-**On Core's main socket** an agent decides and changes nothing: a caller that is below a run or carries an agent's mark gets -32003 for everything except these reads: `agents.programs`, `approvals.list`, `connectors.list`, `credentials.list` (names, never secrets), `events.subscribe`, `extensions.available`, `extensions.get`, `extensions.list`, `extensions.warnings`, `hosts.list`, `inbox.list`, `machine.status`, `marketplaces.list`, `notes.list`, `policies.known_gaps`, `policies.list`, `repos.list`, `sessions.attach_command`, `sessions.brief`, `sessions.diff`, `sessions.get`, `sessions.list`, `sessions.plan`, `sessions.rules`, `settings.get`, `system.ping`, `tool_files.list`, `tool_files.read`, `updates.status`, `usage.history`, `usage.summary` (`OPEN_TO_AGENTS` in `crates/core/src/call.rs`). A new method is refused until it is added there. The refusal comes before the parameters are read and before any admin token counts.
+**On Core's main socket** an agent decides and changes nothing: a caller that is below a run or carries an agent's mark gets -32003 for everything except these reads: `agents.programs`, `connectors.list`, `extensions.available`, `extensions.get`, `extensions.list`, `extensions.warnings`, `hosts.list`, `machine.status`, `marketplaces.list`, `policies.known_gaps`, `policies.list`, `repos.list`, `sessions.attach_command`, `sessions.brief`, `sessions.get`, `sessions.list`, `sessions.plan`, `sessions.rules`, `settings.get`, `system.ping`, `tool_files.list`, `tool_files.read` (`OPEN_TO_AGENTS` in `crates/core/src/call.rs`). A new method is refused until it is added there. The refusal comes before the parameters are read and before any admin token counts.
 
 Agents run as the same user, so they can reach the socket. Hook policy treats `yard` administration commands and direct socket access from an agent as `block`.
 
@@ -150,7 +150,7 @@ Decisions and grants:
 
 An agent works in its workspace and may need another folder. When the owner opens one, the agent has full access to it for that session. The session's own workspace keeps its rules.
 
-**Agents on other computers can't open other folders yet** (planned for 0.1.3): `extra_folders` for a host is -32602, approvals there have no `folder`, and `hook.check` blocks every write outside the workspace. What this section says about other hosts is written but switched off.
+**Other computers.** What this section says holds for an agent on a host too, with the host's own folders: `extra_folders` and the folder of an approval are resolved by the Runner on the host (`~` is the host's home, a link is followed there), the approval says which computer it is, and the Runner's own folders there stay closed. The immediate yes for Claude's own prompt is judged on the host, at the moment of the call, by the paths the host resolves, never by paths of this computer. When the host cannot be asked, nothing is offered or opened and a write outside the workspace is blocked (`hook.check`) or refused (-32005 for `extra_folders`).
 
 - `sessions.create` takes `extra_folders: string[]` (default empty). For an agent on another host they are folders there: the Runner expands `~`, resolves and checks them, and `sessions.create` is refused (-32005) when that host cannot be asked. `Session.extra_folders` lists the resolved paths (omitted when empty). They are kept across resume, reboot and `sessions.retry`, and end with the session. `Session.other_agents` (omitted when empty; set when the session is created, so it is in the answer of `sessions.create`) names the other running agents on the same host that already have this session's folder or one of its opened folders, and `Approval.folder.other_agents` (omitted when empty) names those that have the offered folder. Both only inform the owner; nothing is refused and nothing more is asked. `Session.extra_folder_git` (omitted when empty) records, per folder, the git directory outside it that belonged to it when it was opened (a linked worktree's or a submodule's; empty text for none), and `Session.folders_in_agent` the folders the running agent was started with. Each folder must exist, is resolved (links and `..` followed).
 - `Approval.folder` (omitted when absent) is set by Core from the policy decision, never from the text of a command, when the only thing asked is writing outside the workspace: the git repository that contains the path, else the nearest folder that exists. It is absent for a compound command with other gated parts (also a second outside file), for one of Switchyard's own places, when the agent's host cannot be asked, and when the profile does not let the capability be approved. For an agent on another host everything is what that host shows, and `name` and `access` say which one it is ("infra on build-box"). Its fields are in the table below.
@@ -203,7 +203,7 @@ Per-session files are written outside the worktree, in Core's data directory (`<
 
 Core and `yard` look for `yard` and `ssh` next to their own executable first (`Switchyard.app/Contents/Helpers`, `/usr/lib/switchyard`), then in the absolute entries of `PATH`.
 
-`yard host add <name> <user@host>` checks the host over ssh (`BatchMode=yes`, `StrictHostKeyChecking=yes`, never relaxed), requires Linux with `git`, copies the matching Runner to `~/.local/bin/switchyard-runner`, links `~/.local/bin/yard` to it (the Runner binary is multi-call: invoked as `yard` it is the CLI, so remote agents call hooks through it), installs and starts the systemd user unit `switchyard-runner.service`, and only then registers the host with Core. The link starts the Runner by that path (`.local/bin/switchyard-runner bridge`), not through `PATH`, which a non-login ssh does not extend. Before it changes anything on the host, `yard host add` asks Core for the name and unlocks admin: a name that belongs to another target is refused with both targets named. The same name and target again is an update: the new Runner, link key and Core's record are replaced together (`hosts.add` for a known host with the same target replaces its key and answers the host; another target is -32005), the earlier Runner and key are kept until Core has accepted the new key, and any failure puts them back. `--no-install` only registers. `yard connector set <name>` reads a token from a no-echo prompt (or one line of stdin when piped), unlocks and calls `connectors.set_token`; `yard connector list` shows which are set.
+`yard host add <name> <user@host>` checks the host over ssh (`BatchMode=yes`, `StrictHostKeyChecking=yes`, never relaxed), requires Linux with `git`, copies the matching Runner to `~/.local/bin/switchyard-runner`, links `~/.local/bin/yard` to it (the Runner binary is multi-call: invoked as `yard` it is the CLI, so remote agents call hooks through it), installs and starts the systemd user unit `switchyard-runner.service`, and only then registers the host with Core. The link starts the Runner by that path (`.local/bin/switchyard-runner bridge`), not through `PATH`, which a non-login ssh does not extend. Before it changes anything on the host, `yard host add` asks Core for the name and unlocks admin: a name that belongs to another target is refused with both targets named. The same name and target again is an update: the new Runner, link key and Core's record are replaced together (`hosts.add` for a known host with the same target replaces its key and answers the host; another target is -32005), the earlier Runner and key are kept until Core has accepted the new key, and any failure puts them back. If `yard host add` stops half way (killed, connection lost), run the same command again: it replaces the Runner, the link key and Core's record together. `--no-install` only registers: the Runner must already be at `~/.local/bin/switchyard-runner` on the host, and nothing is copied or started. `yard host remove <name> --drop-agents` is for a host that never comes back: it forgets the host's agents too, only while the host is not connected. `yard connector set <name>` reads a token from a no-echo prompt (or one line of stdin when piped), unlocks and calls `connectors.set_token`; `yard connector list` shows which are set.
 
 ### Finding the agent programs
 
@@ -212,6 +212,8 @@ Core is started by launchd or systemd with a short `PATH`, so it asks the owner'
 The settings `claude_path` and `codex_path` (strings, default empty: automatic) name a program on this computer and always win. `~/` is allowed. `settings.save` refuses a new value that is not a full path to an executable file (-32602, the message says why). If a set path stops working later, the agent becomes `failed` with a reason that names the setting; no other copy is started instead.
 
 `agents.programs` returns for each agent `{agent, source: "setting" | "found" | "missing", path: string | null, problem: string | null}`. `path` is the full path in use. With `source: "setting"` and a `problem`, the set path no longer works. The call can take a few seconds the first time.
+
+**Other computers.** `Host.claude_path` and `Host.codex_path` name the programs of one host; empty means found automatically there. They are set with `hosts.add` for a known host (`yard host set NAME --claude PATH --codex PATH`): a field that is left out stays as it is, so an older client that saves the host does not clear it. A new path is looked at by the Runner with the rules above (`~/` is the host's home): -32602 when it cannot run there, -32005 when the host is not connected or its Runner is too old to look. The path is looked at again and used at every start there, for `hosts.check` and for the question whether Claude Code knows `--remote-control`. If it stops working, the agent becomes `failed` with a reason that names it. An older Core sends neither field; clients then hide the choice.
 
 ## Usage history
 
@@ -249,6 +251,40 @@ Core samples this computer every 10 seconds and keeps the last hour in full and 
 - **A null figure means the system does not tell** (for example a process that hides its counters). Clients show "Not available" for it; they never estimate it. Per-session network traffic comes from `/usr/bin/nettop` on macOS and from the TCP counters of the session's own sockets on Linux, so on Linux it leaves out UDP (QUIC). Processes are read every 2 seconds and added up into the 10-second point, so a burst of work (cargo, rg, a test run) is counted in full for processor time and, when a reading saw it, for memory, disk and network and for the `processes` list of that point. What is still missed: disk and network traffic of processes that live shorter than about 2 seconds, and the network traffic of a process that ends before `nettop` reports it (macOS). Their processor time is not missed: it is counted through the parent that collected them. A session's `memory_bytes` in a point is the mean of those readings, so it matches the averaged `cpu_percent`. A sleep of the computer leaves a gap in `history` instead of a point.
 - `processes` are grouped by name, the heaviest first, at most 8. `folder_bytes` is measured in the background at most every 10 minutes and is null until then.
 - There is no event for new samples. Clients poll every 10 seconds, only while the screen is visible.
+
+### Containers
+
+`docker` (absent from an older Core and until the first look): `{state, name, version, images_bytes, volumes_bytes, containers}`. `state` is `running`, `not_installed`, `not_running` or `no_access`; treat an unknown one as `not_running`. The rest is empty unless it is `running`.
+
+```json
+{"state":"running","name":"Docker Desktop","version":"29.3.1","images_bytes":24600000000,"volumes_bytes":8100000000,
+ "containers":[{"id":"a81d55e0c9f2","name":"retry-api-1","image":"retry-api:dev","project":"retry","service":"api",
+   "session_id":"s1","relation":"own_folder","health":"unhealthy",
+   "load":{"cpu_percent":3.0,"memory_bytes":408000000,"disk_bytes_per_second":200000.0,"network_bytes_per_second":400000.0},
+   "memory_limit_bytes":1073741824,"cpu_history":[2.5,null,3.0],"ports":["8081 -> 8080"],
+   "folder":"/Users/me/switchyard/worktrees/infra/retry","mounts":["/Users/me/x/services/api -> /app"],"volumes":[],
+   "started_at":"...","restarts":3}]}
+```
+
+- Core only reads from Docker, over the local socket. It never starts, stops or changes a container, and never reports environment variables or the command line, which can hold secrets.
+- `relation`: `own_folder` when the Compose folder or a mounted folder is the agent's folder or inside it; `repository` when it is only inside the repository the agent works in (the owner may have started it); else `none`. The most exact folder wins. It is never guessed from names.
+- `cpu_percent` is a share of the whole computer, although Docker itself counts per core. `cpu_history` has one entry for each point of `history`.
+- `health` is `healthy`, `starting`, `unhealthy` or `none` (no health check).
+- A caller that is an agent gets `machine.status` without `docker`.
+- Core looks at Docker only while somebody looks at it: from the first `machine.status` of the owner, every 10 seconds, until about 2 minutes after the last one. After that, while containers still run, it reads them once a minute so `cpu_history` has no holes; when Docker is stopped or has nothing running it asks nothing (a call counts as activity for Docker Desktop's resource saver). The first answer does not wait: it is `not_installed` at once on a computer without Docker, otherwise `docker` is absent until the first look is done. Rates need two readings, so a new container has `null` loads for the first seconds.
+- The socket is `DOCKER_HOST` when it is `unix://`, else the current Docker context's, else `~/.docker/run/docker.sock`, `/var/run/docker.sock` and `$XDG_RUNTIME_DIR/docker.sock`. Never tcp or ssh. `no_access` means the socket exists but this account may not use it. `images_bytes` and `volumes_bytes` come from `/system/df` at most every 10 minutes and are `null` until the first answer. A `memory_bytes` figure leaves out the page cache, like `docker stats`. Text of at most 300 characters without control characters; at most 200 containers.
+
+### Usage of one model
+
+There is no method for it: `usage.history` has an entry per day, session and model, so clients add them up. To compare with the period before, ask for twice the days (at most 366) and use the first half only for the comparison. Dated versions of one model count as one model.
+
+## Remote control
+
+`sessions.create {remote_control?: bool}` (absent: the setting `remote_control`, default true) starts Claude Code with `--remote-control`, so the owner can follow and steer the agent from claude.ai or the Claude app. `Session.remote_control` says what was chosen; it also holds when the agent is resumed. Sessions from before this field are off.
+
+- Codex has no such option for a single agent: the value is ignored and `Session.remote_control` is false.
+- It needs a claude.ai login on the computer the agent runs on. With an API key Claude Code starts normally with it off and says nothing.
+- While it is on, Anthropic stores the conversation, tool activity included. Clients say so next to the switch.
 
 ## Files of the AI tools
 

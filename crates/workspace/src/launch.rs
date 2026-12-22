@@ -20,6 +20,9 @@ pub struct LaunchSpec {
     /// Claude only: start in plan mode (`--permission-mode plan`). For Codex the
     /// caller phrases plan-first in the prompt, as Codex has no such flag.
     pub plan_first: bool,
+    /// Claude only: `--remote-control=<name>`, so the owner can follow the agent from claude.ai.
+    /// The caller leaves it off for a Claude that does not know the flag.
+    pub remote_control: bool,
     pub first_prompt: Option<String>,
     /// Claude only: settings file produced by the policies crate (`--settings`).
     pub claude_settings_path: Option<PathBuf>,
@@ -44,6 +47,7 @@ impl LaunchSpec {
             name: "Untitled agent".into(),
             model: None,
             plan_first: false,
+            remote_control: false,
             first_prompt: None,
             claude_settings_path: None,
             extra_args: Vec::new(),
@@ -94,6 +98,11 @@ pub fn build(spec: &LaunchSpec) -> Result<Launch> {
                 None => argv.extend(["--session-id".into(), spec.session_id.clone()]),
             }
             argv.extend(["-n".into(), spec.name.clone()]);
+            if spec.remote_control {
+                // The name is optional for Claude, so it is joined with `=`: the next argument
+                // is never taken as the name, and a name that starts with '-' stays a name.
+                argv.push(format!("--remote-control={}", spec.name));
+            }
             if let Some(path) = &spec.claude_settings_path {
                 argv.extend(["--settings".into(), path.to_string_lossy().into_owned()]);
             }
@@ -176,6 +185,42 @@ mod tests {
         );
         assert_eq!(launch.env["SWITCHYARD_SESSION_ID"], UUID);
         assert_eq!(launch.cwd, PathBuf::from("/w"));
+    }
+
+    #[test]
+    fn remote_control_is_one_argument_for_claude_on_start_and_resume_and_never_for_codex() {
+        let mut spec = LaunchSpec::new(AgentKind::Claude, "/w", UUID);
+        spec.name = "-n fix".into();
+        spec.remote_control = true;
+        spec.first_prompt = Some("hi".into());
+        let argv = build(&spec).unwrap().argv;
+        assert_eq!(
+            argv[1..],
+            [
+                "--session-id",
+                UUID,
+                "-n",
+                "-n fix",
+                "--remote-control=-n fix",
+                "--",
+                "hi"
+            ]
+        );
+        spec.resume = Some(UUID.into());
+        let argv = build(&spec).unwrap().argv;
+        assert!(
+            argv.contains(&"--remote-control=-n fix".to_string()),
+            "{argv:?}"
+        );
+        assert!(argv.windows(2).any(|w| w == ["--resume", UUID]), "{argv:?}");
+
+        let mut codex = LaunchSpec::new(AgentKind::Codex, "/w", "id");
+        codex.remote_control = true;
+        assert!(!build(&codex)
+            .unwrap()
+            .argv
+            .iter()
+            .any(|a| a.contains("remote")));
     }
 
     #[test]

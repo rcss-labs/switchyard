@@ -60,6 +60,8 @@ pub struct ViewState {
     pub usage_days: Option<u32>,
     pub usage_metric: Option<String>,
     pub usage_grouping: Option<String>,
+    /// "model" or "tool": what the chart of the Usage page is split by.
+    pub usage_split: Option<String>,
     pub machine_period: Option<String>,
     pub selection: Option<SavedSelection>,
     /// Tab last used per agent id.

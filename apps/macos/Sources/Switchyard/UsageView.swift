@@ -18,6 +18,8 @@ nonisolated(unsafe) private let columnKeyPaths: [(PartialKeyPath<UsageRow>, Usag
 struct UsageView: View {
     @Environment(AppStore.self) private var store
     @State private var selected: Date?
+    /// The tables have too little room for every column: the least needed one is left out (see `TableRoom`).
+    @State private var narrowAgents = false
 
     var body: some View {
         let model = store.usage
@@ -42,6 +44,8 @@ struct UsageView: View {
             Picker("Period", selection: $model.days) { Text("7 days").tag(7); Text("30 days").tag(30); Text("90 days").tag(90) }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
             Spacer()
+            Picker("Colour by", selection: $model.splitByModel) { Text("By model").tag(true); Text("By tool").tag(false) }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
             Picker("Show", selection: $model.metric) { Text("Cost").tag(UsageMetric.cost); Text("Tokens").tag(UsageMetric.tokens) }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
         }.controlSize(.small).padding(.horizontal, 12).padding(.vertical, 6)
@@ -60,25 +64,45 @@ struct UsageView: View {
 
     private func content(_ report: UsageReport, _ model: UsageModel) -> some View {
         let metric = model.metric
+        let palette = ModelPalette(model.models)
         return ScrollView {
             VStack(spacing: 20) {
                 figures(report, model)
-                SideBySide {
-                    Panel(title: metric == .cost ? "Cost per day" : "Tokens per day", trailing: { legend(report, metric) }) { chart(report, metric) }
+                SideBySide(rightWidth: 320, threshold: 1040) {
+                    Panel(title: metric == .cost ? "Cost per day" : "Tokens per day", trailing: { if model.splitByModel, let models = model.models { modelLegend(models, palette, metric) } else { legend(report, metric) } }) {
+                        if model.splitByModel, let models = model.models { modelPlot(models, palette, metric) } else { chart(report, metric) }
+                    }
+                    if let models = model.models {
+                        Panel("Models") {
+                            ModelTable(report: models, palette: palette, metric: metric, selected: Binding(get: { chosen(models, model)?.name }, set: { if let n = $0 { model.selectedModel = n } }))
+                        }
+                    }
                     Panel("Agents") { table(report, model) }
                 } right: {
+                    if let models = model.models, let one = chosen(models, model) { ModelDetail(model: one, report: models, palette: palette, metric: metric, days: model.days) }
                     Panel(title: "Who took the most", trailing: {
                         @Bindable var model = model
                         Picker("Group by", selection: $model.grouping) {
                             Text("Agent").tag(UsageGrouping.agent); Text("With").tag(UsageGrouping.tool)
                             Text("Repository").tag(UsageGrouping.repository); Text("Model").tag(UsageGrouping.model)
                         }.labelsHidden().fixedSize().controlSize(.small)
-                    }) { groups(report, model) }
+                    }) { groups(report, model, palette) }
                     Panel("What was done") {
                         FactRow(name: "Agents finished", value: "\(report.finishedCount)")
                         FactRow(name: "Pull requests opened", value: "\(report.pullRequestCount)")
                         FactRow(name: "Approvals I answered", value: "\(report.approvalsAnswered)")
                         FactRow(name: "Denied", value: "\(report.approvalsDenied)")
+                        if let cost = report.totalCost {
+                            // Part of the cost has no price: every figure made from it is at least that much.
+                            let atLeast = report.costIsLowerBound ? "at least " : ""
+                            Divider().padding(.vertical, 6)
+                            FactRow(name: "Average per day", value: atLeast + formatCost(cost / Double(max(1, model.days))))
+                            if report.pullRequestCount > 0 { FactRow(name: "Cost per pull request", value: atLeast + formatCost(cost / Double(report.pullRequestCount))) }
+                            if let s = report.workedSeconds, s > 0 { FactRow(name: "Cost per hour worked", value: atLeast + formatCost(cost / (Double(s) / 3600))) }
+                            if let day = report.days.max(by: { $0.value(.cost, tool: nil) < $1.value(.cost, tool: nil) }) {
+                                FactRow(name: "Most expensive day", value: "\(day.date.formatted(.dateTime.day().month())), \(formatCost(day.value(.cost, tool: nil)))")
+                            }
+                        }
                     }
                 }
             }.padding(16)
@@ -89,13 +113,59 @@ struct UsageView: View {
         HStack(spacing: 12) {
             Figure(label: "Estimated cost", value: report.totalCost.map(formatCost) ?? ModelName.notAvailable,
                    note: report.totalCost == nil && report.costIsLowerBound ? "no price known for \(report.unpricedModels.joined(separator: ", "))"
-                       : report.costIsLowerBound ? "last \(model.days) days, at least" : "last \(model.days) days")
+                       : report.costIsLowerBound ? "last \(model.days) days, at least"
+                       : UsageComparison.text(now: report.totalCost, before: model.models?.previousCost) ?? "last \(model.days) days")
                 .help(report.costIsLowerBound ? "No price is known for \(report.unpricedModels.joined(separator: ", ")), so its cost counts as zero." : "")
             Figure(label: "Tokens", value: report.totalTokens.map(formatTokens) ?? ModelName.notAvailable, note: "in and out")
+            Figure(label: "Read from cache", value: percentText(model.models?.cacheShare), note: "of what the models read")
             Figure(label: "Agents worked", value: Figures.hours(report.workedSeconds), note: "\(report.sessionCount) agent\(report.sessionCount == 1 ? "" : "s")")
             Figure(label: "Waited for me", value: Figures.hours(report.waitedSeconds),
                    note: report.waitedSeconds == nil ? "Core records this from the first state change" : "approvals, plans, questions")
         }
+    }
+
+    private func chosen(_ models: ModelReport, _ model: UsageModel) -> ModelUsage? { models.model(model.selectedModel) ?? models.models.first }
+
+    /// What a model did in the period, or on the chosen day; "–" for a cost nobody could price, never "$0".
+    private func modelFigure(_ m: ModelUsage, day: Date?, _ metric: UsageMetric) -> String {
+        if let day {
+            let d = m.days.first { Calendar.current.isDate($0.date, inSameDayAs: day) }
+            return metric == .cost ? (m.cost == nil ? "–" : formatCost(d?.cost ?? 0)) : formatTokens(d?.tokens ?? 0)
+        }
+        return metric == .cost ? modelCostText(m) ?? "–" : formatTokens(m.tokens)
+    }
+
+    private func modelLegend(_ models: ModelReport, _ palette: ModelPalette, _ metric: UsageMetric) -> some View {
+        HStack(spacing: 12) {
+            let day = selected
+            Text(day.map { $0.formatted(.dateTime.day().month()) } ?? "Total").foregroundStyle(.secondary)
+            ForEach(models.models) { m in
+                HStack(spacing: 5) { ModelDot(color: palette.color(m.name)); Text("\(m.name) \(modelFigure(m, day: day, metric))").monospacedDigit().lineLimit(1) }
+                    .accessibilityElement(children: .combine)
+            }
+        }.font(.callout)
+    }
+
+    private func modelPlot(_ models: ModelReport, _ palette: ModelPalette, _ metric: UsageMetric) -> some View {
+        Chart {
+            ForEach(models.models) { m in
+                ForEach(m.days) { day in
+                    BarMark(x: .value("Day", day.date, unit: .day), y: .value(metric == .cost ? "Cost" : "Tokens", metric == .cost ? day.cost : Double(day.tokens)))
+                        .foregroundStyle(palette.color(m.name))
+                        .opacity(selected == nil || Calendar.current.isDate(day.date, inSameDayAs: selected!) ? 1 : 0.4)
+                }
+            }
+        }
+        .chartXSelection(value: $selected)
+        .chartYAxis {
+            AxisMarks(position: .leading) { v in
+                AxisGridLine()
+                AxisValueLabel { if let d = v.as(Double.self) { Text(metric == .cost ? (d >= 10 ? "$\(Int(d))" : formatCost(d)) : formatTokens(UInt64(max(0, d)))) } }
+            }
+        }
+        .frame(minHeight: 220, idealHeight: 300).containerRelativeFrame(.vertical) { h, _ in max(220, h * 0.34) }
+        .accessibilityElement().accessibilityLabel(metric == .cost ? "Cost per day by model" : "Tokens per day by model")
+        .accessibilityValue(models.models.map { "\($0.name) \(modelFigure($0, day: nil, metric))" }.joined(separator: ", "))
     }
 
     private func legend(_ report: UsageReport, _ metric: UsageMetric) -> some View {
@@ -151,7 +221,7 @@ struct UsageView: View {
         return parts.joined(separator: " ")
     }
 
-    private func groups(_ report: UsageReport, _ model: UsageModel) -> some View {
+    private func groups(_ report: UsageReport, _ model: UsageModel, _ palette: ModelPalette) -> some View {
         let all = report.groups(by: model.grouping, metric: model.metric)
         let shown = Array(all.prefix(10))
         let top = shown.first?.value ?? 1
@@ -159,7 +229,7 @@ struct UsageView: View {
             if shown.isEmpty { Text("No usage was recorded in this period.").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
             ForEach(shown) { g in
                 ShareRow(name: g.name, value: text(g.value, model.metric), note: "\(Int((g.share * 100).rounded()))%", share: top > 0 ? g.value / top : 0,
-                         color: g.tool.map(agentColor) ?? .secondary)
+                         color: model.grouping == .model ? palette.color(g.name) : g.tool.map(agentColor) ?? .secondary)
             }
             if all.count > shown.count {
                 Text("and \(all.count - shown.count) more").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
@@ -176,21 +246,22 @@ struct UsageView: View {
                 model.sort = UsageSort(column: column, ascending: first.order == .forward)
             })
         return Table(sorted, sortOrder: order) {
-            TableColumn("Agent", value: \.name).width(min: 120, ideal: 260)
-            TableColumn("With", value: \.toolName).width(min: 70, ideal: 100)
-            TableColumn("Repository", value: \.repositoryLabel).width(min: 60, ideal: 90)
-            TableColumn("Model", value: \.modelLabel).width(min: 70, ideal: 110)
-            TableColumn("Result", value: \.resultText).width(min: 70, ideal: 110)
-            TableColumn("Worked", value: \.workedKey) { Text(Figures.hours($0.workedSeconds, decimals: true)).monospacedDigit() }.width(min: 52, ideal: 70)
-            TableColumn("Waited for me", value: \.waitedKey) { r in
+            TableColumn("Agent", value: \.name).width(min: 90, ideal: narrowAgents ? 120 : 110)
+            TableColumn("With", value: \.toolName).width(min: 60, ideal: 80)
+            if !narrowAgents { TableColumn("Repository", value: \.repositoryLabel).width(min: 56, ideal: 62) }
+            TableColumn("Model", value: \.modelLabel).width(min: 70, ideal: 78)
+            TableColumn("Result", value: \.resultText).width(min: 60, ideal: 88)
+            TableColumn("Worked", value: \.workedKey) { Text(Figures.hours($0.workedSeconds, decimals: true)).monospacedDigit() }.width(min: 46, ideal: 46)
+            TableColumn("Waited", value: \.waitedKey) { r in
                 Text(Figures.hours(r.waitedSeconds, decimals: true)).monospacedDigit()
                     .foregroundStyle((r.waitedSeconds ?? 0) > 8 * 3600 ? Brand.orangeText : .primary)
-            }.width(min: 68, ideal: 95)
+            }.width(min: 46, ideal: 46)
             TableColumn("Cost", value: \.costKey) { r in
                 Text(r.cost.map(formatCost) ?? ModelName.notAvailable).monospacedDigit().foregroundStyle(r.cost == nil ? .secondary : .primary)
-            }.width(min: 56, ideal: 80)
+            }.width(min: 48, ideal: 50)
         }
         .scrollContentBackground(.hidden).frame(height: CGFloat(min(sorted.count, 12)) * 24 + 46)
+        .onGeometryChange(for: Bool.self) { TableRoom.isNarrow($0.size.width) } action: { narrowAgents = $0 }
     }
 
     private func comparator(for sort: UsageSort) -> KeyPathComparator<UsageRow> {

@@ -123,7 +123,7 @@ extension FakeCoreState {
         ]
         let hosts = [
             AgentHost(name: localHostName, sshTarget: "", daemonVersion: "0.1.0", status: .connected),
-            AgentHost(name: "buildbox", sshTarget: "ci@buildbox.internal", daemonVersion: "0.1.0", status: .connected),
+            AgentHost(name: "buildbox", sshTarget: "ci@buildbox.internal", daemonVersion: "0.1.0", status: .connected, claudePath: "", codexPath: ""),
             AgentHost(name: "gpu-lab", sshTarget: "dev@gpu-lab.internal", daemonVersion: nil, status: .disconnected),
         ]
         let creds = [
@@ -135,6 +135,7 @@ extension FakeCoreState {
         settings.enabledSources = [.jira, .github, .slack]
         settings.jiraBaseUrl = "https://acme.atlassian.net"
         settings.jiraEmail = "me@acme.example"
+        settings.remoteControl = true
         let state = FakeCoreState(sessions: sessions, approvals: approvals, inbox: inbox, policies: [balancedProfile],
                                   credentials: creds, hosts: hosts, repos: repos, settings: settings)
         state.connectorsEnabled = connectors

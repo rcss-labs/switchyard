@@ -9,6 +9,8 @@ Item {
     id: tab
     property var agent: ({})
     property bool active: false
+    /// Done, failed or in review: the agent has nothing left to run.
+    readonly property bool finished: ["done", "failed", "review"].indexOf(tab.agent.state) >= 0
 
     Rectangle { anchors.fill: parent; color: Brand.carbon }
 
@@ -21,6 +23,7 @@ Item {
     TerminalSlot {
         id: slot
         anchors.fill: parent
+        anchors.topMargin: endedBar.visible ? endedBar.height : 0 // the last screen is shown below the note
         active: tab.active && Brand.overlayCount === 0
     }
 
@@ -49,7 +52,9 @@ Item {
                 onClicked: terminals.bringHere()
             }
             QQC2.Button {
-                visible: !(tab.agent.terminal === "live" || tab.agent.terminal === "elsewhere")
+                objectName: "reopenButton"
+                // Not for an agent that is finished: there is nothing to run again. Core offers a run when one is wanted.
+                visible: !(tab.agent.terminal === "live" || tab.agent.terminal === "elsewhere") && !tab.finished
                 text: "Open again"
                 icon.name: "view-refresh"
                 onClicked: terminals.reattach()
@@ -90,7 +95,7 @@ Item {
             wrapMode: Text.Wrap
             visible: terminals.mode === "oldcore"
             color: "white"
-            text: "This computer's Switchyard is too old to run agents in this window. Update Switchyard, then open it again."
+            text: "This Switchyard Core is too old to run agents in this app. Update Switchyard, then open the app again."
         }
         QQC2.Label {
             objectName: "terminalIdle"
@@ -101,7 +106,7 @@ Item {
             wrapMode: Text.Wrap
             visible: terminals.mode === "idle" && terminals.error === ""
             color: "white"
-            text: tab.agent.waitingReason === "interrupted" ? "Press Continue above to let it go on." : tab.agent.unusedForDays ? "Not used for 3 days." : "This agent is not running in a terminal right now."
+            text: tab.agent.waitingReason === "interrupted" ? "This agent was stopped while it was working. A step may be half done." : tab.agent.unusedForDays ? "Not used for 3 days." : "This agent has no terminal."
         }
         QQC2.Label {
             objectName: "terminalElsewhere"
@@ -117,7 +122,7 @@ Item {
         QQC2.Button {
             objectName: "startButton"
             Layout.alignment: Qt.AlignHCenter
-            visible: terminals.mode === "idle" && terminals.error === "" && tab.agent.waitingReason !== "interrupted"
+            visible: terminals.mode === "idle" && terminals.error === "" && tab.agent.waitingReason !== "interrupted" && tab.agent.unusedForDays === true // only an agent that was left alone for days is started from here
             text: "Start"
             icon.name: "media-playback-start"
             onClicked: terminals.reattach()

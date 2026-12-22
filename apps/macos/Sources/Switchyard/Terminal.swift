@@ -46,7 +46,7 @@ final class AgentTerminal {
     func send(_ text: String) { view.type(text) }
 
     /// Closes the terminal. Returns when the program and everything it started here has ended.
-    func end(limit: Duration = .seconds(5)) async {
+    func end(limit: Duration = TerminalProcesses.stopLimit) async {
         closed = true
         view.onExit = nil
         await view.end(limit: limit)
@@ -104,7 +104,7 @@ final class TerminalRegistry {
     }
 
     /// Closes every terminal, all at the same time.
-    func endAll(limit: Duration = .seconds(5)) async {
+    func endAll(limit: Duration = TerminalProcesses.stopLimit) async {
         let ending = terminals.values.map { terminal in Task { await terminal.end(limit: limit) } }
         terminals = [:]
         for task in ending { await task.value }

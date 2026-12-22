@@ -96,6 +96,11 @@ for scheme in ${SCHEMES:-light dark}; do
     shot usage-empty "$scheme" usage --empty
     shot usage-old-core "$scheme" usage --no-insight
     shot machine "$scheme" machine
+    shot machine-container "$scheme" "machine:container:a81d55e0c9f2"
+    shot machine-docker-not-running "$scheme" machine --docker not-running
+    shot machine-docker-no-access "$scheme" machine --docker no-access
+    shot machine-docker-empty "$scheme" machine --docker empty
+    shot machine-docker-absent "$scheme" machine --docker none
     # The newest poll fails after the first answer: the old figures stay under a banner (waits for the next poll).
     WAIT=65 shot usage-stale "$scheme" usage --fail-after-first usage.history
     WAIT=14 shot machine-stale "$scheme" machine --fail-after-first machine.status
@@ -112,6 +117,7 @@ for scheme in ${SCHEMES:-light dark}; do
     shot inbox-error "$scheme" inbox --fail inbox.list
     shot send-to-agent "$scheme" "send:item-do-4710"
     shot new-agent "$scheme" new-agent
+    shot new-agent-old-core "$scheme" new-agent --no-remote-control
     # The suggested repository, and approvals that can open a folder.
     shot suggest-found "$scheme" "send:item-do-4710" --suggest found
     shot suggest-looking "$scheme" "send:item-do-4710" --suggest looking

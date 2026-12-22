@@ -193,8 +193,7 @@ QStringList WorkspaceSuggestController::extraFolders(const QString &mainPath) co
 {
     QStringList out;
     auto take = [&](const QString &path) { if (path != mainPath && !out.contains(path)) out << path; };
-    if (!local()) return out; // until 0.1.3 Core refuses an agent on another computer that names a folder
-    for (const auto &o : m_also) if (o.checked) take(o.path);
+    if (local()) for (const auto &o : m_also) if (o.checked) take(o.path); // suggestions are folders of this computer
     const HostFolders here = m_folders.value(m_host);
     for (const auto &o : here.added) take(o.path);
     if (const QString typed = here.typed.trimmed(); !typed.isEmpty()) take(typed);

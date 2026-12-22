@@ -170,7 +170,7 @@ impl Engine {
             Arc::new(switchyard_extensions::SystemRunner),
             cfg.home.clone(),
         ));
-        let machine = machine::MachineState::new(cfg.machine_interval);
+        let machine = machine::MachineState::new(cfg.machine_interval, cfg.docker.clone());
         let suggest = suggest::Suggester::new(cfg.data_dir.join("suggest"), suggest::RUN_LIMIT);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
@@ -300,6 +300,7 @@ impl Engine {
         self.suggest.clear_leftovers();
         if let Some(links) = self.links.get() {
             for host in self.store.list_hosts().map_err(store_err)? {
+                links.set_programs(&host);
                 if let Err(e) = links.add(&host.name, &host.ssh_target) {
                     tracing::warn!(host = %host.name, "not reconnecting host: {e}");
                 }
@@ -314,6 +315,7 @@ impl Engine {
         tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
         tasks.push(tokio::spawn(usage::usage_loop(self.clone())));
         tasks.push(tokio::spawn(machine::machine_loop(self.clone())));
+        tasks.push(tokio::spawn(machine::docker_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         Ok(())
@@ -450,6 +452,13 @@ impl Api for Engine {
         self.runs_call(conn, call).await
     }
 
+    async fn call_for(&self, scope: &Scope, call: Call, agent: bool) -> ApiResult {
+        match call {
+            Call::MachineStatus(p) => self.machine_status(p.period, agent).await,
+            other => self.call(scope, other).await,
+        }
+    }
+
     async fn is_agent(&self, conn: &crate::dispatch::Conn) -> bool {
         // Looking up processes reads the system's tables: not on an async thread.
         let (engine, peer) = (self.arc(), conn.peer_pid);
@@ -544,13 +553,13 @@ impl Api for Engine {
             Call::PoliciesSave(p) => self.policies_save(p.profile),
             Call::PoliciesDelete(p) => self.policies_delete(&p.name),
             Call::SettingsGet => to_value(&self.settings()),
-            Call::SettingsSave(p) => self.settings_save(p.settings),
+            Call::SettingsSave(p) => self.settings_save(p.settings, &p.sent),
             Call::CredentialsList => to_value(&self.store.list_credentials().map_err(store_err)?),
             Call::CredentialsSave(p) => self.credentials_save(p.binding),
             Call::CredentialsDelete(p) => self.credentials_delete(&p.name),
             Call::HostsList => self.hosts_list(),
-            Call::HostsAdd(p) => self.hosts_add(&p.name, &p.ssh_target, p.link_key.as_deref()),
-            Call::HostsRemove(p) => self.hosts_remove(&p.name),
+            Call::HostsAdd(p) => self.hosts_add(p).await,
+            Call::HostsRemove(p) => self.hosts_remove(&p.name, p.drop_agents).await,
             Call::ReposList => to_value(&self.store.list_repos().map_err(store_err)?),
             Call::ReposSave(p) => self.repos_save(p.repo),
             Call::NotesList(p) => {
@@ -559,7 +568,8 @@ impl Api for Engine {
             Call::NotesExport(p) => self.notes_export(&p.session_id),
             Call::UsageSummary(p) => self.usage_summary(p.day.as_deref()),
             Call::UsageHistory(p) => self.usage_history(p.days).await,
-            Call::MachineStatus(p) => self.machine_status(p.period).await,
+            // Whoever asks through here cannot be told from an agent: the dispatcher says when it is the owner.
+            Call::MachineStatus(p) => self.machine_status(p.period, true).await,
             Call::ToolFilesList => self.tool_files_list().await,
             Call::ToolFilesRead(p) => self.tool_files_read(p.id).await,
             Call::ToolFilesSave(p) => self.tool_files_save(p).await,

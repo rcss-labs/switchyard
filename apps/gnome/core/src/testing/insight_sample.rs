@@ -198,6 +198,16 @@ const SPECS: &[Spec] = &[
     },
 ];
 
+/// The helper model an agent also used, and its share of the tokens and of the cost.
+fn helper_model(id: &str) -> Option<(&'static str, f64, f64)> {
+    match id {
+        "ag-docdb" => Some(("claude-haiku-5-5", 0.22, 0.05)),
+        "ag-review" => Some(("claude-sonnet-5-5", 0.35, 0.24)),
+        "ag-certs" => Some(("claude-haiku-5-5", 0.30, 0.09)),
+        _ => None,
+    }
+}
+
 fn midnight(day: NaiveDate) -> DateTime<Utc> {
     Utc.from_utc_datetime(&day.and_hms_opt(8, 0, 0).unwrap())
 }
@@ -217,19 +227,33 @@ pub fn usage_history_ending(today: NaiveDate) -> UsageHistory {
                 continue;
             }
             let share = weight / total;
+            // Some agents also used a cheaper helper model: the same tokens and cost, split.
+            let (helper, token_part, cost_part) = helper_model(spec.id).unwrap_or(("", 0.0, 0.0));
+            let usage = |tokens: f64, cost: f64| TokenUsage {
+                input_tokens: (tokens * 0.7) as u64,
+                output_tokens: (tokens * 0.3) as u64,
+                cache_read_tokens: (tokens * 4.0) as u64,
+                cache_write_tokens: (tokens * 0.4) as u64,
+                estimated_cost_usd: cost,
+                unpriced_models: vec![],
+            };
+            let tokens = spec.tokens as f64 * share;
+            let cost = spec.cost * share;
+            let day = today - Duration::days(back);
             entries.push(UsageEntry {
-                day: today - Duration::days(back),
+                day,
                 session_id: spec.id.into(),
                 model: spec.model.map(str::to_string),
-                usage: TokenUsage {
-                    input_tokens: (spec.tokens as f64 * share * 0.7) as u64,
-                    output_tokens: (spec.tokens as f64 * share * 0.3) as u64,
-                    cache_read_tokens: (spec.tokens as f64 * share * 4.0) as u64,
-                    cache_write_tokens: (spec.tokens as f64 * share * 0.4) as u64,
-                    estimated_cost_usd: spec.cost * share,
-                    unpriced_models: vec![],
-                },
+                usage: usage(tokens * (1.0 - token_part), cost * (1.0 - cost_part)),
             });
+            if token_part > 0.0 {
+                entries.push(UsageEntry {
+                    day,
+                    session_id: spec.id.into(),
+                    model: Some(helper.into()),
+                    usage: usage(tokens * token_part, cost * cost_part),
+                });
+            }
         }
         sessions.push(UsageSession {
             id: spec.id.into(),
@@ -295,6 +319,306 @@ pub fn cut_usage_history(full: &UsageHistory, days: i64) -> UsageHistory {
         from,
         to,
         times_since: full.times_since,
+        entries,
+        sessions,
+    }
+}
+
+// ----- the sample of the Mac mockup -----
+
+struct MockupSample {
+    id: &'static str,
+    name: &'static str,
+    agent: AgentKind,
+    repo: Option<&'static str>,
+    model: &'static str,
+    state: SessionState,
+    start: i64,
+    days: i64,
+    cost: f64,
+    tokens_millions: f64,
+    worked: f64,
+    waited: f64,
+    allowed: u32,
+    denied: u32,
+    pull_request: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn mockup(
+    id: &'static str,
+    name: &'static str,
+    agent: AgentKind,
+    repo: Option<&'static str>,
+    model: &'static str,
+    state: SessionState,
+    (start, days): (i64, i64),
+    (cost, tokens_millions): (f64, f64),
+    (worked, waited): (f64, f64),
+    (allowed, denied, pull_request): (u32, u32, bool),
+) -> MockupSample {
+    MockupSample {
+        id,
+        name,
+        agent,
+        repo,
+        model,
+        state,
+        start,
+        days,
+        cost,
+        tokens_millions,
+        worked,
+        waited,
+        allowed,
+        denied,
+        pull_request,
+    }
+}
+
+const MOCKUP: &[MockupSample] = &[
+    mockup(
+        "s1",
+        "Move dev Mongo to DocumentDB",
+        AgentKind::Claude,
+        Some("infra"),
+        "claude-opus-5-5",
+        SessionState::WaitingOnMe,
+        (6, 7),
+        (31.63, 6.2),
+        (16.0, 4.0),
+        (9, 1, true),
+    ),
+    mockup(
+        "s5",
+        "Tag untagged EBS volumes",
+        AgentKind::Claude,
+        Some("infra"),
+        "claude-opus-5-5",
+        SessionState::Review,
+        (12, 6),
+        (24.84, 4.9),
+        (11.0, 11.2),
+        (7, 0, true),
+    ),
+    mockup(
+        "s6",
+        "Upgrade EKS add-ons",
+        AgentKind::Codex,
+        Some("infra"),
+        "gpt-5-codex",
+        SessionState::Done,
+        (20, 8),
+        (21.02, 5.1),
+        (19.0, 2.8),
+        (12, 1, true),
+    ),
+    mockup(
+        "s3",
+        "Review retry logic",
+        AgentKind::Claude,
+        Some("infra"),
+        "claude-sonnet-5-5",
+        SessionState::Running,
+        (3, 4),
+        (16.75, 4.4),
+        (8.0, 0.8),
+        (5, 0, false),
+    ),
+    mockup(
+        "s2",
+        "Rotate Jenkins agent certificates",
+        AgentKind::Codex,
+        Some("ci-tools"),
+        "gpt-5-codex",
+        SessionState::WaitingOnMe,
+        (8, 9),
+        (14.20, 3.6),
+        (13.0, 9.6),
+        (6, 1, false),
+    ),
+    mockup(
+        "s7",
+        "Fix flaky Terraform lint job",
+        AgentKind::Claude,
+        Some("ci-tools"),
+        "claude-sonnet-5-5",
+        SessionState::Failed,
+        (26, 5),
+        (7.50, 2.0),
+        (5.6, 2.0),
+        (3, 2, false),
+    ),
+    mockup(
+        "s4",
+        "Try out a Rust CLI idea",
+        AgentKind::Claude,
+        None,
+        "claude-haiku-5-5",
+        SessionState::Running,
+        (1, 2),
+        (1.06, 0.9),
+        (2.4, 0.6),
+        (2, 0, false),
+    ),
+    mockup(
+        "h3",
+        "Alerts for the staging cluster",
+        AgentKind::Claude,
+        Some("infra"),
+        "claude-sonnet-5-5",
+        SessionState::Done,
+        (36, 6),
+        (22.30, 5.6),
+        (10.0, 1.9),
+        (8, 0, true),
+    ),
+    mockup(
+        "h4",
+        "Clean up unused IAM roles",
+        AgentKind::Claude,
+        Some("infra"),
+        "claude-opus-5-5",
+        SessionState::Done,
+        (47, 9),
+        (33.70, 6.4),
+        (14.0, 3.3),
+        (11, 3, true),
+    ),
+    mockup(
+        "h1",
+        "Move CI cache to S3",
+        AgentKind::Codex,
+        Some("ci-tools"),
+        "gpt-5-codex",
+        SessionState::Done,
+        (58, 14),
+        (28.40, 6.8),
+        (22.0, 6.1),
+        (14, 1, true),
+    ),
+    mockup(
+        "h2",
+        "Split the network module",
+        AgentKind::Claude,
+        Some("infra"),
+        "claude-opus-5-5",
+        SessionState::Done,
+        (80, 17),
+        (41.10, 8.3),
+        (27.0, 5.2),
+        (19, 2, true),
+    ),
+];
+
+/// The helper model an agent also used: its model, and its share of the tokens and of the cost.
+fn mockup_second_model(id: &str) -> Option<(&'static str, f64, f64)> {
+    match id {
+        "s1" => Some(("claude-haiku-5-5", 0.22, 0.05)),
+        "s5" => Some(("claude-sonnet-5-5", 0.35, 0.24)),
+        "s3" => Some(("claude-haiku-5-5", 0.30, 0.09)),
+        "h2" => Some(("claude-sonnet-5-5", 0.30, 0.20)),
+        "h4" => Some(("claude-haiku-5-5", 0.25, 0.06)),
+        _ => None,
+    }
+}
+
+fn mockup_usage(r: &MockupSample, model: &str, tokens: f64, cost: f64, day: i64) -> TokenUsage {
+    let family = if model.contains("opus") {
+        9.5
+    } else if model.contains("sonnet") {
+        7.0
+    } else if model.contains("haiku") {
+        3.2
+    } else {
+        5.0
+    };
+    // How much is read from the cache differs by model and a little by day.
+    let reuse = family * (0.85 + 0.3 * ((day * 3 + r.start) as f64).sin().abs());
+    TokenUsage {
+        input_tokens: (tokens * 0.8) as u64,
+        output_tokens: (tokens * 0.2) as u64,
+        cache_read_tokens: (tokens * 0.8 * reuse) as u64,
+        cache_write_tokens: if r.agent == AgentKind::Claude {
+            (tokens * 0.8 * 0.9) as u64
+        } else {
+            0
+        },
+        estimated_cost_usd: cost,
+        unpriced_models: vec![],
+    }
+}
+
+/// The usage history of the sample in the Mac mockup, for `days` days ending on `today`: the same
+/// agents, models and figures, so both apps show the same numbers. Tests use it to check the model
+/// figures against what the Mac app shows.
+pub fn mockup_usage_history(today: NaiveDate, days: i64) -> UsageHistory {
+    let mut entries = vec![];
+    let mut sessions = vec![];
+    for r in MOCKUP {
+        let weights: Vec<f64> = (0..r.days)
+            .map(|i| 1.0 + ((i * 7 + r.start) as f64).sin() * 0.7)
+            .collect();
+        let total: f64 = weights.iter().sum();
+        let mut in_period = 0;
+        let mut share = 0.0;
+        for (i, weight) in weights.iter().enumerate() {
+            let i = i as i64;
+            if r.start - i < 0 || r.start - i >= days {
+                continue;
+            }
+            let f = weight / total;
+            let (other, token_share, cost_share) =
+                mockup_second_model(r.id).unwrap_or(("", 0.0, 0.0));
+            let tokens = r.tokens_millions * 1e6 * f;
+            let cost = r.cost * f;
+            let day = today - Duration::days(r.start - i);
+            entries.push(UsageEntry {
+                day,
+                session_id: r.id.into(),
+                model: Some(r.model.into()),
+                usage: mockup_usage(
+                    r,
+                    r.model,
+                    tokens * (1.0 - token_share),
+                    cost * (1.0 - cost_share),
+                    i,
+                ),
+            });
+            if token_share > 0.0 {
+                entries.push(UsageEntry {
+                    day,
+                    session_id: r.id.into(),
+                    model: Some(other.into()),
+                    usage: mockup_usage(r, other, tokens * token_share, cost * cost_share, i + 5),
+                });
+            }
+            in_period += 1;
+            share += f;
+        }
+        if in_period == 0 {
+            continue;
+        }
+        let hours = |h: f64| (h * 3600.0 * share) as u64;
+        sessions.push(UsageSession {
+            id: r.id.into(),
+            name: Some(r.name.into()),
+            agent: Some(r.agent),
+            repo: r.repo.map(str::to_string),
+            state: UsageState::Known(r.state),
+            created_at: Some(midnight(today - Duration::days(r.start))),
+            ended_at: None,
+            worked_seconds: Some(hours(r.worked)),
+            waited_seconds: Some(hours(r.waited)),
+            approvals_allowed: r.allowed,
+            approvals_denied: r.denied,
+            pull_request: r.pull_request,
+        });
+    }
+    UsageHistory {
+        from: today - Duration::days(days - 1),
+        to: today,
+        times_since: Some(midnight(today - Duration::days(90))),
         entries,
         sessions,
     }
@@ -503,6 +827,91 @@ pub fn sample_machine(period: MachinePeriod, now: DateTime<Utc>) -> MachineStatu
             peak_memory_bytes: (29.6 * GB) as u64,
             agents_written_bytes: Some(61_000_000_000),
         }),
+        docker: None,
+    }
+}
+
+// ----- docker -----
+
+struct ContainerSpec {
+    id: &'static str,
+    name: &'static str,
+    image: &'static str,
+    project: &'static str,
+    service: &'static str,
+    /// The agent it belongs to, and how.
+    agent: Option<(&'static str, ContainerRelation)>,
+    health: ContainerHealth,
+    cpu: f64,
+    memory_gb: f64,
+    limit_gb: Option<f64>,
+    disk_mb: f64,
+    network_mb: f64,
+    ports: &'static [&'static str],
+    folder: &'static str,
+    mounts: &'static [&'static str],
+    volumes: &'static [&'static str],
+    minutes: i64,
+    restarts: u32,
+}
+
+const CONTAINERS: &[ContainerSpec] = &[
+    ContainerSpec { id: "3f9c1a7be204", name: "retry-postgres-1", image: "postgres:18-alpine", project: "retry", service: "postgres", agent: Some(("ag-flaky", ContainerRelation::OwnFolder)), health: ContainerHealth::Healthy, cpu: 4.2, memory_gb: 0.61, limit_gb: Some(2.0), disk_mb: 3.1, network_mb: 0.2, ports: &["5433 -> 5432"], folder: "/home/dev/switchyard/worktrees/infra/retry-flaky", mounts: &[], volumes: &["retry_pgdata"], minutes: 42, restarts: 0 },
+    ContainerSpec { id: "a81d55e0c9f2", name: "retry-api-1", image: "retry-api:dev", project: "retry", service: "api", agent: Some(("ag-flaky", ContainerRelation::OwnFolder)), health: ContainerHealth::Unhealthy, cpu: 3.1, memory_gb: 0.38, limit_gb: Some(1.0), disk_mb: 0.2, network_mb: 0.4, ports: &["8081 -> 8080"], folder: "/home/dev/switchyard/worktrees/infra/retry-flaky", mounts: &["/home/dev/switchyard/worktrees/infra/retry-flaky/services/api -> /app"], volumes: &[], minutes: 41, restarts: 3 },
+    ContainerSpec { id: "77b0de91f3aa", name: "retry-valkey-1", image: "valkey/valkey:9-alpine", project: "retry", service: "valkey", agent: Some(("ag-flaky", ContainerRelation::OwnFolder)), health: ContainerHealth::Healthy, cpu: 0.4, memory_gb: 0.05, limit_gb: Some(1.0), disk_mb: 0.0, network_mb: 0.1, ports: &["6380 -> 6379"], folder: "/home/dev/switchyard/worktrees/infra/retry-flaky", mounts: &[], volumes: &[], minutes: 42, restarts: 0 },
+    ContainerSpec { id: "c2e4471d08b6", name: "docdb-mongo-1", image: "mongo:8.2", project: "docdb", service: "mongo", agent: Some(("ag-docdb", ContainerRelation::OwnFolder)), health: ContainerHealth::Healthy, cpu: 1.3, memory_gb: 1.42, limit_gb: Some(4.0), disk_mb: 0.6, network_mb: 0.0, ports: &["27018 -> 27017"], folder: "/home/dev/switchyard/worktrees/infra/mongo-to-documentdb", mounts: &[], volumes: &["docdb_data"], minutes: 380, restarts: 0 },
+    ContainerSpec { id: "e90a3bc6157d", name: "docdb-localstack-1", image: "localstack/localstack:4", project: "docdb", service: "localstack", agent: Some(("ag-docdb", ContainerRelation::OwnFolder)), health: ContainerHealth::None, cpu: 0.8, memory_gb: 0.74, limit_gb: None, disk_mb: 0.1, network_mb: 0.0, ports: &["4566 -> 4566"], folder: "/home/dev/switchyard/worktrees/infra/mongo-to-documentdb", mounts: &["/home/dev/switchyard/worktrees/infra/mongo-to-documentdb/localstack -> /etc/localstack"], volumes: &[], minutes: 380, restarts: 0 },
+    ContainerSpec { id: "51f7c08e2b9d", name: "ci-tools-jenkins-1", image: "jenkins/jenkins:2.541-lts", project: "ci-tools", service: "jenkins", agent: Some(("ag-certs", ContainerRelation::Repository)), health: ContainerHealth::Healthy, cpu: 2.2, memory_gb: 1.86, limit_gb: Some(4.0), disk_mb: 0.4, network_mb: 0.0, ports: &["8090 -> 8080", "50000 -> 50000"], folder: "/home/dev/IdeaProjects/ci-tools", mounts: &["/home/dev/IdeaProjects/ci-tools/casc -> /var/jenkins_home/casc"], volumes: &["jenkins_home"], minutes: 1560, restarts: 0 },
+    ContainerSpec { id: "08d2ba6e94c1", name: "monitoring-grafana-1", image: "grafana/grafana:12.3.1", project: "monitoring", service: "grafana", agent: None, health: ContainerHealth::Healthy, cpu: 0.5, memory_gb: 0.21, limit_gb: None, disk_mb: 0.0, network_mb: 0.0, ports: &["3000 -> 3000"], folder: "/home/dev/homelab/monitoring", mounts: &[], volumes: &["grafana_data"], minutes: 5760, restarts: 0 },
+    ContainerSpec { id: "bd6613f0a75e", name: "monitoring-prometheus-1", image: "prom/prometheus:v3.8.0", project: "monitoring", service: "prometheus", agent: None, health: ContainerHealth::None, cpu: 1.1, memory_gb: 0.47, limit_gb: None, disk_mb: 0.8, network_mb: 0.1, ports: &["9090 -> 9090"], folder: "/home/dev/homelab/monitoring", mounts: &["/home/dev/homelab/monitoring/prometheus.yml -> /etc/prometheus/prometheus.yml"], volumes: &["prometheus_data"], minutes: 5760, restarts: 0 },
+];
+
+/// Docker running with the containers of the Mac mockup, three of them for one agent, with a processor
+/// history of `points` entries (one for each point of the machine's history). A container that started
+/// 42 minutes ago has no history before that.
+pub fn sample_docker(points: usize) -> DockerStatus {
+    let per_minute = if points == 360 { 6 } else { 1 };
+    let now = Utc::now();
+    let containers = CONTAINERS
+        .iter()
+        .map(|c| {
+            let run = ((c.minutes as usize) * per_minute).min(points);
+            let wave = wander(c.id, c.cpu, points, false, 3);
+            MachineContainer {
+                id: c.id.into(),
+                name: c.name.into(),
+                image: c.image.into(),
+                project: Some(c.project.into()),
+                service: Some(c.service.into()),
+                session_id: c.agent.map(|(id, _)| id.to_string()),
+                relation: c.agent.map_or(ContainerRelation::None, |(_, r)| r),
+                health: c.health,
+                load: Load {
+                    cpu_percent: Some(c.cpu),
+                    memory_bytes: Some((c.memory_gb * GB) as u64),
+                    disk_bytes_per_second: Some(c.disk_mb * MB),
+                    network_bytes_per_second: Some(c.network_mb * MB),
+                },
+                memory_limit_bytes: c.limit_gb.map(|g| (g * GB) as u64),
+                cpu_history: (0..points)
+                    .map(|i| (i >= points - run).then_some(wave[i]))
+                    .collect(),
+                ports: c.ports.iter().map(|p| p.to_string()).collect(),
+                folder: Some(c.folder.into()),
+                mounts: c.mounts.iter().map(|m| m.to_string()).collect(),
+                volumes: c.volumes.iter().map(|v| v.to_string()).collect(),
+                started_at: Some(now - Duration::minutes(c.minutes)),
+                restarts: c.restarts,
+            }
+        })
+        .collect();
+    DockerStatus {
+        state: DockerState::Running,
+        name: Some("Docker Engine".into()),
+        version: Some("29.1.3".into()),
+        images_bytes: Some(24_600_000_000),
+        volumes_bytes: Some(8_100_000_000),
+        containers,
     }
 }
 

@@ -275,19 +275,21 @@ struct SidebarView: View {
         .onDeleteCommand {
             if case .agent(let id) = store.route { store.requestRemoval(of: [id]) }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            HStack {
-                Circle().fill(connectionColor).frame(width: 7, height: 7)
-                Text(connectionText).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                if store.usageToday.total.estimatedCostUsd > 0 || !store.usageToday.unpricedModels.isEmpty {
-                    Text(store.usageToday.total.estimatedCostUsd > 0 ? "\(formatCost(store.usageToday.total.estimatedCostUsd)) today" : "cost unknown")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-                        .help(costText(store.usageToday))
-                }
+        .modifier(SidebarFooter(footer: footer))
+    }
+
+    private var footer: some View {
+        HStack {
+            Circle().fill(connectionColor).frame(width: 7, height: 7)
+            Text(connectionText).font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            if store.usageToday.total.estimatedCostUsd > 0 || !store.usageToday.unpricedModels.isEmpty {
+                Text(store.usageToday.total.estimatedCostUsd > 0 ? "\(formatCost(store.usageToday.total.estimatedCostUsd)) today" : "cost unknown")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                    .help(costText(store.usageToday))
             }
-            .padding(.horizontal, 12).padding(.vertical, 6)
         }
+        .padding(.horizontal, 12).padding(.vertical, 6)
     }
 
     /// Leaving the Global files with unsaved edits asks first.
@@ -363,3 +365,17 @@ struct WindowFrameAutosave: NSViewRepresentable {
     }
 }
 
+
+/// The line under the sidebar's list. In a short window the list scrolls below it and must not show through: the
+/// system's own bar for that (macOS 26) fades the list out the way its sidebars do; before that a material does.
+private struct SidebarFooter<Footer: View>: ViewModifier {
+    let footer: Footer
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) {
+            content.safeAreaBar(edge: .bottom, spacing: 0) { footer }.scrollEdgeEffectStyle(.hard, for: .bottom)
+        } else {
+            content.safeAreaInset(edge: .bottom, spacing: 0) { footer.background(.bar) }
+        }
+    }
+}

@@ -68,9 +68,23 @@ public final class FakeCoreState: @unchecked Sendable {
     public var usageSampleEnabled = true
     /// More agents in the usage history and on the machine, to see how the tables behave with many rows.
     public var extraInsightSessions = 0
+    /// What Docker looks like on the sample computer; `.absent` is a Core that does not report it.
+    public enum DockerScenario: Sendable { case running, empty, notInstalled, notRunning, noAccess, absent }
+    public var dockerScenario = DockerScenario.running
+    /// Containers that have stopped: Core does not list them any more.
+    var stoppedContainers: Set<String> = []
+    public func stopContainer(_ id: String) { lock.withLock { _ = stoppedContainers.insert(id) } }
+    /// The parameters of the last `sessions.create`, as Core received them.
+    public internal(set) var lastCreateParams: JSONValue?
+    /// nil: the setting is absent, as in an older Core.
+    public func setRemoteControlSetting(_ value: Bool?) { lock.withLock { settings.remoteControl = value } }
     public internal(set) var machineStatusCalls = 0
     public internal(set) var lastMachinePeriod: MachinePeriod?
+    /// true: a usage.history of more than 30 days fails, to see that the screen does not depend on it.
+    public var failWideUsage = false
     public internal(set) var lastUsageDays: Int?
+    /// The `days` of every usage.history request, in order.
+    public internal(set) var usageRequests: [Int] = []
     /// What `extensions.warnings` answers.
     public var extensionWarnings: [String] = []
     public var extensionWarningsEnabled = true
@@ -402,8 +416,12 @@ public final class FakeCoreState: @unchecked Sendable {
         case "hosts.list": return try enc(lock.withLock { hosts })
         case "hosts.add":
             try requireAdmin()
-            let h = AgentHost(name: try str("name"), sshTarget: try str("ssh_target"), daemonVersion: nil, status: .connecting)
-            lock.withLock { hosts.append(h) }
+            let name = try str("name")
+            var h = try lock.withLock { hosts.first { $0.name == name } }
+                ?? AgentHost(name: name, sshTarget: try str("ssh_target"), daemonVersion: nil, status: .connecting, claudePath: "", codexPath: "")
+            if let path = try? str("claude_path") { h.claudePath = path }
+            if let path = try? str("codex_path") { h.codexPath = path }
+            lock.withLock { if let i = hosts.firstIndex(where: { $0.name == name }) { hosts[i] = h } else { hosts.append(h) } }
             emit?(.hostChanged(h))
             return try enc(h)
         case "hosts.remove":
@@ -670,10 +688,14 @@ public final class FakeCoreState: @unchecked Sendable {
         case .scratch: break
         }
         let agent = params["agent"]?.stringValue.flatMap(AgentKind.init(rawValue:)) ?? .claude
+        lock.withLock { lastCreateParams = params }
+        // Claude only; absent means the setting. Codex ignores it.
+        var remote = false
+        if agent == .claude { remote = lock.withLock { if case .bool(let b)? = params["remote_control"] { return b }; return settings.remoteControl ?? false } }
         let session = Session(id: id, name: name, sourceItemId: params["source_item_id"]?.stringValue, agent: agent,
                               host: params["host"]?.stringValue ?? localHostName, workspaceKind: kind, path: path,
                               repoPath: repo, branch: branch, baseBranch: repo == nil ? nil : "main", policy: params["policy"]?.stringValue ?? "balanced", state: .preparing,
-                              extraFolders: Self.strings(params["extra_folders"]))
+                              remoteControl: remote, extraFolders: Self.strings(params["extra_folders"]))
         lock.withLock { sessions.append(session) }
         emit?(.sessionChanged(session))
         var planFirst = false

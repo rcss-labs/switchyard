@@ -61,7 +61,8 @@ extension FakeCoreState {
             var days = 30
             if case .number(let n)? = params["days"] { days = Int(n) }
             guard (1...366).contains(days) else { throw RPCFailure(-32602, "days must be 1 to 366") }
-            lock.withLock { lastUsageDays = days }
+            if lock.withLock({ failWideUsage }), days > 30 { throw RPCFailure(-32603, "internal error") }
+            lock.withLock { lastUsageDays = days; usageRequests.append(days) }
             return try JSONValue(encoding: usageHistory(days: days))
         case "machine.status":
             let period = params["period"]?.stringValue.flatMap(MachinePeriod.init(rawValue:)) ?? .hour
@@ -109,9 +110,27 @@ extension FakeCoreState {
         .init(id: "s2", name: "Rotate Jenkins agent certificates", agent: .codex, repo: "ci-tools", model: "gpt-5-codex", state: .waitingOnMe, start: 8, days: 9, cost: 14.20, tokensMillions: 3.6, worked: 13, waited: 9.6, allowed: 6, denied: 1, pr: false),
         .init(id: "s7", name: "Fix flaky Terraform lint job", agent: .claude, repo: "ci-tools", model: "claude-sonnet-5-5", state: .failed, start: 26, days: 5, cost: 7.50, tokensMillions: 2.0, worked: 5.6, waited: 2.0, allowed: 3, denied: 2, pr: false),
         .init(id: "s4", name: "Try out a Rust CLI idea", agent: .claude, repo: nil, model: "claude-haiku-5-5", state: .running, start: 1, days: 2, cost: 1.06, tokensMillions: 0.9, worked: 2.4, waited: 0.6, allowed: 2, denied: 0, pr: false),
+        .init(id: "h3", name: "Alerts for the staging cluster", agent: .claude, repo: "infra", model: "claude-sonnet-5-5", state: .done, start: 36, days: 6, cost: 22.30, tokensMillions: 5.6, worked: 10, waited: 1.9, allowed: 8, denied: 0, pr: true),
+        .init(id: "h4", name: "Clean up unused IAM roles", agent: .claude, repo: "infra", model: "claude-opus-5-5", state: .done, start: 47, days: 9, cost: 33.70, tokensMillions: 6.4, worked: 14, waited: 3.3, allowed: 11, denied: 3, pr: true),
         .init(id: "h1", name: "Move CI cache to S3", agent: .codex, repo: "ci-tools", model: "gpt-5-codex", state: .done, start: 58, days: 14, cost: 28.40, tokensMillions: 6.8, worked: 22, waited: 6.1, allowed: 14, denied: 1, pr: true),
         .init(id: "h2", name: "Split the network module", agent: .claude, repo: "infra", model: "claude-opus-5-5", state: .done, start: 80, days: 17, cost: 41.10, tokensMillions: 8.3, worked: 27, waited: 5.2, allowed: 19, denied: 2, pr: true),
     ]
+
+    /// The helper model an agent also used, and its share of the tokens and of the cost.
+    private static let secondModel: [String: (String, Double, Double)] = [
+        "s1": ("claude-haiku-5-5", 0.22, 0.05), "s5": ("claude-sonnet-5-5", 0.35, 0.24), "s3": ("claude-haiku-5-5", 0.30, 0.09),
+        "h2": ("claude-sonnet-5-5", 0.30, 0.20), "h4": ("claude-haiku-5-5", 0.25, 0.06),
+    ]
+    private static func usage(_ r: UsageSample, model: String, tokens: Double, cost: Double, day: Int) -> TokenUsage {
+        // How much is read from the cache differs by model and a little by day.
+        let reuse: Double = (model.contains("opus") ? 9.5 : model.contains("sonnet") ? 7.0 : model.contains("haiku") ? 3.2 : 5.0) * (0.85 + 0.3 * abs(sin(Double(day * 3 + r.start))))
+        var u = TokenUsage()
+        u.inputTokens = UInt64(tokens * 0.8); u.outputTokens = UInt64(tokens * 0.2)
+        u.cacheReadTokens = UInt64(tokens * 0.8 * reuse)
+        u.cacheWriteTokens = r.agent == .claude ? UInt64(tokens * 0.8 * 0.9) : 0
+        u.estimatedCostUsd = cost
+        return u
+    }
 
     private static func extraUsage(_ n: Int) -> [UsageSample] {
         let repos: [String?] = ["infra", "ci-tools", nil, "web-app", "docs"]
@@ -142,11 +161,11 @@ extension FakeCoreState {
             var inPeriod = 0
             var share = 0.0
             for (i, w) in weights.enumerated() where r.start - i >= 0 && r.start - i < days {
-                var u = TokenUsage()
                 let f = w / total
-                u.inputTokens = UInt64(r.tokensMillions * 1e6 * 0.8 * f); u.outputTokens = UInt64(r.tokensMillions * 1e6 * 0.2 * f)
-                u.cacheReadTokens = u.inputTokens * 4; u.estimatedCostUsd = r.cost * f
-                entries.append(UsageEntry(day: dayBack(r.start - i), sessionId: r.id, model: r.model, usage: u))
+                let (other, tokenShare, costShare) = Self.secondModel[r.id] ?? ("", 0, 0)
+                let tokens = r.tokensMillions * 1e6 * f, cost = r.cost * f
+                entries.append(UsageEntry(day: dayBack(r.start - i), sessionId: r.id, model: r.model, usage: Self.usage(r, model: r.model, tokens: tokens * (1 - tokenShare), cost: cost * (1 - costShare), day: i)))
+                if tokenShare > 0 { entries.append(UsageEntry(day: dayBack(r.start - i), sessionId: r.id, model: other, usage: Self.usage(r, model: other, tokens: tokens * tokenShare, cost: cost * costShare, day: i + 5))) }
                 inPeriod += 1; share += f
             }
             guard inPeriod > 0 else { continue }
@@ -247,6 +266,6 @@ extension FakeCoreState {
         let today = MachineDay(since: startOfDay, busiestAt: now.addingTimeInterval(-3 * 3600), busiestCpuPercent: 88, peakMemoryBytes: UInt64(29.6 * Self.gib),
                                agentsWrittenBytes: scenario == .sparse ? nil : 61_000_000_000)
         return MachineStatus(cores: 12, memoryTotalBytes: UInt64(36 * Self.gib), diskFreeBytes: 212_000_000_000, intervalSeconds: 10,
-                             history: history, sessions: details, today: today)
+                             history: history, sessions: details, today: today, docker: dockerStatus(samples: samples, step: step, now: now))
     }
 }

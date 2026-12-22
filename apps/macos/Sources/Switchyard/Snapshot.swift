@@ -60,7 +60,8 @@ enum Snapshotter {
                 Step(name: "usage-reset") { store.usage.metric = .cost; store.usage.grouping = .agent; store.route = .usage },
                 Step(name: "machine") { store.machine.period = .hour; store.route = .machine },
                 Step(name: "machine-today") { store.machine.period = .day },
-                Step(name: "machine-reset") { store.machine.period = .hour; store.machine.selectedId = nil },
+                Step(name: "machine-container") { store.machine.period = .hour; store.machine.selectContainer("a81d55e0c9f2") },
+                Step(name: "machine-reset") { store.machine.period = .hour; store.machine.selectAgent(nil) },
                 Step(name: "tool-files") { store.toolsSection = .files; store.route = .extensions },
                 Step(name: "tool-files-unsaved") { store.toolFiles.text += "\n- A new rule\n" },
                 Step(name: "tool-files-conflict") {

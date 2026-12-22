@@ -14,14 +14,6 @@ import Testing
         #expect(OtherComputers.notYet("build-box") == "Not available for agents on build-box yet")
     }
 
-    @Test func noDraftPullRequestIsAskedForOnAnotherComputer() {
-        var steps = FinishSteps()
-        steps.openDraftPr = true; steps.exportToObsidian = true
-        #expect(steps.possible(on: "local") == steps)
-        let there = steps.possible(on: "build-box")
-        #expect(!there.openDraftPr && there.exportToObsidian && there.commentBack == steps.commentBack)
-    }
-
     @Test func theMachinePageSpeaksOfOtherComputersOnlyWhileAnAgentRunsThere() {
         #expect(OtherComputers.machineNote([session(on: "local", .running)]) == nil)
         #expect(OtherComputers.machineNote([session(on: "build-box", .running)]) == OtherComputers.notMeasured)

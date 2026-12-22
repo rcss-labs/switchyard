@@ -213,6 +213,7 @@ struct CredentialBinding {
 struct Host {
     QString name, sshTarget, daemonVersion;
     QString updateCommand; // only for needs_update: what the owner runs, sent by Core
+    std::optional<QString> claudePath, codexPath; // chosen there; empty: found automatically; not set: an older Core
     HostStatus status = HostStatus::Disconnected;
     static std::optional<Host> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
@@ -265,6 +266,9 @@ struct Settings {
     QString obsidianExportDir;
     bool checkForUpdates = true;
     bool suggestWorkspace = true; // ask Claude Code or Codex which repository a new agent needs
+    /// New Claude Code agents can be followed and steered from claude.ai and the Claude app. None: this Core does not have
+    /// the setting, so the app offers no switch for it.
+    std::optional<bool> remoteControl;
     /// Everything Core sent, kept so a save returns the fields this app does not model (sandbox_agents, claude_path,
     /// codex_path, ...). Core fills a missing field with its default, so dropping one would reset the owner's choice.
     QJsonObject received;
@@ -343,6 +347,37 @@ struct MachineDay {
     std::optional<quint64> agentsWrittenBytes;
 };
 
+enum class DockerState { Running, NotInstalled, NotRunning, NoAccess };
+enum class ContainerRelation { OwnFolder, Repository, None };
+enum class ContainerHealth { Healthy, Starting, Unhealthy, None };
+SY_WIRE_ENUM(DockerState, "running", "not_installed", "not_running", "no_access")
+SY_WIRE_ENUM(ContainerRelation, "own_folder", "repository", "none")
+SY_WIRE_ENUM(ContainerHealth, "healthy", "starting", "unhealthy", "none")
+
+/// A running container. Every text in it comes from images and Compose files: show it as plain text only.
+struct MachineContainer {
+    QString id, name, image;
+    QString project, service; // Compose; empty when it has none
+    QString sessionId;        // set exactly when `relation` is not None
+    ContainerRelation relation = ContainerRelation::None;
+    ContainerHealth health = ContainerHealth::None;
+    Load load;
+    std::optional<quint64> memoryLimitBytes; // none: no limit of its own
+    QList<std::optional<double>> cpuHistory; // one per point of the machine history
+    QStringList ports, mounts, volumes;
+    QString folder;
+    QDateTime startedAt;
+    quint32 restarts = 0;
+};
+
+/// Docker on this computer. Everything but `state` is empty unless it is running.
+struct DockerStatus {
+    DockerState state = DockerState::NotRunning;
+    QString name, version;
+    std::optional<quint64> imagesBytes, volumesBytes;
+    QList<MachineContainer> containers;
+};
+
 struct MachineStatus {
     quint32 cores = 0;
     quint64 memoryTotalBytes = 0;
@@ -351,6 +386,7 @@ struct MachineStatus {
     QList<MachinePoint> history; // oldest first; the last one is "now"
     QList<MachineSession> sessions;
     std::optional<MachineDay> today;
+    std::optional<DockerStatus> docker; // none from an older Core, and until Docker was looked at for the first time
     static MachineStatus fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -530,6 +566,7 @@ struct CreateSessionRequest {
     QString sourceItemId, agent, policy, host, firstPrompt;
     QStringList extraFolders; // other folders the owner opens for this agent; never the main repository
     std::optional<bool> planFirst;
+    std::optional<bool> remoteControl; // Claude only; none: Core uses its setting
     QMap<Capability, RuleMode> overrides;
     QJsonObject toJson() const;
 };

@@ -114,6 +114,7 @@ async fn rig(helper: &str, tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
     let mut cfg = CoreConfig {
         adopt_window: Duration::from_secs(5),
         offer_fresh: Duration::from_secs(30),
+        sweep: switchyard_core::config::sweep_session,
         home: root.join("home"),
         data_dir: root.join("data"),
         socket_path: root.join("run/core.sock"),
@@ -133,6 +134,7 @@ async fn rig(helper: &str, tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
         monitor_interval: Duration::from_secs(3600),
         usage_interval: Duration::from_secs(3600),
         machine_interval: None,
+        docker: switchyard_core::config::DockerConfig::off(),
         updates: UpdateConfig {
             releases_url: serve(files.clone()).await,
             key: Some(PublicKey::from_base64(&key).unwrap()),

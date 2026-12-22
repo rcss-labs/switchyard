@@ -3,6 +3,7 @@
 //! A blocking sample every `machine_interval` reads the platform (`probe`), the sampler turns
 //! the counters into rates (`sampler`), and the history keeps them in memory (`history`).
 
+mod docker;
 mod folder;
 mod history;
 #[cfg(target_os = "linux")]
@@ -53,11 +54,13 @@ struct Inner {
 /// Everything `machine.status` keeps between samples.
 pub(crate) struct MachineState {
     inner: Mutex<Inner>,
+    docker: docker::DockerWatch,
 }
 
 impl MachineState {
-    pub(crate) fn new(interval: Option<Duration>) -> Self {
+    pub(crate) fn new(interval: Option<Duration>, docker: crate::config::DockerConfig) -> Self {
         Self {
+            docker: docker::DockerWatch::new(docker),
             inner: Mutex::new(Inner {
                 sampler: Sampler::new(interval.unwrap_or(DEFAULT_INTERVAL), Utc::now()),
                 folders: HashMap::new(),
@@ -66,6 +69,8 @@ impl MachineState {
         }
     }
 }
+
+pub(super) use docker::docker_loop;
 
 pub(super) async fn machine_loop(engine: Arc<Engine>) {
     let Some(interval) = engine.cfg.machine_interval else {
@@ -189,6 +194,7 @@ fn build_status(inner: &Inner, period: MachinePeriod, disk_free: Option<u64>) ->
         history: inner.sampler.history(period),
         sessions,
         today: inner.sampler.today(),
+        docker: None,
     }
 }
 
@@ -255,14 +261,31 @@ impl Engine {
         });
     }
 
-    pub(crate) async fn machine_status(&self, period: MachinePeriod) -> ApiResult {
-        let home = self.cfg.home.clone();
-        let disk_free = tokio::task::spawn_blocking(move || disk_free(&home))
-            .await
-            .ok()
-            .flatten();
-        let inner = self.machine.inner.lock().unwrap();
-        to_value(&build_status(&inner, period, disk_free))
+    /// `agent`: the caller is an agent (or cannot be told from one). It gets the machine
+    /// without Docker, and its call does not make Core look at Docker.
+    pub(crate) async fn machine_status(&self, period: MachinePeriod, agent: bool) -> ApiResult {
+        if !agent {
+            self.machine.docker.looked_at();
+        }
+        let me = self.arc();
+        let disk_free = tokio::task::spawn_blocking(move || {
+            if !agent {
+                me.machine.docker.prime(&me.cfg.home);
+            }
+            disk_free(&me.cfg.home)
+        })
+        .await
+        .ok()
+        .flatten();
+        let mut status = {
+            let inner = self.machine.inner.lock().unwrap();
+            build_status(&inner, period, disk_free)
+        };
+        if !agent {
+            let points: Vec<DateTime<Utc>> = status.history.iter().map(|p| p.at).collect();
+            status.docker = self.machine.docker.answer(&points, period);
+        }
+        to_value(&status)
     }
 }
 

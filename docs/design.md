@@ -226,6 +226,7 @@ From an inbox item (or a pasted URL):
 - **Agent, policy, host** — as for sourced agents.
 - **First prompt** — optional; empty means the agent starts at a blank terminal.
 - **Plan first** — follows a separate admin default for blank agents, off by default (and skipped if there is no first prompt).
+- **Remote control** (Claude only) — on by default (Settings); starts Claude Code with `--remote-control`, so the owner can follow and steer the agent from claude.ai or the Claude app. It needs a claude.ai login on the computer the agent runs on, and while it is on Anthropic stores the conversation. A Claude Code that does not know the flag is started without it and the agent's known gaps say so. `yard new --remote-control` / `--no-remote-control` set it for one agent.
 
 Blank agents get the same policy, credentials and CLAUDE.md / AGENTS.md rules as any other. Their source shows as "Manual". "Link to ticket…" attaches a source later, which enables the comment-back finish step.
 
@@ -411,7 +412,7 @@ Both apps have the same structure and differ only in platform conventions.
 
 1. Inbox — sources, filters, items, "Send to agent".
 2. Send-to-agent sheet (from the inbox) — repo, branch, agent, policy, host, brief preview.
-2a. New agent sheet (blank) — name, workspace (repo / folder / scratch), branch, agent, policy, host, first prompt, plan first.
+2a. New agent sheet (blank) — name, workspace (repo / folder / scratch), branch, agent, policy, host, first prompt, plan first, remote control.
 3. Agent — header row, banner when needed, tabs as above; terminal fills the rest.
 4. Approval — one-row banner in the agent, the agent's own prompt in the terminal, a native notification, and the menu bar / tray popover.
 5. Settings — General, Sources, Agents, Policies (admin), Credentials (admin), Hosts, Finish defaults, Obsidian export.

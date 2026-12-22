@@ -15,7 +15,7 @@ TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QO
     connect(controller, &AppController::terminalWanted, this, &TerminalBridge::terminalWanted);
     connect(host, &TerminalHost::terminalExited, this, [this](const QString &id) {
         m_exited.insert(id);
-        Q_EMIT statusChanged();
+        sync(); // keeps the last screen in view, and tells the page once
     });
 }
 
@@ -64,8 +64,14 @@ void TerminalBridge::sync()
     // Core asks for terminals (`terminal_wanted`); a run in another window is not taken without being asked. So a
     // terminal is not started just because the agent is on screen.
     if (show && m_host->hasTerminal(id)) m_host->showTerminal(id);
-    m_host->setVisible(show && m_host->hasTerminal(id) && !m_exited.contains(id));
-    Q_EMIT statusChanged();
+    // A program that ended leaves its last screen in view; with no picture of it there is nothing to show.
+    m_host->setVisible(show && m_host->hasTerminal(id) && (!m_exited.contains(id) || m_host->hasLastScreen(id)));
+    // Told only when what the page shows changes: a new size of the slot must not set the page's own bindings off again.
+    const QString status = id + QLatin1Char('|') + mode() + QLatin1Char(ready() ? '1' : '0') + QLatin1Char(exited() ? '1' : '0') + QLatin1Char(starting() ? '1' : '0') + m_error;
+    if (status != m_lastStatus) {
+        m_lastStatus = status;
+        Q_EMIT statusChanged();
+    }
 }
 
 void TerminalBridge::attach(const QString &id, bool takeOver)
@@ -77,7 +83,7 @@ void TerminalBridge::attach(const QString &id, bool takeOver)
     if (m_attaching.contains(id)) return;
     m_attaching.insert(id);
     m_error.clear();
-    Q_EMIT statusChanged();
+    sync(); // also remembers that the error is gone, so that the same error is told again
     m_controller->callRpc(QStringLiteral("sessions.attach_command"), {{"id", id}}, [this, id, takeOver](const sy::RpcResult &r) {
         m_attaching.remove(id);
         if (!r.ok) {

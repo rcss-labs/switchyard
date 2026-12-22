@@ -126,6 +126,7 @@ pub enum UiCommand {
     OpenMachine,
     UsagePeriod(u32),
     UsageMetric(app_core::usage::Metric),
+    UsageSplit(app_core::modelusage::Split),
     MachinePeriod(switchyard_proto::MachinePeriod),
     NewAgent,
     /// Ask, then take these finished agents off the list (files are never deleted).

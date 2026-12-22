@@ -40,6 +40,19 @@ pub enum StopAll {
     Failed(String),
 }
 
+/// The longest period `usage.history` answers for.
+const MAX_HISTORY_DAYS: u32 = 366;
+
+/// Keeps Core's settings, and notes whether the answer had the field `remote_control`: an older Core has no
+/// such setting, and decoding fills the default in.
+fn apply_settings(state: &mut AppState, answer: Value) -> Result<(), String> {
+    let known = answer.get("remote_control").is_some();
+    let settings: Settings = serde_json::from_value(answer).map_err(|e| e.to_string())?;
+    state.settings = Some(settings);
+    state.remote_control_known = known;
+    Ok(())
+}
+
 /// Stores an answer in a `Remote`. A dropped connection leaves what was there.
 fn apply_remote<T>(slot: &mut Remote<T>, result: RpcResult<T>) {
     match result {
@@ -411,6 +424,20 @@ impl Controller {
                 })
             },
         );
+        // Twice the days, to compare with the period before. A separate answer, so the figures of the page
+        // are the same with or without it, and a failure of it only takes the comparison away.
+        let this = self.clone();
+        self.inner.client.call_typed(
+            method::USAGE_HISTORY,
+            json!({"days": (days * 2).min(MAX_HISTORY_DAYS)}),
+            move |result: RpcResult<UsageHistory>| {
+                this.update(|s| {
+                    if s.history_days == days {
+                        apply_remote(&mut s.history_with_before, result);
+                    }
+                })
+            },
+        );
     }
 
     /// Asks for the machine's load. The screen calls this every ten seconds while it is shown.
@@ -654,11 +681,27 @@ impl Controller {
             Area::Hosts,
             |s, v: Vec<Host>| s.hosts = v,
         );
-        self.load(
+        let this = self.clone();
+        self.inner.client.call_typed(
             method::SETTINGS_GET,
             json!({}),
-            Area::Settings,
-            |s, v: Settings| s.settings = Some(v),
+            move |result: RpcResult<Value>| {
+                this.update(|s| match result {
+                    Ok(answer) => match apply_settings(s, answer) {
+                        Ok(()) => {
+                            s.load_errors.remove(&Area::Settings);
+                        }
+                        Err(e) => {
+                            s.load_errors
+                                .insert(Area::Settings, RpcError::Decode(e).user_message());
+                        }
+                    },
+                    Err(RpcError::Disconnected) => {}
+                    Err(e) => {
+                        s.load_errors.insert(Area::Settings, e.user_message());
+                    }
+                })
+            },
         );
         self.load(
             method::POLICIES_LIST,
@@ -889,9 +932,7 @@ impl Controller {
                 }
             }
             SETTINGS_SAVE => {
-                if let Ok(v) = serde_json::from_value::<Settings>(decode(value)) {
-                    s.settings = Some(v);
-                }
+                let _ = apply_settings(s, decode(value));
             }
             POLICIES_SAVE => {
                 if let Ok(p) = serde_json::from_value::<PolicyProfile>(decode(value)) {

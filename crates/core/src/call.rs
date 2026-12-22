@@ -30,6 +30,13 @@ pub struct NameParams {
     pub name: String,
 }
 #[derive(Debug, Clone, Deserialize)]
+pub struct HostsRemoveParams {
+    pub name: String,
+    /// Also forget the agents of a host that is not connected and does not come back.
+    #[serde(default)]
+    pub drop_agents: bool,
+}
+#[derive(Debug, Clone, Deserialize)]
 pub struct PlanChangesParams {
     pub id: String,
     pub note: String,
@@ -93,9 +100,30 @@ pub struct InboxListParams {
 pub struct SaveProfileParams {
     pub profile: PolicyProfile,
 }
-#[derive(Debug, Clone, Deserialize)]
+/// The settings of a save. A key the request does not have keeps its stored value (an older app
+/// does not know the newer settings and must not reset them), so the keys it did send are kept.
+#[derive(Debug, Clone)]
 pub struct SaveSettingsParams {
     pub settings: Settings,
+    pub sent: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for SaveSettingsParams {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            settings: Value,
+        }
+        let raw = Raw::deserialize(d)?;
+        let settings: Settings =
+            serde_json::from_value(raw.settings.clone()).map_err(serde::de::Error::custom)?;
+        let sent = raw
+            .settings
+            .as_object()
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default();
+        Ok(Self { settings, sent })
+    }
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct SaveBindingParams {
@@ -108,6 +136,12 @@ pub struct HostsAddParams {
     /// The key Core presents to the host's Runner (64 hex digits), made by `yard host add`.
     #[serde(default)]
     pub link_key: Option<String>,
+    /// The `claude` and `codex` to use there; empty: found automatically. Absent (an older app):
+    /// what is stored stays.
+    #[serde(default)]
+    pub claude_path: Option<String>,
+    #[serde(default)]
+    pub codex_path: Option<String>,
 }
 
 impl std::fmt::Debug for HostsAddParams {
@@ -116,6 +150,8 @@ impl std::fmt::Debug for HostsAddParams {
             .field("name", &self.name)
             .field("ssh_target", &self.ssh_target)
             .field("link_key", &self.link_key.as_ref().map(|_| "<redacted>"))
+            .field("claude_path", &self.claude_path)
+            .field("codex_path", &self.codex_path)
             .finish()
     }
 }
@@ -323,7 +359,7 @@ calls! {
         CredentialsSave(SaveBindingParams) = "credentials.save",
         CredentialsDelete(NameParams) = "credentials.delete",
         HostsAdd(HostsAddParams) = "hosts.add",
-        HostsRemove(NameParams) = "hosts.remove",
+        HostsRemove(HostsRemoveParams) = "hosts.remove",
         HostsCheck(NameParams) = "hosts.check",
         ReposSave(SaveRepoParams) = "repos.save",
         NotesList(SessionIdParams) = "notes.list",
@@ -354,25 +390,19 @@ calls! {
 /// new method is refused until someone has thought about it.
 pub const OPEN_TO_AGENTS: &[&str] = &[
     "agents.programs",
-    "approvals.list",
     "connectors.list",
-    "credentials.list",
-    "events.subscribe",
     "extensions.available",
     "extensions.get",
     "extensions.list",
     "extensions.warnings",
     "hosts.list",
-    "inbox.list",
     "machine.status",
     "marketplaces.list",
-    "notes.list",
     "policies.known_gaps",
     "policies.list",
     "repos.list",
     "sessions.attach_command",
     "sessions.brief",
-    "sessions.diff",
     "sessions.get",
     "sessions.list",
     "sessions.plan",
@@ -381,9 +411,6 @@ pub const OPEN_TO_AGENTS: &[&str] = &[
     "system.ping",
     "tool_files.list",
     "tool_files.read",
-    "updates.status",
-    "usage.history",
-    "usage.summary",
 ];
 
 fn err(code: i64, message: impl Into<String>) -> RpcError {
@@ -535,6 +562,10 @@ impl Call {
                 }
                 if h.name == switchyard_proto::LOCAL_HOST {
                     return bad("'local' is reserved");
+                }
+                let mut paths = h.claude_path.iter().chain(&h.codex_path);
+                if paths.any(|p| p.len() > 4096 || p.chars().any(char::is_control)) {
+                    return bad("a program path is one line of at most 4096 characters");
                 }
                 switchyard_runner::ssh::validate_target(&h.ssh_target)
                     .map_err(|e| err(error_code::INVALID_PARAMS, e.to_string()))

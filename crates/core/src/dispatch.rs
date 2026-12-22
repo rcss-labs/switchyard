@@ -225,6 +225,15 @@ impl Dispatcher {
                 })?;
                 self.api.connection_call(conn, other).await
             }
+            Call::MachineStatus(p) => {
+                let agent = match (scope, conn) {
+                    (Scope::Local, Some(conn)) => self.api.is_agent(conn).await,
+                    _ => true,
+                };
+                self.api
+                    .call_for(scope, Call::MachineStatus(p), agent)
+                    .await
+            }
             other => self.api.call(scope, other).await,
         }
     }

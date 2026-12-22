@@ -19,6 +19,9 @@ SettingsPane {
             required property string daemonVersion
             required property string status
             required property string updateCommand
+            required property bool hasPrograms // an older Core cannot choose them
+            required property string claudePath
+            required property string codexPath
             Layout.fillWidth: true
             implicitHeight: hr.implicitHeight + Kirigami.Units.largeSpacing * 2
             radius: Kirigami.Units.cornerRadius
@@ -37,6 +40,7 @@ SettingsPane {
                     TextEdit { visible: updateCommand !== ""; text: updateCommand; readOnly: true; selectByMouse: true; font.family: "monospace"; color: Kirigami.Theme.textColor; selectedTextColor: Kirigami.Theme.highlightedTextColor; selectionColor: Kirigami.Theme.highlightColor; wrapMode: TextEdit.Wrap; Layout.fillWidth: true }
                 }
                 QQC2.Label { textFormat: Text.PlainText; text: status === "connected" ? "Connected" : status === "connecting" ? "Connecting" : status === "needs_update" ? "Update Switchyard on this computer" : "Disconnected" }
+                QQC2.Button { objectName: "hostPrograms-" + name; visible: name !== "local" && hasPrograms; text: "Programs..."; onClicked: programs.show(name, sshTarget, claudePath, codexPath) }
                 QQC2.Button { visible: name !== "local"; text: "Remove..."; icon.name: "edit-delete"; onClicked: { pane.removeName = name; confirm.open() } }
             }
         }
@@ -66,6 +70,37 @@ SettingsPane {
     }
     QQC2.Label { textFormat: Text.PlainText; text: pane.message; color: pane.failed ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.positiveTextColor; wrapMode: Text.Wrap; Layout.fillWidth: true }
 
+    // Core asks that computer whether the paths can be used before it saves them.
+    SyDialog {
+        id: programs
+        property string host: ""
+        property string sshTarget: ""
+        property string error: ""
+        property bool busy: false
+        title: "Programs on " + host
+        function show(name, ssh, claude, codex) { host = name; sshTarget = ssh; hostClaude.text = claude; hostCodex.text = codex; error = ""; open() }
+        ColumnLayout {
+            spacing: Kirigami.Units.largeSpacing
+            QQC2.Label { text: "Full paths on that computer. Used from the next start of an agent."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Kirigami.FormLayout {
+                Layout.fillWidth: true
+                QQC2.TextField { id: hostClaude; objectName: "hostClaudeField"; Kirigami.FormData.label: "Claude Code:"; placeholderText: "Found automatically"; font.family: "monospace"; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 22 }
+                QQC2.TextField { id: hostCodex; objectName: "hostCodexField"; Kirigami.FormData.label: "Codex:"; placeholderText: "Found automatically"; font.family: "monospace"; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 22 }
+            }
+            Kirigami.InlineMessage { Layout.fillWidth: true; visible: programs.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(programs.error) }
+            DialogButtons {
+                objectName: "hostProgramsButtons"
+                acceptText: "Save"
+                busy: programs.busy
+                onRejected: programs.close()
+                onAccepted: {
+                    programs.busy = true
+                    app.call("hosts.add", { name: programs.host, ssh_target: programs.sshTarget, claude_path: hostClaude.text.trim(), codex_path: hostCodex.text.trim() },
+                        function(ok, r, m) { programs.busy = false; if (ok) programs.close(); else programs.error = m })
+                }
+            }
+        }
+    }
     SyDialog {
         id: confirm
         title: "Remove host"

@@ -30,6 +30,47 @@ fn policy_names(state: &AppState) -> Vec<String> {
     names
 }
 
+/// The switch "Remote control" under the agent's choices, or None for a Core that has no such setting. It
+/// starts as that setting says. For Codex it is off and cannot be used, and says why; going back to Claude
+/// Code brings back what was chosen.
+fn remote_control_row(state: &AppState, agent: &adw::ComboRow) -> Option<adw::SwitchRow> {
+    if !state.remote_control_known {
+        return None;
+    }
+    let wanted = Rc::new(std::cell::Cell::new(
+        state.settings.clone().unwrap_or_default().remote_control,
+    ));
+    let row = adw::SwitchRow::new();
+    row.set_title(REMOTE_CONTROL);
+    row.set_active(wanted.get());
+    let update = {
+        let (row, agent, wanted) = (row.clone(), agent.clone(), wanted.clone());
+        move || {
+            let kind = AGENT_CHOICES[agent.selected() as usize % 2];
+            row.set_subtitle(remote_control_note(kind));
+            if kind == AgentKind::Claude {
+                row.set_sensitive(true);
+                row.set_active(wanted.get());
+            } else {
+                // Not usable first, so that switching it off is not taken for the owner's choice.
+                row.set_sensitive(false);
+                row.set_active(false);
+            }
+        }
+    };
+    update();
+    row.connect_active_notify({
+        let wanted = wanted.clone();
+        move |r| {
+            if r.is_sensitive() {
+                wanted.set(r.is_active());
+            }
+        }
+    });
+    agent.connect_selected_notify(move |_| update());
+    Some(row)
+}
+
 fn host_names(state: &AppState) -> Vec<String> {
     let mut names: Vec<String> = state.hosts.iter().map(|h| h.name.clone()).collect();
     if !names.iter().any(|n| n == LOCAL_HOST) {
@@ -158,6 +199,11 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     setup.add(&agent);
     setup.add(&policy);
     setup.add(&host);
+    let remote_control = remote_control_row(&state, &agent);
+    // Next to the other switch, where it can be seen without scrolling.
+    if let Some(row) = &remote_control {
+        plan_group.add(row);
+    }
     content.append(&setup);
     // What the sandbox cannot cover for the chosen agent and host, shown before Start. Hidden when empty.
     let gaps_note = Rc::new(KnownGapsNote::new());
@@ -243,6 +289,7 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
                     .unwrap_or_else(|| LOCAL_HOST.into()),
                 first_prompt: text_of(&prompt),
                 plan_first: plan_first.is_active(),
+                remote_control: remote_control.as_ref().map(|row| row.is_active()),
                 // What is ticked on screen, not what a suggestion may still be about to say.
                 extra_folders: suggest.chosen_folders(),
             };
@@ -332,6 +379,10 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     setup.add(&agent);
     setup.add(&policy);
     setup.add(&host);
+    let remote_control = remote_control_row(&state, &agent);
+    if let Some(row) = &remote_control {
+        setup.add(row);
+    }
     content.append(&setup);
     // What the sandbox cannot cover for the chosen agent and host, shown before Start. Hidden when empty.
     let gaps_note = Rc::new(KnownGapsNote::new());
@@ -394,6 +445,7 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
                 .get(host.selected() as usize)
                 .cloned()
                 .unwrap_or_else(|| LOCAL_HOST.into()),
+            remote_control: remote_control.as_ref().map(|row| row.is_active()),
             extra_folders: suggest.chosen_folders(),
         };
         let request = match form.to_request() {
@@ -467,12 +519,11 @@ pub fn finish(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
         list.append(&row);
         row
     };
-    let not_yet = app_core::otherhosts::not_yet(&agent.host);
     let pr = make(
         "Open a draft pull request",
-        not_yet.as_deref().unwrap_or("Linked to the source item"),
+        "Linked to the source item",
         defaults.open_draft_pr,
-        not_yet.is_none(),
+        true,
     );
     let comment = make(
         "Comment back on the source",
@@ -537,16 +588,26 @@ pub fn finish(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
 pub fn graduate(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
     let state = ctx.controller.snapshot();
     let root = state.settings.clone().unwrap_or_default().graduate_root;
-    let dialog = alert(
-        "Graduate to repo",
-        "The scratch folder moves to a new local repository, keeps its history and gets an import commit. Adding a remote or pushing are separate steps under the agent's policy.",
-        "Graduate",
-        false,
-    );
+    let remote = agent.host != switchyard_proto::LOCAL_HOST;
+    let body = if remote {
+        format!(
+            "The scratch folder moves to a new repository on {}, keeps its history and gets an import commit. The destination is a path on that computer; ~ is fine. Adding a remote or pushing are separate steps under the agent's policy.",
+            agent.host
+        )
+    } else {
+        "The scratch folder moves to a new local repository, keeps its history and gets an import commit. Adding a remote or pushing are separate steps under the agent's policy.".to_string()
+    };
+    let dialog = alert("Graduate to repo", &body, "Graduate", false);
     let list = gtk::ListBox::new();
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
-    let destination = entry_row("Destination", &graduate_destination(&root, &agent.name));
+    let suggested = if remote {
+        // The graduate root is a folder on this computer: it means nothing there.
+        graduate_destination("~", &agent.name)
+    } else {
+        graduate_destination(&root, &agent.name)
+    };
+    let destination = entry_row("Destination", &suggested);
     list.append(&destination);
     dialog.set_extra_child(Some(&list));
     let (ctx, id, parent) = (

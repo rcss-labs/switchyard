@@ -80,8 +80,18 @@ import FakeCoreKit
     @Test func theNewAgentSheetFitsTheSmallestWindow() async throws {
         try await withModel { model in
             let sheet = NSHostingView(rootView: NewAgentSheet().environment(model.store).environment(model))
-            #expect(sheet.fittingSize.height <= Self.smallest.height)
+            #expect(sheet.fittingSize.height <= Self.smallest.height, "the sheet is \(sheet.fittingSize.height) high")
         }
+    }
+
+    /// "Open in GitHub" broke into two lines in the inbox at the smallest window (the item column is 340 wide at least).
+    @Test func theInboxItemHeaderStaysOnOneLineInTheNarrowestColumn() async throws {
+        let item = SourceItem(id: "g1", source: .github, externalId: "rcss-labs/switchyard#1234", url: "https://github.com/rcss-labs/switchyard/pull/1234",
+                              title: "t", body: "", status: "Open")
+        let oneLine = NSHostingView(rootView: Label("Open in GitHub", systemImage: "arrow.up.right.square").lineLimit(1).fixedSize()).fittingSize.height
+        let header = NSHostingView(rootView: InboxDetailHeader(item: item, jiraBaseUrl: "").frame(width: 360))
+        let size = header.fittingSize
+        #expect(size.height <= oneLine + 8, "the header is \(size.height) high, one line is \(oneLine)")
     }
 
     @Test func aCardThatDoesNotFitScrollsToItsButton() async throws {

@@ -470,6 +470,29 @@ fn a_response_of_several_mebibytes_is_read() {
 }
 
 #[test]
+fn new_can_turn_remote_control_on_or_off_and_otherwise_leaves_it_to_the_setting() {
+    let core = fake_core(|_| Reply::Result(session_json()));
+    for (flag, want) in [
+        (Some("--remote-control"), json!(true)),
+        (Some("--no-remote-control"), json!(false)),
+        (None, json!(null)),
+    ] {
+        let args: Vec<&str> = ["new"].into_iter().chain(flag).collect();
+        let out = yard(&core.socket, &args, "", &[]);
+        assert_eq!(out.status.code(), Some(0));
+        let sent = core.requests.lock().unwrap().last().unwrap()["params"].clone();
+        assert_eq!(sent.get("remote_control").unwrap_or(&json!(null)), &want);
+    }
+    let both = yard(
+        &core.socket,
+        &["new", "--remote-control", "--no-remote-control"],
+        "",
+        &[],
+    );
+    assert_eq!(both.status.code(), Some(2));
+}
+
+#[test]
 fn new_builds_the_create_request() {
     let core = fake_core(|_| Reply::Result(session_json()));
     let out = yard(
@@ -879,6 +902,82 @@ fn host_add_no_install_only_registers() {
     );
     assert!(out.status.success());
     assert!(fake.log().is_empty());
+}
+
+#[test]
+fn host_set_sends_only_the_named_programs_and_notices_a_core_that_ignores_them() {
+    for core_knows in [true, false] {
+        let core = fake_core(move |req| match req["method"].as_str().unwrap() {
+            "hosts.list" => Reply::Result(json!([{"name": "dev", "ssh_target": "me@dev"}])),
+            "admin.unlock" => Reply::Result(json!({"admin_token": "adm"})),
+            "hosts.add" => {
+                let mut host = json!({"name": "dev", "ssh_target": "me@dev"});
+                if core_knows {
+                    host["claude_path"] = req["params"]["claude_path"].clone();
+                }
+                Reply::Result(host)
+            }
+            _ => Reply::Error(-32603, "unexpected"),
+        });
+        let args = ["host", "set", "dev", "--claude", "~/bin/claude"];
+        let out = yard(&core.socket, &args, "", &[]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.success(), core_knows, "{said}");
+        assert_eq!(said.contains("older"), !core_knows, "{said}");
+        let sent = core.requests.lock().unwrap().last().unwrap()["params"].clone();
+        assert_eq!(
+            sent,
+            json!({"name": "dev", "ssh_target": "me@dev", "admin_token": "adm",
+                   "claude_path": "~/bin/claude"})
+        );
+        let unknown = yard(&core.socket, &["host", "set", "x", "--codex", ""], "", &[]);
+        assert!(!unknown.status.success());
+        let nothing = yard(&core.socket, &["host", "set", "dev"], "", &[]);
+        assert!(!nothing.status.success());
+    }
+}
+
+#[test]
+fn host_remove_drops_the_agents_only_when_asked_to() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let core = fake_core(move |req| match req["method"].as_str().unwrap() {
+        "admin.unlock" => Reply::Result(json!({"admin_token": "adm"})),
+        "hosts.remove" => {
+            log.lock().unwrap().push(req["params"].clone());
+            Reply::Result(json!({}))
+        }
+        _ => Reply::Error(-32603, "unexpected"),
+    });
+    let plain = yard(&core.socket, &["host", "remove", "dev"], "", &[]);
+    assert!(plain.status.success());
+    let lost = yard(
+        &core.socket,
+        &["host", "remove", "dev", "--drop-agents"],
+        "",
+        &[],
+    );
+    assert!(lost.status.success());
+    let text = String::from_utf8_lossy(&lost.stdout);
+    assert!(
+        text.contains("removed dev") && text.contains("agents"),
+        "{text}"
+    );
+    let calls = seen.lock().unwrap();
+    assert_ne!(calls[0]["drop_agents"], json!(true), "{calls:?}");
+    assert_eq!(calls[1]["drop_agents"], json!(true), "{calls:?}");
+}
+
+#[test]
+fn host_add_says_what_to_do_when_it_is_interrupted_and_where_no_install_looks() {
+    let fake = fake_ssh("x86_64");
+    let core = host_core();
+    let out = host_add(&core, &fake, &["host", "add", "dev", "me@dev"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("run the same command again"), "{said}");
+    let help = yard(&core.socket, &["host", "add", "--help"], "", &[]);
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(help.contains("~/.local/bin/switchyard-runner"), "{help}");
 }
 
 #[test]

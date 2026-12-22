@@ -300,7 +300,7 @@ impl UsageReport {
             }
             let slot = per_session.entry(entry.session_id.as_str()).or_default();
             slot.0.add(&entry.usage);
-            if let Some(model) = &entry.model {
+            if let Some(model) = known_model(&entry.model) {
                 let label = model_label(model);
                 if !slot.1.contains(&label) {
                     slot.1.push(label);
@@ -322,9 +322,7 @@ impl UsageReport {
                     Some(s) if s.agent.is_some() => SCRATCH.to_string(),
                     _ => DELETED_AGENTS.to_string(),
                 },
-                model: entry
-                    .model
-                    .as_deref()
+                model: known_model(&entry.model)
                     .map(model_label)
                     .unwrap_or_else(|| MODEL_NOT_RECORDED.to_string()),
                 totals: one,
@@ -387,6 +385,57 @@ impl UsageReport {
             deleted_totals,
             entries,
         }
+    }
+
+    /// What the work cost, per day, per pull request, per hour worked, and the most expensive day. A line
+    /// without what it needs (no pull request, no recorded time) is left out; with no known cost at all
+    /// there is none.
+    pub fn cost_facts(&self) -> Vec<(&'static str, String)> {
+        let Some(cost) = self.totals.cost_usd else {
+            return vec![];
+        };
+        // Part of the cost has no price: every figure made from it is at least that much.
+        let at_least = if self.unpriced_models.is_empty() {
+            ""
+        } else {
+            "at least "
+        };
+        let money = |value: f64| format!("{at_least}{}", format_cost(value));
+        let mut facts = vec![(
+            "Average per day",
+            money(cost / self.days.len().max(1) as f64),
+        )];
+        if self.facts.pull_requests > 0 {
+            facts.push((
+                "Cost per pull request",
+                money(cost / self.facts.pull_requests as f64),
+            ));
+        }
+        if let Some(seconds) = self.worked_seconds.filter(|s| *s > 0) {
+            facts.push((
+                "Cost per hour worked",
+                money(cost / (seconds as f64 / 3600.0)),
+            ));
+        }
+        // The first of equal days, like the Mac app.
+        let priciest = self
+            .days
+            .iter()
+            .fold(None::<&DayBar>, |best, day| match best {
+                Some(b) if day.total(Metric::Cost) <= b.total(Metric::Cost) => Some(b),
+                _ => Some(day),
+            });
+        if let Some(day) = priciest {
+            facts.push((
+                "Most expensive day",
+                format!(
+                    "{}, {}",
+                    day.day.format("%-d %b"),
+                    format_cost(day.total(Metric::Cost))
+                ),
+            ));
+        }
+        facts
     }
 
     /// Core returned at least one usage entry for the period.
@@ -505,35 +554,83 @@ fn tool_index(kind: AgentKind) -> usize {
     }
 }
 
-/// "claude-opus-5-5" reads "Opus 5.5" and "gpt-5-codex" reads "GPT-5 Codex"; anything else is shown as Core
-/// recorded it.
+/// Only what happened in the last `days` days of `history`, which may cover more (twice the days, for the
+/// comparison with the period before). The agents are the ones with an entry left.
+pub fn last_days(history: &UsageHistory, days: u32) -> UsageHistory {
+    let from = history.to - Duration::days(i64::from(days.max(1)) - 1);
+    let entries: Vec<_> = history
+        .entries
+        .iter()
+        .filter(|e| e.day >= from)
+        .cloned()
+        .collect();
+    let sessions = history
+        .sessions
+        .iter()
+        .filter(|s| entries.iter().any(|e| e.session_id == s.id))
+        .cloned()
+        .collect();
+    UsageHistory {
+        from: from.max(history.from),
+        to: history.to,
+        times_since: history.times_since,
+        entries,
+        sessions,
+    }
+}
+
+/// The model of an entry; Core calls it "<unknown>" when the agent's own record does not name it.
+pub fn known_model(model: &Option<String>) -> Option<&str> {
+    model
+        .as_deref()
+        .filter(|m| !m.is_empty() && *m != "<unknown>")
+}
+
+/// "claude-opus-5-5" reads "Opus 5.5" and "gpt-5-codex" reads "GPT-5 Codex"; a date in the id ("-20250514") is
+/// left out, so dated versions of one model are one. Anything else is shown as Core recorded it. The same
+/// rules as `ModelName.display` of the Mac app.
 pub fn model_label(id: &str) -> String {
-    let parts: Vec<&str> = id.split('-').collect();
-    let capital = |word: &str| {
-        let mut chars = word.chars();
-        match chars.next() {
-            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-            None => String::new(),
-        }
-    };
-    let numeric = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
-    match parts.as_slice() {
-        ["claude", family, major, minor]
-            if numeric(major) && numeric(minor) && minor.len() <= 2 =>
-        {
-            format!("{} {major}.{minor}", capital(family))
-        }
-        ["claude", family, major] if numeric(major) => format!("{} {major}", capital(family)),
-        ["gpt", version, rest @ ..] if numeric(version) || version.contains('.') => {
-            let tail: Vec<String> = rest.iter().map(|w| capital(w)).collect();
-            if tail.is_empty() {
-                format!("GPT-{version}")
-            } else {
-                format!("GPT-{version} {}", tail.join(" "))
+    fn is_date(part: &str) -> bool {
+        part.len() == 8 && part.chars().all(|c| c.is_ascii_digit())
+    }
+    fn words(parts: &[&str]) -> String {
+        let mut out: Vec<String> = vec![];
+        let mut numbers: Vec<&str> = vec![];
+        fn flush(out: &mut Vec<String>, numbers: &mut Vec<&str>) {
+            if !numbers.is_empty() {
+                out.push(numbers.join("."));
+                numbers.clear();
             }
         }
-        _ => id.to_string(),
+        for part in parts.iter().filter(|p| !is_date(p)) {
+            if part.chars().all(char::is_numeric) {
+                numbers.push(part);
+            } else {
+                flush(&mut out, &mut numbers);
+                let mut chars = part.chars();
+                let first: String = chars
+                    .next()
+                    .into_iter()
+                    .flat_map(char::to_uppercase)
+                    .collect();
+                out.push(first + chars.as_str());
+            }
+        }
+        flush(&mut out, &mut numbers);
+        out.join(" ")
     }
+    let parts: Vec<&str> = id.split('-').filter(|p| !p.is_empty()).collect();
+    if id.starts_with("claude-") && parts.len() > 1 {
+        return words(&parts[1..]);
+    }
+    if id.starts_with("gpt-") && parts.len() > 1 {
+        let rest = words(&parts[1..]);
+        return match rest.find(' ') {
+            Some(space) => format!("GPT-{}{}", &rest[..space], &rest[space..]),
+            None => format!("GPT-{rest}"),
+        };
+    }
+    id.to_string()
 }
 
 /// "75 h", "16.0 h", "45 min"; None is "Not available", never zero.
@@ -891,6 +988,15 @@ mod tests {
         assert_eq!(model_label("claude-sonnet-5-5"), "Sonnet 5.5");
         assert_eq!(model_label("gpt-5-codex"), "GPT-5 Codex");
         assert_eq!(model_label("something-else"), "something-else");
+    }
+
+    #[test]
+    fn dated_versions_of_one_model_read_as_one_name() {
+        assert_eq!(model_label("claude-opus-4-1-20250805"), "Opus 4.1");
+        assert_eq!(model_label("claude-opus-4-1"), "Opus 4.1");
+        assert_eq!(model_label("claude-sonnet-4-20250514"), "Sonnet 4");
+        assert_eq!(model_label("claude-3-5-sonnet-20241022"), "3.5 Sonnet");
+        assert_eq!(model_label("gpt-5.1-codex"), "GPT-5.1 Codex");
     }
 
     #[test]

@@ -24,6 +24,12 @@ pub trait Api: Send + Sync + 'static {
     /// `system.ping`, `events.subscribe` and `admin.unlock` never reach this method.
     async fn call(&self, scope: &Scope, call: Call) -> Result<Value, RpcError>;
 
+    /// Like `call`, for the methods whose answer depends on who asks (`machine.status`): `agent`
+    /// says the caller is an agent, or cannot be told from one.
+    async fn call_for(&self, scope: &Scope, call: Call, _agent: bool) -> Result<Value, RpcError> {
+        self.call(scope, call).await
+    }
+
     /// Host the session runs on, or `None` if the session does not exist. Used to confine a
     /// remote caller to its own host's sessions.
     async fn session_host(&self, session_id: &str) -> Option<String>;

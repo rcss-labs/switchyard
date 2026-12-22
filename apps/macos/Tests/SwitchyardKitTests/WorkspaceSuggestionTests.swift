@@ -190,19 +190,21 @@ private let longText = "Please add a CloudWatch alarm for NAT gateway port exhau
         #expect(s.extraFolders(main: "/work/infra") == ["/work/ci-tools", "/work/extra"])
     }
 
-    @Test func aRemoteHostGetsNoFoldersAndThisComputerKeepsItsOwn() async {
+    @Test func aRemoteHostGetsOnlyTheFoldersTypedForItAndThisComputerKeepsItsOwn() async {
         let asker = Asker(); asker.set("i6", answer(also: ["ci-tools"]))
         let filled = Filled(); let s = make(asker, filled)
         s.askForItem("i6", agent: nil)
         #expect(await waitUntil { !s.isLooking })
         s.setTicked(candidate("ci-tools"), true)
         s.addFolder("/work/extra")
-        // Another computer gets none until 0.1.3: Core refuses an agent that names one.
+        #expect(WorkspaceSuggester.canNameFolders(on: "build-box"))
+        // Nothing chosen for this computer goes to the other one, and no local suggestion is ticked for a remote one.
         #expect(s.extraFolders(main: "/work/infra", host: "build-box").isEmpty)
-        s.setTypedFolder("/srv/second", on: "build-box")
+        s.setTypedFolder("~/second", on: "build-box")
         s.addFolder("/srv/third", on: "build-box")
-        #expect(s.extraFolders(main: nil, host: "build-box").isEmpty)
-        #expect(s.extraFolders(main: nil) == ["/work/ci-tools", "/work/extra"])   // a scratch folder may have them
+        #expect(s.extraFolders(main: nil, host: "build-box") == ["/srv/third", "~/second"])
+        #expect(s.extraFolders(main: nil) == ["/work/ci-tools", "/work/extra"])
+        #expect(s.extraFolders(main: nil, host: "other-box").isEmpty)
     }
 
     @Test func createSendsWhatIsOnScreenWithoutWaitingForTheSuggestion() async {

@@ -490,4 +490,13 @@ mod tests {
             usable.gaps
         );
     }
+
+    /// Core gives an immediate yes for this field, so nothing may stand in for it.
+    #[test]
+    fn an_answer_that_does_not_say_where_a_call_writes_is_no_answer() {
+        let whole = serde_json::json!({"items": [], "writes_only_in_opened": true});
+        assert!(serde_json::from_value::<ClassifiedCall>(whole).is_ok());
+        let without = serde_json::json!({"items": []});
+        assert!(serde_json::from_value::<ClassifiedCall>(without).is_err());
+    }
 }

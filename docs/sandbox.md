@@ -45,11 +45,15 @@ passed in as `SandboxPaths::agent_socket`; keep it outside the data directory if
   when the owner opened the home folder. Not hidden: sockets at other paths, which Switchyard cannot know.
   Hiding relies on bubblewrap masking denied paths; the owner has not confirmed it on a Linux host
   (see "What has been observed") and needs a live check (connect to the main socket from a sandboxed command, expect failure).
-- **Codex on Linux:** its sandbox lets an agent connect to every socket it can see and does not
-  enforce the `unix_sockets` list there (seen with 0.163.0). Denying the folder with the agents'
-  sockets would cut off the agent's own socket as well, and opening a folder for writing would let
-  it replace that socket and answer its own hooks. So the folder stays visible, and only Core's and
-  the Runner's check of who connects keeps one agent from speaking for another (`docs/api.md`).
+- **Codex on Linux:** its own filter refuses `socket(AF_UNIX)` for every command (EPERM, local
+  and remote, seen with 0.163.0), whatever the profile lists, so a Codex command reaches no
+  socket at all: not the other agents' sockets, and not its own. The cost is that Switchyard's git
+  and AWS logins do not work for its commands (`creds.git`, `creds.aws` need the agent's socket);
+  the owner pushes and pulls outside Codex. The hooks run outside the sandbox and are not
+  affected. Opening the sockets again (`dangerously_allow_all_unix_sockets`) would give every
+  command every socket it can see, and a command that can write in the folder with the sockets
+  could replace the agent's own, so it is not done. Core's and the Runner's check of who connects
+  (`docs/api.md`) is what keeps one agent from speaking for another.
 
 ## TLS for Go tools on macOS (`gh`, `terraform`)
 
@@ -216,7 +220,7 @@ Observed by the agent that wrote this (one machine, macOS, local tests):
   directory, `secret-tool` and the Docker socket. These tests hand the generated file and socket
   rules to the runtime directly, not through Claude Code.
 
-Not run by anyone: every Linux entry for Codex, Claude's Linux sandbox on a real desktop, whether
+Not run by anyone: Claude's Linux sandbox on a real desktop, whether
 a sandboxed script on Linux can add a skill in a subfolder, and the `[xX]` permission patterns.
 
 ## Codex on macOS: keychain tools (evidence)
@@ -386,6 +390,7 @@ Git data outside the folder: a linked worktree gets its repository's `objects`, 
 
 - **Claude:** `allowWrite` gets the folder and the git data outside it. `denyWrite` beats `allowWrite`, so an entry of `denyWrite` that holds an opened folder is replaced by its other children, as they are at the launch. In `denyRead` it stays and the folder is added to `allowRead`. A `permissions.deny` rule for such a place is left out, and the hook decides there. `--add-dir` / `additionalDirectories` is **not** used: besides file access it makes Claude load that folder's `.claude/skills`, `commands` and `agents` (with live reload) and the `enabledPlugins` and `extraKnownMarketplaces` of its settings (docs: "Additional directories grant file access, not configuration"), which would run code from a repository the owner never reviewed. No allow rule is written to the settings either: a static rule would skip the re-check on every call (a folder that became a link, the plan gate). The sandbox keys are the documented ones and the tests read the generated file.
 - **Claude's file tools: what changes for a session with an opened folder.** With `blockWritesOutsideWorkingDirectories` Claude refuses Write, Edit, MultiEdit and NotebookEdit outside the workspace whatever the hook answers, `allow` included, and shows no dialog. The lock has no exception for one folder that would open all of it: listed as a working directory, a folder keeps its `.claude` and `.mcp.json` closed to the shell and its settings files to every tool (Claude Code 2.1.355). So the lock is **left out while a session has an opened folder**, and is back at the next launch without one. In such a session only the PreToolUse hook stands between the file tools and the rest of the disk (Claude's sandbox covers shell commands, not these tools). It refuses or asks for every place that is not open, and `onFailure: "block"` refuses when it is missing, does not answer in time, or Core is gone. Shell commands stay in the sandbox as before.
+- **Remote Control (Claude).** The CLI itself, not a command, talks to claude.ai, so the sandbox's network rules do not apply to it, and nothing in the generated settings or the agent's environment switches it off. A message from claude.ai reaches the same Claude process: the same PreToolUse and PermissionRequest hooks, deny rules, plan gate and `permissions` pins apply, and Core's decisions come from hook events and its own state, never from where the input was typed. Claude's own dialog (above) can then be answered from claude.ai as well as in the terminal, by the same owner. An agent cannot change it: the setting lives in the owner's `~/.claude.json` (hidden and not writable for it), `sessions.create` and `settings.save` are not served on an agent's socket, and a nested `claude` is asked about.
 - **Claude's own questions.** Claude asks before it writes what it calls protected (`.git`, `.vscode`, `.idea`, `.husky`, `.claude`, `.mcp.json`, `.bashrc`, ...), even when the PreToolUse hook says `allow`. The `PermissionRequest` hook (`yard hook permission`) otherwise waits for the owner; Core answers it with yes at once when `hook.check` has just allowed this very call and everything it writes really lies in an opened folder and not in the workspace or one of Switchyard's own places. That yes counts for one call. When Core does not answer, the call is denied. A call whose places cannot all be told, such as `cp` from the workspace, keeps the question.
 - **Codex:** `"<folder>" = "write"`, and the same for the git data outside it, before the `:workspace_roots` sub-table. Codex keeps `.git`, `.codex` and `.agents` of every writable folder read-only unless they are named, so each opened folder has a `write` entry for them as well (not where one is a link: that would open the place it leads to). A `deny` or `read` entry that holds an opened folder is replaced by its other children. No `[projects]` trust entry is written, so Codex loads no `.codex` configuration from there. While the plan is not approved the read-only profile carries no opened folder.
 - **A folder above Switchyard's own places** (the home folder) opens without them. Claude's sandbox and Codex on macOS also refuse to rename the folders that hold a closed place. Codex on Linux does not: after a rename the next command would find the place under a name that its profile does not close (seen with 0.163.0). So the Codex profile lists every folder between the opened one and an own place as `write`: on Linux each is then a mount, which cannot be renamed, and everything in it stays as open as before.

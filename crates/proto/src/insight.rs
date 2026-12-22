@@ -104,6 +104,98 @@ pub struct MachineStatus {
     pub history: Vec<MachinePoint>,
     pub sessions: Vec<MachineSession>,
     pub today: Option<MachineDay>,
+    /// None from an older Core, for an agent, and until Docker was looked at for the first time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker: Option<DockerStatus>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockerState {
+    Running,
+    /// No Docker socket on this computer.
+    NotInstalled,
+    /// There is a socket, but nothing answers.
+    NotRunning,
+    /// The owner's account may not use the socket.
+    NoAccess,
+    /// A state this version does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// Docker on this computer. Everything but `state` is empty unless it is `running`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DockerStatus {
+    pub state: DockerState,
+    /// What the engine calls itself, for example "Docker Desktop".
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub images_bytes: Option<u64>,
+    pub volumes_bytes: Option<u64>,
+    /// Running containers, by name.
+    pub containers: Vec<MachineContainer>,
+}
+
+/// How a container is tied to an agent. Never guessed from names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerRelation {
+    /// Started from the agent's own folder, or using a folder inside it.
+    OwnFolder,
+    /// Started from the repository the agent works in, but not from the agent's own folder.
+    Repository,
+    #[default]
+    #[serde(other)]
+    None,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerHealth {
+    Healthy,
+    Starting,
+    Unhealthy,
+    /// It has no health check.
+    #[default]
+    #[serde(other)]
+    None,
+}
+
+/// A running container. Text in it comes from images and Compose files: show it as text only.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MachineContainer {
+    /// The first 12 characters of the id.
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    /// Compose project and service.
+    pub project: Option<String>,
+    pub service: Option<String>,
+    /// Set exactly when `relation` is not `none`.
+    pub session_id: Option<String>,
+    pub relation: ContainerRelation,
+    pub health: ContainerHealth,
+    /// Now; processor as a share of the whole computer, like everywhere else.
+    pub load: Load,
+    /// None when it has no limit of its own.
+    pub memory_limit_bytes: Option<u64>,
+    /// Processor share over the period, oldest first, one entry for each point of
+    /// `MachineStatus.history`; None where the container did not run or was not read.
+    pub cpu_history: Vec<Option<f64>>,
+    /// "8081 -> 8080"; only published ports.
+    pub ports: Vec<String>,
+    /// The folder it was started from (Compose).
+    pub folder: Option<String>,
+    /// "/on/this/computer -> /in/the/container"
+    pub mounts: Vec<String>,
+    /// Names of its volumes.
+    pub volumes: Vec<String>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub restarts: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

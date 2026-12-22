@@ -38,12 +38,8 @@ fn state_path(session: &Session, file: &str) -> String {
     format!("{}/.switchyard/{}", session.path, file)
 }
 
-/// The folders the owner opened for this session, for the computer it runs on to look at. None where
-/// folders cannot be opened, whatever is stored.
+/// The folders the owner opened for this session, for the computer it runs on to look at.
 pub(crate) fn stored_folders(session: &Session) -> Vec<StoredFolder> {
-    if !super::folders::may_open_folders(&session.host) {
-        return Vec::new();
-    }
     let git = |path: &str| session.extra_folder_git.get(path).cloned();
     let folders = session.extra_folders.iter();
     folders
@@ -147,6 +143,8 @@ impl Engine {
             agent_started: false,
             needs_project_consent: false,
             plan_first: false,
+            remote_control: agent == AgentKind::Claude
+                && req.remote_control.unwrap_or(settings.remote_control),
             plan_approved: false,
             consented_hooks: None,
             outside_policy: Vec::new(),
@@ -439,10 +437,35 @@ impl Engine {
             AgentKind::Claude => self.cfg.claude_executable.clone(),
             AgentKind::Codex => self.cfg.codex_executable.clone(),
         };
-        // The setting is about this computer; a remote host finds its own.
-        if session.host == LOCAL_HOST {
-            if let Some(path) = self.chosen_program(session.agent)? {
-                spec.executable = Some(path);
+        // The settings are about this computer; every other one has its own choice.
+        let chosen = if session.host == LOCAL_HOST {
+            self.chosen_program(session.agent)?
+        } else {
+            self.chosen_program_on(&session.host, ws, session.agent)
+                .await?
+        };
+        if chosen.is_some() {
+            spec.executable = chosen;
+        }
+        // A Claude that does not know the flag would not start at all: leave it out then, and also
+        // when that cannot be told. The choice stays stored, so a later start tries again.
+        let mut remote_control_gap = None;
+        if session.agent == AgentKind::Claude && session.remote_control {
+            match ws
+                .help_names_flag(session.agent, spec.executable.as_deref(), "--remote-control")
+                .await
+            {
+                Some(true) => spec.remote_control = true,
+                Some(false) => {
+                    remote_control_gap = Some(
+                        "Remote Control is off: this Claude Code does not know it. Update Claude Code, then restart the agent.",
+                    )
+                }
+                None => {
+                    remote_control_gap = Some(
+                        "Remote Control is off: Claude Code could not be asked whether it knows it.",
+                    )
+                }
             }
         }
         let private = self.private_dir(session, ws).await?;
@@ -516,6 +539,7 @@ impl Engine {
         let mut known_gaps = files.known_gaps;
         known_gaps.extend(git.gaps);
         known_gaps.extend(extra_dir_gaps);
+        known_gaps.extend(remote_control_gap.map(str::to_string));
         known_gaps.extend(files.folder_gaps);
         let in_agent: Vec<String> = files
             .folders
@@ -1162,23 +1186,33 @@ impl Engine {
         if session.workspace_kind != WorkspaceKind::Scratch || session.graduated_to.is_some() {
             return Err(conflict("only a scratch session can graduate"));
         }
-        if session.host != LOCAL_HOST {
-            return Err(conflict(
-                "graduating is only supported for local scratch sessions",
-            ));
-        }
         let ws = self.workspace(&session.host)?;
         let settings = self.settings();
         let home = ws.home().await.map_err(|e| internal(e.0))?;
         let scratch_root = self.scratch_root(&ws).await?;
-        let dest_root = destination.unwrap_or(settings.graduate_root.clone());
-        let dest_root = expand_tilde(&dest_root, Path::new(&home))
-            .to_string_lossy()
-            .into_owned();
+        // A destination is the folder itself, as the apps show it; without one the folder gets
+        // its name from the session and goes into the graduate root.
+        let exact = destination.is_some();
+        let wanted = destination.unwrap_or(settings.graduate_root.clone());
+        let wanted = expand_tilde(&wanted, Path::new(&home));
+        let (dest_root, name) = if exact {
+            let name = wanted.file_name().and_then(|n| n.to_str());
+            match (wanted.is_absolute(), wanted.parent(), name) {
+                (true, Some(parent), Some(name)) => (parent.to_path_buf(), name.to_string()),
+                _ => {
+                    return Err(invalid(
+                        "the destination must be the full path of a new folder",
+                    ))
+                }
+            }
+        } else {
+            (wanted, session.name.clone())
+        };
+        let dest_root = dest_root.to_string_lossy().into_owned();
         // The folder moves and git is run in it: no agent process may still be active there.
         self.stop_agent(&session).await?;
         let new_path = ws
-            .graduate(&scratch_root, &session.path, &dest_root, &session.name)
+            .graduate(&scratch_root, &session.path, &dest_root, &name, exact)
             .await
             .map_err(|e| internal(e.0))?;
         let moved = self.update_session(id, |s| {
@@ -1230,10 +1264,8 @@ impl Engine {
         if steps.open_draft_pr {
             if !has_branch {
                 warnings.push("draft PR skipped: the session has no worktree branch".into());
-            } else if session.host != LOCAL_HOST {
-                warnings.push("draft PR skipped: not supported for remote hosts".into());
             } else {
-                match self.open_draft_pr(&session, source.as_ref()).await {
+                match self.open_draft_pr(&session, &ws, source.as_ref()).await {
                     Ok(url) => pr_url = Some(url),
                     Err(e) => warnings.push(format!("draft PR failed: {e}")),
                 }
@@ -1291,47 +1323,61 @@ impl Engine {
         Ok(json!({"session": finished, "warnings": warnings}))
     }
 
+    /// Pushes the branch on the agent's computer and opens the pull request from this one. Both go
+    /// to the repository that was recorded when the session was made, never to one the agent
+    /// names later.
     async fn open_draft_pr(
         &self,
         session: &Session,
+        ws: &Workspace,
         source: Option<&SourceItem>,
     ) -> Result<String, String> {
         let branch = session.branch.clone().ok_or("no branch")?;
         let base = session.base_branch.clone().unwrap_or_else(|| "main".into());
-        let title = session.name.clone();
-        let body = source
-            .map(|s| format!("Source: {}", s.url))
-            .unwrap_or_default();
-        if session.host != LOCAL_HOST {
-            return Err("pull requests are opened for local sessions only".into());
+        // Another computer may have named the branch, and `owner:branch` would mean a fork to gh.
+        for name in [&branch, &base] {
+            switchyard_workspace::refs::check_ref_name(&format!("refs/heads/{name}"))
+                .map_err(|_| "the session has no usable branch name")?;
         }
-        let record = gitrec::GitRecord::load(&self.cfg.data_dir, &session.id)
-            .ok_or("no git layout was recorded for this session")?;
-        let url = record.remote()?;
-        let private = PathBuf::from(format!(
-            "{}/sessions/{}/.switchyard",
-            self.cfg.data_dir.display(),
-            session.id
-        ));
-        let repo = gitrec::github_repo(url.as_str())
-            .ok_or("the origin remote is not a GitHub repository")?;
-        tokio::task::spawn_blocking(move || {
+        let url = gitrec::origin_url(&self.cfg.data_dir, &session.id)
+            .ok_or("the repository had no origin remote")?;
+        let repo =
+            gitrec::github_repo(&url).ok_or("the origin remote is not a GitHub repository")?;
+        if session.host == LOCAL_HOST {
+            let record = gitrec::GitRecord::load(&self.cfg.data_dir, &session.id)
+                .ok_or("no git layout was recorded for this session")?;
+            let (remote, branch) = (record.remote()?, branch.clone());
             // Pushes to the recorded URL only, with hooks off and a clean git environment.
-            record
-                .checkout
-                .push(&url, &branch)
+            tokio::task::spawn_blocking(move || record.checkout.push(&remote, &branch))
+                .await
+                .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
+        } else {
+            // That computer pushes with the git access it has itself; nothing of the owner's here
+            // is sent to it.
+            ws.push_branch(&session.id, &url, &branch)
+                .await
+                .map_err(|e| format!("{} could not push: {}", session.host, one_line(&e.0)))?;
+        }
+        let pr = DraftPr {
             // gh runs from a directory the agent does not control and is told the repository, so
             // it never reads the agent's git configuration.
-            let runner = SystemCommandRunner;
-            let pr = DraftPr {
-                worktree: private,
-                title,
-                body,
-                base_branch: base,
-                head_branch: branch,
-            };
-            draft_pr_in_repo(&runner, &pr, &repo).map_err(|e| e.to_string())
+            worktree: self
+                .cfg
+                .data_dir
+                .join("sessions")
+                .join(&session.id)
+                .join(".switchyard"),
+            title: session.name.clone(),
+            body: source
+                .map(|s| format!("Source: {}", s.url))
+                .unwrap_or_default(),
+            base_branch: base,
+            head_branch: branch,
+        };
+        tokio::task::spawn_blocking(move || {
+            draft_pr_in_repo(&SystemCommandRunner, &pr, &format!("github.com/{repo}"))
+                .map_err(|e| e.to_string())
         })
         .await
         .map_err(|e| e.to_string())?
@@ -1345,6 +1391,14 @@ impl Engine {
         let Ok(sessions) = self.store.list_sessions() else {
             return;
         };
+        for session in &sessions {
+            if matches!(
+                session.state,
+                SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
+            ) {
+                self.load_run(session);
+            }
+        }
         for session in sessions {
             match session.state {
                 SessionState::Preparing => {
@@ -1396,6 +1450,15 @@ impl Engine {
             }
         }
     }
+}
+
+/// Text of another computer, for a line the owner reads.
+fn one_line(text: &str) -> String {
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.join(" ").chars().take(300).collect()
 }
 
 fn strictness(mode: RuleMode) -> u8 {

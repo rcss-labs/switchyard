@@ -822,6 +822,23 @@ fn saving_settings_looks_for_the_programs_again_and_keeps_every_other_setting() 
 }
 
 #[test]
+fn the_programs_of_a_host_are_saved_and_an_older_core_is_not_asked() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    let mut host = r.controller.snapshot().hosts[1].clone();
+    host.claude_path = None;
+    assert_eq!(app_core::forms::host_programs(&host, "", ""), None);
+    host.claude_path = Some(String::new());
+    let params = app_core::forms::host_programs(&host, " ~/bin/claude ", "").unwrap();
+    blocking::<Host>(|d| r.controller.request_admin(method::HOSTS_ADD, params, d)).unwrap();
+    let saved = |h: &&Host| h.name == host.name;
+    let hosts = r.core.data().hosts.clone();
+    let hosts: Vec<&Host> = hosts.iter().filter(saved).collect();
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(hosts[0].claude_path.as_deref(), Some("~/bin/claude"));
+}
+
+#[test]
 fn a_path_core_refuses_comes_back_as_its_own_words() {
     let r = rig(sample_data());
     start_and_load(&r);

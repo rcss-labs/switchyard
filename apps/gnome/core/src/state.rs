@@ -94,6 +94,10 @@ pub struct AppState {
     pub inbox: Vec<SourceItem>,
     pub hosts: Vec<Host>,
     pub settings: Option<Settings>,
+    /// Core's answer to `settings.get` had the field `remote_control`. An older Core has no such setting,
+    /// and serde fills in its default, so only the raw answer can tell. Without it no screen offers the
+    /// switch.
+    pub remote_control_known: bool,
     pub policies: Vec<PolicyProfile>,
     pub repos: Vec<RepoConfig>,
     pub credentials: Vec<CredentialBinding>,
@@ -108,6 +112,9 @@ pub struct AppState {
     pub history: Remote<UsageHistory>,
     /// The number of days `history` was asked for.
     pub history_days: u32,
+    /// `usage.history` for twice the days (at most 366): the period and the one before it, which is only
+    /// compared with. Asked next to `history`, so the figures of the page do not depend on it.
+    pub history_with_before: Remote<UsageHistory>,
     /// `machine.status` for the Machine screen, asked every ten seconds while it is shown.
     pub machine: Remote<MachineStatus>,
     pub machine_period: MachinePeriod,
@@ -162,6 +169,8 @@ impl Default for AppState {
             extension_warnings: vec![],
             history: Remote::NotAsked,
             history_days: 30,
+            history_with_before: Remote::NotAsked,
+            remote_control_known: false,
             machine: Remote::NotAsked,
             machine_period: MachinePeriod::Hour,
             tool_files: Remote::NotAsked,
@@ -530,6 +539,8 @@ mod tests {
             daemon_version: None,
             status: HostStatus::Connecting,
             update_command: None,
+            claude_path: None,
+            codex_path: None,
         };
         state.apply_event(Event::HostChanged(host.clone()));
         host.status = HostStatus::Connected;

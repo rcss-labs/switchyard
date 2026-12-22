@@ -115,7 +115,7 @@ private struct ResourceGraph: View, Equatable {
 }
 
 /// The processor history of one session, small enough for a table row. Gaps stay gaps.
-private struct MiniGraph: View {
+struct MiniGraph: View {
     let values: [Double?]
     let top: Double
     var body: some View {
@@ -145,6 +145,7 @@ struct MachineView: View {
     @State private var width: CGFloat = 1100
     @State private var viewHeight: CGFloat = 800
     @State private var windowVisible = true
+    @State private var narrowSessions = false
 
     var body: some View {
         let model = store.machine
@@ -171,6 +172,18 @@ struct MachineView: View {
         .onDisappear { model.setVisible(false) }
     }
 
+    private var knownAgents: Set<String> { Set(store.sessions.map(\.id)) }
+    private func agentName(_ id: String) -> String { store.session(id)?.name ?? "Not available" }
+
+    @ViewBuilder private func containers(_ docker: DockerStatus, _ model: MachineModel) -> some View {
+        if docker.containers.isEmpty {
+            Panel("Containers") { Text("No containers are running.").foregroundStyle(.secondary).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading) }
+        } else {
+            ContainersPanel(containers: docker.containers, knownAgents: knownAgents, agentName: agentName, selected: model.selectedContainerId,
+                            select: { model.selectContainer($0) }, historyTitle: model.period == .hour ? "Last hour" : "Last 24 hours")
+        }
+    }
+
     private func collecting(_ board: MachineBoard) -> some View {
         EmptyState(title: "Collecting data", symbol: "waveform.path.ecg",
                    message: "Core measures this computer every 10 seconds and has just started. The graphs fill in as it goes, and start over whenever Core restarts.")
@@ -181,17 +194,21 @@ struct MachineView: View {
         let graphHeight: CGFloat = wide ? max(180, (viewHeight - 560) / 2) : 130
         return ScrollView {
             VStack(spacing: 20) {
-                SideBySide {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2), spacing: 12) {
+                SideBySide(rightWidth: 320, threshold: 1040) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 2), spacing: 12) {
                         ForEach(board.graphs) { ResourceGraph(graph: $0, selectedName: board.selectedName, height: graphHeight).equatable() }
                     }
                     Panel("Sessions") {
                         sessions(board, model)
                         if let note = OtherComputers.machineNote(store.sessions) { Text(note).font(.caption).foregroundStyle(.secondary).padding(.top, 6) }
                     }
+                    if let docker = model.docker, docker.state == .running { containers(docker, model) }
                 } right: {
-                    if let row = board.row(board.selectedId) { selected(row, board) }
+                    if let id = model.selectedContainerId, let c = model.docker?.containers.first(where: { $0.id == id }) {
+                        ContainerDetail(container: c, knownAgents: knownAgents, agentName: agentName, showAgent: { model.selectAgent($0) })
+                    } else if let row = board.row(board.selectedId) { selected(row, board) }
                     Panel("This Mac today") { ForEach(board.todayFacts, id: \.name) { FactRow(name: $0.name, value: $0.value) } }
+                    if let docker = model.docker { DockerPanel(docker: docker, knownAgents: knownAgents) }
                 }
             }.padding(16)
         }
@@ -203,17 +220,32 @@ struct MachineView: View {
             Text("No agent is running on this computer. Its load appears here as soon as one starts.").foregroundStyle(.secondary).padding(.vertical, 6)
         } else {
             let top = max(10, board.rows.lazy.flatMap { $0.cpuHistory }.compactMap { $0 }.max() ?? 10)
-            Table(board.rows, selection: Binding(get: { board.selectedId }, set: { model.selectedId = $0 })) {
-                TableColumn("Session") { Text($0.name).lineLimit(1) }.width(min: 150, ideal: 220)
-                TableColumn("State") { Text($0.state?.label ?? "Not available").lineLimit(1) }.width(min: 70, ideal: 100)
-                TableColumn(model.period == .hour ? "Processor, last hour" : "Processor, last 24 hours") { MiniGraph(values: $0.cpuHistory, top: top) }.width(min: 110, ideal: 200)
-                TableColumn("Now") { cell(.cpu, $0.cpu) }.width(min: 50, ideal: 60)
-                TableColumn("Memory") { cell(.memory, $0.memory) }.width(min: 70, ideal: 85)
-                TableColumn("Disk") { cell(.disk, $0.disk) }.width(min: 70, ideal: 85)
-                TableColumn("Folder size") { r in Text(r.folderBytes.map(Figures.size) ?? Figures.notAvailable).monospacedDigit().lineLimit(1) }.width(min: 70, ideal: 80)
+            let inContainers = model.docker?.state == .running && model.docker?.containers.isEmpty == false
+            Table(board.rows, selection: Binding(get: { board.selectedId }, set: { model.selectAgent($0) })) {
+                TableColumn("Session") { Text($0.name).lineLimit(1) }.width(min: 100, ideal: 110)
+                TableColumn("State") { Text($0.state?.label ?? "Not available").lineLimit(1) }.width(min: 70, ideal: 88)
+                TableColumn(model.period == .hour ? "Last hour" : "Last 24 hours") { MiniGraph(values: $0.cpuHistory, top: top) }.width(min: 60, ideal: 70)
+                TableColumn("Now") { cell(.cpu, $0.cpu) }.width(min: 34, ideal: 36)
+                TableColumn("Memory") { cell(.memory, $0.memory) }.width(min: 52, ideal: 56)
+                TableColumn("Disk") { cell(.disk, $0.disk) }.width(min: 56, ideal: 62)
+                // Only when Docker runs: for an older Core, or without Docker, there is no sign of containers at all.
+                if inContainers {
+                    TableColumn("Containers") { r in
+                        let n = containerCount(of: r.id, model)
+                        Text(n > 0 ? "\(n)" : "–").monospacedDigit()
+                    }.width(min: 70, ideal: 74)
+                }
+                if !narrowSessions {
+                    TableColumn("Folder size") { r in Text(r.folderBytes.map(Figures.size) ?? Figures.notAvailable).monospacedDigit().lineLimit(1) }.width(min: 60, ideal: 66)
+                }
             }
+            .onGeometryChange(for: Bool.self) { TableRoom.isNarrow($0.size.width) } action: { narrowSessions = $0 }
             .scrollContentBackground(.hidden).frame(height: CGFloat(min(board.rows.count, 12)) * 26 + 50)
         }
+    }
+
+    private func containerCount(of id: String, _ model: MachineModel) -> Int {
+        model.docker?.containers.filter { $0.agentId(knownAgents: knownAgents) == id }.count ?? 0
     }
 
     private func cell(_ r: MachineResource, _ v: Double?) -> some View { Text(Figures.text(r, v)).monospacedDigit().lineLimit(1) }
@@ -234,6 +266,22 @@ struct MachineView: View {
                         Text(r.title).font(.callout)
                         Text(gauge.text).font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                     }.frame(maxWidth: .infinity).accessibilityElement(children: .combine)
+                }
+            }
+        }
+        let mine = store.machine.docker?.containers.filter { $0.agentId(knownAgents: knownAgents) == row.id } ?? []
+        if !mine.isEmpty {
+            Panel("Its containers") {
+                ForEach(mine) { c in
+                    Button { store.machine.selectContainer(c.id) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: c.health.symbol).foregroundStyle(c.health.color).imageScale(.small).accessibilityHidden(true)
+                            Text(c.title).lineLimit(1); Spacer()
+                            Text([c.load.cpuPercent.map(Figures.percent), c.load.memoryBytes.map { Figures.binary(Double($0)) }].map { $0 ?? "–" }.joined(separator: " · "))
+                                .monospacedDigit().foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").foregroundStyle(.tertiary).imageScale(.small).accessibilityHidden(true)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).padding(.vertical, 4).accessibilityHint("Shows this container")
                 }
             }
         }

@@ -99,8 +99,34 @@ impl Engine {
         if freed {
             self.publish_unseen();
         }
-        self.forget_session(&session, &ws).await;
+        self.forget_session(&session, Some(&ws)).await;
         Ok(())
+    }
+
+    /// Forgets every agent of a host that is not connected and does not come back, in any state.
+    /// Only Core's own records: what is left on that computer is out of reach.
+    pub(crate) async fn drop_agents_of(&self, host: &str) {
+        let sessions = self.store.list_sessions().unwrap_or_default();
+        for session in sessions.into_iter().filter(|s| s.host == host) {
+            let id = session.id.clone();
+            {
+                let _guard = self.session_lock.lock().unwrap();
+                if self.store.delete_session(&id).is_err() {
+                    continue;
+                }
+            }
+            if let Ok(pending) = self.store.list_pending_approvals() {
+                for approval in pending.into_iter().filter(|a| a.session_id == id) {
+                    let _ = self.store.delete_approval(&approval.id);
+                }
+            }
+            let freed = self.free_inbox_item(&session);
+            self.bus.publish(&Event::SessionRemoved { id });
+            if freed {
+                self.publish_unseen();
+            }
+            self.forget_session(&session, None).await;
+        }
     }
 
     /// The item the session was working on can be sent again.
@@ -118,7 +144,7 @@ impl Engine {
 
     /// Core's own files and memory of the session. Only what Core made for it: never its
     /// workspace.
-    async fn forget_session(&self, session: &Session, ws: &Workspace) {
+    async fn forget_session(&self, session: &Session, ws: Option<&Workspace>) {
         let id = session.id.as_str();
         self.close_session_socket(session);
         self.last_events.lock().unwrap().remove(id);
@@ -133,7 +159,7 @@ impl Engine {
         self.forget_watch(id);
         self.forget_run(id);
 
-        if session.host != LOCAL_HOST {
+        if let (Some(ws), true) = (ws, session.host != LOCAL_HOST) {
             if let Err(e) = ws.forget_session(id).await {
                 tracing::warn!(session = %id, "files left on {}: {}", session.host, e.0);
             }

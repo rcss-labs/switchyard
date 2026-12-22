@@ -255,10 +255,11 @@ QList<Approval> ApprovalModel::pendingFor(const QString &sessionId) const
 
 // ---- hosts -------------------------------------------------------------------------------------------
 
-namespace HostRole { enum { Name = Qt::UserRole + 1, SshTarget, DaemonVersion, Status, UpdateCommand }; }
+namespace HostRole { enum { Name = Qt::UserRole + 1, SshTarget, DaemonVersion, Status, UpdateCommand, HasPrograms, ClaudePath, CodexPath }; }
 QHash<int, QByteArray> HostTraits::roles()
 {
-    return {{HostRole::Name, "name"}, {HostRole::SshTarget, "sshTarget"}, {HostRole::DaemonVersion, "daemonVersion"}, {HostRole::Status, "status"}, {HostRole::UpdateCommand, "updateCommand"}};
+    return {{HostRole::Name, "name"}, {HostRole::SshTarget, "sshTarget"}, {HostRole::DaemonVersion, "daemonVersion"}, {HostRole::Status, "status"}, {HostRole::UpdateCommand, "updateCommand"},
+            {HostRole::HasPrograms, "hasPrograms"}, {HostRole::ClaudePath, "claudePath"}, {HostRole::CodexPath, "codexPath"}};
 }
 QVariant HostTraits::data(const Host &h, int role)
 {
@@ -268,6 +269,9 @@ QVariant HostTraits::data(const Host &h, int role)
     case HostRole::DaemonVersion: return h.daemonVersion;
     case HostRole::Status: return toWire(h.status);
     case HostRole::UpdateCommand: return h.updateCommand;
+    case HostRole::HasPrograms: return h.claudePath.has_value();
+    case HostRole::ClaudePath: return h.claudePath.value_or(QString());
+    case HostRole::CodexPath: return h.codexPath.value_or(QString());
     }
     return {};
 }

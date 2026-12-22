@@ -629,6 +629,38 @@ async fn what_an_agent_left_behind_is_gone_before_its_successor_starts() {
     }
 }
 
+/// Stuck in the system, say on a network disk: SIGKILL ends it only later.
+#[tokio::test]
+async fn an_agent_waits_until_the_last_process_of_its_earlier_run_has_ended() {
+    use switchyard_proto::sweep::{Killed, Outcome};
+    let mut rig = rig_with(|c| {
+        c.sweep = |session, socket| {
+            let stuck = socket.with_file_name("stuck").exists();
+            Ok(Vec::from_iter(stuck.then(|| Killed {
+                pid: 1,
+                session_id: session.into(),
+                outcome: Outcome::Survived,
+            })))
+        }
+    })
+    .await;
+    let s = rig.scratch(json!({"first_prompt": "add it"})).await;
+    let id = id_of(&s);
+    let stuck = rig.cfg.agent_socket_dir.join("stuck");
+    std::fs::write(&stuck, "").unwrap();
+    let (code, why) = rig.claim_error(&id, json!({})).await;
+    assert_eq!(code, CONFLICT);
+    assert!(why.contains("does not end"), "{why}");
+    let app = rig.app("window", None).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(file(&s, "starts.log"), "", "nothing was started");
+    // Nobody has to do anything: it comes by itself once that process is gone.
+    std::fs::remove_file(&stuck).unwrap();
+    app.hosts(&id).await;
+    until("the CLI starts", || !file(&s, "starts.log").is_empty()).await;
+    assert!(file(&s, "argv.log").contains("add it"));
+}
+
 /// The owner copied the data folder, or restored a backup, and starts a second Core on it.
 #[tokio::test]
 async fn a_core_on_a_copied_data_folder_never_ends_the_agents_of_the_other() {
@@ -2380,25 +2412,19 @@ async fn an_agent_cannot_speak_for_another_one_on_its_socket() {
 /// method belongs here only if that is true for it.
 const AGENTS_MAY_READ: &[&str] = &[
     "agents.programs",
-    "approvals.list",
     "connectors.list",
-    "credentials.list",
-    "events.subscribe",
     "extensions.available",
     "extensions.get",
     "extensions.list",
     "extensions.warnings",
     "hosts.list",
-    "inbox.list",
     "machine.status",
     "marketplaces.list",
-    "notes.list",
     "policies.known_gaps",
     "policies.list",
     "repos.list",
     "sessions.attach_command",
     "sessions.brief",
-    "sessions.diff",
     "sessions.get",
     "sessions.list",
     "sessions.plan",
@@ -2407,9 +2433,6 @@ const AGENTS_MAY_READ: &[&str] = &[
     "system.ping",
     "tool_files.list",
     "tool_files.read",
-    "updates.status",
-    "usage.history",
-    "usage.summary",
 ];
 
 #[tokio::test]
@@ -2441,4 +2464,132 @@ async fn an_agent_decides_and_changes_nothing_on_the_owners_socket() {
     }
     // The owner is not hindered.
     rig.ok("sessions.discard", json!({"id": id})).await;
+}
+
+/// Docker is the owner's business: an agent that asks for the machine gets the computer and the
+/// agents, but nothing about containers, on the owner's socket; its own socket does not serve it.
+#[tokio::test]
+async fn an_agent_gets_the_machine_without_docker() {
+    let d = common::docker_fake::FakeDocker::start();
+    common::one_container(&d);
+    let docker = common::docker_config(&d, Duration::from_secs(30), Duration::from_secs(30));
+    let mut rig = rig_with(|c| {
+        c.machine_interval = Some(Duration::from_millis(300));
+        c.docker = docker;
+    })
+    .await;
+    let s = rig.scratch(json!({})).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    // the owner sees the container
+    let mut owner = Value::Null;
+    for n in 0..60u64 {
+        owner = rig
+            .client
+            .call(1 + n, "machine.status", json!({"period": "hour"}))
+            .await["result"]
+            .clone();
+        if owner["docker"]["state"] == "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(owner["docker"]["containers"][0]["name"], "web", "{owner}");
+
+    let main = rig.cfg.socket_path.display().to_string();
+    let own = yard.launch().env["SWITCHYARD_SOCKET"].clone();
+    let calls = [
+        (main.clone(), "machine.status", json!({"period": "hour"})),
+        (main, "machine.status", json!({"period": "day"})),
+        (own, "machine.status", json!({"period": "hour"})),
+    ];
+    let answers = calls_from_the_cli(&s, "", &calls).await;
+    for r in &answers[..2] {
+        assert!(r["result"]["cores"].is_number(), "{r}");
+        let result = r["result"].as_object().unwrap();
+        assert!(!result.contains_key("docker"), "{r}");
+        assert!(!r.to_string().contains("web"), "{r}");
+    }
+    assert_eq!(error(&answers[2]).0, DENIED, "{}", answers[2]);
+}
+
+/// While Core picks the agents up again after a restart, every run it knows has to be known
+/// before the first agent socket opens: a process of another agent must not pass as the owner of
+/// a socket merely because it carries that agent's name in its environment.
+#[tokio::test]
+async fn no_agent_socket_opens_before_every_run_is_known() {
+    // The runs of these sessions are not adopted by anyone; their sockets stay open meanwhile.
+    let mut rig = rig_with(|c| c.adopt_window = Duration::from_secs(120)).await;
+    rig.stop_core().await;
+    let store = rig.store();
+    let add = |id: &str, created: &str| {
+        let session: switchyard_proto::Session = serde_json::from_value(json!({
+            "id": id, "name": id, "agent": "claude", "host": "local",
+            "workspace_kind": "scratch", "path": rig.root.join(id), "tmux_target": "",
+            "policy": "balanced", "state": "running", "created_at": created,
+            "agent_started": true, "plan_approved": true
+        }))
+        .unwrap();
+        store.upsert_session(&session).unwrap();
+    };
+    add("aaaa", "2026-03-04T10:00:00Z");
+    // Enough sessions between them that the first socket stands open for a while.
+    for n in 0..60 {
+        add(&format!("fill{n:03}"), "2026-03-04T10:00:01Z");
+    }
+    add("zzzz", "2026-03-04T10:00:02Z");
+    // The run of "zzzz" is this very test process, which every relay below is a child of;
+    // "aaaa" has a run too, so that its socket is reopened.
+    let me = std::process::id();
+    let folder = std::fs::canonicalize(&rig.cfg.data_dir).unwrap();
+    std::fs::create_dir_all(rig.cfg.data_dir.join("runs")).unwrap();
+    for (id, pid) in [("aaaa", 1), ("zzzz", me)] {
+        std::fs::write(
+            rig.cfg.data_dir.join(format!("runs/{id}.json")),
+            json!({"folder": folder, "generation": 1, "run": {
+                "run_id": id, "generation": 1, "hosted": true,
+                "process": {"pid": pid, "start": start_time(pid)}, "yard": null, "resumed": false
+            }})
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    let socket_dir = rig.cfg.agent_socket_dir.clone();
+    let probe = tokio::spawn(async move {
+        // The agent "zzzz" tries the socket of "aaaa" the moment it exists.
+        let until = std::time::Instant::now() + Duration::from_secs(120);
+        let socket = loop {
+            assert!(
+                std::time::Instant::now() < until,
+                "the socket of aaaa never opened"
+            );
+            let found = std::fs::read_dir(&socket_dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .find(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    name.starts_with("aaaa") && name.ends_with(".sock")
+                });
+            if let Some(found) = found {
+                // the file may exist a moment before anyone listens
+                if tokio::net::UnixStream::connect(found.path()).await.is_ok() {
+                    break found.path();
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        };
+        let mut forged = Client::connect_as("aaaa", &socket).await;
+        forged
+            .call(
+                1,
+                "hook.check",
+                json!({"session_id": "aaaa", "tool_name": "Read", "tool_input": {"file_path": "x"}}),
+            )
+            .await
+    });
+    rig.start_core().await;
+    let r = probe.await.unwrap();
+    assert_eq!(r["error"]["code"], DENIED, "{r}");
 }

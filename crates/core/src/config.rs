@@ -3,6 +3,19 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+pub type Sweep =
+    fn(
+        &str,
+        &std::path::Path,
+    ) -> Result<Vec<switchyard_proto::sweep::Killed>, switchyard_proto::sweep::SweepError>;
+
+pub fn sweep_session(
+    session: &str,
+    socket: &std::path::Path,
+) -> Result<Vec<switchyard_proto::sweep::Killed>, switchyard_proto::sweep::SweepError> {
+    switchyard_proto::sweep::sweep_session(session, &Default::default(), socket)
+}
+
 #[derive(Debug, Clone)]
 pub struct CoreConfig {
     /// How long after a Core start, or after a run's connection closed, `yard run` may adopt its
@@ -11,6 +24,9 @@ pub struct CoreConfig {
     /// A launch that waited longer than this for a terminal is built again when it is claimed: the
     /// repository's hooks, the policy and the credentials may have changed since.
     pub offer_fresh: Duration,
+    /// Ends what the earlier runs of a session left behind, given the session and its agent
+    /// socket. Another one only in tests: no process there outlives SIGKILL.
+    pub sweep: Sweep,
     pub home: PathBuf,
     /// Database, per-session state and request files.
     pub data_dir: PathBuf,
@@ -33,7 +49,48 @@ pub struct CoreConfig {
     pub usage_interval: Duration,
     /// How often `machine.status` samples the computer; `None` turns sampling off (tests).
     pub machine_interval: Option<Duration>,
+    pub docker: DockerConfig,
     pub updates: crate::engine::updates::UpdateConfig,
+}
+
+/// Which Docker Core looks at for `machine.status`, and how often (docs/api.md, "Containers").
+#[derive(Debug, Clone)]
+pub struct DockerConfig {
+    pub socket: DockerSocketChoice,
+    /// Between two looks while somebody has the machine screen open.
+    pub rhythm: Duration,
+    /// How long after the last `machine.status` of the owner Core keeps looking.
+    pub linger: Duration,
+    /// Between two light looks after that, while containers run (for their history).
+    pub idle_every: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DockerSocketChoice {
+    /// `DOCKER_HOST`, the Docker context, then the usual places.
+    Discover,
+    /// Only this socket (tests).
+    Only(PathBuf),
+    /// Never look (tests).
+    Off,
+}
+
+impl DockerConfig {
+    pub fn standard() -> Self {
+        Self {
+            socket: DockerSocketChoice::Discover,
+            rhythm: Duration::from_secs(10),
+            linger: Duration::from_secs(120),
+            idle_every: Duration::from_secs(60),
+        }
+    }
+
+    pub fn off() -> Self {
+        Self {
+            socket: DockerSocketChoice::Off,
+            ..Self::standard()
+        }
+    }
 }
 
 impl CoreConfig {
@@ -63,6 +120,7 @@ impl CoreConfig {
         Ok(Self {
             adopt_window: Duration::from_secs(5),
             offer_fresh: Duration::from_secs(30),
+            sweep: sweep_session,
             programs: std::sync::Arc::new(switchyard_runner::programs::ProgramFinder::from_env(
                 &home,
             )),
@@ -84,6 +142,7 @@ impl CoreConfig {
             monitor_interval: Duration::from_secs(2),
             usage_interval: Duration::from_secs(60),
             machine_interval: Some(Duration::from_secs(10)),
+            docker: DockerConfig::standard(),
             updates: crate::engine::updates::UpdateConfig::for_this_system(),
         })
     }

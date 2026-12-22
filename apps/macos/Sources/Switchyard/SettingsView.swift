@@ -217,6 +217,12 @@ private struct AgentsPane: View {
                     }
                     Toggle("Plan first for agents from tickets", isOn: draft.planFirstSourced)
                     Toggle("Plan first for blank agents", isOn: draft.planFirstBlank)
+                    // An older Core does not know the setting: the switch is not shown, and nothing is saved for it.
+                    if draft.wrappedValue.remoteControl != nil {
+                        Toggle("Remote control for new Claude Code agents", isOn: Binding(get: { draft.wrappedValue.remoteControl ?? true }, set: { draft.wrappedValue.remoteControl = $0 }))
+                        Text("Follow and steer an agent from claude.ai or the Claude app. While it is on, Anthropic also stores the conversation.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Section("Programs") {
                     ProgramRow(agent: .claude, path: draft.claudePath)
@@ -589,6 +595,7 @@ struct HostsView: View {
     var embedded = false
     @State private var showAdd = false
     @State private var removing: AgentHost?
+    @State private var choosing: AgentHost?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -616,6 +623,8 @@ struct HostsView: View {
                         Spacer()
                         Text(host.status.label).foregroundStyle(.secondary).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 260, alignment: .trailing)
                         if let v = host.daemonVersion { Badge(text: "v\(v)") }
+                        // An older Core does not send the paths and could not save them.
+                        if host.name != localHostName, host.claudePath != nil { Button("Programs…") { choosing = host } }
                         if host.name != localHostName { Button("Remove", role: .destructive) { removing = host } }
                     }
                     .accessibilityElement(children: .combine)
@@ -624,6 +633,7 @@ struct HostsView: View {
         }
         .navigationTitle(embedded ? "Settings" : "Hosts")
         .sheet(isPresented: $showAdd) { AddHostSheet() }
+        .sheet(item: $choosing) { HostProgramsSheet(host: $0) }
         .confirmation(isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), title: "Remove host \(removing?.name ?? "")?",
                       message: "Agents already running on it are not stopped. Needs Touch ID.") {
             let name = removing?.name
@@ -633,6 +643,34 @@ struct HostsView: View {
     }
 
     private func color(_ s: HostStatus) -> Color { s == .connected ? .green : s == .connecting || s == .needsUpdate ? .yellow : .red }
+}
+
+/// Which `claude` and `codex` start on another computer. Core asks that computer before it saves.
+private struct HostProgramsSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State var host: AgentHost
+    @State private var saving = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: "Programs on \(host.name)").font(.headline)
+            Form {
+                TextField(AgentKind.claude.label, text: Binding(get: { host.claudePath ?? "" }, set: { host.claudePath = $0 }), prompt: Text("Found automatically"))
+                TextField(AgentKind.codex.label, text: Binding(get: { host.codexPath ?? "" }, set: { host.codexPath = $0 }), prompt: Text("Found automatically"))
+            }.formStyle(.grouped).font(.system(.body, design: .monospaced))
+            Text("Full paths on that computer. Used from the next start of an agent.").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Label("Saving needs Touch ID.", systemImage: "touchid").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button {
+                    Task { saving = true; if await store.saveHostPrograms(host) { dismiss() }; saving = false }
+                } label: { HStack { if saving { ProgressView().controlSize(.small) }; Text("Save") } }
+                .buttonStyle(SignalButtonStyle()).disabled(saving).keyboardShortcut(.defaultAction)
+            }
+        }.padding(20).frame(width: 520)
+    }
 }
 
 private struct AddHostSheet: View {

@@ -1099,17 +1099,18 @@ async fn scratch_sessions_can_be_discarded_and_graduated() {
         .ok(
             81,
             "sessions.graduate",
-            json!({"id": b["id"], "destination": dest}),
+            // The folder the owner sees in the dialog is the folder it becomes, spelled as typed.
+            json!({"id": b["id"], "destination": dest.join("My Idea")}),
         )
         .await;
     assert!(
         graduated["graduated_to"]
             .as_str()
             .unwrap()
-            .ends_with("projects/idea-one"),
+            .ends_with("projects/My Idea"),
         "{graduated}"
     );
-    assert!(dest.join("idea-one/code.txt").exists());
+    assert!(dest.join("My Idea/code.txt").exists());
     assert!(!Path::new(b["path"].as_str().unwrap()).exists());
     assert_eq!(
         rig.err(82, "sessions.discard", json!({"id": b["id"]}))
@@ -1622,6 +1623,14 @@ async fn each_agent_gets_its_own_socket_that_serves_only_its_own_hooks_and_crede
             json!({"id": "x", "decision": "once", "answered_from": "app"}),
         ),
         ("sessions.list", Value::Null),
+        (
+            "sessions.create",
+            json!({"workspace": {"kind": "scratch"}, "remote_control": true}),
+        ),
+        (
+            "settings.save",
+            json!({"settings": {"remote_control": false}}),
+        ),
         ("sessions.remove", json!({"ids": [ida]})),
         ("events.subscribe", Value::Null),
         ("workspace.suggest", json!({"text": "fix the web form"})),
@@ -1852,6 +1861,90 @@ async fn a_transcript_path_that_is_not_a_regular_file_in_the_cli_directory_is_ig
         let plan = rig.ok(20 + n, "sessions.plan", json!({"id": id})).await;
         assert!(plan["markdown"].is_null(), "{path}: {plan}");
     }
+}
+
+fn started_with_remote_control(s: &Value) -> bool {
+    Rig::file(s, "argv.log")
+        .lines()
+        .any(|a| a.starts_with("--remote-control="))
+}
+
+#[tokio::test]
+async fn claude_starts_with_remote_control_by_default_and_keeps_it_when_resumed() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    assert_eq!(s["remote_control"], true, "{s}");
+    rig.agent_ready(&s).await;
+    assert!(
+        started_with_remote_control(&s),
+        "{}",
+        Rig::file(&s, "argv.log")
+    );
+
+    let off = rig.scratch(json!({"remote_control": false})).await;
+    assert_ne!(off["remote_control"], true, "{off}");
+    rig.agent_ready(&off).await;
+    assert!(!started_with_remote_control(&off));
+
+    let codex = rig
+        .scratch(json!({"agent": "codex", "remote_control": true}))
+        .await;
+    assert_ne!(codex["remote_control"], true, "{codex}");
+    rig.agent_ready(&codex).await;
+    assert!(!Rig::file(&codex, "argv.log").contains("remote-control"));
+
+    // The terminal is lost and the agent comes back: still on.
+    rig.lose_agent(&s).await;
+    rig.agent_resumed(&s).await;
+    assert!(
+        started_with_remote_control(&s),
+        "{}",
+        Rig::file(&s, "argv.log")
+    );
+    assert!(Rig::file(&s, "argv.log").contains("--resume"));
+}
+
+#[tokio::test]
+async fn the_setting_decides_when_the_request_says_nothing() {
+    let mut rig = rig().await;
+    let token = rig.unlock().await;
+    let mut settings = rig.ok(3, "settings.get", Value::Null).await;
+    assert_eq!(settings["remote_control"], true);
+    settings["remote_control"] = json!(false);
+    rig.ok(
+        4,
+        "settings.save",
+        json!({"settings": settings, "admin_token": token}),
+    )
+    .await;
+    let s = rig.scratch(json!({})).await;
+    assert_ne!(s["remote_control"], true, "{s}");
+    rig.agent_ready(&s).await;
+    assert!(!started_with_remote_control(&s));
+    let on = rig.scratch(json!({"remote_control": true})).await;
+    assert_eq!(on["remote_control"], true, "{on}");
+    rig.agent_ready(&on).await;
+    assert!(started_with_remote_control(&on));
+}
+
+#[tokio::test]
+async fn a_claude_that_does_not_know_the_flag_still_starts_and_the_owner_is_told() {
+    let mut rig = rig().await;
+    std::fs::write(
+        rig.root.join("home/.fake-claude-without-remote-control"),
+        "",
+    )
+    .unwrap();
+    let s = rig.scratch(json!({})).await;
+    rig.agent_ready(&s).await;
+    assert!(
+        !started_with_remote_control(&s),
+        "{}",
+        Rig::file(&s, "argv.log")
+    );
+    let now = rig.session(s["id"].as_str().unwrap()).await;
+    let gaps = now["known_gaps"].to_string();
+    assert!(gaps.contains("Remote Control"), "{gaps}");
 }
 
 #[tokio::test]
@@ -4242,4 +4335,33 @@ async fn codex_starts_in_a_folder_its_profile_already_trusts() {
         profile.contains(&format!("[projects.\"{}\"]", real.display())),
         "{profile}"
     );
+}
+
+#[tokio::test]
+async fn a_setting_the_client_does_not_send_keeps_its_stored_value() {
+    let mut rig = rig().await;
+    let token = rig.unlock().await;
+    let mut settings = rig.ok(3, "settings.get", Value::Null).await;
+    settings["remote_control"] = json!(false);
+    rig.ok(
+        4,
+        "settings.save",
+        json!({"settings": settings, "admin_token": token}),
+    )
+    .await;
+    // an app of an older version sends back the fields it knows, and not this one
+    let mut old = rig.ok(5, "settings.get", Value::Null).await;
+    old.as_object_mut().unwrap().remove("remote_control");
+    old["poll_interval_seconds"] = json!(60);
+    rig.ok(
+        6,
+        "settings.save",
+        json!({"settings": old, "admin_token": token}),
+    )
+    .await;
+    let now = rig.ok(7, "settings.get", Value::Null).await;
+    assert_eq!(now["poll_interval_seconds"], 60);
+    assert_eq!(now["remote_control"], false, "{now}");
+    let s = rig.scratch(json!({})).await;
+    assert_ne!(s["remote_control"], true, "{s}");
 }

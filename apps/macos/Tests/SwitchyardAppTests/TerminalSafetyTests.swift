@@ -140,6 +140,14 @@ import SwitchyardKit
         #expect(terminal.processId == nil)
     }
 
+    /// `yard run` may need up to 8 seconds to stop its agent.
+    @Test func endingWaitsAsLongAsStoppingAnAgentMayTake() async throws {
+        let terminal = try terminal("trap 'sleep 7; echo saved > saved.txt; exit 0' HUP; echo ready; while :; do sleep 0.1; done")
+        #expect(try await shows("ready", terminal))
+        await terminal.end()
+        #expect(FileManager.default.fileExists(atPath: dir + "/saved.txt"))
+    }
+
     @Test func aProgramThatIgnoresTheSignalIsEndedWithItsChildren() async throws {
         let terminal = try terminal("trap '' HUP TERM; sleep 60 & echo ready; while :; do sleep 0.1; done")
         #expect(try await shows("ready", terminal))
