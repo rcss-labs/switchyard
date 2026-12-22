@@ -9,10 +9,13 @@ use crate::programs::ProgramFinder;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use switchyard_proto::{AgentKind, CliCheck};
 
-const MAX_OUTPUT: u64 = 64 * 1024;
+const MAX_OUTPUT: usize = 64 * 1024;
+/// For reading the rest of the output once the program has ended.
+const AFTER_EXIT: Duration = Duration::from_millis(500);
 
 struct Finished {
     status: std::process::ExitStatus,
@@ -39,10 +42,20 @@ fn run_limited_in(
         .spawn()
         .ok()?;
     let mut out = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = String::new();
-        let _ = (&mut out).take(MAX_OUTPUT).read_to_string(&mut buf);
-        buf
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let (done, all_read) = std::sync::mpsc::channel::<()>();
+    let read = output.clone();
+    std::thread::spawn(move || {
+        let mut part = [0; 8192];
+        while let Ok(n @ 1..) = out.read(&mut part) {
+            let mut read = read.lock().unwrap();
+            let room = MAX_OUTPUT - read.len();
+            read.extend_from_slice(&part[..n.min(room)]);
+            if n >= room {
+                break;
+            }
+        }
+        drop(done);
     });
     let started = Instant::now();
     let status = loop {
@@ -58,10 +71,11 @@ fn run_limited_in(
             }
         }
     };
-    Some(Finished {
-        status,
-        stdout: reader.join().unwrap_or_default(),
-    })
+    // What it printed is in the pipe by now. The pipe itself stays open for as long as something
+    // it left in the background holds it, and that is not waited for.
+    let _ = all_read.recv_timeout(AFTER_EXIT);
+    let stdout = String::from_utf8_lossy(&output.lock().unwrap()).into_owned();
+    Some(Finished { status, stdout })
 }
 
 /// The first word that starts with a digit: `2.1.355 (Claude Code)` and `codex-cli 0.163.0`.
@@ -195,6 +209,19 @@ mod tests {
 
     fn finder(dir: &Path) -> ProgramFinder {
         ProgramFinder::new(dir, None, format!("{}:/usr/bin:/bin", dir.display()).into())
+    }
+
+    #[test]
+    fn a_program_that_leaves_something_running_is_not_waited_for() {
+        let d = tempfile::tempdir().unwrap();
+        let claude = d.path().join("claude");
+        let script = "#!/bin/sh\n(sleep 20 &)\necho '  --remote-control [name]'\n";
+        std::fs::write(&claude, script).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = Instant::now();
+        let out = run_limited(&claude, &[], "/usr/bin:/bin", Duration::from_secs(10)).unwrap();
+        assert!(out.stdout.contains("--remote-control"), "{}", out.stdout);
+        assert!(started.elapsed() < Duration::from_secs(8));
     }
 
     #[test]
