@@ -31,7 +31,7 @@ for i in range(n):
         cmd = [YARD, "hook", "permission", "--agent", "claude", "--session", sid, "--wait-seconds", "3000"]
     else:
         cmd = [YARD, "hook", "check", "--agent", "codex", "--session", sid, "--wait-seconds", "3000"]
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, text=True)
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=open(f"/tmp/many-{i}.out", "w"), stderr=subprocess.STDOUT, env=env, text=True)
     p.stdin.write(json.dumps(payload)); p.stdin.close()
     pids.append(p.pid)
 print(" ".join(map(str, pids)))
