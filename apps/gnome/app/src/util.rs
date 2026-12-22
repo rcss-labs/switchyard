@@ -61,7 +61,7 @@ pub fn clamped(child: &impl IsA<gtk::Widget>, max: i32) -> adw::Clamp {
 }
 
 pub fn open_uri(uri: &str) {
-    if uri.starts_with("https://") || uri.starts_with("http://") {
+    if app_core::viewmodel::has_web_scheme(uri) {
         let _ = gtk::gio::AppInfo::launch_default_for_uri(uri, gtk::gio::AppLaunchContext::NONE);
     }
 }
@@ -325,4 +325,163 @@ impl Default for KnownGapsNote {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// How this computer opens a folder: Visual Studio Code when it is installed, else the file manager.
+pub enum FolderOpener {
+    /// A desktop entry of VS Code, started with the folder as its file.
+    Desktop(gtk::gio::DesktopAppInfo),
+    /// `code` on PATH, started with an argument list.
+    Command(std::path::PathBuf),
+    FileManager,
+}
+
+const VS_CODE_DESKTOP_IDS: [&str; 3] = [
+    "code.desktop",
+    "code_code.desktop",
+    "com.visualstudio.code.desktop",
+];
+
+impl FolderOpener {
+    pub fn detect() -> FolderOpener {
+        if let Some(info) = VS_CODE_DESKTOP_IDS
+            .iter()
+            .find_map(|id| gtk::gio::DesktopAppInfo::new(id))
+        {
+            return FolderOpener::Desktop(info);
+        }
+        match glib::find_program_in_path("code") {
+            Some(path) => FolderOpener::Command(path),
+            None => FolderOpener::FileManager,
+        }
+    }
+
+    pub fn tool(&self) -> app_core::viewmodel::FolderTool {
+        match self {
+            FolderOpener::FileManager => app_core::viewmodel::FolderTool::FileManager,
+            _ => app_core::viewmodel::FolderTool::VsCode,
+        }
+    }
+
+    pub fn open(&self, folder: &std::path::Path, window: Option<&gtk::Window>) {
+        let file = gtk::gio::File::for_path(folder);
+        match self {
+            FolderOpener::Desktop(info) => {
+                let _ = info.launch(&[file], gtk::gio::AppLaunchContext::NONE);
+            }
+            FolderOpener::Command(program) => {
+                let _ = std::process::Command::new(program)
+                    .arg(folder)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+            }
+            FolderOpener::FileManager => {
+                gtk::FileLauncher::new(Some(&file)).launch(
+                    window,
+                    gtk::gio::Cancellable::NONE,
+                    |_| {},
+                );
+            }
+        }
+    }
+}
+
+/// Linked toggle buttons of which exactly one is on, for a short list of choices ("7 days", "30 days").
+pub fn segmented(labels: &[&str], active: usize, on_change: impl Fn(usize) + 'static) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    row.add_css_class("linked");
+    let on_change = std::rc::Rc::new(on_change);
+    let mut first: Option<gtk::ToggleButton> = None;
+    for (index, text) in labels.iter().enumerate() {
+        let button = gtk::ToggleButton::with_label(text);
+        match &first {
+            Some(group) => button.set_group(Some(group)),
+            None => first = Some(button.clone()),
+        }
+        button.set_active(index == active);
+        let on_change = on_change.clone();
+        button.connect_toggled(move |b| {
+            if b.is_active() {
+                on_change(index);
+            }
+        });
+        row.append(&button);
+    }
+    row
+}
+
+/// A titled card: a heading with an optional widget at its right edge, then the content.
+pub fn panel(
+    title: &str,
+    trailing: Option<&gtk::Widget>,
+    content: &impl IsA<gtk::Widget>,
+) -> gtk::Box {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    card.add_css_class("card");
+    card.add_css_class("sy-panel");
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let heading = label(title);
+    heading.add_css_class("heading");
+    heading.set_hexpand(true);
+    heading.set_wrap(true);
+    head.append(&heading);
+    if let Some(trailing) = trailing {
+        head.append(trailing);
+    }
+    card.append(&head);
+    card.append(content);
+    card
+}
+
+/// Two columns side by side from `min_width` pixels of this widget's own width on, one below the other
+/// before. `side_width` is the width of the second column in the wide layout.
+pub fn two_columns(
+    main: &impl IsA<gtk::Widget>,
+    side: &impl IsA<gtk::Widget>,
+    min_width: f64,
+    side_width: i32,
+) -> adw::BreakpointBin {
+    // The side column is clamped, so it keeps its width however wide its text could grow.
+    let side_wrap = adw::Clamp::new();
+    side_wrap.set_maximum_size(100_000);
+    side_wrap.set_tightening_threshold(100_000);
+    side_wrap.set_child(Some(side));
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    main.set_hexpand(true);
+    outer.append(main);
+    outer.append(&side_wrap);
+    let bin = adw::BreakpointBin::new();
+    bin.set_width_request(280);
+    bin.set_height_request(120);
+    bin.set_child(Some(&outer));
+    let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MinWidth,
+        min_width,
+        adw::LengthUnit::Px,
+    ));
+    breakpoint.add_setter(
+        &outer,
+        "orientation",
+        Some(&gtk::Orientation::Horizontal.to_value()),
+    );
+    breakpoint.add_setter(&side_wrap, "maximum-size", Some(&side_width.to_value()));
+    breakpoint.add_setter(
+        &side_wrap,
+        "tightening-threshold",
+        Some(&side_width.to_value()),
+    );
+    breakpoint.add_setter(&side_wrap, "hexpand", Some(&false.to_value()));
+    bin.add_breakpoint(breakpoint);
+    bin
+}
+
+/// A small dot in a tool's colour, for legends.
+pub fn swatch(css: &str) -> gtk::Box {
+    let dot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    dot.add_css_class("sy-swatch");
+    dot.add_css_class(css);
+    dot.set_valign(gtk::Align::Center);
+    dot
 }

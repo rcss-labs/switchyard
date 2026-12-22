@@ -49,6 +49,13 @@ void ViewState::setSkillFilters(const QVariantMap &filters)
     for (auto it = filters.cbegin(); it != filters.cend(); ++it) m_settings.setValue("skills/" + it.key(), it.value().toString());
 }
 
+QString ViewState::theme() const
+{
+    const QString t = m_settings.value("appearance/theme", "system").toString();
+    return t == "light" || t == "dark" ? t : QStringLiteral("system");
+}
+void ViewState::setTheme(const QString &theme) { m_settings.setValue("appearance/theme", theme); }
+
 int ViewState::sidebarWidth() const { return m_settings.value("window/sidebarWidth", 0).toInt(); }
 void ViewState::setSidebarWidth(int width) { m_settings.setValue("window/sidebarWidth", width); }
 QByteArray ViewState::windowGeometry() const { return m_settings.value("window/geometry").toByteArray(); }

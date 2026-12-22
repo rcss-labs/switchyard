@@ -272,7 +272,9 @@ impl<'a> Engine<'a> {
             return;
         }
         if write {
-            if let Some(why) = paths::guardrail_location(p) {
+            if let Some(why) =
+                paths::guardrail_location_with_links(p, &self.ctx.protected_links, &self.roots[0])
+            {
                 self.tamper(&format!(
                     "{why} must not be modified by the agent: {}",
                     short(shown)

@@ -362,6 +362,22 @@ impl Tmux {
             .collect())
     }
 
+    /// `(session name, pid of the pane's first process)` for every pane on this server. Empty
+    /// when no server is running.
+    pub fn pane_pids(&self) -> Result<Vec<(String, u32)>> {
+        let out = self.run(&["list-panes", "-a", "-F", "#{session_name} #{pane_pid}"])?;
+        if !out.status.success() {
+            return Ok(Vec::new());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
+                let (name, pid) = line.rsplit_once(' ')?;
+                Some((name.to_string(), pid.trim().parse().ok()?))
+            })
+            .collect())
+    }
+
     pub fn kill(&self, name: &str) -> Result<()> {
         let target = format!("={name}");
         Self::target(name)?;
@@ -521,6 +537,29 @@ mod tests {
         fn drop(&mut self) {
             let _ = self.tmux.kill_server();
         }
+    }
+
+    #[test]
+    fn pane_pids_lists_the_first_process_of_each_session() {
+        let fx = Fixture::new("panepid");
+        assert!(fx.tmux.pane_pids().unwrap().is_empty(), "no server yet");
+        fx.tmux
+            .new_session(&fx.sh("sy-one", "echo $$ > pid.txt; sleep 30", &[]))
+            .unwrap();
+        let pids = fx.tmux.pane_pids().unwrap();
+        assert_eq!(pids.len(), 1);
+        assert_eq!(pids[0].0, "sy-one");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let shell_pid = loop {
+            if let Ok(t) = fs::read_to_string(fx.dir.path().join("pid.txt")) {
+                if let Ok(p) = t.trim().parse::<u32>() {
+                    break p;
+                }
+            }
+            assert!(Instant::now() < deadline, "script did not start");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(pids[0].1, shell_pid);
     }
 
     fn rand_suffix() -> u32 {

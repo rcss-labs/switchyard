@@ -36,6 +36,8 @@ public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
 public enum Route: Hashable, Sendable {
     case inbox
     case agent(String)
+    case usage
+    case machine
     case extensions
     case hosts
     case settings
@@ -44,6 +46,8 @@ public enum Route: Hashable, Sendable {
         switch self {
         case .inbox: return "inbox"
         case .agent(let id): return "agent:\(id)"
+        case .usage: return "usage"
+        case .machine: return "machine"
         case .extensions: return "extensions"
         case .hosts: return "hosts"
         case .settings: return "settings"
@@ -51,8 +55,14 @@ public enum Route: Hashable, Sendable {
     }
     public init(saved: String) {
         if saved.hasPrefix("agent:") { self = .agent(String(saved.dropFirst(6))) }
-        else { self = [Route.extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
+        else { self = [Route.usage, .machine, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
     }
+}
+
+/// The two lists on the Skills & Plugins screen.
+public enum ToolsSection: String, CaseIterable, Identifiable, Sendable {
+    case skills = "Skills & Plugins", files = "Global files"
+    public var id: String { rawValue }
 }
 
 public enum AgentTab: String, CaseIterable, Identifiable, Sendable {
@@ -73,9 +83,10 @@ public struct Toast: Identifiable, Equatable, Sendable {
 public final class AppStore {
     public private(set) var connection: ConnectionState = .connecting
     public private(set) var hasLoaded = false
-    public private(set) var sessions: [Session] = []
+    private var extensionsLoad: Task<Void, Never>?
+    public private(set) var sessions: [Session] = [] { didSet { refreshMachineNames() } }
     public private(set) var approvals: [Approval] = []
-    public private(set) var inbox: [SourceItem] = []
+    public private(set) var inbox: [SourceItem] = [] { didSet { refreshMachineNames() } }
     public private(set) var hosts: [AgentHost] = []
     public private(set) var policies: [PolicyProfile] = []
     public private(set) var credentials: [CredentialBinding] = []
@@ -138,6 +149,13 @@ public final class AppStore {
     public var inboxUnseenOnly = false { didSet { persist() } }
     public var extensionFilter = ExtensionFilter() { didSet { persist() } }
     public var sidebarWidth: Double? { didSet { persist() } }
+    /// Which list the Skills & Plugins screen shows.
+    public var toolsSection = ToolsSection.skills { didSet { persist() } }
+    public let usage: UsageModel
+    public let machine: MachineModel
+    public let toolFiles: ToolFilesModel
+    /// What the last skills and plugins call could not read, in plain words.
+    public private(set) var extensionWarnings: [String] = []
     /// Selected row on the Skills & Plugins screen.
     public var showSkillsSelection: String?
     /// Skills & Plugins sheets, held here so they can be driven and checked without clicking.
@@ -169,9 +187,15 @@ public final class AppStore {
         self.relaunchRecord = relaunchRecord
         self.restartGrace = restartGrace
         self.client = client
+        self.usage = UsageModel(client: client)
+        self.machine = MachineModel(client: client)
+        self.toolFiles = ToolFilesModel(client: client)
         self.authenticator = authenticator
         self.notifier = notifier
         self.viewStateStore = viewState
+        usage.changed = { [unowned self] in persist() }
+        machine.changed = { [unowned self] in persist() }
+        toolFiles.runAdmin = { [unowned self] reason, operation in try await withAdmin(reason: reason, operation) }
         if let saved = viewState?.load() { apply(saved) }
     }
 
@@ -189,6 +213,12 @@ public final class AppStore {
         f.text = s.extensionText
         extensionFilter = f
         sidebarWidth = s.sidebarWidth
+        usage.days = s.usageDays ?? usage.days
+        usage.metric = s.usageMetric.flatMap(UsageMetric.init(rawValue:)) ?? usage.metric
+        usage.grouping = s.usageGrouping.flatMap(UsageGrouping.init(rawValue:)) ?? usage.grouping
+        if let column = s.usageSortColumn.flatMap(UsageColumn.init(rawValue:)) { usage.sort = UsageSort(column: column, ascending: s.usageSortAscending ?? false) }
+        machine.period = s.machinePeriod.flatMap(MachinePeriod.init(rawValue:)) ?? machine.period
+        toolsSection = s.toolsSection.flatMap(ToolsSection.init(rawValue:)) ?? toolsSection
         restoring = false
         if case .agent = route { routeNeedsCheck = true }
     }
@@ -206,6 +236,13 @@ public final class AppStore {
         s.extensionScope = extensionFilter.scope?.rawValue
         s.extensionText = extensionFilter.text
         s.sidebarWidth = sidebarWidth
+        s.usageDays = usage.days
+        s.usageMetric = usage.metric.rawValue
+        s.usageGrouping = usage.grouping.rawValue
+        s.usageSortColumn = usage.sort.column.rawValue
+        s.usageSortAscending = usage.sort.ascending
+        s.machinePeriod = machine.period.rawValue
+        s.toolsSection = toolsSection.rawValue
         store.save(s)
     }
 
@@ -216,6 +253,11 @@ public final class AppStore {
         if case .agent(let id) = route, session(id) == nil {
             route = sessions.first { $0.state == .waitingOnMe }.map { .agent($0.id) } ?? .inbox
         }
+    }
+
+    /// The Machine screen names a session as the sidebar does.
+    public func refreshMachineNames() {
+        machine.updateSessions(Dictionary(sessions.map { ($0.id, MachineSessionInfo(name: title(for: $0), state: $0.state)) }, uniquingKeysWith: { a, _ in a }))
     }
 
     public var socketPath: String { client.socketPath }
@@ -307,10 +349,12 @@ public final class AppStore {
         if let rv { repos = rv }
         if let stv { settings = stv }
         await reloadConnectors()
-        await reloadExtensions()
         await reloadUpdates()
         hasLoaded = true
         reconcileRoute()
+        // On its own: Core starts the claude and codex programs for these lists, which can take long.
+        extensionsLoad?.cancel()
+        extensionsLoad = Task { [weak self] in await self?.reloadExtensions() }
         await refreshUsage()
     }
 
@@ -319,8 +363,9 @@ public final class AppStore {
             extensions = try await client.listExtensions()
             marketplaces = try await client.listMarketplaces()
             extensionsSupported = true
+            extensionWarnings = (try? await client.extensionWarnings()) ?? []
         } catch let e as CoreError where e.isMethodNotFound {
-            extensions = []; marketplaces = []
+            extensions = []; marketplaces = []; extensionWarnings = []
             extensionsSupported = false
         } catch {}
     }

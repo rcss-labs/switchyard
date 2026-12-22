@@ -9,6 +9,8 @@ sy_test(tst_wire switchyard_client)
 sy_test(tst_client switchyard_client switchyard_testing)
 sy_test(tst_models switchyard_client)
 sy_test(tst_markdown switchyard_client)
+sy_test(tst_links switchyard_client)
+sy_test(tst_insight switchyard_client)
 sy_test(tst_terminal switchyard_kde)
 sy_test(tst_controller switchyard_kde switchyard_testing)
 

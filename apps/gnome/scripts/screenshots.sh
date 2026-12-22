@@ -3,6 +3,8 @@
 # Runs inside the toolchain image after `cargo build`:
 #   cargo build --workspace --features switchyard-app-core/testing   (the fake Core is behind a feature)
 #   scripts/dev-run.sh ./scripts/screenshots.sh OUTDIR
+# SIZE=WIDTHxHEIGHT sets the screen and window (default 1440x900), SCALE=2 doubles the pixels (HiDPI),
+# ONLY=regex limits the run to some screens, SCHEMES="dark" to one scheme.
 set -euo pipefail
 
 usage() { echo "usage: $0 OUTDIR   (inside the build image; binaries from \$CARGO_TARGET_DIR/debug)"; }
@@ -22,11 +24,13 @@ export XDG_DATA_DIRS="$work/share:/usr/share"
 export XDG_RUNTIME_DIR="$work/run"
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
+export GDK_SCALE="${SCALE:-1}"
 export GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1
 export HOME="$work/home"
 mkdir -p "$HOME"
 
-Xvfb :77 -screen 0 1440x900x24 -nolisten tcp &
+size="${SIZE:-1440x900}"
+Xvfb :77 -screen 0 "${size}x24" -nolisten tcp &
 export DISPLAY=:77
 sleep 1
 
@@ -35,6 +39,11 @@ shot() { # name scheme screen [core flags...]
     # ONLY=regex limits a run to some screens while iterating.
     if [[ -n ${ONLY:-} && ! $name =~ $ONLY ]]; then return 0; fi
     shift 3
+    # Every shot starts from the same remembered state, with the window as large as the screen.
+    # With SCALE=2 the window is half the size in layout pixels, which is what fills the screen.
+    mkdir -p "$HOME/.local/state/switchyard"
+    printf '{"window_width":%d,"window_height":%d}' "$(( ${size%x*} / ${SCALE:-1} ))" "$(( ${size#*x} / ${SCALE:-1} ))" \
+        >"$HOME/.local/state/switchyard/gnome-view.json"
     export SWITCHYARD_SOCKET="$work/core-$name-$scheme.sock"
     local core_pid=""
     if [[ ${NO_CORE:-} != 1 ]]; then
@@ -74,6 +83,19 @@ for scheme in ${SCHEMES:-light dark}; do
     shot extensions-install "$scheme" install
     shot extensions-old-core "$scheme" extensions --no-extensions
     shot inbox "$scheme" inbox
+    shot usage "$scheme" usage
+    shot usage-deleted-agents "$scheme" usage --deleted-agents
+    shot usage-empty "$scheme" usage --empty
+    shot usage-old-core "$scheme" usage --no-insight
+    shot machine "$scheme" machine
+    # The newest poll fails after the first answer: the old figures stay under a banner (waits for the next poll).
+    WAIT=65 shot usage-stale "$scheme" usage --fail-after-first usage.history
+    WAIT=14 shot machine-stale "$scheme" machine --fail-after-first machine.status
+    shot machine-empty "$scheme" machine --empty
+    shot machine-old-core "$scheme" machine --no-insight
+    shot files "$scheme" files
+    shot files-old-core "$scheme" files --no-insight
+    shot extensions-warnings "$scheme" extensions --warnings
     shot inbox-empty "$scheme" inbox --empty
     shot extensions-empty "$scheme" extensions --empty
     for page in general sources agents policies credentials hosts finish obsidian; do

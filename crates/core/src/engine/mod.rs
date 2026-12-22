@@ -9,12 +9,15 @@ pub(crate) mod extradirs;
 mod gitrec;
 mod hooks;
 mod inbox;
+mod machine;
 mod monitor;
 mod nethosts;
 mod programs;
 mod sessions;
+mod tool_files;
 pub mod updates;
 mod usage;
+mod usage_history;
 
 use crate::api::{Api, Scope};
 use crate::bus::EventBus;
@@ -125,7 +128,10 @@ pub struct Engine {
     /// Serialises read-modify-write of session rows.
     pub(crate) session_lock: Mutex<()>,
     pub(crate) stop: watch::Sender<bool>,
+    /// The calendar the usage days are cut in, and what each session's logs looked like at the last read.
+    pub(crate) usage_ingest: usage::IngestState,
     pub(crate) updates: updates::UpdateState,
+    machine: machine::MachineState,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     me: std::sync::Weak<Engine>,
 }
@@ -142,8 +148,10 @@ impl Engine {
             Arc::new(switchyard_extensions::SystemRunner),
             cfg.home.clone(),
         ));
+        let machine = machine::MachineState::new(cfg.machine_interval);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
+            machine,
             cfg,
             store,
             bus,
@@ -168,6 +176,7 @@ impl Engine {
             screen_text: Mutex::new(HashMap::new()),
             session_lock: Mutex::new(()),
             stop: watch::channel(false).0,
+            usage_ingest: usage::IngestState::default(),
             updates: Default::default(),
             tasks: Mutex::new(Vec::new()),
         })
@@ -245,6 +254,7 @@ impl Engine {
         let mut tasks = self.tasks.lock().unwrap();
         tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
         tasks.push(tokio::spawn(usage::usage_loop(self.clone())));
+        tasks.push(tokio::spawn(machine::machine_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         Ok(())
@@ -440,9 +450,15 @@ impl Api for Engine {
             }
             Call::NotesExport(p) => self.notes_export(&p.session_id),
             Call::UsageSummary(p) => self.usage_summary(p.day.as_deref()),
+            Call::UsageHistory(p) => self.usage_history(p.days).await,
+            Call::MachineStatus(p) => self.machine_status(p.period).await,
+            Call::ToolFilesList => self.tool_files_list().await,
+            Call::ToolFilesRead(p) => self.tool_files_read(p.id).await,
+            Call::ToolFilesSave(p) => self.tool_files_save(p).await,
             Call::ConnectorsList => self.connectors_list().await,
             Call::ConnectorsSetToken(p) => self.connectors_set_token(p).await,
             Call::ExtensionsList(p) => self.extensions_list(p).await,
+            Call::ExtensionsWarnings => self.extensions_warnings().await,
             Call::ExtensionsGet(p) => self.extensions_call(move |x| x.get(&p.id)).await,
             Call::ExtensionsSetEnabled(p) => {
                 self.extensions_change(move |x| x.set_enabled(&p.id, p.enabled))

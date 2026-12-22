@@ -13,9 +13,16 @@ Item {
     readonly property bool agentSelected: app.selectedAgentId !== ""
     readonly property bool connected: app.connectionState === "connected"
 
-    function openSettings(name) { if (name) app.settingsSection = name; app.selectAgent(""); app.section = "settings" }
-    function openInbox() { app.selectAgent(""); app.section = "inbox" }
-    function openSkills() { app.selectAgent(""); app.section = "skills" }
+    // Leaving the global files with unsaved edits asks first; every other move goes straight through.
+    function leave(step) {
+        if (view.section === "skills" && !view.agentSelected && skills.tab === "files") unsaved.run(step); else step()
+    }
+    function openSettings(name) { leave(function() { if (name) app.settingsSection = name; app.selectAgent(""); app.section = "settings" }) }
+    function openInbox() { leave(function() { app.selectAgent(""); app.section = "inbox" }) }
+    function openSkills() { leave(function() { app.selectAgent(""); app.section = "skills" }) }
+    function openUsage() { leave(function() { app.selectAgent(""); app.section = "usage" }) }
+    function openMachine() { leave(function() { app.selectAgent(""); app.section = "machine" }) }
+    function openAgentPage(id) { leave(function() { app.selectAgent(id) }) }
     function closeSheets() { agentSheet.close(); skills.closeDialogs() }
     function newAgent(item) { agentSheet.sourceItem = item || null; agentSheet.open() }
 
@@ -34,11 +41,15 @@ Item {
 
         Sidebar {
             id: sidebar
-            Layout.preferredWidth: app.sidebarWidth > 0 ? app.sidebarWidth : Kirigami.Units.gridUnit * 16
+            // The terminal needs most of the window: on a small window the sidebar gives way.
+            Layout.preferredWidth: Math.min(app.sidebarWidth > 0 ? app.sidebarWidth : Kirigami.Units.gridUnit * 16, Math.max(Kirigami.Units.gridUnit * 12, view.width * 0.27))
             Layout.fillHeight: true
             section: view.section
             onInboxRequested: view.openInbox()
             onSkillsRequested: view.openSkills()
+            onUsageRequested: view.openUsage()
+            onMachineRequested: view.openMachine()
+            onAgentRequested: (id) => view.openAgentPage(id)
             onSettingsRequested: (name) => view.openSettings(name)
             onNewAgentRequested: view.newAgent(null)
         }
@@ -75,9 +86,18 @@ Item {
                 onSendToAgent: (item) => view.newAgent(item)
                 onOpenSettings: (name) => view.openSettings(name)
             }
+            UsagePage {
+                anchors.fill: parent
+                visible: view.connected && !view.agentSelected && view.section === "usage"
+            }
+            MachinePage {
+                anchors.fill: parent
+                visible: view.connected && !view.agentSelected && view.section === "machine"
+            }
             SkillsPage {
                 id: skills
                 anchors.fill: parent
+                guard: unsaved
                 visible: view.connected && !view.agentSelected && view.section === "skills"
             }
             SettingsPage {
@@ -101,6 +121,7 @@ Item {
         onCreated: (id) => app.section = "inbox"
     }
     LinkTicketDialog { id: linkDialog; agent: app.selectedAgent }
+    UnsavedGuard { id: unsaved }
 
     // Opening an agent from a notification or the tray lands on its tab.
     Connections {

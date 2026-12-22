@@ -45,12 +45,13 @@ Item {
             Layout.fillWidth: true
             visible: terminals.unavailableReason !== "" || terminals.error !== ""
             icon.name: "dialog-error"
-            text: terminals.unavailableReason !== "" ? "Terminal not available" : "Could not attach to the agent"
-            explanation: terminals.unavailableReason !== "" ? terminals.unavailableReason : terminals.error
+            text: app.plainText(terminals.unavailableReason !== "" ? "Terminal not available" : "Could not attach to the agent")
+            explanation: app.plainText(terminals.unavailableReason !== "" ? terminals.unavailableReason : terminals.error)
             helpfulAction: terminals.unavailableReason === "" ? retryAction : null
             Kirigami.Action { id: retryAction; text: "Try again"; icon.name: "view-refresh"; onTriggered: terminals.retry() }
         }
         QQC2.Label {
+            textFormat: Text.PlainText
             Layout.alignment: Qt.AlignHCenter
             visible: terminals.error === "" && terminals.unavailableReason === ""
             color: "white"

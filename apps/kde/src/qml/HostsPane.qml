@@ -29,10 +29,10 @@ SettingsPane {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 0
-                    QQC2.Label { text: name; font.bold: true }
-                    QQC2.Label { text: (name === "local" ? "This machine" : sshTarget) + (daemonVersion !== "" ? ", Core " + daemonVersion : ""); opacity: 0.75; elide: Text.ElideRight; Layout.fillWidth: true }
+                    QQC2.Label { textFormat: Text.PlainText; text: name; font.bold: true }
+                    QQC2.Label { textFormat: Text.PlainText; text: (name === "local" ? "This machine" : sshTarget) + (daemonVersion !== "" ? ", Core " + daemonVersion : ""); opacity: 0.75; elide: Text.ElideRight; Layout.fillWidth: true }
                 }
-                QQC2.Label { text: status === "connected" ? "Connected" : status === "connecting" ? "Connecting" : "Disconnected" }
+                QQC2.Label { textFormat: Text.PlainText; text: status === "connected" ? "Connected" : status === "connecting" ? "Connecting" : "Disconnected" }
                 QQC2.Button { visible: name !== "local"; text: "Remove..."; icon.name: "edit-delete"; onClicked: { pane.removeName = name; confirm.open() } }
             }
         }
@@ -42,7 +42,7 @@ SettingsPane {
         Layout.fillWidth: true
         visible: app.loadErrors.hosts !== undefined
         type: Kirigami.MessageType.Error
-        text: "Could not load hosts: " + app.loadErrors.hosts
+        text: app.plainText("Could not load hosts: " + app.loadErrors.hosts)
         actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshAll() }
     }
     Kirigami.Heading { level: 4; text: "Add a host" }
@@ -60,7 +60,7 @@ SettingsPane {
             })
         }
     }
-    QQC2.Label { text: pane.message; color: pane.failed ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.positiveTextColor; wrapMode: Text.Wrap; Layout.fillWidth: true }
+    QQC2.Label { textFormat: Text.PlainText; text: pane.message; color: pane.failed ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.positiveTextColor; wrapMode: Text.Wrap; Layout.fillWidth: true }
 
     SyDialog {
         id: confirm
@@ -69,8 +69,8 @@ SettingsPane {
         onOpened: error = ""
         ColumnLayout {
             spacing: Kirigami.Units.largeSpacing
-            QQC2.Label { text: "Remove the host \"" + pane.removeName + "\"? Nothing is stored on the remote machine, but its agents disappear from the list."; wrapMode: Text.Wrap; Layout.fillWidth: true }
-            Kirigami.InlineMessage { Layout.fillWidth: true; visible: confirm.error !== ""; type: Kirigami.MessageType.Error; text: confirm.error }
+            QQC2.Label { textFormat: Text.PlainText; text: "Remove the host \"" + pane.removeName + "\"? Nothing is stored on the remote machine, but its agents disappear from the list."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Kirigami.InlineMessage { Layout.fillWidth: true; visible: confirm.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(confirm.error) }
             DialogButtons {
                 acceptText: "Remove"
                 destructive: true

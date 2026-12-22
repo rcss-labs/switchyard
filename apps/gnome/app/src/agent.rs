@@ -61,6 +61,10 @@ type OverrideRows = Rc<RefCell<Vec<(Capability, RuleMode, Vec<RuleMode>, adw::Co
 pub struct AgentView {
     pub root: gtk::Box,
     pub header: gtk::Box,
+    /// Host and policy: on the Info tab too, so a narrow window may hide them here.
+    pub detail_chips: gtk::Box,
+    /// The ticket or agent number, which the tab row repeats. The window hides it when it is narrow.
+    pub key: gtk::Label,
     pub actions: gtk::Box,
     ctx: Rc<Ctx>,
     terminals: Rc<Terminals>,
@@ -99,6 +103,8 @@ impl AgentView {
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         header.set_halign(gtk::Align::Fill);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let key = label("");
+        key.add_css_class("sy-key");
 
         let banner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         banner.add_css_class("sy-banner");
@@ -191,6 +197,8 @@ impl AgentView {
         let view = Rc::new(AgentView {
             root,
             header,
+            detail_chips: gtk::Box::new(gtk::Orientation::Horizontal, 8),
+            key,
             actions,
             ctx,
             terminals,
@@ -360,34 +368,52 @@ impl AgentView {
     // ----- header -----
 
     fn refresh_header(self: &Rc<Self>, state: &AppState, session: &Session) {
-        let sig = signature(&(session, agent_key(session, state)));
+        let folder_exists =
+            !session.path.is_empty() && std::path::Path::new(&session.path).is_dir();
+        let sig = signature(&(session, agent_key(session, state), folder_exists));
         if sig == self.header_sig.get() {
             return;
         }
         self.header_sig.set(sig);
         clear_box(&self.header);
-        let key = label(&agent_key(session, state));
-        key.add_css_class("sy-key");
-        self.header.append(&key);
+        self.key.set_label(&agent_key(session, state));
+        self.header.append(&self.key);
         let title = label(&session.name);
         title.add_css_class("sy-title");
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.set_max_width_chars(30);
         self.header.append(&title);
-        self.header
+        clear_box(&self.detail_chips);
+        self.detail_chips
             .append(&chip(agent_kind_label(session.agent), "agent"));
-        self.header.append(&chip(&session.host, ""));
-        self.header.append(&chip(&session.policy, ""));
+        self.detail_chips.append(&chip(&session.host, ""));
+        self.detail_chips.append(&chip(&session.policy, ""));
+        self.header.append(&self.detail_chips);
         let state_text = match (session.state, session.waiting_reason) {
             (SessionState::WaitingOnMe, Some(r)) => {
                 format!("Waiting on me: {}", waiting_reason_label(r))
             }
             (s, _) => state_label(s).to_string(),
         };
-        self.header
-            .append(&chip(&state_text, state_css(session.state)));
+        let state_chip = chip(&state_text, state_css(session.state));
+        state_chip.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        state_chip.set_tooltip_text(Some(&state_text));
+        self.header.append(&state_chip);
 
         clear_box(&self.actions);
+        let opener = FolderOpener::detect();
+        let folder = std::path::PathBuf::from(&session.path);
+        let button = folder_button(session, folder_exists, opener.tool());
+        let open_folder = gtk::Button::with_label(button.label);
+        open_folder.set_sensitive(button.enabled);
+        open_folder.set_tooltip_text(Some(button.reason.as_deref().unwrap_or(&session.path)));
+        let root = self.root.clone();
+        open_folder.connect_clicked(move |_| {
+            let window = root.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+            opener.open(&folder, window.as_ref());
+        });
+        open_folder.set_can_shrink(true);
+        self.actions.append(&open_folder);
         let finished = matches!(session.state, SessionState::Done);
         if session.workspace_kind == WorkspaceKind::Scratch && !finished {
             let graduate = gtk::Button::with_label("Graduate to repo...");
@@ -397,6 +423,8 @@ impl AgentView {
             discard.add_css_class("destructive-action");
             let (ctx, s, root) = (self.ctx.clone(), session.clone(), self.root.clone());
             discard.connect_clicked(move |_| dialogs::discard(&ctx, &root, &s));
+            graduate.set_can_shrink(true);
+            discard.set_can_shrink(true);
             self.actions.append(&graduate);
             self.actions.append(&discard);
         } else if !finished {
@@ -411,26 +439,29 @@ impl AgentView {
         // The branch and workspace path live on the Info tab; this row keeps room for the ticket link.
         clear_box(&self.source);
         let source = source_label(session, state);
-        match source_url(session, state) {
-            Some(url) => {
-                let link = gtk::Button::with_label(&source);
-                link.add_css_class("flat");
-                link.add_css_class("caption");
-                link.set_tooltip_text(Some(&url));
-                link.connect_clicked(move |_| open_uri(&url));
-                self.source.append(&link);
-            }
-            None => {
-                let text = dim_label(&source);
-                text.add_css_class("caption");
-                self.source.append(&text);
-                let link = gtk::Button::with_label("Link to ticket...");
-                link.add_css_class("flat");
-                link.add_css_class("caption");
-                let (ctx, s, root) = (self.ctx.clone(), session.clone(), self.root.clone());
-                link.connect_clicked(move |_| dialogs::link_ticket(&ctx, &root, &s));
-                self.source.append(&link);
-            }
+        let links = agent_links(session, state);
+        let text = dim_label(&source);
+        text.add_css_class("caption");
+        text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        text.set_tooltip_text(Some(&source));
+        self.source.append(&text);
+        for link in [&links.source, &links.pull_request].into_iter().flatten() {
+            let button = gtk::Button::with_label(&link.label);
+            button.add_css_class("flat");
+            button.add_css_class("caption");
+            button.set_tooltip_text(Some(&link.url));
+            button.set_can_shrink(true);
+            let url = link.url.clone();
+            button.connect_clicked(move |_| open_uri(&url));
+            self.source.append(&button);
+        }
+        if session.source_item_id.is_none() {
+            let link = gtk::Button::with_label("Link to ticket...");
+            link.add_css_class("flat");
+            link.add_css_class("caption");
+            let (ctx, s, root) = (self.ctx.clone(), session.clone(), self.root.clone());
+            link.connect_clicked(move |_| dialogs::link_ticket(&ctx, &root, &s));
+            self.source.append(&link);
         }
     }
 
@@ -452,6 +483,8 @@ impl AgentView {
             return;
         };
         self.banner.set_visible(true);
+        // Text above its buttons when there are many: a narrow window wraps them instead of cutting them.
+        self.banner.set_orientation(gtk::Orientation::Horizontal);
         let text = gtk::Label::new(None);
         text.set_xalign(0.0);
         text.set_hexpand(true);
@@ -478,6 +511,13 @@ impl AgentView {
                 warning,
             } => {
                 self.banner.add_css_class("approval");
+                self.banner.set_orientation(gtk::Orientation::Vertical);
+                let actions = gtk::FlowBox::new();
+                actions.set_selection_mode(gtk::SelectionMode::None);
+                actions.set_homogeneous(false);
+                actions.set_column_spacing(6);
+                actions.set_row_spacing(6);
+                actions.set_max_children_per_line(6);
                 let extra = if more > 0 {
                     format!("  (+{more} more)")
                 } else {
@@ -515,12 +555,13 @@ impl AgentView {
                     }
                     let (ctx, approval_id) = (ctx.clone(), approval_id.clone());
                     b.connect_clicked(move |_| dialogs::decide(&ctx, &approval_id, decision, None));
-                    self.banner.append(&b);
+                    actions.append(&b);
                 }
                 let deny = button("Deny...");
                 let (ctx, root) = (ctx.clone(), self.root.clone());
                 deny.connect_clicked(move |_| dialogs::deny(&ctx, &root, &approval_id));
-                self.banner.append(&deny);
+                actions.append(&deny);
+                self.banner.append(&actions);
             }
             Banner::PlanReady => {
                 self.banner.add_css_class("info");
@@ -874,7 +915,7 @@ impl AgentView {
                 let page = adw::StatusPage::new();
                 page.set_icon_name(Some("dialog-warning-symbolic"));
                 page.set_title("Could not load the rules");
-                page.set_description(Some(&e.user_message()));
+                page.set_description(Some(&gtk::glib::markup_escape_text(&e.user_message())));
                 self.rules.append(&page);
                 return;
             }

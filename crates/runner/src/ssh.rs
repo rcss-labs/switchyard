@@ -191,12 +191,12 @@ mod tests {
 
     #[test]
     fn argv_always_checks_host_keys_and_ends_options_before_the_target() {
-        let argv = ssh_argv("pavel@build-box", &SshOptions::default()).unwrap();
+        let argv = ssh_argv("sam@build-box", &SshOptions::default()).unwrap();
         assert!(argv.contains(&"StrictHostKeyChecking=yes".to_string()));
         assert!(!argv.iter().any(|a| a.contains("StrictHostKeyChecking=no")));
         assert!(!argv.iter().any(|a| a.contains("UserKnownHostsFile")));
         let dashdash = argv.iter().position(|a| a == "--").unwrap();
-        assert_eq!(argv[dashdash + 1], "pavel@build-box");
+        assert_eq!(argv[dashdash + 1], "sam@build-box");
         assert_eq!(&argv[dashdash + 2..], ["switchyard-runner", "bridge"]);
         assert!(argv.contains(&"BatchMode=yes".to_string()));
     }

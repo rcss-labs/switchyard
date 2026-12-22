@@ -35,14 +35,24 @@ public:
     using Launcher = std::function<bool(const QString &exe, const QStringList &arguments)>;
     void setLauncher(Launcher launcher) { m_launcher = std::move(launcher); }
     /// Saves the view, starts the installed executable again and quits. Does not quit when the start fails.
+    /// Asks first when a global file has unsaved edits.
     void relaunch(const QString &version);
+    /// Quits the app, after asking when a global file has unsaved edits. The tray entry and the window all come here.
+    void requestQuit();
+    /// What actually ends the app. Replaced in tests.
+    void setQuitter(std::function<void()> quitter) { m_quitter = std::move(quitter); }
 
 protected:
     void closeEvent(QCloseEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void moveEvent(QMoveEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+    void changeEvent(QEvent *event) override;
 
 private:
+    void quitNow();
+    void relaunchNow(const QString &version);
     void placeTerminal();
     void updateTray();
     void showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &approvalId);
@@ -60,6 +70,7 @@ private:
     int m_shownNotifications = 0;
     bool m_quitting = false;
     Launcher m_launcher;
+    std::function<void()> m_quitter;
     QStringList m_arguments; // the command line this run started with, passed on to the new one
     QTimer m_geometryTimer;
 };

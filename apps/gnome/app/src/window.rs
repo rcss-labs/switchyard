@@ -6,15 +6,18 @@ use crate::dialogs;
 use crate::disconnected::DisconnectedView;
 use crate::extensions::ExtensionsView;
 use crate::inbox::InboxView;
+use crate::machine::MachineView;
 use crate::settings::SettingsView;
 use crate::sidebar::{Selection, Sidebar};
 use crate::terminal::Terminals;
 use crate::tray::{TrayApproval, TrayCommand, TrayHandle};
 use crate::updates::UpdateBanner;
+use crate::usage::UsageView;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::controller::{Change, Controller};
 use app_core::state::{AppState, Connection};
+use app_core::toolfiles::{QuitGate, QuitStep};
 use app_core::viewmodel::*;
 use app_core::viewstate::{self, SavedSelection, ViewState};
 use gtk::glib;
@@ -36,6 +39,8 @@ pub struct MainWindow {
     actions_slot: gtk::Box,
     inbox: Rc<InboxView>,
     extensions: Rc<ExtensionsView>,
+    usage: Rc<UsageView>,
+    machine: Rc<MachineView>,
     sidebar_page: adw::NavigationPage,
     agent: Rc<AgentView>,
     settings: Rc<SettingsView>,
@@ -49,6 +54,10 @@ pub struct MainWindow {
     /// The fallback from "restarting" to the normal disconnected page is already scheduled.
     restart_fallback_armed: Cell<bool>,
     hold: RefCell<Option<gtk::gio::ApplicationHoldGuard>>,
+    /// Every way of quitting passes it, so the question about unsaved edits is never skipped.
+    quit_gate: QuitGate,
+    /// The question about unsaved edits was already asked for the automatic restart after an update.
+    restart_asked: Cell<bool>,
 }
 
 impl MainWindow {
@@ -65,6 +74,7 @@ impl MainWindow {
             view_path,
         ));
         controller.set_relaunched_for(saved.relaunched_for.clone());
+        crate::theme::apply_choice(saved.theme());
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -109,11 +119,16 @@ impl MainWindow {
         let terminals = Terminals::new(ctx.clone());
         let inbox = InboxView::new(ctx.clone());
         let extensions = ExtensionsView::new(ctx.clone());
+        let usage = UsageView::new(ctx.clone());
+        let machine = MachineView::new(ctx.clone());
         let agent = AgentView::new(ctx.clone(), terminals);
         let settings = SettingsView::new(ctx.clone());
         let disconnected = DisconnectedView::new(controller.socket_path());
 
         let stack = gtk::Stack::new();
+        // Only the page on show sets the minimum width: another page's needs must not widen this one.
+        stack.set_hhomogeneous(false);
+        stack.set_vhomogeneous(false);
         stack.add_named(&disconnected.root, Some("disconnected"));
         stack.add_named(
             &spinner_page("Connecting to Switchyard Core"),
@@ -128,16 +143,32 @@ impl MainWindow {
         stack.add_named(&agent.root, Some("agent"));
         stack.add_named(&settings.root, Some("settings"));
         stack.add_named(&extensions.root, Some("extensions"));
+        stack.add_named(&usage.root, Some("usage"));
+        stack.add_named(&machine.root, Some("machine"));
 
         let window_title = adw::WindowTitle::new("Inbox", "");
         let title_stack = gtk::Stack::new();
+        title_stack.set_hhomogeneous(false);
         title_stack.add_named(&window_title, Some("plain"));
         title_stack.add_named(&agent.header, Some("agent"));
+        title_stack.add_named(&extensions.tabs, Some("extensions"));
         let content_header = adw::HeaderBar::new();
         content_header.set_title_widget(Some(&title_stack));
         let actions_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         actions_slot.append(&agent.actions);
         content_header.pack_end(&actions_slot);
+        // With the sidebar folded away there is no other way to start an agent: the same labelled button,
+        // which shrinks to the plus only when the window is too narrow for a word.
+        let new_agent_compact = gtk::Button::new();
+        let compact_content = adw::ButtonContent::new();
+        compact_content.set_icon_name("list-add-symbolic");
+        compact_content.set_label("New agent");
+        new_agent_compact.set_child(Some(&compact_content));
+        new_agent_compact.add_css_class("suggested-action");
+        new_agent_compact.set_action_name(Some("app.new-agent"));
+        new_agent_compact.set_tooltip_text(Some("Start an agent (Ctrl+Shift+N)"));
+        new_agent_compact.set_visible(false);
+        content_header.pack_start(&new_agent_compact);
         let content_view = adw::ToolbarView::new();
         content_view.add_top_bar(&content_header);
         content_view.set_content(Some(&stack));
@@ -162,13 +193,35 @@ impl MainWindow {
         toasts.set_child(Some(&outer));
         window.set_content(Some(&toasts));
 
-        let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            700.0,
-            adw::LengthUnit::Sp,
-        ));
-        breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
-        window.add_breakpoint(breakpoint);
+        // libadwaita applies only the last rule that matches, so the rules go from wide to narrow and each one
+        // repeats what the wider ones set.
+        for max_width in [1100.0, 1000.0, 880.0, 480.0] {
+            let rule = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+                adw::BreakpointConditionLengthType::MaxWidth,
+                max_width,
+                adw::LengthUnit::Sp,
+            ));
+            // The agent header keeps the state and drops host and policy, which are still on the Info tab.
+            rule.add_setter(&agent.detail_chips, "visible", Some(&false.to_value()));
+            if max_width <= 1000.0 {
+                // A slim side menu leaves the room to the terminal.
+                rule.add_setter(&split, "min-sidebar-width", Some(&200.0.to_value()));
+                rule.add_setter(&split, "max-sidebar-width", Some(&200.0.to_value()));
+            }
+            if max_width <= 880.0 {
+                // Beside the side menu there is no room left for an agent, or for two panes inside a page.
+                rule.add_setter(&extensions.files.root, "collapsed", Some(&true.to_value()));
+                rule.add_setter(&inbox.split, "collapsed", Some(&true.to_value()));
+                rule.add_setter(&agent.key, "visible", Some(&false.to_value()));
+                rule.add_setter(&split, "collapsed", Some(&true.to_value()));
+                rule.add_setter(&new_agent_compact, "visible", Some(&true.to_value()));
+            }
+            if max_width <= 480.0 {
+                // The plus alone.
+                rule.add_setter(&compact_content, "label", Some(&"".to_value()));
+            }
+            window.add_breakpoint(rule);
+        }
 
         let win = Rc::new(MainWindow {
             window,
@@ -183,6 +236,8 @@ impl MainWindow {
             actions_slot,
             inbox,
             extensions,
+            usage,
+            machine,
             sidebar_page,
             agent,
             settings,
@@ -194,6 +249,8 @@ impl MainWindow {
             relaunching: Cell::new(false),
             restart_fallback_armed: Cell::new(false),
             hold: RefCell::new(None),
+            quit_gate: QuitGate::default(),
+            restart_asked: Cell::new(false),
         });
 
         // Remember the window and sidebar size. Closing the window only detaches the terminals: the agents run
@@ -202,6 +259,18 @@ impl MainWindow {
         win.window.connect_close_request(move |window| {
             if let Some(win) = weak.upgrade() {
                 win.remember_window(window);
+                // Edits of a global file are asked about, not dropped with the window.
+                if win.quit_gate.request(win.extensions.files.leaving()) != QuitStep::Quit {
+                    let weak = Rc::downgrade(&win);
+                    let window = window.clone();
+                    win.extensions.files.confirm_leave(move || {
+                        if let Some(win) = weak.upgrade() {
+                            win.quit_gate.answered();
+                        }
+                        window.close();
+                    });
+                    return gtk::glib::Propagation::Stop;
+                }
             }
             gtk::glib::Propagation::Proceed
         });
@@ -267,6 +336,15 @@ impl MainWindow {
                 self.settings.show_page(page);
             }
             UiCommand::OpenExtensions => self.select(Selection::Extensions, None),
+            UiCommand::OpenGlobalFiles => {
+                self.select(Selection::Extensions, None);
+                self.extensions.show_files();
+            }
+            UiCommand::OpenUsage => self.select(Selection::Usage, None),
+            UiCommand::OpenMachine => self.select(Selection::Machine, None),
+            UiCommand::UsagePeriod(days) => self.usage.set_days(days),
+            UiCommand::UsageMetric(metric) => self.usage.set_metric(metric),
+            UiCommand::MachinePeriod(period) => self.machine.set_period(period),
             UiCommand::NewAgent => dialogs::new_agent(&self.ctx, &self.window),
             UiCommand::SendToAgent(item) => dialogs::send_to_agent(&self.ctx, &self.window, &item),
             UiCommand::FocusSearch => {
@@ -298,6 +376,8 @@ impl MainWindow {
             Selection::Inbox => SavedSelection::Inbox,
             Selection::Agent(id) => SavedSelection::Agent { id: id.clone() },
             Selection::Extensions => SavedSelection::Extensions,
+            Selection::Usage => SavedSelection::Usage,
+            Selection::Machine => SavedSelection::Machine,
             Selection::Settings(page) => SavedSelection::Settings {
                 page: page.name().to_string(),
             },
@@ -307,6 +387,22 @@ impl MainWindow {
     }
 
     pub fn select(self: &Rc<Self>, selection: Selection, tab: Option<Tab>) {
+        // Leaving Skills & Plugins with unsaved edits in a global file asks first.
+        if self.selected() == Selection::Extensions
+            && selection != Selection::Extensions
+            && self.extensions.files.has_unsaved_edits()
+        {
+            self.sidebar.set_selection(&Selection::Extensions);
+            let win = self.clone();
+            self.extensions.files.confirm_leave(move || {
+                win.go(selection, tab);
+            });
+            return;
+        }
+        self.go(selection, tab);
+    }
+
+    fn go(self: &Rc<Self>, selection: Selection, tab: Option<Tab>) {
         *self.selection.borrow_mut() = selection.clone();
         self.remember_selection(&selection);
         self.sidebar.set_selection(&selection);
@@ -325,6 +421,8 @@ impl MainWindow {
             SavedSelection::Inbox => Selection::Inbox,
             SavedSelection::Agent { id } => Selection::Agent(id),
             SavedSelection::Extensions => Selection::Extensions,
+            SavedSelection::Usage => Selection::Usage,
+            SavedSelection::Machine => Selection::Machine,
             SavedSelection::Settings { page } => {
                 Selection::Settings(SettingsPage::from_name(&page).unwrap_or(SettingsPage::General))
             }
@@ -376,6 +474,9 @@ impl MainWindow {
                     );
                 }
             }
+            Some("usage") => self.select(Selection::Usage, None),
+            Some("machine") => self.select(Selection::Machine, None),
+            Some("files") => self.handle(UiCommand::OpenGlobalFiles),
             Some("extensions") => {
                 self.select(Selection::Extensions, None);
                 // The id itself contains colons, so it is everything after "extensions:".
@@ -488,6 +589,14 @@ impl MainWindow {
                     &format!("{} installed", state.extensions.len()),
                 );
             }
+            Selection::Usage => {
+                self.usage.refresh(&state);
+                self.show_page("usage", "Usage", "");
+            }
+            Selection::Machine => {
+                self.machine.refresh(&state);
+                self.show_page("machine", "Machine", "");
+            }
             Selection::Settings(page) => {
                 self.settings.refresh(&state);
                 self.show_page("settings", "Settings", page.label());
@@ -509,6 +618,10 @@ impl MainWindow {
             self.title_stack.set_visible_child_name("agent");
             self.actions_slot.set_visible(true);
             self.content_page.set_title("Agent");
+        } else if page == "extensions" {
+            self.title_stack.set_visible_child_name("extensions");
+            self.actions_slot.set_visible(false);
+            self.content_page.set_title("Skills & Plugins");
         } else {
             self.title_stack.set_visible_child_name("plain");
             self.window_title.set_title(title);
@@ -572,7 +685,7 @@ impl MainWindow {
                 self.window.present();
             }
             TrayCommand::RestartApp => self.restart_app(None),
-            TrayCommand::Quit => self.app.quit(),
+            TrayCommand::Quit => self.quit_app(),
         }
     }
 
@@ -608,9 +721,48 @@ impl MainWindow {
         });
     }
 
+    /// Quits the app, after asking about unsaved edits of a global file. The quit action, Ctrl+Shift+Q,
+    /// the tray and the restart after an update all come through here or through the window's close.
+    pub fn quit_app(self: &Rc<Self>) {
+        self.when_quit_allowed(None, |win| win.app.quit());
+    }
+
+    /// Runs `then` at once when nothing would be lost, otherwise after the owner has answered the
+    /// question about the unsaved edits. `Keep Editing` and a save that fails run nothing.
+    fn when_quit_allowed(
+        self: &Rc<Self>,
+        on_ask: Option<&Cell<bool>>,
+        then: impl FnOnce(&Rc<Self>) + 'static,
+    ) {
+        if self.quit_gate.request(self.extensions.files.leaving()) == QuitStep::Quit {
+            then(self);
+            return;
+        }
+        if let Some(asked) = on_ask {
+            if asked.replace(true) {
+                return;
+            }
+        }
+        let win = self.clone();
+        self.window.present();
+        self.extensions.files.confirm_leave(move || {
+            win.quit_gate.answered();
+            then(&win);
+        });
+    }
+
     /// Starts the installed app again and quits this one. `version` is the Core version the app is
     /// restarting for on its own; it is remembered so the same version never restarts it twice.
     fn restart_app(self: &Rc<Self>, version: Option<String>) {
+        if self.relaunching.get() {
+            return;
+        }
+        // An automatic restart asks only once: after "Keep Editing" the owner restarts it from the banner.
+        let asked = version.is_some().then_some(&self.restart_asked);
+        self.when_quit_allowed(asked, move |win| win.restart_now(version));
+    }
+
+    fn restart_now(self: &Rc<Self>, version: Option<String>) {
         if self.relaunching.replace(true) {
             return;
         }
@@ -624,6 +776,7 @@ impl MainWindow {
         match crate::updates::start_again_after_exit() {
             Ok(()) => self.app.quit(),
             Err(message) => {
+                self.quit_gate.reset();
                 // An automatic restart that failed is not tried again on every refresh.
                 self.relaunching.set(on_its_own);
                 self.ctx

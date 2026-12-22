@@ -43,6 +43,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `policies.delete` (admin) | `{name}` | `{}` |
 | `settings.get` | none | `Settings` |
 | `settings.save` (admin) | `{settings}` | `Settings` |
+| `extensions.warnings` | none | `string[]`: what the most recent `extensions.list`, `extensions.available` or `marketplaces.list` could not read, in plain words (see "Skills and plugins") |
 | `agents.programs` | none | `AgentProgram[]`, Claude Code then Codex; this computer only (see "Finding the agent programs") |
 | `credentials.list` | none | `CredentialBinding[]` |
 | `credentials.save` (admin) | `{binding}` | `CredentialBinding` |
@@ -64,7 +65,12 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `marketplaces.remove` (admin) | `{agent, name}` | `{}` |
 | `notes.list` | `{session_id}` | `Note[]` |
 | `notes.export` | `{session_id}` | `{path}` |
-| `usage.summary` | `{day?: "YYYY-MM-DD"}` | `{total: TokenUsage, by_session: {id: TokenUsage}, unpriced_models: string[]}` |
+| `usage.summary` | `{day?: "YYYY-MM-DD"}` (a local calendar day; default today) | `{total: TokenUsage, by_session: {id: TokenUsage}, unpriced_models: string[]}` |
+| `usage.history` | `{days: 1..=366}` | `UsageHistory` (see "Usage history") |
+| `machine.status` | `{period: "hour" or "day"}` | `MachineStatus` (see "Machine") |
+| `tool_files.list` | none | `ToolFile[]` (see "Files of the AI tools") |
+| `tool_files.read` | `{id}` | `{file: ToolFile, content: string, revision: string or null}` |
+| `tool_files.save` (admin) | `{id, content, revision: string or null}` | `{file, content, revision}`; -32005 if the file changed since `revision`, -32602 if a settings file would not parse |
 | `connectors.list` | none | `{name, is_set}[]` for `jira`, `github`, `slack`, `onepassword`; never values |
 | `connectors.set_token` (admin) | `{name, token}` | `{}`; stored in the platform secret store, never echoed or logged |
 | `updates.status` | none | `UpdateStatus` |
@@ -137,11 +143,64 @@ The settings `claude_path` and `codex_path` (strings, default empty: automatic) 
 
 `agents.programs` returns for each agent `{agent, source: "setting" | "found" | "missing", path: string | null, problem: string | null}`. `path` is the full path in use. With `source: "setting"` and a `problem`, the set path no longer works. The call can take a few seconds the first time.
 
+## Usage history
+
+`usage.history {days}` covers the last `days` local calendar days, today included:
+
+```json
+{"from":"2026-11-23","to":"2026-12-22","times_since":"2026-12-22T08:00:00Z",
+ "entries":[{"day":"2026-12-22","session_id":"s1","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_write_tokens":4,"estimated_cost_usd":0.5,"unpriced_models":[]}}],
+ "sessions":[{"id":"s1","name":"Move dev Mongo","agent":"claude","repo":"infra","state":"running","created_at":"...","ended_at":null,
+              "worked_seconds":5400,"waited_seconds":600,"approvals_allowed":3,"approvals_denied":1,"pull_request":true}]}
+```
+
+- Days are local calendar days of the computer Core runs on (midnight to midnight, daylight saving respected); `usage.summary` and `usage.history` cut them the same way, and so do the times below. Days of a session whose transcript no longer exists keep the figures recorded earlier, which were cut at UTC midnight.
+- `model` is null for days recorded before Core kept the model. A log that names no model is reported as `<unknown>`. A day and session has either entries with a model or one without, never both, so entries can be summed.
+- `sessions` lists every session with an entry in the period or active in it. A session that was discarded keeps its name, agent and repository here (`state` is null only when the session row was deleted).
+- A session deleted before Core kept history (an upgrade from v0.1.0) has usage but no record of its own. It is still listed, with only what is known: `name`, `agent` and `created_at` are null (the tool is given only when a recorded model names it), as are `repo`, `state`, `ended_at`, `worked_seconds` and `waited_seconds`; `pull_request` is false. Clients show "Not available" for the null fields and place the session by its entries.
+- `worked_seconds` (preparing, planning, running) and `waited_seconds` (waiting on me) count only time inside the period. They are null when no state change was recorded for the session. `times_since` is when recording began: figures do not cover earlier time.
+- `pull_request` is true when Switchyard recorded a pull request for the session; a pull request the agent opened without Switchyard is not known and shows as false.
+- `repo` is the last path component of the repository, null for scratch folders.
+
+## Machine
+
+Core samples this computer every 10 seconds and keeps the last hour in full and the last 24 hours as one-minute averages, in memory only (a restart of Core starts over).
+
+```json
+{"cores":12,"memory_total_bytes":38654705664,"disk_free_bytes":212000000000,"interval_seconds":10,
+ "history":[{"at":"...","total":{"cpu_percent":47.0,"memory_bytes":1,"disk_bytes_per_second":2.0,"network_bytes_per_second":3.0},
+             "sessions":{"s1":{"cpu_percent":27.0,"memory_bytes":1,"disk_bytes_per_second":2.0,"network_bytes_per_second":1.0}}}],
+ "sessions":[{"session_id":"s1","processes":[{"name":"cargo","count":2,"cpu_percent":17.0,"memory_bytes":1}],"process_count":9,"folder_bytes":1900000000}],
+ "today":{"busiest_at":"...","busiest_cpu_percent":88.0,"peak_memory_bytes":1,"agents_written_bytes":1,"since":"..."}}
+```
+
+- `cpu_percent` is a share of the whole computer (0 to 100), never of one core. `disk_bytes_per_second` is reads and writes together. The newest entry of `history` is "now"; it is empty until the first sample.
+- A session's load is its tmux pane process and everything below it. Only sessions on this computer are included.
+- **A null figure means the system does not tell** (for example a process that hides its counters). Clients show "Not available" for it; they never estimate it. Per-session network traffic comes from `/usr/bin/nettop` on macOS and from the TCP counters of the session's own sockets on Linux, so on Linux it leaves out UDP (QUIC). Processes are read every 2 seconds and added up into the 10-second point, so a burst of work (cargo, rg, a test run) is counted in full for processor time and, when a reading saw it, for memory, disk and network and for the `processes` list of that point. What is still missed: disk and network traffic of processes that live shorter than about 2 seconds, and the network traffic of a process that ends before `nettop` reports it (macOS). Their processor time is not missed: it is counted through the parent that collected them. A session's `memory_bytes` in a point is the mean of those readings, so it matches the averaged `cpu_percent`. A sleep of the computer leaves a gap in `history` instead of a point.
+- `processes` are grouped by name, the heaviest first, at most 8. `folder_bytes` is measured in the background at most every 10 minutes and is null until then.
+- There is no event for new samples. Clients poll every 10 seconds, only while the screen is visible.
+
+## Files of the AI tools
+
+The owner's global Claude Code and Codex files, for viewing and editing. `ToolFile` is `{id, agent, kind: "instructions"|"agent"|"command"|"settings", name, path, exists, modified_at, size, problem}`.
+
+- The set is fixed by Core; a client sends an `id` from the list, never a path: `~/.claude/{CLAUDE.md,settings.json,agents/*.md,commands/*.md}` and `~/.codex/{AGENTS.md,config.toml}`. `CLAUDE.md`, `AGENTS.md`, `settings.json` and `config.toml` are listed even when missing (`exists: false`, `revision` null); saving creates them.
+- Ids are `claude/CLAUDE.md`, `claude/settings.json`, `codex/AGENTS.md`, `codex/config.toml`, `claude/agents/<name>.md`, `claude/commands/<name>.md` and `claude/commands/<namespace>/<name>.md` (one level, as Claude Code names `/namespace:name`). `name` is the file name for the fixed files and `<name>` or `<namespace>/<name>` (no `.md`) for the others. Only the four fixed files can be created; an unknown id is -32001. Reading or saving a file that has a `problem` is -32602 with that text.
+- A symlink is followed when its target is a regular file of the same user; `path` is then the target, and saving writes there and keeps the link. Anything else unreadable (not UTF-8, larger than 1 MiB, another owner) is listed with `problem` in the owner's words and cannot be read or saved.
+- `revision` identifies the content that was read. Saving compares it with the file on disk, so an edit made elsewhere is never overwritten. The write is atomic and keeps the file's mode. The previous content is kept in Core's data directory (`tool-files-backup`, mode 0700, the last 10 per file).
+- `settings.json` must parse as a JSON object (an array or a bare value is refused) and `config.toml` as TOML; otherwise nothing is written and the message names the line or the problem. A refused save never leaves a new empty `~/.claude` or `~/.codex`.
+- One request line may be up to 8 MiB on the owner's socket (a 1 MiB file with every character escaped); agent sockets and Runner links stay at 1 MiB.
+- These files can hold secrets: content is never logged and never put in an event. The per-agent sockets do not serve these methods.
+
 ## Skills and plugins
 
 Core uses each CLI's own plugin commands, so changes also apply outside Switchyard. Running agents pick them up after a restart. Hooks and MCP servers in a plugin run outside the agent's sandbox with the owner's access, so clients show `runs_code` before an install or enable is confirmed.
 
 `AvailablePlugin.runs_code` is the same warning before install: `null` means it can't be told (only a catalog entry exists, and a plugin can contain undeclared hooks), `[]` means the plugin's files are present locally and were checked and nothing runs code, otherwise the parts found or declared (`hooks`, `mcp_servers`, `lsp_servers`, `executables`, `apps`). Clients treat `null` as unknown, not as safe.
+
+Both CLIs are asked at the same time, for `extensions.available` and `marketplaces.list` as well. If `codex plugin list` fails or does not answer within about 5 seconds, Core reads Codex's installed plugins from its settings and plugin folders instead (name, marketplace, version if known, enabled, skills, `runs_code`), and does not ask the CLI again for ten minutes; a change through Core (install, remove, update, marketplace) makes it ask again. For `extensions.available` and `marketplaces.list` a Codex that does not answer (or is remembered as not answering) only adds a warning; Claude Code's part is returned. A skills folder that holds no `SKILL.md` but has skills up to two levels below it (such as `~/.claude/skills/synced`, managed by Claude desktop) is listed through those skills, which cannot be removed or changed here. Skills of a plugin are read from `skills/` and from the folders its manifest names in `skills`.
+
+`extensions.list` still returns only the array. `extensions.warnings` (no params, not admin) returns `string[]`: the plain-language warnings of the most recent `extensions.list`, `extensions.available` or `marketplaces.list`, empty when everything was read, for example `"Codex did not answer, so its plugins were read from its settings. Something may be out of date."` or `"Claude Code could not be asked, so its plugins are missing (...)."`. Clients show them next to the list.
 
 ## Agents keep their state
 

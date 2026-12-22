@@ -79,7 +79,8 @@ bool isAdminMethod(const QString &m)
                                      method::CredentialsSave, method::CredentialsDelete, method::HostsAdd,
                                      method::HostsRemove, method::ConnectorsSetToken,
                                      method::ExtensionsSetEnabled, method::ExtensionsInstall, method::ExtensionsUpdate,
-                                     method::ExtensionsRemove, method::MarketplacesAdd, method::MarketplacesRemove};
+                                     method::ExtensionsRemove, method::MarketplacesAdd, method::MarketplacesRemove,
+                                     method::ToolFilesSave};
     return admin.contains(m);
 }
 
@@ -91,13 +92,16 @@ TokenUsage TokenUsage::fromJson(const QJsonObject &o)
     u.cacheReadTokens = u64(o, "cache_read_tokens");
     u.cacheWriteTokens = u64(o, "cache_write_tokens");
     u.estimatedCostUsd = o.value("estimated_cost_usd").toDouble();
+    u.unpricedModels = strings(o, "unpriced_models");
     return u;
 }
 QJsonObject TokenUsage::toJson() const
 {
-    return {{"input_tokens", double(inputTokens)}, {"output_tokens", double(outputTokens)},
-            {"cache_read_tokens", double(cacheReadTokens)}, {"cache_write_tokens", double(cacheWriteTokens)},
-            {"estimated_cost_usd", estimatedCostUsd}};
+    QJsonObject o{{"input_tokens", double(inputTokens)}, {"output_tokens", double(outputTokens)},
+                  {"cache_read_tokens", double(cacheReadTokens)}, {"cache_write_tokens", double(cacheWriteTokens)},
+                  {"estimated_cost_usd", estimatedCostUsd}};
+    if (!unpricedModels.isEmpty()) o.insert("unpriced_models", toArray(unpricedModels));
+    return o;
 }
 
 std::optional<SourceItem> SourceItem::fromJson(const QJsonObject &o)
@@ -516,6 +520,199 @@ QJsonObject CreateSessionRequest::toJson() const
     if (planFirst) o.insert("plan_first", *planFirst);
     if (!overrides.isEmpty()) o.insert("overrides", overridesToJson(overrides));
     return o;
+}
+
+// ---- usage history, machine load, tool files ---------------------------------------------------------------
+
+namespace {
+std::optional<double> optDouble(const QJsonObject &o, const char *key)
+{
+    const auto v = o.value(QLatin1String(key));
+    return v.isDouble() ? std::optional<double>(v.toDouble()) : std::nullopt;
+}
+std::optional<quint64> optU64(const QJsonObject &o, const char *key)
+{
+    const auto v = o.value(QLatin1String(key));
+    return v.isDouble() ? std::optional<quint64>(quint64(v.toDouble())) : std::nullopt;
+}
+QJsonValue jsonOf(const std::optional<double> &v) { return v ? QJsonValue(*v) : QJsonValue(QJsonValue::Null); }
+QJsonValue jsonOf(const std::optional<quint64> &v) { return v ? QJsonValue(double(*v)) : QJsonValue(QJsonValue::Null); }
+QJsonValue jsonOfTime(const QDateTime &t) { return t.isValid() ? QJsonValue(formatTime(t)) : QJsonValue(QJsonValue::Null); }
+QJsonValue jsonOfText(const QString &s) { return s.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(s); }
+} // namespace
+
+UsageEntry UsageEntry::fromJson(const QJsonObject &o)
+{
+    UsageEntry e;
+    e.day = QDate::fromString(o.value("day").toString(), Qt::ISODate);
+    e.sessionId = o.value("session_id").toString();
+    e.model = o.value("model").toString();
+    e.usage = TokenUsage::fromJson(o.value("usage").toObject());
+    return e;
+}
+QJsonObject UsageEntry::toJson() const
+{
+    return {{"day", day.toString(Qt::ISODate)}, {"session_id", sessionId}, {"model", jsonOfText(model)}, {"usage", usage.toJson()}};
+}
+
+UsageSession UsageSession::fromJson(const QJsonObject &o)
+{
+    UsageSession s;
+    s.id = o.value("id").toString();
+    s.name = o.value("name").toString();
+    s.agent = fromWire<AgentKind>(o.value("agent").toString());
+    s.repo = o.value("repo").toString();
+    s.state = fromWire<SessionState>(o.value("state").toString());
+    s.createdAt = parseTime(o.value("created_at"));
+    s.endedAt = parseTime(o.value("ended_at"));
+    s.workedSeconds = optU64(o, "worked_seconds");
+    s.waitedSeconds = optU64(o, "waited_seconds");
+    s.approvalsAllowed = quint32(u64(o, "approvals_allowed"));
+    s.approvalsDenied = quint32(u64(o, "approvals_denied"));
+    s.pullRequest = flag(o, "pull_request");
+    return s;
+}
+QJsonObject UsageSession::toJson() const
+{
+    return {{"id", id}, {"name", name}, {"agent", agent ? QJsonValue(toWire(*agent)) : QJsonValue(QJsonValue::Null)}, {"repo", jsonOfText(repo)},
+            {"state", state ? QJsonValue(toWire(*state)) : QJsonValue(QJsonValue::Null)},
+            {"created_at", jsonOfTime(createdAt)}, {"ended_at", jsonOfTime(endedAt)},
+            {"worked_seconds", jsonOf(workedSeconds)}, {"waited_seconds", jsonOf(waitedSeconds)},
+            {"approvals_allowed", double(approvalsAllowed)}, {"approvals_denied", double(approvalsDenied)},
+            {"pull_request", pullRequest}};
+}
+
+UsageHistory UsageHistory::fromJson(const QJsonObject &o)
+{
+    UsageHistory h;
+    h.from = QDate::fromString(o.value("from").toString(), Qt::ISODate);
+    h.to = QDate::fromString(o.value("to").toString(), Qt::ISODate);
+    h.timesSince = parseTime(o.value("times_since"));
+    for (const auto &v : o.value("entries").toArray()) h.entries << UsageEntry::fromJson(v.toObject());
+    for (const auto &v : o.value("sessions").toArray()) h.sessions << UsageSession::fromJson(v.toObject());
+    return h;
+}
+QJsonObject UsageHistory::toJson() const
+{
+    QJsonArray e, s;
+    for (const auto &x : entries) e.append(x.toJson());
+    for (const auto &x : sessions) s.append(x.toJson());
+    return {{"from", from.toString(Qt::ISODate)}, {"to", to.toString(Qt::ISODate)}, {"times_since", jsonOfTime(timesSince)},
+            {"entries", e}, {"sessions", s}};
+}
+
+Load Load::fromJson(const QJsonObject &o)
+{
+    Load l;
+    l.cpuPercent = optDouble(o, "cpu_percent");
+    l.memoryBytes = optU64(o, "memory_bytes");
+    l.diskBytesPerSecond = optDouble(o, "disk_bytes_per_second");
+    l.networkBytesPerSecond = optDouble(o, "network_bytes_per_second");
+    return l;
+}
+QJsonObject Load::toJson() const
+{
+    return {{"cpu_percent", jsonOf(cpuPercent)}, {"memory_bytes", jsonOf(memoryBytes)},
+            {"disk_bytes_per_second", jsonOf(diskBytesPerSecond)}, {"network_bytes_per_second", jsonOf(networkBytesPerSecond)}};
+}
+
+MachinePoint MachinePoint::fromJson(const QJsonObject &o)
+{
+    MachinePoint p;
+    p.at = parseTime(o.value("at"));
+    p.total = Load::fromJson(o.value("total").toObject());
+    const auto sessions = o.value("sessions").toObject();
+    for (auto it = sessions.begin(); it != sessions.end(); ++it) p.sessions.insert(it.key(), Load::fromJson(it.value().toObject()));
+    return p;
+}
+QJsonObject MachinePoint::toJson() const
+{
+    QJsonObject s;
+    for (auto it = sessions.cbegin(); it != sessions.cend(); ++it) s.insert(it.key(), it.value().toJson());
+    return {{"at", jsonOfTime(at)}, {"total", total.toJson()}, {"sessions", s}};
+}
+
+MachineStatus MachineStatus::fromJson(const QJsonObject &o)
+{
+    MachineStatus m;
+    m.cores = quint32(u64(o, "cores"));
+    m.memoryTotalBytes = u64(o, "memory_total_bytes");
+    m.diskFreeBytes = optU64(o, "disk_free_bytes");
+    m.intervalSeconds = quint32(u64(o, "interval_seconds", 10));
+    for (const auto &v : o.value("history").toArray()) m.history << MachinePoint::fromJson(v.toObject());
+    for (const auto &v : o.value("sessions").toArray()) {
+        const auto so = v.toObject();
+        MachineSession s;
+        s.sessionId = so.value("session_id").toString();
+        for (const auto &pv : so.value("processes").toArray()) {
+            const auto po = pv.toObject();
+            s.processes << ProcessGroup{po.value("name").toString(), quint32(u64(po, "count")), po.value("cpu_percent").toDouble(), u64(po, "memory_bytes")};
+        }
+        s.processCount = quint32(u64(so, "process_count"));
+        s.folderBytes = optU64(so, "folder_bytes");
+        m.sessions << s;
+    }
+    if (o.value("today").isObject()) {
+        const auto d = o.value("today").toObject();
+        MachineDay day;
+        day.since = parseTime(d.value("since"));
+        day.busiestAt = parseTime(d.value("busiest_at"));
+        day.busiestCpuPercent = d.value("busiest_cpu_percent").toDouble();
+        day.peakMemoryBytes = u64(d, "peak_memory_bytes");
+        day.agentsWrittenBytes = optU64(d, "agents_written_bytes");
+        m.today = day;
+    }
+    return m;
+}
+QJsonObject MachineStatus::toJson() const
+{
+    QJsonArray h, s;
+    for (const auto &p : history) h.append(p.toJson());
+    for (const auto &x : sessions) {
+        QJsonArray procs;
+        for (const auto &p : x.processes)
+            procs.append(QJsonObject{{"name", p.name}, {"count", double(p.count)}, {"cpu_percent", p.cpuPercent}, {"memory_bytes", double(p.memoryBytes)}});
+        s.append(QJsonObject{{"session_id", x.sessionId}, {"processes", procs}, {"process_count", double(x.processCount)}, {"folder_bytes", jsonOf(x.folderBytes)}});
+    }
+    QJsonObject o{{"cores", double(cores)}, {"memory_total_bytes", double(memoryTotalBytes)}, {"disk_free_bytes", jsonOf(diskFreeBytes)},
+                  {"interval_seconds", double(intervalSeconds)}, {"history", h}, {"sessions", s}, {"today", QJsonValue(QJsonValue::Null)}};
+    if (today)
+        o.insert("today", QJsonObject{{"since", jsonOfTime(today->since)}, {"busiest_at", jsonOfTime(today->busiestAt)},
+                                      {"busiest_cpu_percent", today->busiestCpuPercent}, {"peak_memory_bytes", double(today->peakMemoryBytes)},
+                                      {"agents_written_bytes", jsonOf(today->agentsWrittenBytes)}});
+    return o;
+}
+
+ToolFile ToolFile::fromJson(const QJsonObject &o)
+{
+    ToolFile f;
+    f.id = o.value("id").toString();
+    f.agent = enumField(o, "agent", AgentKind::Claude);
+    f.kind = enumField(o, "kind", ToolFileKind::Instructions);
+    f.name = o.value("name").toString();
+    f.path = o.value("path").toString();
+    f.exists = flag(o, "exists");
+    f.modifiedAt = parseTime(o.value("modified_at"));
+    f.size = u64(o, "size");
+    f.problem = o.value("problem").toString();
+    return f;
+}
+QJsonObject ToolFile::toJson() const
+{
+    return {{"id", id}, {"agent", toWire(agent)}, {"kind", toWire(kind)}, {"name", name}, {"path", path}, {"exists", exists},
+            {"modified_at", jsonOfTime(modifiedAt)}, {"size", double(size)}, {"problem", jsonOfText(problem)}};
+}
+ToolFileContent ToolFileContent::fromJson(const QJsonObject &o)
+{
+    ToolFileContent c;
+    c.file = ToolFile::fromJson(o.value("file").toObject());
+    c.content = o.value("content").toString();
+    c.revision = o.value("revision").toString();
+    return c;
+}
+QJsonObject ToolFileContent::toJson() const
+{
+    return {{"file", file.toJson()}, {"content", content}, {"revision", jsonOfText(revision)}};
 }
 
 } // namespace sy

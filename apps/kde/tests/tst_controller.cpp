@@ -1,10 +1,12 @@
 #include <QCoreApplication>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTextDocument>
 #include <QtTest>
 
 #include "app/appcontroller.h"
 #include "app/viewstate.h"
+#include "client/links.h"
 #include "testing/fakedaemon.h"
 
 using namespace sy;
@@ -45,9 +47,35 @@ static RpcResult call(AppController &c, const QString &method, const QJsonObject
     return got.value_or(RpcResult{});
 }
 
+// Records what would be opened instead of opening it.
+struct FakeOpener : LinkOpener {
+    QList<QUrl> urls;
+    QList<QPair<QString, QStringList>> started;
+    QString code;
+    QStringList folders;
+    bool openUrl(const QUrl &url) override { urls << url; return true; }
+    bool start(const QString &program, const QStringList &arguments) override { started << qMakePair(program, arguments); return true; }
+    QString vsCode() const override { return code; }
+    bool folderExists(const QString &path) const override { return folders.contains(path); }
+};
+
 class TstController : public QObject {
     Q_OBJECT
 private slots:
+    void textFromOutsideIsNeverReadAsMarkupWhereTheControlHasNoTextFormat()
+    {
+        for (const QString text : {QStringLiteral("<b>bold</b>"), QStringLiteral("<img src=\"http://x/y.png\">"), QStringLiteral("a &lt;b&gt; c"), QStringLiteral("Could not <i>read</i>\nsecond line")}) {
+            QVERIFY2(Qt::mightBeRichText(text), qPrintable(text)); // as it is, Qt would draw it as markup
+            const QString shown = AppController::plainText(text);
+            QVERIFY2(!Qt::mightBeRichText(shown), qPrintable(text));
+            QString visible = shown;
+            visible.remove(QChar(0x200B));
+            QCOMPARE(visible, text); // only invisible characters were added
+        }
+        QCOMPARE(AppController::plainText(AppController::plainText("<b>")), AppController::plainText("<b>")); // applying it twice changes nothing
+        QCOMPARE(AppController::plainText(QStringLiteral("Not available")), QStringLiteral("Not available"));
+    }
+
     void connectingLoadsAgentsInboxHostsAndConfiguration()
     {
         Env env;
@@ -784,13 +812,13 @@ private slots:
         QCOMPARE(programs.size(), 2);
         QCOMPARE(programs.at(0).toMap().value("agent").toString(), QString("claude"));
         QCOMPARE(programs.at(0).toMap().value("source").toString(), QString("found"));
-        QCOMPARE(programs.at(0).toMap().value("path").toString(), QString("/home/pavel/.local/bin/claude"));
+        QCOMPARE(programs.at(0).toMap().value("path").toString(), QString("/home/sam/.local/bin/claude"));
 
         QVariantMap s = env.controller.settings();
         s["claude_path"] = "~/bin/claude";
         QVERIFY(call(env.controller, "settings.save", {{"settings", QJsonObject::fromVariantMap(s)}}).ok);
         QVERIFY(QTest::qWaitFor([&] { return env.controller.programs().at(0).toMap().value("source").toString() == "setting"; }));
-        QCOMPARE(env.controller.programs().at(0).toMap().value("path").toString(), QString("/home/pavel/bin/claude"));
+        QCOMPARE(env.controller.programs().at(0).toMap().value("path").toString(), QString("/home/sam/bin/claude"));
     }
 
     void aProgramThatCannotBeFoundIsReportedAsMissing()
@@ -826,6 +854,245 @@ private slots:
         QCOMPARE(r.errorCode, int(error_code::InvalidParams));
         QVERIFY(r.errorMessage.contains("full path"));
         QCOMPARE(env.controller.settings().value("codex_path").toString(), QString());
+    }
+
+    void anInboxLinkIsNamedBySourceAndOnlyWebAddressesOpen()
+    {
+        Env env;
+        FakeOpener opener;
+        env.controller.setLinkOpener(&opener);
+        QVERIFY(env.connected());
+        QCOMPARE(env.controller.linkLabel("jira", "https://example.atlassian.net/browse/DO-1"), QString("Open in Jira"));
+        QCOMPARE(env.controller.linkLabel("github", "https://github.com/o/r/pull/1"), QString("Open in GitHub"));
+        QCOMPARE(env.controller.linkLabel("slack", "https://w.slack.com/archives/C1/p1"), QString("Open in Slack"));
+        QCOMPARE(env.controller.linkLabel("slack", ""), QString()); // Core had no permalink: no link, and no guess
+        QCOMPARE(env.controller.linkLabel("slack", "slack://channel?id=C1"), QString());
+        QVERIFY(!env.controller.openWebLink("file:///etc/passwd"));
+        QVERIFY(!env.controller.openWebLink("javascript:alert(1)"));
+        QVERIFY(opener.urls.isEmpty());
+        QVERIFY(env.controller.openWebLink("https://github.com/o/r/pull/1"));
+        QCOMPARE(opener.urls, QList<QUrl>({QUrl("https://github.com/o/r/pull/1")}));
+    }
+
+    void httpOpensOnlyForTheConfiguredHttpJira()
+    {
+        Env env;
+        env.daemon.settings.jiraBaseUrl = "http://jira.internal";
+        FakeOpener opener;
+        env.controller.setLinkOpener(&opener);
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.settings().value("jira_base_url").toString() == "http://jira.internal"; }));
+        QCOMPARE(env.controller.linkLabel("jira", "http://jira.internal/browse/DO-1"), QString("Open in Jira"));
+        QCOMPARE(env.controller.linkLabel("github", "http://jira.internal/x"), QString("Open in GitHub")); // the host decides, as Core built it
+        QCOMPARE(env.controller.linkLabel("jira", "http://other.example/browse/DO-1"), QString());
+    }
+
+    void anAgentOffersItsSourceLinkAndTheFolderButton()
+    {
+        Env env;
+        QTemporaryDir work;
+        env.daemon.sessions["s1"].path = work.path();
+        env.daemon.sessions["s1"].host = "local";
+        env.daemon.sessions["s1"].prUrl = "https://github.com/o/r/pull/9";
+        FakeOpener opener;
+        opener.folders = {work.path()};
+        env.controller.setLinkOpener(&opener);
+        QVERIFY(env.connected());
+        env.controller.selectAgent("s1");
+        auto a = env.controller.selectedAgent();
+        QCOMPARE(a.value("sourceLinkLabel").toString(), QString("Open in Jira"));
+        QCOMPARE(a.value("prLinkAllowed").toBool(), true);
+        QCOMPARE(a.value("folderLabel").toString(), QString("Open folder"));
+        QCOMPARE(a.value("folderEnabled").toBool(), true);
+
+        QVERIFY(env.controller.openFolder("s1"));
+        QCOMPARE(opener.urls, QList<QUrl>({QUrl::fromLocalFile(work.path())})); // no VS Code: the file manager
+        QVERIFY(opener.started.isEmpty());
+
+        opener.urls.clear();
+        opener.code = "/usr/bin/code";
+        a = env.controller.selectedAgent();
+        QCOMPARE(a.value("folderLabel").toString(), QString("Open in VS Code"));
+        QVERIFY(env.controller.openFolder("s1"));
+        QCOMPARE(opener.started.size(), 1);
+        QCOMPARE(opener.started.first().first, QString("/usr/bin/code"));
+        QCOMPARE(opener.started.first().second, QStringList({work.path()})); // an argument list, the path as one argument
+        QVERIFY(opener.urls.isEmpty());
+    }
+
+    void theFolderButtonIsOffForARemoteAgentAndForAFolderThatIsGone()
+    {
+        Env env;
+        env.daemon.sessions["s1"].host = "debian-box";
+        env.daemon.sessions["s1"].path = "/home/sam/work/s1";
+        env.daemon.sessions["s2"].host = "local";
+        env.daemon.sessions["s2"].path = "/home/sam/work/s2";
+        FakeOpener opener;
+        opener.code = "/usr/bin/code";
+        opener.folders = {"/home/sam/work/s1"}; // even if the same path happens to exist here
+        env.controller.setLinkOpener(&opener);
+        QVERIFY(env.connected());
+        env.controller.selectAgent("s1");
+        auto a = env.controller.selectedAgent();
+        QCOMPARE(a.value("folderEnabled").toBool(), false);
+        QVERIFY(a.value("folderReason").toString().contains("debian-box"));
+        QVERIFY(!env.controller.openFolder("s1"));
+        env.controller.selectAgent("s2");
+        a = env.controller.selectedAgent();
+        QCOMPARE(a.value("folderEnabled").toBool(), false);
+        QVERIFY(!a.value("folderReason").toString().isEmpty());
+        QVERIFY(!env.controller.openFolder("s2"));
+        QVERIFY(opener.started.isEmpty() && opener.urls.isEmpty());
+    }
+
+    void aSourceLinkThatIsNotAWebAddressIsNotOffered()
+    {
+        Env env;
+        env.daemon.inbox["i1"].url = "file:///etc/passwd";
+        env.daemon.sessions["s1"].prUrl = "javascript:alert(1)";
+        QVERIFY(env.connected());
+        env.controller.selectAgent("s1");
+        const auto a = env.controller.selectedAgent();
+        QCOMPARE(a.value("sourceLinkLabel").toString(), QString());
+        QCOMPARE(a.value("prLinkAllowed").toBool(), false);
+    }
+
+    // ---- usage history, machine load, tool files, theme ----------------------------------------------
+    void theThemeIsAppliedAtOnceAndRemembered()
+    {
+        struct Recorder : ThemeApplier {
+            QStringList applied;
+            QString refuse;
+            QString apply(const QString &t) override { applied << t; return refuse; }
+        } recorder;
+        QTemporaryDir dir;
+        {
+            ViewState view(dir.filePath("v.ini"));
+            AppController c;
+            c.setViewState(&view);
+            c.setThemeApplier(&recorder);
+            QCOMPARE(c.theme(), QString("system"));
+            c.setTheme("dark");
+            QCOMPARE(recorder.applied.last(), QString("dark"));
+            QCOMPARE(c.theme(), QString("dark"));
+            view.sync();
+        }
+        ViewState again(dir.filePath("v.ini"));
+        QCOMPARE(again.theme(), QString("dark"));
+        recorder.applied.clear();
+        AppController second;
+        second.setViewState(&again);
+        second.setThemeApplier(&recorder);
+        QCOMPARE(second.theme(), QString("dark")); // applied at start-up, not only remembered
+        QCOMPARE(recorder.applied, QStringList({"dark"}));
+        recorder.refuse = "The Breeze Light colour scheme is not installed on this system.";
+        second.setTheme("light");
+        QVERIFY(second.themeError().contains("not installed"));
+        second.setTheme("sepia"); // unknown values mean System
+        QCOMPARE(second.theme(), QString("system"));
+    }
+
+    void extensionWarningsComeFromCoreAndAnOldCoreHasNone()
+    {
+        Env env;
+        env.daemon.warnings = {"Codex did not answer, so its plugins were read from its settings. Something may be out of date."};
+        QVERIFY(env.connected());
+        QTRY_COMPARE(env.controller.extensionWarnings().size(), 1);
+        env.daemon.warnings.clear();
+        env.controller.refreshExtensions();
+        QTRY_VERIFY(env.controller.extensionWarnings().isEmpty());
+        env.daemon.extensionWarningsMethod = false;
+        env.daemon.warnings = {"x"};
+        env.controller.refreshExtensions();
+        QTest::qWait(200);
+        QVERIFY(env.controller.extensionWarnings().isEmpty());
+        QVERIFY(env.controller.loadErrors().isEmpty());
+    }
+
+    void slowPluginListsDoNotHoldUpTheFirstLoad()
+    {
+        QTemporaryDir dir;
+        FakeServer server{dir.filePath("core.sock")};
+        FakeDaemon daemon{server};
+        FakeAuthenticator auth;
+        AppController controller;
+        daemon.seedDemo();
+        // Core starts the claude and codex programs for these two and can take a long time.
+        server.setHandler("extensions.list", [](const QJsonObject &) { return FakeReply::defer(); });
+        server.setHandler("marketplaces.list", [](const QJsonObject &) { return FakeReply::defer(); });
+        QVERIFY(server.listen());
+        controller.setAuthenticator(&auth);
+        controller.connectToCore(server.socketPath());
+        QTRY_VERIFY(controller.agentCount() > 0);
+        QTRY_VERIFY(controller.inbox()->count() > 0);
+        QVERIFY(controller.loadErrors().isEmpty());
+        QVERIFY(!controller.extensionsLoaded()); // the Skills screen says "loading", not "no plugins"
+        QVERIFY(controller.extensions().isEmpty());
+        QVERIFY(server.release("extensions.list", FakeReply::ok(QJsonArray{QJsonObject{{"id", "p1"}, {"name", "demo"}, {"kind", "plugin"}, {"cli", "claude"}, {"scope", "user"}, {"enabled", true}}})));
+        QVERIFY(server.release("marketplaces.list", FakeReply::ok(QJsonArray())));
+        QTRY_VERIFY(controller.extensionsLoaded());
+        QCOMPARE(controller.extensions().size(), 1);
+    }
+
+    void theMachineScreenAsksCoreOnlyWhileItIsShown()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QTest::qWait(300);
+        QCOMPARE(env.daemon.machineCalls, 0);
+        env.controller.machine()->setPollInterval(50);
+        env.controller.machine()->setActive(true);
+        QTRY_VERIFY(env.daemon.machineCalls >= 3);
+        QCOMPARE(env.controller.machine()->state(), QString("ready"));
+        QCOMPARE(env.controller.machine()->graphs().size(), 4);
+        env.controller.machine()->setActive(false);
+        QTest::qWait(100);
+        const int stopped = env.daemon.machineCalls;
+        QTest::qWait(250);
+        QCOMPARE(env.daemon.machineCalls, stopped);
+    }
+
+    void usageHistoryAndAMissingMethodAreShownPlainly()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.controller.usageHistory()->setDays(7);
+        QTRY_COMPARE(env.controller.usageHistory()->state(), QString("ready"));
+        QCOMPARE(env.daemon.usageCalls, 1);
+        env.daemon.usageHistoryMethod = false;
+        env.controller.usageHistory()->refresh();
+        QTRY_COMPARE(env.controller.usageHistory()->state(), QString("unsupported"));
+        QVERIFY(!env.controller.usageHistory()->error().contains("-32601"));
+        QVERIFY(env.controller.loadErrors().isEmpty());
+    }
+
+    void savingAToolFileUsesTheAdminUnlockAndAConflictIsReported()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto *files = env.controller.toolFiles();
+        files->refresh();
+        QTRY_VERIFY(!files->selectedId().isEmpty() && !files->loadingFile());
+        QCOMPARE(files->selectedId(), QString("claude/CLAUDE.md"));
+        files->setText(files->text() + "- more\n");
+        files->save();
+        QTRY_VERIFY(!files->dirty());
+        QCOMPARE(env.auth.calls, 1);
+        QVERIFY(env.daemon.toolFiles["claude/CLAUDE.md"].content.endsWith("- more\n"));
+        // Another program changes the file: the next save is a conflict, never an overwrite.
+        env.daemon.changeToolFileOnDisk("claude/CLAUDE.md", "theirs\n");
+        files->setText("mine\n");
+        files->save();
+        QTRY_VERIFY(files->conflict());
+        QCOMPARE(env.daemon.toolFiles["claude/CLAUDE.md"].content, QString("theirs\n"));
+        files->reload();
+        QTRY_COMPARE(files->text(), QString("theirs\n"));
+        // A refused save shows Core's own message and keeps the edit.
+        env.daemon.toolSaveRefusal = "settings.json: line 3: expected a comma";
+        files->setText("again\n");
+        files->save();
+        QTRY_COMPARE(files->saveError(), QString("settings.json: line 3: expected a comma"));
+        QVERIFY(files->dirty());
     }
 
     void theExecutablePathIgnoresTheDeletedMarkerLinuxAddsAfterAnUpdate()

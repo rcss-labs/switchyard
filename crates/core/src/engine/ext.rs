@@ -54,6 +54,10 @@ impl Engine {
         Ok(result)
     }
 
+    pub(crate) async fn extensions_warnings(&self) -> ApiResult {
+        to_value(&self.extensions.last_warnings())
+    }
+
     pub(crate) async fn extensions_list(&self, p: ExtensionsListParams) -> ApiResult {
         // With a session, list what that agent sees: its own CLI and its workspace's skills.
         let (agent, repo) = match &p.session_id {

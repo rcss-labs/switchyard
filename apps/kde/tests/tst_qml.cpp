@@ -11,11 +11,14 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QTemporaryDir>
+#include <QTextDocument>
 #include <QtTest>
 
 #include "app/appcontroller.h"
 #include "app/mainwindow.h"
 #include "app/terminalslot.h"
+#include "app/themeapplier.h"
+#include "client/links.h"
 #include "testing/fakedaemon.h"
 
 using namespace sy;
@@ -43,6 +46,17 @@ public:
     void authenticate(Done done) override { done(true, {}); }
 };
 
+struct FakeOpener : LinkOpener {
+    QList<QUrl> urls;
+    QList<QPair<QString, QStringList>> started;
+    QString code;
+    QStringList folders;
+    bool openUrl(const QUrl &url) override { urls << url; return true; }
+    bool start(const QString &program, const QStringList &arguments) override { started << qMakePair(program, arguments); return true; }
+    QString vsCode() const override { return code; }
+    bool folderExists(const QString &path) const override { return folders.contains(path); }
+};
+
 struct Harness {
     QTemporaryDir dir;
     FakeServer server{dir.filePath("core.sock")};
@@ -58,7 +72,11 @@ struct Harness {
         controller.setAuthenticator(&auth);
         controller.client()->setReconnectDelays(50, 200);
         window = std::make_unique<MainWindow>(&controller, &auth);
-        window->resize(1360, 860);
+        // SY_WINDOW_SIZE=WIDTHxHEIGHT sets the window size for the screenshots (960x640, 1440x900, 2560x1440).
+        QSize size(1360, 860);
+        const auto wanted = qEnvironmentVariable("SY_WINDOW_SIZE").split('x');
+        if (wanted.size() == 2 && wanted[0].toInt() > 0 && wanted[1].toInt() > 0) size = QSize(wanted[0].toInt(), wanted[1].toInt());
+        window->resize(size);
         window->show();
         controller.connectToCore(server.socketPath());
     }
@@ -83,6 +101,9 @@ struct Harness {
         return window->quickWidget()->rootObject()->findChild<QQuickItem *>(name);
     }
     void openSkills() { QMetaObject::invokeMethod(mainView(), "openSkills"); settle(400); }
+    void openUsage() { QMetaObject::invokeMethod(mainView(), "openUsage"); settle(600); }
+    void openMachine() { QMetaObject::invokeMethod(mainView(), "openMachine"); settle(900); }
+    void openInbox() { QMetaObject::invokeMethod(mainView(), "openInbox"); settle(300); }
     void closeSheets() { QMetaObject::invokeMethod(mainView(), "closeSheets"); settle(300); }
     void newAgent() { QMetaObject::invokeMethod(mainView(), "newAgent", Q_ARG(QVariant, QVariant())); settle(500); }
 };
@@ -923,7 +944,7 @@ private slots:
         QVERIFY(s.waitConnected());
         s.openSettings("general");
         auto claudeStatus = [&] { return s.itemNamed("claudeProgramStatusText"); };
-        QVERIFY(QTest::qWaitFor([&] { return claudeStatus() && claudeStatus()->isVisible() && textOf(claudeStatus()) == "Found: /home/pavel/.local/bin/claude"; }, 4000));
+        QVERIFY(QTest::qWaitFor([&] { return claudeStatus() && claudeStatus()->isVisible() && textOf(claudeStatus()) == "Found: /home/sam/.local/bin/claude"; }, 4000));
         QCOMPARE(textOf(s.itemNamed("codexProgramStatusText")), QString("Found: /usr/local/bin/codex"));
         QCOMPARE(s.itemNamed("claudePathField")->property("placeholderText").toString(), QString("Found automatically"));
         s.shot("49-settings-programs");
@@ -931,14 +952,14 @@ private slots:
         s.itemNamed("claudePathField")->setProperty("text", "~/.local/bin/claude");
         pressSave(s);
         QVERIFY(QTest::qWaitFor([&] { return s.daemon.settings.toJson().value("claude_path").toString() == "~/.local/bin/claude"; }, 3000));
-        QVERIFY(QTest::qWaitFor([&] { return textOf(claudeStatus()) == "Using: /home/pavel/.local/bin/claude"; }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return textOf(claudeStatus()) == "Using: /home/sam/.local/bin/claude"; }, 3000));
         QCOMPARE(s.daemon.settings.toJson().value("sandbox_agents"), QJsonValue(false)); // not reset by this save
         QCOMPARE(s.itemNamed("claudePathField")->property("text").toString(), QString("~/.local/bin/claude"));
         // Back to automatic.
         QMetaObject::invokeMethod(s.itemNamed("claudeAutoButton"), "clicked");
         QCOMPARE(s.itemNamed("claudePathField")->property("text").toString(), QString());
         pressSave(s);
-        QVERIFY(QTest::qWaitFor([&] { return textOf(claudeStatus()) == "Found: /home/pavel/.local/bin/claude"; }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return textOf(claudeStatus()) == "Found: /home/sam/.local/bin/claude"; }, 3000));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -965,7 +986,7 @@ private slots:
         QVERIFY(s.waitConnected());
         s.openSettings("general");
         QVERIFY(QTest::qWaitFor([&] { return textOf(s.itemNamed("codexProgramStatusText")) == "Not found. Install it or choose it here."; }, 4000));
-        QCOMPARE(textOf(s.itemNamed("claudeProgramStatusText")), QString("Found: /home/pavel/.local/bin/claude"));
+        QCOMPARE(textOf(s.itemNamed("claudeProgramStatusText")), QString("Found: /home/sam/.local/bin/claude"));
         s.shot("51-settings-programs-missing");
     }
 
@@ -1085,6 +1106,380 @@ private slots:
         s.shot("64-fresh-new-agent");
         s.closeSheets();
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void everyInboxItemShowsItsTextAndALinkNamedBySource()
+    {
+        Harness s;
+        FakeOpener opener;
+        s.controller.setLinkOpener(&opener);
+        QVERIFY(s.waitConnected());
+        s.settle(500);
+        QList<QQuickItem *> links;
+        QVERIFY(QTest::qWaitFor([&] {
+            links.clear();
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->objectName() == "inboxOpenLink" && item->isVisible()) links << item;
+            return links.size() == 3; }, 4000));
+        QStringList labels;
+        for (auto *l : links) labels << textOf(l);
+        labels.sort();
+        QCOMPARE(labels, QStringList({"Open in GitHub", "Open in Jira", "Open in Slack"}));
+        bool bodyShown = false;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->isVisible() && textOf(item).startsWith("Dev Mongo runs on a single EC2")) bodyShown = true;
+        QVERIFY(bodyShown); // the text, not only the heading, and without pressing Details
+        s.shot("70-inbox-links-and-text");
+        for (auto *l : links) if (textOf(l) == "Open in GitHub") QMetaObject::invokeMethod(l, "clicked");
+        QCOMPARE(opener.urls, QList<QUrl>({QUrl("https://github.com/example/infra/pull/812")}));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anItemWithoutALinkSaysSo()
+    {
+        Harness s;
+        s.daemon.inbox["i3"].url.clear(); // a Slack message whose permalink Core could not get
+        QVERIFY(s.waitConnected());
+        s.settle(500);
+        bool says = false;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->objectName() == "inboxNoLink" && item->isVisible() && textOf(item) == "No link from Slack") says = true;
+        QVERIFY(says);
+    }
+
+    void anAgentShowsItsLinksAndOpensItsFolder()
+    {
+        Harness s;
+        QTemporaryDir work;
+        s.daemon.sessions["s1"].path = work.path();
+        s.daemon.sessions["s1"].prUrl = "https://github.com/example/infra/pull/9";
+        FakeOpener opener;
+        opener.folders = {work.path()};
+        opener.code = "/usr/bin/code";
+        s.controller.setLinkOpener(&opener);
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s1", "terminal");
+        s.settle(600);
+        auto *folder = s.itemNamed("openFolderButton");
+        QVERIFY(folder && folder->isVisible());
+        QCOMPARE(textOf(folder), QString("Open in VS Code"));
+        QVERIFY(folder->property("enabled").toBool());
+        QCOMPARE(textOf(s.itemNamed("headerSourceLink")), QString("Open in Jira"));
+        QVERIFY(s.itemNamed("headerPrLink")->isVisible());
+        s.shot("71-agent-links-and-folder");
+        QMetaObject::invokeMethod(folder, "clicked");
+        QCOMPARE(opener.started.size(), 1);
+        QCOMPARE(opener.started.first().second, QStringList({work.path()}));
+        // A remote agent: the button is there but off, with the reason.
+        s.daemon.sessions["s3"].host = "debian-box";
+        s.controller.openAgent("s3", "terminal");
+        s.settle(600);
+        QVERIFY(!s.itemNamed("openFolderButton")->property("enabled").toBool());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void usageAndMachineScreensShowFiguresAndMachinePollsOnlyWhileShown()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openUsage();
+        QVERIFY(s.itemNamed("usageTable") && s.itemNamed("usageTable")->isVisible());
+        QVERIFY(!s.itemNamed("usageMessage")->isVisible());
+        s.shot("80-usage");
+        QCOMPARE(s.daemon.machineCalls, 0); // not on show: nothing asked
+        s.openMachine();
+        QVERIFY(s.itemNamed("sessionsTable")->isVisible());
+        QVERIFY(s.daemon.machineCalls >= 1);
+        s.shot("81-machine");
+        // Choose another session: the gauges follow it.
+        s.openSkills();
+        const int stopped = s.daemon.machineCalls;
+        s.controller.machine()->setPollInterval(40);
+        QTest::qWait(400);
+        QCOMPARE(s.daemon.machineCalls, stopped); // left the screen: polling stops
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void machineSaysCollectingDataWhenCoreJustStarted()
+    {
+        Harness s;
+        s.daemon.machineEmpty = true;
+        QVERIFY(s.waitConnected());
+        s.openMachine();
+        auto *message = s.itemNamed("machineMessage");
+        QVERIFY(message && message->isVisible());
+        QCOMPARE(message->property("text").toString(), QString("Collecting data"));
+        s.shot("82-machine-collecting");
+    }
+
+    void usageAndMachineSayPlainlyWhenCoreLacksThem()
+    {
+        Harness s;
+        s.daemon.usageHistoryMethod = false;
+        s.daemon.machineMethod = false;
+        QVERIFY(s.waitConnected());
+        s.openUsage();
+        QVERIFY(s.itemNamed("usageMessage")->isVisible());
+        QVERIFY(s.itemNamed("usageMessage")->property("text").toString().contains("does not report usage"));
+        s.openMachine();
+        QVERIFY(s.itemNamed("machineMessage")->property("text").toString().contains("does not report machine"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void globalFilesAreEditedAndLeavingWithUnsavedEditsAsksFirst()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSkills();
+        QMetaObject::invokeMethod(s.itemNamed("filesTab"), "clicked");
+        s.settle(500);
+        auto *files = s.controller.toolFiles();
+        QVERIFY(QTest::qWaitFor([&] { return files->state() == "ready"; }, 3000));
+        s.shot("83-global-files");
+        const QString first = files->files().first().toMap().value("id").toString();
+        files->requestSelect(first);
+        QVERIFY(QTest::qWaitFor([&] { return !files->loadingFile() && files->selectedId() == first; }, 3000));
+        files->setText(files->text() + "\nedited");
+        s.settle(300);
+        QVERIFY(files->dirty());
+        s.shot("84-global-files-unsaved");
+        // Another screen: asked first, and Keep editing stays here with the edit intact.
+        s.openInbox();
+        auto *keep = s.itemNamed("unsavedCancel");
+        QVERIFY(keep && keep->isVisible());
+        s.shot("85-global-files-leave-asks");
+        QMetaObject::invokeMethod(keep, "clicked");
+        s.settle(400);
+        QVERIFY(files->dirty());
+        QVERIFY(s.itemNamed("toolFilesPane")->isVisible());
+        // Leave and discard: the edit is gone.
+        s.openInbox();
+        QMetaObject::invokeMethod(s.itemNamed("unsavedDiscard"), "clicked");
+        s.settle(400);
+        QVERIFY(!files->dirty());
+        QVERIFY(!s.itemNamed("toolFilesPane")->isVisible());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void globalFilesSavedWithTheAdminUnlockAndAConflictOffersReloadOrKeepEditing()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSkills();
+        QMetaObject::invokeMethod(s.itemNamed("filesTab"), "clicked");
+        auto *files = s.controller.toolFiles();
+        QVERIFY(QTest::qWaitFor([&] { return files->state() == "ready"; }, 3000));
+        const QString id = files->files().first().toMap().value("id").toString();
+        files->requestSelect(id);
+        QVERIFY(QTest::qWaitFor([&] { return !files->loadingFile() && files->selectedId() == id; }, 3000));
+        files->setText("changed");
+        s.daemon.changeToolFileOnDisk(id, "changed by someone else\n");
+        QMetaObject::invokeMethod(s.itemNamed("saveFileButton"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return files->conflict(); }, 3000));
+        s.settle(300);
+        QVERIFY(s.itemNamed("conflictMessage")->isVisible());
+        s.shot("86-global-files-conflict");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // Opens the global files with the first file edited and not saved.
+    static void editFirstGlobalFile(Harness &s)
+    {
+        s.openSkills();
+        QMetaObject::invokeMethod(s.itemNamed("filesTab"), "clicked");
+        auto *files = s.controller.toolFiles();
+        QVERIFY(QTest::qWaitFor([&] { return files->state() == "ready"; }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return files->selectedId() != "" && !files->loadingFile(); }, 3000));
+        files->setText(files->text() + "\nedited");
+        s.settle(200);
+        QVERIFY(files->dirty());
+    }
+
+    void everyWayOutOfTheAppAsksAboutUnsavedGlobalFileEditsFirst()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        int quits = 0, launches = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.window->setLauncher([&](const QString &, const QStringList &) { ++launches; return true; });
+        editFirstGlobalFile(s);
+        auto *files = s.controller.toolFiles();
+        const auto answer = [&](const char *button) {
+            auto *item = s.itemNamed(button);
+            QVERIFY2(item && item->isVisible(), button);
+            QMetaObject::invokeMethod(item, "clicked");
+            s.settle(300);
+        };
+
+        // The tray entry: asks, and Keep editing leaves everything as it was.
+        QAction *quit = s.window->tray()->contextMenu()->actions().last();
+        QCOMPARE(quit->text(), QString("Quit"));
+        quit->trigger();
+        s.settle(300);
+        QCOMPARE(quits, 0);
+        answer("unsavedCancel");
+        QCOMPARE(quits, 0);
+        QVERIFY(files->dirty());
+        // Closing the window when closing quits.
+        QApplication::instance()->setProperty("switchyardQuitOnClose", true);
+        s.window->close();
+        s.settle(300);
+        QCOMPARE(quits, 0);
+        answer("unsavedCancel");
+        QApplication::instance()->setProperty("switchyardQuitOnClose", QVariant());
+        // The restart after an update: asks, and staying puts the banner back instead of leaving.
+        s.window->relaunch("9.9.9");
+        s.settle(300);
+        QCOMPARE(launches, 0);
+        answer("unsavedCancel");
+        QCOMPARE(launches, 0);
+        QVERIFY(files->dirty());
+        // Quitting after giving the edit up goes through, once.
+        s.window->requestQuit();
+        s.settle(300);
+        answer("unsavedDiscard");
+        QCOMPARE(quits, 1);
+        QVERIFY(!files->dirty());
+        // Without edits nothing is asked.
+        s.window->relaunch("9.9.9");
+        QCOMPARE(launches, 1);
+        QCOMPARE(quits, 2);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aFileWithWindowsLineEndsAndANonBreakingSpaceIsNotChangedByOpeningOrSaving()
+    {
+        Harness s;
+        const QString id = "claude/CLAUDE.md";
+        const QString original = QString::fromUtf8("# Rules\r\nkeep\xC2\xA0this\r\nend\r\n");
+        s.daemon.toolFiles[id].content = original;
+        QVERIFY(s.waitConnected());
+        s.openSkills();
+        QMetaObject::invokeMethod(s.itemNamed("filesTab"), "clicked");
+        auto *files = s.controller.toolFiles();
+        QVERIFY(QTest::qWaitFor([&] { return files->selectedId() == id && !files->loadingFile(); }, 3000));
+        s.settle(400);
+        QVERIFY2(!files->dirty(), "opening a file must not mark it unsaved");
+        QCOMPARE(files->text(), original);
+        // One typed character: only that changes, the other lines keep their ends and their spaces.
+        auto *editor = s.itemNamed("fileEditor");
+        QVERIFY(editor);
+        QMetaObject::invokeMethod(editor, "insert", Q_ARG(int, 2), Q_ARG(QString, "X"));
+        s.settle(200);
+        QVERIFY(files->dirty());
+        QString expected = original;
+        expected.insert(2, "X");
+        QCOMPARE(files->text(), expected);
+        files->save();
+        QVERIFY(QTest::qWaitFor([&] { return !files->dirty() && !files->saving(); }, 3000));
+        QCOMPARE(s.daemon.toolFiles[id].content, expected);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void machineGraphCardsAreUpdatedInPlaceSoTheHoverFiguresStayAndNothingThrows()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openMachine();
+        QList<QPointer<QQuickItem>> cards;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem())) {
+            if (item->objectName() != "graphCurrent") continue;
+            auto *card = item;
+            while (card && !card->property("graphIndex").isValid()) card = card->parentItem();
+            QVERIFY(card);
+            cards << card;
+        }
+        QCOMPARE(cards.size(), 4);
+        // A pointer is on the first graph; the figures it shows are for a time and for the first series only.
+        cards[0]->setProperty("hoverInfo", QVariantMap{{"time", "10:00"}, {"fraction", 0.5},
+            {"items", QVariantList{QVariantMap{{"key", "all"}, {"label", "All"}, {"text", "11%"}}}}});
+        const int before = s.daemon.machineCalls;
+        s.controller.machine()->setPollInterval(40);
+        QVERIFY(QTest::qWaitFor([&] { return s.daemon.machineCalls >= before + 3; }, 5000));
+        s.settle(200);
+        for (const auto &card : cards) QVERIFY2(!card.isNull(), "a poll rebuilt the graph cards");
+        QCOMPARE(cards[0]->property("hoverInfo").toMap().value("time").toString(), QString("10:00"));
+        s.controller.machine()->setPollInterval(10000);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void extensionWarningsAreShownOnTheSkillsScreen()
+    {
+        Harness s;
+        s.daemon.warnings = {"Plugin demo has a skill without a name"};
+        QVERIFY(s.waitConnected());
+        s.openSkills();
+        auto *warning = s.itemNamed("extensionWarnings");
+        QVERIFY(warning && warning->isVisible());
+        QVERIFY(warning->property("text").toString().contains("without a name"));
+    }
+
+    void namesAndMessagesFromOutsideAreNeverDrawnAsMarkup()
+    {
+        Harness s;
+        QVERIFY(!s.daemon.usageSessions.isEmpty());
+        s.daemon.usageSessions[0].name = "<img src=\"file:///x.png\"> <b>bold</b>";
+        s.daemon.warnings = {"<b>Codex</b> did not answer"};
+        QVERIFY(s.waitConnected());
+        s.openUsage();
+        int labels = 0;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem())) {
+            if (!item->isVisible() || !item->property("textFormat").isValid() || !item->property("text").toString().contains("<img")) continue;
+            ++labels;
+            QCOMPARE(item->property("textFormat").toInt(), int(Qt::PlainText));
+        }
+        QVERIFY2(labels > 0, "the table and the ranking show the name");
+        s.openSkills();
+        auto *warning = s.itemNamed("extensionWarnings");
+        QVERIFY(warning && warning->isVisible());
+        QVERIFY(!Qt::mightBeRichText(warning->property("text").toString()));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theInboxChoosesItsFirstItemWithoutMarkingItSeen()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.settle(600);
+        auto *detailLink = s.itemNamed("inboxDetailLink");
+        QVERIFY(detailLink && detailLink->isVisible());
+        const auto first = s.controller.inbox()->get(0);
+        QCOMPARE(s.controller.inboxItem(first.value("itemId").toString()).value("seen").toBool(), first.value("seen").toBool());
+        QCOMPARE(s.server.countOf("inbox.mark_seen"), 0);
+        s.shot("87-inbox-first-chosen");
+    }
+
+    void theThemeChoiceIsAppliedAtOnce()
+    {
+        struct Recorder : ThemeApplier {
+            QStringList applied;
+            QString apply(const QString &theme) override { applied << theme; return {}; }
+        } recorder;
+        Harness s;
+        s.controller.setThemeApplier(&recorder);
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        auto *dark = s.itemNamed("theme-dark");
+        QVERIFY(dark && dark->isVisible());
+        QMetaObject::invokeMethod(dark, "clicked");
+        QCOMPARE(recorder.applied.last(), QString("dark"));
+        QVERIFY(s.itemNamed("theme-dark")->property("checked").toBool());
+        s.shot("88-settings-theme");
+    }
+
+    void theTerminalKeepsMostOfASmallWindowAndTheHeaderFits()
+    {
+        Harness s;
+        s.window->resize(960, 640);
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3") && s.window->terminalHost()->isVisible(); }, 8000));
+        s.settle(400);
+        const QRect t = s.window->terminalHost()->geometry();
+        const QSize w = s.window->quickWidget()->size();
+        QVERIFY2(t.height() >= w.height() * 0.7, qPrintable(QString("terminal %1x%2 in %3x%4").arg(t.width()).arg(t.height()).arg(w.width()).arg(w.height())));
+        QVERIFY2(t.width() >= w.width() * 0.7, qPrintable(QString("terminal %1x%2 in %3x%4").arg(t.width()).arg(t.height()).arg(w.width()).arg(w.height())));
+        s.shot("89-agent-small");
     }
 
     void loadErrorsAreShownNotSwallowed()

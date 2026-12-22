@@ -390,6 +390,11 @@ pub fn format_tokens(count: u64) -> String {
     }
 }
 
+/// Said over figures that stay on screen after the newest request failed.
+pub fn stale_message(reason: &str) -> String {
+    format!("These figures are old: Switchyard Core could not be asked again. {reason}")
+}
+
 pub fn format_cost(usd: f64) -> String {
     format!("${usd:.2}")
 }
@@ -498,6 +503,150 @@ pub fn failure_needs_program_setting(reason: &str) -> bool {
     reason.starts_with("claude was not found")
         || reason.starts_with("codex was not found")
         || reason.contains("in Settings")
+}
+
+/// A link to the original of an item, or to a pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenLink {
+    pub label: String,
+    pub url: String,
+}
+
+/// "Open in Jira", "Open in GitHub", "Open in Slack".
+pub fn link_label(source: SourceKind) -> &'static str {
+    match source {
+        SourceKind::Jira => "Open in Jira",
+        SourceKind::Github => "Open in GitHub",
+        SourceKind::Slack => "Open in Slack",
+    }
+}
+
+/// Whether `uri` is a web address the app may hand to the browser. Schemes are case-insensitive
+/// (RFC 3986), so "HTTPS://x.test" opens like "https://x.test".
+pub fn has_web_scheme(uri: &str) -> bool {
+    let lower = uri.get(..8).unwrap_or(uri).to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+/// Whether the owner's machine may be sent to `url`. The text of an item comes from outside, so
+/// only https qualifies; http only for an item of Jira when the configured Jira address is http
+/// and the URL is under it.
+pub fn safe_link_url(url: &str, source: Option<SourceKind>, jira_base_url: &str) -> bool {
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let lower = url.to_ascii_lowercase();
+    let has_host = |rest: &str| {
+        rest.chars()
+            .next()
+            .is_some_and(|c| !matches!(c, '/' | '?' | '#'))
+    };
+    if let Some(rest) = lower.strip_prefix("https://") {
+        return has_host(rest);
+    }
+    let Some(rest) = lower.strip_prefix("http://") else {
+        return false;
+    };
+    let base = jira_base_url
+        .trim()
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    if source != Some(SourceKind::Jira) || !base.starts_with("http://") || !has_host(rest) {
+        return false;
+    }
+    lower
+        .strip_prefix(&base)
+        .is_some_and(|after| after.is_empty() || after.starts_with(['/', '?', '#']))
+}
+
+pub fn item_link(item: &SourceItem, settings: Option<&Settings>) -> Option<OpenLink> {
+    let jira_base = settings.map(|s| s.jira_base_url.as_str()).unwrap_or("");
+    safe_link_url(&item.url, Some(item.source), jira_base).then(|| OpenLink {
+        label: link_label(item.source).into(),
+        url: item.url.clone(),
+    })
+}
+
+const EXCERPT_CHARS: usize = 300;
+
+/// What the item says, as one short plain-text excerpt; None when Core sent no text.
+pub fn item_text(item: &SourceItem) -> Option<String> {
+    let text = item.body.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return None;
+    }
+    if text.chars().count() <= EXCERPT_CHARS {
+        return Some(text);
+    }
+    let cut: String = text.chars().take(EXCERPT_CHARS).collect();
+    Some(format!("{}\u{2026}", cut.trim_end()))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentLinks {
+    pub source: Option<OpenLink>,
+    pub pull_request: Option<OpenLink>,
+}
+
+pub fn agent_links(session: &Session, state: &AppState) -> AgentLinks {
+    let source = session
+        .source_item_id
+        .as_ref()
+        .and_then(|id| state.inbox.iter().find(|i| &i.id == id))
+        .and_then(|item| item_link(item, state.settings.as_ref()));
+    let pull_request = session
+        .pr_url
+        .as_ref()
+        .filter(|url| safe_link_url(url, None, ""))
+        .map(|url| OpenLink {
+            label: "Open pull request".into(),
+            url: url.clone(),
+        });
+    AgentLinks {
+        source,
+        pull_request,
+    }
+}
+
+/// What opens an agent's folder on this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderTool {
+    VsCode,
+    FileManager,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderButton {
+    pub label: &'static str,
+    pub enabled: bool,
+    /// Why it is off, in a few words.
+    pub reason: Option<String>,
+}
+
+pub fn folder_button(session: &Session, folder_exists: bool, tool: FolderTool) -> FolderButton {
+    let label = match tool {
+        FolderTool::VsCode => "Open in VS Code",
+        FolderTool::FileManager => "Open folder",
+    };
+    let reason = if session.host != LOCAL_HOST {
+        Some(format!(
+            "The folder is on {}, not on this computer.",
+            session.host
+        ))
+    } else if folder_exists {
+        None
+    } else {
+        Some(match session.state {
+            SessionState::Preparing => "The folder is not ready yet.".to_string(),
+            SessionState::Done => "The folder was removed when the agent finished.".to_string(),
+            _ => "The folder does not exist.".to_string(),
+        })
+    };
+    FolderButton {
+        label,
+        enabled: reason.is_none(),
+        reason,
+    }
 }
 
 #[cfg(test)]
@@ -905,5 +1054,232 @@ mod tests {
         assert!(!failure_needs_program_setting(
             "Could not resume: the workspace folder is gone"
         ));
+    }
+
+    fn item(source: SourceKind, url: &str, body: &str) -> SourceItem {
+        let mut i = sample_data().inbox[0].clone();
+        i.source = source;
+        i.url = url.into();
+        i.body = body.into();
+        i
+    }
+
+    fn settings_with_jira(base: &str) -> Settings {
+        Settings {
+            jira_base_url: base.into(),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn every_item_links_to_its_original_named_by_source() {
+        for (source, label) in [
+            (SourceKind::Jira, "Open in Jira"),
+            (SourceKind::Github, "Open in GitHub"),
+            (SourceKind::Slack, "Open in Slack"),
+        ] {
+            let link = item_link(&item(source, "https://x.test/a?b=1#c", ""), None).unwrap();
+            assert_eq!(link.label, label);
+            assert_eq!(link.url, "https://x.test/a?b=1#c");
+        }
+    }
+
+    #[test]
+    fn only_web_addresses_are_opened() {
+        for bad in [
+            "",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ssh://host/x",
+            "slack://channel?team=T1",
+            "vscode://open",
+            "https://",
+            "https:///x",
+            "https://x.test/a b",
+            "https://x.test/\nfoo",
+            "//x.test/a",
+            "x.test/a",
+        ] {
+            assert!(!safe_link_url(bad, Some(SourceKind::Github), ""), "{bad:?}");
+            assert_eq!(
+                item_link(&item(SourceKind::Github, bad, ""), None),
+                None,
+                "{bad:?}"
+            );
+        }
+        assert!(safe_link_url("HTTPS://x.test/a", None, ""));
+    }
+
+    #[test]
+    fn plain_http_is_for_a_jira_the_owner_set_up_over_http() {
+        let base = "http://jira.lan:8080";
+        assert!(safe_link_url(
+            "http://jira.lan:8080/browse/DO-1",
+            Some(SourceKind::Jira),
+            base
+        ));
+        assert!(safe_link_url(
+            "http://jira.lan:8080",
+            Some(SourceKind::Jira),
+            "http://jira.lan:8080/"
+        ));
+        // Another host, a look-alike host, another source, or an https Jira: no.
+        assert!(!safe_link_url(
+            "http://evil.test/browse/DO-1",
+            Some(SourceKind::Jira),
+            base
+        ));
+        assert!(!safe_link_url(
+            "http://jira.lan:8080.evil.test/x",
+            Some(SourceKind::Jira),
+            base
+        ));
+        assert!(!safe_link_url(
+            "http://jira.lan:8080/x",
+            Some(SourceKind::Github),
+            base
+        ));
+        assert!(!safe_link_url("http://jira.lan:8080/x", None, base));
+        assert!(!safe_link_url(
+            "http://jira.lan/x",
+            Some(SourceKind::Jira),
+            "https://jira.lan"
+        ));
+        assert!(!safe_link_url(
+            "http://jira.lan/x",
+            Some(SourceKind::Jira),
+            ""
+        ));
+        let link = item_link(
+            &item(SourceKind::Jira, "http://jira.lan:8080/browse/DO-1", ""),
+            Some(&settings_with_jira(base)),
+        );
+        assert!(link.is_some());
+        assert_eq!(
+            item_link(
+                &item(SourceKind::Jira, "http://jira.lan:8080/browse/DO-1", ""),
+                None
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn the_text_of_an_item_is_a_short_plain_excerpt() {
+        assert_eq!(item_text(&item(SourceKind::Jira, "", "  \n ")), None);
+        assert_eq!(
+            item_text(&item(
+                SourceKind::Jira,
+                "",
+                "Line one\n\n  line   two <b>x</b> &amp;\n"
+            ))
+            .as_deref(),
+            Some("Line one line two <b>x</b> &amp;")
+        );
+        let long = "word ".repeat(200);
+        let excerpt = item_text(&item(SourceKind::Slack, "", &long)).unwrap();
+        assert!(
+            excerpt.chars().count() <= 301,
+            "{}",
+            excerpt.chars().count()
+        );
+        assert!(excerpt.ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn an_agent_links_to_its_item_and_to_its_pull_request() {
+        let mut state = AppState::default();
+        let mut it = item(
+            SourceKind::Jira,
+            "https://example.atlassian.net/browse/DO-4710",
+            "",
+        );
+        it.id = "item-1".into();
+        state.inbox = vec![it];
+        let mut s = sample_data().sessions[0].clone();
+        s.source_item_id = Some("item-1".into());
+        s.pr_url = Some("https://github.com/o/r/pull/7".into());
+        let links = agent_links(&s, &state);
+        assert_eq!(links.source.unwrap().label, "Open in Jira");
+        let pr = links.pull_request.unwrap();
+        assert_eq!(pr.label, "Open pull request");
+        assert_eq!(pr.url, "https://github.com/o/r/pull/7");
+
+        s.pr_url = Some("javascript:alert(1)".into());
+        s.source_item_id = Some("gone".into());
+        assert_eq!(agent_links(&s, &state), AgentLinks::default());
+    }
+
+    fn local_agent(state: SessionState) -> Session {
+        let mut s = sample_data().sessions[0].clone();
+        s.host = LOCAL_HOST.into();
+        s.state = state;
+        s
+    }
+
+    #[test]
+    fn the_folder_button_says_which_program_opens_it() {
+        let s = local_agent(SessionState::Running);
+        let code = folder_button(&s, true, FolderTool::VsCode);
+        assert_eq!(
+            (code.label, code.enabled, code.reason),
+            ("Open in VS Code", true, None)
+        );
+        let files = folder_button(&s, true, FolderTool::FileManager);
+        assert_eq!((files.label, files.enabled), ("Open folder", true));
+    }
+
+    #[test]
+    fn the_folder_button_is_off_with_a_reason_when_there_is_no_folder_here() {
+        let mut remote = local_agent(SessionState::Running);
+        remote.host = "gpu-lab".into();
+        let b = folder_button(&remote, true, FolderTool::VsCode);
+        assert!(!b.enabled);
+        assert!(b.reason.unwrap().contains("gpu-lab"));
+
+        let missing = folder_button(
+            &local_agent(SessionState::Running),
+            false,
+            FolderTool::VsCode,
+        );
+        assert!(!missing.enabled);
+        assert!(missing.reason.is_some());
+        let preparing = folder_button(
+            &local_agent(SessionState::Preparing),
+            false,
+            FolderTool::VsCode,
+        );
+        assert!(preparing.reason.unwrap().contains("not ready"));
+        let done = folder_button(&local_agent(SessionState::Done), false, FolderTool::VsCode);
+        assert!(done.reason.unwrap().contains("finished"));
+    }
+
+    #[test]
+    fn old_figures_say_that_they_are_old_and_why() {
+        let text = stale_message("Core did not answer in time.");
+        assert!(text.contains("old") && text.contains("Core did not answer in time."));
+    }
+
+    #[test]
+    fn a_web_address_opens_whatever_the_case_of_its_scheme() {
+        for ok in [
+            "https://x.test",
+            "HTTPS://x.test/a",
+            "Http://x.test",
+            "http://x.test",
+        ] {
+            assert!(has_web_scheme(ok), "{ok}");
+        }
+        for no in [
+            "file:///etc/passwd",
+            "ftp://x.test",
+            "javascript:alert(1)",
+            "https:/x",
+            "",
+            "ht",
+            "é",
+        ] {
+            assert!(!has_web_scheme(no), "{no}");
+        }
     }
 }

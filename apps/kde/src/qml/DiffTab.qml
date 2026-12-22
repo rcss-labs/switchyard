@@ -23,6 +23,7 @@ Item {
         property var result
         spacing: 0
         QQC2.Label {
+            textFormat: Text.PlainText
             Layout.margins: Kirigami.Units.smallSpacing
             text: "Changes compared with " + (result && result.base ? result.base : "base")
             opacity: 0.8
@@ -35,6 +36,7 @@ Item {
             model: result && result.patch ? result.patch.split("\n") : []
             QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
             delegate: QQC2.Label {
+                textFormat: Text.PlainText
                 required property string modelData
                 width: ListView.view.width
                 leftPadding: Kirigami.Units.smallSpacing

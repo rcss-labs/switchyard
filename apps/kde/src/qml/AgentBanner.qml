@@ -68,11 +68,13 @@ Rectangle {
 
         QQC2.BusyIndicator { visible: banner.kind === "preparing"; running: visible; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
         QQC2.Label {
+            textFormat: Text.PlainText
             visible: banner.kind === "approval"
             font.bold: true
             text: "Approval needed: " + banner.agent.firstApprovalLabel
         }
         QQC2.Label {
+            textFormat: Text.PlainText
             objectName: "bannerAlso"
             visible: banner.kind === "approval" && banner.alsoParts.length > 0
             opacity: 0.85
@@ -80,9 +82,10 @@ Rectangle {
             Layout.maximumWidth: Kirigami.Units.gridUnit * 10
             HoverHandler { id: alsoHover }
             QQC2.ToolTip.visible: alsoHover.hovered
-            QQC2.ToolTip.text: "Allowing covers the whole command:\n" + banner.alsoParts.map(p => p.capabilityLabel + ": " + p.detail).join("\n")
+            QQC2.ToolTip.text: app.plainText("Allowing covers the whole command:\n" + banner.alsoParts.map(p => p.capabilityLabel + ": " + p.detail).join("\n"))
         }
         QQC2.Label {
+            textFormat: Text.PlainText
             id: message
             Layout.fillWidth: true
             elide: Text.ElideRight
@@ -106,7 +109,7 @@ Rectangle {
             HoverHandler { id: messageHover }
             QQC2.ToolTip.visible: messageHover.hovered && message.truncated
             QQC2.ToolTip.delay: 400
-            QQC2.ToolTip.text: message.text + banner.alsoParts.map(p => "\n" + p.capabilityLabel + ": " + p.detail).join("")
+            QQC2.ToolTip.text: app.plainText(message.text + banner.alsoParts.map(p => "\n" + p.capabilityLabel + ": " + p.detail).join(""))
         }
         QQC2.Label { id: errorText; color: Kirigami.Theme.negativeTextColor; visible: text !== ""; elide: Text.ElideRight; Layout.maximumWidth: Kirigami.Units.gridUnit * 14 }
 
@@ -132,7 +135,7 @@ Rectangle {
         QQC2.Button { visible: banner.kind === "question"; text: "Open terminal"; onClicked: banner.showTab("terminal") }
         QQC2.Button { visible: banner.kind === "consent"; text: "Review and decide..."; onClicked: consent.open() }
         QQC2.Button { visible: banner.kind === "failed"; text: "Retry"; onClicked: app.call("sessions.retry", { id: banner.agent.id }, function(ok, r, m) { if (!ok) errorText.text = m }) }
-        QQC2.Button { visible: banner.kind === "review"; text: "Open PR"; onClicked: Qt.openUrlExternally(banner.agent.prUrl) }
+        QQC2.Button { visible: banner.kind === "review" && banner.agent.prLinkAllowed === true; text: "Open PR"; onClicked: app.openWebLink(banner.agent.prUrl) }
     }
 
     // Ask once per agent, as soon as it needs the decision; the banner button reopens it.

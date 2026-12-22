@@ -1,3 +1,4 @@
+use crate::api_types::UsageHistory;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -87,6 +88,19 @@ fn path_setting_problem(label: &str, value: &str) -> Option<String> {
     }
 }
 
+/// How the fake answers one of the new insight methods.
+#[derive(Debug, Clone)]
+pub enum Insight<T> {
+    /// Method not found (-32601), like a Core that predates it.
+    Unsupported,
+    /// Nothing recorded yet, like a Core that has just started.
+    Empty,
+    /// Made-up numbers for screenshots; cut to the period asked for.
+    Sample,
+    /// Exactly this, whatever is asked.
+    Fixed(T),
+}
+
 /// Everything the fake serves. Tests edit it through `FakeCore::data`.
 pub struct FakeData {
     pub sessions: Vec<Session>,
@@ -117,6 +131,15 @@ pub struct FakeData {
     /// Extension ids visible to each agent, for `extensions.list` with `session_id`.
     pub extensions_by_session: HashMap<String, Vec<String>>,
     pub unpriced_models: Option<Vec<String>>,
+    /// Usage of agents deleted before the upgrade: one without a known tool, one not listed at all.
+    pub deleted_agents: bool,
+    pub usage_history: Insight<UsageHistory>,
+    pub machine: Insight<MachineStatus>,
+    /// False makes `tool_files.*` answer method-not-found.
+    pub tool_files_supported: bool,
+    pub tool_files: Vec<super::FakeToolFile>,
+    /// `extensions.warnings`; None answers method-not-found.
+    pub extension_warnings: Option<Vec<String>>,
     pub update: FakeUpdate,
     pub usage_by_session: BTreeMap<String, TokenUsage>,
     pub admin_token: String,
@@ -125,6 +148,9 @@ pub struct FakeData {
     pub requests: Vec<(String, Value)>,
     /// Methods that answer with an internal error, to exercise error states.
     pub failing_methods: Vec<String>,
+    /// Methods that answer once and then fail, to show old figures kept after a failed poll.
+    pub failing_after_first: Vec<String>,
+    served_once: Vec<String>,
     next_id: u32,
 }
 
@@ -159,12 +185,20 @@ impl Default for FakeData {
             extensions_supported: true,
             extensions_by_session: HashMap::new(),
             unpriced_models: None,
+            deleted_agents: false,
+            usage_history: Insight::Empty,
+            machine: Insight::Empty,
+            tool_files_supported: true,
+            tool_files: vec![],
+            extension_warnings: Some(vec![]),
             update: FakeUpdate::default(),
             usage_by_session: BTreeMap::new(),
             admin_token: "fake-admin-token".into(),
             inbox_refresh_errors: vec![],
             requests: vec![],
             failing_methods: vec![],
+            failing_after_first: vec![],
+            served_once: vec![],
             next_id: 100,
         }
     }
@@ -423,6 +457,80 @@ printf '\033[1m> \033[0m'
 exec cat
 "#;
 
+fn tool_file_content(found: &super::FakeToolFile) -> Value {
+    json!({"file": found.file, "content": found.content, "revision": found.revision})
+}
+
+fn usage_history(data: &FakeData, params: &Value) -> Outcome {
+    let days = params
+        .get("days")
+        .and_then(Value::as_i64)
+        .filter(|d| (1..=366).contains(d))
+        .ok_or((error_code::INVALID_PARAMS, "days must be 1 to 366".into()))?;
+    let today = chrono::Local::now().date_naive();
+    let history = match &data.usage_history {
+        Insight::Unsupported => {
+            return Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
+        }
+        Insight::Empty => UsageHistory {
+            from: today - chrono::Duration::days(days - 1),
+            to: today,
+            times_since: None,
+            entries: vec![],
+            sessions: vec![],
+        },
+        Insight::Sample => super::cut_usage_history(&super::usage_history_ending(today), days),
+        Insight::Fixed(history) => history.clone(),
+    };
+    let mut history = history;
+    if data.deleted_agents {
+        add_deleted_agent_usage(&mut history);
+    }
+    Ok(json!(history))
+}
+
+fn add_deleted_agent_usage(history: &mut UsageHistory) {
+    let mut day = history.to;
+    while day >= history.from {
+        for (n, session) in ["old-1", "gone-1"].into_iter().enumerate() {
+            history
+                .entries
+                .push(crate::testing::deleted_agent_entry(day, session, n));
+        }
+        day -= chrono::Duration::days(3);
+    }
+    history
+        .sessions
+        .push(crate::testing::deleted_agent_session("old-1"));
+}
+
+fn machine_status(data: &FakeData, params: &Value) -> Outcome {
+    let period: MachinePeriod = params
+        .get("period")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .ok_or((
+            error_code::INVALID_PARAMS,
+            "period must be hour or day".into(),
+        ))?;
+    let status = match &data.machine {
+        Insight::Unsupported => {
+            return Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
+        }
+        Insight::Empty => MachineStatus {
+            cores: 8,
+            memory_total_bytes: 16_000_000_000,
+            disk_free_bytes: None,
+            interval_seconds: 10,
+            history: vec![],
+            sessions: vec![],
+            today: None,
+        },
+        Insight::Sample => super::sample_machine(period, chrono::Utc::now()),
+        Insight::Fixed(status) => status.clone(),
+    };
+    Ok(json!(status))
+}
+
 fn not_found(what: &str) -> (i64, String) {
     (error_code::NOT_FOUND, format!("{what} not found"))
 }
@@ -447,6 +555,15 @@ fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, V
             Err((error_code::INTERNAL, "injected failure".into())),
             vec![],
         );
+    }
+    if data.failing_after_first.iter().any(|m| m == method_name) {
+        if data.served_once.iter().any(|m| m == method_name) {
+            return (
+                Err((error_code::INTERNAL, "injected failure".into())),
+                vec![],
+            );
+        }
+        data.served_once.push(method_name.to_string());
     }
     let mut events = Vec::new();
     let outcome = dispatch(data, method_name, params, &mut events);
@@ -928,6 +1045,79 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }
             ok(value)
         }
+        USAGE_HISTORY => usage_history(data, params),
+        MACHINE_STATUS => machine_status(data, params),
+        n if n.starts_with("tool_files.") && !data.tool_files_supported => {
+            Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
+        }
+        TOOL_FILES_LIST => ok(json!(data
+            .tool_files
+            .iter()
+            .map(|f| &f.file)
+            .collect::<Vec<_>>())),
+        TOOL_FILES_READ => {
+            let id = str_param(params, "id")?;
+            let found = data
+                .tool_files
+                .iter()
+                .find(|f| f.file.id == id)
+                .ok_or_else(|| not_found("file"))?;
+            if let Some(problem) = &found.file.problem {
+                return Err((error_code::INVALID_PARAMS, problem.clone()));
+            }
+            ok(tool_file_content(found))
+        }
+        TOOL_FILES_SAVE => {
+            admin_check(data, params)?;
+            let id = str_param(params, "id")?.to_string();
+            let content = str_param(params, "content")?.to_string();
+            let revision = params
+                .get("revision")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let found = data
+                .tool_files
+                .iter_mut()
+                .find(|f| f.file.id == id)
+                .ok_or_else(|| not_found("file"))?;
+            if let Some(problem) = &found.file.problem {
+                return Err((error_code::INVALID_PARAMS, problem.clone()));
+            }
+            if found.revision != revision {
+                return Err((
+                    error_code::CONFLICT,
+                    format!("{} changed on disk after you opened it.", found.file.name),
+                ));
+            }
+            if found.file.name.ends_with(".json")
+                && serde_json::from_str::<Value>(&content).is_err()
+            {
+                return Err((
+                    error_code::INVALID_PARAMS,
+                    format!(
+                        "{} is not valid JSON, so nothing was saved.",
+                        found.file.name
+                    ),
+                ));
+            }
+            let number = found
+                .revision
+                .as_deref()
+                .and_then(|r| r.strip_prefix("rev-"))
+                .and_then(|n| n.parse::<u32>().ok())
+                .unwrap_or(0)
+                + 1;
+            found.revision = Some(format!("rev-{number}"));
+            found.content = content;
+            found.file.exists = true;
+            found.file.size = found.content.len() as u64;
+            found.file.modified_at = Some(chrono::Utc::now());
+            ok(tool_file_content(found))
+        }
+        EXTENSIONS_WARNINGS => match &data.extension_warnings {
+            Some(list) => ok(json!(list)),
+            None => Err((error_code::METHOD_NOT_FOUND, "method not found".into())),
+        },
         n if (n.starts_with("extensions.") || n.starts_with("marketplaces."))
             && !data.extensions_supported =>
         {

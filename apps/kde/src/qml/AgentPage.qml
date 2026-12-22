@@ -118,23 +118,23 @@ Item {
                     }
                 }
             }
-            Item { Layout.fillWidth: true }
+            Item { Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 0 }
             RowLayout {
                 visible: page.agent.branch !== undefined && page.agent.branch !== ""
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 24
                 spacing: Kirigami.Units.smallSpacing
                 Kirigami.Icon { source: "vcs-branch"; implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth }
                 QQC2.Label {
+                    textFormat: Text.PlainText
                     text: page.agent.branch + (page.agent.baseBranch ? " (from " + page.agent.baseBranch + ")" : "")
                     font.family: "monospace"
                     elide: Text.ElideMiddle
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.maximumWidth: Kirigami.Units.gridUnit * 24
                 }
-            }
-            QQC2.Label {
-                visible: page.agent.sourceUrl !== undefined && page.agent.sourceUrl !== ""
-                text: "<a href=\"" + page.agent.sourceUrl + "\">" + (page.agent.sourceExternalId || "Source") + "</a>"
-                textFormat: Text.StyledText
-                onLinkActivated: (link) => Qt.openUrlExternally(link)
             }
         }
         Kirigami.Separator { Layout.fillWidth: true }

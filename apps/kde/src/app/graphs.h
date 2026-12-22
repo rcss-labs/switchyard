@@ -1,0 +1,84 @@
+// Small drawing items for the Machine screen: a line graph (also used as the little graph in a table row) and a
+// round gauge. Both draw with the colours QML gives them, so they follow the Kirigami theme, and both are drawn
+// at the window's device pixel ratio, so lines stay thin and sharp at scale 2.
+#pragma once
+
+#include <QColor>
+#include <QQuickPaintedItem>
+#include <QVariantList>
+
+class LineGraph : public QQuickPaintedItem {
+    Q_OBJECT
+    /// [{color, values: [number or null]}], drawn in order; null leaves a gap.
+    Q_PROPERTY(QVariantList lines READ lines WRITE setLines NOTIFY linesChanged)
+    /// Value at the top of the scale. Values are drawn from 0 at the bottom.
+    Q_PROPERTY(double maxValue READ maxValue WRITE setMaxValue NOTIFY maxValueChanged)
+    Q_PROPERTY(QColor gridColor READ gridColor WRITE setGridColor NOTIFY styleChanged)
+    Q_PROPERTY(QColor ruleColor READ ruleColor WRITE setRuleColor NOTIFY styleChanged)
+    /// Where the pointer is, as a share of the width (0 to 1), or -1 for nowhere: a vertical rule and a dot per line.
+    Q_PROPERTY(double hoverFraction READ hoverFraction WRITE setHoverFraction NOTIFY hoverFractionChanged)
+    /// Horizontal grid lines, evenly spaced from the bottom to the top. 0 draws none.
+    Q_PROPERTY(int gridLines READ gridLines WRITE setGridLines NOTIFY styleChanged)
+    Q_PROPERTY(double lineWidth READ lineWidth WRITE setLineWidth NOTIFY styleChanged)
+public:
+    explicit LineGraph(QQuickItem *parent = nullptr);
+    void paint(QPainter *painter) override;
+    QVariantList lines() const { return m_lines; }
+    void setLines(const QVariantList &lines);
+    double maxValue() const { return m_max; }
+    void setMaxValue(double max);
+    QColor gridColor() const { return m_grid; }
+    void setGridColor(const QColor &c) { if (c != m_grid) { m_grid = c; emit styleChanged(); update(); } }
+    QColor ruleColor() const { return m_rule; }
+    void setRuleColor(const QColor &c) { if (c != m_rule) { m_rule = c; emit styleChanged(); update(); } }
+    double hoverFraction() const { return m_hover; }
+    void setHoverFraction(double f) { if (f != m_hover) { m_hover = f; emit hoverFractionChanged(); update(); } }
+    int gridLines() const { return m_gridLines; }
+    void setGridLines(int n) { if (n != m_gridLines) { m_gridLines = n; emit styleChanged(); update(); } }
+    double lineWidth() const { return m_lineWidth; }
+    void setLineWidth(double w) { if (w != m_lineWidth) { m_lineWidth = w; emit styleChanged(); update(); } }
+
+    /// The x of sample `i` of `count` across `width`, and the y of `value` on a scale of `max` in `height` (0 at the bottom).
+    /// Public and static so the placement can be checked without a window.
+    static double xOf(int i, int count, double width) { return count > 1 ? width * i / (count - 1) : width / 2; }
+    static double yOf(double value, double max, double height) { return height - qBound(0.0, value / (max > 0 ? max : 1), 1.0) * height; }
+
+signals:
+    void linesChanged();
+    void maxValueChanged();
+    void styleChanged();
+    void hoverFractionChanged();
+
+private:
+    struct Line { QColor color; QList<double> values; QList<bool> present; };
+    QVariantList m_lines;
+    QList<Line> m_parsed;
+    double m_max = 100, m_hover = -1, m_lineWidth = 1.25;
+    QColor m_grid{128, 128, 128, 60}, m_rule{128, 128, 128, 160};
+    int m_gridLines = 3;
+};
+
+class ArcGauge : public QQuickPaintedItem {
+    Q_OBJECT
+    /// 0 to 1; a negative value draws only the track (the figure is not available).
+    Q_PROPERTY(double fraction READ fraction WRITE setFraction NOTIFY changed)
+    Q_PROPERTY(QColor trackColor READ trackColor WRITE setTrackColor NOTIFY changed)
+    Q_PROPERTY(QColor fillColor READ fillColor WRITE setFillColor NOTIFY changed)
+    Q_PROPERTY(double thickness READ thickness WRITE setThickness NOTIFY changed)
+public:
+    explicit ArcGauge(QQuickItem *parent = nullptr);
+    void paint(QPainter *painter) override;
+    double fraction() const { return m_fraction; }
+    void setFraction(double f) { if (f != m_fraction) { m_fraction = f; emit changed(); update(); } }
+    QColor trackColor() const { return m_track; }
+    void setTrackColor(const QColor &c) { if (c != m_track) { m_track = c; emit changed(); update(); } }
+    QColor fillColor() const { return m_fill; }
+    void setFillColor(const QColor &c) { if (c != m_fill) { m_fill = c; emit changed(); update(); } }
+    double thickness() const { return m_thickness; }
+    void setThickness(double t) { if (t != m_thickness) { m_thickness = t; emit changed(); update(); } }
+signals:
+    void changed();
+private:
+    double m_fraction = -1, m_thickness = 5;
+    QColor m_track{128, 128, 128, 70}, m_fill{245, 116, 0};
+};

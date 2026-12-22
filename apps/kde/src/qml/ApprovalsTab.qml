@@ -16,12 +16,12 @@ Item {
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
-        Kirigami.InlineMessage { Layout.fillWidth: true; visible: tab.error !== ""; type: Kirigami.MessageType.Error; text: tab.error }
+        Kirigami.InlineMessage { Layout.fillWidth: true; visible: tab.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(tab.error) }
         Kirigami.InlineMessage {
             Layout.fillWidth: true
             visible: app.loadErrors.approvals !== undefined
             type: Kirigami.MessageType.Error
-            text: "Could not load approvals: " + app.loadErrors.approvals
+            text: app.plainText("Could not load approvals: " + app.loadErrors.approvals)
             actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshAll() }
         }
         ListView {
@@ -58,15 +58,16 @@ Item {
                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: Kirigami.Units.largeSpacing }
                     spacing: Kirigami.Units.smallSpacing
                     RowLayout {
-                        QQC2.Label { text: card.capabilityLabel; font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
+                        QQC2.Label { textFormat: Text.PlainText; text: card.capabilityLabel; font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
                         QQC2.Label {
+                            textFormat: Text.PlainText
                             opacity: 0.8
                             text: card.pending ? "Pending, " + app.formatTime(card.requestedAt)
                                 : (card.decision === "once" ? "Allowed once" : card.decision === "session" ? "Allowed for this agent" : card.decision === "always" ? "Always allowed" : "Denied")
                                   + " from the " + (card.answeredFrom === "terminal" ? "terminal" : "app") + ", " + app.formatTime(card.requestedAt)
                         }
                     }
-                    QQC2.Label { text: card.detail; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+                    QQC2.Label { textFormat: Text.PlainText; text: card.detail; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
                     // Allowing covers the whole command, so every other gated part is listed too.
                     ColumnLayout {
                         objectName: "alsoParts"
@@ -79,8 +80,8 @@ Item {
                             RowLayout {
                                 required property var modelData
                                 Layout.fillWidth: true
-                                QQC2.Label { text: modelData.capabilityLabel; Layout.preferredWidth: Kirigami.Units.gridUnit * 14; elide: Text.ElideRight }
-                                QQC2.Label { text: modelData.detail; font.family: "monospace"; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+                                QQC2.Label { textFormat: Text.PlainText; text: modelData.capabilityLabel; Layout.preferredWidth: Kirigami.Units.gridUnit * 14; elide: Text.ElideRight }
+                                QQC2.Label { textFormat: Text.PlainText; text: modelData.detail; font.family: "monospace"; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
                             }
                         }
                     }
@@ -93,7 +94,7 @@ Item {
                         wrapMode: Text.Wrap
                         font.bold: true
                     }
-                    QQC2.Label { visible: card.note !== ""; text: "Note: " + card.note; opacity: 0.8; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                    QQC2.Label { textFormat: Text.PlainText; visible: card.note !== ""; text: "Note: " + card.note; opacity: 0.8; Layout.fillWidth: true; wrapMode: Text.Wrap }
                     RowLayout {
                         visible: card.pending
                         QQC2.Button { text: "Allow once"; onClicked: tab.decide(card.approvalId, "once") }

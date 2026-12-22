@@ -17,6 +17,7 @@ Rectangle {
          : state === "done" ? Kirigami.Theme.alternateBackgroundColor
          : Kirigami.Theme.positiveBackgroundColor
     QQC2.Label {
+        textFormat: Text.PlainText
         id: text
         anchors.centerIn: parent
         text: chip.label

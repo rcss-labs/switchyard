@@ -189,6 +189,31 @@ pub struct UsageParams {
     pub day: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct UsageHistoryParams {
+    pub days: u32,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct MachineStatusParams {
+    pub period: switchyard_proto::MachinePeriod,
+}
+/// `Debug` leaves the content out: these files can hold secrets.
+#[derive(Clone, Deserialize)]
+pub struct ToolFileSaveParams {
+    pub id: String,
+    pub content: String,
+    #[serde(default)]
+    pub revision: Option<String>,
+}
+impl std::fmt::Debug for ToolFileSaveParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolFileSaveParams")
+            .field("id", &self.id)
+            .field("bytes", &self.content.len())
+            .finish_non_exhaustive()
+    }
+}
+
 macro_rules! calls {
     (
         none { $($nv:ident = $nn:literal),* $(,)? }
@@ -236,6 +261,8 @@ calls! {
         UpdatesStatus = "updates.status",
         UpdatesCheck = "updates.check",
         AgentsPrograms = "agents.programs",
+        ExtensionsWarnings = "extensions.warnings",
+        ToolFilesList = "tool_files.list",
     }
     typed {
         SessionsGet(IdParams) = "sessions.get",
@@ -273,6 +300,10 @@ calls! {
         NotesList(SessionIdParams) = "notes.list",
         NotesExport(SessionIdParams) = "notes.export",
         UsageSummary(UsageParams) = "usage.summary",
+        UsageHistory(UsageHistoryParams) = "usage.history",
+        MachineStatus(MachineStatusParams) = "machine.status",
+        ToolFilesRead(IdParams) = "tool_files.read",
+        ToolFilesSave(ToolFileSaveParams) = "tool_files.save",
         ConnectorsSetToken(SetTokenParams) = "connectors.set_token",
         ExtensionsList(ExtensionsListParams) = "extensions.list",
         PoliciesKnownGaps(KnownGapsParams) = "policies.known_gaps",
@@ -325,6 +356,7 @@ impl Call {
             | Call::ExtensionsUpdate(_)
             | Call::ExtensionsRemove(_)
             | Call::MarketplacesAdd(_)
+            | Call::ToolFilesSave(_)
             | Call::MarketplacesRemove(_) => true,
             Call::ApprovalsDecide(d) => d.decision == switchyard_proto::ApprovalDecision::Always,
             _ => false,
@@ -360,6 +392,7 @@ impl Call {
             | Call::ExtensionsGet(p)
             | Call::ExtensionsUpdate(p)
             | Call::ExtensionsRemove(p)
+            | Call::ToolFilesRead(p)
                 if !id_ok(&p.id) =>
             {
                 bad("id must be 1 to 256 characters")
@@ -400,6 +433,8 @@ impl Call {
                 }
                 Ok(())
             }
+            Call::ToolFilesSave(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
+            Call::UsageHistory(u) if !(1..=366).contains(&u.days) => bad("days must be 1 to 366"),
             Call::UsageSummary(u) => match &u.day {
                 Some(day) if chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_err() => {
                     bad("day must be YYYY-MM-DD")
@@ -440,6 +475,7 @@ mod tests {
             ("updates.status", Value::Null),
             ("updates.check", Value::Null),
             ("agents.programs", Value::Null),
+            ("extensions.warnings", Value::Null),
             ("updates.install", json!({"version": "0.2.0"})),
         ];
         for (method, params) in reads {
@@ -537,6 +573,14 @@ mod tests {
             ("notes.list", json!({"session_id": "s"})),
             ("notes.export", json!({"session_id": "s"})),
             ("usage.summary", Value::Null),
+            ("usage.history", json!({"days": 30})),
+            ("machine.status", json!({"period": "hour"})),
+            ("tool_files.list", Value::Null),
+            ("tool_files.read", json!({"id": "claude-memory"})),
+            (
+                "tool_files.save",
+                json!({"id": "x", "content": "", "revision": null}),
+            ),
             ("connectors.list", Value::Null),
             (
                 "connectors.set_token",
@@ -636,6 +680,8 @@ mod tests {
                 json!({"session_id": "s", "operation": "rm", "input": ""}),
             ),
             ("usage.summary", json!({"day": "yesterday"})),
+            ("usage.history", json!({"days": 0})),
+            ("usage.history", json!({"days": 367})),
             (
                 "connectors.set_token",
                 json!({"name": "dropbox", "token": "t"}),
@@ -663,6 +709,12 @@ mod tests {
         )
         .unwrap();
         assert!(!format!("{call:?}").contains("ghp_supersecret"));
+        let call = Call::parse(
+            "tool_files.save",
+            &json!({"id": "x", "content": "ghp_supersecret"}),
+        )
+        .unwrap();
+        assert!(!format!("{call:?}").contains("ghp_supersecret"));
     }
 
     #[test]
@@ -670,6 +722,7 @@ mod tests {
         let admin = [
             ("policies.delete", json!({"name": "n"})),
             ("credentials.delete", json!({"name": "n"})),
+            ("tool_files.save", json!({"id": "x", "content": "c"})),
             ("hosts.remove", json!({"name": "n"})),
             (
                 "approvals.decide",

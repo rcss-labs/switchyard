@@ -1,6 +1,6 @@
 .DS_Store
 publish.sh
-/target
+target/
 .build/
 /build/
 .switchyard/

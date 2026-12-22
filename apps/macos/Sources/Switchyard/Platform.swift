@@ -112,3 +112,30 @@ enum CoreLauncher {
         }
     }
 }
+
+/// Opens an agent's folder the way `WorkspaceAction` decided. Applications are found by bundle id and
+/// given the folder as a document; no shell is involved.
+@MainActor
+enum WorkspaceOpener {
+    private static var vscodeURL: URL? {
+        WorkspaceAction.vscodeBundleIds.lazy.compactMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }.first
+    }
+
+    static func action(for session: Session) -> WorkspaceAction {
+        var isDirectory: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: WorkspaceAction.folderPath(of: session), isDirectory: &isDirectory) && isDirectory.boolValue
+        return WorkspaceAction.decide(session: session, vscodeInstalled: vscodeURL != nil, folderExists: exists)
+    }
+
+    static func open(_ action: WorkspaceAction, session: Session) {
+        guard action.isEnabled else { return }
+        let folder = URL(fileURLWithPath: WorkspaceAction.folderPath(of: session), isDirectory: true)
+        switch action.target {
+        case .vscode:
+            if let app = vscodeURL { NSWorkspace.shared.open([folder], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) }
+            else { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+        case .finder:
+            NSWorkspace.shared.activateFileViewerSelecting([folder])
+        }
+    }
+}

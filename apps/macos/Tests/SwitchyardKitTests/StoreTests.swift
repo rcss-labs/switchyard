@@ -176,4 +176,17 @@ func makeStore(server: FakeCoreServer, auth: CountingAuthenticator = CountingAut
         #expect(store.agents(in: .waitingOnMe).map(\.id) == ["s2"])
         #expect(store.agents(in: .running).isEmpty)
     }
+
+    /// Listing plugins starts the claude and codex programs, which can take long or never answer.
+    @Test func slowPluginListsDoNotHoldUpTheStart() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        try server.start(); defer { server.stop() }
+        server.delays = ["extensions.list": .seconds(30)]
+        let store = makeStore(server: server)
+        let started = ContinuousClock.now
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && !store.sessions.isEmpty })
+        #expect(started.duration(to: .now) < .seconds(2))
+        #expect(store.extensions.isEmpty)
+    }
 }

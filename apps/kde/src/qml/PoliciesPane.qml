@@ -78,7 +78,7 @@ SettingsPane {
         Layout.fillWidth: true
         visible: app.loadErrors.policies !== undefined
         type: Kirigami.MessageType.Error
-        text: "Could not load policies: " + app.loadErrors.policies
+        text: app.plainText("Could not load policies: " + app.loadErrors.policies)
         actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshAll() }
     }
     RowLayout {
@@ -89,7 +89,7 @@ SettingsPane {
             model: app.policyNames
             QQC2.ToolButton {
                 required property string modelData
-                text: modelData
+                text: app.plainText(modelData)
                 checkable: true
                 autoExclusive: true
                 checked: !pane.isNew && pane.draft !== null && pane.draft.name === modelData
@@ -99,7 +99,7 @@ SettingsPane {
         QQC2.ToolButton { text: "New profile"; icon.name: "list-add"; onClicked: pane.startNew() }
         Item { Layout.fillWidth: true }
     }
-    QQC2.Label { visible: pane.draft === null; text: app.policyNames.length === 0 ? "No policy profiles yet. Create one." : "Pick a profile to edit its rules."; opacity: 0.75 }
+    QQC2.Label { textFormat: Text.PlainText; visible: pane.draft === null; text: app.policyNames.length === 0 ? "No policy profiles yet. Create one." : "Pick a profile to edit its rules."; opacity: 0.75 }
 
     ColumnLayout {
         visible: pane.draft !== null
@@ -127,7 +127,7 @@ SettingsPane {
                     readonly property var rule: pane.draft && pane.draft.rules[modelData.id] ? pane.draft.rules[modelData.id] : { mode: "ask", approvable: true }
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.largeSpacing
-                    QQC2.Label { text: crow.modelData.label; Layout.fillWidth: true; elide: Text.ElideRight }
+                    QQC2.Label { textFormat: Text.PlainText; text: crow.modelData.label; Layout.fillWidth: true; elide: Text.ElideRight }
                     QQC2.ComboBox {
                         Layout.preferredWidth: Kirigami.Units.gridUnit * 7
                         model: ["allow", "ask", "block"]
@@ -157,7 +157,7 @@ SettingsPane {
                     model: app.credentials
                     QQC2.CheckBox {
                         required property var modelData
-                        text: modelData.name
+                        text: app.plainText(modelData.name)
                         checked: pane.draft && (pane.draft.credential_bindings || []).indexOf(modelData.name) >= 0
                         onToggled: pane.toggleBinding(modelData.name, checked)
                     }
@@ -178,8 +178,8 @@ SettingsPane {
         onOpened: error = ""
         ColumnLayout {
             spacing: Kirigami.Units.largeSpacing
-            QQC2.Label { text: "Delete the policy profile \"" + (pane.draft ? pane.draft.name : "") + "\"? Agents using it keep running with their current rules."; wrapMode: Text.Wrap; Layout.fillWidth: true }
-            Kirigami.InlineMessage { Layout.fillWidth: true; visible: confirmDelete.error !== ""; type: Kirigami.MessageType.Error; text: confirmDelete.error }
+            QQC2.Label { textFormat: Text.PlainText; text: "Delete the policy profile \"" + (pane.draft ? pane.draft.name : "") + "\"? Agents using it keep running with their current rules."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Kirigami.InlineMessage { Layout.fillWidth: true; visible: confirmDelete.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(confirmDelete.error) }
             DialogButtons {
                 acceptText: "Delete"
                 destructive: true

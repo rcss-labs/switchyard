@@ -141,9 +141,5 @@ public struct UpdatePresentation: Equatable, Sendable {
     }
 
     /// Anything but a plain https link is dropped: the URL comes from release data.
-    static func httpsURL(_ raw: String) -> URL? {
-        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
-              url.scheme?.lowercased() == "https", let host = url.host, !host.isEmpty else { return nil }
-        return url
-    }
+    static func httpsURL(_ raw: String) -> URL? { ExternalLinks.safeURL(raw) }
 }

@@ -22,4 +22,5 @@ pub use agents::{
 };
 pub use classify::{classify, Classified, Context, Floor};
 pub use evaluate::{evaluate, Grant};
+pub use paths::protected_link_targets;
 pub use profile::{balanced_profile, validate_overrides, PolicyError};

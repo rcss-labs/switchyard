@@ -3,11 +3,15 @@ import Foundation
 import SwitchyardKit
 
 // Fake Switchyard Core for UI development. Usage: FakeCore [--socket PATH] [--empty]
-let usage = "usage: FakeCore [--socket PATH] [--empty] [--update none|available|blocked|cancelled] [--no-claude] [--no-codex] [--no-programs]\n  Serves sample agents, inbox items, policies and hosts over the Core socket."
+let usage = "usage: FakeCore [--socket PATH] [--empty] [--machine normal|collecting|sparse] [--no-insight] [--basic] [--many N] [--update none|available|blocked|cancelled] [--no-claude] [--no-codex] [--no-programs]\n  Serves sample agents, inbox items, policies and hosts over the Core socket."
 var socketPath = CoreClient.defaultSocketPath()
 var empty = false
 var missing: [AgentKind] = []
 var programsEnabled = true
+var machine = FakeCoreState.MachineScenario.normal
+var insight = true
+var basic = false
+var many = 0
 var update = FakeCoreState.UpdateScenario.available
 var args = CommandLine.arguments.dropFirst()
 while let arg = args.popFirst() {
@@ -19,6 +23,15 @@ while let arg = args.popFirst() {
     case "--no-claude": missing.append(.claude)
     case "--no-codex": missing.append(.codex)
     case "--no-programs": programsEnabled = false
+    case "--no-insight": insight = false
+    case "--basic": basic = true
+    case "--many":
+        guard let n = args.popFirst().flatMap({ Int($0) }), n >= 0 else { FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2) }
+        many = n
+    case "--machine":
+        let scenarios: [String: FakeCoreState.MachineScenario] = ["normal": .normal, "collecting": .justStarted, "sparse": .sparse]
+        guard let name = args.popFirst(), let chosen = scenarios[name] else { FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2) }
+        machine = chosen
     case "--update":
         let scenarios: [String: FakeCoreState.UpdateScenario] = ["none": .none, "available": .available, "blocked": .blocked, "cancelled": .cancelsOnInstall]
         guard let name = args.popFirst(), let chosen = scenarios[name] else { FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2) }
@@ -28,10 +41,13 @@ while let arg = args.popFirst() {
     }
 }
 try FileManager.default.createDirectory(atPath: (socketPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-let server = FakeCoreServer(socketPath: socketPath, state: empty ? .empty() : .sample(warnedApproval: true, gatedCases: true))
+let server = FakeCoreServer(socketPath: socketPath, state: empty ? .empty() : basic ? .sample() : .sample(warnedApproval: true, gatedCases: true))
 server.state.setUpdateScenario(update)
 for agent in missing { server.state.installedPrograms[agent] = nil }
 server.state.programsEnabled = programsEnabled
+server.state.insightEnabled = insight
+if !empty { server.state.machineScenario = machine }
+server.state.extraInsightSessions = many
 do { try server.start() } catch {
     FileHandle.standardError.write(Data("FakeCore: cannot listen on \(socketPath): \(error)\n".utf8))
     exit(1)

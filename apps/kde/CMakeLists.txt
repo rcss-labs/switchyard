@@ -20,7 +20,8 @@ endif()
 project(switchyard-kde VERSION ${SY_APP_VERSION} LANGUAGES CXX)
 
 set(QT_MIN_VERSION 6.6)
-set(KF_MIN_VERSION 6.0)
+# 6.6: KColorSchemeManager::instance(), used for the Theme setting.
+set(KF_MIN_VERSION 6.6)
 find_package(ECM ${KF_MIN_VERSION} REQUIRED NO_MODULE)
 set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
 
@@ -36,7 +37,7 @@ find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Core Network Gui Widgets 
 if(BUILD_TESTING)
     find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Test)
 endif()
-find_package(KF6 ${KF_MIN_VERSION} REQUIRED COMPONENTS CoreAddons I18n Notifications StatusNotifierItem Wallet Parts Kirigami)
+find_package(KF6 ${KF_MIN_VERSION} REQUIRED COMPONENTS CoreAddons I18n Notifications StatusNotifierItem Wallet Parts Kirigami ColorScheme)
 
 add_subdirectory(src)
 if(BUILD_TESTING)

@@ -43,7 +43,7 @@ QQC2.ScrollView {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
             spacing: Kirigami.Units.largeSpacing
-            Kirigami.Heading { level: 2; text: detail.ext ? detail.ext.name : ""; Layout.fillWidth: true; elide: Text.ElideRight }
+            Kirigami.Heading { textFormat: Text.PlainText; level: 2; text: detail.ext ? detail.ext.name : ""; Layout.fillWidth: true; elide: Text.ElideRight }
             QQC2.Button {
                 objectName: "toggleButton"
                 visible: detail.ext !== null
@@ -69,6 +69,7 @@ QQC2.ScrollView {
             }
         }
         QQC2.Label {
+            textFormat: Text.PlainText
             visible: detail.ext && !detail.ext.can_toggle
             Layout.leftMargin: Kirigami.Units.largeSpacing
             Layout.rightMargin: Kirigami.Units.largeSpacing
@@ -78,6 +79,7 @@ QQC2.ScrollView {
             text: "The " + (detail.ext ? detail.cliName(detail.ext.agent) : "") + " CLI offers no way to switch this on or off."
         }
         QQC2.Label {
+            textFormat: Text.PlainText
             visible: detail.ext && !detail.ext.can_remove
             Layout.leftMargin: Kirigami.Units.largeSpacing
             Layout.rightMargin: Kirigami.Units.largeSpacing
@@ -93,20 +95,20 @@ QQC2.ScrollView {
             Layout.rightMargin: Kirigami.Units.largeSpacing
             visible: detail.runsCode.length > 0
             type: Kirigami.MessageType.Warning
-            text: "Runs code outside the agent's sandbox, with your access: " + detail.runsCode.join(", ").replace("mcp_servers", "MCP servers")
+            text: app.plainText("Runs code outside the agent's sandbox, with your access: " + detail.runsCode.join(", ").replace("mcp_servers", "MCP servers"))
         }
 
         Kirigami.FormLayout {
             Layout.fillWidth: true
             Layout.leftMargin: Kirigami.Units.largeSpacing
-            QQC2.Label { Kirigami.FormData.label: "Description:"; text: detail.ext ? detail.ext.description : ""; wrapMode: Text.Wrap; Layout.maximumWidth: detail.valueWidth }
-            QQC2.Label { Kirigami.FormData.label: "CLI:"; text: detail.ext ? detail.cliName(detail.ext.agent) : "" }
-            QQC2.Label { Kirigami.FormData.label: "Kind:"; text: detail.ext ? (detail.ext.kind === "plugin" ? "Plugin" : "Skill") : "" }
-            QQC2.Label { Kirigami.FormData.label: "Scope:"; text: detail.ext ? detail.scopeName(detail.ext.scope) : "" }
-            QQC2.Label { Kirigami.FormData.label: "State:"; text: detail.ext ? (detail.ext.enabled ? "On" : "Off") : "" }
-            QQC2.Label { visible: detail.ext && !!detail.ext.version; Kirigami.FormData.label: "Version:"; text: detail.ext ? (detail.ext.version || "") : "" }
-            QQC2.Label { visible: detail.ext && !!detail.ext.source; Kirigami.FormData.label: "Source:"; text: detail.ext ? (detail.ext.source || "") : "" }
-            QQC2.Label { Kirigami.FormData.label: "Path:"; text: detail.ext ? detail.ext.path : ""; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.maximumWidth: detail.valueWidth }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Description:"; text: detail.ext ? detail.ext.description : ""; wrapMode: Text.Wrap; Layout.maximumWidth: detail.valueWidth }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "CLI:"; text: detail.ext ? detail.cliName(detail.ext.agent) : "" }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Kind:"; text: detail.ext ? (detail.ext.kind === "plugin" ? "Plugin" : "Skill") : "" }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Scope:"; text: detail.ext ? detail.scopeName(detail.ext.scope) : "" }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "State:"; text: detail.ext ? (detail.ext.enabled ? "On" : "Off") : "" }
+            QQC2.Label { textFormat: Text.PlainText; visible: detail.ext && !!detail.ext.version; Kirigami.FormData.label: "Version:"; text: detail.ext ? (detail.ext.version || "") : "" }
+            QQC2.Label { textFormat: Text.PlainText; visible: detail.ext && !!detail.ext.source; Kirigami.FormData.label: "Source:"; text: detail.ext ? (detail.ext.source || "") : "" }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Path:"; text: detail.ext ? detail.ext.path : ""; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.maximumWidth: detail.valueWidth }
             QQC2.Label {
                 visible: detail.ext && !!detail.ext.plugin_id
                 Kirigami.FormData.label: "Part of plugin:"
@@ -123,7 +125,7 @@ QQC2.ScrollView {
             Layout.rightMargin: Kirigami.Units.largeSpacing
             visible: detail.error !== ""
             type: Kirigami.MessageType.Error
-            text: "Could not load details: " + detail.error
+            text: app.plainText("Could not load details: " + detail.error)
             actions: Kirigami.Action { text: "Retry"; onTriggered: detail.load() }
         }
 
@@ -153,7 +155,7 @@ QQC2.ScrollView {
             Kirigami.Heading { level: 4; text: "Files" }
             Repeater {
                 model: detail.info ? detail.info.files : []
-                QQC2.Label { required property string modelData; text: modelData; font.family: "monospace"; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                QQC2.Label { textFormat: Text.PlainText; required property string modelData; text: modelData; font.family: "monospace"; elide: Text.ElideMiddle; Layout.fillWidth: true }
             }
         }
         ColumnLayout {
@@ -161,7 +163,7 @@ QQC2.ScrollView {
             Layout.leftMargin: Kirigami.Units.largeSpacing
             Layout.rightMargin: Kirigami.Units.largeSpacing
             Layout.fillWidth: true
-            Kirigami.Heading { level: 4; text: detail.ext && detail.ext.kind === "plugin" ? "README" : "SKILL.md" }
+            Kirigami.Heading { textFormat: Text.PlainText; level: 4; text: detail.ext && detail.ext.kind === "plugin" ? "README" : "SKILL.md" }
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: md.implicitHeight + Kirigami.Units.largeSpacing

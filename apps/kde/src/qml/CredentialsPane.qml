@@ -37,7 +37,7 @@ SettingsPane {
         Layout.fillWidth: true
         visible: app.loadErrors.credentials !== undefined
         type: Kirigami.MessageType.Error
-        text: "Could not load credentials: " + app.loadErrors.credentials
+        text: app.plainText("Could not load credentials: " + app.loadErrors.credentials)
         actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshAll() }
     }
     RowLayout {
@@ -46,7 +46,7 @@ SettingsPane {
             model: app.credentials
             QQC2.ToolButton {
                 required property var modelData
-                text: modelData.name
+                text: app.plainText(modelData.name)
                 checkable: true
                 autoExclusive: true
                 checked: pane.editing && !pane.isNew && name.text === modelData.name
@@ -56,7 +56,7 @@ SettingsPane {
         QQC2.ToolButton { text: "New binding"; icon.name: "list-add"; onClicked: pane.startNew() }
         Item { Layout.fillWidth: true }
     }
-    QQC2.Label { visible: !pane.editing; text: app.credentials.length === 0 ? "No credential bindings yet." : "Pick a binding to edit it."; opacity: 0.75 }
+    QQC2.Label { textFormat: Text.PlainText; visible: !pane.editing; text: app.credentials.length === 0 ? "No credential bindings yet." : "Pick a binding to edit it."; opacity: 0.75 }
 
     Kirigami.FormLayout {
         visible: pane.editing
@@ -86,8 +86,8 @@ SettingsPane {
         onOpened: error = ""
         ColumnLayout {
             spacing: Kirigami.Units.largeSpacing
-            QQC2.Label { text: "Delete the credential binding \"" + name.text + "\"? Policies that list it lose access to it."; wrapMode: Text.Wrap; Layout.fillWidth: true }
-            Kirigami.InlineMessage { Layout.fillWidth: true; visible: confirmDelete.error !== ""; type: Kirigami.MessageType.Error; text: confirmDelete.error }
+            QQC2.Label { textFormat: Text.PlainText; text: "Delete the credential binding \"" + name.text + "\"? Policies that list it lose access to it."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Kirigami.InlineMessage { Layout.fillWidth: true; visible: confirmDelete.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(confirmDelete.error) }
             DialogButtons {
                 acceptText: "Delete"
                 destructive: true

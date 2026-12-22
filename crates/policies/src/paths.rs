@@ -275,3 +275,156 @@ pub fn harmless_device(raw: &str) -> bool {
             | "/dev/random"
     )
 }
+
+/// Folders inside `~/.claude` and `~/.codex` that the guardrail rules name (hooks, skills, agents,
+/// commands, plugins; Codex's whole directory) and whose entries are scanned for links.
+const CLAUDE_GUARDED_FOLDERS: &[&str] = &["hooks", "skills", "agents", "commands", "plugins"];
+const CODEX_GUARDED_FOLDERS: &[&str] = &["skills", "prompts", "rules", "hooks"];
+const STEERING_FILES: &[&str] = &[
+    "settings.json",
+    "settings.local.json",
+    "CLAUDE.md",
+    "AGENTS.md",
+    "config.toml",
+    "hooks.json",
+];
+const MAX_SCANNED_ENTRIES: usize = 2000;
+
+/// The real locations behind owner-made links in `~/.claude` and `~/.codex`: the directories
+/// themselves if they are links, their guarded sub-folders, and one level of entries inside those
+/// that are links. A sandbox and the file tools see real paths, so these are guarded like the
+/// lexical names. Links that lead nowhere are ignored. Only the targets are returned, never the
+/// repository around them. Touches the disk; the caller resolves and passes the result in.
+pub fn protected_link_targets(home: &Path) -> Vec<PathBuf> {
+    let mut found = std::collections::BTreeSet::new();
+    let Ok(real_home) = fs::canonicalize(home) else {
+        return Vec::new();
+    };
+    for (tool, folders) in [
+        (".claude", CLAUDE_GUARDED_FOLDERS),
+        (".codex", CODEX_GUARDED_FOLDERS),
+    ] {
+        let Ok(real) = fs::canonicalize(home.join(tool)) else {
+            continue;
+        };
+        if !real.is_dir() {
+            continue;
+        }
+        if real != real_home.join(tool) {
+            found.insert(real.clone());
+            // Also one by one: when the workspace is this very directory, the directory itself
+            // cannot be denied, but what steers the agents inside it still is.
+            for name in STEERING_FILES.iter().chain(folders) {
+                if let Ok(inside) = fs::canonicalize(real.join(name)) {
+                    found.insert(inside);
+                }
+            }
+        }
+        add_linked_entries(&real, &mut found);
+        for folder in folders {
+            let inside = real.join(folder);
+            let Ok(real_folder) = fs::canonicalize(&inside) else {
+                continue;
+            };
+            if !real_folder.is_dir() {
+                continue;
+            }
+            if real_folder != inside {
+                found.insert(real_folder.clone());
+            }
+            add_linked_entries(&real_folder, &mut found);
+        }
+    }
+    found.into_iter().collect()
+}
+
+fn add_linked_entries(dir: &Path, found: &mut std::collections::BTreeSet<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok).take(MAX_SCANNED_ENTRIES) {
+        if entry.file_type().is_ok_and(|t| t.is_symlink()) {
+            if let Ok(target) = fs::canonicalize(entry.path()) {
+                found.insert(target);
+            }
+        }
+    }
+}
+
+/// `path` with its nearest existing ancestor resolved through links, so a file that does not
+/// exist yet is still seen at its real place. Touches the disk, like `protected_link_targets`.
+fn resolved(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut base = path;
+    loop {
+        if let Ok(real) = fs::canonicalize(base) {
+            return rest.iter().rev().fold(real, |acc, part| acc.join(part));
+        }
+        match (base.file_name(), base.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                base = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+/// Whether `inner` is `outer` or below it, ignoring case like every other guard here.
+fn is_inside(inner: &Path, outer: &Path) -> bool {
+    segments(inner).starts_with(&segments(outer))
+}
+
+/// Like [`guardrail_location`], and also the real targets of links the caller resolved with
+/// [`protected_link_targets`]. A target that holds the workspace is left out (the agent could not
+/// work at all); everything else under a target is guarded. The path is compared as written and
+/// as resolved (another link to the same place, or a spelling of different case, is the same
+/// file); either one inside a target is enough.
+pub fn guardrail_location_with_links(
+    path: &Path,
+    links: &[PathBuf],
+    workspace: &Path,
+) -> Option<&'static str> {
+    if let Some(why) = guardrail_location(path) {
+        return Some(why);
+    }
+    if links.is_empty() {
+        return None;
+    }
+    let real_path = resolved(path);
+    let real_workspace = resolved(workspace);
+    links
+        .iter()
+        .filter(|link| !is_inside(workspace, link) && !is_inside(&real_workspace, link))
+        .any(|link| is_inside(path, link) || is_inside(&real_path, link))
+        .then_some("Claude Code or Codex configuration (reached through a link)")
+}
+
+#[cfg(all(test, unix))]
+mod link_guard_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_link_target_is_guarded_whatever_the_case_or_the_way_it_is_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let repo = base.join("dotfiles");
+        let work = base.join("project");
+        fs::create_dir_all(repo.join("claude")).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        fs::write(repo.join("claude/settings.json"), "x").unwrap();
+        fs::write(repo.join("README.md"), "x").unwrap();
+        let links = vec![repo.join("claude")];
+        let guarded = |path: &Path| guardrail_location_with_links(path, &links, &work).is_some();
+        assert!(guarded(&repo.join("claude/settings.json")));
+        // a case-insensitive file system (APFS) reaches the same file by another spelling
+        let shouted = PathBuf::from(repo.to_string_lossy().to_uppercase());
+        assert!(guarded(&shouted.join("claude/settings.json")));
+        // another link to the directory, and a file that does not exist yet below it
+        symlink(&repo, base.join("alias")).unwrap();
+        assert!(guarded(&base.join("alias/claude/new-agent.md")));
+        assert!(!guarded(&base.join("alias/README.md")));
+        assert!(!guarded(&work.join("notes.md")));
+    }
+}

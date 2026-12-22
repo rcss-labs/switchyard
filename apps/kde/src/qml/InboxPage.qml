@@ -21,6 +21,14 @@ Item {
     onUnseenOnlyChanged: applyFilters()
     onShowDismissedChanged: applyFilters()
 
+    property var chosen: ({})
+    function refreshChosen() { chosen = list.chosenId !== "" ? app.inboxItem(list.chosenId) : ({}) }
+    function listHas(id) { for (let i = 0; i < list.count; ++i) if (app.inbox.get(i).itemId === id) return true; return false }
+    function ensureChosen() {
+        if (list.chosenId === "" || !listHas(list.chosenId)) list.chosenId = list.count > 0 ? app.inbox.get(0).itemId : ""
+        refreshChosen()
+    }
+
     function refresh() {
         refreshing = true
         app.call("inbox.refresh", {}, function(ok, r, m) {
@@ -35,7 +43,7 @@ Item {
         anchors.fill: parent
         spacing: 0
 
-        RowLayout {
+        Flow {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
             spacing: Kirigami.Units.largeSpacing
@@ -53,8 +61,7 @@ Item {
             }
             QQC2.CheckBox { text: "Unseen only"; checked: page.unseenOnly; onToggled: page.unseenOnly = checked }
             QQC2.CheckBox { text: "Show dismissed"; checked: page.showDismissed; onToggled: page.showDismissed = checked }
-            Item { Layout.fillWidth: true }
-            Kirigami.SearchField { Layout.preferredWidth: Kirigami.Units.gridUnit * 14; placeholderText: "Search inbox"; onTextChanged: app.inbox.searchText = text }
+            Kirigami.SearchField { width: Kirigami.Units.gridUnit * 14; placeholderText: "Search inbox"; onTextChanged: app.inbox.searchText = text }
             QQC2.Button {
                 text: page.refreshing ? "Refreshing..." : "Refresh"
                 icon.name: "view-refresh"
@@ -66,14 +73,14 @@ Item {
             Layout.fillWidth: true
             visible: app.loadErrors.inbox !== undefined
             type: Kirigami.MessageType.Error
-            text: "Could not load the inbox: " + app.loadErrors.inbox
+            text: app.plainText("Could not load the inbox: " + app.loadErrors.inbox)
             actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshInbox() }
         }
         Kirigami.InlineMessage {
             Layout.fillWidth: true
             visible: page.actionError !== ""
             type: Kirigami.MessageType.Error
-            text: page.actionError
+            text: app.plainText(page.actionError)
             showCloseButton: true
             onVisibleChanged: if (!visible) page.actionError = ""
         }
@@ -81,28 +88,43 @@ Item {
             Layout.fillWidth: true
             visible: page.refreshErrors.length > 0
             type: Kirigami.MessageType.Warning
-            text: "Some sources failed to refresh:\n" + page.refreshErrors.join("\n")
+            text: app.plainText("Some sources failed to refresh:\n" + page.refreshErrors.join("\n"))
             showCloseButton: true
         }
         Kirigami.Separator { Layout.fillWidth: true }
 
-        ListView {
-            id: list
+        RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            clip: true
-            model: app.inbox
-            spacing: Kirigami.Units.smallSpacing
-            topMargin: Kirigami.Units.largeSpacing
-            bottomMargin: Kirigami.Units.largeSpacing
-            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
-            delegate: InboxCard {
-                width: ListView.view.width - Kirigami.Units.largeSpacing * 2
-                x: Kirigami.Units.largeSpacing
-                onSend: (item) => page.sendToAgent(item)
-                onFailed: (message) => page.actionError = message
-            }
-
+            spacing: 0
+            ListView {
+                id: list
+                objectName: "inboxList"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredWidth: page.width * 0.42
+                Layout.minimumWidth: Kirigami.Units.gridUnit * 14
+                clip: true
+                model: app.inbox
+                currentIndex: -1
+                QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                // The first item is chosen (and shown) as soon as there is one; reading it does not mark it seen.
+                property string chosenId: ""
+                function choose(id) { chosenId = id; page.refreshChosen() }
+                onCountChanged: page.ensureChosen()
+                delegate: InboxRow {
+                    width: ListView.view.width
+                    highlighted: list.chosenId === itemId
+                    onClicked: { list.choose(itemId); detail.markSeen() }
+                    onOpenLink: { list.choose(itemId); detail.markSeen(); app.openWebLink(url) }
+                }
+                Connections {
+                    target: app.inbox
+                    function onDataChanged() { page.refreshChosen() }
+                    function onModelReset() { page.ensureChosen() }
+                    function onRowsInserted() { page.ensureChosen() }
+                    function onRowsRemoved() { page.ensureChosen() }
+                }
             Kirigami.PlaceholderMessage {
                 anchors.centerIn: parent
                 width: parent.width - Kirigami.Units.gridUnit * 6
@@ -116,6 +138,19 @@ Item {
                 helpfulAction: page.noSources ? sourcesAction : refreshAction
                 Kirigami.Action { id: sourcesAction; text: "Open Sources settings"; icon.name: "configure"; onTriggered: page.openSettings("sources") }
                 Kirigami.Action { id: refreshAction; text: "Refresh now"; icon.name: "view-refresh"; onTriggered: page.refresh() }
+            }
+            }
+            Kirigami.Separator { Layout.fillHeight: true; visible: page.width >= Kirigami.Units.gridUnit * 30 }
+            InboxDetail {
+                id: detail
+                visible: page.width >= Kirigami.Units.gridUnit * 30
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredWidth: page.width * 0.58
+                Layout.minimumWidth: 0
+                item: page.chosen
+                onSend: (item) => page.sendToAgent(item)
+                onFailed: (message) => page.actionError = message
             }
         }
     }

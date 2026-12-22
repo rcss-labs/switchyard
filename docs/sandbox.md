@@ -231,6 +231,20 @@ from user or managed settings, so `--settings` may not set it. The docs say proj
 for workspace trust while `deny` and `ask` apply at once; an untrusted folder in a test may therefore
 hide a weakness that a trusted one has (unproven for the sandbox keys).
 
+## Dotfiles links in `~/.claude` and `~/.codex`
+
+The sandbox rules name `~/.claude` and `~/.codex`, but a sandbox and the file tools see the real path. When the owner keeps these in a
+dotfiles repository and links them, the lexical name protects nothing. At every launch and resume
+(and at every hook check) Core resolves, on this computer, the two directories if they are links,
+their guarded sub-folders (`hooks`, `skills`, `agents`, `commands`, `plugins`; Codex: `skills`,
+`prompts`, `rules`, `hooks`) and the entries inside those that are links, one level (`policies::protected_link_targets`). Each real
+target is added next to `~/.claude` to Claude's `sandbox.filesystem.denyWrite`, written as `"<real>" = "read"` in
+Codex's profile, and the hook guardrail treats it like the lexical location, for file tools and
+shell commands. Only the targets are protected, never the rest of the repository. A target that holds
+the workspace is left out (it would deny the workspace), but the existing settings files and guarded folders inside a linked directory stay denied one by one; a link that leads nowhere is ignored.
+**Remote hosts are not covered:** no Runner operation resolves paths, so a session on a remote host gets a
+known gap instead. Tested with temporary homes only; not run against a live sandbox.
+
 ## Extra directories from the owner's own Claude settings
 
 `permissions.additionalDirectories` in `~/.claude/settings.json` (and `settings.local.json`, and the

@@ -75,6 +75,7 @@ struct InboxView: View {
             }
         }
         .navigationTitle("Inbox")
+        .task(id: items.count) { if selection == nil { selection = (items.first { !$0.seen } ?? items.first)?.id } }
         .sheet(item: Binding(get: { store.sendItemId.flatMap { id in store.inbox.first { $0.id == id } } }, set: { store.sendItemId = $0?.id })) { SendToAgentSheet(item: $0) }
         .onChange(of: selection) { _, id in
             if let item = store.inbox.first(where: { $0.id == id }) { Task { await store.markSeen(item) } }
@@ -106,8 +107,14 @@ private struct InboxRow: View {
                     if let sid = item.sessionId, let s = store.session(sid) { Badge(text: "Agent: \(s.state.label)", systemImage: "sparkle") }
                     Spacer()
                     Text(item.updatedAt.relative).font(.caption).foregroundStyle(.secondary)
+                    if let link = ExternalLinks.link(for: item, jiraBaseUrl: store.settings.jiraBaseUrl) {
+                        Link(destination: link.url) { Image(systemName: "arrow.up.right.square") }.help(link.label).accessibilityLabel(link.label)
+                    }
                 }
                 .foregroundStyle(.secondary)
+                if let preview = item.body.split(whereSeparator: \.isNewline).first.map(String.init) {
+                    Text(preview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
             }
         }
         .padding(.vertical, 2)
@@ -127,7 +134,9 @@ private struct InboxDetail: View {
                     Text("\(item.source.label) \(item.externalId)").font(.callout.monospaced())
                     Badge(text: item.status)
                     Spacer()
-                    if let url = URL(string: item.url) { Link(destination: url) { Label("Open", systemImage: "arrow.up.right.square") } }
+                    if let link = ExternalLinks.link(for: item, jiraBaseUrl: store.settings.jiraBaseUrl) {
+                        Link(destination: link.url) { Label(link.label, systemImage: "arrow.up.right.square") }
+                    }
                 }
                 Text(item.title).font(.title2.weight(.semibold))
                 if !item.changes.isEmpty {
@@ -269,6 +278,12 @@ struct NewAgentSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("New agent").font(.title3.weight(.semibold))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("What should it do?").font(.headline)
+                TextEditor(text: $prompt).font(.body).scrollContentBackground(.hidden).padding(6).frame(height: 90)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(.background)).overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator))
+                Text("Leave it empty to start at a blank terminal.").font(.caption).foregroundStyle(.secondary)
+            }
             Form {
                 TextField("Name", text: $name, prompt: Text("Untitled agent"))
                 Picker("Workspace", selection: $kind) { ForEach(Kind.allCases) { Text($0.rawValue).tag($0) } }
@@ -297,12 +312,6 @@ struct NewAgentSheet: View {
             }
             .formStyle(.grouped)
             KnownGapsNote(agent: agent, host: host)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("First prompt (optional)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                TextEditor(text: $prompt).font(.body).frame(height: 80)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
-                Text("Empty means the agent starts at a blank terminal.").font(.caption).foregroundStyle(.secondary)
-            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
