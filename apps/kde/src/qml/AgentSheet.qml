@@ -47,7 +47,7 @@ SyDialog {
     readonly property string agentName: agentBox.currentIndex === 1 ? "codex" : "claude"
     /// What the owner has on screen as the main folder; extra folders never repeat it.
     readonly property string mainPath: workspace.current === "worktree" ? repo.editText.trim() : workspace.current === "folder" ? folder.text.trim() : ""
-    /// A remote host runs on another computer: no other folder can be opened there yet, so none is offered.
+    /// A remote host runs on another computer: its folders are typed as paths there, nothing of this computer is offered.
     readonly property bool remoteHost: hostBox.currentText !== "" && hostBox.currentText !== "local"
     function localPath(url) { return decodeURIComponent(url.toString().replace(/^file:\/\//, "")) }
     /// The suggestion for the repository arrived and the owner has chosen nothing since: put it in the field.
@@ -197,7 +197,6 @@ SyDialog {
             // Other repositories and folders this agent may change. They are offered, never ticked for the owner.
             ColumnLayout {
                 objectName: "alsoAllow"
-                visible: !sheet.remoteHost // no folder can be opened on another computer yet
                 Kirigami.FormData.label: "Also allow changes in:"
                 Kirigami.FormData.labelAlignment: Qt.AlignTop
                 Layout.fillWidth: true
@@ -231,7 +230,23 @@ SyDialog {
                             QQC2.ToolTip.visible: hovered; QQC2.ToolTip.text: "Remove " + app.plainText(modelData.path) }
                     }
                 }
-                QQC2.Button { objectName: "addFolderButton"; text: "Add folder\u2026"; icon.name: "folder-new"; onClicked: addFolderDialog.open() }
+                QQC2.Button { objectName: "addFolderButton"; visible: !sheet.remoteHost; text: "Add folder\u2026"; icon.name: "folder-new"; onClicked: addFolderDialog.open() }
+                RowLayout {
+                    visible: sheet.remoteHost
+                    Layout.fillWidth: true
+                    QQC2.TextField {
+                        id: typedFolder
+                        objectName: "typedFolder"
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                        font.family: "monospace"
+                        placeholderText: "Folder on " + app.plainText(hostBox.currentText) + ", for example ~/shared"
+                        text: app.suggest.typed
+                        onTextEdited: app.suggest.setTyped(text)
+                        onAccepted: app.suggest.addTyped()
+                    }
+                    QQC2.Button { objectName: "addTypedButton"; text: "Add"; enabled: typedFolder.text.trim() !== ""; onClicked: app.suggest.addTyped() }
+                }
             }
 
             QQC2.ComboBox { id: agentBox; objectName: "agentBox"; Kirigami.FormData.label: "Agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code"; onCurrentIndexChanged: if (sheet.opened) sheet.refreshGaps() }

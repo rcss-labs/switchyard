@@ -43,7 +43,7 @@ public:
     /// The window opened or closed (or Create was pressed): forget everything; an answer on its way is dropped.
     Q_INVOKABLE void reset();
     /// The computer the agent will run on. The candidates are folders on this one, so for another host nothing is asked
-    /// or filled in, and only the folders named for it are sent; coming back asks again for what is on screen.
+    /// or filled in, and only the folders typed for it are sent; coming back asks again for what is on screen.
     Q_INVOKABLE void setHost(const QString &host);
     Q_INVOKABLE void setAlsoChecked(int index, bool checked);
     Q_INVOKABLE void addFolder(const QString &path);
@@ -52,7 +52,8 @@ public:
     Q_INVOKABLE void setTyped(const QString &text);
     Q_INVOKABLE void addTyped();
     Q_INVOKABLE void removeAdded(int index);
-    /// The `extra_folders` of the request: ticked repositories and added folders, never `mainPath`, each once.
+    /// The `extra_folders` of the request: ticked repositories (this computer only) and folders added or typed for the
+    /// chosen host, never `mainPath`, each once.
     Q_INVOKABLE QStringList extraFolders(const QString &mainPath) const;
 
 signals:
