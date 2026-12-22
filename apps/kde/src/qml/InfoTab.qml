@@ -58,7 +58,6 @@ QQC2.ScrollView {
             QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.graduatedTo; Kirigami.FormData.label: "Graduated to:"; text: tab.agent.graduatedTo || ""; font.family: "monospace" }
             QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Policy:"; text: tab.agent.policy || "" }
             QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Source:"; text: tab.agent.sourceItemId ? tab.agent.sourceTitle : "Manual" }
-            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "tmux target:"; text: tab.agent.tmuxTarget || ""; font.family: "monospace" }
             QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Started:"; text: app.formatTime(tab.agent.createdAt) }
             QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.endedAt && tab.agent.endedAt.toString() !== ""; Kirigami.FormData.label: "Ended:"; text: app.formatTime(tab.agent.endedAt) }
 

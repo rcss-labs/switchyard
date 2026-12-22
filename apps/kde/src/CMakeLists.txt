@@ -33,7 +33,7 @@ add_library(switchyard_kde STATIC
     app/graphs.cpp app/graphs.h
     app/themeapplier.cpp app/themeapplier.h
 )
-target_link_libraries(switchyard_kde PUBLIC switchyard_client Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickWidgets KF6::Parts KF6::Wallet KF6::Notifications KF6::StatusNotifierItem KF6::CoreAddons KF6::ColorScheme)
+target_link_libraries(switchyard_kde PUBLIC switchyard_client Qt6::DBus Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickWidgets KF6::Parts KF6::Wallet KF6::Notifications KF6::StatusNotifierItem KF6::CoreAddons KF6::ColorScheme)
 set_target_properties(switchyard_kde PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 
@@ -98,6 +98,7 @@ qt_add_qml_module(switchyard_ui
         qml/MachineGraphCard.qml
         qml/MachinePage.qml
         qml/UnsavedDialog.qml
+        qml/QuitDialog.qml
         qml/UnsavedGuard.qml
         qml/ToolFilesPane.qml
         qml/InboxPage.qml

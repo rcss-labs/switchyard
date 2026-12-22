@@ -12,6 +12,12 @@ Item {
 
     Rectangle { anchors.fill: parent; color: Brand.carbon }
 
+    // "Starting..." while the launch is on its way; after 10 s without one, it is queued behind other agents.
+    property bool waitedLong: false
+    readonly property bool waiting: terminals.mode === "waiting"
+    onWaitingChanged: waitedLong = false
+    Timer { interval: 10000; running: tab.waiting; onTriggered: tab.waitedLong = true }
+
     TerminalSlot {
         id: slot
         anchors.fill: parent
@@ -29,8 +35,25 @@ Item {
         RowLayout {
             anchors.fill: parent
             anchors.margins: Kirigami.Units.smallSpacing
-            QQC2.Label { Layout.fillWidth: true; text: "The terminal session ended (for example you detached from tmux). The agent itself keeps running."; elide: Text.ElideRight }
-            QQC2.Button { text: "Reattach"; icon.name: "view-refresh"; onClicked: terminals.reattach() }
+            QQC2.Label {
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: tab.agent.terminal === "live" || tab.agent.terminal === "elsewhere" ? "This agent was taken over in another window."
+                    : "The agent's terminal ended."
+            }
+            QQC2.Button {
+                visible: tab.agent.terminal === "live" || tab.agent.terminal === "elsewhere"
+                text: "Bring it here"
+                icon.name: "view-restore"
+                onClicked: terminals.bringHere()
+            }
+            QQC2.Button {
+                visible: !(tab.agent.terminal === "live" || tab.agent.terminal === "elsewhere")
+                text: "Open again"
+                icon.name: "view-refresh"
+                onClicked: terminals.reattach()
+            }
         }
     }
 
@@ -40,7 +63,73 @@ Item {
         visible: !terminals.ready && !terminals.exited
         spacing: Kirigami.Units.largeSpacing
 
-        QQC2.BusyIndicator { Layout.alignment: Qt.AlignHCenter; running: visible && terminals.error === "" && terminals.unavailableReason === ""; visible: running }
+        QQC2.BusyIndicator {
+            readonly property bool spin: terminals.error === "" && terminals.unavailableReason === "" && (terminals.mode === "" || (terminals.mode === "waiting" && !tab.waitedLong))
+            Layout.alignment: Qt.AlignHCenter
+            running: spin
+            visible: spin
+        }
+        // Direct terminal: why there is no terminal here. The run itself is started by Core's offer, not by looking at it.
+        QQC2.Label {
+            objectName: "terminalWaiting"
+            textFormat: Text.PlainText
+            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignHCenter
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            visible: terminals.mode === "waiting" && terminals.error === ""
+            color: "white"
+            text: tab.waitedLong ? "Waiting to start. Other agents are starting first." : "Starting\u2026"
+        }
+        QQC2.Label {
+            objectName: "coreTooOld"
+            textFormat: Text.PlainText
+            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignHCenter
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            visible: terminals.mode === "oldcore"
+            color: "white"
+            text: "This computer's Switchyard is too old to run agents in this window. Update Switchyard, then open it again."
+        }
+        QQC2.Label {
+            objectName: "terminalIdle"
+            textFormat: Text.PlainText
+            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignHCenter
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            visible: terminals.mode === "idle" && terminals.error === ""
+            color: "white"
+            text: tab.agent.quietDays >= 3 ? "Not used for " + tab.agent.quietDays + " days." : "This agent is not running in a terminal right now."
+        }
+        QQC2.Label {
+            objectName: "terminalElsewhere"
+            textFormat: Text.PlainText
+            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignHCenter
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            visible: terminals.mode === "elsewhere" && terminals.error === ""
+            color: "white"
+            text: "This agent is open in another window."
+        }
+        QQC2.Button {
+            objectName: "startButton"
+            Layout.alignment: Qt.AlignHCenter
+            visible: terminals.mode === "idle" && terminals.error === ""
+            text: "Start"
+            icon.name: "media-playback-start"
+            onClicked: terminals.reattach()
+        }
+        QQC2.Button {
+            objectName: "bringHereButton"
+            Layout.alignment: Qt.AlignHCenter
+            visible: terminals.mode === "elsewhere" && terminals.error === ""
+            text: "Bring it here"
+            icon.name: "view-restore"
+            onClicked: terminals.bringHere()
+        }
         Kirigami.PlaceholderMessage {
             Layout.fillWidth: true
             visible: terminals.unavailableReason !== "" || terminals.error !== ""
@@ -53,9 +142,9 @@ Item {
         QQC2.Label {
             textFormat: Text.PlainText
             Layout.alignment: Qt.AlignHCenter
-            visible: terminals.error === "" && terminals.unavailableReason === ""
+            visible: terminals.error === "" && terminals.unavailableReason === "" && terminals.mode === ""
             color: "white"
-            text: tab.agent.state === "preparing" ? "Preparing the workspace. The terminal appears when the agent starts." : "Attaching to the agent..."
+            text: tab.agent.state === "preparing" ? "Preparing the workspace. The terminal appears when the agent starts." : "Starting\u2026"
         }
     }
 }

@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QProcess>
 #include <QTimer>
+#include <QUuid>
 #include <QVariantMap>
 #include <memory>
 
@@ -20,6 +21,9 @@
 class AppController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString connectionState READ connectionState NOTIFY connectionStateChanged)
+    Q_PROPERTY(bool directTerminal READ directTerminal NOTIFY connectionStateChanged)
+    /// Connected to a Core that cannot run agents in this app's terminals (no `direct_terminal`): the app says to update.
+    Q_PROPERTY(bool coreTooOld READ coreTooOld NOTIFY connectionStateChanged)
     Q_PROPERTY(QString connectionError READ connectionError NOTIFY connectionStateChanged)
     Q_PROPERTY(QString socketPath READ socketPath CONSTANT)
     Q_PROPERTY(QString coreVersion READ coreVersion NOTIFY connectionStateChanged)
@@ -150,6 +154,27 @@ public:
     /// question) and runs `proceed` only after they saved or gave the edits up, or `cancelled` when they stay.
     /// Every way out of the app goes through here, so an edit is never lost by quitting.
     void requestLeave(std::function<void()> proceed, std::function<void()> cancelled = {});
+
+    // ---- direct terminal (docs/api.md "Direct terminal"); all of it is off for a Core without the capability ----
+    /// Core runs agents in terminals of the clients, and asks this app for them (`terminal_wanted`).
+    bool coreTooOld() const { return connectionState() == QLatin1String("connected") && !directTerminal(); }
+    bool directTerminal() const { return m_client.hasCapability(QStringLiteral("direct_terminal")); }
+    /// The id this app gives `terminals.register`; yard run is told it with `--client-id`.
+    QString clientId() const { return m_clientId; }
+    /// Names of the agents that are working now (planning or running): the ones quitting stops in the middle of a turn.
+    QStringList workingAgentNames() const;
+    /// Quitting: with the capability, asks first when agents are working (`quitAsked`, answered by confirmQuit() or
+    /// cancelQuit()), then stops every run (`runs.stop_all`, waiting at most kQuitWaitMs) and calls `proceed`. Without
+    /// the capability `proceed` runs at once, as it always did. `cancelled` runs when the owner chose Cancel.
+    void askQuit(std::function<void()> proceed, std::function<void()> cancelled = {});
+    /// Stops every run, no question (the update restart, after the owner was asked when installing).
+    void stopAllRuns(const QString &reason, std::function<void()> then);
+    Q_INVOKABLE void confirmQuit();
+    Q_INVOKABLE void cancelQuit();
+    void setQuitWaitMs(int ms) { m_quitWaitMs = ms; }
+    static constexpr int kQuitWaitMs = 10000;
+    /// `sessions.continue`: restart an interrupted agent with its conversation.
+    Q_INVOKABLE void continueAgent(const QString &id, const QJSValue &callback = {});
     /// `text` that Qt Quick shows as it is even in a control that has no text-format setting (tooltips, messages): text
     /// from outside that begins like markup (`<b>`, `&lt;`) would otherwise be drawn as rich text. Adds invisible characters.
     Q_INVOKABLE static QString plainText(const QString &text);
@@ -212,8 +237,6 @@ public:
     Q_INVOKABLE QString approvalWarning(const QString &approvalId) const;
     /// True shortly after the owner approved a request whose warning says the agent restarts: its terminal session is
     /// about to be replaced, so the terminal view attaches again by itself.
-    Q_INVOKABLE bool restartExpected(const QString &sessionId) const;
-    void forgetRestart(const QString &sessionId) { m_restartExpectedUntil.remove(sessionId); }
     Q_INVOKABLE void decideApproval(const QString &approvalId, const QString &decision, const QString &note, const QJSValue &callback = {});
     Q_INVOKABLE void createAgent(const QVariantMap &request, const QJSValue &callback = {});
     Q_INVOKABLE void unlockAdmin(const QJSValue &callback = {});
@@ -269,6 +292,11 @@ Q_SIGNALS:
     void relaunchRequested(const QString &version);
     /// The app is about to close with unsaved edits: the screen asks, then calls confirmLeave() or cancelLeave().
     void leaveAsked();
+    /// Agents are working and the owner is about to stop them (`reason` is "app_quit" or "update"): ask, then call
+    /// confirmQuit() or cancelQuit().
+    void quitAsked(const QStringList &agentNames, const QString &reason);
+    /// Core asks this app for a terminal for the session (`terminal_wanted`); make one, shown or not.
+    void terminalWanted(const QString &sessionId);
     /// A native notification should be shown. `approvalId` is set for approval requests.
     void notify(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &approvalId);
     void agentRemoved(const QString &id);
@@ -311,6 +339,13 @@ private:
     sy::MachineController m_machine;
     sy::ToolFilesController m_toolFiles;
     std::function<void()> m_leaveProceed, m_leaveCancelled;
+    QString m_clientId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    std::function<void()> m_quitProceed, m_quitCancelled;
+    QString m_quitReason;
+    int m_quitWaitMs = kQuitWaitMs;
+    void registerTerminalHost();
+    void askBeforeStopping(const QString &reason, std::function<void()> proceed, std::function<void()> cancelled);
+    void install(bool stopAgents);
     QStringList m_extensionWarnings;
     ThemeApplier *m_themeApplier = nullptr;
     bool m_windowShown = true;
@@ -325,8 +360,6 @@ private:
     bool m_removeSupported = true;
     QSet<QString> m_removing; // being removed: never picked as the next agent to show
     QString m_selected, m_requestedTab;
-    QHash<QString, QDateTime> m_restartExpectedUntil;
-    void expectRestart(const sy::Approval &approval);
     ViewState *m_view = nullptr;
     bool m_restored = false;
     QString m_section = QStringLiteral("inbox"), m_settingsSection = QStringLiteral("general"), m_agentSearch;

@@ -69,6 +69,8 @@ void CoreClient::onConnected()
     send(method::SystemPing, {}, this, [this](const RpcResult &ping) {
         if (!ping.ok) { m_lastError = ping.errorMessage; m_socket.abort(); return; }
         m_version = ping.result.toObject().value("version").toString();
+        m_capabilities.clear(); // what the last connection said; an older Core says nothing
+        for (const auto &c : ping.result.toObject().value("capabilities").toArray()) m_capabilities << c.toString();
         send(method::EventsSubscribe, {}, this, [this](const RpcResult &sub) {
             if (!sub.ok) { m_lastError = sub.errorMessage; m_socket.abort(); return; }
             m_lastError.clear();

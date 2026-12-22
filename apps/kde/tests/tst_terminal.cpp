@@ -67,6 +67,51 @@ private slots:
         QCOMPARE(exited.at(0).at(0).toString(), QString("a"));
     }
 
+    // An agent keeps working while its terminal is not on screen: a terminal made for it while nobody looks, or after
+    // the window was closed to the tray. A program that prints more than a pty holds only gets to its end if
+    // something reads what it prints, so the marker file proves the output is read with no view on screen.
+    static QStringList chattyProgram(const QString &marker)
+    {
+        return {"sh", "-c", "i=0; while [ $i -lt 30000 ]; do echo \"line $i of the output of a busy agent\"; i=$((i+1)); done; echo finished > '" + marker + "'; exec sleep 30"};
+    }
+
+    void aTerminalThatWasNeverShownRunsItsProgramAndItsOutputIsRead()
+    {
+        QTemporaryDir dir;
+        const QString marker = dir.filePath("finished");
+        TerminalHost host; // never shown, never given a size
+        QCOMPARE(host.ensureTerminal("a", chattyProgram(marker)), QString());
+        QVERIFY2(QTest::qWaitFor([&] { return QFile::exists(marker); }, 20000), "the program stopped: its output was not read");
+        QVERIFY(host.isProcessAlive("a"));
+    }
+
+    void aTerminalOfAWindowHiddenToTheTrayKeepsRunning()
+    {
+        QTemporaryDir dir;
+        const QString marker = dir.filePath("finished");
+        TerminalHost host;
+        host.resize(800, 500);
+        host.show();
+        QCOMPARE(host.ensureTerminal("a", {"sleep", "30"}), QString());
+        host.hide(); // the main window is hidden
+        QCOMPARE(host.ensureTerminal("b", chattyProgram(marker)), QString()); // made later, while hidden
+        QVERIFY2(QTest::qWaitFor([&] { return QFile::exists(marker); }, 20000), "the program stopped: its output was not read");
+        QVERIFY(host.isProcessAlive("a") && host.isProcessAlive("b"));
+    }
+
+    // Asking about a terminal whose program has just ended must not reach into Konsole, whose session is gone by then.
+    void askingAboutAProgramThatJustEndedIsSafe()
+    {
+        TerminalHost host;
+        host.show();
+        for (int round = 0; round < 5; ++round) {
+            const QString id = QString("quick%1").arg(round);
+            QCOMPARE(host.ensureTerminal(id, {"sh", "-c", "sleep 0.2"}), QString());
+            for (int i = 0; i < 150; ++i) { host.isProcessAlive(id); QTest::qWait(5); }
+            QVERIFY(host.processId(id) > 0);
+        }
+    }
+
     void emptyAttachCommandIsAnError()
     {
         TerminalHost host;

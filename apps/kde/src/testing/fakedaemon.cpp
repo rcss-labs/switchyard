@@ -60,6 +60,15 @@ void FakeDaemon::setState(const QString &id, SessionState state, std::optional<W
     pushSession(s);
 }
 
+void FakeDaemon::wantTerminal(const QString &sessionId)
+{
+    offered.insert(sessionId);
+    auto s = sessions.value(sessionId);
+    s.terminal = TerminalStatus::Wanted;
+    pushSession(s);
+    m_server.pushEvent({{"type", "terminal_wanted"}, {"data", QJsonObject{{"session_id", sessionId}}}});
+}
+
 void FakeDaemon::addApproval(const Approval &approval)
 {
     approvals.insert(approval.id, approval);
@@ -139,8 +148,58 @@ FakeReply FakeDaemon::withSession(const QJsonObject &params, const std::function
 void FakeDaemon::install()
 {
     auto &s = m_server;
-    s.setHandler("system.ping", [](const QJsonObject &) { return FakeReply::ok(QJsonObject{{"version", "0.1.0-fake"}}); });
+    s.setHandler("system.ping", [this](const QJsonObject &) {
+        QJsonObject out{{"version", "0.1.0-fake"}};
+        if (!capabilities.isEmpty()) out.insert("capabilities", QJsonArray::fromStringList(capabilities));
+        return FakeReply::ok(out);
+    });
     s.setHandler("events.subscribe", [](const QJsonObject &) { return FakeReply::ok(); });
+    s.setHandler("terminals.register", [this](const QJsonObject &p) {
+        if (!capabilities.contains("direct_terminal")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        registered << p;
+        const QString onScreen = p.value("on_screen").toString();
+        if (offerOnScreen && !onScreen.isEmpty() && sessions.contains(onScreen) && !offered.contains(onScreen)) {
+            const auto st = sessions.value(onScreen).state;
+            if (st == SessionState::Running || st == SessionState::Planning || st == SessionState::WaitingOnMe) {
+                offered.insert(onScreen);
+                QTimer::singleShot(0, this, [this, onScreen] { m_server.pushEvent({{"type", "terminal_wanted"}, {"data", QJsonObject{{"session_id", onScreen}}}}); });
+            }
+        }
+        return FakeReply::ok();
+    });
+    s.setHandler("runs.stop_all", [this](const QJsonObject &p) {
+        if (!capabilities.contains("direct_terminal")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        stopAllCalls << p;
+        if (stopAllDefer) return FakeReply::defer();
+        int live = 0;
+        for (auto it = runLinks.begin(); it != runLinks.end(); ++it)
+            if (it.value()) { m_server.notify(it.value(), "stop"); ++live; }
+        return live ? FakeReply::defer() : FakeReply::ok(QJsonObject{{"stopped", 0}, {"remaining", 0}});
+    });
+    s.setHandler("runs.claim", [this](const QJsonObject &p) {
+        if (!capabilities.contains("direct_terminal")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        claims << p;
+        runLinks.insert(p.value("session_id").toString(), m_server.callerSocket());
+        return FakeReply::ok(launch);
+    });
+    s.setHandler("runs.started", [this](const QJsonObject &p) { startedRuns << p; return FakeReply::ok(); });
+    s.setHandler("runs.exited", [this](const QJsonObject &p) {
+        exitedRuns << p;
+        runLinks.remove(p.value("session_id").toString());
+        bool anyLive = false;
+        for (const auto &l : std::as_const(runLinks)) anyLive |= !l.isNull();
+        if (!anyLive) m_server.release("runs.stop_all", FakeReply::ok(QJsonObject{{"stopped", exitedRuns.size()}, {"remaining", 0}}));
+        return FakeReply::ok();
+    });
+    s.setHandler("sessions.continue", [this](const QJsonObject &p) {
+        if (!capabilities.contains("direct_terminal")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        continueCalls << p;
+        return withSession(p, [this](Session &x) {
+            if (x.waitingReason != WaitingReason::Interrupted) return FakeReply::error(error_code::Conflict, "not interrupted");
+            x.state = SessionState::Running; x.waitingReason.reset(); x.interruption.reset(); x.terminal = TerminalStatus::Wanted; pushSession(x);
+            return sessionReply(x);
+        });
+    });
     s.setHandler("admin.unlock", [this](const QJsonObject &) {
         if (refuseAdminUnlock) return FakeReply::error(error_code::PolicyDenied, "unlock refused");
         return FakeReply::ok(QJsonObject{{"admin_token", kAdminToken},
@@ -163,7 +222,6 @@ void FakeDaemon::install()
         n.path = n.workspaceKind == WorkspaceKind::Folder ? ws.value("path").toString() : "/tmp/switchyard/" + n.id;
         n.policy = p.value("policy").toString("balanced");
         n.sourceItemId = p.value("source_item_id").toString();
-        n.tmuxTarget = "switchyard:" + n.id;
         n.state = SessionState::Preparing;
         n.createdAt = QDateTime::currentDateTimeUtc();
         sessions.insert(n.id, n);
@@ -365,6 +423,10 @@ void FakeDaemon::install()
     }));
     s.setHandler("updates.install", unsupported([this](const QJsonObject &p) {
         const QString version = p.value("version").toString();
+        lastInstallParams = p;
+        if (!installRefusal.isEmpty()) return FakeReply::error(error_code::Conflict, installRefusal);
+        if (capabilities.contains("direct_terminal") && !p.value("stop_agents").toBool())
+            for (const auto &x : sessions) if (x.state == SessionState::Running) return FakeReply::error(error_code::Conflict, "agents are running; stop them first");
         if (!update.blocker.isEmpty()) return FakeReply::error(error_code::Conflict, update.blocker);
         if (!update.available || update.available->version != version || update.phase == UpdatePhase::Downloading || update.phase == UpdatePhase::Installing)
             return FakeReply::error(error_code::Conflict, "that version is not on offer, or an install is already running");
@@ -775,7 +837,6 @@ void FakeDaemon::seedDemo()
         x.repoPath = kind == WorkspaceKind::Worktree ? "/home/sam/IdeaProjects/infra" : QString();
         x.baseBranch = kind == WorkspaceKind::Worktree ? "main" : QString();
         x.path = kind == WorkspaceKind::Scratch ? "/home/sam/switchyard/scratch/" + id : "/home/sam/IdeaProjects/infra-wt/" + id;
-        x.tmuxTarget = "switchyard:" + id;
         x.policy = "balanced";
         x.createdAt = now.addSecs(-60 * minutesAgo);
         x.usage = {12000, 3400, 80000, 9000, 0.42};

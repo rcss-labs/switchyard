@@ -29,7 +29,8 @@ enum class SourceKind { Jira, Github, Slack };
 enum class AgentKind { Claude, Codex };
 enum class WorkspaceKind { Worktree, Folder, Scratch };
 enum class SessionState { Preparing, Planning, WaitingOnMe, Running, Review, Done, Failed };
-enum class WaitingReason { PlanReady, Approval, Question, CredentialsUnavailable };
+enum class WaitingReason { PlanReady, Approval, Question, CredentialsUnavailable, Terminal, Interrupted };
+enum class TerminalStatus { None, Wanted, Live, Elsewhere };
 enum class RuleMode { Allow, Ask, Block };
 enum class Capability {
     WorkspaceFiles, LocalCommands, FilesOutsideWorkspace, GitPushOwnBranch, OpenDraftPr, MarkPrReady,
@@ -51,7 +52,8 @@ SY_WIRE_ENUM(SourceKind, "jira", "github", "slack")
 SY_WIRE_ENUM(AgentKind, "claude", "codex")
 SY_WIRE_ENUM(WorkspaceKind, "worktree", "folder", "scratch")
 SY_WIRE_ENUM(SessionState, "preparing", "planning", "waiting_on_me", "running", "review", "done", "failed")
-SY_WIRE_ENUM(WaitingReason, "plan_ready", "approval", "question", "credentials_unavailable")
+SY_WIRE_ENUM(WaitingReason, "plan_ready", "approval", "question", "credentials_unavailable", "terminal", "interrupted")
+SY_WIRE_ENUM(TerminalStatus, "none", "wanted", "live", "elsewhere")
 SY_WIRE_ENUM(RuleMode, "allow", "ask", "block")
 SY_WIRE_ENUM(Capability, "workspace_files", "local_commands", "files_outside_workspace", "git_push_own_branch",
              "open_draft_pr", "mark_pr_ready", "push_protected_or_merge", "aws_read", "aws_write_nonprod",
@@ -105,12 +107,19 @@ struct SourceItem {
     QJsonObject toJson() const;
 };
 
+/// How the last run ended without the agent being finished (docs/api.md "Direct terminal").
+struct Interruption {
+    QString cause; // app_quit, terminal_closed, connection, core_lost, update, unknown (or one this app does not know)
+    bool wasWorking = false;
+    QDateTime at;
+};
+
 struct Session {
     QString id, name, sourceItemId;
     AgentKind agent = AgentKind::Claude;
     QString host;
     WorkspaceKind workspaceKind = WorkspaceKind::Scratch;
-    QString path, repoPath, branch, baseBranch, graduatedTo, tmuxTarget, policy;
+    QString path, repoPath, branch, baseBranch, graduatedTo, policy;
     QMap<Capability, RuleMode> overrides;
     SessionState state = SessionState::Preparing;
     std::optional<WaitingReason> waitingReason;
@@ -125,6 +134,10 @@ struct Session {
     QStringList unreviewableFiles;    // project files that cannot be shown, with the reason; trust is then refused
     bool planFirst = false;           // the agent is gated until its plan is approved
     bool planApproved = false;        // set only by sessions.approve_plan
+    TerminalStatus terminal = TerminalStatus::None; // where the agent's terminal is; none from a Core that does not say
+    std::optional<Interruption> interruption;
+    QString lastMessage;              // the last message of the agent's latest turn
+    QDateTime lastEventAt;
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -433,6 +446,9 @@ inline constexpr auto ConnectorsSetToken = "connectors.set_token";
 inline constexpr auto UpdatesStatus = "updates.status";
 inline constexpr auto UpdatesCheck = "updates.check";
 inline constexpr auto UpdatesInstall = "updates.install";
+inline constexpr auto RunsStopAll = "runs.stop_all";
+inline constexpr auto TerminalsRegister = "terminals.register";
+inline constexpr auto SessionsContinue = "sessions.continue";
 } // namespace method
 
 namespace error_code {
@@ -447,12 +463,12 @@ inline constexpr int Disconnected = -1;
 bool isAdminMethod(const QString &method);
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, ApprovalRequested, ApprovalDecided, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged };
+    enum class Type { SessionChanged, SessionRemoved, ApprovalRequested, ApprovalDecided, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Approval approval;   // ApprovalRequested, ApprovalDecided
     Host host;           // HostChanged
-    QString id;          // SessionRemoved
+    QString id;          // SessionRemoved, TerminalWanted (the session)
     quint32 unseen = 0;  // InboxChanged
     NoticeKind noticeKind = NoticeKind::AgentFinished;
     QString title, body, sessionId; // Notice

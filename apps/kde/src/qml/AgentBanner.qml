@@ -14,6 +14,8 @@ Rectangle {
         if (!a || a.state === undefined) return ""
         if (a.needsProjectConsent === true) return "consent"
         if (a.pendingApprovalCount > 0) return "approval"
+        if (app.directTerminal && a.waitingReason === "interrupted") return "interrupted"
+        if (app.directTerminal && a.waitingReason === "terminal") return "terminal"
         if (a.waitingReason === "plan_ready") return "plan"
         if (a.waitingReason === "credentials_unavailable") return "credentials"
         if (a.waitingReason === "question") return "question"
@@ -32,7 +34,7 @@ Rectangle {
     // Tinted background with a coloured accent bar. Orange is kept for the one primary button.
     readonly property color accent: kind === "approval" ? Brand.signalOrange
          : kind === "failed" || kind === "credentials" || kind === "consent" ? Kirigami.Theme.negativeTextColor
-         : kind === "plan" || kind === "review" || kind === "preparing" ? Brand.infoBlue
+         : kind === "plan" || kind === "review" || kind === "preparing" || kind === "interrupted" ? Brand.infoBlue
          : Kirigami.Theme.neutralTextColor
     color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.rgba(accent.r, accent.g, accent.b, 0.16))
     readonly property color ink: Kirigami.Theme.textColor
@@ -87,8 +89,11 @@ Rectangle {
         QQC2.Label {
             textFormat: Text.PlainText
             id: message
+            objectName: "bannerMessage"
             Layout.fillWidth: true
             elide: Text.ElideRight
+            wrapMode: banner.kind === "approval" ? Text.NoWrap : Text.Wrap // long texts wrap in a narrow window, never cut off
+            maximumLineCount: banner.kind === "approval" ? 1 : 2
             color: banner.ink
             font.bold: banner.kind !== "approval"
             font.family: banner.kind === "approval" ? "monospace" : Kirigami.Theme.defaultFont.family
@@ -96,6 +101,8 @@ Rectangle {
                 switch (banner.kind) {
                 case "approval": return banner.agent.firstApprovalDetail
                     + (banner.agent.pendingApprovalCount > 1 ? "  (+" + (banner.agent.pendingApprovalCount - 1) + " more)" : "")
+                case "interrupted": return "This agent was stopped while it was working. A step may be half done."
+                case "terminal": return (banner.agent.agent === "codex" ? "Codex" : "Claude Code") + " is asking something. Answer it in the terminal."
                 case "plan": return "Plan ready for review"
                 case "credentials": return "Credentials unavailable: the agent is paused until credentials can be issued again"
                 case "question": return "The agent has a question. Answer it in the terminal."
@@ -132,6 +139,14 @@ Rectangle {
             icon.name: "dialog-ok"
             onClicked: app.call("sessions.approve_plan", { id: banner.agent.id }, function(ok, r, m) { if (!ok) errorText.text = m })
         }
+        PrimaryButton {
+            objectName: "continueButton"
+            visible: banner.kind === "interrupted"
+            text: "Continue"
+            icon.name: "media-playback-start"
+            onClicked: app.continueAgent(banner.agent.id, function(ok, r, m) { if (!ok) errorText.text = m })
+        }
+        QQC2.Button { visible: banner.kind === "terminal"; text: "Open terminal"; onClicked: banner.showTab("terminal") }
         QQC2.Button { visible: banner.kind === "question"; text: "Open terminal"; onClicked: banner.showTab("terminal") }
         QQC2.Button { visible: banner.kind === "consent"; text: "Review and decide..."; onClicked: consent.open() }
         QQC2.Button { visible: banner.kind === "failed"; text: "Retry"; onClicked: app.call("sessions.retry", { id: banner.agent.id }, function(ok, r, m) { if (!ok) errorText.text = m }) }

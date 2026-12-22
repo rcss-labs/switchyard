@@ -72,7 +72,9 @@ void FakeServer::onReadyRead(QLocalSocket *socket)
             send(socket, {{"jsonrpc", "2.0"}, {"id", id}, {"error", QJsonObject{{"code", -32601}, {"message", "method not found"}}}});
             continue;
         }
+        m_caller = socket;
         const FakeReply reply = handler(params);
+        m_caller = nullptr;
         if (reply.deferred) {
             m_deferred.append({socket, id, method});
         } else if (reply.errorCode != 0) {
@@ -100,6 +102,11 @@ bool FakeServer::release(const QString &method, const FakeReply &reply)
 void FakeServer::pushEvent(const QJsonObject &event)
 {
     for (auto *c : std::as_const(m_clients)) send(c, {{"jsonrpc", "2.0"}, {"method", "event"}, {"params", event}});
+}
+
+void FakeServer::notify(QLocalSocket *socket, const QString &method)
+{
+    if (socket) send(socket, {{"jsonrpc", "2.0"}, {"method", method}, {"params", QJsonObject()}});
 }
 
 void FakeServer::send(QLocalSocket *socket, const QJsonObject &object)

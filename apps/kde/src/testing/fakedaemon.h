@@ -1,5 +1,8 @@
 // A stateful fake Switchyard Core: implements docs/api.md on top of FakeServer with in-memory data.
 #pragma once
+#include <QPointer>
+#include <QSet>
+#include <QLocalSocket>
 
 #include <QMap>
 
@@ -27,6 +30,10 @@ public:
     sy::Settings settings;
     QMap<QString, QString> briefs, plans, diffs;
     QList<sy::RuleFile> rules;
+    /// Like Core offering a resume to a registered client: the session a client says is on screen gets `terminal_wanted`
+    /// (once) when it is running, planning or waiting on the owner. Tests turn it off to start terminals themselves.
+    bool offerOnScreen = true;
+    QSet<QString> offered;
     QStringList attachArgv{"sh", "-c", "echo fake agent; exec sleep 100000"};
     QStringList inboxRefreshErrors;
     QMap<QString, bool> connectors{{"jira", false}, {"github", false}, {"slack", false}, {"op-service-account", false}};
@@ -70,6 +77,22 @@ public:
     sy::MachineStatus machineStatus(const QString &period) const;
     sy::UsageHistory usageHistory(int days) const;
 
+    // Direct terminal (docs/api.md "Direct terminal"). `capabilities` is what system.ping answers: empty is an older Core
+    // (tests clear it for that),
+    // which also answers -32601 to the methods below. `stopAllDefer` holds the answer of runs.stop_all until the test
+    // releases it. The lists are what the app sent.
+    QStringList capabilities{"direct_terminal"};
+    bool stopAllDefer = false;
+    QList<QJsonObject> registered, stopAllCalls, continueCalls;
+    // Runs, as `yard run` talks to Core: runs.claim answers `launch` (a Launch, docs/api.md) and the claiming connection is
+    // the run's connection; runs.started and runs.exited are recorded. runs.stop_all sends `stop` to every live run and
+    // answers when each has reported runs.exited.
+    QJsonObject launch;
+    QList<QJsonObject> claims, startedRuns, exitedRuns;
+    QMap<QString, QPointer<QLocalSocket>> runLinks; // session id -> its run's connection, while live
+    /// Push `terminal_wanted` for a session and mark it as waiting for a terminal.
+    void wantTerminal(const QString &sessionId);
+
     /// The params of the last `sessions.retry`, to check what the app asked for.
     QJsonObject lastRetry;
 
@@ -81,6 +104,8 @@ public:
     int updateStepMs = 20;               // time between progress steps
     int restartGapMs = 0;                // how long the socket stays closed while Core "restarts"
     QString lastInstallVersion;
+    QJsonObject lastInstallParams;
+    QString installRefusal; // when set, updates.install answers -32005 with it, whatever the params
     /// A newer release is on offer. `url` is the release page.
     void offerUpdate(const QString &version, const QString &notes = "- Faster start\n- Fixes", const QString &url = "https://github.com/rcss-labs/switchyard/releases/tag/v");
     void pushUpdate();                   // push update_changed with `update`
