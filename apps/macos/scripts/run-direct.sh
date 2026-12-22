@@ -28,7 +28,14 @@ export SWITCHYARD_SECRET_STORE=none
 export SWITCHYARD_SOCKET="$work/run/core.sock"
 export SWITCHYARD_DATA_DIR="$work/data"
 export SWITCHYARD_DIRECT_TERMINAL=1
-export SWITCHYARD_CLAUDE="$repo_root/scripts/fake-agent.sh"
+# The fake agent asks its trust question first, like Claude does; here the folder is already trusted.
+cat >"$work/claude" <<SH
+#!/usr/bin/env bash
+mkdir -p .switchyard && touch .switchyard/trusted
+exec "$repo_root/scripts/fake-agent.sh" "\$@"
+SH
+chmod +x "$work/claude"
+export SWITCHYARD_CLAUDE="$work/claude"
 export SWITCHYARD_YARD="$yard_bin"
 export SWITCHYARD_NO_AUTH=1 SWITCHYARD_NO_NOTIFICATIONS=1
 export GIT_CONFIG_GLOBAL="$work/gitconfig"

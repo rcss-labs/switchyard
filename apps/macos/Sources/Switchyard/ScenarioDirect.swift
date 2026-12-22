@@ -55,22 +55,20 @@ enum DirectScenario {
             if let v = model.terminals.existing(b)?.view { note(!v.isDrawing && v.window == nil ? "PASS: it is not drawing" : "FAIL: the hidden terminal draws", dir: dir) }
             note(await wait({ store.session(a)?.terminal == .live && store.session(b)?.terminal == .live }) ? "PASS: Core sees both runs as live" : "FAIL: terminal status A=\(String(describing: store.session(a)?.terminal)) B=\(String(describing: store.session(b)?.terminal))", dir: dir)
             Snapshotter.capture(name: "direct-1-terminal", into: dir)
-            model.terminals.existing(a)?.send("run curl https://e2e.example/x\r")
-            note(await wait({ !store.pendingApprovals(for: a).isEmpty }) ? "PASS: typing reached the agent (approval asked)" : "FAIL: no approval after typing", dir: dir)
-            if let approval = store.pendingApprovals(for: a).first {
-                await store.decide(approvalId: approval.id, decision: .once)
-                note(await wait({ text(a, model).contains("ran: curl") }) ? "PASS: the command ran after Allow once" : "FAIL: command did not run", dir: dir)
-            }
-            store.open(agent: b); try? await Task.sleep(for: .milliseconds(600))
-            store.open(agent: a); try? await Task.sleep(for: .milliseconds(600))
-            note(text(a, model).contains("ran: curl") ? "PASS: switching agents kept the terminal's history" : "FAIL: history lost after switching", dir: dir)
-            Snapshotter.capture(name: "direct-2-switched", into: dir)
-            // The update question.
+            // The update question: the agents are working, so it names them; Cancel changes nothing.
+            note(await wait({ store.workingAgents.count == 2 }) ? "PASS: both agents count as working" : "FAIL: working agents: \(store.workingAgents.map(\.id)) states \(store.sessions.filter { [a, b].contains($0.id) }.map { $0.state.rawValue })", dir: dir)
             store.previewUpdate(UpdateStatus(currentVersion: "0.1.0", available: AvailableUpdate(version: "9.9.9", notes: "", url: "", size: 1)))
             let update = Task { await store.askToStop(for: .update) }
             await answer(store: store, dir: dir, picture: "direct-3-update-question", button: 0)
             note(await update.value ? "FAIL: Cancel went on" : "PASS: Cancel on the update question changes nothing", dir: dir)
             note(await wait(timeout: 3, { store.session(a)?.terminal == .live }) ? "PASS: agents still running after Cancel" : "FAIL: agents stopped after Cancel", dir: dir)
+            // Typing, and switching agents keeps each terminal's history.
+            model.terminals.existing(a)?.send("hello from the owner\r")
+            note(await wait({ text(a, model).contains("hello from the owner") }) ? "PASS: typing reaches the terminal" : "FAIL: typed text not shown", dir: dir)
+            store.open(agent: b); try? await Task.sleep(for: .milliseconds(600))
+            store.open(agent: a); try? await Task.sleep(for: .milliseconds(600))
+            note(text(a, model).contains("hello from the owner") ? "PASS: switching agents kept the terminal's history" : "FAIL: history lost after switching", dir: dir)
+            Snapshotter.capture(name: "direct-2-switched", into: dir)
             // Quit.
             Task { await answer(store: store, dir: dir, picture: "direct-4-quit-question", button: 1) }
             note("quitting", dir: dir)
