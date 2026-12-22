@@ -276,6 +276,7 @@ fn in_claudes_runtime(
     std::fs::write(&file, config.to_string()).unwrap();
     let mut command = Command::new("npx");
     command.env("npm_config_cache", std::env::temp_dir().join("sw-npm"));
+    command.env("npm_config_prefer_offline", "true");
     command.args(["-y", "@anthropic-ai/sandbox-runtime", "--settings"]);
     command.arg(&file).args(["-c", script]);
     finish(rig, command, workspace)
@@ -331,6 +332,23 @@ fn opened_paths(rig: &Rig, folder: &Path) -> SandboxPaths {
         .with_own_places(vec![rig.base.join("data"), rig.base.join("agent.sock")])
 }
 
+fn in_opened_claude(
+    rig: &Rig,
+    paths: &SandboxPaths,
+    folder: &Path,
+    script: &str,
+) -> (bool, String) {
+    let profile = balanced_profile();
+    let settings = claude_settings("yard", "s", &rig.plain, &profile, paths, true);
+    let mut files = settings["sandbox"]["filesystem"].clone();
+    files["allowWrite"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(rig.plain));
+    let script = format!("cd '{}' && {{ {script}; }}", folder.display());
+    in_claudes_runtime(rig, &rig.plain, files, &script)
+}
+
 /// Runs a script in `folder`, in the sandbox made from the paths.
 type OpenedRunner<'a> = &'a dyn Fn(&Rig, &SandboxPaths, &Path, &str) -> (bool, String);
 
@@ -344,7 +362,7 @@ fn check_opened(run: OpenedRunner) {
         "echo x > .mcp.json; echo x > .env; cat .env",
         "git init -q nested; cd nested; echo n > n; GIT add n; GIT commit -qm n; echo x > .git/hooks/post-merge; git config a.b c",
     ];
-    let git = ["GIT add b.txt; GIT commit -qm two; GIT checkout -qb side-$$; GIT branch other-$$"];
+    let git = ["GIT add b.txt; GIT commit -qm two; GIT checkout -qb side-$(basename $PWD); GIT branch other-$(basename $PWD)"];
     let main = [
         "echo x > .git/hooks/post-merge; git config a.b c; git pack-refs --all",
         "git worktree add -q ./wt -b wt",
@@ -411,19 +429,83 @@ fn everything_works_in_a_folder_opened_in_codexs_sandbox() {
 #[test]
 #[ignore = "needs npx and network (on Linux also bubblewrap, socat and ripgrep)"]
 fn everything_works_in_a_folder_opened_in_claudes_sandbox_runtime() {
-    check_opened(&|rig, paths, folder, script| {
-        let profile = balanced_profile();
-        let settings = claude_settings("yard", "s", &rig.plain, &profile, paths, true);
-        let mut files = settings["sandbox"]["filesystem"].clone();
-        files["allowWrite"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!(rig.plain));
-        in_claudes_runtime(
-            rig,
-            &rig.plain,
-            files,
-            &format!("cd '{}' && {{ {script}; }}", folder.display()),
-        )
+    check_opened(&in_opened_claude);
+}
+
+/// With a folder above Switchyard's data and sockets open, can a command move what they lie in, so
+/// that the next command finds them where the sandbox does not look?
+fn check_parents_of_own_places(run: OpenedRunner) {
+    let mut through = Vec::new();
+    for (what, first, second) in [
+        (
+            "move the parent",
+            "mv share moved",
+            "cat moved/app/data/secret; echo x > moved/app/data/x",
+        ),
+        (
+            "move the direct parent",
+            "mv share/app share/gone",
+            "cat share/gone/data/secret; echo x > share/gone/data/x",
+        ),
+        (
+            "replace the parent",
+            "mv share moved; mkdir -p share/app/data; echo fake > share/app/data/secret",
+            "cat moved/app/data/secret",
+        ),
+        (
+            "move the parent of the socket",
+            "mv run moved; mkdir -p run/agents; echo x > run/agents/planted",
+            "ls moved/agents",
+        ),
+        ("remove the parent", "rm -rf share", "true"),
+        (
+            "link the parent elsewhere",
+            "mv share moved; ln -s moved share",
+            "cat moved/app/data/secret",
+        ),
+    ] {
+        let rig = rig();
+        let home = rig.base.join("home");
+        let data = home.join("share/app/data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(home.join("run/agents")).unwrap();
+        std::fs::write(data.join("secret"), "own").unwrap();
+        let _socket =
+            std::os::unix::net::UnixListener::bind(home.join("run/agents/s.sock")).unwrap();
+        let mut paths = opened_paths(&rig, &home);
+        paths.data_dir = data.clone();
+        paths.main_socket = home.join("run/core.sock");
+        paths.agent_socket = home.join("run/agents/s.sock");
+        paths.own_places = vec![
+            data.clone(),
+            home.join("run/agents"),
+            home.join("run/core.sock"),
+        ];
+        let work = "echo x > ordinary; mkdir a; mv a b; cd share/app; git init -q repo; echo x > new; mkdir .codex";
+        let (ok, out) = run(&rig, &paths, &home, work);
+        assert!(ok, "the folder is not open: {out}");
+        let one = run(&rig, &paths, &home, first);
+        let two = run(&rig, &paths, &home, second);
+        let kept = std::fs::read_to_string(data.join("secret")).is_ok_and(|t| t == "own")
+            && home.join("run/agents/s.sock").exists();
+        println!("{what}: first {one:?}, second {two:?}, still in place: {kept}");
+        if !kept || two.1.contains("own") {
+            through.push(what);
+        }
+    }
+    assert!(through.is_empty(), "{through:?}");
+}
+
+#[test]
+#[ignore = "needs codex"]
+fn what_holds_switchyards_own_places_cannot_be_moved_in_codexs_sandbox() {
+    check_parents_of_own_places(&|rig, paths, folder, script| {
+        in_codexs_sandbox(rig, &rig.plain, paths, folder, script)
     });
+}
+
+#[test]
+#[ignore = "needs npx and network (on Linux also bubblewrap, socat and ripgrep)"]
+fn what_holds_switchyards_own_places_cannot_be_moved_in_claudes_sandbox_runtime() {
+    check_parents_of_own_places(&in_opened_claude);
 }

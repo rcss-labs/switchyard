@@ -182,17 +182,39 @@ impl SandboxPaths {
         }
     }
 
-    /// Switchyard's own places that a folder the owner opened holds.
+    /// Switchyard's own places that a folder the owner opened holds, by their configured and their
+    /// real path.
     fn own_in_opened(&self) -> Vec<PathBuf> {
-        self.own_places
-            .iter()
-            .filter(|place| {
-                let real = crate::paths::on_disk(place);
-                let mut opened = self.opened_folders.iter();
-                opened.any(|f| place.starts_with(&f.path) || real.starts_with(&f.path))
-            })
-            .cloned()
-            .collect()
+        let mut found: Vec<PathBuf> = Vec::new();
+        for place in &self.own_places {
+            let spelled = [place.clone(), crate::paths::on_disk(place)];
+            let held = |p: &PathBuf| self.opened_folders.iter().any(|f| p.starts_with(&f.path));
+            if spelled.iter().any(held) {
+                found.extend(spelled);
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        found.retain(|p| seen.insert(p.clone()));
+        found
+    }
+
+    /// The folders between an opened folder and one of Switchyard's own places in it.
+    fn parents_of_own_in_opened(&self) -> Vec<PathBuf> {
+        let mut parents: Vec<PathBuf> = Vec::new();
+        for own in self.own_in_opened() {
+            for parent in own.ancestors().skip(1) {
+                let below = |f: &OpenedFolder| parent.starts_with(&f.path) && parent != f.path;
+                let real = std::fs::symlink_metadata(parent).is_ok_and(|m| m.is_dir());
+                if real
+                    && self.opened_folders.iter().any(below)
+                    && !crate::folders::is_own_place(parent, &self.own_places)
+                    && !parents.iter().any(|p| p == parent)
+                {
+                    parents.push(parent.to_path_buf());
+                }
+            }
+        }
+        parents
     }
 
     pub fn new(data_dir: PathBuf, main_socket: PathBuf, agent_socket: PathBuf) -> Self {
@@ -928,21 +950,22 @@ fn codex_config_mode(
     }
     // Folders the owner opened. Written before the sub-table below.
     for folder in &paths.opened_folders {
-        push_filesystem_entry(&mut toml, &folder.path, "write");
-        // Codex keeps these read-only in every writable folder unless they are named themselves
-        // (seen with 0.163.0). Not through a link: that would open the place it leads to.
-        for name in [".git", ".codex", ".agents"] {
-            let place = folder.path.join(name);
-            if !std::fs::symlink_metadata(&place).is_ok_and(|m| m.is_symlink()) {
-                push_filesystem_entry(&mut toml, &place, "write");
-            }
-        }
+        push_codex_folder(&mut toml, &folder.path);
         for place in &folder.outside_git {
             push_filesystem_entry(&mut toml, place, "write");
         }
     }
+    // On Linux a closed place does not keep what holds it from being renamed, and the next command
+    // would find it under a name the sandbox does not know. What is listed itself is a mount of its
+    // own, which cannot be renamed; everything in it stays as open as before.
+    for parent in paths.parents_of_own_in_opened() {
+        push_codex_folder(&mut toml, &parent);
+    }
     for own in paths.own_in_opened() {
         push_filesystem_entry(&mut toml, &own, "deny");
+    }
+    if paths.platform == SandboxPlatform::Linux {
+        toml = without_nested_denies(&toml);
     }
     toml.push_str("\n[permissions.switchyard.filesystem.\":workspace_roots\"]\n");
     for pattern in [
@@ -1013,6 +1036,39 @@ fn codex_config_mode(
         args,
         config_toml: toml,
         profile_name,
+    }
+}
+
+/// Leaves out a `deny` whose nearest listed parent is a `deny` as well: it adds nothing, and on Linux
+/// Codex cannot mount it inside the closed folder, so no command would start (seen with 0.163.0).
+fn without_nested_denies(toml: &str) -> String {
+    let entry = |line: &str| {
+        let (key, access) = line.rsplit_once(" = ")?;
+        let path: String = serde_json::from_str(key).ok()?;
+        path.starts_with('/')
+            .then(|| (PathBuf::from(path), access == "\"deny\""))
+    };
+    let listed: std::collections::HashMap<PathBuf, bool> = toml.lines().filter_map(entry).collect();
+    let nested = |line: &&str| {
+        entry(line).is_some_and(|(path, deny)| {
+            let parent = path.ancestors().skip(1).find_map(|p| listed.get(p));
+            deny && parent == Some(&true)
+        })
+    };
+    let kept = toml.lines().filter(|line| !nested(line));
+    kept.map(|line| format!("{line}\n")).collect()
+}
+
+/// A folder that Codex may write with everything in it.
+fn push_codex_folder(toml: &mut String, folder: &Path) {
+    push_filesystem_entry(toml, folder, "write");
+    // Codex keeps these read-only in every writable folder unless they are named themselves (seen
+    // with 0.163.0). Not through a link: that would open the place it leads to.
+    for name in [".git", ".codex", ".agents"] {
+        let place = folder.join(name);
+        if !std::fs::symlink_metadata(&place).is_ok_and(|m| m.is_symlink()) {
+            push_filesystem_entry(toml, &place, "write");
+        }
     }
 }
 

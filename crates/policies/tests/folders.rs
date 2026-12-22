@@ -445,6 +445,12 @@ fn everything_in_an_opened_folder_is_the_agents_to_change() {
         // files that hold keys, in a folder the owner approved
         format!("cat {e}/.env"),
         format!("echo A=1 > {e}/.env"),
+        format!("mkdir -p {e}/.switchyard && echo x > {e}/.switchyard/x"),
+        // several steps in one command
+        format!("cd {e} && git add -A && git commit -qm two && git checkout -qb side && echo x > .git/hooks/post-merge"),
+        format!("cd {e} && git init -q fresh && cd fresh && git config a.b c && echo x > .git/hooks/post-merge"),
+        format!("cd {e} && git commit -qm \"$(cat msg)\" && echo x > .git/hooks/post-merge"),
+        format!("mkdir -p {e}/new/deep && cd {e}/new/deep && echo x > .mcp.json"),
         // what destroys work
         format!("rm -rf {e}"),
         format!("rm -rf {e}/src {e}/.git"),
@@ -522,6 +528,35 @@ fn the_workspace_keeps_its_rules_also_inside_an_opened_folder() {
 }
 
 #[test]
+fn a_step_counts_as_in_the_opened_folder_only_when_it_surely_runs_there() {
+    let r = rig();
+    let (e, w) = (r.extra.display(), r.ws.display());
+    let hook = "echo x > .git/hooks/post-merge";
+    for start in [
+        format!("cd {e};"),
+        format!("cd {e} || true &&"),
+        format!("cd {e} && true;"),
+        format!("(cd {e}) &&"),
+        format!("(cd {e} && true) &&"),
+        format!("x=$(cd {e}) &&"),
+        format!("x=`cd {e}` &&"),
+        format!("true && x=$(true; cd {e}) &&"),
+        format!("! cd {e} &&"),
+        format!("if false; then cd {e}; fi &&"),
+        format!("cd {e} | true &&"),
+        format!("bash -c 'cd {e}' &&"),
+        format!("bash -c 'cd {e} && true' &&"),
+        format!("cd {e} && cd {w} &&"),
+        format!("cd {e} && true && cd {w} &&"),
+        format!("cd {e} && eval 'cd {w}' &&"),
+        format!("cd {e} && . ./go.sh &&"),
+    ] {
+        let (mode, _, reason) = bash(&r, &format!("{start} {hook}"));
+        assert_ne!(mode, M::Allow, "{start} {hook}: {reason}");
+    }
+}
+
+#[test]
 fn rules_that_are_not_about_folders_hold_in_an_opened_folder() {
     let r = rig();
     let e = r.extra.display();
@@ -588,6 +623,11 @@ fn switchyards_own_places_stay_closed_in_a_folder_that_holds_them() {
             "{toml}"
         );
     }
+    // Codex on Linux lets the parents be renamed unless they are entries of their own
+    for parent in ["library", "library/app"] {
+        let entry = format!("\"{}\" = \"write\"", r.base.join(parent).display());
+        assert!(toml.contains(&entry), "{parent}: {toml}");
+    }
 }
 
 fn codex(r: &Rig, paths: &SandboxPaths) -> String {
@@ -628,6 +668,24 @@ fn the_generated_sandboxes_hold_nothing_back_in_an_opened_folder() {
     let home = r.base.join("home");
     let gated = codex_config_read_only("yard", "s1", &r.ws, &balanced_profile(), &home, &paths);
     assert!(!gated.config_toml.contains(&e), "{}", gated.config_toml);
+}
+
+/// On Linux Codex cannot close a place inside a closed folder: then no command starts.
+#[test]
+fn codex_gets_no_deny_inside_a_denied_folder() {
+    let r = rig();
+    let data = r.base.join("data");
+    std::fs::create_dir_all(data.join("tmux")).unwrap();
+    let sock = data.join("tmux/server.sock");
+    for folders in [Vec::new(), vec![opened(&r.base)]] {
+        let paths = sandbox(&r, folders)
+            .with_platform(SandboxPlatform::Linux)
+            .with_tmux_dirs(vec![data.join("tmux")])
+            .with_own_places(vec![data.clone(), sock.clone()]);
+        let toml = codex(&r, &paths);
+        assert!(toml.contains(&format!("\"{}\" = \"deny\"", data.display())));
+        assert!(!toml.contains(&format!("\"{}/", data.display())), "{toml}");
+    }
 }
 
 #[test]
