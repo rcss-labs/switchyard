@@ -55,9 +55,14 @@ private struct HeaderRow: View {
             Badge(text: session.policy, systemImage: "shield")
             StateChip(session: session)
             Spacer(minLength: 8)
-            if let pr = session.prUrl, let url = URL(string: pr) {
-                Link(destination: url) { Label("Pull request", systemImage: "arrow.up.right.square") }.font(.callout)
+            ForEach(ExternalLinks.links(for: session, items: store.inbox, jiraBaseUrl: store.settings.jiraBaseUrl), id: \.url) { link in
+                Link(destination: link.url) { Label(link.label, systemImage: "arrow.up.right.square") }.font(.callout)
             }
+            let folder = WorkspaceOpener.action(for: session)
+            Button(folder.label, systemImage: folder.target == .vscode ? "chevron.left.forwardslash.chevron.right" : "folder") {
+                WorkspaceOpener.open(folder, session: session)
+            }
+            .disabled(!folder.isEnabled).help(folder.disabledReason ?? "Open this agent's folder")
             if session.workspaceKind == .scratch {
                 Button("Graduate to repo…") { showGraduate = true }
                 Button("Finish & discard", role: .destructive) { confirmDiscard = true }

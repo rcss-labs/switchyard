@@ -108,6 +108,9 @@ private struct InboxRow: View {
                     Text(item.updatedAt.relative).font(.caption).foregroundStyle(.secondary)
                 }
                 .foregroundStyle(.secondary)
+                if let preview = item.body.split(whereSeparator: \.isNewline).first.map(String.init) {
+                    Text(preview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
             }
         }
         .padding(.vertical, 2)
@@ -127,7 +130,9 @@ private struct InboxDetail: View {
                     Text("\(item.source.label) \(item.externalId)").font(.callout.monospaced())
                     Badge(text: item.status)
                     Spacer()
-                    if let url = URL(string: item.url) { Link(destination: url) { Label("Open", systemImage: "arrow.up.right.square") } }
+                    if let link = ExternalLinks.link(for: item, jiraBaseUrl: store.settings.jiraBaseUrl) {
+                        Link(destination: link.url) { Label(link.label, systemImage: "arrow.up.right.square") }
+                    }
                 }
                 Text(item.title).font(.title2.weight(.semibold))
                 if !item.changes.isEmpty {
