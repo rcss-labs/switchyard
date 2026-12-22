@@ -127,6 +127,7 @@ fn config(root: &Path, server: &str) -> CoreConfig {
         once_retry_ttl: Duration::from_secs(2),
         monitor_interval: Duration::from_millis(150),
         usage_interval: Duration::from_secs(3600),
+        machine_interval: None,
         // no test may look for real releases
         updates: UpdateConfig {
             first_check: Duration::from_secs(3600),

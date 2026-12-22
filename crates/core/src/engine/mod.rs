@@ -131,6 +131,7 @@ pub struct Engine {
     /// The calendar the usage days are cut in, and what each session's logs looked like at the last read.
     pub(crate) usage_ingest: usage::IngestState,
     pub(crate) updates: updates::UpdateState,
+    machine: machine::MachineState,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     me: std::sync::Weak<Engine>,
 }
@@ -147,8 +148,10 @@ impl Engine {
             Arc::new(switchyard_extensions::SystemRunner),
             cfg.home.clone(),
         ));
+        let machine = machine::MachineState::new(cfg.machine_interval);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
+            machine,
             cfg,
             store,
             bus,

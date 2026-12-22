@@ -36,6 +36,8 @@ pub struct CoreConfig {
     pub once_retry_ttl: Duration,
     pub monitor_interval: Duration,
     pub usage_interval: Duration,
+    /// How often `machine.status` samples the computer; `None` turns sampling off (tests).
+    pub machine_interval: Option<Duration>,
     pub updates: crate::engine::updates::UpdateConfig,
 }
 
@@ -92,6 +94,7 @@ impl CoreConfig {
             once_retry_ttl: Duration::from_secs(600),
             monitor_interval: Duration::from_secs(2),
             usage_interval: Duration::from_secs(60),
+            machine_interval: Some(Duration::from_secs(10)),
             updates: crate::engine::updates::UpdateConfig::for_this_system(),
         })
     }
