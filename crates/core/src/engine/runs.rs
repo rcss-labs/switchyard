@@ -1710,34 +1710,38 @@ impl Engine {
 
     // ---- after a Core start ----
 
-    /// Picks a session up after Core started: a run it had may be adopted for a while; without
-    /// one the agent was cut off.
+    /// Reads the stored run of a session into its slot. Every session is loaded this way before
+    /// any of them is picked up (`recover_run`): while an agent socket stands open, a process of
+    /// a run Core has not read yet would be known by nothing but the mark in its environment.
+    pub(crate) fn load_run(&self, session: &Session) {
+        let id = session.id.as_str();
+        let record = self.load_record(id).unwrap_or_default();
+        let mut inner = self.runs();
+        let slot = inner.slot(id);
+        slot.generation = record.generation;
+        slot.turn_open = record.turn_open;
+        slot.prompt = record.prompt;
+        slot.run = record.run.map(|record| Run {
+            conn: None,
+            lost: Some(Instant::now()),
+            claimed: Instant::now(),
+            started: None,
+            // It is not known to be new, so nothing is concluded from its silence.
+            heard: true,
+            restarting: false,
+            stop: None,
+            ending: false,
+            record,
+        });
+    }
+
+    /// Picks a session up after Core started (its run was read by `load_run`): a run it had may
+    /// be adopted for a while; without one the agent was cut off.
     pub(crate) fn recover_run(&self, session: &Session) {
         let id = session.id.as_str();
-        let record = self.load_record(id);
         // An earlier version ran it in tmux, and it was ended before this (`end_old_tmux`).
         let from_tmux = !session.tmux_target.is_empty();
-        let record = record.unwrap_or_default();
-        let had_run = record.run.is_some();
-        {
-            let mut inner = self.runs();
-            let slot = inner.slot(id);
-            slot.generation = record.generation;
-            slot.turn_open = record.turn_open;
-            slot.prompt = record.prompt;
-            slot.run = record.run.map(|record| Run {
-                conn: None,
-                lost: Some(Instant::now()),
-                claimed: Instant::now(),
-                started: None,
-                // It is not known to be new, so nothing is concluded from its silence.
-                heard: true,
-                restarting: false,
-                stop: None,
-                ending: false,
-                record,
-            });
-        }
+        let had_run = self.runs().slots.get(id).is_some_and(|s| s.run.is_some());
         if had_run {
             // The agent goes on using its socket while its run is adopted.
             if session.host == LOCAL_HOST {

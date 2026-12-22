@@ -2442,3 +2442,75 @@ async fn an_agent_decides_and_changes_nothing_on_the_owners_socket() {
     // The owner is not hindered.
     rig.ok("sessions.discard", json!({"id": id})).await;
 }
+
+/// While Core picks the agents up again after a restart, every run it knows has to be known
+/// before the first agent socket opens: a process of another agent must not pass as the owner of
+/// a socket merely because it carries that agent's name in its environment.
+#[tokio::test]
+async fn no_agent_socket_opens_before_every_run_is_known() {
+    let mut rig = rig().await;
+    rig.stop_core().await;
+    let store = rig.store();
+    let add = |id: &str, created: &str| {
+        let session: switchyard_proto::Session = serde_json::from_value(json!({
+            "id": id, "name": id, "agent": "claude", "host": "local",
+            "workspace_kind": "scratch", "path": rig.root.join(id), "tmux_target": "",
+            "policy": "balanced", "state": "running", "created_at": created,
+            "agent_started": true, "plan_approved": true
+        }))
+        .unwrap();
+        store.upsert_session(&session).unwrap();
+    };
+    add("aaaa", "2026-03-04T10:00:00Z");
+    // Enough sessions between them that the first socket stands open for a while.
+    for n in 0..150 {
+        add(&format!("fill{n:03}"), "2026-03-04T10:00:01Z");
+    }
+    add("zzzz", "2026-03-04T10:00:02Z");
+    // The run of "zzzz" is this very test process, which every relay below is a child of;
+    // "aaaa" has a run too, so that its socket is reopened.
+    let me = std::process::id();
+    let folder = std::fs::canonicalize(&rig.cfg.data_dir).unwrap();
+    std::fs::create_dir_all(rig.cfg.data_dir.join("runs")).unwrap();
+    for (id, pid) in [("aaaa", 1), ("zzzz", me)] {
+        std::fs::write(
+            rig.cfg.data_dir.join(format!("runs/{id}.json")),
+            json!({"folder": folder, "generation": 1, "run": {
+                "run_id": id, "generation": 1, "hosted": true,
+                "process": {"pid": pid, "start": start_time(pid)}, "yard": null, "resumed": false
+            }})
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    let socket_dir = rig.cfg.agent_socket_dir.clone();
+    let probe = tokio::spawn(async move {
+        // The agent "zzzz" tries the socket of "aaaa" the moment it exists.
+        let socket = loop {
+            let found = std::fs::read_dir(&socket_dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .find(|e| e.file_name().to_string_lossy().starts_with("aaaa"));
+            if let Some(found) = found {
+                // the file may exist a moment before anyone listens
+                if tokio::net::UnixStream::connect(found.path()).await.is_ok() {
+                    break found.path();
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        };
+        let mut forged = Client::connect_as("aaaa", &socket).await;
+        forged
+            .call(
+                1,
+                "hook.check",
+                json!({"session_id": "aaaa", "tool_name": "Read", "tool_input": {"file_path": "x"}}),
+            )
+            .await
+    });
+    rig.start_core().await;
+    let r = probe.await.unwrap();
+    assert_eq!(r["error"]["code"], DENIED, "{r}");
+}

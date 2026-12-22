@@ -1346,6 +1346,14 @@ impl Engine {
         let Ok(sessions) = self.store.list_sessions() else {
             return;
         };
+        for session in &sessions {
+            if matches!(
+                session.state,
+                SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
+            ) {
+                self.load_run(session);
+            }
+        }
         for session in sessions {
             match session.state {
                 SessionState::Preparing => {
