@@ -12,7 +12,7 @@ readonly script_dir repo_root
 usage() {
     cat <<'USAGE'
 Usage: build-deb.sh --desktop gnome|kde --bin-dir DIR --runner-dir DIR --app-root DIR
-                    --out-dir DIR [--version X.Y.Z]
+                    --out-dir DIR [--version X.Y.Z] [--stage-only]
 
   --desktop NAME   Which app the package contains
   --bin-dir DIR    Release binaries: switchyard-core and yard
@@ -20,6 +20,8 @@ Usage: build-deb.sh --desktop gnome|kde --bin-dir DIR --runner-dir DIR --app-roo
   --app-root DIR   DESTDIR that the app was installed into
   --out-dir DIR    Where to write the .deb
   --version X.Y.Z  Default: the workspace version in Cargo.toml
+  --stage-only     Write the package tree to DIR/root and leave packing to
+                   `dpkg-deb --root-owner-group --build DIR/root`
 
 Needs dpkg-dev on Debian or Ubuntu. Extra runtime dependencies come from
 apps/<desktop>/runtime-depends.txt; library dependencies are computed.
@@ -28,10 +30,11 @@ Exit codes: 0 success, 1 failure, 2 usage error, 3 missing input
 USAGE
 }
 
-desktop='' bin_dir='' runner_dir='' app_root='' out_dir='' version=''
+desktop='' bin_dir='' runner_dir='' app_root='' out_dir='' version='' stage_only=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --help | -h) usage; exit 0 ;;
+        --stage-only) stage_only=true; shift ;;
         --desktop | --bin-dir | --runner-dir | --app-root | --out-dir | --version)
             if [[ $# -lt 2 ]]; then usage >&2; exit 2; fi
             case "$1" in
@@ -110,4 +113,8 @@ Description: control room for AI coding agents ($summary)
 CONTROL
 
 mkdir -p "$out_dir"
+if [[ $stage_only == true ]]; then
+    cp -a "$root" "$out_dir/root"
+    exit 0
+fi
 dpkg-deb --root-owner-group --build "$root" "$out_dir/switchyard-${desktop}_${version}_${arch}.deb"

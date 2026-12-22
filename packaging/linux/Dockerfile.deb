@@ -24,16 +24,26 @@ COPY --from=rust /runner /runner
 WORKDIR /src
 ARG VERSION=
 
-FROM app AS deb-kde
+# Packing runs on the build machine: Ubuntu 26.04's tar fails under amd64 emulation
+# ("Function not implemented"), and a .deb is the same whoever packs it.
+FROM app AS stage-kde
 RUN cmake -S apps/kde -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF \
  && cmake --build /build && DESTDIR=/app cmake --install /build \
  && desktop-file-validate /app/usr/share/applications/*.desktop
-RUN packaging/linux/build-deb.sh --desktop kde --bin-dir /bins --runner-dir /runner --app-root /app --out-dir /out ${VERSION:+--version "$VERSION"}
+RUN packaging/linux/build-deb.sh --desktop kde --bin-dir /bins --runner-dir /runner --app-root /app --out-dir /stage --stage-only ${VERSION:+--version "$VERSION"}
 
-FROM app AS deb-gnome
+FROM --platform=$BUILDPLATFORM ${DEBIAN_13} AS deb-kde
+COPY --from=stage-kde /stage/root /root-kde
+RUN mkdir /out && dpkg-deb --root-owner-group --build /root-kde /out/
+
+FROM app AS stage-gnome
 RUN cargo build --release --locked --manifest-path apps/gnome/Cargo.toml && apps/gnome/install.sh /app \
  && desktop-file-validate /app/usr/share/applications/*.desktop
-RUN packaging/linux/build-deb.sh --desktop gnome --bin-dir /bins --runner-dir /runner --app-root /app --out-dir /out ${VERSION:+--version "$VERSION"}
+RUN packaging/linux/build-deb.sh --desktop gnome --bin-dir /bins --runner-dir /runner --app-root /app --out-dir /stage --stage-only ${VERSION:+--version "$VERSION"}
+
+FROM --platform=$BUILDPLATFORM ${DEBIAN_13} AS deb-gnome
+COPY --from=stage-gnome /stage/root /root-gnome
+RUN mkdir /out && dpkg-deb --root-owner-group --build /root-gnome /out/
 
 FROM ${UBUNTU_26} AS test-kde-ubuntu26
 COPY --from=deb-kde /out /out
