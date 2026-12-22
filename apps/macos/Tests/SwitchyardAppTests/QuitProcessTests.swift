@@ -161,7 +161,10 @@ private func isRunning(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
         try """
         #!/bin/sh
         n=0
-        for pid in $(cat '\(folder.path)/agents'); do kill -0 "$pid" 2>/dev/null && n=$((n + 1)); done
+        # A program that has ended but is not collected yet (state Z) still answers kill -0.
+        for pid in $(cat '\(folder.path)/agents'); do
+            case "$(ps -o stat= -p "$pid")" in ''|Z*) ;; *) n=$((n + 1)) ;; esac
+        done
         echo "agents still running: $n" >>'\(folder.path)/new-app'
 
         """.write(to: program, atomically: true, encoding: .utf8)
