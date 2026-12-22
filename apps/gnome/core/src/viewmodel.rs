@@ -1243,7 +1243,11 @@ mod tests {
         let mut s = sample_data().sessions.remove(0);
         s.state = SessionState::WaitingOnMe;
         s.waiting_reason = Some(WaitingReason::Interrupted);
-        assert_eq!(banner_for(&s, &state), Some(Banner::Interrupted));
+        // Stopped, or brought back live and waiting in its terminal: Continue is in the banner.
+        for terminal in [TerminalStatus::None, TerminalStatus::Live] {
+            s.terminal = terminal;
+            assert_eq!(banner_for(&s, &state), Some(Banner::Interrupted));
+        }
         s.waiting_reason = Some(WaitingReason::Terminal);
         s.agent = AgentKind::Claude;
         assert_eq!(

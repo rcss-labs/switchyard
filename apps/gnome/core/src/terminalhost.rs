@@ -5,6 +5,7 @@
 //! capability never reaches any of this: every function here answers "the old way" for it.
 
 use crate::state::AppState;
+use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::time::Duration;
 use switchyard_proto::{Session, SessionState, TerminalStatus, WaitingReason};
@@ -74,7 +75,7 @@ impl TerminalHost {
 /// The button of a page that has no terminal to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageAction {
-    /// Claim the offered start now instead of waiting for Core to send it.
+    /// Run `yard run <id>` now: before Core's turn for it comes, or for an agent that is asleep.
     StartNow,
     /// Run `yard run <id> --take-over`: the agent moves here.
     BringHere,
@@ -98,7 +99,7 @@ pub enum TerminalView {
         /// The launch is on its way: show a spinner.
         spinner: bool,
     },
-    /// Nothing runs and nothing is wanted; selecting the agent opens it.
+    /// Nobody used it for days, so Core does not bring it back: selecting it shows this, Start runs it.
     Asleep { text: String },
     /// A run is live in another window or in the owner's own terminal.
     Elsewhere { title: String, text: String },
@@ -160,16 +161,7 @@ pub fn terminal_view(
             title: "Open in another window".into(),
             text: "This agent is open in another window.".into(),
         },
-        (_, TerminalStatus::Wanted) if waited < WAITING_LONG => TerminalView::Waiting {
-            title: "Starting…".into(),
-            text: String::new(),
-            spinner: true,
-        },
-        (_, TerminalStatus::Wanted) => TerminalView::Waiting {
-            title: "Waiting to start".into(),
-            text: "Waiting to start. Other agents are starting first.".into(),
-            spinner: false,
-        },
+        (_, TerminalStatus::Wanted) => waiting(waited),
         (None, TerminalStatus::None) if over => TerminalView::Ended {
             text: session
                 .last_message
@@ -185,10 +177,39 @@ pub fn terminal_view(
                 text: "Press Continue above to let it go on.".into(),
             }
         }
-        (None, TerminalStatus::None) => TerminalView::Asleep {
-            text: "Not used for 3 days.".into(),
-        },
+        (None, TerminalStatus::None) if unused_for_days(session, Utc::now()) => {
+            TerminalView::Asleep {
+                text: "Not used for 3 days.".into(),
+            }
+        }
+        // Core brings these back by itself, two at a time.
+        (None, TerminalStatus::None) => waiting(waited),
     }
+}
+
+fn waiting(waited: Duration) -> TerminalView {
+    if waited < WAITING_LONG {
+        TerminalView::Waiting {
+            title: "Starting…".into(),
+            text: String::new(),
+            spinner: true,
+        }
+    } else {
+        TerminalView::Waiting {
+            title: "Waiting to start".into(),
+            text: "Waiting to start. Other agents are starting first.".into(),
+            spinner: false,
+        }
+    }
+}
+
+/// Core does not bring back an agent that nobody used for three days: the owner starts it.
+fn unused_for_days(session: &Session, now: DateTime<Utc>) -> bool {
+    let used = session
+        .last_event_at
+        .unwrap_or(session.created_at)
+        .max(session.created_at);
+    now - used > chrono::Duration::days(3)
 }
 
 /// The argv of the terminal's process: Core's `sessions.attach_command` answer, with `--take-over`
@@ -471,19 +492,39 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_with_no_run_is_asleep_and_one_whose_run_ended_is_stopped() {
-        let s = agent("z", SessionState::WaitingOnMe, TerminalStatus::None);
+    fn an_agent_not_used_for_three_days_shows_start_and_one_whose_run_ended_is_stopped() {
+        let mut s = agent("z", SessionState::WaitingOnMe, TerminalStatus::None);
+        s.created_at = Utc::now() - chrono::Duration::days(9);
+        s.last_event_at = Some(Utc::now() - chrono::Duration::hours(73));
         let state = direct_state(vec![s.clone()]);
-        match terminal_view(&state, &s, None, Duration::ZERO) {
+        let view = terminal_view(&state, &s, None, Duration::ZERO);
+        match &view {
             TerminalView::Asleep { text } => {
                 assert_eq!(text, "Not used for 3 days.")
             }
             other => panic!("{other:?}"),
         }
+        assert_eq!(view.action(), Some((PageAction::StartNow, "Start")));
         assert!(matches!(
             terminal_view(&state, &s, Some(Local::Ended), Duration::ZERO),
             TerminalView::Stopped { .. }
         ));
+    }
+
+    /// Core brings it back by itself, two at a time: this one waits for its turn.
+    #[test]
+    fn an_agent_used_lately_that_has_no_run_yet_is_waiting_and_not_called_asleep() {
+        let mut s = agent("n", SessionState::WaitingOnMe, TerminalStatus::None);
+        s.created_at = Utc::now() - chrono::Duration::days(9);
+        s.last_event_at = Some(Utc::now() - chrono::Duration::hours(71));
+        let state = direct_state(vec![s.clone()]);
+        let view = terminal_view(&state, &s, None, WAITING_LONG);
+        assert!(matches!(view, TerminalView::Waiting { .. }), "{view:?}");
+        // Made today and never used: not "unused for days" either.
+        s.created_at = Utc::now();
+        s.last_event_at = None;
+        let view = terminal_view(&state, &s, None, WAITING_LONG);
+        assert!(matches!(view, TerminalView::Waiting { .. }), "{view:?}");
     }
 
     #[test]

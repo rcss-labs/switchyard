@@ -266,9 +266,73 @@ echo THE-LAST-LINE
             vec![app_core::terminalhost::QuitAnswer::Quit]
         );
 
-        // 5. The real `yard run` in a real VTE that is not on screen, against the fake Core, with a
+        // 5. An agent that slept: its page has Start, and only Start opens a terminal for it.
+        selecting_a_sleeping_agent_shows_start_and_start_opens_its_terminal();
+
+        // 6. The real `yard run` in a real VTE that is not on screen, against the fake Core, with a
         //    small script as the CLI. Quitting (`runs.stop_all`) ends it, and Core hears `stopped`.
         real_yard_run_is_stopped_by_quit();
+    }
+
+    fn selecting_a_sleeping_agent_shows_start_and_start_opens_its_terminal() {
+        use app_core::client::ClientConfig;
+        use app_core::controller::Controller;
+        use app_core::testing::{sample_data, FakeCore};
+        use switchyard_proto::{SessionState, TerminalStatus};
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("core.sock");
+        let mut data = sample_data();
+        data.direct_terminal = true;
+        let id = data.sessions[0].id.clone();
+        {
+            let s = &mut data.sessions[0];
+            s.state = SessionState::WaitingOnMe;
+            s.waiting_reason = None;
+            s.terminal = TerminalStatus::None;
+            s.created_at = chrono::Utc::now() - chrono::Duration::days(9);
+            s.last_event_at = Some(chrono::Utc::now() - chrono::Duration::days(4));
+        }
+        let core = FakeCore::start(&socket, data);
+        let controller = Controller::new(ClientConfig::new(&socket));
+        controller.start();
+        pump_until("the app to know the agent", || {
+            controller.snapshot().direct_terminal()
+                && controller.snapshot().agents.contains_key(&id)
+        });
+        let session = controller.snapshot().agents[&id].clone();
+        let (commands, _keep) = async_channel::unbounded();
+        let ctx = Rc::new(crate::ctx::Ctx::new(
+            controller.clone(),
+            commands,
+            adw::ToastOverlay::new(),
+            Default::default(),
+            dir.path().join("view.json"),
+        ));
+        let terminals = crate::terminal::Terminals::new(ctx);
+        let asked = || {
+            core.methods_called()
+                .iter()
+                .filter(|m| *m == "sessions.attach_command")
+                .count()
+        };
+
+        controller.set_on_screen(Some(id.clone()));
+        terminals.show(&session, false);
+        pump_until("Core to hear what is on screen", || {
+            core.last_params("terminals.register")
+                .is_some_and(|p| p["on_screen"] == id.as_str())
+        });
+        pump_until_idle();
+        assert_eq!(asked(), 0, "selecting it opens no terminal");
+        let start = terminals.page_button(&id).expect("a button");
+        assert_eq!(start.label().as_deref(), Some("Start"));
+
+        start.emit_clicked();
+        pump_until("Start to open a terminal", || {
+            asked() == 1 && terminals.shows_terminal(&id)
+        });
+        controller.stop();
     }
 
     fn real_yard_run_is_stopped_by_quit() {

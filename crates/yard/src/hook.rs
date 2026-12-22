@@ -146,7 +146,7 @@ fn decide_input(
     ) {
         Ok(result) => serde_json::from_value::<HookVerdict>(result)
             .map_err(|_| "Core returned an unreadable verdict".to_string()),
-        Err(CallError::Timeout) => Err("Core did not answer in time".into()),
+        Err(CallError::Timeout | CallError::Stopped) => Err("Core did not answer in time".into()),
         Err(CallError::Unreachable(_)) => Err("Core is unreachable".into()),
         Err(CallError::Protocol(_)) => Err("Core returned an invalid response".into()),
         Err(CallError::Rpc(e)) => Err(format!("Core refused the check: {}", e.message)),
@@ -155,7 +155,7 @@ fn decide_input(
 
 fn call_error(e: CallError) -> String {
     match e {
-        CallError::Timeout => "Core did not answer in time".into(),
+        CallError::Timeout | CallError::Stopped => "Core did not answer in time".into(),
         CallError::Unreachable(_) => "Core is unreachable".into(),
         CallError::Protocol(_) => "Core returned an invalid response".into(),
         CallError::Rpc(e) => format!("Core refused the request: {}", e.message),
