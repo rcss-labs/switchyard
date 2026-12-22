@@ -159,6 +159,35 @@ import FakeCoreKit
         #expect(await waitUntil { answers.value == [false, false] })
     }
 
+    @Test func aCoreThatFailsToAnswerOnceIsAskedAgainAndNotCalledTooOld() async throws {
+        let core = FakeCoreServer(socketPath: tempSocketPath()); core.state.enableDirectTerminals()
+        let asked = Box(0)
+        core.override = { method, _ in
+            guard method == "system.ping" else { return nil }
+            asked.mutate { $0 += 1 }
+            return asked.value == 1 ? .failure(RPCFailure(-32603, "busy")) : nil
+        }
+        try core.start(); defer { core.stop() }
+        let store = makeStore(server: core)
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+        #expect(await waitUntil(timeout: .seconds(8)) { store.directTerminal })
+        #expect(await waitUntil { core.state.registeredClients.count == 1 })
+    }
+
+    @Test func anOfferForAnAgentThatIsNotListedYetWaitsForIt() async throws {
+        let core = try server(capable: true); defer { core.stop() }
+        let store = makeStore(server: core)
+        var started: [String] = []
+        store.startTerminal = { started.append($0) }
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && store.directTerminal })
+        store.apply(.terminalWanted(sessionId: "new"))
+        try await Task.sleep(for: .milliseconds(1200))
+        store.apply(.sessionChanged(Session(id: "new", name: "new", state: .running, createdAt: Date(), terminal: .wanted, lastEventAt: Date())))
+        #expect(started.contains("new"))
+    }
+
     @Test func stoppingNeverWaitsLongerThanItsLimit() async throws {
         let core = try server(capable: true); defer { core.stop() }
         core.delays["runs.stop_all"] = .seconds(5)

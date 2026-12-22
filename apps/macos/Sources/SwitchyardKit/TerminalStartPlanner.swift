@@ -53,7 +53,7 @@ public struct TerminalStartPlanner: Sendable {
     /// The agents whose terminals start now.
     public mutating func next(now: Date, session: (String) -> Session?, onScreen: String?) -> [String] {
         active = active.filter { now.timeIntervalSince($0.value) < slotSeconds }
-        pending.removeAll { session($0) == nil }
+        // One that is not listed yet keeps its place: the offer can arrive before the agent does.
         func working(_ s: Session) -> Bool { s.interruption?.wasWorking == true }
         let order = pending.compactMap { id in session(id).map { (id, $0) } }.sorted { a, b in
             if (a.0 == onScreen) != (b.0 == onScreen) { return a.0 == onScreen }

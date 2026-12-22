@@ -49,9 +49,9 @@ import FakeCoreKit
             try await check(.asleep) { $0.createdAt = now.addingTimeInterval(-9 * 86_400); $0.lastEventAt = $0.createdAt }
             try await check(.starting) { $0.terminal = .wanted }
             try await check(.idle) { $0.state = .done }
-            store.directTerminal = false
+            store.coreIsTooOld = true
             try await check(.coreTooOld) { _ in }
-            store.directTerminal = true
+            store.coreIsTooOld = false
             model.terminals.start("d1") // there is no yard, so it says why it could not be opened
             try await check(.terminal) { $0.terminal = .wanted }
         }

@@ -41,7 +41,7 @@ extension DirectPaneState {
         let terminal = model.terminals.existing(session.id)
         return .of(session, terminalLive: terminal.map { !$0.exited && $0.failure == nil } ?? false,
                    terminalExited: terminal?.exited ?? false, terminalFailed: terminal?.failure != nil,
-                   queued: store.queuedTerminals.contains(session.id), coreOffers: store.directTerminal || !store.hasLoaded)
+                   queued: store.queuedTerminals.contains(session.id), coreOffers: !store.coreIsTooOld)
     }
 }
 

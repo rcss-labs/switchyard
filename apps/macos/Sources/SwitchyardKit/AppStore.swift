@@ -200,9 +200,20 @@ public final class AppStore {
     /// The agent the owner is looking at.
     public var onScreenAgent: String? { if case .agent(let id) = route { return id }; return nil }
 
+    /// Core answered that it does not run agents in terminals. Before its answer nothing is known.
+    public internal(set) var coreIsTooOld = false
+
     private func detectDirectTerminal() async {
-        let caps = (try? await client.capabilities()) ?? []
+        guard let caps = try? await client.capabilities() else {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                // After a lost connection the next one asks.
+                if self?.connection == .connected { await self?.detectDirectTerminal() }
+            }
+            return
+        }
         directTerminal = caps.contains(Capabilities.directTerminal)
+        coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
         starterTimer?.cancel()
