@@ -11,7 +11,10 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY packaging/build-runner.sh packaging/
-RUN cargo build --release --locked -p switchyard-core -p yard
+# Only for test builds that update from another place; releases keep the built-in values.
+ARG SWITCHYARD_UPDATE_URL
+ARG SWITCHYARD_UPDATE_PUBLIC_KEY
+RUN cargo build --release --locked -p switchyard-core -p yard -p switchyard-update
 RUN packaging/build-runner.sh /runner
 
 FROM ${TOOLCHAIN} AS app
@@ -19,7 +22,7 @@ USER root
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends dpkg-dev desktop-file-utils binutils
 COPY . /src
-COPY --from=rust /src/target/release/switchyard-core /src/target/release/yard /bins/
+COPY --from=rust /src/target/release/switchyard-core /src/target/release/yard /src/target/release/switchyard-update-helper /bins/
 COPY --from=rust /runner /runner
 WORKDIR /src
 ARG VERSION=

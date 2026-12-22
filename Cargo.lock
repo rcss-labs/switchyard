@@ -1342,8 +1342,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64",
  "chrono",
  "libc",
+ "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "switchyard-extensions",
@@ -1353,6 +1356,7 @@ dependencies = [
  "switchyard-runner",
  "switchyard-secrets",
  "switchyard-store",
+ "switchyard-update",
  "switchyard-workspace",
  "tempfile",
  "thiserror",
@@ -1458,6 +1462,20 @@ dependencies = [
  "tempfile",
  "thiserror",
  "uuid",
+]
+
+[[package]]
+name = "switchyard-update"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "libc",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

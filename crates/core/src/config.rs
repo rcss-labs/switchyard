@@ -34,6 +34,7 @@ pub struct CoreConfig {
     pub once_retry_ttl: Duration,
     pub monitor_interval: Duration,
     pub usage_interval: Duration,
+    pub updates: crate::engine::updates::UpdateConfig,
 }
 
 impl CoreConfig {
@@ -86,6 +87,7 @@ impl CoreConfig {
             once_retry_ttl: Duration::from_secs(600),
             monitor_interval: Duration::from_secs(2),
             usage_interval: Duration::from_secs(60),
+            updates: crate::engine::updates::UpdateConfig::for_this_system(),
         })
     }
 

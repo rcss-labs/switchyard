@@ -22,7 +22,8 @@ Environment:
   INSTALLER_SIGN_IDENTITY  "Developer ID Installer: ..."   (default: unsigned)
   NOTARY_PROFILE           notarytool keychain profile; needs both identities
   SWITCHYARD_APP           Use this prebuilt Switchyard.app
-  SWITCHYARD_BIN_SOURCE    Use yard and switchyard-core from this directory
+  SWITCHYARD_BIN_SOURCE    Use yard, switchyard-core and switchyard-update-helper from
+                           this directory
   SWITCHYARD_RUNNER_SOURCE Use prebuilt Linux Runner binaries from this directory
 
 Without both identities, other Macs show a Gatekeeper warning on opening it.
@@ -60,7 +61,7 @@ trap 'rm -rf "$work_dir"' EXIT
 
 bin_source="${SWITCHYARD_BIN_SOURCE:-}"
 if [[ -z $bin_source ]]; then
-    cargo build --release --locked --manifest-path "$repo_root/Cargo.toml" -p switchyard-core -p yard
+    cargo build --release --locked --manifest-path "$repo_root/Cargo.toml" -p switchyard-core -p yard -p switchyard-update
     bin_source="$repo_root/target/release"
 fi
 app_source="${SWITCHYARD_APP:-}"
@@ -68,7 +69,8 @@ if [[ -z $app_source ]]; then
     VERSION="$version" make -C "$repo_root/apps/macos" app
     app_source="$repo_root/apps/macos/build/Switchyard.app"
 fi
-for input in "$bin_source/yard" "$bin_source/switchyard-core" "$app_source/Contents/Info.plist"; do
+for input in "$bin_source/yard" "$bin_source/switchyard-core" "$bin_source/switchyard-update-helper" \
+    "$app_source/Contents/Info.plist"; do
     if [[ ! -e $input ]]; then
         echo "build-pkg.sh: missing $input" >&2
         exit 3
@@ -85,7 +87,8 @@ app="$root/Applications/Switchyard.app"
 mkdir -p "$root/Applications" "$root/Library/LaunchAgents"
 ditto "$app_source" "$app"
 mkdir -p "$app/Contents/Helpers" "$app/Contents/Resources/Licenses"
-install -m 0755 "$bin_source/yard" "$bin_source/switchyard-core" "$tmux_dir/tmux" "$app/Contents/Helpers/"
+install -m 0755 "$bin_source/yard" "$bin_source/switchyard-core" "$bin_source/switchyard-update-helper" \
+    "$tmux_dir/tmux" "$app/Contents/Helpers/"
 install -m 0644 "$tmux_dir/tmux-LICENSE" "$tmux_dir/libevent-LICENSE" "$app/Contents/Resources/Licenses/"
 runner_dir="${SWITCHYARD_RUNNER_SOURCE:-}"
 if [[ -z $runner_dir ]]; then
@@ -100,7 +103,7 @@ install -m 0644 "$script_dir/pkg/com.rcsslabs.switchyard.core.plist" "$root/Libr
 sign_args=(--force --sign "$app_identity")
 if [[ $app_identity != - ]]; then sign_args+=(--options runtime --timestamp); fi
 # Nested code first: signing the bundle seals what is inside it.
-for helper in tmux yard switchyard-core; do
+for helper in tmux yard switchyard-core switchyard-update-helper; do
     codesign "${sign_args[@]}" --identifier "com.rcsslabs.switchyard.$helper" "$app/Contents/Helpers/$helper"
 done
 codesign "${sign_args[@]}" "$app"

@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use switchyard_proto::{
     error_code, Capability, CreateSession, CredentialBinding, DecideApproval, FinishSteps,
-    HookCheck, HookEvent, PolicyProfile, RepoConfig, RpcError, RuleMode, Settings,
+    HookCheck, HookEvent, InstallUpdate, PolicyProfile, RepoConfig, RpcError, RuleMode, Settings,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -233,6 +233,8 @@ calls! {
         ReposList = "repos.list",
         ConnectorsList = "connectors.list",
         MarketplacesList = "marketplaces.list",
+        UpdatesStatus = "updates.status",
+        UpdatesCheck = "updates.check",
     }
     typed {
         SessionsGet(IdParams) = "sessions.get",
@@ -281,6 +283,7 @@ calls! {
         ExtensionsRemove(IdParams) = "extensions.remove",
         MarketplacesAdd(MarketplaceAddParams) = "marketplaces.add",
         MarketplacesRemove(MarketplaceRemoveParams) = "marketplaces.remove",
+        UpdatesInstall(InstallUpdate) = "updates.install",
     }
 }
 
@@ -433,6 +436,9 @@ mod tests {
             ("extensions.get", json!({"id": "x"})),
             ("extensions.available", json!({"query": "q"})),
             ("marketplaces.list", Value::Null),
+            ("updates.status", Value::Null),
+            ("updates.check", Value::Null),
+            ("updates.install", json!({"version": "0.2.0"})),
         ];
         for (method, params) in reads {
             let call = Call::parse(method, &params).unwrap_or_else(|e| panic!("{method}: {e:?}"));

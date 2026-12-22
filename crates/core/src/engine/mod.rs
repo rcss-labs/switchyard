@@ -12,6 +12,7 @@ mod inbox;
 mod monitor;
 mod nethosts;
 mod sessions;
+pub mod updates;
 mod usage;
 
 use crate::api::{Api, Scope};
@@ -123,6 +124,7 @@ pub struct Engine {
     /// Serialises read-modify-write of session rows.
     pub(crate) session_lock: Mutex<()>,
     pub(crate) stop: watch::Sender<bool>,
+    pub(crate) updates: updates::UpdateState,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     me: std::sync::Weak<Engine>,
 }
@@ -165,6 +167,7 @@ impl Engine {
             screen_text: Mutex::new(HashMap::new()),
             session_lock: Mutex::new(()),
             stop: watch::channel(false).0,
+            updates: Default::default(),
             tasks: Mutex::new(Vec::new()),
         })
     }
@@ -242,6 +245,7 @@ impl Engine {
         tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
         tasks.push(tokio::spawn(usage::usage_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
+        tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         Ok(())
     }
 
@@ -461,6 +465,12 @@ impl Api for Engine {
                 self.extensions_change(move |x| x.remove_marketplace(p.agent, &p.name))
                     .await
             }
+            Call::UpdatesStatus => to_value(&self.update_status()),
+            Call::UpdatesCheck => {
+                self.check_for_update(false).await;
+                to_value(&self.update_status())
+            }
+            Call::UpdatesInstall(p) => self.arc().install_update(&p.version),
             Call::SystemPing | Call::EventsSubscribe | Call::AdminUnlock => {
                 Err(internal("handled by the dispatcher"))
             }

@@ -31,6 +31,14 @@ test -f /usr/share/applications/com.rcsslabs.switchyard.desktop
 XDG_RUNTIME_DIR="$(mktemp -d)"
 export XDG_RUNTIME_DIR
 test -x /usr/lib/switchyard/runner/switchyard-runner-linux-amd64
+test "switchyard-$(cat /usr/lib/switchyard/desktop)" = "$name"
+test -f /usr/share/polkit-1/actions/com.rcsslabs.switchyard.update.policy
+command -v pkexec systemd-run
+# Refuses files that are not a signed release.
+if /usr/lib/switchyard/switchyard-update-helper /etc/hostname /etc/hostname "$package"; then
+    echo "test-deb.sh: the update helper accepted an unsigned package" >&2
+    exit 1
+fi
 test -x /usr/lib/switchyard/runner/switchyard-runner-linux-arm64
 systemd-analyze --user verify /usr/lib/systemd/user/switchyard-core.service
 

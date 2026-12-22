@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- The helper installs only packages signed by Switchyard's release key; see crates/update. -->
+<policyconfig>
+  <vendor>RCSS Labs</vendor>
+  <vendor_url>https://github.com/rcss-labs/switchyard</vendor_url>
+  <action id="com.rcsslabs.switchyard.update">
+    <description>Install a new version of Switchyard</description>
+    <message>Authentication is required to install the new version of Switchyard</message>
+    <icon_name>com.rcsslabs.switchyard</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/switchyard/switchyard-update-helper</annotate>
+  </action>
+</policyconfig>

@@ -15,7 +15,7 @@ Usage: build-deb.sh --desktop gnome|kde --bin-dir DIR --runner-dir DIR --app-roo
                     --out-dir DIR [--version X.Y.Z] [--stage-only]
 
   --desktop NAME   Which app the package contains
-  --bin-dir DIR    Release binaries: switchyard-core and yard
+  --bin-dir DIR    Release binaries: switchyard-core, yard and switchyard-update-helper
   --runner-dir DIR Output of packaging/build-runner.sh
   --app-root DIR   DESTDIR that the app was installed into
   --out-dir DIR    Where to write the .deb
@@ -59,7 +59,8 @@ if [[ -z $bin_dir || -z $runner_dir || -z $app_root || -z $out_dir ]]; then usag
 version="${version:-$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$repo_root/Cargo.toml")}"
 
 depends_file="$repo_root/apps/$desktop/runtime-depends.txt"
-for input in "$bin_dir/switchyard-core" "$bin_dir/yard" "$app_root/usr/bin/switchyard" "$depends_file" \
+for input in "$bin_dir/switchyard-core" "$bin_dir/yard" "$bin_dir/switchyard-update-helper" \
+    "$app_root/usr/bin/switchyard" "$depends_file" \
     "$runner_dir/switchyard-runner-linux-amd64" "$runner_dir/switchyard-runner-linux-arm64"; do
     if [[ ! -f $input ]]; then
         echo "build-deb.sh: missing $input" >&2
@@ -75,7 +76,13 @@ chmod 0755 "$root"
 cp -a "$app_root/." "$root/"
 install -D -m 0755 -t "$root/usr/bin" "$bin_dir/switchyard-core" "$bin_dir/yard"
 install -D -m 0755 -t "$root/usr/lib/switchyard/runner" "$runner_dir"/switchyard-runner-linux-{amd64,arm64}
-strip --strip-unneeded "$root/usr/bin/switchyard-core" "$root/usr/bin/yard" "$root/usr/bin/switchyard"
+install -D -m 0755 -t "$root/usr/lib/switchyard" "$bin_dir/switchyard-update-helper"
+install -D -m 0644 -t "$root/usr/share/polkit-1/actions" "$script_dir/com.rcsslabs.switchyard.update.policy"
+# Tells the updater which of the two packages to fetch.
+echo "$desktop" >"$root/usr/lib/switchyard/desktop"
+chmod 0644 "$root/usr/lib/switchyard/desktop"
+strip --strip-unneeded "$root/usr/bin/switchyard-core" "$root/usr/bin/yard" "$root/usr/bin/switchyard" \
+    "$root/usr/lib/switchyard/switchyard-update-helper"
 install -D -m 0644 "$repo_root/LICENSE" "$root/usr/share/doc/switchyard-$desktop/copyright"
 mkdir -p "$root/usr/lib/systemd/user"
 # The source unit points at install.sh's ~/.local/bin.
@@ -86,7 +93,7 @@ install -m 0755 "$script_dir/deb/postinst" "$script_dir/deb/prerm" "$script_dir/
 
 # dpkg-shlibdeps insists on a debian/control in the working directory.
 printf 'Source: switchyard\n\nPackage: switchyard-app\nArchitecture: any\n' >"$work_dir/debian/control"
-libraries="$(cd "$work_dir" && dpkg-shlibdeps -O root/usr/bin/switchyard root/usr/bin/switchyard-core root/usr/bin/yard | sed -n 's/^shlibs:Depends=//p')"
+libraries="$(cd "$work_dir" && dpkg-shlibdeps -O root/usr/bin/switchyard root/usr/bin/switchyard-core root/usr/bin/yard root/usr/lib/switchyard/switchyard-update-helper | sed -n 's/^shlibs:Depends=//p')"
 modules="$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$depends_file" | paste -sd, - | sed 's/,/, /g')"
 
 arch="$(dpkg --print-architecture)"
@@ -96,7 +103,7 @@ Version: $version
 Architecture: $arch
 Maintainer: RCSS Labs <rcss-labs@users.noreply.github.com>
 Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
-Depends: tmux, git, openssh-client, bubblewrap, socat, $store_tool, $libraries${modules:+, $modules}
+Depends: tmux, git, openssh-client, bubblewrap, socat, pkexec, systemd, $store_tool, $libraries${modules:+, $modules}
 Recommends: apparmor-profiles
 Provides: switchyard
 Conflicts: switchyard-$other

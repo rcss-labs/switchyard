@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use switchyard_core::app::{self, CoreHandle};
 use switchyard_core::config::CoreConfig;
+use switchyard_core::engine::updates::UpdateConfig;
 use switchyard_intake::{FakeHttp, HttpResponse};
 use switchyard_proto::error_code;
 use switchyard_secrets::{
@@ -112,6 +113,12 @@ fn config(root: &Path, server: &str) -> CoreConfig {
         once_retry_ttl: Duration::from_secs(2),
         monitor_interval: Duration::from_millis(150),
         usage_interval: Duration::from_secs(3600),
+        // no test may look for real releases
+        updates: UpdateConfig {
+            first_check: Duration::from_secs(3600),
+            releases_url: "http://127.0.0.1:9".into(),
+            ..UpdateConfig::for_this_system()
+        },
     }
 }
 
