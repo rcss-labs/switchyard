@@ -1,6 +1,10 @@
 #include "fakedaemon.h"
 
+#include <cmath>
+
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QSet>
 #include <QTimer>
 #include <QUuid>
 
@@ -442,6 +446,57 @@ void FakeDaemon::install()
         }
         return FakeReply::ok(QJsonObject{{"total", total.toJson()}, {"by_session", by}, {"unpriced_models", QJsonArray::fromStringList(unpricedModels)}});
     });
+    // ---- usage history, machine load, the AI tools' files ----
+    s.setHandler("usage.history", [this](const QJsonObject &p) {
+        if (!usageHistoryMethod) return FakeReply::error(error_code::MethodNotFound, "method not found");
+        ++usageCalls;
+        const int days = p.value("days").toInt();
+        if (days < 1 || days > 366) return FakeReply::error(error_code::InvalidParams, "days must be 1 to 366");
+        return FakeReply::ok(usageHistory(days).toJson());
+    });
+    s.setHandler("machine.status", [this](const QJsonObject &p) {
+        if (!machineMethod) return FakeReply::error(error_code::MethodNotFound, "method not found");
+        ++machineCalls;
+        lastMachinePeriod = p.value("period").toString();
+        if (lastMachinePeriod != "hour" && lastMachinePeriod != "day") return FakeReply::error(error_code::InvalidParams, "period must be hour or day");
+        return FakeReply::ok(machineStatus(lastMachinePeriod).toJson());
+    });
+    s.setHandler("extensions.warnings", [this](const QJsonObject &) {
+        if (!extensionWarningsMethod) return FakeReply::error(error_code::MethodNotFound, "method not found");
+        return FakeReply::ok(QJsonArray::fromStringList(warnings));
+    });
+    s.setHandler("tool_files.list", [this](const QJsonObject &) {
+        if (!toolFilesMethod) return FakeReply::error(error_code::MethodNotFound, "method not found");
+        QJsonArray out;
+        for (const auto &f : toolFiles) out.append(f.file.toJson());
+        return FakeReply::ok(out);
+    });
+    s.setHandler("tool_files.read", [this](const QJsonObject &p) {
+        if (!toolFilesMethod) return FakeReply::error(error_code::MethodNotFound, "method not found");
+        const auto it = toolFiles.constFind(p.value("id").toString());
+        if (it == toolFiles.cend()) return FakeReply::error(error_code::NotFound, "no such file");
+        if (!it->file.problem.isEmpty()) return FakeReply::error(error_code::InvalidParams, it->file.problem);
+        return FakeReply::ok(ToolFileContent{it->file, it->content, it->file.exists ? QStringLiteral("r%1").arg(it->revision) : QString()}.toJson());
+    });
+    s.setHandler("tool_files.save", [this](const QJsonObject &p) {
+        return requireAdmin(p, [this, p] {
+            if (!toolFilesMethod) return FakeReply::error(error_code::MethodNotFound, "method not found");
+            const auto it = toolFiles.find(p.value("id").toString());
+            if (it == toolFiles.end()) return FakeReply::error(error_code::NotFound, "no such file");
+            if (!toolSaveRefusal.isEmpty()) return FakeReply::error(error_code::InvalidParams, toolSaveRefusal);
+            const QString expected = it->file.exists ? QStringLiteral("r%1").arg(it->revision) : QString();
+            if (p.value("revision").toString() != expected) return FakeReply::error(error_code::Conflict, "The file changed after it was read");
+            const QString content = p.value("content").toString();
+            if (it->file.kind == ToolFileKind::Settings && it->file.name.endsWith(".json") && QJsonDocument::fromJson(content.toUtf8()).isNull())
+                return FakeReply::error(error_code::InvalidParams, it->file.name + ": this is not valid JSON, nothing was written");
+            it->content = content;
+            it->file.exists = true;
+            it->file.size = quint64(content.toUtf8().size());
+            it->file.modifiedAt = QDateTime::currentDateTimeUtc();
+            ++it->revision;
+            return FakeReply::ok(ToolFileContent{it->file, it->content, QStringLiteral("r%1").arg(it->revision)}.toJson());
+        });
+    });
     s.setHandler("connectors.list", [this](const QJsonObject &) {
         QJsonArray out;
         for (auto it = connectors.cbegin(); it != connectors.cend(); ++it) out.append(QJsonObject{{"name", it.key()}, {"configured", it.value()}});
@@ -571,6 +626,114 @@ void FakeDaemon::install()
     });
 }
 
+void FakeDaemon::changeToolFileOnDisk(const QString &id, const QString &content)
+{
+    auto it = toolFiles.find(id);
+    if (it == toolFiles.end()) return;
+    it->content = content;
+    it->file.exists = true;
+    ++it->revision;
+}
+
+namespace {
+/// Deterministic pseudo-random numbers in [0,1): the sample curves look alive and are the same on every run.
+struct Noise {
+    quint64 state = 7;
+    Noise() = default;
+    explicit Noise(const QString &seed) : state(7) { for (const QChar ch : seed) state = state * 31 + ch.unicode(); }
+    double next() { state = state * 6364136223846793005ULL + 1442695040888963407ULL; return double(state >> 40) / double(1 << 24); }
+};
+}
+
+UsageHistory FakeDaemon::usageHistory(int days) const
+{
+    UsageHistory h;
+    const QDate today = QDate::currentDate();
+    h.to = today;
+    h.from = today.addDays(-(days - 1));
+    h.timesSince = usageTimesSince;
+    QSet<QString> seen;
+    for (const auto &e : usageEntries)
+        if (e.day >= h.from && e.day <= h.to) { h.entries << e; seen.insert(e.sessionId); }
+    for (const auto &s : usageSessions)
+        if (seen.contains(s.id)) h.sessions << s;
+    return h;
+}
+
+MachineStatus FakeDaemon::machineStatus(const QString &period) const
+{
+    MachineStatus m;
+    m.cores = 12;
+    m.memoryTotalBytes = 36ull * 1000 * 1000 * 1000;
+    m.diskFreeBytes = 212ull * 1000 * 1000 * 1000;
+    m.intervalSeconds = 10;
+    if (machineEmpty) return m;
+    const bool hour = period == "hour";
+    const int count = hour ? 360 : 1440, stepSeconds = hour ? 10 : 60;
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    struct Who { QString id; double cpu, memoryGb, disk, network; bool hasNetwork; };
+    QList<Who> who;
+    for (const auto &x : sessions) {
+        if (x.workspaceKind == WorkspaceKind::Scratch && x.state != SessionState::Running) continue;
+        if (x.state == SessionState::Running) who << Who{x.id, x.id == "s3" ? 27.0 : 6.0, x.id == "s3" ? 6.8 : 1.8, x.id == "s3" ? 14e6 : 3e6, x.id == "s3" ? 1.2e6 : 0.4e6, x.id != "s4"};
+        else if (x.state == SessionState::WaitingOnMe) who << Who{x.id, 1.0, 2.0, 0.0, 0.0, false};
+    }
+    QMap<QString, Noise> noise;
+    for (const auto &w : who) noise.insert(w.id, Noise(w.id));
+    Noise rest("rest");
+    double memoryDrift = 0;
+    for (int i = 0; i < count; ++i) {
+        MachinePoint p;
+        p.at = now.addSecs(-qint64(count - 1 - i) * stepSeconds);
+        double cpuSum = 0, memSum = 0, diskSum = 0, netSum = 0;
+        memoryDrift += (rest.next() - 0.45) * 0.04;
+        for (const auto &w : who) {
+            auto &n = noise[w.id];
+            const double level = 0.8 + 0.3 * std::sin(i / (count / 14.0) + w.cpu) + 0.12 * (n.next() - 0.5); // slow swells, a little jitter
+            const bool burst = n.next() > 0.985;
+            Load l;
+            l.cpuPercent = qMin(100.0, w.cpu * level * (burst ? 1.8 : 1.0));
+            l.memoryBytes = quint64((w.memoryGb * (0.9 + 0.1 * level)) * 1e9);
+            l.diskBytesPerSecond = w.disk * level * (burst ? 2.0 : 1.0);
+            if (w.hasNetwork) l.networkBytesPerSecond = w.network * level;
+            cpuSum += *l.cpuPercent;
+            memSum += double(*l.memoryBytes);
+            diskSum += *l.diskBytesPerSecond;
+            netSum += l.networkBytesPerSecond.value_or(0);
+            p.sessions.insert(w.id, l);
+        }
+        p.total.cpuPercent = qMin(100.0, cpuSum + 13 * (0.7 + rest.next() * 0.6));
+        p.total.memoryBytes = quint64(memSum + (11.5 + memoryDrift) * 1e9);
+        p.total.diskBytesPerSecond = diskSum + 4e6 * (0.5 + rest.next());
+        p.total.networkBytesPerSecond = netSum + 0.8e6 * (0.5 + rest.next());
+        m.history << p;
+    }
+    for (const auto &w : who) {
+        MachineSession ms;
+        ms.sessionId = w.id;
+        if (w.cpu > 5) {
+            ms.processes << ProcessGroup{"cargo", 2, w.cpu * 0.62, quint64(w.memoryGb * 0.35e9)}
+                         << ProcessGroup{"rustc", 1, w.cpu * 0.22, quint64(w.memoryGb * 0.3e9)}
+                         << ProcessGroup{"claude", 1, w.cpu * 0.11, quint64(w.memoryGb * 0.25e9)}
+                         << ProcessGroup{"git", 1, w.cpu * 0.03, quint64(w.memoryGb * 0.02e9)};
+            ms.processCount = 5;
+        } else {
+            ms.processes << ProcessGroup{"claude", 1, w.cpu, quint64(w.memoryGb * 0.8e9)};
+            ms.processCount = 3;
+        }
+        if (w.id != "s2") ms.folderBytes = quint64((1.4 + (w.id.back().unicode() % 5) * 0.7) * 1e9);
+        m.sessions << ms;
+    }
+    MachineDay d;
+    d.since = now.addSecs(-6 * 3600);
+    d.busiestAt = now.addSecs(-3 * 3600);
+    d.busiestCpuPercent = 88;
+    d.peakMemoryBytes = quint64(29.6e9);
+    d.agentsWrittenBytes = quint64(61e9);
+    m.today = d;
+    return m;
+}
+
 void FakeDaemon::seedDemo()
 
 {
@@ -636,6 +799,77 @@ void FakeDaemon::seedDemo()
              {RuleScope::Global, "/home/pavel/.codex/AGENTS.md", AgentKind::Codex, "# Global rules (Codex)\n"}};
     Note n; n.id = "n1"; n.sessionId = "s1"; n.kind = NoteKind::Plan; n.body = plans["s1"]; n.createdAt = now.addSecs(-600);
     notes << n;
+
+    // ---- usage history: three months of sample entries, a few unknowns on purpose ----
+    usageTimesSince = now.addDays(-20);
+    {
+        struct S { QString id, name; AgentKind agent; QString repo; std::optional<SessionState> state; int start, length; double cost, hoursWorked; std::optional<double> hoursWaited; QString model; bool pr; };
+        const QList<S> list = {
+            {"s1", "DO-4631 DocDB migration", AgentKind::Claude, "infra", SessionState::WaitingOnMe, 6, 7, 31.63, 16, 4.0, "claude-opus-5-5", false},
+            {"s2", "Tune ALB health checks", AgentKind::Codex, "infra", SessionState::WaitingOnMe, 8, 9, 14.20, 13, 9.6, "gpt-5-codex", false},
+            {"s3", "Jenkins agent image", AgentKind::Claude, "infra", SessionState::Running, 3, 4, 16.75, 8, 0.8, "claude-sonnet-5-5", false},
+            {"s4", "Scratch: parse CloudTrail", AgentKind::Claude, QString(), SessionState::Running, 1, 2, 1.06, 2.4, 0.6, "claude-haiku-5-5", false},
+            {"s5", "EKS autoscaling review", AgentKind::Claude, "infra", SessionState::Review, 12, 6, 24.84, 11, 11.2, "claude-opus-5-5", true},
+            {"s6", "Rotate Packer base AMI", AgentKind::Codex, "infra", SessionState::Done, 20, 8, 21.02, 19, 2.8, "gpt-5-codex", true},
+            {"s7", "Terraform state move", AgentKind::Claude, "ci-tools", SessionState::Failed, 26, 5, 7.50, 5.6, 2.0, "claude-sonnet-5-5", false},
+            {"s8", "Move CI cache to S3", AgentKind::Codex, "ci-tools", SessionState::Done, 58, 14, 28.40, 22, std::nullopt, "gpt-5-codex", true},
+            {"s9", "Split the network module", AgentKind::Claude, "infra", std::nullopt, 80, 17, 41.10, 27, std::nullopt, "", false}};
+        for (const auto &x : list) {
+            UsageSession us;
+            us.id = x.id; us.name = x.name; us.agent = x.agent; us.repo = x.repo; us.state = x.state;
+            us.createdAt = now.addDays(-x.start);
+            us.workedSeconds = quint64(x.hoursWorked * 3600);
+            if (x.hoursWaited) us.waitedSeconds = quint64(*x.hoursWaited * 3600);
+            us.approvalsAllowed = quint32(2 + x.length);
+            us.approvalsDenied = quint32(x.length / 5);
+            us.pullRequest = x.pr;
+            usageSessions << us;
+            Noise noise(x.id);
+            QList<double> weights;
+            double total = 0;
+            for (int i = 0; i < x.length; ++i) { weights << 0.4 + noise.next(); total += weights.last(); }
+            for (int i = 0; i < x.length; ++i) {
+                const int back = x.start - i;
+                if (back < 0) break;
+                UsageEntry e;
+                e.day = QDate::currentDate().addDays(-back);
+                e.sessionId = x.id;
+                e.model = x.model;
+                e.usage.estimatedCostUsd = x.cost * weights[i] / total;
+                e.usage.inputTokens = quint64(e.usage.estimatedCostUsd * 160000);
+                e.usage.outputTokens = quint64(e.usage.estimatedCostUsd * 30000);
+                usageEntries << e;
+            }
+        }
+    }
+    warnings = {};
+
+    // ---- the AI tools' own files ----
+    {
+        auto file = [&](const QString &id, AgentKind agent, ToolFileKind kind, const QString &name, const QString &path, bool exists, const QString &content) {
+            ToolFile f;
+            f.id = id; f.agent = agent; f.kind = kind; f.name = name; f.path = path; f.exists = exists;
+            f.size = quint64(content.toUtf8().size());
+            if (exists) f.modifiedAt = now.addDays(-2);
+            toolFiles.insert(id, ToolFileData{f, content, 1});
+        };
+        file("claude/CLAUDE.md", AgentKind::Claude, ToolFileKind::Instructions, "CLAUDE.md", "~/.claude/CLAUDE.md", true,
+             "# Rules for every project\n\n## Working with me\n- Be brief. Say what you ran.\n- When a choice is not obvious, say why in a sentence.\n\n## Code\n- Write a failing test before a fix.\n- Follow the names already used in the file.\n- No new dependency without asking.\n\n## Git\n- Conventional commits: feat, fix, chore, docs.\n- Never push to main.\n");
+        file("codex/AGENTS.md", AgentKind::Codex, ToolFileKind::Instructions, "AGENTS.md", "~/.codex/AGENTS.md", false, QString());
+        file("claude/agents/reviewer.md", AgentKind::Claude, ToolFileKind::Agent, "reviewer", "~/.claude/agents/reviewer.md", true,
+             "---\nname: reviewer\ndescription: Reads a diff and reports real problems.\ntools: Read, Grep, Glob\n---\n\nReport only problems that would change the result.\n");
+        file("claude/agents/test-writer.md", AgentKind::Claude, ToolFileKind::Agent, "test-writer", "~/.claude/agents/test-writer.md", true,
+             "---\nname: test-writer\ndescription: Writes a focused failing test.\n---\n\nCover one behaviour per test.\n");
+        file("claude/commands/ship.md", AgentKind::Claude, ToolFileKind::Command, "ship", "~/.claude/commands/ship.md", true, "Commit, push and open a pull request.\n");
+        file("claude/settings.json", AgentKind::Claude, ToolFileKind::Settings, "settings.json", "~/.claude/settings.json", true,
+             "{\n  \"model\": \"opus\",\n  \"permissions\": {\n    \"allow\": [\"Bash(git status)\", \"Bash(cargo test:*)\"],\n    \"deny\": [\"Read(./.env)\"]\n  }\n}\n");
+        file("codex/config.toml", AgentKind::Codex, ToolFileKind::Settings, "config.toml", "~/.codex/config.toml", true,
+             "model = \"gpt-5-codex\"\napproval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n");
+        ToolFile broken;
+        broken.id = "claude/agents/broken.md"; broken.agent = AgentKind::Claude; broken.kind = ToolFileKind::Agent; broken.name = "broken";
+        broken.path = "~/.claude/agents/broken.md"; broken.exists = true; broken.problem = "This file is not text (it is not valid UTF-8), so it cannot be shown or saved here.";
+        toolFiles.insert(broken.id, ToolFileData{broken, QString(), 1});
+    }
 
     RepoConfig r; r.path = "/home/pavel/IdeaProjects/infra"; r.defaultBaseBranch = "main"; r.defaultPolicy = "balanced"; r.worktreeRoot = "/home/pavel/IdeaProjects/infra-wt";
     repos.insert(r.path, r);

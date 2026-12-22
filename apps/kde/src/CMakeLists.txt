@@ -6,6 +6,8 @@ add_library(switchyard_client STATIC
     client/coreclient.h
     models/listmodels.cpp
     models/listmodels.h
+    models/insight.cpp models/insight.h models/rowsmodel.cpp models/rowsmodel.h
+    models/insightcontrollers.cpp models/insightcontrollers.h
 )
 target_include_directories(switchyard_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(switchyard_client PUBLIC Qt6::Core Qt6::Network Qt6::Gui)
@@ -28,8 +30,10 @@ add_library(switchyard_kde STATIC
     app/terminalbridge.cpp app/terminalbridge.h
     app/terminalslot.cpp app/terminalslot.h
     app/mainwindow.cpp app/mainwindow.h
+    app/graphs.cpp app/graphs.h
+    app/themeapplier.cpp app/themeapplier.h
 )
-target_link_libraries(switchyard_kde PUBLIC switchyard_client Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickWidgets KF6::Parts KF6::Wallet KF6::Notifications KF6::StatusNotifierItem KF6::CoreAddons)
+target_link_libraries(switchyard_kde PUBLIC switchyard_client Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickWidgets KF6::Parts KF6::Wallet KF6::Notifications KF6::StatusNotifierItem KF6::CoreAddons KF6::ColorScheme)
 set_target_properties(switchyard_kde PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 
@@ -80,7 +84,21 @@ qt_add_qml_module(switchyard_ui
         qml/GeneralPane.qml
         qml/GraduateDialog.qml
         qml/HostsPane.qml
-        qml/InboxCard.qml
+        qml/InboxRow.qml
+        qml/InboxDetail.qml
+        qml/Panel.qml
+        qml/FigureTile.qml
+        qml/FactRow.qml
+        qml/MiniGraph.qml
+        qml/RoundGauge.qml
+        qml/DataTable.qml
+        qml/UsageChart.qml
+        qml/UsagePage.qml
+        qml/MachineGraphCard.qml
+        qml/MachinePage.qml
+        qml/UnsavedDialog.qml
+        qml/UnsavedGuard.qml
+        qml/ToolFilesPane.qml
         qml/InboxPage.qml
         qml/InfoTab.qml
         qml/LinkTicketDialog.qml

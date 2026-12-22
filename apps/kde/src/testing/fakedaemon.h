@@ -48,6 +48,24 @@ public:
     // such a path is refused).
     bool programsMethod = true;
     QStringList missingPrograms, brokenPrograms;
+    // Usage history, machine load and the AI tools' files (docs/api.md). The data is sample data, built for the
+    // demo and the tests only. A false switch answers "method not found" (an older Core).
+    bool usageHistoryMethod = true, machineMethod = true, toolFilesMethod = true, extensionWarningsMethod = true;
+    QList<sy::UsageEntry> usageEntries;
+    QList<sy::UsageSession> usageSessions;
+    QDateTime usageTimesSince;
+    bool machineEmpty = false;      // Core just started: no sample yet
+    int machineCalls = 0, usageCalls = 0;
+    QString lastMachinePeriod;
+    QStringList warnings;           // what extensions.warnings answers
+    struct ToolFileData { sy::ToolFile file; QString content; int revision = 1; };
+    QMap<QString, ToolFileData> toolFiles;
+    QString toolSaveRefusal;        // when set, tool_files.save is refused with this message (-32602)
+    /// Another program changed the file on disk: the next save with the old revision is a conflict.
+    void changeToolFileOnDisk(const QString &id, const QString &content);
+    sy::MachineStatus machineStatus(const QString &period) const;
+    sy::UsageHistory usageHistory(int days) const;
+
     /// The params of the last `sessions.retry`, to check what the app asked for.
     QJsonObject lastRetry;
 

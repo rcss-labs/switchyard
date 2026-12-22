@@ -1,5 +1,6 @@
 #include "terminalslot.h"
 
+#include "graphs.h"
 #include "terminalbridge.h"
 
 #include <QtQml/qqml.h>
@@ -41,4 +42,6 @@ void TerminalSlot::report()
 void registerSwitchyardQmlTypes()
 {
     qmlRegisterType<TerminalSlot>("Switchyard.Native", 1, 0, "TerminalSlot");
+    qmlRegisterType<LineGraph>("Switchyard.Native", 1, 0, "LineGraph");
+    qmlRegisterType<ArcGauge>("Switchyard.Native", 1, 0, "ArcGauge");
 }

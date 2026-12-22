@@ -2,6 +2,7 @@
 // snake_case on the wire. Optional strings are empty QStrings when null or absent.
 #pragma once
 
+#include <QDate>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -87,6 +88,7 @@ template<class E> E enumField(const QJsonObject &o, const char *key, E fallback)
 struct TokenUsage {
     quint64 inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0;
     double estimatedCostUsd = 0;
+    QStringList unpricedModels; // models seen with no price: their cost counts as 0, so the cost is a lower bound
     static TokenUsage fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -237,6 +239,113 @@ struct Settings {
     QJsonObject toJson() const;
 };
 
+// ---- usage history, machine load and the AI tools' files (docs/api.md, crates/proto insight.rs) -------
+
+struct UsageEntry {
+    QDate day;
+    QString sessionId;
+    QString model; // empty for days recorded before Core kept the model
+    TokenUsage usage;
+    static UsageEntry fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+};
+
+struct UsageSession {
+    QString id, name;
+    AgentKind agent = AgentKind::Claude;
+    QString repo; // empty for scratch folders
+    std::optional<SessionState> state; // none when the session was discarded
+    QDateTime createdAt, endedAt;
+    std::optional<quint64> workedSeconds, waitedSeconds; // none when no state change was recorded
+    quint32 approvalsAllowed = 0, approvalsDenied = 0;
+    bool pullRequest = false;
+    static UsageSession fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+};
+
+struct UsageHistory {
+    QDate from, to;
+    QDateTime timesSince; // when Core began to record state changes
+    QList<UsageEntry> entries;
+    QList<UsageSession> sessions;
+    static UsageHistory fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+};
+
+/// A figure is none when the system does not report it. Never estimated, never shown as 0.
+struct Load {
+    std::optional<double> cpuPercent; // share of the whole computer, 0 to 100
+    std::optional<quint64> memoryBytes;
+    std::optional<double> diskBytesPerSecond, networkBytesPerSecond;
+    static Load fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+};
+
+struct MachinePoint {
+    QDateTime at;
+    Load total;
+    QMap<QString, Load> sessions;
+    static MachinePoint fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+};
+
+struct ProcessGroup {
+    QString name;
+    quint32 count = 0;
+    double cpuPercent = 0;
+    quint64 memoryBytes = 0;
+};
+
+struct MachineSession {
+    QString sessionId;
+    QList<ProcessGroup> processes; // heaviest first
+    quint32 processCount = 0;
+    std::optional<quint64> folderBytes;
+};
+
+struct MachineDay {
+    QDateTime since, busiestAt;
+    double busiestCpuPercent = 0;
+    quint64 peakMemoryBytes = 0;
+    std::optional<quint64> agentsWrittenBytes;
+};
+
+struct MachineStatus {
+    quint32 cores = 0;
+    quint64 memoryTotalBytes = 0;
+    std::optional<quint64> diskFreeBytes;
+    quint32 intervalSeconds = 10;
+    QList<MachinePoint> history; // oldest first; the last one is "now"
+    QList<MachineSession> sessions;
+    std::optional<MachineDay> today;
+    static MachineStatus fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+};
+
+enum class ToolFileKind { Instructions, Agent, Command, Settings };
+SY_WIRE_ENUM(ToolFileKind, "instructions", "agent", "command", "settings")
+
+struct ToolFile {
+    QString id;
+    AgentKind agent = AgentKind::Claude;
+    ToolFileKind kind = ToolFileKind::Instructions;
+    QString name, path;
+    bool exists = false;
+    QDateTime modifiedAt;
+    quint64 size = 0;
+    QString problem; // why it cannot be read or saved, in the owner's words
+    static ToolFile fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+};
+
+/// The content can hold secrets: no Debug-style printing of it anywhere.
+struct ToolFileContent {
+    ToolFile file;
+    QString content, revision; // revision empty when the file does not exist
+    static ToolFileContent fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+};
+
 /// A release newer than the installed version (model.rs AvailableUpdate).
 struct AvailableUpdate {
     QString version;
@@ -312,6 +421,12 @@ inline constexpr auto ReposSave = "repos.save";
 inline constexpr auto NotesList = "notes.list";
 inline constexpr auto NotesExport = "notes.export";
 inline constexpr auto UsageSummary = "usage.summary";
+inline constexpr auto UsageHistoryCall = "usage.history";
+inline constexpr auto MachineStatusCall = "machine.status";
+inline constexpr auto ToolFilesList = "tool_files.list";
+inline constexpr auto ToolFilesRead = "tool_files.read";
+inline constexpr auto ToolFilesSave = "tool_files.save";
+inline constexpr auto ExtensionsWarnings = "extensions.warnings";
 inline constexpr auto ConnectorsList = "connectors.list";
 inline constexpr auto ConnectorsSetToken = "connectors.set_token";
 inline constexpr auto UpdatesStatus = "updates.status";

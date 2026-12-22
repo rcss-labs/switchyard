@@ -77,6 +77,25 @@ void MainWindow::moveEvent(QMoveEvent *event)
     m_geometryTimer.start();
 }
 
+void MainWindow::showEvent(QShowEvent *event)
+{
+    QMainWindow::showEvent(event);
+    m_controller->setWindowShown(!isMinimized());
+}
+
+void MainWindow::hideEvent(QHideEvent *event)
+{
+    QMainWindow::hideEvent(event);
+    m_controller->setWindowShown(false); // hidden to the tray, or minimised: nothing here needs fresh figures
+}
+
+void MainWindow::changeEvent(QEvent *event)
+{
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange && m_quick) m_quick->setClearColor(palette().window().color()); // the Theme setting
+    if (event->type() == QEvent::WindowStateChange) m_controller->setWindowShown(isVisible() && !isMinimized());
+}
+
 void MainWindow::resizeEvent(QResizeEvent *event)
 {
     QMainWindow::resizeEvent(event);

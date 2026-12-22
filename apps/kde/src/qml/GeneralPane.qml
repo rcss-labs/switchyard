@@ -32,8 +32,57 @@ SettingsPane {
         scratch_root: scratch.text, graduate_root: graduate.text, check_for_updates: checkUpdates.checked,
         claude_path: claudeProgram.text.trim(), codex_path: codexProgram.text.trim() })
 
-    Kirigami.FormLayout {
+    // Two columns when there is room, one when there is not.
+    GridLayout {
         Layout.fillWidth: true
+        columns: pane.width >= Kirigami.Units.gridUnit * 56 ? 2 : 1
+        columnSpacing: Kirigami.Units.largeSpacing
+        rowSpacing: Kirigami.Units.largeSpacing
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            Layout.alignment: Qt.AlignTop
+            spacing: Kirigami.Units.largeSpacing
+            Panel {
+                title: "Appearance"
+                Layout.fillWidth: true
+                Kirigami.FormLayout {
+                    Layout.fillWidth: true
+                    // Applied at once and kept by the app, not by Core: there is nothing to save.
+                    RowLayout {
+                        objectName: "themeChoice"
+                        Kirigami.FormData.label: "Theme:"
+                        spacing: 0
+                        Repeater {
+                            model: [{ id: "system", label: "System" }, { id: "light", label: "Light" }, { id: "dark", label: "Dark" }]
+                            QQC2.Button {
+                                required property var modelData
+                                objectName: "theme-" + modelData.id
+                                text: modelData.label
+                                checkable: true
+                                autoExclusive: true
+                                checked: app.theme === modelData.id
+                                onClicked: app.theme = modelData.id
+                                Accessible.description: modelData.id === "system" ? "Follow the desktop's colour scheme" : "Use Breeze " + modelData.label
+                            }
+                        }
+                    }
+                    QQC2.Label {
+                        objectName: "themeError"
+                        visible: app.themeError !== ""
+                        Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                        wrapMode: Text.Wrap
+                        color: Kirigami.Theme.negativeTextColor
+                        text: app.themeError
+                    }
+                }
+            }
+            Panel {
+                title: "Workspaces and agents"
+                Layout.fillWidth: true
+                Kirigami.FormLayout {
+                    Layout.fillWidth: true
         QQC2.SpinBox { id: poll; Kirigami.FormData.label: "Check sources every (seconds):"; from: 30; to: 3600; stepSize: 30; editable: true }
         QQC2.ComboBox { id: agent; Kirigami.FormData.label: "Default agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code" }
         QQC2.ComboBox { id: policy; Kirigami.FormData.label: "Default policy:"; model: app.policyNames }
@@ -41,10 +90,30 @@ SettingsPane {
         QQC2.CheckBox { id: planBlank; text: "For blank agents with a first prompt" }
         QQC2.TextField { id: scratch; Kirigami.FormData.label: "Scratch folders:"; Layout.fillWidth: true; font.family: "monospace" }
         QQC2.TextField { id: graduate; Kirigami.FormData.label: "Graduated repos go to:"; Layout.fillWidth: true; font.family: "monospace" }
-        Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: "Programs" }
+                }
+            }
+            Panel {
+                title: "Programs"
+                Layout.fillWidth: true
+                Kirigami.FormLayout {
+                    Layout.fillWidth: true
         ProgramRow { id: claudeProgram; agent: "claude"; Kirigami.FormData.label: "Claude Code:"; Layout.fillWidth: true }
         ProgramRow { id: codexProgram; agent: "codex"; Kirigami.FormData.label: "Codex:"; Layout.fillWidth: true }
-        Kirigami.Separator { visible: app.updateSupported; Kirigami.FormData.isSection: true; Kirigami.FormData.label: "Updates" }
+                }
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            Layout.alignment: Qt.AlignTop
+            spacing: Kirigami.Units.largeSpacing
+            Panel {
+                title: "Updates"
+                visible: app.updateSupported
+                Layout.fillWidth: true
+                Kirigami.FormLayout {
+                    Layout.fillWidth: true
         QQC2.Label {
             objectName: "versionLabel"
             visible: app.updateSupported
@@ -101,7 +170,22 @@ SettingsPane {
             text: app.updateInfo.error
             color: Kirigami.Theme.negativeTextColor
         }
-        Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: "Usage (all agents)" }
+                }
+            }
+            Panel {
+                title: "Core"
+                Layout.fillWidth: true
+                Kirigami.FormLayout {
+                    Layout.fillWidth: true
+                    QQC2.Label { Kirigami.FormData.label: "Status:"; text: app.connectionState === "connected" ? "Connected" : app.connectionState === "connecting" ? "Connecting" : "Not connected"; color: app.connectionState === "connected" ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.negativeTextColor }
+                    QQC2.Label { Kirigami.FormData.label: "Version:"; text: app.coreVersion }
+                }
+            }
+            Panel {
+                title: "Usage today (all agents)"
+                Layout.fillWidth: true
+                Kirigami.FormLayout {
+                    Layout.fillWidth: true
         QQC2.Label { Kirigami.FormData.label: "Tokens in / out:"; text: app.formatTokens(app.usageToday.inputTokens || 0) + " / " + app.formatTokens(app.usageToday.outputTokens || 0) }
         QQC2.Label {
             Kirigami.FormData.label: "Estimated cost:"
@@ -111,5 +195,8 @@ SettingsPane {
             Layout.maximumWidth: Kirigami.Units.gridUnit * 30
         }
         QQC2.Label { visible: app.loadErrors.usage !== undefined; Kirigami.FormData.label: "Usage:"; text: "Could not load: " + app.loadErrors.usage; color: Kirigami.Theme.negativeTextColor }
+                }
+            }
+        }
     }
 }

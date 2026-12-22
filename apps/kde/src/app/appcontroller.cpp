@@ -24,7 +24,12 @@ RpcResult localFailure(const QString &message)
 }
 } // namespace
 
-AppController::AppController(QObject *parent) : QObject(parent), m_systemOpener(systemLinkOpener()), m_opener(m_systemOpener.get())
+AppController::AppController(QObject *parent)
+    : QObject(parent), m_systemOpener(systemLinkOpener()), m_opener(m_systemOpener.get()),
+      m_usageHistory([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
+      m_machine([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+                [this](const QString &id) { return m_agents.find(id); }),
+      m_toolFiles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
 {
     m_agentsFiltered.setSourceModel(&m_agents);
     m_agentsFiltered.setSearchRoles({"name", "branch", "host"});
@@ -96,6 +101,9 @@ void AppController::load(const char *method, const QString &area, QJsonObject pa
 
 void AppController::onReady()
 {
+    // A screen that is on show asks again after a reconnect; the others ask when they are opened.
+    if (m_section == QLatin1String("usage")) m_usageHistory.refresh();
+    if (m_machine.active()) m_machine.refresh();
     m_reconnectedAfterInstall = m_installRequested && m_sawInstalling;
     refreshAll();
 }
@@ -620,7 +628,8 @@ QVariantMap AppController::inboxItem(const QString &id) const
     const auto i = m_inbox.find(id);
     if (!i) return {};
     return {{"id", i->id}, {"source", toWire(i->source)}, {"externalId", i->externalId}, {"url", i->url}, {"title", i->title},
-            {"body", i->body}, {"status", i->status}, {"seen", i->seen}, {"dismissed", i->dismissed}, {"sessionId", i->sessionId}};
+            {"body", i->body}, {"status", i->status}, {"seen", i->seen}, {"dismissed", i->dismissed}, {"sessionId", i->sessionId},
+            {"changes", i->changes}, {"updatedAt", i->updatedAt}};
 }
 
 void AppController::setInboxFilter(const QString &source, bool unseenOnly, bool showDismissed)
@@ -650,6 +659,7 @@ void AppController::setViewState(ViewState *state)
     m_section = m_view->section();
     m_settingsSection = m_view->settingsSection();
     m_sidebarWidth = m_view->sidebarWidth();
+    setTheme(m_view->theme());
     m_skillFilters = m_view->skillFilters();
     const auto f = m_view->inboxFilter();
     setInboxFilter(f.value("source").toString(), f.value("unseenOnly").toBool(), f.value("showDismissed").toBool());
@@ -671,6 +681,23 @@ void AppController::restoreView()
     }
     m_view->setSelectedAgent({});
     setSection(QStringLiteral("inbox"));
+}
+
+void AppController::setThemeApplier(ThemeApplier *applier)
+{
+    m_themeApplier = applier;
+    if (applier) setTheme(m_theme);
+}
+
+void AppController::setTheme(const QString &theme)
+{
+    const QString t = theme == QLatin1String("light") || theme == QLatin1String("dark") ? theme : QStringLiteral("system");
+    const QString problem = m_themeApplier ? m_themeApplier->apply(t) : QString();
+    if (t == m_theme && problem == m_themeError && m_themeApplier == nullptr) return;
+    m_theme = t;
+    m_themeError = problem;
+    if (m_view && problem.isEmpty()) m_view->setTheme(t);
+    Q_EMIT themeChanged();
 }
 
 void AppController::setSection(const QString &section)
@@ -753,6 +780,7 @@ void AppController::refreshExtensions()
         if (!unsupported) setLoadError(QStringLiteral("extensions"), r.errorMessage);
         m_extensions.clear();
         m_marketplaces.clear();
+        m_extensionsLoaded = true;
         Q_EMIT extensionsChanged();
     };
     m_client.call(QLatin1String(method::ExtensionsList), {}, this, [this, fail](const RpcResult &r) {
@@ -761,12 +789,26 @@ void AppController::refreshExtensions()
         m_extensionsSupported = true;
         m_extensions.clear();
         for (const auto &x : r.result.toArray()) m_extensions << x.toObject().toVariantMap();
+        m_extensionsLoaded = true;
         Q_EMIT extensionsChanged();
+        refreshExtensionWarnings(); // asked after the list: it reports on the most recent one
     });
     m_client.call(QLatin1String(method::MarketplacesList), {}, this, [this](const RpcResult &r) {
         if (!r.ok) return;
         m_marketplaces.clear();
         for (const auto &x : r.result.toArray()) m_marketplaces << x.toObject().toVariantMap();
+        Q_EMIT extensionsChanged();
+    });
+}
+
+void AppController::refreshExtensionWarnings()
+{
+    // An older Core has no such method: no warnings then.
+    m_client.call(QLatin1String(method::ExtensionsWarnings), {}, this, [this](const RpcResult &r) {
+        QStringList warnings;
+        if (r.ok) for (const auto &w : r.result.toArray()) if (!w.toString().isEmpty()) warnings << w.toString();
+        if (warnings == m_extensionWarnings) return;
+        m_extensionWarnings = warnings;
         Q_EMIT extensionsChanged();
     });
 }

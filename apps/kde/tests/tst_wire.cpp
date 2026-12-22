@@ -293,6 +293,67 @@ private slots:
         QVERIFY(!isAdminMethod("connectors.list"));
         QVERIFY(!isAdminMethod("approvals.decide"));
     }
+    void usageHistoryKeepsMissingModelAndNullTimesApart()
+    {
+        const auto h = UsageHistory::fromJson(obj(R"({"from":"2026-11-23","to":"2026-12-22","times_since":"2026-12-22T08:00:00Z",
+            "entries":[{"day":"2026-12-22","session_id":"s1","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_write_tokens":4,"estimated_cost_usd":0.5}},
+                       {"day":"2026-12-21","session_id":"s1","model":null,"usage":{"input_tokens":1,"output_tokens":1}}],
+            "sessions":[{"id":"s1","name":"Move dev Mongo","agent":"claude","repo":"infra","state":"running","created_at":"2026-12-20T10:00:00Z",
+                         "ended_at":null,"worked_seconds":5400,"waited_seconds":null,"approvals_allowed":3,"approvals_denied":1,"pull_request":true},
+                        {"id":"s2","name":"Gone","agent":"codex","repo":null,"state":null,"created_at":"2026-12-20T10:00:00Z"}]})"));
+        QCOMPARE(h.from, QDate(2026, 11, 23));
+        QVERIFY(h.timesSince.isValid());
+        QCOMPARE(h.entries.size(), 2);
+        QCOMPARE(h.entries[0].model, QString("claude-opus-5-5"));
+        QVERIFY(h.entries[1].model.isEmpty());
+        QCOMPARE(h.entries[0].usage.estimatedCostUsd, 0.5);
+        QCOMPARE(*h.sessions[0].workedSeconds, quint64(5400));
+        QVERIFY(!h.sessions[0].waitedSeconds); // null stays null, not 0
+        QVERIFY(h.sessions[0].pullRequest);
+        QVERIFY(!h.sessions[1].state);
+        QVERIFY(h.sessions[1].repo.isEmpty());
+        QVERIFY(!h.sessions[1].workedSeconds);
+    }
+
+    void machineStatusKeepsNullFiguresNull()
+    {
+        const auto m = MachineStatus::fromJson(obj(R"({"cores":12,"memory_total_bytes":38654705664,"disk_free_bytes":null,"interval_seconds":10,
+            "history":[{"at":"2026-12-22T10:00:00Z","total":{"cpu_percent":47.0,"memory_bytes":1,"disk_bytes_per_second":null,"network_bytes_per_second":3.0},
+                        "sessions":{"s1":{"cpu_percent":27.0,"memory_bytes":null}}}],
+            "sessions":[{"session_id":"s1","processes":[{"name":"cargo","count":2,"cpu_percent":17.0,"memory_bytes":1}],"process_count":9,"folder_bytes":null}],
+            "today":null})"));
+        QCOMPARE(m.cores, 12u);
+        QVERIFY(!m.diskFreeBytes);
+        QCOMPARE(m.history.size(), 1);
+        QCOMPARE(*m.history[0].total.cpuPercent, 47.0);
+        QVERIFY(!m.history[0].total.diskBytesPerSecond);
+        QCOMPARE(*m.history[0].total.networkBytesPerSecond, 3.0);
+        QVERIFY(!m.history[0].sessions.value("s1").memoryBytes);
+        QVERIFY(!m.history[0].sessions.value("s1").networkBytesPerSecond);
+        QCOMPARE(m.sessions[0].processes[0].name, QString("cargo"));
+        QVERIFY(!m.sessions[0].folderBytes);
+        QVERIFY(!m.today);
+    }
+
+    void toolFileParsesProblemAndMissingFile()
+    {
+        const auto f = ToolFile::fromJson(obj(R"({"id":"claude/CLAUDE.md","agent":"claude","kind":"instructions","name":"CLAUDE.md",
+            "path":"/h/.claude/CLAUDE.md","exists":false,"modified_at":null,"size":0,"problem":null})"));
+        QCOMPARE(f.kind, ToolFileKind::Instructions);
+        QVERIFY(!f.exists);
+        QVERIFY(f.problem.isEmpty());
+        const auto c = ToolFileContent::fromJson(obj(R"({"file":{"id":"x","agent":"codex","kind":"settings","name":"config.toml","path":"p","exists":true,"size":3},
+            "content":"a=1","revision":"r1"})"));
+        QCOMPARE(c.content, QString("a=1"));
+        QCOMPARE(c.revision, QString("r1"));
+        QVERIFY(ToolFileContent::fromJson(obj(R"({"file":{"id":"x"},"content":"","revision":null})")).revision.isEmpty());
+    }
+
+    void toolFileSaveIsAnAdminMethodButReadingIsNot()
+    {
+        QVERIFY(isAdminMethod("tool_files.save"));
+        for (const char *m : {"tool_files.list", "tool_files.read", "usage.history", "machine.status", "extensions.warnings"}) QVERIFY2(!isAdminMethod(m), m);
+    }
 };
 
 QTEST_APPLESS_MAIN(TstWire)

@@ -118,15 +118,20 @@ Item {
                     }
                 }
             }
-            Item { Layout.fillWidth: true }
+            Item { Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 0 }
             RowLayout {
                 visible: page.agent.branch !== undefined && page.agent.branch !== ""
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 24
                 spacing: Kirigami.Units.smallSpacing
                 Kirigami.Icon { source: "vcs-branch"; implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth }
                 QQC2.Label {
                     text: page.agent.branch + (page.agent.baseBranch ? " (from " + page.agent.baseBranch + ")" : "")
                     font.family: "monospace"
                     elide: Text.ElideMiddle
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.maximumWidth: Kirigami.Units.gridUnit * 24
                 }
             }

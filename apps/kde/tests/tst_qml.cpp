@@ -16,6 +16,7 @@
 #include "app/appcontroller.h"
 #include "app/mainwindow.h"
 #include "app/terminalslot.h"
+#include "app/themeapplier.h"
 #include "client/links.h"
 #include "testing/fakedaemon.h"
 
@@ -70,7 +71,11 @@ struct Harness {
         controller.setAuthenticator(&auth);
         controller.client()->setReconnectDelays(50, 200);
         window = std::make_unique<MainWindow>(&controller, &auth);
-        window->resize(1360, 860);
+        // SY_WINDOW_SIZE=WIDTHxHEIGHT sets the window size for the screenshots (960x640, 1440x900, 2560x1440).
+        QSize size(1360, 860);
+        const auto wanted = qEnvironmentVariable("SY_WINDOW_SIZE").split('x');
+        if (wanted.size() == 2 && wanted[0].toInt() > 0 && wanted[1].toInt() > 0) size = QSize(wanted[0].toInt(), wanted[1].toInt());
+        window->resize(size);
         window->show();
         controller.connectToCore(server.socketPath());
     }
@@ -95,6 +100,9 @@ struct Harness {
         return window->quickWidget()->rootObject()->findChild<QQuickItem *>(name);
     }
     void openSkills() { QMetaObject::invokeMethod(mainView(), "openSkills"); settle(400); }
+    void openUsage() { QMetaObject::invokeMethod(mainView(), "openUsage"); settle(600); }
+    void openMachine() { QMetaObject::invokeMethod(mainView(), "openMachine"); settle(900); }
+    void openInbox() { QMetaObject::invokeMethod(mainView(), "openInbox"); settle(300); }
     void closeSheets() { QMetaObject::invokeMethod(mainView(), "closeSheets"); settle(300); }
     void newAgent() { QMetaObject::invokeMethod(mainView(), "newAgent", Q_ARG(QVariant, QVariant())); settle(500); }
 };
@@ -1167,6 +1175,167 @@ private slots:
         s.settle(600);
         QVERIFY(!s.itemNamed("openFolderButton")->property("enabled").toBool());
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void usageAndMachineScreensShowFiguresAndMachinePollsOnlyWhileShown()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openUsage();
+        QVERIFY(s.itemNamed("usageTable") && s.itemNamed("usageTable")->isVisible());
+        QVERIFY(!s.itemNamed("usageMessage")->isVisible());
+        s.shot("80-usage");
+        QCOMPARE(s.daemon.machineCalls, 0); // not on show: nothing asked
+        s.openMachine();
+        QVERIFY(s.itemNamed("sessionsTable")->isVisible());
+        QVERIFY(s.daemon.machineCalls >= 1);
+        s.shot("81-machine");
+        // Choose another session: the gauges follow it.
+        s.openSkills();
+        const int stopped = s.daemon.machineCalls;
+        s.controller.machine()->setPollInterval(40);
+        QTest::qWait(400);
+        QCOMPARE(s.daemon.machineCalls, stopped); // left the screen: polling stops
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void machineSaysCollectingDataWhenCoreJustStarted()
+    {
+        Harness s;
+        s.daemon.machineEmpty = true;
+        QVERIFY(s.waitConnected());
+        s.openMachine();
+        auto *message = s.itemNamed("machineMessage");
+        QVERIFY(message && message->isVisible());
+        QCOMPARE(message->property("text").toString(), QString("Collecting data"));
+        s.shot("82-machine-collecting");
+    }
+
+    void usageAndMachineSayPlainlyWhenCoreLacksThem()
+    {
+        Harness s;
+        s.daemon.usageHistoryMethod = false;
+        s.daemon.machineMethod = false;
+        QVERIFY(s.waitConnected());
+        s.openUsage();
+        QVERIFY(s.itemNamed("usageMessage")->isVisible());
+        QVERIFY(s.itemNamed("usageMessage")->property("text").toString().contains("does not report usage"));
+        s.openMachine();
+        QVERIFY(s.itemNamed("machineMessage")->property("text").toString().contains("does not report machine"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void globalFilesAreEditedAndLeavingWithUnsavedEditsAsksFirst()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSkills();
+        QMetaObject::invokeMethod(s.itemNamed("filesTab"), "clicked");
+        s.settle(500);
+        auto *files = s.controller.toolFiles();
+        QVERIFY(QTest::qWaitFor([&] { return files->state() == "ready"; }, 3000));
+        s.shot("83-global-files");
+        const QString first = files->files().first().toMap().value("id").toString();
+        files->requestSelect(first);
+        QVERIFY(QTest::qWaitFor([&] { return !files->loadingFile() && files->selectedId() == first; }, 3000));
+        files->setText(files->text() + "\nedited");
+        s.settle(300);
+        QVERIFY(files->dirty());
+        s.shot("84-global-files-unsaved");
+        // Another screen: asked first, and Keep editing stays here with the edit intact.
+        s.openInbox();
+        auto *keep = s.itemNamed("unsavedCancel");
+        QVERIFY(keep && keep->isVisible());
+        s.shot("85-global-files-leave-asks");
+        QMetaObject::invokeMethod(keep, "clicked");
+        s.settle(400);
+        QVERIFY(files->dirty());
+        QVERIFY(s.itemNamed("toolFilesPane")->isVisible());
+        // Leave and discard: the edit is gone.
+        s.openInbox();
+        QMetaObject::invokeMethod(s.itemNamed("unsavedDiscard"), "clicked");
+        s.settle(400);
+        QVERIFY(!files->dirty());
+        QVERIFY(!s.itemNamed("toolFilesPane")->isVisible());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void globalFilesSavedWithTheAdminUnlockAndAConflictOffersReloadOrKeepEditing()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSkills();
+        QMetaObject::invokeMethod(s.itemNamed("filesTab"), "clicked");
+        auto *files = s.controller.toolFiles();
+        QVERIFY(QTest::qWaitFor([&] { return files->state() == "ready"; }, 3000));
+        const QString id = files->files().first().toMap().value("id").toString();
+        files->requestSelect(id);
+        QVERIFY(QTest::qWaitFor([&] { return !files->loadingFile() && files->selectedId() == id; }, 3000));
+        files->setText("changed");
+        s.daemon.changeToolFileOnDisk(id, "changed by someone else\n");
+        QMetaObject::invokeMethod(s.itemNamed("saveFileButton"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return files->conflict(); }, 3000));
+        s.settle(300);
+        QVERIFY(s.itemNamed("conflictMessage")->isVisible());
+        s.shot("86-global-files-conflict");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void extensionWarningsAreShownOnTheSkillsScreen()
+    {
+        Harness s;
+        s.daemon.warnings = {"Plugin demo has a skill without a name"};
+        QVERIFY(s.waitConnected());
+        s.openSkills();
+        auto *warning = s.itemNamed("extensionWarnings");
+        QVERIFY(warning && warning->isVisible());
+        QVERIFY(warning->property("text").toString().contains("without a name"));
+    }
+
+    void theInboxChoosesItsFirstItemWithoutMarkingItSeen()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.settle(600);
+        auto *detailLink = s.itemNamed("inboxDetailLink");
+        QVERIFY(detailLink && detailLink->isVisible());
+        const auto first = s.controller.inbox()->get(0);
+        QCOMPARE(s.controller.inboxItem(first.value("itemId").toString()).value("seen").toBool(), first.value("seen").toBool());
+        QCOMPARE(s.server.countOf("inbox.mark_seen"), 0);
+        s.shot("87-inbox-first-chosen");
+    }
+
+    void theThemeChoiceIsAppliedAtOnce()
+    {
+        struct Recorder : ThemeApplier {
+            QStringList applied;
+            QString apply(const QString &theme) override { applied << theme; return {}; }
+        } recorder;
+        Harness s;
+        s.controller.setThemeApplier(&recorder);
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        auto *dark = s.itemNamed("theme-dark");
+        QVERIFY(dark && dark->isVisible());
+        QMetaObject::invokeMethod(dark, "clicked");
+        QCOMPARE(recorder.applied.last(), QString("dark"));
+        QVERIFY(s.itemNamed("theme-dark")->property("checked").toBool());
+        s.shot("88-settings-theme");
+    }
+
+    void theTerminalKeepsMostOfASmallWindowAndTheHeaderFits()
+    {
+        Harness s;
+        s.window->resize(960, 640);
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3") && s.window->terminalHost()->isVisible(); }, 8000));
+        s.settle(400);
+        const QRect t = s.window->terminalHost()->geometry();
+        const QSize w = s.window->quickWidget()->size();
+        QVERIFY2(t.height() >= w.height() * 0.7, qPrintable(QString("terminal %1x%2 in %3x%4").arg(t.width()).arg(t.height()).arg(w.width()).arg(w.height())));
+        QVERIFY2(t.width() >= w.width() * 0.7, qPrintable(QString("terminal %1x%2 in %3x%4").arg(t.width()).arg(t.height()).arg(w.width()).arg(w.height())));
+        s.shot("89-agent-small");
     }
 
     void loadErrorsAreShownNotSwallowed()

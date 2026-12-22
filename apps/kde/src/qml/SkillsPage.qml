@@ -10,6 +10,14 @@ Item {
     property string selectedId: ""
     property string changeNote: ""
     property string changeError: ""
+    /// "skills" or "files": Skills & Plugins, or the global files of Claude Code and Codex.
+    property string tab: "skills"
+    /// Leaving the files with edits that are not saved asks first (MainView's UnsavedGuard).
+    property var guard: null
+    function showTab(name) {
+        if (name === tab) return
+        if (tab === "files" && guard) guard.run(function() { page.tab = name }); else page.tab = name
+    }
 
     readonly property var filters: Object.assign({ cli: "", kind: "", scope: "", text: "" }, app.skillFilters)
     readonly property var shown: app.extensions.filter(function(e) {
@@ -55,9 +63,48 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
+            Kirigami.Heading { level: 3; text: "Skills & Plugins" }
+            Item { Layout.fillWidth: true }
+            QQC2.TabBar {
+                objectName: "skillsTabs"
+                background: null
+                currentIndex: page.tab === "files" ? 1 : 0
+                QQC2.TabButton { objectName: "skillsTab"; text: "Skills & Plugins"; width: implicitWidth; onClicked: page.showTab("skills") }
+                QQC2.TabButton { objectName: "filesTab"; text: "Global files"; width: implicitWidth; onClicked: page.showTab("files") }
+            }
+            Item { Layout.fillWidth: true }
+        }
+        // What Core could not read of the plugins, in plain words, above whichever tab is open.
+        Kirigami.InlineMessage {
+            objectName: "extensionWarnings"
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
+            visible: app.extensionWarnings.length > 0
+            type: Kirigami.MessageType.Warning
+            text: app.extensionWarnings.join("\n")
+        }
+        Kirigami.Separator { Layout.fillWidth: true }
+
+        StackLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.preferredWidth: 1
+            Layout.minimumWidth: 0
+            clip: true
+            currentIndex: page.tab === "files" ? 1 : 0
+
+        ColumnLayout {
+            id: skillsTab
+            spacing: 0
+
+        Flow {
+            Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
             spacing: Kirigami.Units.largeSpacing
-            Kirigami.Heading { level: 2; text: "Skills & Plugins" }
             QQC2.ComboBox {
                 id: cliBox
                 objectName: "cliFilter"
@@ -82,12 +129,11 @@ Item {
             }
             Kirigami.SearchField {
                 objectName: "textFilter"
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 10
+                width: Kirigami.Units.gridUnit * 10
                 placeholderText: "Search"
                 text: page.filters.text
                 onTextChanged: if (text !== page.filters.text) page.setFilter("text", text)
             }
-            Item { Layout.fillWidth: true }
             QQC2.Button { objectName: "installButton"; text: "Install..."; icon.name: "download"; enabled: app.extensionsSupported; onClicked: install.open() }
             QQC2.Button { objectName: "marketplacesButton"; text: "Marketplaces..."; icon.name: "applications-internet"; enabled: app.extensionsSupported; onClicked: marketplaces.open() }
             QQC2.ToolButton { icon.name: "view-refresh"; text: "Refresh"; display: QQC2.AbstractButton.IconOnly; onClicked: app.refreshExtensions(); QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered }
@@ -128,10 +174,19 @@ Item {
                 explanation: "Update Switchyard Core to list, turn on or off, install and remove skills and plugins here."
             }
             Kirigami.PlaceholderMessage {
+                objectName: "loadingMessage"
+                anchors.centerIn: parent
+                width: parent.width - Kirigami.Units.gridUnit * 4
+                visible: app.extensionsSupported && !app.extensionsLoaded && app.loadErrors.extensions === undefined
+                icon.name: "view-refresh"
+                text: "Loading skills and plugins"
+                explanation: "Core asks the claude and codex programs for them, which can take a while. The rest of Switchyard is ready meanwhile."
+            }
+            Kirigami.PlaceholderMessage {
                 objectName: "emptyMessage"
                 anchors.centerIn: parent
                 width: parent.width - Kirigami.Units.gridUnit * 4
-                visible: app.extensionsSupported && page.shown.length === 0 && app.loadErrors.extensions === undefined
+                visible: app.extensionsSupported && app.extensionsLoaded && page.shown.length === 0 && app.loadErrors.extensions === undefined
                 icon.name: "puzzle"
                 text: app.extensions.length === 0 ? "No skills or plugins yet" : "Nothing matches the filters"
                 explanation: app.extensions.length === 0 ? "Install a plugin from a marketplace to get started." : ""
@@ -210,6 +265,9 @@ Item {
                     }
                 }
             }
+        }
+        }
+        ToolFilesPane { }
         }
     }
 

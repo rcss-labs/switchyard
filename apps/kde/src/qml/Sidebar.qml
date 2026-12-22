@@ -8,6 +8,9 @@ Rectangle {
     property string section: "inbox"
     signal inboxRequested()
     signal skillsRequested()
+    signal usageRequested()
+    signal machineRequested()
+    signal agentRequested(string id)
     signal settingsRequested(string name)
     signal newAgentRequested()
     function focusSearch() { search.forceActiveFocus() }
@@ -92,7 +95,7 @@ Rectangle {
                 required property string waitingReason
                 width: ListView.view.width
                 highlighted: app.selectedAgentId === agentId
-                onClicked: app.selectAgent(agentId)
+                onClicked: sidebar.agentRequested(agentId)
                 Accessible.name: name + ", " + stateLabel
                 contentItem: RowLayout {
                     spacing: Kirigami.Units.smallSpacing
@@ -133,6 +136,28 @@ Rectangle {
 
         Kirigami.Separator { Layout.fillWidth: true }
         QQC2.ItemDelegate {
+            objectName: "usageRow"
+            font: Kirigami.Theme.defaultFont
+            Layout.fillWidth: true
+            highlighted: sidebar.section === "usage" && app.selectedAgentId === ""
+            onClicked: sidebar.usageRequested()
+            contentItem: RowLayout {
+                Kirigami.Icon { source: "office-chart-bar"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                QQC2.Label { text: "Usage"; Layout.fillWidth: true }
+            }
+        }
+        QQC2.ItemDelegate {
+            objectName: "machineRow"
+            font: Kirigami.Theme.defaultFont
+            Layout.fillWidth: true
+            highlighted: sidebar.section === "machine" && app.selectedAgentId === ""
+            onClicked: sidebar.machineRequested()
+            contentItem: RowLayout {
+                Kirigami.Icon { source: "utilities-system-monitor"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                QQC2.Label { text: "Machine"; Layout.fillWidth: true }
+            }
+        }
+        QQC2.ItemDelegate {
             objectName: "skillsRow"
             font: Kirigami.Theme.defaultFont
             Layout.fillWidth: true
@@ -146,6 +171,7 @@ Rectangle {
         QQC2.ItemDelegate {
             font: Kirigami.Theme.defaultFont
             Layout.fillWidth: true
+            highlighted: sidebar.section === "settings" && app.selectedAgentId === "" && app.settingsSection === "hosts"
             onClicked: sidebar.settingsRequested("hosts")
             contentItem: RowLayout {
                 Kirigami.Icon { source: "network-server"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
@@ -156,7 +182,7 @@ Rectangle {
         QQC2.ItemDelegate {
             font: Kirigami.Theme.defaultFont
             Layout.fillWidth: true
-            highlighted: sidebar.section === "settings" && app.selectedAgentId === ""
+            highlighted: (sidebar.section === "settings" && app.selectedAgentId === "") && app.settingsSection !== "hosts"
             onClicked: sidebar.settingsRequested("")
             contentItem: RowLayout {
                 Kirigami.Icon { source: "configure"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }

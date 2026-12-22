@@ -9,6 +9,9 @@ RowLayout {
     property var agent: ({})
     signal linkRequested()
     signal showTab(string name)
+    // A narrow window (960 px) keeps the name, the state and the actions; the chips for agent, host and policy go to Info.
+    readonly property bool compact: width < Kirigami.Units.gridUnit * 56
+    readonly property int buttonDisplay: compact ? QQC2.AbstractButton.IconOnly : QQC2.AbstractButton.TextBesideIcon
     spacing: Kirigami.Units.smallSpacing
     Layout.margins: Kirigami.Units.smallSpacing
     implicitHeight: Kirigami.Units.gridUnit * 2.4
@@ -18,40 +21,52 @@ RowLayout {
         level: 3
         text: header.agent.name || ""
         elide: Text.ElideRight
+        Layout.fillWidth: true
+        Layout.minimumWidth: Kirigami.Units.gridUnit * 6
         Layout.maximumWidth: Kirigami.Units.gridUnit * 28
     }
     QQC2.ToolButton {
+        display: header.buttonDisplay
+        QQC2.ToolTip.visible: hovered && header.compact && text !== ""
+        QQC2.ToolTip.text: text
         objectName: "headerSourceLink"
         visible: !!header.agent.sourceLinkLabel
         text: header.agent.sourceLinkLabel || ""
         icon.name: "internet-services"
         onClicked: app.openWebLink(header.agent.sourceUrl)
     }
-    QQC2.Label { visible: !header.agent.sourceItemId; text: "Manual"; opacity: 0.7 }
+    QQC2.Label { visible: !header.agent.sourceItemId && !header.compact; text: "Manual"; opacity: 0.7 }
     QQC2.ToolButton {
+        display: header.buttonDisplay
+        QQC2.ToolTip.visible: hovered && header.compact && text !== ""
+        QQC2.ToolTip.text: text
         visible: !header.agent.sourceItemId
         text: "Link to ticket..."
         icon.name: "insert-link"
         onClicked: header.linkRequested()
     }
-    Chip { text: header.agent.agent === "codex" ? "Codex" : "Claude Code"; iconName: "utilities-terminal" }
-    Chip { text: header.agent.host || "local"; iconName: "network-server" }
-    Chip { text: header.agent.policy || ""; iconName: "security-medium"; visible: !!header.agent.policy }
+    Chip { visible: !header.compact; text: header.agent.agent === "codex" ? "Codex" : "Claude Code"; iconName: "utilities-terminal" }
+    Chip { visible: !header.compact; text: header.agent.host || "local"; iconName: "network-server" }
+    Chip { text: header.agent.policy || ""; iconName: "security-medium"; visible: !!header.agent.policy && !header.compact }
     StateChip { state: header.agent.state || ""; label: header.agent.stateLabel || "" }
-    Item { Layout.fillWidth: true }
+    Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
 
     QQC2.ToolButton {
+        display: header.buttonDisplay
         objectName: "openFolderButton"
         visible: !!header.agent.id
         enabled: header.agent.folderEnabled === true
         text: header.agent.folderLabel || "Open folder"
         icon.name: "folder-open"
-        QQC2.ToolTip.visible: hovered && !enabled
-        QQC2.ToolTip.text: header.agent.folderReason || ""
+        QQC2.ToolTip.visible: hovered && (!enabled || header.compact)
+        QQC2.ToolTip.text: enabled ? text : (header.agent.folderReason || "")
         Accessible.description: header.agent.folderReason || ""
         onClicked: app.openFolder(header.agent.id)
     }
     QQC2.ToolButton {
+        display: header.buttonDisplay
+        QQC2.ToolTip.visible: hovered && header.compact && text !== ""
+        QQC2.ToolTip.text: text
         objectName: "headerPrLink"
         visible: header.agent.prLinkAllowed === true
         text: "Open PR"
@@ -59,24 +74,36 @@ RowLayout {
         onClicked: app.openWebLink(header.agent.prUrl)
     }
     QQC2.ToolButton {
+        display: header.buttonDisplay
+        QQC2.ToolTip.visible: hovered && header.compact && text !== ""
+        QQC2.ToolTip.text: text
         visible: header.agent.state === "failed" && header.agent.needsProjectConsent !== true && !header.agent.failureReason
         text: "Retry"
         icon.name: "view-refresh"
         onClicked: app.call("sessions.retry", { id: header.agent.id })
     }
     QQC2.ToolButton {
+        display: header.buttonDisplay
+        QQC2.ToolTip.visible: hovered && header.compact && text !== ""
+        QQC2.ToolTip.text: text
         visible: header.agent.isScratch === true && header.agent.state !== "done"
         text: "Graduate to repo..."
         icon.name: "folder-new"
         onClicked: graduate.open()
     }
     QQC2.ToolButton {
+        display: header.buttonDisplay
+        QQC2.ToolTip.visible: hovered && header.compact && text !== ""
+        QQC2.ToolTip.text: text
         visible: header.agent.isScratch === true
         text: "Finish & discard"
         icon.name: "edit-delete"
         onClicked: discard.open()
     }
     QQC2.ToolButton {
+        display: header.buttonDisplay
+        QQC2.ToolTip.visible: hovered && header.compact && text !== ""
+        QQC2.ToolTip.text: text
         visible: header.agent.isScratch === false && header.agent.state !== "done"
         text: "Finish..."
         icon.name: "dialog-ok-apply"
