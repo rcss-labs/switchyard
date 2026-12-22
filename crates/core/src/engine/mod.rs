@@ -5,6 +5,7 @@ mod admin;
 mod approvals;
 mod creds;
 mod ext;
+pub(crate) mod extradirs;
 mod gitrec;
 mod hooks;
 mod inbox;

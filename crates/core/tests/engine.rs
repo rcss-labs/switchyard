@@ -3266,3 +3266,59 @@ async fn aws_hosts_open_for_the_regions_of_aws_bindings_and_never_for_a_git_bind
     }
     assert!(!domains.contains(&"*.amazonaws.com".to_string()));
 }
+
+fn claude_deny_write(s: &Value, cfg: &CoreConfig) -> Vec<String> {
+    let path = cfg
+        .data_dir
+        .join("sessions")
+        .join(s["id"].as_str().unwrap())
+        .join(".switchyard/claude-settings.json");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    v["sandbox"]["filesystem"]["denyWrite"]
+        .as_array()
+        .map(|a| a.iter().map(|d| d.as_str().unwrap().to_string()).collect())
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn folders_the_owners_claude_settings_open_are_protected_and_a_broken_file_is_a_known_gap() {
+    let mut rig = rig().await;
+    let claude = rig.cfg.home.join(".claude");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(
+        claude.join("settings.json"),
+        r#"{"permissions": {"additionalDirectories": ["~/notes"], "allow": ["Edit(//vault/data/**)"]},
+            "sandbox": {"filesystem": {"allowWrite": ["~/journal"]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(claude.join("settings.local.json"), "{ not json").unwrap();
+    let s = rig.scratch(json!({})).await;
+    let denied = claude_deny_write(&s, &rig.cfg);
+    let home = rig.cfg.home.display().to_string();
+    for dir in [
+        format!("{home}/notes"),
+        "/vault/data".to_string(),
+        format!("{home}/journal"),
+    ] {
+        assert!(denied.contains(&dir), "{dir} not in {denied:?}");
+    }
+    let gaps = s["known_gaps"].to_string();
+    let session = rig.session(s["id"].as_str().unwrap()).await;
+    assert!(
+        session["known_gaps"]
+            .to_string()
+            .contains("settings.local.json"),
+        "{gaps} / {session}"
+    );
+    // read again at a resume: the owner's change is picked up
+    std::fs::write(
+        claude.join("settings.json"),
+        r#"{"permissions": {"additionalDirectories": ["~/later"]}}"#,
+    )
+    .unwrap();
+    rig.tmux.kill_server().unwrap();
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "(resumed").await);
+    let denied = claude_deny_write(&s, &rig.cfg);
+    assert!(denied.contains(&format!("{home}/later")), "{denied:?}");
+    assert!(!denied.contains(&format!("{home}/notes")), "{denied:?}");
+}

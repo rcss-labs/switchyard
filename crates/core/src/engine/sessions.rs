@@ -438,7 +438,29 @@ impl Engine {
         } else {
             Vec::new()
         };
-        let known_gaps = switchyard_policies::known_gaps(session.agent, sandbox_paths.platform);
+        let mut known_gaps = switchyard_policies::known_gaps(session.agent, sandbox_paths.platform);
+        // Folders the owner's own Claude settings open for writing are not the agent's to write:
+        // read them again at every launch and resume (the owner's settings, and the project's own
+        // once the owner consented to them).
+        let sandbox_paths = {
+            let project = (!isolate).then_some(session.path.as_str());
+            let (dirs, problems) = match (ws.home().await, ws.claude_settings(project).await) {
+                (Ok(home), Ok(files)) => {
+                    let found = super::extradirs::collect(&files, Path::new(&home));
+                    (found.dirs, found.problems)
+                }
+                (_, Err(e)) | (Err(e), _) => (
+                    Vec::new(),
+                    vec![format!(
+                        "The owner's Claude settings could not be read ({}): folders they open for \
+                         writing are not protected from the agent",
+                        e.0
+                    )],
+                ),
+            };
+            known_gaps.extend(problems);
+            sandbox_paths.with_extra_dirs(dirs)
+        };
         let _ = self.update_session(&session.id, |s| {
             let changed = s.known_gaps != known_gaps
                 || s.outside_policy != outside_policy

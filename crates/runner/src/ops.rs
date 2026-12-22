@@ -54,6 +54,16 @@ pub struct TmuxNew {
     pub argv: Vec<String>,
 }
 
+/// One Claude settings file as read on a host.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SettingsFile {
+    pub path: String,
+    /// None when the file does not exist.
+    pub text: Option<String>,
+    /// Why it exists but could not be read.
+    pub error: Option<String>,
+}
+
 /// The agent's input box: idle with nothing typed, and whatever the owner typed and did not send.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoxState {
@@ -191,6 +201,11 @@ pub enum Op {
     /// Is the agent idle at an empty input box, and what is typed there unsent?
     TmuxBox {
         name: String,
+    },
+    /// The owner's Claude settings (`~/.claude/settings.json`, `settings.local.json`) and, when
+    /// given, the project's own, to find the folders they open for writing.
+    ClaudeSettings {
+        project: Option<String>,
     },
     TmuxStatus {
         name: String,
@@ -507,6 +522,20 @@ impl LocalBackend {
             Op::TmuxExists { name } => json!(self.tmux.exists(&name)?),
             Op::TmuxList => json!(self.tmux.list_sessions()?),
             Op::TmuxCapture { name, history } => json!(self.tmux.capture_pane(&name, history)?),
+            Op::ClaudeSettings { project } => {
+                let mut files = vec![
+                    self.home.join(".claude/settings.json"),
+                    self.home.join(".claude/settings.local.json"),
+                ];
+                if let Some(project) = project {
+                    files.push(Path::new(&project).join(".claude/settings.json"));
+                    files.push(Path::new(&project).join(".claude/settings.local.json"));
+                }
+                json!(files
+                    .into_iter()
+                    .map(|path| read_settings_file(&path))
+                    .collect::<Vec<_>>())
+            }
             Op::TmuxBox { name } => {
                 let styled = self.tmux.capture_pane_styled(&name)?;
                 json!(BoxState {
@@ -811,6 +840,12 @@ impl Workspace {
         })
         .await
     }
+    pub async fn claude_settings(&self, project: Option<&str>) -> OpResult<Vec<SettingsFile>> {
+        self.typed(Op::ClaudeSettings {
+            project: project.map(String::from),
+        })
+        .await
+    }
     pub async fn tmux_box(&self, name: &str) -> OpResult<BoxState> {
         self.typed(Op::TmuxBox { name: name.into() }).await
     }
@@ -865,5 +900,37 @@ impl Workspace {
             detail: detail.map(str::to_string),
         })
         .await
+    }
+}
+
+/// Reads one settings file for the extra-folder scan: absent is fine, a symlink or anything
+/// unreadable is reported (it is never followed, since it could point anywhere).
+fn read_settings_file(path: &Path) -> SettingsFile {
+    let shown = path.to_string_lossy().into_owned();
+    let outcome = match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+            Err("not a regular file".to_string())
+        }
+        Ok(meta) if meta.len() > 1 << 20 => Err("larger than 1 MiB".to_string()),
+        Ok(_) => match std::fs::read(path) {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|_| "not UTF-8".to_string()),
+            Err(e) => Err(e.to_string()),
+        },
+    };
+    match outcome {
+        Ok(text) => SettingsFile {
+            path: shown,
+            text,
+            error: None,
+        },
+        Err(error) => SettingsFile {
+            path: shown,
+            text: None,
+            error: Some(error),
+        },
     }
 }
