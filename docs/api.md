@@ -10,7 +10,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version}` |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal") |
 | `events.subscribe` | none | `{}` |
 | `admin.unlock` | none | `{admin_token, expires_at}` (5 minutes) |
 | `sessions.list` | none | `Session[]` |
@@ -18,6 +18,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `sessions.create` | `CreateSession` | `Session` (state `preparing`, returned at once; Core prepares in the background and ends in `running`/`planning`, or `failed` with `failure_reason`) |
 | `policies.known_gaps` | `{agent, host?}` | `string[]`: what the sandbox of a new agent on that host does not cover (remote hosts count as Linux) |
 | `sessions.attach_command` | `{id}` | `{argv: string[]}`; `argv[0]` is an absolute path (tmux beside Core, else on PATH; `ssh` for remote hosts) |
+| `sessions.continue` | `{id}` | `Session` (-32005 unless `waiting_on_me`/`interrupted`; see "Direct terminal") |
 | `sessions.approve_plan` | `{id}` | `Session` (-32005 unless `waiting_on_me`/`plan_ready`) |
 | `sessions.request_plan_changes` | `{id, note}` | `Session` |
 | `sessions.retry` | `{id, start_over?, trust_project_hooks?, isolate_project?}` | `Session` (see "Agents keep their state" and "Repository hooks") |
@@ -33,6 +34,13 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `approvals.decide` | `DecideApproval` | `Approval` (-32005 if already decided) |
 | `hook.check` | `HookCheck` | `HookVerdict` |
 | `hook.event` | `HookEvent` | `{}` |
+| `hook.permission` | `HookPermission` | `HookPermissionVerdict` (see "Direct terminal") |
+| `runs.claim` | `{session_id, take_over?, client_id?}` | `Launch` (main socket only; see "Direct terminal") |
+| `runs.started` | `{run_id, pid, pgid, process_start_time}` | `{}` |
+| `runs.exited` | `{session_id, run_id, exit_code?, signal?, cause}` | `{}` |
+| `runs.adopt` | `{session_id, run_id, generation, pid, pgid, process_start_time}` | `{}` |
+| `runs.stop_all` | `{reason: "app_quit" or "update"}` | `{stopped, remaining}` |
+| `terminals.register` | `{client_id, on_screen?}` | `{}` |
 | `creds.aws` | `{session_id, binding}` | AWS `credential_process` JSON |
 | `creds.git` | `{session_id, operation, input}` | `{output}` |
 | `inbox.list` | `{include_dismissed?}` | `SourceItem[]` |
@@ -51,6 +59,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `hosts.list` | none | `Host[]` |
 | `hosts.add` (admin) | `{name, ssh_target}` | `Host` |
 | `hosts.remove` (admin) | `{name}` | `{}` |
+| `hosts.check` | `{name}` | `HostCheck`: link state and, for each CLI on the host, found, version, logged in (see "Direct terminal") |
 | `repos.list` | none | `RepoConfig[]` |
 | `repos.save` | `{repo}` | `RepoConfig` |
 | `extensions.list` | `{agent?, repo_path?, session_id?}` | `Extension[]`; with `session_id`, what that agent sees |
@@ -126,6 +135,7 @@ Per-session files are written outside the worktree, in Core's data directory (`<
 |---|---|
 | `SWITCHYARD_SOCKET` | Core socket |
 | `SWITCHYARD_DATA_DIR` | Core data directory (database, per-session files) |
+| `SWITCHYARD_CLIENT_ID` | the `client_id` a client gave `terminals.register`; set by the client in the environment of the terminal it starts, read by `yard run` (also `--client-id`), never passed on to the agent |
 | `SWITCHYARD_TMUX_SERVER` | tmux server name (`-L`), default `switchyard` |
 | `SWITCHYARD_CLAUDE`, `SWITCHYARD_CODEX` | agent executables (for tests) |
 | `SWITCHYARD_RUNNER_DIR` | on a remote host, the Runner's socket directory; on the Mac or Linux client running `yard host add`, where to look first for `switchyard-runner-linux-{amd64,arm64}` (then `../Resources/runner/` beside `yard`, then `/usr/lib/switchyard/runner/`) |
@@ -252,3 +262,58 @@ The hook is not the agent's network proxy. Claude's sandbox proxy and Codex's pr
 - **Hosts.** The host an approval opens is data from the policy decision (`Approval.host`, `GatedPart.host`), never parsed from the command text. Only Bash-style tools carry one: a WebFetch approval opens nothing, is answered on screen, and its `warning` says only this fetch is allowed. "Allow for this session" of a network call covers exactly that call (host and tool). A `once` host closes: after the turn (see above), at the grant's expiry (`once_retry_ttl`, a timer) even if the agent never retried, and on any resume that is not the deliberate restart of an approval (reboot, crash, retry), and a live agent found at Core start. When Core cannot answer a dialog (`DetailMismatch`, `NoPrompt`) the error tells the owner to answer in the terminal.
 - **AWS.** At launch and resume the profile's `aws_regions` are united with the `aws_region` of the `aws_role` bindings it uses; only then are `sts`, `iam` and `*.<region>.amazonaws.com` opened. A git or keychain binding opens no AWS host.
 - **Folders the owner opened.** At every launch and resume Core reads `~/.claude/settings.json`, `~/.claude/settings.local.json` and, unless the session is isolated, the project's `.claude/settings.json` and `settings.local.json` on the session's host (through the Runner for a remote host; a symlink is never followed) and passes the folders they open for writing (`permissions.additionalDirectories`, `permissions.allow` entries `Edit(<dir>/**)`, `Write(<dir>/**)`, `sandbox.filesystem.allowWrite`; `~`, `//abs` and relative forms expanded as Claude does) to the sandbox as write-protected. A file that cannot be read or parsed does not stop the agent; it appears in the session's `known_gaps`.
+
+## Direct terminal
+
+Design and reasons: `docs/direct-terminal.md`. This section is the contract. It replaces the tmux parts of this document once Core serves it. A Core that does not serve it lacks the capability and answers -32601 to every method below; a client then behaves as before.
+
+**Capability.** `system.ping` returns `capabilities: ["direct_terminal"]` only when Core serves all methods below *and* offers launches instead of starting tmux. A client (and `yard attach`) chooses its way by this name: present means the new way, absent or an older Core means the tmux way. Unknown capability names are ignored.
+
+**Who may call.** `runs.claim`, `runs.started`, `runs.exited`, `runs.adopt` and `terminals.register` are served on the main socket only. The per-session agent socket, and the Runner's agent socket, answer -32003. Core also refuses (-32003) a `runs.claim` whose peer process, or one of its ancestors, belongs to a registered run: an agent cannot start or take over an agent. No method here takes admin. The caller sends no launch content, only a session id: everything in the `Launch` comes from what Core stored.
+
+### Types
+
+`Launch`: `{run_id, generation, kind, argv, env, cwd, stop}`. `kind` is `local` (`argv` is the CLI, started with `env` in `cwd`; `env` is exactly the CLI's environment, to which `yard run` adds only the terminal variables of the design) or `ssh` (`argv` is the `ssh -tt` command; `env`, `cwd` and `stop` may be absent). `generation` grows with every offer for the session. `stop` is `{term_wait_ms, kill_wait_ms}`: wait after SIGTERM to the CLI (default 5000) and after SIGTERM to what it left behind (default 2000) before SIGKILL. **`env` holds secrets**: it is never written to a log, an error text, argv or a `Debug` output, and the result of `runs.claim` is excluded from request logging.
+
+`RunExit`: `{exit_code?, signal?, cause}`, `cause` one of `exited`, `terminal_closed`, `stopped`, `restart`, `connection`.
+
+`Interruption`: `{cause, was_working, at}`, `cause` one of `app_quit`, `terminal_closed`, `connection`, `core_lost`, `update`, `unknown`. `was_working` is true when the last turn event was not `Stop`, `Interrupt` or `StopFailure`.
+
+`Session` gains, all omitted when empty and defaulted when absent:
+
+- `terminal`: `none` (no run, none wanted), `wanted` (a launch is offered, waiting for a terminal to claim it; text: "Starts when Switchyard is open"), `live` (a run is live in the terminal of a registered client, see `terminals.register`), `elsewhere` (a run is live in a terminal of no registered client: `yard run` or `yard attach` in the owner's own terminal). The field is global, not per client: a client that has a terminal widget for the session but did not claim the live run shows "Open in another window" with "Bring it here" (`runs.claim` with `take_over`).
+- `interruption`: how the last run ended without the agent being finished; cleared when the next run starts.
+- `last_message`: the last message of the agent's most recent turn, kept after it ended.
+- `last_event_at`: when the last hook event arrived.
+
+`WaitingReason` gains `terminal` (the CLI asks something Core cannot see: trust dialog, login, update notice, sandbox network prompt; the owner answers it in the terminal; cleared by the next hook event) and `interrupted` (stopped in the middle of its work; offer Continue). Clients must show unknown reasons as plain "waiting".
+
+### Methods
+
+`runs.claim {session_id, take_over?: false, client_id?}` returns a `Launch` and makes the calling connection the run's connection. `client_id` is the id given to `terminals.register`; absent for a terminal that is not a client's. A launch can be claimed once: the offer is consumed. With `take_over: true` and a live run, Core stops that run correctly (its `yard run` reports `cause: stopped`), then offers and returns a resume. Errors: -32001 unknown session; -32005 nothing is offered (the message says why: needs project consent, plan gate, not started, finished), or a live run exists and `take_over` is not set (the message names who holds it); -32003 as above; -32602 bad params.
+
+`runs.started {run_id, pid, pgid, process_start_time}` on the run's connection. `process_start_time` is the start time of `pid` in Unix microseconds, as the machine screen reports it; the same pid with a start time that differs by 2 s or more is another process. Errors: -32001 unknown `run_id`; -32005 the run was superseded.
+
+`runs.exited {session_id, run_id, exit_code?, signal?, cause}`: the CLI and what it left behind are gone. Core records an `Interruption` unless the agent had finished. A run Core does not know (it restarted and the run was not adopted in time) is still recorded by `session_id`, with `cause` as reported. Errors: -32001 unknown session.
+
+`runs.adopt {session_id, run_id, generation, pid, pgid, process_start_time}`: `yard run` found Core again while its CLI kept running; allowed during the 5 s window after Core starts, and any time later for a run Core still knows. Core checks that the pid exists with that start time. Errors: -32001 unknown session; -32005 run or generation not known, pid gone or start time different: `yard run` then stops its CLI and ends.
+
+`runs.stop_all {reason}` (`app_quit` or `update`) tells every run to stop, and answers when all ended or after 10 s with `{stopped, remaining}`. It is how a client quits.
+
+`terminals.register {client_id, on_screen?}`: the calling connection can host agent terminals; it must also call `events.subscribe` to receive `terminal_wanted`. Calling it again updates `on_screen`, the session the owner is looking at (resumed first). The registration ends when the connection closes. Core sends the event `terminal_wanted {session_id}` to one registered connection at a time for a session with `terminal = wanted`; the client creates a terminal for it, shown or not, and runs `yard run <session_id>` in it (with its `client_id`; `yard run` takes it from `SWITCHYARD_CLIENT_ID`).
+
+`sessions.continue {id}`: for a session `waiting_on_me` with reason `interrupted`; Core restarts it with its conversation and the prompt "You were interrupted. Check what is already done, then continue." and returns the session. -32005 in any other state; -32001 unknown.
+
+`hook.permission {session_id, tool_name, tool_input, cwd?, approval_id?, wait_seconds?}` is called by `yard hook permission` (the `PermissionRequest` hook) and by `yard hook check --agent codex`, and waits for the owner's decision on the approval with `approval_id` (as `hook.check` returned it), else the session's newest pending one. Result `{answer: "allow"|"deny"|"undecided", message?}`: `allow`/`deny` after a decision (the `message` is the owner's note), `undecided` when the wait ended (never longer than `wait_seconds` and 3540 s) or nothing is pending; the CLI then shows its own dialog. If Core is unreachable the hook denies, never allows. -32001 unknown session; -32003 on the agent socket for another session.
+
+`hosts.check {name}` returns `{host, connected, clis: [{agent, found, path?, version?, logged_in?, problem?}]}`, Claude Code then Codex; `logged_in` is null when the CLI cannot tell. `local` is allowed. -32001 unknown host. A host that is not connected answers `connected: false` and the `clis` found earlier, or an empty list.
+
+### Events and run-side messages
+
+`terminal_wanted {session_id}`, an `Event`, as above.
+
+Core sends two notifications (no `id`, no answer) on a run's own connection: `restart` (params `{}`: stop the CLI, restore the terminal, claim the next launch with `runs.claim`, start it in the same terminal; Core has already stored that launch with the new prompt) and `stop` (`{}`: run the stop sequence, report `runs.exited`, exit). `yard run` answers with `runs.exited` (`cause: restart` or `stopped`). If the run's connection closes without `runs.exited`, Core treats `yard run` as gone, waits for `runs.adopt`, and after the window records `interruption.cause = unknown`.
+
+### Compatibility
+
+`sessions.attach_command` keeps its shape; with the capability it returns `[<yard>, "run", <id>]` (the argv of a terminal that hosts the agent). `Session.tmux_target` stays, empty and ignored, for one release. A client must ignore the new fields when it does not know them; a Core without the capability never sets them.
