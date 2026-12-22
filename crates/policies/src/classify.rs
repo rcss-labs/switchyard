@@ -24,10 +24,11 @@ pub struct Context {
     /// (`protected_link_targets`). They are guarded like the lexical locations.
     pub protected_links: Vec<PathBuf>,
     /// Folders the owner opened for this session (`Session.extra_folders`), already checked by
-    /// the caller. Writes there count as inside the workspace; the files that protect the
-    /// workspace (`.git/hooks`, `.claude`, `.codex`, `.mcp.json`, ...) protect them in the same
-    /// way. A folder that is a link now is ignored.
+    /// the caller. Everything in them is allowed, except in the workspace, which keeps its own
+    /// rules, and in `own_places`. A folder that is a link now is ignored.
     pub opened_folders: Vec<PathBuf>,
+    /// Switchyard's own data and sockets ([`crate::is_own_place`]).
+    pub own_places: Vec<PathBuf>,
 }
 
 impl Context {
@@ -44,6 +45,7 @@ impl Context {
             origin_url: None,
             protected_links: Vec::new(),
             opened_folders: Vec::new(),
+            own_places: Vec::new(),
         }
     }
 }
@@ -55,9 +57,6 @@ pub enum Floor {
     None,
     /// At least `ask`; only a grant for exactly this detail lifts it.
     Ask,
-    /// At least `ask`, every time: a decision for the session does not lift it, only a grant
-    /// that is used up by one call does.
-    AskAlways,
     /// Always `block`, whatever the profile, overrides or grants say.
     Block,
 }
@@ -144,17 +143,13 @@ fn judged<'a>(check: &HookCheck, ctx: &'a Context) -> Engine<'a> {
 }
 
 /// Everything the call writes, as far as the call shows it, really lies in folders the owner opened
-/// and outside `own`, Switchyard's own places. False when nothing is written, or when a place
-/// cannot be told from the call.
-pub fn writes_only_in_opened(check: &HookCheck, ctx: &Context, own: &[PathBuf]) -> bool {
+/// (not in the workspace, and not in Switchyard's own places). False when nothing is written, or
+/// when a place cannot be told from the call.
+pub fn writes_only_in_opened(check: &HookCheck, ctx: &Context) -> bool {
     let engine = judged(check, ctx);
-    let own: Vec<PathBuf> = own.iter().map(|p| crate::paths::resolve(p)).collect();
     !engine.writes_unknown
         && !engine.writes.is_empty()
-        && engine.writes.iter().all(|p| {
-            let spelled = [p.clone(), crate::paths::on_disk(p)];
-            engine.in_opened_folder(p) && !spelled.iter().any(|p| crate::paths::is_within(p, &own))
-        })
+        && engine.writes.iter().all(|p| engine.is_free(p))
 }
 
 fn str_field(input: &Value, keys: &[&str]) -> Option<String> {

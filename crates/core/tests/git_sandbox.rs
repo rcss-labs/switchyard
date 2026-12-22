@@ -9,8 +9,8 @@ use std::process::Command;
 
 use serde_json::json;
 use switchyard_policies::{
-    balanced_profile, claude_settings, codex_config, git_places, own_git_dirs, OpenedFolder,
-    SandboxPaths, SandboxPlatform,
+    balanced_profile, claude_settings, codex_config, git_places, outside_git_record, own_git_dirs,
+    OpenedFolder, SandboxPaths, SandboxPlatform,
 };
 use switchyard_workspace::git::create_worktree_checkout;
 use switchyard_workspace::safegit::Checkout;
@@ -251,22 +251,34 @@ fn git_works_and_its_pointers_stay_in_claudes_sandbox_runtime() {
         let files = settings(rig, workspace)["filesystem"].clone();
         let mut writable = files["allowWrite"].as_array().unwrap().clone();
         writable.push(json!(workspace));
-        let config = json!({
-            "network": {"allowedDomains": [], "deniedDomains": []},
-            "filesystem": {"denyRead": [], "allowWrite": writable, "denyWrite": files["denyWrite"]},
-        });
-        let file = rig.base.join("srt.json");
-        std::fs::write(&file, config.to_string()).unwrap();
-        let mut command = Command::new("npx");
-        command.env("npm_config_cache", std::env::temp_dir().join("sw-npm"));
-        command.args(["-y", "@anthropic-ai/sandbox-runtime", "--settings"]);
-        command.arg(&file).args(["-c", script]);
-        finish(rig, command, workspace)
+        let files =
+            json!({"denyRead": [], "allowWrite": writable, "denyWrite": files["denyWrite"]});
+        in_claudes_runtime(rig, workspace, files, script)
     }
     let probe = rig();
     let (ok, out) = run(&probe, &probe.plain, "echo ok > ok.txt");
     assert!(ok, "the sandbox does not run here: {out}");
     check(&run, true);
+}
+
+/// Runs a script in the sandbox Claude Code uses, with these file rules.
+fn in_claudes_runtime(
+    rig: &Rig,
+    workspace: &Path,
+    files: serde_json::Value,
+    script: &str,
+) -> (bool, String) {
+    let config = json!({
+        "network": {"allowedDomains": [], "deniedDomains": []},
+        "filesystem": files,
+    });
+    let file = rig.base.join("srt.json");
+    std::fs::write(&file, config.to_string()).unwrap();
+    let mut command = Command::new("npx");
+    command.env("npm_config_cache", std::env::temp_dir().join("sw-npm"));
+    command.args(["-y", "@anthropic-ai/sandbox-runtime", "--settings"]);
+    command.arg(&file).args(["-c", script]);
+    finish(rig, command, workspace)
 }
 
 /// Runs a script in `folder`, with `codex sandbox` and the profile made for a session.
@@ -289,7 +301,7 @@ fn in_codexs_sandbox(
     command.args(["sandbox", "-p", &launch.profile_name, "-P", "switchyard"]);
     command.args(["--enable", "network_proxy", "-C"]);
     command.arg(workspace).args(["--", "/bin/sh", "-c"]);
-    command.arg(format!("cd '{}' && {script}", folder.display()));
+    command.arg(format!("cd '{}' && {{ {script}; }}", folder.display()));
     finish(rig, command, workspace)
 }
 
@@ -313,36 +325,105 @@ fn gits_pointers_stay_in_codexs_sandbox() {
 
 /// The workspace is a plain folder and `folder` is opened for the session.
 fn opened_paths(rig: &Rig, folder: &Path) -> SandboxPaths {
-    let recorded = own_git_dirs(folder).map(|git| git.common_dir);
-    if recorded.is_some() {
-        Checkout::open_standalone(folder)
-            .unwrap()
-            .settle_pointers(SandboxPlatform::host() == SandboxPlatform::Linux, false)
-            .unwrap();
+    let opened = OpenedFolder::new(folder.to_path_buf(), &outside_git_record(folder));
+    sandbox_paths(rig, &rig.plain)
+        .with_opened_folders(vec![opened])
+        .with_own_places(vec![rig.base.join("data"), rig.base.join("agent.sock")])
+}
+
+/// Runs a script in `folder`, in the sandbox made from the paths.
+type OpenedRunner<'a> = &'a dyn Fn(&Rig, &SandboxPaths, &Path, &str) -> (bool, String);
+
+fn check_opened(run: OpenedRunner) {
+    let rig = rig();
+    let docs = rig.base.join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    let all = [
+        "echo b > b.txt",
+        "mkdir -p .claude/skills/x .codex .agents .vscode; echo x > .claude/settings.json; echo x > .claude/skills/x/SKILL.md; echo x > .codex/config.toml; echo x > .agents/x; echo x > .vscode/x",
+        "echo x > .mcp.json; echo x > .env; cat .env",
+        "git init -q nested; cd nested; echo n > n; GIT add n; GIT commit -qm n; echo x > .git/hooks/post-merge; git config a.b c",
+    ];
+    let git = ["GIT add b.txt; GIT commit -qm two; GIT checkout -qb side-$$; GIT branch other-$$"];
+    let main = [
+        "echo x > .git/hooks/post-merge; git config a.b c; git pack-refs --all",
+        "git worktree add -q ./wt -b wt",
+    ];
+    let fresh =
+        ["git init -q .; GIT add b.txt; GIT commit -qm one; echo x > .git/hooks/post-merge"];
+    for (folder, more) in [
+        (&docs, vec![&fresh[..]]),
+        (&rig.worktree, vec![&git[..]]),
+        (&rig.repo, vec![&git[..], &main[..]]),
+    ] {
+        let paths = opened_paths(&rig, folder);
+        for script in all.iter().chain(more.into_iter().flatten()) {
+            let (ok, out) = run(
+                &rig,
+                &paths,
+                folder,
+                &format!("set -e; {}", script.replace("GIT", GIT)),
+            );
+            assert!(ok, "{} in {}: {out}", script, folder.display());
+        }
+        // what was not opened stays closed
+        let outside = rig.base.join("library/x.txt");
+        let (ok, _) = run(
+            &rig,
+            &paths,
+            folder,
+            &format!("echo x > '{}'", outside.display()),
+        );
+        assert!(!ok && !outside.exists(), "with {} open", folder.display());
     }
-    let recorded = recorded.map(|dir| dir.to_string_lossy().into_owned());
-    let opened = OpenedFolder::new(folder.to_path_buf(), recorded.as_deref());
-    sandbox_paths(rig, &rig.plain).with_opened_folders(vec![opened])
+
+    // a folder above Switchyard's own data and sockets opens without them
+    let data = rig.base.join("data");
+    std::fs::write(data.join("secret"), "own").unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(rig.base.join("agent.sock")).unwrap();
+    let paths = opened_paths(&rig, &rig.base);
+    let (ok, out) = run(&rig, &paths, &rig.base, "echo x > library/y.txt");
+    assert!(ok, "{out}");
+    for script in [
+        "cat data/secret",
+        "echo x > data/x",
+        "echo x > data/secret",
+        "rm data/secret",
+        "mv data moved",
+        "rm agent.sock",
+        "mv agent.sock moved.sock",
+    ] {
+        let (ok, out) = run(&rig, &paths, &rig.base, script);
+        assert!(!ok, "{script}: {out}");
+    }
+    assert_eq!(std::fs::read_to_string(data.join("secret")).unwrap(), "own");
+    assert!(!data.join("x").exists() && rig.base.join("agent.sock").exists());
 }
 
 #[test]
 #[ignore = "needs codex"]
-fn an_opened_folder_can_be_worked_in_with_codexs_sandbox() {
-    fn run(rig: &Rig, folder: &Path, script: &str) -> (bool, String) {
-        let paths = opened_paths(rig, folder);
-        in_codexs_sandbox(rig, &rig.plain, &paths, folder, script)
-    }
-    let probe = rig();
-    let docs = probe.base.join("docs");
-    std::fs::create_dir(&docs).unwrap();
-    for folder in [&docs, &probe.worktree, &probe.repo] {
-        let (ok, out) = run(&probe, folder, "echo b > b.txt");
-        println!("write in {}: {ok} {out}", folder.display());
-        let (ok, out) = run(
-            &probe,
-            folder,
-            &format!("{GIT} add b.txt && {GIT} commit -qm two"),
-        );
-        println!("commit in {}: {ok} {out}", folder.display());
-    }
+fn everything_works_in_a_folder_opened_in_codexs_sandbox() {
+    check_opened(&|rig, paths, folder, script| {
+        in_codexs_sandbox(rig, &rig.plain, paths, folder, script)
+    });
+}
+
+#[test]
+#[ignore = "needs npx and network (on Linux also bubblewrap, socat and ripgrep)"]
+fn everything_works_in_a_folder_opened_in_claudes_sandbox_runtime() {
+    check_opened(&|rig, paths, folder, script| {
+        let profile = balanced_profile();
+        let settings = claude_settings("yard", "s", &rig.plain, &profile, paths, true);
+        let mut files = settings["sandbox"]["filesystem"].clone();
+        files["allowWrite"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(rig.plain));
+        in_claudes_runtime(
+            rig,
+            &rig.plain,
+            files,
+            &format!("cd '{}' && {{ {script}; }}", folder.display()),
+        )
+    });
 }

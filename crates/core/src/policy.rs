@@ -51,15 +51,6 @@ pub fn exact_grant(capability: Capability, detail: &str) -> p::Grant {
     p::Grant {
         capability,
         detail: Some(detail.to_string()),
-        once: false,
-    }
-}
-
-/// A grant that one call uses up (Codex's armed retry).
-pub fn once_grant(capability: Capability, detail: &str) -> p::Grant {
-    p::Grant {
-        once: true,
-        ..exact_grant(capability, detail)
     }
 }
 
@@ -69,8 +60,10 @@ pub struct Surroundings {
     pub origin_url: Option<String>,
     /// Real targets of links in `~/.claude` and `~/.codex` (`protected_link_targets`).
     pub protected_links: Vec<std::path::PathBuf>,
-    /// Folders the owner opened for this session that are still fit to be written.
+    /// Folders the owner opened for this session.
     pub opened_folders: Vec<std::path::PathBuf>,
+    /// Switchyard's own data and sockets, closed also in an opened folder.
+    pub own_places: Vec<std::path::PathBuf>,
 }
 
 pub fn evaluate(
@@ -86,6 +79,7 @@ pub fn evaluate(
     ctx.origin_url = around.origin_url;
     ctx.protected_links = around.protected_links;
     ctx.opened_folders = around.opened_folders;
+    ctx.own_places = around.own_places;
     let verdict = p::evaluate(check, &ctx, overrides, grants);
     // The verdict's reason names the item that decided it; its detail is what a grant must match.
     let items = p::classify(check, &ctx);
@@ -127,18 +121,19 @@ fn is_file_tool(name: &str) -> bool {
     matches!(name, "Write" | "Edit" | "MultiEdit" | "NotebookEdit")
 }
 
-/// Everything the call writes lies in folders the owner opened, and not in `own`, Switchyard's own
-/// places.
+/// Everything the call writes lies in folders the owner opened, and not in `own_places`,
+/// Switchyard's own.
 pub fn writes_only_in_opened(
     check: &HookCheck,
     workspace: &Path,
     profile: PolicyProfile,
     opened_folders: &[std::path::PathBuf],
-    own: &[std::path::PathBuf],
+    own_places: &[std::path::PathBuf],
 ) -> bool {
     let mut ctx = p::Context::new(workspace.to_path_buf(), None, profile);
     ctx.opened_folders = opened_folders.to_vec();
-    p::writes_only_in_opened(check, &ctx, own)
+    ctx.own_places = own_places.to_vec();
+    p::writes_only_in_opened(check, &ctx)
 }
 
 /// Every gated part of a check as (capability, exact detail), for using up approved-once grants.
@@ -148,9 +143,11 @@ pub fn parts_of(
     branch: Option<String>,
     profile: PolicyProfile,
     opened_folders: &[std::path::PathBuf],
+    own_places: &[std::path::PathBuf],
 ) -> Vec<(Capability, String)> {
     let mut ctx = p::Context::new(workspace.to_path_buf(), branch, profile);
     ctx.opened_folders = opened_folders.to_vec();
+    ctx.own_places = own_places.to_vec();
     p::classify(check, &ctx)
         .into_iter()
         .map(|c| (c.capability, c.detail))

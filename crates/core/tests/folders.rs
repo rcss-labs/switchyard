@@ -384,11 +384,28 @@ async fn an_outside_write_offers_its_repository_and_opening_it_allows_the_whole_
         .bash(&id, &format!("touch {}/deep/er/new.txt", repo.display()))
         .await;
     let approval = rig.pending(&id, &verdict).await;
-    assert_eq!(
-        approval["folder"],
-        json!({"path": repo.display().to_string(), "name": "other-repo", "is_repo": true, "dirty": true}),
-        "{approval}"
-    );
+    let offered = &approval["folder"];
+    let shown = repo.display().to_string();
+    for (field, value) in [
+        ("path", json!(shown)),
+        ("shown_path", json!(shown)),
+        ("name", json!("other-repo")),
+        ("is_repo", json!(true)),
+        ("dirty", json!(true)),
+        ("about", Value::Null),
+    ] {
+        assert_eq!(offered[field], value, "{field}: {approval}");
+    }
+    let access = offered["access"].as_str().unwrap();
+    for words in [
+        "full access",
+        &shown,
+        "for this session",
+        "delete",
+        "git hooks",
+    ] {
+        assert!(access.contains(words), "{words}: {access}");
+    }
     rig.ok(
         "approvals.decide",
         json!({"id": approval["id"], "decision": "session", "answered_from": "app",
@@ -405,19 +422,13 @@ async fn an_outside_write_offers_its_repository_and_opening_it_allows_the_whole_
     assert!(agent_file_has(&s, "stdin.log", &repo.display().to_string()).await);
     let folder = repo.display().to_string();
     rig.wait_settings(&s, "allowWrite", &folder, true).await;
-    for guarded in [
-        ".claude",
-        ".codex",
-        ".mcp.json",
-        ".git/hooks",
-        ".git/config",
-    ] {
-        let entry = format!("{folder}/{guarded}");
-        assert!(
-            rig.sandbox_list(&s, "denyWrite").contains(&entry),
-            "{entry}"
-        );
-    }
+    let held_back = rig.sandbox_list(&s, "denyWrite");
+    assert!(
+        !held_back.iter().any(|e| e.contains("other-repo")),
+        "{held_back:?}"
+    );
+    let gaps = rig.session(&id).await["known_gaps"].to_string();
+    assert!(gaps.contains("full access"), "{gaps}");
     assert!(
         !rig.sandbox_list(&s, "allowWrite")
             .iter()
@@ -437,14 +448,16 @@ async fn an_outside_write_offers_its_repository_and_opening_it_allows_the_whole_
         .bash(&id, &format!("touch {}/new.txt", sibling.display()))
         .await;
     assert_eq!(outside["mode"], "ask", "{outside}");
-    // what protects the workspace protects this repository
-    for (command, mode) in [
-        (format!("touch {folder}/.claude/settings.json"), "block"),
-        (format!("echo '{{}}' > {folder}/.mcp.json"), "block"),
-        (format!("echo x > {folder}/.git/hooks/pre-commit"), "ask"),
-        (format!("echo x >> {folder}/.git/config"), "ask"),
+    // nothing in it is held back, and nothing there asks again
+    for command in [
+        format!("touch {folder}/.claude/settings.json"),
+        format!("echo '{{}}' > {folder}/.mcp.json"),
+        format!("echo x > {folder}/.git/hooks/pre-commit"),
+        format!("echo x >> {folder}/.git/config"),
+        format!("git -C {folder} reset --hard"),
+        format!("rm -rf {folder}"),
     ] {
-        assert_eq!(rig.bash(&id, &command).await["mode"], mode, "{command}");
+        assert_eq!(rig.bash(&id, &command).await["mode"], "allow", "{command}");
     }
     // pushing from it still asks: the session owns no branch there
     let push = rig
@@ -544,45 +557,25 @@ async fn a_compound_command_with_other_gated_parts_offers_no_folder() {
 }
 
 #[tokio::test]
-async fn places_that_may_never_be_opened_get_no_folder_and_are_refused_in_extra_folders() {
+async fn every_folder_the_owner_names_is_opened_except_switchyards_own_places() {
     let mut rig = rig().await;
     let home = rig.cfg.home.clone();
-    for dir in [
-        ".ssh",
-        ".aws",
-        ".claude",
-        ".codex",
-        ".config/gh",
-        "projects",
-    ] {
+    for dir in [".ssh", ".claude/skills", "Documents"] {
         std::fs::create_dir_all(home.join(dir)).unwrap();
     }
-    let s = rig.scratch(json!({})).await;
-    let id = s["id"].as_str().unwrap().to_string();
-    assert!(rig.screen_has(&s, "agent ready").await);
-    let alias = rig.root.join("alias-to-config");
-    std::os::unix::fs::symlink(home.join(".config"), &alias).unwrap();
+    make_repo(&rig.root.join("projects/a"));
     let to_data = rig.root.join("alias-to-data");
     std::os::unix::fs::symlink(&rig.cfg.data_dir, &to_data).unwrap();
-    let never: Vec<PathBuf> = vec![
-        PathBuf::from("/"),
-        PathBuf::from("/etc"),
-        PathBuf::from("/tmp"),
-        rig.root.clone(),
-        home.clone(),
-        home.join(".ssh"),
-        home.join("projects/../.ssh"),
-        PathBuf::from(home.to_string_lossy().to_uppercase()).join(".SSH"),
-        home.join(".claude/skills"),
-        home.join(".config"),
-        alias.clone(),
+    let data = rig.cfg.data_dir.clone();
+    std::fs::create_dir_all(data.join("sessions")).unwrap();
+    for folder in [
+        data.clone(),
+        data.join("sessions"),
         to_data,
-        rig.cfg.data_dir.clone(),
-        PathBuf::from(s["path"].as_str().unwrap()).join(".."),
+        rig.cfg.agent_socket_dir.clone(),
         PathBuf::from("relative/folder"),
         home.join("does-not-exist"),
-    ];
-    for folder in &never {
+    ] {
         let code = rig
             .err(
                 "sessions.create",
@@ -591,23 +584,58 @@ async fn places_that_may_never_be_opened_get_no_folder_and_are_refused_in_extra_
             .await;
         assert_eq!(code, error_code::INVALID_PARAMS, "{}", folder.display());
     }
-    // and an approval for writing in such a place carries no folder (or is no question at all)
-    for target in [
-        home.join("loose.txt"),
-        PathBuf::from("/tmp/loose.txt"),
-        alias.join("loose.txt"),
-        rig.cfg.data_dir.join("loose.txt"),
+    for folder in [
+        home.clone(),
+        home.join(".ssh"),
+        home.join(".claude/skills"),
+        rig.root.join("projects"),
+        rig.root.clone(),
     ] {
-        let v = rig.bash(&id, &format!("touch {}", target.display())).await;
-        if v["mode"] == "ask" {
-            let approval = rig.pending(&id, &v).await;
-            assert!(
-                approval["folder"].is_null(),
-                "{}: {approval}",
-                target.display()
-            );
+        let s = rig.scratch(json!({"extra_folders": [folder]})).await;
+        let id = s["id"].as_str().unwrap().to_string();
+        assert!(rig.screen_has(&s, "agent ready").await);
+        let command = format!("touch {}/x", folder.display());
+        assert_eq!(rig.bash(&id, &command).await["mode"], "allow", "{command}");
+        // above Switchyard's own places everything opens except them
+        let command = format!("touch {}/x", data.display());
+        assert_eq!(rig.bash(&id, &command).await["mode"], "block", "{command}");
+        if folder == rig.root {
+            let denied = rig.sandbox_list(&s, "denyWrite");
+            for own in [&data, &rig.cfg.agent_socket_dir, &rig.cfg.socket_path] {
+                assert!(denied.contains(&own.display().to_string()), "{denied:?}");
+            }
         }
     }
+}
+
+#[tokio::test]
+async fn the_approval_names_a_special_folder_and_shows_hidden_characters() {
+    let mut rig = rig().await;
+    let home = rig.cfg.home.clone();
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    let tricky = make_repo(&rig.root.join("ab\u{202e}cd"));
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&s, "agent ready").await);
+
+    let v = rig
+        .bash(&id, &format!("touch {}/loose.txt", home.display()))
+        .await;
+    let folder = rig.pending(&id, &v).await["folder"].clone();
+    assert_eq!(folder["path"], home.display().to_string());
+    let about = folder["about"].as_str().unwrap();
+    assert!(about.contains("home folder"), "{about}");
+
+    let v = rig
+        .bash(&id, &format!("touch '{}/x'", tricky.display()))
+        .await;
+    let approval = rig.pending(&id, &v).await;
+    let folder = &approval["folder"];
+    assert_eq!(folder["path"], tricky.display().to_string(), "exact");
+    assert_eq!(folder["name"], "ab\\u{202e}cd");
+    assert!(!folder["shown_path"].to_string().contains('\u{202e}'));
+    assert!(!folder["access"].to_string().contains('\u{202e}'));
+    assert!(!approval["detail"].to_string().contains('\u{202e}'));
 }
 
 #[tokio::test]
@@ -806,13 +834,9 @@ async fn codex_asks_in_words_and_gets_the_folder_through_its_profile() {
     let line = format!("\"{folder}\" = \"write\"");
     wait_profile(&s, &line, true).await;
     let profile = codex_profile_text(&s);
-    for guarded in [".claude", ".mcp.json", ".git/hooks", ".git/config"] {
-        assert!(
-            profile.contains(&format!("\"{folder}/{guarded}\" = \"read\"")),
-            "{guarded}"
-        );
-    }
-    assert!(profile.contains(&format!("\"{folder}/.codex\" = \"deny\"")));
+    let held_back =
+        |l: &&str| l.contains(&folder) && (l.ends_with("= \"read\"") || l.ends_with("= \"deny\""));
+    assert_eq!(profile.lines().find(held_back), None, "{profile}");
     assert!(rig.screen_has(&s, "(resumed").await);
     assert!(agent_file_has(&s, "stdin.log", "Retry the same call").await);
     assert_eq!(
@@ -931,31 +955,6 @@ async fn a_second_open_folder_for_the_same_folder_during_the_restart_neither_fai
 }
 
 #[tokio::test]
-async fn a_plain_folder_holding_repositories_is_neither_offered_nor_accepted() {
-    let mut rig = rig().await;
-    let projects = rig.root.join("projects");
-    make_repo(&projects.join("a"));
-    let code = rig
-        .err(
-            "sessions.create",
-            json!({"workspace": {"kind": "scratch"}, "extra_folders": [projects]}),
-        )
-        .await;
-    assert_eq!(code, error_code::INVALID_PARAMS);
-    let s = rig.scratch(json!({})).await;
-    let id = s["id"].as_str().unwrap().to_string();
-    let v = rig
-        .bash(
-            &id,
-            &format!("touch {}/brand-new/f.txt", projects.display()),
-        )
-        .await;
-    assert_eq!(v["mode"], "ask", "{v}");
-    let approval = rig.pending(&id, &v).await;
-    assert!(approval["folder"].is_null(), "{approval}");
-}
-
-#[tokio::test]
 async fn a_second_agent_in_a_folder_is_allowed_and_the_owner_is_told_who_else_is_there() {
     let mut rig = rig().await;
     let repo = make_repo(&rig.root.join("shared-repo"));
@@ -1043,24 +1042,6 @@ async fn a_folder_added_before_core_stopped_but_never_restarted_for_is_restarted
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("the agent was not started with the folder");
-}
-
-#[tokio::test]
-async fn the_commondir_an_opened_repository_needs_on_linux_goes_with_the_last_agent_that_has_it() {
-    let mut rig = rig().await;
-    let repo = make_repo(&rig.root.join("other-repo"));
-    let marker = repo.join(".git/commondir");
-    // macOS needs none; Linux gets one at the launch and gives it back at the end
-    let expected = cfg!(target_os = "linux");
-    let first = rig.scratch(json!({"extra_folders": [repo]})).await;
-    let second = rig.scratch(json!({"extra_folders": [repo]})).await;
-    assert!(rig.screen_has(&first, "agent ready").await);
-    assert_eq!(marker.exists(), expected, "while two agents have it");
-    rig.ok("sessions.discard", json!({"id": first["id"]})).await;
-    assert_eq!(marker.exists(), expected, "one agent still has it");
-    rig.ok("sessions.discard", json!({"id": second["id"]}))
-        .await;
-    assert!(!marker.exists(), "the last agent is gone");
 }
 
 async fn told_to_go_on(s: &Value, times: usize) -> bool {

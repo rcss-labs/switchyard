@@ -144,7 +144,7 @@ impl Engine {
                 .map(|f| {
                     (
                         f.clone(),
-                        super::folders::git_record(std::path::Path::new(f)),
+                        switchyard_policies::outside_git_record(std::path::Path::new(f)),
                     )
                 })
                 .collect(),
@@ -540,43 +540,31 @@ impl Engine {
             );
             sandbox_paths
         };
-        // Folders the owner opened: judged again now. One that became a link elsewhere, vanished
-        // or is not allowed any more is left closed, and the owner is told.
+        // Folders the owner opened: looked at again now. One that became a link elsewhere or
+        // vanished is left closed, and the owner is told.
         let mut in_agent: Vec<String> = Vec::new();
         let sandbox_paths = if session.host == LOCAL_HOST && !session.extra_folders.is_empty() {
-            let usable = self.usable_folders(session, true).await;
-            let recorded = session.extra_folder_git.clone();
+            let usable = self.usable_folders(session).await;
             known_gaps.extend(usable.gaps);
-            let platform = sandbox_paths.platform;
-            let (folders, folder_gaps) = tokio::task::spawn_blocking(move || {
-                let mut gaps = Vec::new();
-                let folders = usable
-                    .folders
-                    .into_iter()
-                    .map(|f| {
-                        let mut recorded = recorded.get(&f.to_string_lossy().into_owned()).cloned();
-                        if let Err(why) = gitrec::settle_opened(&f, platform) {
-                            gaps.push(format!(
-                                "The git repository of the opened folder {} is closed to the \
-                                 agent: {why}.",
-                                f.display()
-                            ));
-                            // an empty record opens nothing of git for this folder
-                            recorded = Some(String::new());
-                        }
-                        switchyard_policies::OpenedFolder::new(f, recorded.as_deref())
-                    })
-                    .collect::<Vec<_>>();
-                (folders, gaps)
+            in_agent = usable
+                .folders
+                .iter()
+                .map(|f| f.to_string_lossy().into_owned())
+                .collect();
+            let recorded = session.extra_folder_git.clone();
+            let folders = tokio::task::spawn_blocking(move || {
+                let open = |f: std::path::PathBuf| {
+                    let git = recorded.get(&*f.to_string_lossy());
+                    switchyard_policies::OpenedFolder::new(f, git.map_or("", String::as_str))
+                };
+                usable.folders.into_iter().map(open).collect::<Vec<_>>()
             })
             .await
-            .unwrap_or_default();
-            known_gaps.extend(folder_gaps);
-            in_agent = folders
-                .iter()
-                .map(|f| f.path.to_string_lossy().into_owned())
-                .collect();
-            sandbox_paths.with_opened_folders(folders)
+            .map_err(|e| e.to_string())?;
+            sandbox_paths
+                .with_opened_folders(folders)
+                .with_own_places(self.own_places())
+                .with_home(self.cfg.home.clone())
         } else {
             sandbox_paths
         };
@@ -1576,7 +1564,7 @@ impl Engine {
             let Ok(session) = engine.session(&id) else {
                 return;
             };
-            let usable = engine.usable_folders(&session, true).await.folders;
+            let usable = engine.usable_folders(&session).await.folders;
             let missing: Vec<String> = usable
                 .iter()
                 .map(|f| f.to_string_lossy().into_owned())

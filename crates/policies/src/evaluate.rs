@@ -13,8 +13,6 @@ use crate::profile::{effective_rule_mode, strictness};
 pub struct Grant {
     pub capability: Capability,
     pub detail: Option<String>,
-    /// Used up by one call (Codex's armed retry). Only such a grant lifts [`Floor::AskAlways`].
-    pub once: bool,
 }
 
 fn item_mode(
@@ -35,21 +33,6 @@ fn item_mode(
     });
     if approvable && grants.iter().any(|g| covers(&g)) {
         mode = RuleMode::Allow;
-    }
-    if item.floor == Floor::AskAlways {
-        // a decision for the session never covers it: it is asked about every time
-        let once = grants.iter().any(|g| {
-            g.once
-                && g.capability == item.capability
-                && g.detail.as_deref() == Some(item.detail.as_str())
-        });
-        return if approvable && once {
-            RuleMode::Allow
-        } else if strictness(mode) < strictness(RuleMode::Ask) || mode == RuleMode::Allow {
-            RuleMode::Ask
-        } else {
-            mode
-        };
     }
     if item.floor == Floor::Ask
         && !(approvable && exact)
