@@ -904,7 +904,9 @@ fn a_worktree_and_a_submodule_get_what_they_need_of_the_repository_they_belong_t
     let place = common.join("modules/lib").display().to_string();
     assert!(allow.contains(&place), "{allow:?}");
 
-    // On Linux Codex takes every `write` entry for a folder and does not start with a file.
+    // On Linux Codex takes a `write` entry for a folder and does not start with a socket. The `.git`
+    // file of a worktree or a submodule is the exception: with it Codex starts, and without it the
+    // file stays read-only in a folder that is meant to be open (seen with 0.163.0).
     let folders = vec![opened(&wt), opened(&r.extra), opened(&r.extra.join("lib"))];
     let paths = sandbox(&r, folders).with_platform(SandboxPlatform::Linux);
     let socket = paths.agent_socket.clone();
@@ -916,7 +918,8 @@ fn a_worktree_and_a_submodule_get_what_they_need_of_the_repository_they_belong_t
         .filter_map(|l| l.strip_suffix("\" = \"write\"")?.strip_prefix('"'))
         .collect();
     assert!(writable.len() >= 6, "{writable:?}");
-    for place in writable {
+    assert!(writable.contains(&wt.join(".git").to_str().unwrap()));
+    for place in writable.into_iter().filter(|p| !p.ends_with("/.git")) {
         assert!(!Path::new(place).is_file(), "{place} is a file");
     }
 }
