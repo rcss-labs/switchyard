@@ -456,10 +456,6 @@ impl AgentView {
             let (ctx, s, root) = (self.ctx.clone(), session.clone(), self.root.clone());
             discard.connect_clicked(move |_| dialogs::discard(&ctx, &root, &s));
             graduate.set_can_shrink(true);
-            if let Some(reason) = app_core::otherhosts::not_yet(&session.host) {
-                graduate.set_sensitive(false);
-                graduate.set_tooltip_text(Some(&reason));
-            }
             discard.set_can_shrink(true);
             self.actions.append(&graduate);
             self.actions.append(&discard);
