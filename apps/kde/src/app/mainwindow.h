@@ -27,6 +27,8 @@ public:
     /// Number of notifications shown so far (for tests).
     /// False for an approval with a warning: the buttons of a notification would approve what the text cannot explain.
     bool canAnswerFromNotification(const QString &approvalId) const;
+    /// The tray menu, for the tests.
+    QMenu *trayMenu() const { return m_trayMenu; }
     int shownNotifications() const { return m_shownNotifications; }
     void showAgent(const QString &id, const QString &tab);
     /// Brings the window back from the tray and in front: what activating a notification or the tray entry does.

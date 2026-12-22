@@ -205,8 +205,20 @@ void MainWindow::rebuildTrayMenu()
         const QString label = (agent ? agent->name : approval.sessionId) + QStringLiteral(": ") + sy::approvalCapabilityLabel(approval);
         auto *sub = m_trayMenu->addMenu(label.left(60));
         const QString id = approval.id;
-        sub->addAction(QStringLiteral("Allow once"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("once"), {}); });
-        sub->addAction(QStringLiteral("Deny"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("deny"), {}); });
+        if (approval.folder) {
+            // A menu has room for the folder: allowing it comes first and its full path is read before it is chosen.
+            const auto folder = sy::approvalFolderMap(approval);
+            auto *allowFolder = sub->addAction(QStringLiteral("Allow %1 for this session").arg(folder.value("buttonName").toString().replace('&', QStringLiteral("&&"))),
+                                               this, [this, id] { m_controller->decideApproval(id, QStringLiteral("session"), {}, {}, true); });
+            allowFolder->setToolTip(folder.value("opens").toString());
+            sub->addAction(QStringLiteral("Only this file"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("once"), {}); });
+            sub->addAction(QStringLiteral("Deny"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("deny"), {}); });
+            auto *opens = sub->addAction(folder.value("opens").toString().replace('&', QStringLiteral("&&")));
+            opens->setEnabled(false);
+        } else {
+            sub->addAction(QStringLiteral("Allow once"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("once"), {}); });
+            sub->addAction(QStringLiteral("Deny"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("deny"), {}); });
+        }
         const QString sessionId = approval.sessionId;
         sub->addAction(QStringLiteral("Open agent"), this, [this, sessionId] { showAgent(sessionId, QStringLiteral("approvals")); });
     }
@@ -237,7 +249,13 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
     // A warning (what approving really opens) cannot be shown in a notification, so such a request is never
     // answered from one: the notification only opens the app, where the warning sits next to the buttons.
     const bool answerHere = canAnswerFromNotification(approvalId);
-    n->setText(approvalId.isEmpty() || answerHere ? body : body + QStringLiteral("\nOpen Switchyard to read what approving opens."));
+    // A notification has no room for a folder's path: its buttons keep their meaning (this file only, or deny), and
+    // allowing the whole folder is done in the app, where its path is shown.
+    const auto folder = approvalId.isEmpty() ? QVariantMap() : m_controller->approvalFolder(approvalId);
+    n->setText(approvalId.isEmpty() ? body
+               : !answerHere ? body + QStringLiteral("\nOpen Switchyard to read what approving opens.")
+               : !folder.isEmpty() ? body + QStringLiteral("\nOpen Switchyard to allow the whole folder for this session.")
+               : body);
     n->setIconName(QStringLiteral("com.rcsslabs.switchyard"));
     n->setUrgency(kind == QLatin1String("approval_needed") ? KNotification::HighUrgency : KNotification::DefaultUrgency);
     const bool approval = !approvalId.isEmpty();

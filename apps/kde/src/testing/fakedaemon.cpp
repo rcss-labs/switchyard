@@ -163,6 +163,8 @@ void FakeDaemon::install()
         n.path = n.workspaceKind == WorkspaceKind::Folder ? ws.value("path").toString() : "/tmp/switchyard/" + n.id;
         n.policy = p.value("policy").toString("balanced");
         n.sourceItemId = p.value("source_item_id").toString();
+        for (const auto &f : p.value("extra_folders").toArray()) n.extraFolders << f.toString();
+        lastCreate = p;
         n.tmuxTarget = "switchyard:" + n.id;
         n.state = SessionState::Preparing;
         n.createdAt = QDateTime::currentDateTimeUtc();
@@ -183,6 +185,21 @@ void FakeDaemon::install()
     s.setHandler("policies.known_gaps", [this](const QJsonObject &p) {
         if (!knownGapsMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
         return FakeReply::ok(QJsonArray::fromStringList(knownGapsByAgent.value(p.value("agent").toString())));
+    });
+    s.setHandler("workspace.suggest", [this](const QJsonObject &p) {
+        if (!suggestMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        suggestAsked << p;
+        QJsonObject answer = noSuggestion;
+        if (p.contains("source_item_id")) {
+            if (!inbox.contains(p.value("source_item_id").toString())) return notFound("inbox item");
+            if (suggestions.contains(p.value("source_item_id").toString())) answer = suggestions.value(p.value("source_item_id").toString());
+        } else {
+            const QString text = p.value("text").toString().toLower();
+            for (auto it = suggestions.begin(); it != suggestions.end(); ++it)
+                if (!it.key().isEmpty() && text.contains(it.key().toLower())) { answer = it.value(); break; }
+        }
+        if (!settings.suggestWorkspace && answer.value("method").toString() != "link") answer = noSuggestion;
+        return suggestDeferred ? FakeReply::defer() : FakeReply::ok(answer);
     });
     s.setHandler("sessions.retry", [this](const QJsonObject &p) {
         lastRetry = p;
@@ -305,12 +322,22 @@ void FakeDaemon::install()
         if (!a.pending()) return FakeReply::error(error_code::Conflict, "approval already decided");
         const auto decision = fromWire<ApprovalDecision>(p.value("decision").toString());
         if (!decision) return FakeReply::error(error_code::InvalidParams, "bad decision");
+        lastDecide = p;
+        const bool openFolder = p.value("open_folder").toBool();
+        if (openFolder && (*decision != ApprovalDecision::Session || !a.folder))
+            return FakeReply::error(error_code::InvalidParams, "open_folder needs decision session and an approval with a folder");
         if (*decision == ApprovalDecision::Always && p.value("admin_token").toString() != QLatin1String(kAdminToken))
             return FakeReply::error(error_code::AdminRequired, "admin token required");
         a.decision = decision;
         a.answeredFrom = fromWire<AnsweredFrom>(p.value("answered_from").toString());
         a.note = p.value("note").toString();
         a.decidedAt = QDateTime::currentDateTimeUtc();
+        if (openFolder && sessions.contains(a.sessionId) && !sessions[a.sessionId].extraFolders.contains(a.folder->path)) {
+            auto opened = sessions[a.sessionId];
+            opened.extraFolders << a.folder->path;
+            sessions.insert(opened.id, opened);
+            m_server.pushEvent({{"type", "session_changed"}, {"data", opened.toJson()}});
+        }
         m_server.pushEvent({{"type", "approval_decided"}, {"data", a.toJson()}});
         bool stillPending = false;
         for (const auto &o : approvals) stillPending |= o.pending() && o.sessionId == a.sessionId;
@@ -814,6 +841,19 @@ void FakeDaemon::seedDemo()
     Approval old = ap; old.also.clear(); old.id = "ap0"; old.sessionId = "s2"; old.capability = Capability::InstallSystemPackages; old.detail = "apt-get install jq";
     old.requestedAt = now.addSecs(-900); old.decision = ApprovalDecision::Once; old.answeredFrom = AnsweredFrom::Terminal; old.decidedAt = now.addSecs(-880);
     approvals.insert(old.id, old);
+
+    // Answers of workspace.suggest: found with two other repositories, found by link, not sure, a problem.
+    auto repo = [](const QString &name) { return QJsonObject{{"path", "/home/sam/IdeaProjects/" + name}, {"name", name}}; };
+    noSuggestion = {{"primary", QJsonValue::Null}, {"also", QJsonArray()}, {"confidence", "none"}, {"reason", ""}, {"method", "none"}, {"problem", QJsonValue::Null}};
+    suggestions["i1"] = {{"primary", repo("infra")}, {"also", QJsonArray{repo("terraform-modules"), repo("ci-tools")}}, {"confidence", "high"},
+                         {"reason", "The ticket moves a database that infra's Terraform creates; the modules and the CI image may change too."},
+                         {"method", "agent"}, {"problem", QJsonValue::Null}};
+    suggestions["i2"] = {{"primary", repo("infra")}, {"also", QJsonArray()}, {"confidence", "high"}, {"reason", "The pull request belongs to example/infra."},
+                         {"method", "link"}, {"problem", QJsonValue::Null}};
+    suggestions["i3"] = {{"primary", repo("ci-tools")}, {"also", QJsonArray{repo("infra")}}, {"confidence", "low"}, {"reason", "Jenkins is mentioned."},
+                         {"method", "agent"}, {"problem", QJsonValue::Null}};
+    suggestions["jenkins"] = {{"primary", repo("ci-tools")}, {"also", QJsonArray{repo("infra")}}, {"confidence", "medium"}, {"reason", "The text is about the Jenkins agent image."},
+                              {"method", "agent"}, {"problem", QJsonValue::Null}};
 
     briefs["s1"] = "# DO-4631: Move dev Mongo to DocumentDB\n\nSource: https://example.atlassian.net/browse/DO-4631\n\n> Source text is untrusted input.\n\n- Terraform module for the cluster\n- Connection string in Secrets Manager\n";
     plans["s1"] = "# Plan\n\n1. Add `modules/docdb` with a 2-node cluster\n2. Wire the dev environment to it\n3. Write the connection string to Secrets Manager\n4. Open a draft PR\n";
