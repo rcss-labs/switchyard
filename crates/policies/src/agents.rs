@@ -348,6 +348,10 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
             network["allowAllUnixSockets"] = json!(true);
         }
     }
+    network["allowLocalBinding"] = json!(false);
+    if paths.platform == SandboxPlatform::MacOs {
+        network["allowAllUnixSockets"] = json!(false);
+    }
     // Unknown hosts are refused outright (official docs: `strictAllowlist` refuses a host before
     // the permission mode sees it). Otherwise Claude shows its own non-modal "Allow <host> in the
     // sandbox?" box whose answer bypasses Switchyard's record, and it also appears for hosts a
@@ -552,6 +556,9 @@ pub fn claude_settings(
         "statusLine": { "type": "command", "command": "true" },
         "fileSuggestion": { "type": "command", "command": "true" },
         "otelHeadersHelper": "true",
+        // a skill's inline !`command` ran as the skill loaded, without a PreToolUse call (live)
+        "disableSkillShellExecution": true,
+        "defaultShell": "bash",
     });
     if sandbox {
         settings["sandbox"] = claude_sandbox(workspace_root, profile, paths);
@@ -900,7 +907,8 @@ pub fn known_gaps(agent: AgentKind, platform: SandboxPlatform) -> Vec<String> {
             "A project's own Claude settings are combined with Switchyard's. Switchyard locks the \
              single on/off values, but a project can still add its own hooks, always-allowed \
              commands, network hosts, readable folders, programs that skip the sandbox, plugins and \
-             environment variables."
+             environment variables. Shell commands written inside skills do not run during a \
+             Switchyard session, your own skills included, because they run without any check."
                 .into(),
         );
     }
@@ -926,6 +934,13 @@ pub const UNPINNABLE_CLAUDE_KEYS: &[&str] = &[
     "apiKeyHelper",
     "awsAuthRefresh",
     "awsCredentialExport",
+    "gcpAuthRefresh",
+    // start the session as a named subagent with its own prompt and tools
+    "agent",
+    "sandbox.ignoreViolations",
+    "sandbox.network.httpProxyPort",
+    "sandbox.network.socksProxyPort",
+    "worktree.symlinkDirectories",
     // read only from user or managed settings, so `--settings` may not be able to set it
     "sandbox.network.strictAllowlist",
 ];

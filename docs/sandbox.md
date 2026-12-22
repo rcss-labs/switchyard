@@ -240,3 +240,24 @@ Write, Edit, MultiEdit and NotebookEdit outside the workspace are a hard block f
 reason that tells the agent to write inside the workspace: Claude refuses them anyway
 (`blockWritesOutsideWorkingDirectories`), so an approval could never take effect. Shell commands that
 write outside still ask, because the sandbox bounds them.
+
+## Skills, plugins and the rest of the repository-settings family
+
+`disableSkillShellExecution: true` is pinned. Live (Claude 2.1.354): a repository skill with
+`allowed-tools: Bash` and an inline !`command` ran that command as the skill loaded, with no
+PreToolUse hook and outside the working folder; with the pin it is refused ("shell command execution
+disabled by policy"). The pin also turns off inline shell in the owner's own skills during Switchyard
+sessions; `known_gaps` says so in plain words. Hooks written in skill and agent frontmatter, and in
+plugins, are the same family: they run commands without the sandbox, and are gated only by the
+project consent the workspace layer asks for before a repository's `.claude` configuration is used.
+
+Also pinned (single values): `defaultShell: bash`, `sandbox.network.allowLocalBinding: false`, and on
+macOS `allowAllUnixSockets: false`. Remaining after checking the official settings index (all "any
+file", so a repository can set them, and none can be pinned from `--settings` because they are lists,
+objects, or would break the owner's setup): `hooks`, `enabledPlugins`, `extraKnownMarketplaces`,
+`env`, `permissions.allow`, `permissions.additionalDirectories`, `sandbox.excludedCommands`,
+`sandbox.network.allowedDomains`, `sandbox.filesystem.allowRead/allowWrite`, `sandbox.ignoreViolations`,
+`sandbox.network.httpProxyPort/socksProxyPort`, `agent`, `worktree.symlinkDirectories`, and the helpers
+`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`. User-or-managed-only keys
+(`customHeadersHelper`, `processWrapper`, `pluginConfigs`, `sshHostCommands`, `sandbox.ripgrep`, `autoMode`)
+are not read from a repository file.
