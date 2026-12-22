@@ -9,6 +9,7 @@ pub mod linkkey;
 pub mod model;
 pub mod process;
 pub mod rpc;
+pub mod sweep;
 
 pub use insight::*;
 pub use model::*;
