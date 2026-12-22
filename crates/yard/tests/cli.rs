@@ -585,10 +585,11 @@ fn host_add_unlocks_then_sends_the_token() {
         String::from_utf8_lossy(&out.stderr)
     );
     let reqs = core.requests.lock().unwrap().clone();
-    assert_eq!(reqs[0]["method"], "admin.unlock");
-    assert_eq!(reqs[1]["method"], "hosts.add");
+    assert_eq!(reqs[0]["method"], "hosts.list");
+    assert_eq!(reqs[1]["method"], "admin.unlock");
+    assert_eq!(reqs[2]["method"], "hosts.add");
     assert_eq!(
-        reqs[1]["params"],
+        reqs[2]["params"],
         json!({"name": "box", "ssh_target": "u@box", "admin_token": "tok"})
     );
 }
@@ -697,7 +698,7 @@ fn fake_ssh(machine: &str) -> FakeSsh {
         format!(
             "#!/bin/sh\nprintf 'ssh' >> '{log}'\nfor a in \"$@\"; do printf ' [%s]' \"$a\" >> '{log}'; done\nprintf '\\n' >> '{log}'\n\
              if [ -f '{fail}' ] && case \"$*\" in *\"$(cat '{fail}')\"*) true;; *) false;; esac; then echo 'boom' >&2; exit 1; fi\n\
-             case \"$*\" in *'uname -sm'*) echo 'Linux {machine}';; *'cat .local/share/switchyard/runner-link.hash'*) cat '{log}.oldhash' 2>/dev/null;; *'echo yes'*) test -f '{log}.hadrunner' && echo yes;; *'cat > '*) cat >> '{log}.stdin';; esac\n",
+             case \"$*\" in *'uname -sm'*) echo 'Linux {machine}';; *'cat .local/share/switchyard/runner-link.hash'*) cat '{log}.oldhash' 2>/dev/null || true;; *'echo yes'*) if test -f '{log}.hadrunner'; then echo yes; fi;; *'cat > '*) cat >> '{log}.stdin';; esac\n",
             log = log.display(),
             fail = dir.path().join("fail-on").display()
         ),
