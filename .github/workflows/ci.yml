@@ -57,25 +57,6 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
-  swift:
-    name: Swift (macOS app)
-    runs-on: macos-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: apps/macos
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Build
-        run: swift build
-
-      - name: Test
-        run: swift test
-
   kde-container:
     name: KDE app (container build and tests)
     runs-on: ubuntu-26.04
@@ -86,10 +67,23 @@ jobs:
         with:
           persist-credentials: false
 
-      # The Dockerfile builds the KDE app and runs its tests; a failing test fails this step.
-      # Only the result counts: writing the image out took longer than a minute.
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Installing the build tools took most of the time, so that part of the image is kept.
+      - name: Build tools
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/kde/Dockerfile.build
+          target: toolchain
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=kde-toolchain
+          cache-to: type=gha,scope=kde-toolchain
+
+      # A failing test fails this step. Only the result counts, so no image is written.
       - name: Build and test in container
-        run: docker build --output type=cacheonly --file apps/kde/Dockerfile.build --target verify .
+        run: docker buildx build --output type=cacheonly --file apps/kde/Dockerfile.build --target verify .
 
   gnome-container:
     name: GNOME app (container build and tests)
@@ -101,18 +95,39 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build tools
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/gnome/Dockerfile.build
+          target: toolchain
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=gnome-toolchain
+          cache-to: type=gha,scope=gnome-toolchain
+
+      # A failing test fails this step. Only the result counts, so no image is written.
       - name: Build and test in container
-        run: docker build --output type=cacheonly --file apps/gnome/Dockerfile.build --target verify .
+        run: docker buildx build --output type=cacheonly --file apps/gnome/Dockerfile.build --target verify .
 
   update:
-    name: Update an installed copy (${{ matrix.os }})
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # Both supported Ubuntu releases: only a real machine shows whether the service starts.
-        os: [macos-latest, ubuntu-24.04, ubuntu-26.04]
+        include:
+          # GitHub often lets one of several Mac jobs wait five minutes, so the Mac app is tested here too.
+          - name: macOS app, and update an installed copy
+            os: macos-latest
+          # Both supported Ubuntu releases: only a real machine shows whether the service starts.
+          - name: Update an installed copy (ubuntu-24.04)
+            os: ubuntu-24.04
+          - name: Update an installed copy (ubuntu-26.04)
+            os: ubuntu-26.04
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -145,6 +160,19 @@ jobs:
       - name: Use the kept tmux
         if: steps.tmux.outputs.cache-hit == 'true'
         run: touch target/macos-tmux/tmux
+
+      - name: Cache the Mac app's build
+        if: runner.os == 'macOS'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/macos/.build
+          key: swift-${{ runner.arch }}-${{ hashFiles('apps/macos/Package.*', 'apps/macos/**/*.swift') }}
+          restore-keys: swift-${{ runner.arch }}-
+
+      - name: Build and test the Mac app
+        if: runner.os == 'macOS'
+        working-directory: apps/macos
+        run: swift build --build-tests && swift test --skip-build
 
       - name: Install, publish a newer version locally, update
         run: packaging/release/test-update.sh
