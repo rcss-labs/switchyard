@@ -8,6 +8,7 @@ use std::io::{IsTerminal, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::time::Duration;
+use switchyard_proto::clock::Moment;
 use switchyard_proto::{
     method, AgentKind, AnsweredFrom, ApprovalDecision, CreateSession, DecideApproval, Session,
     WorkspaceRequest,
@@ -406,7 +407,7 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
             ..
         }) => hook_permission(Some(ctx.socket), session, wait_seconds, out),
         Command::Hook(HookCommand::Event { event, session, .. }) => {
-            hook_event(&ctx, event, session)
+            hook_event(&ctx, event, session, out)
         }
         Command::Creds(CredsCommand::Aws { session, binding }) => {
             creds_aws(&ctx, session, binding, out)
@@ -762,6 +763,9 @@ fn connector(ctx: &Ctx, command: ConnectorCommand, out: &mut dyn Write) -> Resul
     }
 }
 
+/// How long after its wait for the owner a hook ends at the latest, whatever Core does.
+const HELD_MARGIN: Duration = Duration::from_secs(10);
+
 fn hook_check(
     socket: Option<PathBuf>,
     session: Option<String>,
@@ -773,10 +777,12 @@ fn hook_check(
     let timeout = Duration::from_secs(timeout_secs);
     let session = paths::session_id(session);
     if agent == Some(AgentKind::Codex) {
-        // The whole decision runs against one deadline, stdin and the wait included. A hook that
-        // is cut off by Codex lets the call go on, so this one always ends first, by blocking.
+        // The whole decision runs against one deadline, stdin, the check and the wait included. A
+        // hook that is cut off by Codex lets the call go on, so this one always ends first, by
+        // blocking: 50 s before the hour of a hook that waits.
+        let started = Moment::now();
         let wait = wait_seconds.map(Duration::from_secs);
-        let deadline = timeout + wait.unwrap_or_default() + Duration::from_secs(15);
+        let limit = wait.map_or(timeout + Duration::from_secs(15), |w| w + HELD_MARGIN);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let stdin = hook::read_stdin_capped(std::io::stdin());
@@ -785,10 +791,10 @@ fn hook_check(
                 session,
                 socket.as_deref(),
                 timeout,
-                wait,
+                wait.map(|w| (started, w)),
             ));
         });
-        let outcome = rx.recv_timeout(deadline).unwrap_or_else(|_| {
+        let outcome = hook::receive_within(&rx, started, limit).unwrap_or_else(|| {
             eprintln!("Switchyard policy check failed: hook check did not finish in time");
             hook::CodexOutcome {
                 stdout: None,
@@ -835,16 +841,21 @@ fn hook_permission(
     wait_seconds: u64,
     out: &mut dyn Write,
 ) -> Result<(), Failure> {
+    let started = Moment::now();
     let wait = Duration::from_secs(wait_seconds);
     let session = paths::session_id(session);
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let stdin = hook::read_stdin_capped(std::io::stdin());
-        let _ = tx.send(hook::permission(stdin, session, socket.as_deref(), wait));
+        let _ = tx.send(hook::permission(
+            stdin,
+            session,
+            socket.as_deref(),
+            (started, wait),
+        ));
     });
-    let printed = rx
-        .recv_timeout(wait + Duration::from_secs(15))
-        .unwrap_or_else(|_| Some(hook::permission_deny_output("Core did not answer in time")));
+    let printed = hook::receive_within(&rx, started, wait + HELD_MARGIN)
+        .unwrap_or_else(|| Some(hook::permission_deny_output("Core did not answer in time")));
     if let Some(value) = printed {
         if let Err(e) = writeln!(out, "{value}").and_then(|_| out.flush()) {
             eprintln!("yard: cannot write the hook decision: {e}");
@@ -854,9 +865,15 @@ fn hook_permission(
     Ok(())
 }
 
-fn hook_event(ctx: &Ctx, event: Option<String>, session: Option<String>) -> Result<(), Failure> {
+/// Prints nothing, unless Core holds the owner's message back.
+fn hook_event(
+    ctx: &Ctx,
+    event: Option<String>,
+    session: Option<String>,
+    out: &mut dyn Write,
+) -> Result<(), Failure> {
     // Event reporting is best effort and must never fail or slow the agent.
-    let report = || -> Result<(), String> {
+    let report = || -> Result<Value, String> {
         let session_id = paths::session_id(session).ok_or("no session id")?;
         let bytes = hook::read_stdin_capped(std::io::stdin())?;
         let payload: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -877,11 +894,16 @@ fn hook_event(ctx: &Ctx, event: Option<String>, session: Option<String>) -> Resu
             Duration::from_secs(5),
             1 << 20,
         )
-        .map(|_| ())
         .map_err(|e| e.to_string())
     };
-    if let Err(e) = report() {
-        eprintln!("yard: hook event not delivered: {e}");
+    match report() {
+        Ok(result) => {
+            if let Some(reason) = result.get("block").and_then(Value::as_str) {
+                let _ = writeln!(out, "{}", json!({"decision": "block", "reason": reason}))
+                    .and_then(|_| out.flush());
+            }
+        }
+        Err(e) => eprintln!("yard: hook event not delivered: {e}"),
     }
     Ok(())
 }

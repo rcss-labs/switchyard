@@ -1260,3 +1260,307 @@ async fn a_late_approval_reaches_a_codex_agent_that_gave_up_waiting() {
     assert_eq!(rig.bash(&id, "$FOO bar").await["mode"], "allow");
     assert_eq!(rig.bash(&id, "$FOO bar").await["mode"], "ask", "once");
 }
+
+// ---- the hook that waits for the owner's answer ----
+
+/// The agent's side: its own socket.
+async fn agent(yard: &Yard) -> Client {
+    Client::connect(Path::new(&yard.launch().env["SWITCHYARD_SOCKET"])).await
+}
+
+fn bash_call(id: &str, command: &str) -> Value {
+    json!({"session_id": id, "tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/w"})
+}
+
+async fn check(yard: &Yard, call: &Value) -> Value {
+    let r = agent(yard).await.call(1, "hook.check", call.clone()).await;
+    assert!(r.get("error").is_none(), "{r}");
+    r["result"].clone()
+}
+
+/// Starts a hook that waits; `approval` is what Codex's check sends and Claude's hook does not.
+async fn waiting_hook(yard: &Yard, call: &Value, approval: Option<&Value>) -> Client {
+    let mut params = call.clone();
+    params["wait_seconds"] = json!(20);
+    if let Some(a) = approval {
+        params["approval_id"] = a.clone();
+    }
+    let mut c = agent(yard).await;
+    c.send(9, "hook.permission", params).await;
+    // Long enough for Core to have it waiting.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    c
+}
+
+async fn answer(hook: &mut Client) -> String {
+    let r = tokio::time::timeout(Duration::from_secs(30), hook.recv_forever())
+        .await
+        .expect("an answer")
+        .unwrap();
+    r["result"]["answer"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{r}"))
+        .to_string()
+}
+
+async fn decide(rig: &mut Rig, approval: &Value, decision: &str) {
+    rig.ok(
+        "approvals.decide",
+        json!({"id": approval, "decision": decision, "answered_from": "app"}),
+    )
+    .await;
+}
+
+async fn working(rig: &mut Rig, agent: &str) -> (String, Yard) {
+    let s = rig
+        .scratch(json!({"agent": agent, "first_prompt": "x"}))
+        .await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    if agent == "codex" {
+        codex_conversation(rig, &id, "conv-1");
+    }
+    rig.event(
+        &id,
+        "UserPromptSubmit",
+        json!({"prompt": "x", "session_id": "conv-1"}),
+    )
+    .await;
+    (id, yard)
+}
+
+#[tokio::test]
+async fn allow_once_answers_exactly_one_call() {
+    let mut rig = rig().await;
+    for cli in ["claude", "codex"] {
+        for hook_first in [true, false] {
+            let (id, yard) = working(&mut rig, cli).await;
+            let call = bash_call(&id, "$FOO bar");
+            let asked = check(&yard, &call).await;
+            assert_eq!(asked["mode"], "ask");
+            let approval = &asked["approval_id"];
+            let by_id = (cli == "codex").then_some(approval);
+            let mut hook = if hook_first {
+                let hook = waiting_hook(&yard, &call, by_id).await;
+                decide(&mut rig, approval, "once").await;
+                hook
+            } else {
+                decide(&mut rig, approval, "once").await;
+                waiting_hook(&yard, &call, by_id).await
+            };
+            assert_eq!(answer(&mut hook).await, "allow", "{cli} {hook_first}");
+            // The very same call again.
+            let mut again = waiting_hook(&yard, &call, Some(approval)).await;
+            assert_ne!(answer(&mut again).await, "allow");
+            let again = check(&yard, &call).await;
+            assert_eq!(again["mode"], "ask", "{cli} {hook_first}: {again}");
+            assert_ne!(&again["approval_id"], approval);
+        }
+    }
+}
+
+#[tokio::test]
+async fn one_answer_never_allows_two_identical_calls_that_wait() {
+    let mut rig = rig().await;
+    for cli in ["claude", "codex"] {
+        let (id, yard) = working(&mut rig, cli).await;
+        let call = bash_call(&id, "$FOO bar");
+        let (one, two) = (check(&yard, &call).await, check(&yard, &call).await);
+        let by_id = |v: &Value| (cli == "codex").then(|| v["approval_id"].clone());
+        let mut hooks = [
+            waiting_hook(&yard, &call, by_id(&one).as_ref()).await,
+            waiting_hook(&yard, &call, by_id(&two).as_ref()).await,
+        ];
+        decide(&mut rig, &one["approval_id"], "once").await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let pending = rig
+            .ok(
+                "approvals.list",
+                json!({"session_id": id, "pending_only": true}),
+            )
+            .await;
+        for p in pending.as_array().unwrap() {
+            decide(&mut rig, &p["id"], "deny").await;
+        }
+        let answers = [answer(&mut hooks[0]).await, answer(&mut hooks[1]).await];
+        let allowed = answers.iter().filter(|a| *a == "allow").count();
+        assert_eq!(allowed, 1, "{cli}: {answers:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_is_for_the_whole_call_not_for_the_text_shown() {
+    let mut rig = rig().await;
+    let (id, yard) = working(&mut rig, "claude").await;
+    let long = format!("$FOO {}", "a".repeat(400));
+    let call = bash_call(&id, &long);
+    let asked = check(&yard, &call).await;
+    let mut elsewhere = call.clone();
+    elsewhere["cwd"] = json!("/other");
+    let mut unsandboxed = call.clone();
+    unsandboxed["tool_input"]["timeout"] = json!(1);
+    let others = [
+        bash_call(&id, &format!("{long}b")),
+        bash_call(&id, &long.replacen(' ', "\n", 1)),
+        elsewhere,
+        unsandboxed,
+    ];
+    for other in &others {
+        let own = check(&yard, other).await;
+        assert_eq!(own["mode"], "ask");
+        assert_ne!(own["approval_id"], asked["approval_id"], "{other}");
+    }
+    decide(&mut rig, &asked["approval_id"], "once").await;
+    for other in &others {
+        let r = check(&yard, other).await;
+        assert_eq!(r["mode"], "ask", "{other}");
+        // Naming the approval of another call does not help.
+        let mut hook = waiting_hook(&yard, other, Some(&asked["approval_id"])).await;
+        assert_ne!(answer(&mut hook).await, "allow", "{other}");
+    }
+    let mut own = waiting_hook(&yard, &call, None).await;
+    assert_eq!(answer(&mut own).await, "allow");
+}
+
+#[tokio::test]
+async fn only_the_sessions_own_socket_waits_on_its_approvals() {
+    let mut rig = rig().await;
+    let (a, yard_a) = working(&mut rig, "codex").await;
+    let (_b, yard_b) = working(&mut rig, "codex").await;
+    let call = bash_call(&a, "$FOO bar");
+    let asked = check(&yard_a, &call).await;
+    let mut p = call.clone();
+    p["approval_id"] = asked["approval_id"].clone();
+    p["wait_seconds"] = json!(1);
+    // Core's main socket, another agent's socket, and another agent naming this approval as its
+    // own.
+    assert_eq!(rig.err("hook.permission", p.clone()).await.0, DENIED);
+    let r = agent(&yard_b)
+        .await
+        .call(1, "hook.permission", p.clone())
+        .await;
+    assert_eq!(error(&r).0, error_code::NOT_FOUND, "{r}");
+    decide(&mut rig, &asked["approval_id"], "once").await;
+    p["session_id"] = json!(_b);
+    let r = agent(&yard_b).await.call(1, "hook.permission", p).await;
+    assert_ne!(r["result"]["answer"], "allow", "{r}");
+    let mut own = waiting_hook(&yard_a, &call, Some(&asked["approval_id"])).await;
+    assert_eq!(answer(&mut own).await, "allow", "still unused");
+}
+
+#[tokio::test]
+async fn an_answer_that_came_after_the_wait_is_used_once_and_not_lost() {
+    let mut rig = rig().await;
+    let (id, yard) = working(&mut rig, "codex").await;
+    let call = bash_call(&id, "$FOO bar");
+    // The hook gave up, the agent still works: the same call passes once when it is made again.
+    let asked = check(&yard, &call).await;
+    decide(&mut rig, &asked["approval_id"], "once").await;
+    assert_eq!(check(&yard, &call).await["mode"], "allow");
+    let asked = check(&yard, &call).await;
+    assert_eq!(asked["mode"], "ask");
+    // The agent ends its turn without making it again: it is told.
+    decide(&mut rig, &asked["approval_id"], "once").await;
+    rig.event(&id, "Stop", json!({"session_id": "conv-1"}))
+        .await;
+    let launch = yard.start_number(2).await;
+    assert_eq!(
+        prompt_of(&launch.argv),
+        Some("The approval was granted. Retry the same call now.")
+    );
+    assert_eq!(check(&yard, &call).await["mode"], "allow");
+    assert_eq!(check(&yard, &call).await["mode"], "ask");
+}
+
+#[tokio::test]
+async fn a_question_nobody_answered_does_not_stay_for_ever() {
+    let mut rig = rig().await;
+    let (id, yard) = working(&mut rig, "codex").await;
+    let call = bash_call(&id, "$FOO bar");
+    let pending = json!({"session_id": id, "pending_only": true});
+    for by_prompt in [true, false] {
+        check(&yard, &call).await;
+        rig.event(&id, "Stop", json!({"session_id": "conv-1"}))
+            .await;
+        let left = rig.ok("approvals.list", pending.clone()).await;
+        assert_eq!(left.as_array().unwrap().len(), 1, "it may be answered late");
+        if by_prompt {
+            rig.event(&id, "UserPromptSubmit", json!({"prompt": "other"}))
+                .await;
+        } else {
+            yard.close_terminal();
+            yard.ended().await;
+        }
+        let left = rig.ok("approvals.list", pending.clone()).await;
+        assert_eq!(left, json!([]), "by prompt: {by_prompt}");
+    }
+}
+
+#[tokio::test]
+async fn a_message_queued_during_a_turn_denies_nothing() {
+    let mut rig = rig().await;
+    let (id, yard) = working(&mut rig, "claude").await;
+    let call = bash_call(&id, "$FOO bar");
+    let asked = check(&yard, &call).await;
+    let mut hook = waiting_hook(&yard, &call, None).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "and then"}))
+        .await;
+    decide(&mut rig, &asked["approval_id"], "once").await;
+    assert_eq!(answer(&mut hook).await, "allow");
+}
+
+#[tokio::test]
+async fn a_waiting_hook_denies_when_the_answer_is_carried_out_by_a_restart() {
+    let mut rig = rig().await;
+    let (id, yard) = working(&mut rig, "codex").await;
+    let call = bash_call(&id, "curl https://once.example/x");
+    let asked = check(&yard, &call).await;
+    let mut hook = waiting_hook(&yard, &call, Some(&asked["approval_id"])).await;
+    decide(&mut rig, &asked["approval_id"], "session").await;
+    assert_eq!(answer(&mut hook).await, "deny", "or it would run twice");
+    yard.start_number(2).await;
+    assert_eq!(check(&yard, &call).await["mode"], "allow");
+}
+
+// ---- state of an agent that comes back ----
+
+#[tokio::test]
+async fn a_started_agent_with_nothing_to_do_waits_for_the_owner() {
+    let mut rig = rig().await;
+    // A fresh one without a prompt.
+    let id = id_of(&rig.scratch(json!({})).await);
+    let _yard = rig.yard(&id).await;
+    rig.event(
+        &id,
+        "SessionStart",
+        json!({"source": "startup", "session_id": "c"}),
+    )
+    .await;
+    let s = rig.session(&id).await;
+    assert_eq!(s["waiting_reason"], "question", "{s}");
+    // One that was cut off keeps its Continue when its CLI is back.
+    let (id, yard) = working(&mut rig, "claude").await;
+    yard.close_terminal();
+    yard.ended().await;
+    let yard = rig.yard(&id).await;
+    rig.event(
+        &id,
+        "SessionStart",
+        json!({"source": "resume", "session_id": "c"}),
+    )
+    .await;
+    assert_eq!(rig.session(&id).await["waiting_reason"], "interrupted");
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    yard.start_number(2).await;
+    rig.event(
+        &id,
+        "SessionStart",
+        json!({"source": "resume", "session_id": "c"}),
+    )
+    .await;
+    assert_eq!(rig.session(&id).await["state"], "running");
+    // Between two runs it is still an agent whose hooks are the only source of its state.
+    let settings =
+        std::fs::read_to_string(private(&rig, &id).join("claude-settings.json")).unwrap();
+    assert!(settings.contains("PermissionRequest"), "{settings}");
+}

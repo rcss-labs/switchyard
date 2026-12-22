@@ -11,7 +11,9 @@ use crate::client::{self, CallError};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::Path;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
+use switchyard_proto::clock::Moment;
 use switchyard_proto::{
     method, HookCheck, HookPermission, HookPermissionVerdict, HookVerdict, PermissionAnswer,
     RuleMode,
@@ -160,17 +162,38 @@ fn call_error(e: CallError) -> String {
     }
 }
 
-/// Waits for the owner's decision (`hook.permission`). The wait is Core's; the call itself gets a
-/// margin more, so a Core that stops answering ends as an error (a denial), not as a hang.
+/// The value, if it comes before `limit` has passed since `started`. The time asleep counts, and a
+/// value found after it is too late: the CLI may have gone on without it.
+pub fn receive_within<T>(rx: &Receiver<T>, started: Moment, limit: Duration) -> Option<T> {
+    loop {
+        let left = started.left(limit);
+        if left.is_zero() {
+            return None;
+        }
+        match rx.recv_timeout(left.min(Duration::from_millis(250))) {
+            Ok(value) => return (!started.left(limit).is_zero()).then_some(value),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+/// Waits for the owner's decision (`hook.permission`) until the time given with the start of the
+/// hook is over. The wait is Core's; the call itself gets a margin more, so a Core that stops
+/// answering ends as an error (a denial), not as a hang.
 pub fn wait_for_owner(
     input: &HookInput,
     session: Option<String>,
     socket: Option<&Path>,
     approval_id: Option<String>,
-    wait: Duration,
+    wait: (Moment, Duration),
 ) -> Result<HookPermissionVerdict, String> {
     let session_id = session.ok_or("no session id; pass --session or set SWITCHYARD_SESSION_ID")?;
     let socket = socket.ok_or("cannot locate the Core socket")?;
+    let (started, limit) = wait;
+    // Rounded up, so that the whole wait is asked for at the start.
+    let left = started.left(limit) + Duration::from_millis(999);
+    let wait = Duration::from_secs(left.as_secs().max(1));
     let request = HookPermission {
         session_id,
         tool_name: input.tool_name.clone(),
@@ -184,7 +207,7 @@ pub fn wait_for_owner(
         socket,
         method::HOOK_PERMISSION,
         params,
-        wait + Duration::from_secs(10),
+        wait + Duration::from_secs(5),
         MAX_VERDICT_BYTES,
     )
     .map_err(call_error)?;
@@ -197,7 +220,7 @@ pub fn permission(
     stdin: Result<Vec<u8>, String>,
     session: Option<String>,
     socket: Option<&Path>,
-    wait: Duration,
+    wait: (Moment, Duration),
 ) -> Option<Value> {
     let answer = stdin
         .and_then(|b| parse_input(&b))
@@ -238,7 +261,7 @@ pub fn codex_waiting_outcome(
     verdict: HookVerdict,
     session: Option<String>,
     socket: Option<&Path>,
-    wait: Duration,
+    wait: (Moment, Duration),
 ) -> CodexOutcome {
     if verdict.mode != RuleMode::Ask {
         return codex_outcome(Ok(verdict));
@@ -277,7 +300,7 @@ pub fn codex_check(
     session: Option<String>,
     socket: Option<&Path>,
     timeout: Duration,
-    wait: Option<Duration>,
+    wait: Option<(Moment, Duration)>,
 ) -> CodexOutcome {
     let input = match stdin.and_then(|b| parse_input(&b)) {
         Ok(i) => i,

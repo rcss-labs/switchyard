@@ -37,6 +37,10 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
+    rig_with(true).await
+}
+
+async fn rig_with(direct_terminal: bool) -> Rig {
     let dir = private_tempdir();
     let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join("home")).unwrap();
@@ -44,6 +48,9 @@ async fn rig() -> Rig {
     std::fs::create_dir_all(&run).unwrap();
     std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     let cfg = CoreConfig {
+        direct_terminal,
+        adopt_window: Duration::from_secs(5),
+        offer_fresh: Duration::from_secs(30),
         home: root.join("home"),
         data_dir: root.join("data"),
         socket_path: run.join("core.sock"),
@@ -113,6 +120,21 @@ impl Rig {
 
     async fn client(&self) -> Client {
         Client::connect(&self.socket).await
+    }
+
+    /// The agent's own socket: the only one that serves hooks that wait.
+    async fn agent(&self, id: &str) -> Client {
+        Client::connect(&self.core.engine.open_agent_socket(id).unwrap()).await
+    }
+
+    async fn permission(&self, id: &str, params: Value) -> Value {
+        let r = self
+            .agent(id)
+            .await
+            .call(1, "hook.permission", params)
+            .await;
+        assert!(r.get("error").is_none(), "{r}");
+        r["result"].clone()
     }
 
     async fn ok(&self, method: &str, params: Value) -> Value {
@@ -255,8 +277,8 @@ async fn permission_request_without_policy_approval_is_terminal_reason() {
     let mut rig = rig().await;
     let id = rig.add("claude", "live");
     let v = rig
-        .ok(
-            "hook.permission",
+        .permission(
+            &id,
             json!({"session_id": id, "tool_name": "Bash", "tool_input": {"command": "ls"}}),
         )
         .await;
@@ -312,7 +334,7 @@ async fn no_session_start_in_time_is_terminal_reason_and_first_event_clears_it()
 
 #[tokio::test]
 async fn a_session_that_is_not_run_directly_is_left_to_the_old_way() {
-    let mut rig = rig().await;
+    let mut rig = rig_with(false).await;
     let id = rig.add("claude", "none");
     rig.event(&id, "Stop", json!({"last_assistant_message": "x"}))
         .await;
@@ -341,7 +363,7 @@ async fn permission_hook_returns_app_decision() {
         let mut rig = rig().await;
         let id = rig.add("claude", "live");
         let approval = rig.ask(&id, "frobnicate | sh").await;
-        let mut waiting = rig.client().await;
+        let mut waiting = rig.agent(&id).await;
         waiting
             .send(
                 3,
@@ -380,8 +402,8 @@ async fn permission_hook_gives_up_before_timeout_without_deciding() {
     let approval = rig.ask(&id, "frobnicate | sh").await;
     let started = Instant::now();
     let v = rig
-        .ok(
-            "hook.permission",
+        .permission(
+            &id,
             json!({"session_id": id, "tool_name": "Bash",
                 "tool_input": {"command": "frobnicate | sh"}, "wait_seconds": 1}),
         )
@@ -401,8 +423,8 @@ async fn a_pending_approval_of_another_call_is_not_this_dialogs() {
     let id = rig.add("claude", "live");
     rig.ask(&id, "frobnicate | sh").await;
     let v = rig
-        .ok(
-            "hook.permission",
+        .permission(
+            &id,
             json!({"session_id": id, "tool_name": "Bash",
                 "tool_input": {"command": "rm -rf /"}, "wait_seconds": 30}),
         )
@@ -416,7 +438,7 @@ async fn terminal_answer_settles_as_today_and_the_app_cannot_answer_again() {
     let mut rig = rig().await;
     let id = rig.add("claude", "live");
     let approval = rig.ask(&id, "frobnicate | sh").await;
-    let mut waiting = rig.client().await;
+    let mut waiting = rig.agent(&id).await;
     waiting
         .send(
             3,
@@ -449,9 +471,9 @@ async fn terminal_answer_settles_as_today_and_the_app_cannot_answer_again() {
         after.decision,
         Some(switchyard_proto::ApprovalDecision::Once)
     );
-    // and a hook that is still alive learns the one decision
+    // The call it was about has run: a hook that is still alive must not allow another one.
     let v = waiting.recv().await.unwrap();
-    assert_eq!(v["result"]["answer"], "allow");
+    assert_eq!(v["result"]["answer"], "undecided");
     // answered first in the app, then the tool's PostToolUse: stays the app's
     let second = rig.ask(&id, "other | sh").await;
     decide(&rig, &second, "once", None).await;
@@ -474,13 +496,13 @@ async fn a_hook_that_waits_is_denied_when_the_session_ends_under_it() {
     let mut rig = rig().await;
     let id = rig.add("codex", "live");
     let approval = rig.ask(&id, "frobnicate | sh").await;
-    let mut waiting = rig.client().await;
+    let mut waiting = rig.agent(&id).await;
     waiting
         .send(
             3,
             "hook.permission",
-            json!({"session_id": id, "tool_name": "Bash", "tool_input": {},
-                "approval_id": approval, "wait_seconds": 30}),
+            json!({"session_id": id, "tool_name": "Bash",
+                "tool_input": {"command": "frobnicate | sh"}, "approval_id": approval, "wait_seconds": 30}),
         )
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;

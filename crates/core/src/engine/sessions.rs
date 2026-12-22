@@ -429,7 +429,8 @@ impl Engine {
             self.cfg.data_dir.clone(),
             self.cfg.socket_path.clone(),
             std::path::PathBuf::from(&socket),
-        );
+        )
+        .with_direct_state(self.direct());
         // a worktree commits into the main repository, which the sandbox must be told about
         let sandbox_paths = match session.host == LOCAL_HOST {
             true => {
@@ -1770,6 +1771,7 @@ impl Engine {
         }
         // Their prompts died with the old terminal.
         self.resolve_pending(id, switchyard_proto::ApprovalDecision::Deny);
+        self.forget_asked(id);
         if options.resume.is_none() {
             // A fresh agent has no conversation behind the old one.
             let _ = self.update_session(id, |s| {

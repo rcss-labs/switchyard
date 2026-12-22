@@ -1100,3 +1100,83 @@ fn codex_check_without_wait_still_denies_and_asks_to_retry() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("retry"));
     assert_eq!(core.requests.lock().unwrap().len(), 1);
 }
+
+/// Codex lets a call go on when its hook is cut off, and the limit goes on while the computer
+/// sleeps: an answer that is found only after waking up is too late, also an "allow".
+#[test]
+fn an_allow_found_after_the_limit_is_a_denial() {
+    let core = fake_core(|req| {
+        if req["method"] == "hook.check" {
+            return Reply::Result(json!({"mode": "ask", "capability": "local_commands",
+                "reason": "r", "approval_id": "ap1"}));
+        }
+        // The owner answers while the hook stands still.
+        std::thread::sleep(Duration::from_secs(2));
+        Reply::Result(json!({"answer": "allow"}))
+    });
+    let run = |stop_for: Option<Duration>| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_yard"))
+            .arg("--socket")
+            .arg(&core.socket)
+            .args(["hook", "check", "--agent", "codex", "--session", "s"])
+            .args(["--wait-seconds", "3"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(HOOK_STDIN.as_bytes())
+            .unwrap();
+        if let Some(time) = stop_for {
+            std::thread::sleep(Duration::from_secs(1));
+            let pid = child.id() as i32;
+            // SAFETY: stops and continues the child this test started.
+            unsafe { libc::kill(pid, libc::SIGSTOP) };
+            std::thread::sleep(time);
+            // SAFETY: as above.
+            unsafe { libc::kill(pid, libc::SIGCONT) };
+        }
+        child.wait_with_output().unwrap()
+    };
+    let out = run(None);
+    assert_eq!(
+        (out.status.code(), out.stdout.len()),
+        (Some(0), 0),
+        "allowed"
+    );
+    let out = run(Some(Duration::from_secs(14)));
+    let denied =
+        out.status.code() == Some(2) || String::from_utf8_lossy(&out.stdout).contains("\"deny\"");
+    assert!(denied, "{out:?}");
+}
+
+/// A message sent while a host that was open for one call is still open: Core starts the agent
+/// again with it, so the CLI must not take it now.
+#[test]
+fn a_prompt_that_core_holds_is_blocked() {
+    let core = fake_core(|_| Reply::Result(json!({"block": "x.example is closed now"})));
+    let stdin = r#"{"hook_event_name":"UserPromptSubmit","prompt":"next"}"#;
+    let out = yard(
+        &core.socket,
+        &["hook", "event", "--session", "s"],
+        stdin,
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let v = stdout_json(&out);
+    assert_eq!(v["decision"], "block");
+    assert_eq!(v["reason"], "x.example is closed now");
+    // Anything else says nothing.
+    let core = fake_core(|_| Reply::Result(json!({})));
+    let out = yard(
+        &core.socket,
+        &["hook", "event", "--session", "s"],
+        stdin,
+        &[],
+    );
+    assert!(out.stdout.is_empty());
+}

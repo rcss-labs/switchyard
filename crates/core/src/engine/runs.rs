@@ -700,6 +700,10 @@ impl Engine {
                                 .resume
                                 .is_some()
                                 .then_some(offer.options.first_prompt.is_some());
+                            // A new one with nothing to do waits as well.
+                            if offer.options.first_prompt.is_none() {
+                                slot.turn_open = Some(false);
+                            }
                             let gone = conn.is_gone();
                             slot.run = Some(Run {
                                 record: RunRecord {
@@ -916,6 +920,7 @@ impl Engine {
             }
         }
         self.slot_changed(&id);
+        self.note_run_started(&id);
         let _ = self.update_session(&id, |s| s.interruption.take().is_some());
         empty()
     }
@@ -996,6 +1001,11 @@ impl Engine {
         }
         self.slot_changed(id);
         // `stop_run` waits for the sweep itself; a waiting launch is swept for when it is claimed.
+        if !offered {
+            // Whoever waited for an answer is gone.
+            self.resolve_pending(id, ApprovalDecision::Deny);
+            self.forget_asked(id);
+        }
         if !offered && stop != Some(StopCause::Ended) {
             let (engine, id) = (self.arc(), id.to_string());
             tokio::spawn(async move { engine.sweep_leftovers(&id, None).await });
@@ -1145,6 +1155,8 @@ impl Engine {
             (run.stop.is_some(), run.restarting)
         };
         self.slot_changed(&p.session_id);
+        // It is not starting: its silence is not a dialog before the first hook.
+        self.note_has_spoken(&p.session_id);
         tracing::info!(session = %p.session_id, "a running agent was adopted");
         // What it could not be told while it was away.
         if stop {

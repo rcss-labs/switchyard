@@ -1,9 +1,11 @@
 //! `hook.check` and `hook.event`: policy evaluation, approvals and state transitions driven by
 //! the agent's own hooks.
 
+use super::asked::ToolCall;
 use super::*;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
+use switchyard_proto::clock::Moment;
 use switchyard_proto::{
     AgentKind, AnsweredFrom, Approval, ApprovalDecision, Capability, HookCheck, HookEvent,
     HookPermission, HookPermissionVerdict, HookVerdict, NoticeKind, PermissionAnswer, RuleMode,
@@ -15,12 +17,6 @@ const MAX_HOLD: Duration = Duration::from_secs(3540);
 /// A run that has said nothing after this long is probably asking something before any hook runs
 /// (Claude's trust dialog, a login, an update notice).
 pub(crate) const SILENT_START: Duration = Duration::from_secs(5);
-
-/// Stand-in for T3's switch: a session whose terminal is wanted, live or elsewhere runs directly,
-/// and only for those the state comes from hook events alone. Sessions of today have no terminal.
-pub(crate) fn runs_directly(session: &Session) -> bool {
-    session.terminal != TerminalStatus::None
-}
 
 /// Per directly run session: when its run began and whether its first hook event has come.
 #[derive(Default)]
@@ -67,6 +63,9 @@ impl Engine {
         let mut session = self.session(&check.session_id)?;
         self.mark_started(&mut session);
         self.note_hook_event(&session.id, "PreToolUse");
+        self.note_has_spoken(&session.id);
+        let direct = self.direct();
+        let call = ToolCall::new(&check.tool_name, &check.tool_input, check.cwd.as_deref());
         if !live(session.state) {
             return block(Capability::LocalCommands, "this session is not running");
         }
@@ -156,6 +155,7 @@ impl Engine {
                 armed
                     .iter()
                     .filter(|a| a.session_id == session.id)
+                    .filter(|a| a.call.as_ref().is_none_or(|c| *c == call))
                     .map(|a| crate::policy::exact_grant(a.capability, &a.detail)),
             );
             let eval = evaluate(&with_armed);
@@ -171,6 +171,7 @@ impl Engine {
                 );
                 armed.retain(|a| {
                     !(a.session_id == session.id
+                        && a.call.as_ref().is_none_or(|c| *c == call)
                         && parts
                             .iter()
                             .any(|(c, d)| *c == a.capability && *d == a.detail))
@@ -179,12 +180,32 @@ impl Engine {
             eval
         };
         let mut verdict = eval.verdict;
+        // Allowed once after its hook had stopped waiting: this is that one call.
+        if direct && verdict.mode == RuleMode::Ask && self.take_ticket_for(&session.id, &call) {
+            verdict.mode = RuleMode::Allow;
+        }
         if verdict.mode == RuleMode::Ask {
-            let existing = mine.iter().find(|a| {
+            let mut shown_alike = mine.iter().filter(|a| {
                 a.decision.is_none()
                     && a.capability == verdict.capability
                     && a.detail == eval.detail
             });
+            let existing = if direct {
+                // What is shown may be cut: only the very same call shares an approval, and only
+                // while no hook waits for it. One from before a Core restart cannot be compared,
+                // and whoever waited for it is gone.
+                let mut same = None;
+                for a in shown_alike {
+                    if self.asked_for(&a.id, &call).is_none() {
+                        self.settle(&a.id, ApprovalDecision::Deny);
+                    } else if self.asked_already(&a.id, &call) {
+                        same = Some(a);
+                    }
+                }
+                same
+            } else {
+                shown_alike.next()
+            };
             let approval = match existing {
                 Some(a) => a.clone(),
                 None => {
@@ -206,6 +227,9 @@ impl Engine {
                             &eval.detail,
                         ),
                     };
+                    if direct {
+                        self.note_asked(&approval, call.clone());
+                    }
                     self.store.upsert_approval(&approval).map_err(store_err)?;
                     self.screen_text
                         .lock()
@@ -243,10 +267,7 @@ impl Engine {
                 true
             });
         }
-        if runs_directly(&session)
-            && check.tool_name == "AskUserQuestion"
-            && verdict.mode != RuleMode::Block
-        {
+        if direct && check.tool_name == "AskUserQuestion" && verdict.mode != RuleMode::Block {
             if let Ok(fresh) = self.session(&session.id) {
                 self.set_waiting(&fresh, WaitingReason::Question, None);
             }
@@ -282,6 +303,20 @@ impl Engine {
         if !matches!(event.event.as_str(), "SessionStart" | "SessionEnd") {
             self.mark_started(&mut session);
         }
+        let turn_was_over = self.turn_is_over(&session.id);
+        if self.direct() && event.event == "UserPromptSubmit" && turn_was_over {
+            // What an earlier turn asked and nobody answered: its call is not made any more. (A
+            // message sent during a turn is queued, and what that turn asked stays open.)
+            self.resolve_pending(&session.id, ApprovalDecision::Deny);
+            self.forget_asked(&session.id);
+            let prompt = event.payload.get("prompt").and_then(|p| p.as_str());
+            if let Some(reason) = self
+                .hold_prompt_for_closing(&session, prompt.map(str::to_string))
+                .await
+            {
+                return Ok(json!({ "block": reason }));
+            }
+        }
         self.last_events
             .lock()
             .unwrap()
@@ -302,7 +337,7 @@ impl Engine {
                 });
             }
         }
-        if runs_directly(&session) {
+        if self.direct() {
             self.apply_event(&session, &event).await;
             return empty();
         }
@@ -317,16 +352,6 @@ impl Engine {
             "Stop" => self.close_spent_hosts_later(&session),
             // Typing while a question is open queues the message and fires this event with the
             // dialog still up: only when the dialog is gone from the screen was it dismissed.
-            "UserPromptSubmit" if self.direct() => {
-                self.resolve_pending(&session.id, ApprovalDecision::Deny);
-                let prompt = event.payload.get("prompt").and_then(|p| p.as_str());
-                if let Some(reason) = self
-                    .hold_prompt_for_closing(&session, prompt.map(str::to_string))
-                    .await
-                {
-                    return Ok(json!({ "block": reason }));
-                }
-            }
             "UserPromptSubmit" if prompts_on_screen => {
                 if !self.dialog_on_screen(&session).await {
                     self.resolve_pending(&session.id, ApprovalDecision::Deny)
@@ -353,10 +378,7 @@ impl Engine {
     /// Core shows follows from the hook events and from nothing on a screen.
     pub(crate) async fn apply_event(&self, session: &Session, event: &HookEvent) {
         let id = session.id.as_str();
-        {
-            let mut watch = self.direct_watch.lock().unwrap();
-            watch.spoke.insert(id.to_string());
-        }
+        self.note_has_spoken(id);
         let now = self.now();
         let _ = self.update_session(id, |s| {
             s.last_event_at = Some(now);
@@ -382,7 +404,18 @@ impl Engine {
                         }
                     });
                 }
-                self.mark_working(id);
+                // It says that the CLI is up, not that it works: what else the session waits for
+                // (Continue after an interruption, the owner's next message) stays.
+                self.leave_waiting(id, &[WaitingReason::Terminal]);
+                let nothing_to_do = self.turn_is_over(id)
+                    && self
+                        .session(id)
+                        .is_ok_and(|s| s.state == SessionState::Running);
+                if nothing_to_do {
+                    if let Ok(fresh) = self.session(id) {
+                        self.set_waiting(&fresh, WaitingReason::Question, None);
+                    }
+                }
             }
             "UserPromptSubmit" | "PostToolUseFailure" => self.mark_working(id),
             "PostToolUse" => {
@@ -402,6 +435,11 @@ impl Engine {
                 if session.agent == AgentKind::Claude {
                     self.resolve_pending(id, ApprovalDecision::Deny);
                 }
+                let unused = self.forget_asked(id);
+                if session.agent == AgentKind::Codex && !unused.is_empty() {
+                    // Allowed after the agent was told to ask later, and it did not ask again.
+                    self.tell_granted(session, unused);
+                }
                 self.close_spent_hosts_later(session);
                 if session.state == SessionState::Planning {
                     self.plan_ready(id, Some(&event.payload)).await;
@@ -411,6 +449,7 @@ impl Engine {
             }
             "Interrupt" => {
                 self.resolve_pending(id, ApprovalDecision::Deny);
+                self.forget_asked(id);
                 self.mark_idle(id, "interrupted");
             }
             "StopFailure" => {
@@ -425,6 +464,7 @@ impl Engine {
                     format!("The turn ended with an error: {error}")
                 };
                 self.resolve_pending(id, ApprovalDecision::Deny);
+                self.forget_asked(id);
                 let message = shown.clone();
                 let _ = self.update_session(id, |s| {
                     s.last_message = Some(message);
@@ -451,25 +491,30 @@ impl Engine {
 
     /// The agent is at work: whatever the owner was asked is answered (or never was a question).
     fn mark_working(&self, id: &str) {
-        let pending = !self.pending_for(id).is_empty();
+        let mut answered = vec![
+            WaitingReason::Question,
+            WaitingReason::Terminal,
+            WaitingReason::Interrupted,
+        ];
+        if self.pending_for(id).is_empty() {
+            answered.push(WaitingReason::Approval);
+        }
+        self.leave_waiting(id, &answered);
+    }
+
+    fn leave_waiting(&self, id: &str, reasons: &[WaitingReason]) {
         let Ok(session) = self.session(id) else {
             return;
         };
         let resumed = self.active_state(&session);
         let _ = self.update_session(id, |s| {
-            let clears = matches!(
-                s.waiting_reason,
-                Some(
-                    WaitingReason::Question | WaitingReason::Terminal | WaitingReason::Interrupted
-                )
-            ) || (s.waiting_reason == Some(WaitingReason::Approval) && !pending);
-            if s.state == SessionState::WaitingOnMe && clears {
+            let leaves = s.state == SessionState::WaitingOnMe
+                && s.waiting_reason.is_some_and(|r| reasons.contains(&r));
+            if leaves {
                 s.state = resumed;
                 s.waiting_reason = None;
-                true
-            } else {
-                false
             }
+            leaves
         });
     }
 
@@ -499,55 +544,69 @@ impl Engine {
     /// A hook that waits for the owner's answer to a pending approval: `yard hook permission`
     /// (Claude's `PermissionRequest`) and a Codex `PreToolUse` check that gave `approval_id`.
     ///
-    /// Only an approval for this very call is answered here; a dialog with no approval of Core's
-    /// behind it is the terminal's (the state says so). Never answers `allow` for anything but an
-    /// owner's decision, and `deny` when the session is gone.
+    /// Only an approval for this very call is answered here (`asked.rs`), and "Allow once" allows
+    /// one waiting hook. A dialog with no approval of Core's behind it is the terminal's (the
+    /// state says so). Never answers `allow` for anything but an owner's decision, and `deny` when
+    /// the session is gone.
     pub(crate) async fn hook_permission(&self, p: HookPermission) -> ApiResult {
+        use super::asked::NoClaim;
         let session = self.session(&p.session_id)?;
         self.mark_started(&mut session.clone());
         let limit = Duration::from_secs(u64::from(p.wait_seconds.unwrap_or(3540))).min(MAX_HOLD);
-        let held_for_id = p.approval_id.is_some();
-        let approval = match &p.approval_id {
-            Some(id) => self
-                .store
-                .get_approval(id)
-                .map_err(store_err)?
-                .filter(|a| a.session_id == session.id),
-            None => {
-                let call = HookCheck {
-                    session_id: session.id.clone(),
-                    tool_name: p.tool_name.clone(),
-                    tool_input: p.tool_input.clone(),
-                    cwd: p.cwd.clone(),
-                };
-                let ran = crate::policy::fallback_detail(&call);
-                self.pending_for(&session.id)
-                    .into_iter()
-                    .rev()
-                    .find(|a| self.shown_text(a) == ran)
-            }
+        let started = Moment::now();
+        let named = p.approval_id.is_some();
+        let call = ToolCall::new(&p.tool_name, &p.tool_input, p.cwd.as_deref());
+        let ask_again = || {
+            answer(
+                PermissionAnswer::Deny,
+                Some(
+                    "this approval is not for this call any more; make the call again to ask"
+                        .into(),
+                ),
+            )
         };
-        let Some(approval) = approval else {
-            if !held_for_id && runs_directly(&session) {
+        let claim = match self.claim_answer(&session.id, p.approval_id.as_deref(), &call) {
+            Ok(claim) => claim,
+            Err(NoClaim::NotAsked | NoClaim::Taken) if named => return ask_again(),
+            Err(_) => {
                 if let Ok(fresh) = self.session(&session.id) {
                     if fresh.state == SessionState::Running {
                         self.set_waiting(&fresh, WaitingReason::Terminal, None);
                     }
                 }
+                return answer(PermissionAnswer::Undecided, None);
             }
-            return answer(PermissionAnswer::Undecided, None);
         };
-        let deadline = Instant::now() + limit;
         loop {
-            if let Some(decided) = self
+            // The limit first: an answer nobody waits for any more must not be used up here.
+            if started.left(limit).is_zero() {
+                return answer(PermissionAnswer::Undecided, None);
+            }
+            let decided = self
                 .store
-                .get_approval(&approval.id)
+                .get_approval(&claim.approval_id)
                 .map_err(store_err)?
-                .filter(|a| a.decision.is_some())
-            {
+                .filter(|a| a.decision.is_some());
+            if let Some(decided) = decided {
                 return match decided.decision {
                     Some(ApprovalDecision::Deny) | None => {
                         answer(PermissionAnswer::Deny, decided.note)
+                    }
+                    Some(_) if super::approvals::answered_by_restart(&decided) => answer(
+                        PermissionAnswer::Deny,
+                        Some(
+                            "approved. The agent is started again to open the host; make the \
+                             same call then"
+                                .into(),
+                        ),
+                    ),
+                    Some(ApprovalDecision::Once) if !self.take_ticket(&claim.approval_id) => {
+                        // Used already, or answered in the terminal, where the call has run.
+                        if named {
+                            ask_again()
+                        } else {
+                            answer(PermissionAnswer::Undecided, None)
+                        }
                     }
                     Some(_) => answer(PermissionAnswer::Allow, None),
                 };
@@ -561,18 +620,20 @@ impl Engine {
                     )
                 }
             }
-            if Instant::now() >= deadline {
-                return answer(PermissionAnswer::Undecided, None);
-            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
 
-    /// A run began (T3 calls this at `runs.started`): the 5 s without a `SessionStart` count from now.
+    /// A run began (`runs.started`): the 5 s without a `SessionStart` count from now.
     pub fn note_run_started(&self, session_id: &str) {
         let mut watch = self.direct_watch.lock().unwrap();
         watch.since.insert(session_id.to_string(), Instant::now());
         watch.spoke.remove(session_id);
+    }
+
+    pub(crate) fn note_has_spoken(&self, session_id: &str) {
+        let mut watch = self.direct_watch.lock().unwrap();
+        watch.spoke.insert(session_id.to_string());
     }
 
     /// One look of the monitor at a directly run session: a run that is alive and has not said
@@ -588,10 +649,9 @@ impl Engine {
                 watch.spoke.remove(&session.id);
                 return;
             }
-            let since = *watch
-                .since
-                .entry(session.id.clone())
-                .or_insert_with(Instant::now);
+            let Some(since) = watch.since.get(&session.id) else {
+                return;
+            };
             !watch.spoke.contains(&session.id) && since.elapsed() >= SILENT_START
         };
         if silent
@@ -625,11 +685,18 @@ impl Engine {
                 .unwrap_or_default()
                 .to_string(),
             tool_input: payload.get("tool_input").cloned().unwrap_or_default(),
-            cwd: None,
+            cwd: payload
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
         };
+        let call = ToolCall::new(&check.tool_name, &check.tool_input, check.cwd.as_deref());
         let ran = crate::policy::fallback_detail(&check);
         for approval in self.pending_for(&session.id) {
-            if self.shown_text(&approval) == ran {
+            if self
+                .asked_for(&approval.id, &call)
+                .unwrap_or_else(|| self.shown_text(&approval) == ran)
+            {
                 self.settle(&approval.id, ApprovalDecision::Once);
                 break;
             }

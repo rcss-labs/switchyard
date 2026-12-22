@@ -11,7 +11,6 @@ const GRANTED: &str = "The approval was granted. Retry the same call now.";
 /// Is this answer carried out by a restart (the host has to be opened in the agent's sandbox)? A
 /// hook that waits for it must then deny the call, or it would run without the host and again
 /// after the restart.
-#[allow(dead_code)] // asked by the waiting hook (task T4)
 pub(crate) fn answered_by_restart(approval: &Approval) -> bool {
     approval
         .decision
@@ -86,15 +85,23 @@ impl Engine {
         }
         let shown = self.shown_text(&approval);
 
+        // No hook waits any longer and the turn is over: the agent was told to ask again later.
+        let late = direct
+            && d.decision != ApprovalDecision::Deny
+            && !self.hook_waits_for(&approval.id)
+            && self.turn_is_over(&session.id);
+        // "Allow once" is one ticket: for the hook that waits, else for the same call made again.
+        let ticket = direct && d.decision == ApprovalDecision::Once && !opens_hosts && !late;
         let decided = self
-            .store
-            .decide_approval(
-                &approval.id,
-                d.decision,
-                d.answered_from,
-                d.note.as_deref(),
-                self.now(),
-            )
+            .decide_with_ticket(&approval.id, ticket, || {
+                self.store.decide_approval(
+                    &approval.id,
+                    d.decision,
+                    d.answered_from,
+                    d.note.as_deref(),
+                    self.now(),
+                )
+            })
             .map_err(store_err)?;
         let hosts_open = !super::nethosts::approved_hosts(&approval).is_empty();
         if d.decision == ApprovalDecision::Always && !hosts_open {
@@ -111,7 +118,9 @@ impl Engine {
         self.reset_state_if_idle(&session.id);
 
         if direct {
-            self.after_direct_decision(&session, &approval, &d, opens_hosts);
+            if opens_hosts || late {
+                self.tell_granted(&session, vec![decided.clone()]);
+            }
             return to_value(&decided);
         }
         if restart_flow {
@@ -144,29 +153,21 @@ impl Engine {
         to_value(&decided)
     }
 
-    /// What a decision about a directly run agent needs besides the answer of the waiting hook.
-    fn after_direct_decision(
-        &self,
-        session: &Session,
-        approval: &Approval,
-        d: &DecideApproval,
-        opens_hosts: bool,
-    ) {
-        // With the turn over no hook waits any longer: the agent was told to ask again later.
-        let nobody_waits = d.decision != ApprovalDecision::Deny && self.turn_is_over(&session.id);
-        if !opens_hosts && !nobody_waits {
-            return;
-        }
-        let (engine, session, approval, decision) =
-            (self.arc(), session.clone(), approval.clone(), d.decision);
+    /// Restarts a directly run agent to make approved calls that no hook waits for: the host has
+    /// to be opened in its sandbox first, or it has ended its turn since it asked.
+    pub(crate) fn tell_granted(&self, session: &Session, approvals: Vec<Approval>) {
+        let (engine, session) = (self.arc(), session.clone());
         tokio::spawn(async move {
-            if let Ok(ws) = engine.workspace(&session.host) {
-                engine
-                    .open_approved_hosts(&ws, &session, &approval, decision)
-                    .await;
-            }
-            if decision == ApprovalDecision::Once {
-                engine.arm(&session, &approval);
+            for approval in &approvals {
+                let decision = approval.decision.unwrap_or(ApprovalDecision::Deny);
+                if let Ok(ws) = engine.workspace(&session.host) {
+                    engine
+                        .open_approved_hosts(&ws, &session, approval, decision)
+                        .await;
+                }
+                if decision == ApprovalDecision::Once {
+                    engine.arm(&session, approval);
+                }
             }
             engine.restart_run(&session.id, Some(GRANTED.into())).await;
         });
@@ -174,6 +175,7 @@ impl Engine {
 
     /// Lets the approved call pass once when it is made again.
     fn arm(&self, session: &Session, approval: &Approval) {
+        let call = self.asked_call(&approval.id);
         // One entry per part: a compound command is retried as a whole.
         let parts = std::iter::once((
             approval.capability,
@@ -189,6 +191,7 @@ impl Engine {
         let mut armed = self.armed.lock().unwrap();
         for (capability, detail, host) in parts {
             armed.push(super::Armed {
+                call: call.clone(),
                 session_id: session.id.clone(),
                 capability,
                 detail,

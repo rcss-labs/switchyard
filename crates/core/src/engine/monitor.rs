@@ -16,7 +16,7 @@ pub(super) async fn monitor_loop(engine: Arc<Engine>) {
                 s.state,
                 SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
             ) {
-                if super::hooks::runs_directly(&s) {
+                if engine.direct() {
                     engine.watch_direct(&s);
                 } else {
                     engine.refresh_session(&s.id).await;
@@ -43,10 +43,6 @@ impl Engine {
             return; // what a run does is reported, never looked up (runs.rs)
         }
         let Ok(s) = self.session(id) else { return };
-        // A directly run agent has no screen to read: its hooks say what it does.
-        if super::hooks::runs_directly(&s) {
-            return;
-        }
         if !matches!(
             s.state,
             SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe

@@ -243,3 +243,53 @@ async fn a_killed_yard_run_leaves_no_second_agent() {
     assert!(!alive(pid));
     assert!(Path::new(s["path"].as_str().unwrap()).exists());
 }
+
+#[tokio::test]
+async fn the_real_hook_waits_for_the_owner_and_answers_one_call() {
+    let mut rig = rig_with(|c| c.yard_binary = env!("CARGO_BIN_EXE_yard").into()).await;
+    let s = rig
+        .scratch(json!({"agent": "codex", "first_prompt": "x"}))
+        .await;
+    let id = id_of(&s);
+    let _y = yard(&rig, &["run", &id], None);
+    until("the CLI is up", || starts(&s) == 1).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "x"}))
+        .await;
+    let dir = Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+    for (decision, denied) in [("once", false), ("deny", true)] {
+        let _ = std::fs::remove_file(dir.join("did"));
+        std::fs::write(
+            dir.join("do.tmp"),
+            format!(
+                r#"echo '{{"tool_name":"Bash","tool_input":{{"command":"$FOO bar"}},"cwd":"/w"}}' | '{}' hook check --agent codex --wait-seconds 30; echo "exit=$?""#,
+                env!("CARGO_BIN_EXE_yard")
+            ),
+        )
+        .unwrap();
+        std::fs::rename(dir.join("do.tmp"), dir.join("do")).unwrap();
+        let waiting = rig
+            .wait_for(&id, "asked", |s| s["waiting_reason"] == "approval")
+            .await;
+        assert_eq!(waiting["state"], "waiting_on_me");
+        let pending = rig
+            .ok(
+                "approvals.list",
+                json!({"session_id": id, "pending_only": true}),
+            )
+            .await;
+        assert_eq!(
+            pending.as_array().unwrap().len(),
+            1,
+            "asked again each time"
+        );
+        rig.ok(
+            "approvals.decide",
+            json!({"id": pending[0]["id"], "decision": decision, "answered_from": "app"}),
+        )
+        .await;
+        until("the hook answered", || file(&s, "did").contains("exit=")).await;
+        let said = file(&s, "did");
+        assert!(said.contains("exit=0"), "{said}");
+        assert_eq!(said.contains("deny"), denied, "{decision}: {said}");
+    }
+}

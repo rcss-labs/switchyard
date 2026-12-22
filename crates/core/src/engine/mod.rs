@@ -3,6 +3,7 @@
 
 mod admin;
 mod approvals;
+pub(crate) mod asked;
 mod creds;
 mod ext;
 pub(crate) mod extradirs;
@@ -83,8 +84,10 @@ fn is_over(state: SessionState) -> bool {
     )
 }
 
-/// An approved-once Codex call waiting for its single retry.
+/// An approved-once call waiting for its single retry.
 pub(crate) struct Armed {
+    /// The whole call; `None` for an agent in tmux, where only the parts below are compared.
+    pub call: Option<asked::ToolCall>,
     pub session_id: String,
     pub capability: switchyard_proto::Capability,
     pub detail: String,
@@ -124,6 +127,7 @@ pub struct Engine {
     /// Hosts a session may not call because a spent once-host is being closed before its turn.
     pub(crate) refusing: Mutex<std::collections::HashMap<String, Vec<String>>>,
     pub(crate) runs: runs::RunTable,
+    pub(crate) asked: Mutex<asked::AskedCalls>,
     pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
     pub(crate) resume_notes: Mutex<HashMap<String, String>>,
     pub(crate) scrollback_saved: Mutex<HashMap<String, std::time::Instant>>,
@@ -175,6 +179,7 @@ impl Engine {
             watching: Mutex::new(Default::default()),
             refusing: Mutex::new(Default::default()),
             runs: runs::RunTable::new(),
+            asked: Mutex::new(Default::default()),
             resume_log: Mutex::new(HashMap::new()),
             resume_notes: Mutex::new(HashMap::new()),
             scrollback_saved: Mutex::new(HashMap::new()),
@@ -210,7 +215,7 @@ impl Engine {
     }
 
     /// Starts (or keeps) the session's own socket and returns its path.
-    pub(crate) fn open_agent_socket(&self, session_id: &str) -> Result<PathBuf, String> {
+    pub fn open_agent_socket(&self, session_id: &str) -> Result<PathBuf, String> {
         use std::os::unix::fs::DirBuilderExt;
         let path = self.agent_socket_path(session_id);
         let mut sockets = self.agent_sockets.lock().unwrap();
@@ -471,6 +476,11 @@ impl Api for Engine {
             Call::ApprovalsDecide(d) => self.approvals_decide(d).await,
             Call::HookCheck(check) => self.hook_check(check).await,
             Call::HookEvent(event) => self.hook_event(event).await,
+            // Only the session's own agent socket (or its host's link) waits on its approvals.
+            Call::HookPermission(_) if matches!(scope, Scope::Local) => Err(rpc(
+                error_code::POLICY_DENIED,
+                "hook.permission is served on the agent's own socket only",
+            )),
             Call::HookPermission(p) => self.hook_permission(p).await,
             Call::CredsAws(p) => self.creds_aws(scope, p).await,
             Call::CredsGit(p) => self.creds_git(p).await,
