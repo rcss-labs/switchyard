@@ -100,6 +100,18 @@ struct DirectPaneStateTests {
         #expect(pane(session(.waitingOnMe, reason: .interrupted)) == .interrupted)
         #expect(pane(session(.waitingOnMe, reason: .interrupted), exited: true) == .interrupted)
     }
+    /// Core brings an agent that was cut off back live; it waits for Continue in its running terminal.
+    @Test func exactlyOneContinueIsOffered() {
+        let cutOff = session(.waitingOnMe, terminal: .live, reason: .interrupted)
+        let live = pane(cutOff, live: true)
+        #expect(live == .terminal)
+        #expect(DirectPaneState.bannerOffersContinue(cutOff, pane: live), "only the terminal is shown below")
+        let stopped = session(.waitingOnMe, reason: .interrupted)
+        #expect(pane(stopped) == .interrupted)
+        #expect(!DirectPaneState.bannerOffersContinue(stopped, pane: pane(stopped)), "the card has the button")
+        #expect(DirectPaneState.bannerOffersContinue(stopped, pane: nil), "on another tab")
+        #expect(!DirectPaneState.bannerOffersContinue(session(.waitingOnMe, terminal: .live, reason: .question), pane: .terminal))
+    }
     @Test func waitingAndStarting() {
         #expect(pane(session(terminal: .wanted), queued: true) == .waiting)
         #expect(pane(session(terminal: .wanted)) == .starting)

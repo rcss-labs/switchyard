@@ -32,6 +32,13 @@ public enum DirectPaneState: Equatable, Sendable {
         return .idle
     }
 
+    /// Whether the banner above the tabs offers Continue: always, unless the pane below shows the card with the same
+    /// button. `pane` is what the terminal tab shows, nil on another tab.
+    public static func bannerOffersContinue(_ session: Session, pane: DirectPaneState?) -> Bool {
+        guard session.state == .waitingOnMe, session.waitingReason == .interrupted else { return false }
+        return pane != .interrupted
+    }
+
     /// Core does not bring back an agent that nobody used for three days; its terminal starts with Start.
     static func isAsleep(_ session: Session, now: Date) -> Bool {
         guard [.planning, .running, .waitingOnMe].contains(session.state) else { return false }
