@@ -17,7 +17,8 @@ concurrency:
 jobs:
   pkg:
     name: macOS installer (.pkg)
-    runs-on: macos-latest
+    # Our own Mac while scripts/mac-runner.sh runs there. A release is always built by GitHub.
+    runs-on: ${{ vars.MAC_RUNNER || 'macos-latest' }}
     timeout-minutes: 45
     steps:
       - name: Check out
@@ -30,6 +31,61 @@ jobs:
 
       - name: Build
         run: packaging/macos/build-pkg.sh
+
+  # Switchyard ships for Apple silicon. Without our own Mac, ci.yml uses Intel Macs, so this covers it.
+  apple-silicon:
+    name: Tests on Apple silicon
+    if: vars.MAC_RUNNER == ''
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.94.1
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Keep the built tmux
+        id: tmux
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/macos-tmux
+          key: tmux-${{ runner.arch }}-${{ hashFiles('packaging/macos/build-tmux.sh') }}
+
+      # The checkout makes the build script look newer than the binary it made.
+      - name: Use the kept tmux
+        if: steps.tmux.outputs.cache-hit == 'true'
+        run: touch target/macos-tmux/tmux
+
+      - name: Cache the Mac app's build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/macos/.build
+          key: swift-${{ runner.arch }}-${{ hashFiles('apps/macos/Package.*', 'apps/macos/**/*.swift') }}
+          restore-keys: swift-${{ runner.arch }}-
+
+      - name: Build and test the Mac app
+        working-directory: apps/macos
+        run: swift build --build-tests && swift test --skip-build
+
+      - name: Build tmux
+        if: steps.tmux.outputs.cache-hit != 'true'
+        run: packaging/macos/build-tmux.sh target/macos-tmux
+
+      - name: Test Core and the command line tools
+        run: |
+          sudo install -m 0755 target/macos-tmux/tmux /usr/local/bin/tmux
+          cargo test --workspace
+
+      - name: Install, publish a newer version locally, update
+        run: packaging/release/test-update.sh
 
   deb:
     name: Linux package (.deb, ${{ matrix.desktop }}, ${{ matrix.arch }})

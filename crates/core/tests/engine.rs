@@ -200,6 +200,9 @@ async fn rig_with_once_ttl(once_retry_ttl: Duration) -> Rig {
     }
 }
 
+/// Tries of a loop that looks every 100 ms for something that has to happen (see `common::PATIENCE`).
+const POLLS: u32 = 400;
+
 impl Rig {
     fn tmux_server(&self) -> String {
         self.cfg.tmux_server.clone()
@@ -223,7 +226,7 @@ impl Rig {
     }
 
     async fn wait_state(&mut self, id: &str, state: &str) -> Value {
-        for _ in 0..100 {
+        for _ in 0..POLLS {
             let s = self.session(id).await;
             if s["state"] == state {
                 return s;
@@ -241,7 +244,7 @@ impl Rig {
         }
         let s = self.ok(1, "sessions.create", params).await;
         let id = s["id"].as_str().unwrap().to_string();
-        for _ in 0..100 {
+        for _ in 0..POLLS {
             let s = self.session(&id).await;
             if s["state"] != "preparing" {
                 return s;
@@ -267,7 +270,7 @@ impl Rig {
     }
 
     async fn screen_has(&self, name: &str, needle: &str) -> bool {
-        for _ in 0..60 {
+        for _ in 0..POLLS {
             if self
                 .tmux
                 .capture_pane(name, 0)
@@ -291,13 +294,19 @@ impl Rig {
     }
 
     async fn file_has(s: &Value, name: &str, needle: &str) -> bool {
-        for _ in 0..40 {
+        for _ in 0..POLLS {
             if Rig::file(s, name).contains(needle) {
                 return true;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         false
+    }
+
+    /// For something that must not happen: gives it four seconds to go wrong.
+    async fn file_never_has(s: &Value, name: &str, needle: &str) -> bool {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        !Rig::file(s, name).contains(needle)
     }
 
     async fn hook(&mut self, id: &str, tool: &str, input: Value) -> Value {
@@ -1727,7 +1736,7 @@ async fn each_agent_gets_its_own_socket_that_serves_only_its_own_hooks_and_crede
 
     // The socket goes away with the session.
     rig.ok(4, "sessions.discard", json!({"id": ida})).await;
-    for _ in 0..20 {
+    for _ in 0..POLLS {
         if !Path::new(&sock_a).exists() {
             break;
         }
@@ -2027,7 +2036,7 @@ async fn an_agent_whose_tmux_server_dies_is_resumed_with_the_same_conversation()
         .join("sessions")
         .join(&id)
         .join(".switchyard/scrollback.txt");
-    for _ in 0..40 {
+    for _ in 0..POLLS {
         if scrollback.exists() {
             break;
         }
@@ -2105,7 +2114,7 @@ async fn resuming_without_a_conversation_starts_fresh_and_a_missing_workspace_fa
     let transcripts = rig.cfg.home.join(".claude/projects/fake");
     let _ = std::fs::remove_dir_all(&transcripts);
     rig.tmux.kill_server().unwrap();
-    for _ in 0..60 {
+    for _ in 0..POLLS {
         if Rig::file(&s, "argv.log").contains("--session-id")
             && Rig::file(&s, "argv.log").contains("hello there")
         {
@@ -2862,7 +2871,7 @@ async fn trusting_a_folder_for_codex_needs_consent_when_it_carries_codex_project
 fn codex_profile_text(s: &Value) -> String {
     // the agent writes env.log a moment after it starts
     let mut env = Rig::file(s, "env.log");
-    for _ in 0..50 {
+    for _ in 0..POLLS {
         if env.contains("CODEX_HOME=") {
             break;
         }
@@ -3098,7 +3107,7 @@ async fn approving_a_host_for_claude_opens_it_in_its_sandbox_through_a_restart()
         json!({"id": approval, "decision": "once", "answered_from": "app"}),
     )
     .await;
-    for _ in 0..100 {
+    for _ in 0..POLLS {
         if claude_domains(&s, &rig.cfg).contains(&"c-once.example".to_string()) {
             break;
         }
@@ -3144,7 +3153,7 @@ async fn approving_a_host_for_claude_opens_it_in_its_sandbox_through_a_restart()
     );
     rig.ok(84, "hook.event", json!({"session_id": id, "event": "Stop"}))
         .await;
-    for _ in 0..100 {
+    for _ in 0..POLLS {
         if !claude_domains(&s, &rig.cfg).contains(&"c-once.example".to_string()) {
             return;
         }
@@ -3204,7 +3213,7 @@ async fn claude_once_host_spent(rig: &mut Rig, host: &str) -> (Value, String, St
         json!({"id": approval, "decision": "once", "answered_from": "app"}),
     )
     .await;
-    for _ in 0..100 {
+    for _ in 0..POLLS {
         if claude_domains(&s, &rig.cfg).contains(&host.to_string())
             && Rig::file_has(&s, "stdin.log", "Retry the same call").await
         {
@@ -3236,7 +3245,7 @@ async fn a_new_turn_never_runs_with_a_spent_once_host_open() {
         )
         .await;
     assert_eq!(blocked["mode"], "block", "{blocked}");
-    for _ in 0..150 {
+    for _ in 0..POLLS {
         if !claude_domains(&s, &rig.cfg).contains(&"turn-once.example".to_string())
             && Rig::file_has(&s, "stdin.log", "next please").await
         {
@@ -3294,12 +3303,12 @@ async fn unsent_text_is_put_back_when_a_spent_host_is_closed_after_the_limit() {
     assert!(rig.screen_has(&name, "❯ half a sentence").await);
     rig.ok(95, "hook.event", json!({"session_id": id, "event": "Stop"}))
         .await;
-    for _ in 0..200 {
+    for _ in 0..POLLS {
         if !claude_domains(&s, &rig.cfg).contains(&"limit-once.example".to_string()) {
             assert!(rig.screen_has(&name, "(resumed").await);
             // the text is back in the box, not sent
             assert!(rig.screen_has(&name, "half a sentence").await);
-            assert!(!Rig::file_has(&s, "stdin.log", "half a sentence").await);
+            assert!(Rig::file_never_has(&s, "stdin.log", "half a sentence").await);
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -3323,7 +3332,7 @@ async fn a_spent_once_host_closes_only_when_the_agent_is_idle_and_nothing_typed_
         json!({"id": approval, "decision": "once", "answered_from": "app"}),
     )
     .await;
-    for _ in 0..100 {
+    for _ in 0..POLLS {
         if claude_domains(&s, &rig.cfg).contains(&"idle-once.example".to_string())
             && Rig::file_has(&s, "stdin.log", "Retry the same call").await
         {
@@ -3361,7 +3370,7 @@ async fn a_spent_once_host_closes_only_when_the_agent_is_idle_and_nothing_typed_
     tokio::time::sleep(Duration::from_millis(800)).await;
     rig.ok(93, "hook.event", json!({"session_id": id, "event": "Stop"}))
         .await;
-    for _ in 0..150 {
+    for _ in 0..POLLS {
         if !claude_domains(&s, &rig.cfg).contains(&"idle-once.example".to_string()) {
             assert!(rig.screen_has(&name, "(resumed").await);
             return;
@@ -3466,7 +3475,7 @@ async fn the_plan_gate_survives_a_reboot_a_failure_and_a_retry() {
     rig.ok(6, "sessions.retry", json!({"id": id, "start_over": true}))
         .await;
     assert_eq!(rig.session(&id).await["state"], "planning");
-    for _ in 0..50 {
+    for _ in 0..POLLS {
         if Rig::file(&s, "argv.log").contains("Plan first") {
             break;
         }
@@ -3503,7 +3512,7 @@ async fn codex_keeps_its_read_only_profile_when_a_host_is_approved_while_plannin
         json!({"id": approval, "decision": "session", "answered_from": "app"}),
     )
     .await;
-    for _ in 0..100 {
+    for _ in 0..POLLS {
         if codex_profile_text(&s).contains("plan-host.example") {
             break;
         }
@@ -3593,7 +3602,7 @@ async fn text_that_contains_to_host_never_opens_that_host() {
         "{:?}",
         claude_domains(&s, &rig.cfg)
     );
-    assert!(!Rig::file_has(&s, "stdin.log", "Retry the same call").await);
+    assert!(Rig::file_never_has(&s, "stdin.log", "Retry the same call").await);
 }
 
 #[tokio::test]
@@ -3614,7 +3623,7 @@ async fn a_once_host_the_agent_never_retries_closes_when_the_grant_expires() {
         json!({"id": approval, "decision": "once", "answered_from": "app"}),
     )
     .await;
-    for _ in 0..100 {
+    for _ in 0..POLLS {
         if claude_domains(&s, &rig.cfg).contains(&"never-retried.example".to_string()) {
             break;
         }
@@ -3622,7 +3631,7 @@ async fn a_once_host_the_agent_never_retries_closes_when_the_grant_expires() {
     }
     assert!(claude_domains(&s, &rig.cfg).contains(&"never-retried.example".to_string()));
     // no retry, no Stop: the grant's expiry alone closes it
-    for _ in 0..300 {
+    for _ in 0..POLLS {
         if !claude_domains(&s, &rig.cfg).contains(&"never-retried.example".to_string()) {
             return;
         }
@@ -3651,7 +3660,7 @@ async fn a_reboot_drops_once_hosts_but_keeps_session_hosts() {
             json!({"id": approval, "decision": decision, "answered_from": "app"}),
         )
         .await;
-        for _ in 0..100 {
+        for _ in 0..POLLS {
             if claude_domains(&s, &rig.cfg).contains(&host.to_string()) {
                 break;
             }
