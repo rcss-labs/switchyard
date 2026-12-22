@@ -217,7 +217,7 @@ run_loop() {
     fi
     echo $$ >"$HOME_DIR/lock/pid"
     local left
-    tart list --source local --quiet | grep "^$IMAGE-[0-9]" | while read -r left; do
+    tart list --source local --quiet | { grep "^$IMAGE-[0-9]" || true; } | while read -r left; do
         tart stop --timeout 5 "$left" >/dev/null 2>&1 || true
         tart delete "$left"
     done
