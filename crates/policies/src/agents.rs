@@ -27,6 +27,13 @@ pub struct HookOutput {
 /// Longer than `yard hook check`'s own 5 s deadline, short enough to notice a hang.
 const PRE_TOOL_TIMEOUT_SECONDS: u64 = 30;
 
+/// How long a hook that waits for the owner may run (a directly run agent: the held Claude
+/// `PermissionRequest` hook and the held Codex `PreToolUse` check).
+const HELD_HOOK_TIMEOUT_SECONDS: u64 = 3600;
+/// `yard` answers this long before the CLI would cut the hook off: a Codex hook that is cut off
+/// lets the call go on, so the hook must always get to say "deny" (or, for Claude, nothing) itself.
+const HELD_HOOK_WAIT_SECONDS: u64 = 3540;
+
 /// Paths under the home directory an agent must never read (design 9, credentials on disk).
 pub(crate) const HOME_SECRET_PATHS: &[(&str, bool)] = &[
     (".aws", false),
@@ -105,6 +112,9 @@ pub struct SandboxPaths {
     /// `protected_link_targets`). The lexical `~/.claude` and `~/.codex` are denied by name, but
     /// a sandbox sees the real path, so the targets of owner-made links are denied too.
     pub protected_links: Vec<PathBuf>,
+    /// The agent runs directly in a terminal (no tmux): its state comes from hook events alone
+    /// and approvals are answered by hooks that wait. Off: the events and hooks of before.
+    pub direct_state: bool,
 }
 
 impl SandboxPaths {
@@ -145,7 +155,12 @@ impl SandboxPaths {
             tmux_dirs,
             extra_dirs: Vec::new(),
             protected_links: Vec::new(),
+            direct_state: false,
         }
+    }
+    pub fn with_direct_state(mut self, direct: bool) -> Self {
+        self.direct_state = direct;
+        self
     }
     pub fn with_runtime_dir(mut self, dir: PathBuf) -> Self {
         self.runtime_dir = Some(dir);
@@ -413,6 +428,19 @@ fn hook_entry(yard: &str, session: &str, verb: &str, fail_closed: bool) -> Value
     hook
 }
 
+/// The `PermissionRequest` hook: it waits for the owner's answer in the app. It is not fail
+/// closed (Claude shows its own dialog when it says nothing), and `yard` itself denies when Core
+/// is gone.
+fn permission_hook_entry(yard: &str, session: &str) -> Value {
+    json!({
+        "type": "command",
+        "command": yard,
+        "args": ["hook", "permission", "--agent", "claude", "--session", session,
+                 "--wait-seconds", HELD_HOOK_WAIT_SECONDS.to_string()],
+        "timeout": HELD_HOOK_TIMEOUT_SECONDS,
+    })
+}
+
 /// Real targets of the owner's links in `~/.claude` and `~/.codex`, except one that holds the
 /// workspace (denying it would deny the workspace).
 fn link_targets_to_deny(workspace: &Path, paths: &SandboxPaths) -> Vec<PathBuf> {
@@ -592,6 +620,26 @@ pub fn claude_settings(
     });
     if sandbox {
         settings["sandbox"] = claude_sandbox(workspace_root, profile, paths);
+    }
+    if paths.direct_state {
+        let report = |matcher: bool| {
+            let mut entry = json!({ "hooks": [hook_entry(yard_path, session_id, "event", false)] });
+            if matcher {
+                entry["matcher"] = json!("*");
+            }
+            json!([entry])
+        };
+        let hooks = settings["hooks"]
+            .as_object_mut()
+            .expect("hooks is an object");
+        for name in ["SessionStart", "SessionEnd", "Interrupt", "StopFailure"] {
+            hooks.insert(name.to_string(), report(false));
+        }
+        hooks.insert("PostToolUseFailure".to_string(), report(true));
+        hooks.insert(
+            "PermissionRequest".to_string(),
+            json!([{ "matcher": "*", "hooks": [permission_hook_entry(yard_path, session_id)] }]),
+        );
     }
     settings
 }
@@ -791,20 +839,38 @@ fn codex_config_mode(
     for d in network_domains(profile) {
         toml.push_str(&format!("{} = \"allow\"\n", toml_string(&d)));
     }
-    for (event, verb, matcher) in [
+    let mut events: Vec<(&str, &str, Option<&str>)> = vec![
         ("PreToolUse", "check", Some(".*")),
         ("PostToolUse", "event", Some(".*")),
         ("UserPromptSubmit", "event", None),
         ("Stop", "event", None),
-    ] {
+    ];
+    if paths.direct_state {
+        events.extend([
+            ("SessionStart", "event", None),
+            ("SessionEnd", "event", None),
+            ("Interrupt", "event", None),
+            ("PermissionRequest", "permission", Some(".*")),
+        ]);
+    }
+    for (event, verb, matcher) in events {
+        // a directly run Codex waits inside its policy check and its permission hook
+        let held = paths.direct_state && (verb == "check" || verb == "permission");
         toml.push_str(&format!("\n[[hooks.{event}]]\n"));
         if let Some(m) = matcher {
             toml.push_str(&format!("matcher = {}\n", toml_string(m)));
         }
         toml.push_str(&format!("\n[[hooks.{event}.hooks]]\ntype = \"command\"\n"));
+        let mut line = command(verb);
+        let timeout = if held {
+            line.push_str(&format!(" --wait-seconds {HELD_HOOK_WAIT_SECONDS}"));
+            HELD_HOOK_TIMEOUT_SECONDS
+        } else {
+            PRE_TOOL_TIMEOUT_SECONDS
+        };
         toml.push_str(&format!(
-            "command = {}\ntimeout = {PRE_TOOL_TIMEOUT_SECONDS}\n",
-            toml_string(&command(verb))
+            "command = {}\ntimeout = {timeout}\n",
+            toml_string(&line)
         ));
         if event == "PreToolUse" {
             toml.push_str("statusMessage = \"Checking Switchyard policy\"\n");

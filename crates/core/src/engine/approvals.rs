@@ -74,9 +74,14 @@ impl Engine {
                 session.state,
                 SessionState::WaitingOnMe | SessionState::Running
             );
-        let ws = self.workspace(&session.host)?;
+        let ws = if direct && !restart_flow {
+            None
+        } else {
+            Some(self.workspace(&session.host)?)
+        };
         if answer_on_screen {
-            self.confirm_prompt(&ws, &session, &approval, d.decision)
+            let ws = ws.as_ref().expect("a workspace for an answer on screen");
+            self.confirm_prompt(ws, &session, &approval, d.decision)
                 .await?;
         }
         let shown = self.shown_text(&approval);
@@ -111,9 +116,8 @@ impl Engine {
         }
         if restart_flow {
             // The restart and the retry nudge take a while; the owner's answer does not wait.
-            if let Some(engine) = self.me.upgrade() {
-                let (ws, session, approval, d) =
-                    (ws.clone(), session.clone(), approval.clone(), d.clone());
+            if let (Some(engine), Some(ws)) = (self.me.upgrade(), ws.clone()) {
+                let (session, approval, d) = (session.clone(), approval.clone(), d.clone());
                 tokio::spawn(async move {
                     engine
                         .after_codex_decision(&ws, &session, &approval, &d)
@@ -123,6 +127,7 @@ impl Engine {
         }
         if answer_on_screen {
             // The check above passed moments ago; this re-checks and sends in one step.
+            let ws = ws.as_ref().expect("a workspace for an answer on screen");
             let outcome = ws
                 .tmux_answer(&session.tmux_target, d.decision, Some(&shown))
                 .await
@@ -132,7 +137,7 @@ impl Engine {
             {
                 if !note.trim().is_empty() {
                     tokio::time::sleep(Duration::from_millis(700)).await;
-                    let _ = self.type_into_agent(&ws, &session, note).await;
+                    let _ = self.type_into_agent(ws, &session, note).await;
                 }
             }
         }

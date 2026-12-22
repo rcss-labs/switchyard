@@ -8,7 +8,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use switchyard_proto::{
     error_code, Capability, CreateSession, CredentialBinding, DecideApproval, FinishSteps,
-    HookCheck, HookEvent, InstallUpdate, PolicyProfile, RepoConfig, RpcError, RuleMode, Settings,
+    HookCheck, HookEvent, HookPermission, InstallUpdate, PolicyProfile, RepoConfig, RpcError,
+    RuleMode, Settings,
 };
 use switchyard_proto::{AdoptRun, ClaimRun, RegisterTerminal, RunExited, RunStarted, StopAll};
 
@@ -292,6 +293,7 @@ calls! {
         RunsAdopt(AdoptRun) = "runs.adopt",
         RunsStopAll(StopAll) = "runs.stop_all",
         TerminalsRegister(RegisterTerminal) = "terminals.register",
+        HookPermission(HookPermission) = "hook.permission",
         CredsAws(CredsAwsParams) = "creds.aws",
         CredsGit(CredsGitParams) = "creds.git",
         InboxList(InboxListParams) = "inbox.list",
@@ -390,6 +392,7 @@ impl Call {
             Call::HookCheck(h) => Some(&h.session_id),
             Call::HookEvent(h) => Some(&h.session_id),
             Call::RunsExited(r) => Some(&r.session_id),
+            Call::HookPermission(h) => Some(&h.session_id),
             Call::CredsAws(c) => Some(&c.session_id),
             Call::CredsGit(c) => Some(&c.session_id),
             _ => None,
@@ -440,6 +443,9 @@ impl Call {
             }
             Call::HookEvent(h) if !id_ok(&h.session_id) || h.event.is_empty() => {
                 bad("session_id and event are required")
+            }
+            Call::HookPermission(h) if !id_ok(&h.session_id) || h.tool_name.is_empty() => {
+                bad("session_id and tool_name are required")
             }
             Call::CredsAws(c) if !id_ok(&c.session_id) || c.binding.is_empty() => {
                 bad("session_id and binding are required")
@@ -589,6 +595,10 @@ mod tests {
                 json!({"session_id": "s", "tool_name": "Bash", "tool_input": {}}),
             ),
             ("hook.event", json!({"session_id": "s", "event": "Stop"})),
+            (
+                "hook.permission",
+                json!({"session_id": "s", "tool_name": "Bash", "tool_input": {}}),
+            ),
             ("creds.aws", json!({"session_id": "s", "binding": "b"})),
             (
                 "creds.git",
@@ -660,6 +670,7 @@ mod tests {
             APPROVALS_DECIDE,
             HOOK_CHECK,
             HOOK_EVENT,
+            HOOK_PERMISSION,
             CREDS_AWS,
             CREDS_GIT,
             INBOX_LIST,
