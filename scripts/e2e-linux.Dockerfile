@@ -1,4 +1,5 @@
-# Runs scripts/e2e.sh on Linux with the real tools: git, tmux and python3.
+# Runs scripts/e2e.sh on Linux with the real tools: git and python3. tmux is only
+# for the tests of the update from versions that ran agents in it.
 FROM rust:1.94-bookworm
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tmux git python3 \
