@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Builds and tests the Mac app, with Xcode or only the command line tools.
+set -euo pipefail
+
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+    echo "Usage: apps/macos/scripts/test.sh    Builds the Mac app and runs its tests"
+    exit 0
+fi
+if (($# > 0)); then
+    echo "test.sh takes no arguments (see --help)" >&2
+    exit 2
+fi
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+# Swift finds the Testing module of Xcode by itself, but not the one of the command line tools.
+options=()
+developer="$(xcode-select -p)"
+if [[ $developer == */CommandLineTools ]]; then
+    library="$developer/Library/Developer"
+    options=(
+        -Xswiftc -F -Xswiftc "$library/Frameworks"
+        -Xlinker -F -Xlinker "$library/Frameworks"
+        -Xlinker -rpath -Xlinker "$library/Frameworks"
+        -Xlinker -rpath -Xlinker "$library/usr/lib"
+    )
+fi
+
+# ${options[@]+...}: the bash of macOS takes an empty list for an unset variable.
+swift build --build-tests ${options[@]+"${options[@]}"}
+swift test --skip-build ${options[@]+"${options[@]}"}

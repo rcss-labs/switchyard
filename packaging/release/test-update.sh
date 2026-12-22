@@ -11,8 +11,11 @@ if [[ ${1:-} == --help || $# -ne 0 ]]; then
     [[ ${1:-} == --help ]] && exit 0
     exit 2
 fi
-if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
-    echo "test-update.sh: installs system packages, so it runs only on a GitHub-hosted machine" >&2
+# The virtual machine of scripts/mac-runner.sh, which is deleted after the job. The mark alone is not
+# enough: a real Mac never says that it runs in a virtual machine.
+own_vm() { [[ -e /etc/switchyard-throwaway-vm && $(sysctl -n kern.hv_vmm_present 2>/dev/null) == 1 ]]; }
+if [[ ${GITHUB_ACTIONS:-} != true ]] || { [[ ${RUNNER_ENVIRONMENT:-} != github-hosted ]] && ! own_vm; }; then
+    echo "test-update.sh: installs system packages, so it runs only on a machine that is thrown away" >&2
     exit 1
 fi
 
@@ -73,19 +76,29 @@ build "$new" "$release"
 for name in "Switchyard-$new.pkg" switchyard-{gnome,kde}_"$new"_{amd64,arm64}.deb; do
     [[ -f $release/$name ]] || echo placeholder >"$release/$name"
 done
-packaging/release/make-manifest.sh --version "$new" --dir "$release" --key "$work/key.pem"
+mac_arch=arm64
+if $mac && [[ $(uname -m) == x86_64 ]]; then mac_arch=amd64; fi
+packaging/release/make-manifest.sh --version "$new" --dir "$release" --key "$work/key.pem" --mac-arch "$mac_arch"
 cp "$release"/update.json* "$site/latest/download/"
 python3 -m http.server 8765 --bind 127.0.0.1 --directory "$site" >"$work/http.log" 2>&1 &
 server=$!
 finish() {
     local code=$?
     kill "$server" || true
+    if [[ $code -ne 0 ]]; then
+        echo "requests to the local release page:"
+        cat "$work/http.log"
+    fi
     if [[ $code -ne 0 && $mac == false ]]; then
         systemctl --user show switchyard-core.service -p ActiveState,SubState,Result,ExecMainStatus,NRestarts || true
         journalctl --user -u switchyard-core.service --no-pager --lines 20 --output cat || true
     fi
 }
 trap finish EXIT
+# Python first looks up the name of the address, which can take many seconds on a Mac.
+curl --fail --silent --show-error --output /dev/null --retry 60 --retry-delay 1 --retry-connrefused \
+    http://127.0.0.1:8765/latest/download/update.json
+echo "the local release page answers after $SECONDS s"
 
 if $mac; then
     sudo installer -pkg "$work/old/Switchyard-$old.pkg" -target /
