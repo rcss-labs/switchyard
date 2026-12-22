@@ -978,3 +978,45 @@ async fn a_lost_host_is_removed_with_its_agents_only_while_it_is_not_connected()
     assert_eq!(rig.ok("sessions.list", Value::Null).await, json!([]));
     assert_eq!(rig.ok("hosts.list", Value::Null).await, json!([]));
 }
+
+/// The folder moves on the agent's computer, never over one that is there, and the agent goes on in it.
+#[tokio::test]
+async fn a_scratch_agent_on_a_host_becomes_a_project_there() {
+    let (mut rig, host) = remote().await;
+    let s = rig
+        .scratch(json!({"host": "box", "name": "Idea One", "first_prompt": "x"}))
+        .await;
+    let id = id_of(&s);
+    let old = std::path::PathBuf::from(s["path"].as_str().unwrap());
+    rig.make_it(&id, "idle").await;
+    assert!(
+        host.home
+            .join(old.strip_prefix("/").unwrap_or(&old))
+            .exists()
+            || old.exists()
+    );
+    std::fs::write(old.join("code.txt"), "x").unwrap();
+    // Another folder of that name is already there.
+    std::fs::create_dir_all(host.home.join("projects/idea-one")).unwrap();
+    let ask = json!({"id": id, "destination": "~/projects"});
+    let r = rig.client.call(2, "sessions.graduate", ask.clone()).await;
+    assert!(r.get("error").is_some(), "{r}");
+    assert!(old.join("code.txt").exists());
+    std::fs::remove_dir_all(host.home.join("projects/idea-one")).unwrap();
+
+    let moved = rig.ok("sessions.graduate", ask).await;
+    let shown = moved["graduated_to"].as_str().unwrap();
+    assert!(shown.ends_with("projects/idea-one"), "{moved}");
+    assert!(
+        !shown.starts_with(rig.cfg.home.to_str().unwrap()),
+        "{moved}"
+    );
+    assert!(host.home.join("projects/idea-one/code.txt").exists());
+    assert!(!old.exists());
+    assert_eq!(moved["workspace_kind"], "folder", "{moved}");
+    let again = rig
+        .client
+        .call(3, "sessions.graduate", json!({"id": id}))
+        .await;
+    assert_eq!(again["error"]["code"], error_code::CONFLICT, "{again}");
+}
