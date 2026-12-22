@@ -116,9 +116,6 @@ pub struct SandboxPaths {
     /// `protected_link_targets`). The lexical `~/.claude` and `~/.codex` are denied by name, but
     /// a sandbox sees the real path, so the targets of owner-made links are denied too.
     pub protected_links: Vec<PathBuf>,
-    /// The agent runs directly in a terminal (no tmux): its state comes from hook events alone
-    /// and approvals are answered by hooks that wait. Off: the events and hooks of before.
-    pub direct_state: bool,
     /// Where a Runner on the agent's computer keeps its sockets. Whoever reaches them can take
     /// another agent's launch, with its secrets.
     pub runner_dirs: Vec<PathBuf>,
@@ -261,16 +258,11 @@ impl SandboxPaths {
             tmux_dirs,
             extra_dirs: Vec::new(),
             protected_links: Vec::new(),
-            direct_state: true,
             runner_dirs: runner_dirs(),
             opened_folders: Vec::new(),
             own_places: Vec::new(),
             home: crate::paths::home_dir(),
         }
-    }
-    pub fn with_direct_state(mut self, direct: bool) -> Self {
-        self.direct_state = direct;
-        self
     }
     pub fn with_runner_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.runner_dirs = dirs;
@@ -414,7 +406,7 @@ fn session_secrets(paths: &SandboxPaths) -> Vec<String> {
             out.push(text(&dir.join(name)));
         }
     }
-    // another agent's tmux server would let a script answer its own approval prompt
+    // the owner's tmux server would let a script answer its own approval prompt
     for dir in &paths.tmux_dirs {
         out.push(text(dir));
     }
@@ -778,26 +770,24 @@ pub fn claude_settings(
     if sandbox {
         settings["sandbox"] = claude_sandbox(workspace_root, profile, paths);
     }
-    if paths.direct_state {
-        let report = |matcher: bool| {
-            let mut entry = json!({ "hooks": [hook_entry(yard_path, session_id, "event", false)] });
-            if matcher {
-                entry["matcher"] = json!("*");
-            }
-            json!([entry])
-        };
-        let hooks = settings["hooks"]
-            .as_object_mut()
-            .expect("hooks is an object");
-        for name in ["SessionStart", "SessionEnd", "Interrupt", "StopFailure"] {
-            hooks.insert(name.to_string(), report(false));
+    let report = |matcher: bool| {
+        let mut entry = json!({ "hooks": [hook_entry(yard_path, session_id, "event", false)] });
+        if matcher {
+            entry["matcher"] = json!("*");
         }
-        hooks.insert("PostToolUseFailure".to_string(), report(true));
-        hooks.insert(
-            "PermissionRequest".to_string(),
-            json!([{ "matcher": "*", "hooks": [permission_hook_entry(yard_path, session_id)] }]),
-        );
+        json!([entry])
+    };
+    let hooks = settings["hooks"]
+        .as_object_mut()
+        .expect("hooks is an object");
+    for name in ["SessionStart", "SessionEnd", "Interrupt", "StopFailure"] {
+        hooks.insert(name.to_string(), report(false));
     }
+    hooks.insert("PostToolUseFailure".to_string(), report(true));
+    hooks.insert(
+        "PermissionRequest".to_string(),
+        json!([{ "matcher": "*", "hooks": [permission_hook_entry(yard_path, session_id)] }]),
+    );
     settings
 }
 
@@ -1025,23 +1015,19 @@ fn codex_config_mode(
     for d in network_domains(profile) {
         toml.push_str(&format!("{} = \"allow\"\n", toml_string(&d)));
     }
-    let mut events: Vec<(&str, &str, Option<&str>)> = vec![
+    let events: [(&str, &str, Option<&str>); 8] = [
         ("PreToolUse", "check", Some(".*")),
         ("PostToolUse", "event", Some(".*")),
         ("UserPromptSubmit", "event", None),
         ("Stop", "event", None),
+        ("SessionStart", "event", None),
+        ("SessionEnd", "event", None),
+        ("Interrupt", "event", None),
+        ("PermissionRequest", "permission", Some(".*")),
     ];
-    if paths.direct_state {
-        events.extend([
-            ("SessionStart", "event", None),
-            ("SessionEnd", "event", None),
-            ("Interrupt", "event", None),
-            ("PermissionRequest", "permission", Some(".*")),
-        ]);
-    }
     for (event, verb, matcher) in events {
-        // a directly run Codex waits inside its policy check and its permission hook
-        let held = paths.direct_state && (verb == "check" || verb == "permission");
+        // Codex waits for the owner inside its policy check and its permission hook
+        let held = verb == "check" || verb == "permission";
         toml.push_str(&format!("\n[[hooks.{event}]]\n"));
         if let Some(m) = matcher {
             toml.push_str(&format!("matcher = {}\n", toml_string(m)));

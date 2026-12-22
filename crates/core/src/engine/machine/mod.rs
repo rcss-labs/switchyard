@@ -72,7 +72,7 @@ pub(super) async fn machine_loop(engine: Arc<Engine>) {
         return;
     };
     let probe = Arc::new(Mutex::new(probe::system_probe()));
-    // the processes are read every step, the whole computer and tmux every point
+    // the processes are read every step, the whole computer every point
     let mut ticker =
         tokio::time::interval((interval / sampler::STEPS_PER_POINT).max(Duration::from_millis(1)));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
