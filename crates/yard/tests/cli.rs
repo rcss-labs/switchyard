@@ -420,10 +420,12 @@ fn attach_execs_the_argv_from_core() {
     let core = fake_core(|_| Reply::Result(json!({"argv": ["/bin/echo", "attached", "a b"]})));
     let out = yard(&core.socket, &["attach", "sy-1"], "", &[]);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "attached a b\n");
+    let requests = core.requests.lock().unwrap();
     assert_eq!(
-        core.requests.lock().unwrap()[0]["params"],
-        json!({"id": "sy-1"})
+        requests[0]["method"], "system.ping",
+        "asks what Core offers first"
     );
+    assert_eq!(requests[1]["params"], json!({"id": "sy-1"}));
 }
 
 #[test]
