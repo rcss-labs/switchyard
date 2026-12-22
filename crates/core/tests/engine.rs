@@ -4235,6 +4235,33 @@ async fn when_it_cannot_be_told_whether_the_agent_runs_the_session_is_kept() {
 }
 
 #[tokio::test]
+async fn removing_waits_for_a_session_that_is_busy_for_a_moment() {
+    let mut rig = rig_built(Duration::from_secs(60), true).await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    rig.ok(1, "sessions.discard", json!({"id": id})).await;
+    // The first request holds the session while tmux answers slowly; the second one meets it.
+    let wrapper = rig.root.join("tmux-wrapper.sh");
+    let fast = std::fs::read_to_string(&wrapper).unwrap();
+    std::fs::write(&wrapper, fast.replacen('\n', "\nsleep 0.5\n", 1)).unwrap();
+    let mut other = Client::connect(&rig.cfg.socket_path).await;
+    let params = json!({"ids": [id]});
+    let (first, second) = tokio::join!(
+        rig.client.call(2, "sessions.remove", params.clone()),
+        other.call(3, "sessions.remove", params)
+    );
+
+    let removed = [&first, &second]
+        .iter()
+        .filter(|r| r["result"]["removed"] == json!([id]))
+        .count();
+    assert_eq!(removed, 1, "{first} {second}");
+    let text = format!("{first}{second}");
+    assert!(!text.contains("busy"), "{text}");
+    assert!(text.contains("may already be removed"), "{text}");
+}
+
+#[tokio::test]
 async fn removing_never_touches_the_worktree_the_branch_or_the_repository() {
     let mut rig = rig().await;
     let repo = repo_with(&rig.root, &[("notes.txt", "x")]);

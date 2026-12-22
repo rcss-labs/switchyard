@@ -13,6 +13,9 @@ const REMOTE_PRIVATE_FILES: &[&str] = &[
     "net-hosts.json",
 ];
 
+/// How long removing waits for a session that something else is working on.
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl Engine {
     pub(crate) async fn sessions_remove(&self, ids: Vec<String>) -> ApiResult {
         let mut result = RemoveSessionsResult::default();
@@ -42,10 +45,18 @@ impl Engine {
                 .ok_or_else(|| "there is no such agent (it may already be removed)".to_string())
         };
         not_over(read()?.state)?;
-        // From here the monitor leaves the session alone, and the state is read again.
-        let _busy = self
-            .mark_busy(id)
-            .map_err(|_| "it is busy right now; try again in a moment".to_string())?;
+        // From here the monitor leaves the session alone, and the state is read again. Ending an
+        // agent keeps it busy for a moment, and that is when the owner clears the list.
+        let started = std::time::Instant::now();
+        let _busy = loop {
+            match self.mark_busy(id) {
+                Ok(busy) => break busy,
+                Err(_) if started.elapsed() < BUSY_WAIT => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await
+                }
+                Err(_) => return Err("it is busy right now; try again in a moment".to_string()),
+            }
+        };
         let session = read()?;
         not_over(session.state)?;
         let ws = self.workspace(&session.host).map_err(|e| e.message)?;
