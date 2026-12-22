@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use switchyard_proto::*;
 
+mod history;
 mod schema;
 
 #[derive(Debug, thiserror::Error)]
@@ -126,9 +127,11 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         schema::migrate(&mut conn)?;
-        Ok(Self {
+        let store = Self {
             conn: Mutex::new(conn),
-        })
+        };
+        store.adopt_existing_sessions(Utc::now())?;
+        Ok(store)
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
@@ -304,7 +307,17 @@ impl Store {
     }
 
     pub fn upsert_session(&self, session: &Session) -> Result<()> {
-        self.conn().execute(
+        self.upsert_session_at(session, Utc::now())
+    }
+
+    /// Like [`upsert_session`](Self::upsert_session), with the time a change of state is
+    /// recorded at. Every write of a session goes through here, so every state change is seen.
+    pub fn upsert_session_at(&self, session: &Session, at: DateTime<Utc>) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        history::record_state(&tx, session, at)?;
+        history::remember_session(&tx, session)?;
+        tx.execute(
             "INSERT INTO sessions (id, state, agent, source_item_id, created_at, data)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET state = excluded.state, agent = excluded.agent,
@@ -319,11 +332,21 @@ impl Store {
                 to_json(session)?
             ],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
+    /// Deletes the session. Its usage, its state changes and the little the history keeps of it
+    /// (name, agent, repository name, dates) stay.
     pub fn delete_session(&self, id: &str) -> Result<()> {
-        delete_doc(&self.conn(), "sessions", "id", id)
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(session) = get_doc::<Session>(&tx, "sessions", "id", id)? {
+            history::remember_session(&tx, &session)?;
+        }
+        delete_doc(&tx, "sessions", "id", id)?;
+        tx.commit()?;
+        Ok(())
     }
 
     // ---- Policy profiles (keyed by name) ----
@@ -588,6 +611,93 @@ impl Store {
             ],
         )?;
         Ok(())
+    }
+
+    /// Records the latest cumulative usage of a session for a day, in total and by model, in one
+    /// step. The model rows of that (session, day) are replaced: a model that is no longer in
+    /// `models` disappears, and a day recorded without models now has only model rows.
+    pub fn set_usage_day(
+        &self,
+        session_id: &str,
+        day: NaiveDate,
+        total: &TokenUsage,
+        models: &std::collections::BTreeMap<String, TokenUsage>,
+    ) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM usage_models WHERE session_id = ?1 AND day = ?2",
+            params![session_id, day.to_string()],
+        )?;
+        for (model, usage) in models {
+            tx.execute(
+                "INSERT INTO usage_models (session_id, day, model, input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens, estimated_cost_usd, unpriced_models)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    session_id,
+                    day.to_string(),
+                    model,
+                    to_i64(usage.input_tokens),
+                    to_i64(usage.output_tokens),
+                    to_i64(usage.cache_read_tokens),
+                    to_i64(usage.cache_write_tokens),
+                    usage.estimated_cost_usd,
+                    serde_json::to_string(&usage.unpriced_models)?
+                ],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO usage (session_id, day, input_tokens, output_tokens,
+                                cache_read_tokens, cache_write_tokens, estimated_cost_usd,
+                                unpriced_models)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(session_id, day) DO UPDATE SET
+               input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
+               cache_read_tokens = excluded.cache_read_tokens,
+               cache_write_tokens = excluded.cache_write_tokens,
+               estimated_cost_usd = excluded.estimated_cost_usd,
+               unpriced_models = excluded.unpriced_models",
+            params![
+                session_id,
+                day.to_string(),
+                to_i64(total.input_tokens),
+                to_i64(total.output_tokens),
+                to_i64(total.cache_read_tokens),
+                to_i64(total.cache_write_tokens),
+                total.estimated_cost_usd,
+                serde_json::to_string(&total.unpriced_models)?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// What is recorded for one session and day, or None.
+    pub fn usage_for_session_day(
+        &self,
+        session_id: &str,
+        day: NaiveDate,
+    ) -> Result<Option<TokenUsage>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                        estimated_cost_usd, unpriced_models
+                 FROM usage WHERE session_id = ?1 AND day = ?2",
+                params![session_id, day.to_string()],
+                |r| {
+                    Ok(TokenUsage {
+                        input_tokens: r.get::<_, i64>(0)? as u64,
+                        output_tokens: r.get::<_, i64>(1)? as u64,
+                        cache_read_tokens: r.get::<_, i64>(2)? as u64,
+                        cache_write_tokens: r.get::<_, i64>(3)? as u64,
+                        estimated_cost_usd: r.get(4)?,
+                        unpriced_models: parse_models(&r.get::<_, String>(5)?),
+                    })
+                },
+            )
+            .optional()?)
     }
 
     /// Sum over all sessions for one day (zeros when there is none).

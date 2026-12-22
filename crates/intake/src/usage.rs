@@ -24,7 +24,7 @@
 use crate::error::IntakeError;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use switchyard_proto::model::TokenUsage;
 
@@ -42,6 +42,9 @@ pub struct UsageReport {
     pub usage: TokenUsage,
     /// Sorted, deduplicated. `<unknown>` means the log named no model.
     pub unpriced_models: Vec<String>,
+    /// The same figures by model; `usage` is exactly their sum. `<unknown>` is the key for
+    /// requests whose log named no model. Each entry lists its own unpriced labels.
+    pub models: BTreeMap<String, TokenUsage>,
 }
 
 impl UsageReport {
@@ -54,8 +57,22 @@ impl UsageReport {
             .cloned()
             .collect();
         self.unpriced_models = set.into_iter().collect();
+        for (model, usage) in &other.models {
+            let mine = self.models.entry(model.clone()).or_default();
+            add_usage(mine, usage);
+            let names: BTreeSet<String> = mine
+                .unpriced_models
+                .iter()
+                .chain(&usage.unpriced_models)
+                .cloned()
+                .collect();
+            mine.unpriced_models = names.into_iter().collect();
+        }
     }
 }
+
+/// The model name used for requests whose log named none.
+pub const UNKNOWN_MODEL: &str = "<unknown>";
 
 /// USD per million tokens.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -345,26 +362,39 @@ impl Turn {
 }
 
 fn total_turns(turns: impl IntoIterator<Item = Turn>, prices: &PriceTable) -> UsageReport {
-    let mut report = UsageReport::default();
-    let mut unpriced = BTreeSet::new();
+    let mut models: BTreeMap<String, TokenUsage> = BTreeMap::new();
+    let mut unpriced: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for turn in turns {
         if turn.is_empty() {
             continue;
         }
-        turn.add_to(&mut report.usage);
+        let key = turn
+            .model
+            .clone()
+            .unwrap_or_else(|| UNKNOWN_MODEL.to_string());
+        turn.add_to(models.entry(key.clone()).or_default());
         match turn.cost(prices) {
-            Some(cost) => report.usage.estimated_cost_usd += cost,
+            Some(cost) => models.entry(key).or_default().estimated_cost_usd += cost,
             None => {
                 let name = match (&turn.model, turn.fast) {
                     (Some(model), true) => format!("{model} (fast mode)"),
                     (Some(model), false) => model.clone(),
-                    (None, _) => "<unknown>".to_string(),
+                    (None, _) => UNKNOWN_MODEL.to_string(),
                 };
-                unpriced.insert(name);
+                unpriced.entry(key).or_default().insert(name);
             }
         }
     }
-    report.unpriced_models = unpriced.into_iter().collect();
+    let mut report = UsageReport::default();
+    let mut all_unpriced = BTreeSet::new();
+    for (model, usage) in &mut models {
+        let names = unpriced.remove(model).unwrap_or_default();
+        usage.unpriced_models = names.iter().cloned().collect();
+        all_unpriced.extend(names);
+        add_usage(&mut report.usage, usage);
+    }
+    report.unpriced_models = all_unpriced.into_iter().collect();
+    report.models = models;
     report
 }
 
@@ -383,6 +413,20 @@ fn in_day(line: &Value, day: Option<NaiveDate>) -> bool {
         None => true,
         Some(day) => timestamp(line).is_some_and(|t| t.date_naive() == day),
     }
+}
+
+/// The UTC days on which a transcript or rollout has dated lines that carry usage.
+/// A cheap scan, used to find which days to read again (see `parse_claude_transcript`).
+pub fn usage_days(text: &str) -> BTreeSet<NaiveDate> {
+    text.lines()
+        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
+        .filter(|line| {
+            (line["type"].as_str() == Some("assistant") && line["message"]["usage"].is_object())
+                || (line["type"].as_str() == Some("event_msg")
+                    && line["payload"]["type"].as_str() == Some("token_count"))
+        })
+        .filter_map(|line| timestamp(&line).map(|t| t.date_naive()))
+        .collect()
 }
 
 pub fn add_usage(total: &mut TokenUsage, other: &TokenUsage) {
@@ -798,6 +842,103 @@ mod tests {
         let report = parse_codex_session(&text, None, &PriceTable::builtin());
         assert_eq!(report.usage.estimated_cost_usd, 0.0);
         assert_eq!(report.unpriced_models, ["<unknown>"]);
+    }
+
+    fn assert_models_sum_to_total(report: &UsageReport) {
+        let mut sum = TokenUsage::default();
+        for usage in report.models.values() {
+            add_usage(&mut sum, usage);
+        }
+        assert_eq!(sum.input_tokens, report.usage.input_tokens);
+        assert_eq!(sum.output_tokens, report.usage.output_tokens);
+        assert_eq!(sum.cache_read_tokens, report.usage.cache_read_tokens);
+        assert_eq!(sum.cache_write_tokens, report.usage.cache_write_tokens);
+        close(sum.estimated_cost_usd, report.usage.estimated_cost_usd);
+        let names: BTreeSet<String> = report
+            .models
+            .values()
+            .flat_map(|u| u.unpriced_models.clone())
+            .collect();
+        assert_eq!(
+            names.into_iter().collect::<Vec<_>>(),
+            report.unpriced_models
+        );
+    }
+
+    #[test]
+    fn claude_usage_by_model_sums_to_the_total_after_dedup_and_pricing() {
+        let fast = json!({"input_tokens": 10, "output_tokens": 1, "speed": "fast"});
+        let text = [
+            assistant("m1", "claude-sonnet-4-5", "2026-03-04T10:00:00Z", 100, 5),
+            assistant("m1", "claude-sonnet-4-5", "2026-03-04T10:00:01Z", 100, 50),
+            assistant("m2", "claude-opus-5-5", "2026-03-04T10:00:02Z", 10, 20),
+            assistant("m3", "claude-mystery-9", "2026-03-04T10:00:03Z", 7, 7),
+            assistant_with("m4", "claude-sonnet-5-5", "2026-03-04T10:00:04Z", fast),
+        ]
+        .join("\n");
+        let report = parse_claude_transcript(&text, None, &PriceTable::builtin());
+        assert_models_sum_to_total(&report);
+        let names: Vec<&str> = report.models.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            [
+                "claude-mystery-9",
+                "claude-opus-5-5",
+                "claude-sonnet-4-5",
+                "claude-sonnet-5-5"
+            ]
+        );
+        // streaming duplicates counted once, within the model
+        assert_eq!(report.models["claude-sonnet-4-5"].output_tokens, 50);
+        assert_eq!(
+            report.models["claude-sonnet-5-5"].unpriced_models,
+            ["claude-sonnet-5-5 (fast mode)"]
+        );
+        assert!(report.models["claude-opus-5-5"].unpriced_models.is_empty());
+    }
+
+    #[test]
+    fn codex_usage_by_model_sums_to_the_total_when_the_model_switches() {
+        let text = [
+            turn_context("gpt-5.1"),
+            codex_event("2026-03-04T10:00:00Z", 1000, 0, 100),
+            turn_context("gpt-5.4-mini"),
+            codex_event("2026-03-04T10:05:00Z", 3000, 500, 300),
+            turn_context("some-future-model"),
+            codex_event("2026-03-04T10:06:00Z", 3500, 500, 320),
+        ]
+        .join("\n");
+        let report = parse_codex_session(&text, None, &PriceTable::builtin());
+        assert_models_sum_to_total(&report);
+        assert_eq!(report.models.len(), 3);
+        assert_eq!(report.models["gpt-5.1"].input_tokens, 1000);
+        assert_eq!(report.models["gpt-5.4-mini"].cache_read_tokens, 500);
+        assert_eq!(report.models["some-future-model"].estimated_cost_usd, 0.0);
+        // a model change inside a day does not change what the day filter keeps
+        let day = NaiveDate::from_ymd_opt(2026, 3, 4);
+        let filtered = parse_codex_session(&text, day, &PriceTable::builtin());
+        assert_eq!(filtered.models, report.models);
+    }
+
+    #[test]
+    fn requests_without_a_model_are_filed_under_unknown() {
+        let text = codex_event("2026-03-04T10:00:00Z", 1500, 0, 160);
+        let report = parse_codex_session(&text, None, &PriceTable::builtin());
+        assert_eq!(report.models.keys().collect::<Vec<_>>(), ["<unknown>"]);
+        assert_models_sum_to_total(&report);
+    }
+
+    #[test]
+    fn usage_days_lists_the_days_with_usage_lines() {
+        let text = [
+            assistant("m1", "claude-sonnet-4-5", "2026-03-03T23:59:00Z", 1, 1),
+            assistant("m2", "claude-sonnet-4-5", "2026-03-05T00:01:00Z", 1, 1),
+            json!({"type": "user", "timestamp": "2026-03-09T00:00:00Z"}).to_string(),
+            codex_event("2026-03-06T10:00:00Z", 1, 0, 1),
+        ]
+        .join("\n");
+        let days: Vec<String> = usage_days(&text).iter().map(|d| d.to_string()).collect();
+        assert_eq!(days, ["2026-03-03", "2026-03-05", "2026-03-06"]);
     }
 
     #[test]

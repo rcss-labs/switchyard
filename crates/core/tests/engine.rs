@@ -1131,6 +1131,151 @@ async fn usage_summary_reports_unpriced_models_per_session() {
     assert_eq!(mine["usage"]["output_tokens"], 3);
 }
 
+fn claude_line(model: &str, when: chrono::DateTime<chrono::Utc>, id: &str, input: u64) -> Value {
+    json!({"type": "assistant", "timestamp": when.to_rfc3339(), "requestId": format!("r-{id}"),
+        "message": {"id": id, "model": model, "usage": {"input_tokens": input, "output_tokens": 1}}})
+}
+
+fn write_transcript(rig: &Rig, session: &str, lines: &[Value]) {
+    let dir = rig.cfg.home.join(".claude/projects/proj");
+    std::fs::create_dir_all(&dir).unwrap();
+    let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+    std::fs::write(dir.join(format!("{session}.jsonl")), text.join("\n") + "\n").unwrap();
+}
+
+#[tokio::test]
+async fn usage_history_reports_models_that_add_up_to_the_summary_and_the_session_times() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap();
+    let now = chrono::Utc::now();
+    write_transcript(
+        &rig,
+        id,
+        &[
+            claude_line("claude-opus-5-5", now, "m1", 100),
+            claude_line("claude-sonnet-5-5", now, "m2", 40),
+            claude_line("mystery-model-9", now, "m3", 2),
+        ],
+    );
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine.ingest_usage();
+    engine.ingest_usage();
+    let history = rig.ok(10, "usage.history", json!({"days": 7})).await;
+    let today = now.date_naive().to_string();
+    assert_eq!(history["to"], today.as_str());
+    let entries = history["entries"].as_array().unwrap();
+    let models: Vec<&str> = entries
+        .iter()
+        .map(|e| e["model"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        models,
+        ["claude-opus-5-5", "claude-sonnet-5-5", "mystery-model-9"]
+    );
+    assert!(entries
+        .iter()
+        .all(|e| e["day"] == today.as_str() && e["session_id"] == id));
+    let summed: u64 = entries
+        .iter()
+        .map(|e| e["usage"]["input_tokens"].as_u64().unwrap())
+        .sum();
+    let summary = rig.ok(11, "usage.summary", Value::Null).await;
+    assert_eq!(summed, summary["total"]["input_tokens"].as_u64().unwrap());
+    assert_eq!(
+        entries[2]["usage"]["unpriced_models"],
+        json!(["mystery-model-9"])
+    );
+    // The session is listed with what Core knows of it.
+    let mine = &history["sessions"][0];
+    assert_eq!(
+        (mine["id"].as_str(), mine["agent"].as_str()),
+        (Some(id), Some("claude"))
+    );
+    assert_eq!(mine["repo"], Value::Null);
+    assert!(
+        mine["worked_seconds"].is_u64() && mine["waited_seconds"].is_u64(),
+        "{mine}"
+    );
+    assert!(history["times_since"].is_string());
+}
+
+#[tokio::test]
+async fn usage_history_accepts_one_to_366_days_only() {
+    let mut rig = rig().await;
+    for days in [0, 367] {
+        assert_eq!(
+            rig.err(20, "usage.history", json!({"days": days})).await,
+            -32602
+        );
+    }
+    for days in [1, 366] {
+        let h = rig.ok(21, "usage.history", json!({"days": days})).await;
+        let from =
+            chrono::NaiveDate::parse_from_str(h["from"].as_str().unwrap(), "%Y-%m-%d").unwrap();
+        let to = chrono::NaiveDate::parse_from_str(h["to"].as_str().unwrap(), "%Y-%m-%d").unwrap();
+        assert_eq!((to - from).num_days(), days - 1);
+    }
+}
+
+#[tokio::test]
+async fn older_days_of_a_transcript_are_read_once_and_never_lower_what_was_recorded() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let now = chrono::Utc::now();
+    let old = now - chrono::Duration::days(5);
+    let older = now - chrono::Duration::days(6);
+    let store = Arc::new(Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap());
+    // Day -6 was recorded earlier, with more than the transcript still holds.
+    store
+        .set_usage_total(
+            &id,
+            older.date_naive(),
+            &switchyard_proto::TokenUsage {
+                input_tokens: 500,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    write_transcript(
+        &rig,
+        &id,
+        &[
+            claude_line("claude-opus-5-5", old, "m1", 70),
+            claude_line("claude-opus-5-5", older, "m2", 5),
+        ],
+    );
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine.ingest_usage();
+    let h = rig.ok(30, "usage.history", json!({"days": 10})).await;
+    let on = |day: chrono::DateTime<chrono::Utc>| -> Vec<Value> {
+        h["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["day"] == day.date_naive().to_string().as_str())
+            .cloned()
+            .collect()
+    };
+    assert_eq!(on(old)[0]["usage"]["input_tokens"], 70);
+    assert_eq!(on(old)[0]["model"], "claude-opus-5-5");
+    // The older recording stays, as one entry without a model.
+    assert_eq!(on(older)[0]["usage"]["input_tokens"], 500);
+    assert_eq!(on(older)[0]["model"], Value::Null);
+    // Not read again: a later change to that old day is left alone.
+    write_transcript(&rig, &id, &[claude_line("claude-opus-5-5", old, "m1", 99)]);
+    engine.ingest_usage();
+    assert_eq!(
+        store
+            .usage_for_session_day(&id, old.date_naive())
+            .unwrap()
+            .unwrap()
+            .input_tokens,
+        70
+    );
+}
+
 #[tokio::test]
 async fn restart_recovers_live_sessions_resumes_lost_agents_and_fails_interrupted_preparations() {
     let mut rig = rig().await;

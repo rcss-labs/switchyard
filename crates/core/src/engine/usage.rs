@@ -3,7 +3,9 @@
 use super::*;
 use chrono::NaiveDate;
 use std::path::PathBuf;
-use switchyard_intake::usage::parse_claude_file;
+use switchyard_intake::usage::{
+    parse_claude_transcript, parse_codex_session, usage_days, UsageReport,
+};
 use switchyard_proto::{SessionState, UsageSummary};
 
 pub(super) async fn usage_loop(engine: Arc<Engine>) {
@@ -11,7 +13,12 @@ pub(super) async fn usage_loop(engine: Arc<Engine>) {
     loop {
         ticker.tick().await;
         let e = engine.clone();
-        let _ = tokio::task::spawn_blocking(move || e.ingest_usage()).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            e.note_alive();
+            e.ingest_usage();
+            e.note_alive();
+        })
+        .await;
     }
 }
 
@@ -73,23 +80,68 @@ impl Engine {
             let Some(path) = find_transcript(&projects, &s.id) else {
                 continue;
             };
-            for day in days {
-                if let Ok(report) = parse_claude_file(&path, Some(day), &self.prices) {
-                    let mut usage = report.usage;
-                    usage.unpriced_models = report.unpriced_models;
-                    let _ = self.store.set_usage_total(&s.id, day, &usage);
-                }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            self.ingest_days(&s, days, &text, parse_claude_transcript);
+        }
+    }
+
+    /// Reads today and yesterday of one session's log; the first time, every older day it
+    /// holds too (once per session, in the background tick). Then keeps the session's total
+    /// up to date; observers hear when it changes.
+    fn ingest_days(
+        &self,
+        s: &Session,
+        days: [NaiveDate; 2],
+        text: &str,
+        parse: fn(&str, Option<NaiveDate>, &switchyard_intake::usage::PriceTable) -> UsageReport,
+    ) {
+        for day in days {
+            self.record_day(&s.id, day, parse(text, Some(day), &self.prices), false);
+        }
+        if !self.store.usage_backfilled(&s.id).unwrap_or(true) {
+            for day in usage_days(text).into_iter().filter(|d| !days.contains(d)) {
+                self.record_day(&s.id, day, parse(text, Some(day), &self.prices), true);
             }
-            // The session carries its total over all days; observers hear when it changes.
-            if let Ok(total) = self.store.usage_for_session(&s.id) {
-                if total != s.usage {
-                    let _ = self.update_session(&s.id, |x| {
-                        x.usage = total.clone();
-                        true
-                    });
+            let _ = self.store.mark_usage_backfilled(&s.id);
+        }
+        // The session carries its total over all days.
+        if let Ok(total) = self.store.usage_for_session(&s.id) {
+            if total != s.usage {
+                let _ = self.update_session(&s.id, |x| {
+                    x.usage = total.clone();
+                    true
+                });
+            }
+        }
+    }
+
+    /// Stores one day, in total and by model. A day read again later than it was first
+    /// recorded (`only_if_more`) is replaced only if the log still holds at least what was
+    /// recorded, so a log that was cut short never lowers an earlier figure.
+    fn record_day(
+        &self,
+        session_id: &str,
+        day: NaiveDate,
+        report: UsageReport,
+        only_if_more: bool,
+    ) {
+        let mut usage = report.usage;
+        usage.unpriced_models = report.unpriced_models;
+        if only_if_more {
+            if let Ok(Some(had)) = self.store.usage_for_session_day(session_id, day) {
+                let count = |u: &switchyard_proto::TokenUsage| {
+                    u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens
+                };
+                if count(&usage) < count(&had) {
+                    return;
                 }
             }
         }
+        let _ = self
+            .store
+            .set_usage_day(session_id, day, &usage, &report.models);
     }
 
     /// Codex keeps its rollout files in the session's private CODEX_HOME
@@ -113,21 +165,15 @@ impl Engine {
             .filter_map(|f| std::fs::read_to_string(f).ok())
             .collect::<Vec<_>>()
             .join("\n");
-        for day in days {
-            let report =
-                switchyard_intake::usage::parse_codex_session(&text, Some(day), &self.prices);
-            let mut usage = report.usage;
-            usage.unpriced_models = report.unpriced_models;
-            let _ = self.store.set_usage_total(&s.id, day, &usage);
-        }
-        if let Ok(total) = self.store.usage_for_session(&s.id) {
-            if total != s.usage {
-                let _ = self.update_session(&s.id, |x| {
-                    x.usage = total.clone();
-                    true
-                });
-            }
-        }
+        self.ingest_days(s, days, &text, parse_codex_session);
+    }
+
+    /// Tells the store Core is running, so time while it is stopped is not counted as work.
+    pub(crate) fn note_alive(&self) {
+        let silence = chrono::Duration::from_std(self.cfg.usage_interval * 3)
+            .unwrap_or_else(|_| chrono::Duration::seconds(180))
+            .max(chrono::Duration::seconds(150));
+        let _ = self.store.note_core_alive(self.now(), silence);
     }
 
     pub(crate) fn usage_summary(&self, day: Option<&str>) -> ApiResult {
