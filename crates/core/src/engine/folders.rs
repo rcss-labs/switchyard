@@ -247,6 +247,7 @@ impl Engine {
             is_repo,
             dirty,
             other_agents: self.other_agents_in(&session.id, std::slice::from_ref(&folder)),
+            only_whole_folder: false,
         })
     }
 

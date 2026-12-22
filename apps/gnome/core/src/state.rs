@@ -135,6 +135,8 @@ pub struct Notice {
     pub session_id: Option<String>,
     /// Set for approval requests, so the notification can carry Allow / Deny buttons.
     pub approval_id: Option<String>,
+    /// False when the approval can only be allowed for the whole folder: no "Allow once" button.
+    pub allows_once: bool,
 }
 
 impl Default for AppState {
@@ -179,6 +181,15 @@ impl AppState {
             .iter()
             .find(|a| a.id == approval_id)
             .is_some_and(|a| a.warning.is_none())
+    }
+
+    /// False when "Allow once" may not be offered or accepted for this approval (only the whole
+    /// folder can be allowed), or when there is no such approval.
+    pub fn answerable_once(&self, approval_id: &str) -> bool {
+        self.approvals
+            .iter()
+            .find(|a| a.id == approval_id)
+            .is_some_and(|a| crate::viewmodel::allows_once(a.folder.as_ref()))
     }
 
     pub fn needs_consent(&self, session_id: &str) -> bool {
@@ -326,6 +337,7 @@ impl AppState {
                     body,
                     session_id: Some(approval.session_id.clone()),
                     approval_id: approval.warning.is_none().then(|| approval.id.clone()),
+                    allows_once: crate::viewmodel::allows_once(approval.folder.as_ref()),
                 };
                 self.upsert_approval(approval);
                 Some(notice)
@@ -355,6 +367,7 @@ impl AppState {
                 body,
                 session_id,
                 approval_id: None,
+                allows_once: true,
             }),
         }
     }
@@ -406,6 +419,23 @@ mod tests {
         assert!(notice.body.contains("Open Switchyard"));
         assert!(!state.answerable_without_reading("a2"));
         assert!(!state.answerable_without_reading("missing"));
+    }
+
+    #[test]
+    fn a_whole_folder_only_approval_has_no_allow_once_in_its_notice_or_from_outside() {
+        let mut state = AppState::default();
+        let mut whole = approval("a1", "s1");
+        whole.folder = Some(crate::testing::whole_folder_only());
+        let notice = state.apply_event(Event::ApprovalRequested(whole)).unwrap();
+        assert!(!notice.allows_once);
+        assert_eq!(notice.approval_id.as_deref(), Some("a1"));
+        assert!(!state.answerable_once("a1"));
+        let notice = state
+            .apply_event(Event::ApprovalRequested(approval("a2", "s1")))
+            .unwrap();
+        assert!(notice.allows_once);
+        assert!(state.answerable_once("a2"));
+        assert!(!state.answerable_once("missing"));
     }
 
     #[test]

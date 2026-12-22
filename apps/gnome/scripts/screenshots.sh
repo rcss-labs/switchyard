@@ -113,6 +113,11 @@ for scheme in ${SCHEMES:-light dark}; do
     shot agent-folder-approval-dirty-long "$scheme" "agent:ag-flaky:terminal" --folder-approval long dirty
     shot agent-folder-approvals-tab "$scheme" "agent:ag-flaky:approvals" --folder-approval dirty
     shot agent-info-folders "$scheme" "agent:ag-docdb:info" --folder-approval
+    # The home folder (a special folder), a folder other agents have open, and one that only opens whole.
+    for kind in home agents whole; do
+        shot "agent-folder-approval-$kind" "$scheme" "agent:ag-flaky:terminal" --folder-approval "$kind"
+        shot "agent-folder-approval-$kind-tab" "$scheme" "agent:ag-flaky:approvals" --folder-approval "$kind"
+    done
     for page in general sources agents policies credentials hosts finish obsidian; do
         shot "settings-$page" "$scheme" "settings:$page"
     done

@@ -2,7 +2,8 @@
 //! usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty]
 
 use app_core::testing::{
-    add_folder_approval, sample_data, sample_suggestion, FakeCore, FakeData, FakeSuggest, Insight,
+    add_folder_approval, add_special_folder_approval, sample_data, sample_suggestion, FakeCore,
+    FakeData, FakeSuggest, Insight,
 };
 use std::path::PathBuf;
 use switchyard_proto::{AgentKind, AvailableUpdate, ProgramSource, UpdatePhase};
@@ -95,11 +96,17 @@ fn main() {
         }
     }
     if flags.iter().any(|f| f == "--folder-approval") {
-        add_folder_approval(
-            &mut data,
-            flags.iter().any(|f| f == "long"),
-            flags.iter().any(|f| f == "dirty"),
-        );
+        match ["home", "agents", "whole"]
+            .into_iter()
+            .find(|kind| flags.iter().any(|f| f == kind))
+        {
+            Some(kind) => add_special_folder_approval(&mut data, kind),
+            None => add_folder_approval(
+                &mut data,
+                flags.iter().any(|f| f == "long"),
+                flags.iter().any(|f| f == "dirty"),
+            ),
+        }
     }
     if flags.iter().any(|f| f == "--no-updates") {
         data.update.supported = false;

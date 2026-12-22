@@ -2,7 +2,7 @@ mod common;
 use app_core::api_types::CONNECTOR_NAMES;
 use app_core::controller::Change;
 use app_core::state::{Area, Connectors, Programs};
-use app_core::testing::{sample_data, FakeData};
+use app_core::testing::{add_special_folder_approval, sample_data, FakeData};
 use app_core::{RpcError, Secret};
 use common::*;
 use serde_json::{json, Value};
@@ -901,8 +901,13 @@ fn allowing_a_folder_sends_open_folder_and_the_agent_lists_it_afterwards() {
     data.approvals[0].folder = Some(ApprovalFolder {
         path: "/home/dev/code/infra".into(),
         name: "infra".into(),
+        shown_path: "/home/dev/code/infra".into(),
+        access: "Full access.".into(),
+        about: None,
         is_repo: true,
         dirty: false,
+        other_agents: vec![],
+        only_whole_folder: false,
     });
     let r = rig(data);
     start_and_load(&r);
@@ -923,6 +928,55 @@ fn allowing_a_folder_sends_open_folder_and_the_agent_lists_it_afterwards() {
     wait_for_state(&r.controller, "folder listed", |s| {
         s.agents["ag-docdb"].extra_folders == vec!["/home/dev/code/infra".to_string()]
     });
+}
+
+#[test]
+fn the_folder_of_an_approval_arrives_with_everything_the_owner_must_read() {
+    let mut data = sample_data();
+    add_special_folder_approval(&mut data, "whole");
+    let r = rig(data);
+    start_and_load(&r);
+    let state = r.controller.snapshot();
+    let folder = state
+        .approvals
+        .iter()
+        .find(|a| a.id == "appr-folder")
+        .and_then(|a| a.folder.clone())
+        .expect("folder");
+    assert!(folder.only_whole_folder);
+    assert!(!folder.access.is_empty());
+    assert!(!state.answerable_once("appr-folder"));
+
+    let mut data = sample_data();
+    add_special_folder_approval(&mut data, "agents");
+    let r = rig(data);
+    start_and_load(&r);
+    let state = r.controller.snapshot();
+    let folder = state
+        .approvals
+        .iter()
+        .find(|a| a.id == "appr-folder")
+        .and_then(|a| a.folder.clone())
+        .unwrap();
+    assert!(folder.other_agents.len() > 1, "{folder:?}");
+    assert!(!state.agents["ag-flaky"].other_agents.is_empty());
+}
+
+#[test]
+fn the_home_folder_says_what_it_is() {
+    let mut data = sample_data();
+    add_special_folder_approval(&mut data, "home");
+    let r = rig(data);
+    start_and_load(&r);
+    let state = r.controller.snapshot();
+    let folder = state
+        .approvals
+        .iter()
+        .find(|a| a.id == "appr-folder")
+        .and_then(|a| a.folder.clone())
+        .unwrap();
+    assert!(folder.about.is_some());
+    assert!(state.answerable_once("appr-folder"));
 }
 
 #[test]
