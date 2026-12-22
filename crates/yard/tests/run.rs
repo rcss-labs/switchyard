@@ -807,3 +807,16 @@ fn run_on_a_host_claims_on_the_runner_socket() {
     assert_eq!(host_core.requests("runs.claim").len(), 1);
     assert!(rig.core.requests("runs.claim").is_empty());
 }
+
+#[test]
+fn the_client_id_option_is_sent_with_the_claim_and_wins_over_the_environment() {
+    let rig = Rig::new();
+    let cli = rig.cli("cli", "exit 0");
+    rig.core.queue(launch("r1", 1, vec![cli], base_env()));
+    let mut env = app_env(rig.dir.path());
+    env.push(("SWITCHYARD_CLIENT_ID".into(), "from-env".into()));
+    let args = ["run", "s1", "--client-id", "window-1"];
+    let mut yard = spawn_yard(&rig.core.path, &args, &env);
+    assert_eq!(yard.wait(20).code(), Some(0));
+    assert_eq!(rig.core.requests("runs.claim")[0]["client_id"], "window-1");
+}
