@@ -117,10 +117,16 @@ extension FakeCoreState {
         let repos: [String?] = ["infra", "ci-tools", nil, "web-app", "docs"]
         let states: [SessionState?] = [.running, .done, .review, .failed, .waitingOnMe, nil]
         let models = ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-5-codex"]
-        return (0..<n).map { i in
-            UsageSample(id: "x\(i)", name: "Extra agent \(i + 1)", agent: i % 3 == 2 ? .codex : .claude, repo: repos[i % repos.count], model: models[i % models.count],
-                        state: states[i % states.count], start: i % 28, days: 3, cost: 1 + Double(i % 9) * 1.7, tokensMillions: 0.4 + Double(i % 5) * 0.3,
-                        worked: 1 + Double(i % 6), waited: Double(i % 4) * 0.7, allowed: UInt32(i % 5), denied: UInt32(i % 2), pr: i % 3 == 0)
+        // Spelled out with types: Swift 6.3 gives up on it as one expression.
+        return (0..<n).map { (i: Int) -> UsageSample in
+            let agent: AgentKind = i % 3 == 2 ? .codex : .claude
+            let cost: Double = 1 + Double(i % 9) * 1.7
+            let tokens: Double = 0.4 + Double(i % 5) * 0.3
+            let worked: Double = 1 + Double(i % 6)
+            let waited: Double = Double(i % 4) * 0.7
+            return UsageSample(id: "x\(i)", name: "Extra agent \(i + 1)", agent: agent, repo: repos[i % repos.count], model: models[i % models.count],
+                               state: states[i % states.count], start: i % 28, days: 3, cost: cost, tokensMillions: tokens,
+                               worked: worked, waited: waited, allowed: UInt32(i % 5), denied: UInt32(i % 2), pr: i % 3 == 0)
         }
     }
 
@@ -166,9 +172,13 @@ extension FakeCoreState {
     ]
     private static let gib = 1_073_741_824.0
     private static func extraMachine(_ n: Int) -> [MachineSample] {
-        (0..<n).map { i in
-            MachineSample(id: "x\(i)", cpu: Double(i % 7) * 0.4, memoryGB: 0.3 + Double(i % 5) * 0.4, disk: Double(i % 3), network: Double(i % 4) * 0.1, folderGB: 0.2 + Double(i % 9) * 0.3,
-                          processes: [("claude", 1, 0.2, 0.6)], count: 3 + UInt32(i % 4))
+        (0..<n).map { (i: Int) -> MachineSample in
+            let cpu: Double = Double(i % 7) * 0.4
+            let memory: Double = 0.3 + Double(i % 5) * 0.4
+            let network: Double = Double(i % 4) * 0.1
+            let folder: Double = 0.2 + Double(i % 9) * 0.3
+            return MachineSample(id: "x\(i)", cpu: cpu, memoryGB: memory, disk: Double(i % 3), network: network, folderGB: folder,
+                                 processes: [("claude", 1, 0.2, 0.6)], count: 3 + UInt32(i % 4))
         }
     }
 

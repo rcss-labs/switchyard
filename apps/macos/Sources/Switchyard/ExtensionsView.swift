@@ -20,7 +20,7 @@ struct ExtensionsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Section", selection: Binding(get: { store.toolsSection }, set: choose)) {
+            Picker("Section", selection: Binding(get: { store.toolsSection }, set: { choose($0) })) {
                 ForEach(ToolsSection.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.vertical, 8)
