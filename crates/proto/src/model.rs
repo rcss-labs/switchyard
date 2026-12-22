@@ -473,6 +473,10 @@ pub struct Settings {
     pub sandbox_agents: bool,
     /// Look for new releases in the background. "Check now" works either way.
     pub check_for_updates: bool,
+    /// Full path of `claude` on this computer (`~/` allowed). Empty: found automatically.
+    pub claude_path: String,
+    /// Full path of `codex` on this computer (`~/` allowed). Empty: found automatically.
+    pub codex_path: String,
 }
 
 impl Default for Settings {
@@ -494,8 +498,33 @@ impl Default for Settings {
             obsidian_export_dir: String::new(),
             sandbox_agents: true,
             check_for_updates: true,
+            claude_path: String::new(),
+            codex_path: String::new(),
         }
     }
+}
+
+/// Where the program of an agent CLI on this computer comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgramSource {
+    /// The owner set its path.
+    Setting,
+    /// Found through the owner's shell.
+    Found,
+    Missing,
+}
+
+/// One entry of `agents.programs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentProgram {
+    pub agent: AgentKind,
+    pub source: ProgramSource,
+    /// Full path; null when missing.
+    pub path: Option<String>,
+    /// Why it cannot be started, in the owner's words.
+    #[serde(default)]
+    pub problem: Option<String>,
 }
 
 /// What the updater is doing right now. Whether there is something to install is

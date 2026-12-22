@@ -34,6 +34,7 @@ struct InboxView: View {
                 .disabled(refreshing || store.connection != .connected)
             }
             .controlSize(.small)
+            .disabled(store.settings.enabledSources.isEmpty)
             .padding(.horizontal, 12).padding(.vertical, 6)
             if !refreshErrors.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
@@ -50,6 +51,7 @@ struct InboxView: View {
                 } actions: {
                     Button("Open Settings") { store.route = .settings }.buttonStyle(SignalButtonStyle())
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if items.isEmpty {
                 EmptyState(title: store.inbox.isEmpty ? "Inbox is empty" : "Nothing matches", symbol: "tray",
                            message: store.inbox.isEmpty ? "New tickets, pull requests and saved Slack messages appear here after the next poll (every \(store.settings.pollIntervalSeconds) seconds)." : "Change the filters or the search to see more.")

@@ -43,6 +43,11 @@ public:
         {"claude", {"The sandbox cannot limit network access on this host."}},
         {"codex", {"Codex's own sandbox is not used; only the policy gate applies."}}};
     bool knownGapsMethod = true;
+    // agents.programs (docs/api.md "Finding the agent programs"). `missingPrograms` lists agents ("claude", "codex") that
+    // are not found; `brokenPrograms` lists set paths that no longer work (the call reports a problem, the save of
+    // such a path is refused).
+    bool programsMethod = true;
+    QStringList missingPrograms, brokenPrograms;
     /// The params of the last `sessions.retry`, to check what the app asked for.
     QJsonObject lastRetry;
 

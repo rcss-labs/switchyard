@@ -20,6 +20,8 @@ pub struct CoreConfig {
     /// Overrides for the agent executables (tests and unusual installs).
     pub claude_executable: Option<String>,
     pub codex_executable: Option<String>,
+    /// Finds the agent CLIs and the `PATH` agents get.
+    pub programs: std::sync::Arc<switchyard_runner::programs::ProgramFinder>,
     pub user: String,
     /// Private directory (0700, outside `data_dir`) holding the per-session agent sockets.
     pub agent_socket_dir: PathBuf,
@@ -63,6 +65,9 @@ impl CoreConfig {
         let locate = switchyard_runner::tools::locate;
         let tmux_socket = data_dir.join("tmux").join("server.sock");
         Ok(Self {
+            programs: std::sync::Arc::new(switchyard_runner::programs::ProgramFinder::from_env(
+                &home,
+            )),
             home,
             data_dir,
             socket_path,

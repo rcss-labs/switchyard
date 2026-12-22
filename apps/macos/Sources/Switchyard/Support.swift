@@ -20,6 +20,7 @@ struct Remote<Value: Sendable, Content: View>: View {
                 } description: { Text(m) } actions: {
                     Button("Try again") { Task { await reload() } }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task(id: id) { await reload() }
@@ -111,6 +112,7 @@ struct EmptyState: View {
         ContentUnavailableView {
             Label(title, systemImage: symbol)
         } description: { if let message { Text(message) } }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -120,5 +122,19 @@ func pickFolder(message: String) -> String? {
     panel.canChooseFiles = false
     panel.canCreateDirectories = true
     panel.message = message
+    return panel.runModal() == .OK ? panel.url?.path : nil
+}
+
+/// Picks a program file. Hidden folders such as ~/.local/bin are shown, and a symlink is kept as chosen:
+/// ~/.local/bin/claude points to a new file with each update, so its target must not be stored.
+func pickProgram(message: String) -> String? {
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = false
+    panel.showsHiddenFiles = true
+    panel.resolvesAliases = false
+    panel.message = message
+    let local = NSHomeDirectory() + "/.local/bin"
+    if FileManager.default.fileExists(atPath: local) { panel.directoryURL = URL(fileURLWithPath: local) }
     return panel.runModal() == .OK ? panel.url?.path : nil
 }

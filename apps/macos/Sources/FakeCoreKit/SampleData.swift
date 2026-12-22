@@ -62,6 +62,10 @@ extension FakeCoreState {
                         needsProjectConsent: true,
                         unreviewableFiles: [".claude/settings.local.json: is a symlink", ".claude/settings.json: larger than 256 KiB"]),
                 // Plan-first and still gated after an approval during planning.
+                // The program was not found: the owner is sent to Settings.
+                Session(id: "s11", name: "Check the module docs", agent: .codex, workspaceKind: .scratch, path: "~/switchyard/scratch/s11", tmuxTarget: "sy-s11",
+                        state: .failed, createdAt: ago(5),
+                        failureReason: "codex was not found. Install it, or choose it in Settings (Agents, Programs)."),
                 Session(id: "s10", name: "Plan the queue migration", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/s10", tmuxTarget: "sy-s10",
                         state: .running, createdAt: ago(20), planFirst: true, planApproved: false),
             ]

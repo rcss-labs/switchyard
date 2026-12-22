@@ -362,6 +362,7 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
     } else if (method == QLatin1String(method::SettingsSave)) {
         m_settings = Settings::fromJson(result.toObject());
         Q_EMIT settingsChanged();
+        if (m_programsState != QLatin1String("idle") && m_programsState != QLatin1String("unsupported")) refreshPrograms();
     } else if (method == QLatin1String(method::PoliciesSave) || method == QLatin1String(method::PoliciesDelete)) {
         load(method::PoliciesList, "policies", {}, [this](const QJsonValue &v) {
             m_policies.clear();
@@ -800,6 +801,25 @@ void AppController::setAppVersion(const QString &version)
     m_appVersion = version;
     evaluateVersions();
     Q_EMIT updateChanged();
+}
+
+void AppController::refreshPrograms()
+{
+    // The first lookup can take seconds (Core asks the owner's shell), so the pane shows "loading" meanwhile.
+    m_programsState = QStringLiteral("loading");
+    Q_EMIT programsChanged();
+    m_client.call(QLatin1String(method::AgentsPrograms), {}, this, [this](const RpcResult &r) {
+        if (!r.ok) {
+            // An older Core has no agents.programs: the pane hides its status line and shows no error.
+            m_programsState = r.errorCode == error_code::MethodNotFound ? QStringLiteral("unsupported") : QStringLiteral("error");
+            m_programs.clear();
+        } else {
+            m_programs.clear();
+            for (const auto &x : r.result.toArray()) m_programs << x.toObject().toVariantMap();
+            m_programsState = QStringLiteral("ready");
+        }
+        Q_EMIT programsChanged();
+    });
 }
 
 void AppController::refreshUpdate()

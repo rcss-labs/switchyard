@@ -2,7 +2,7 @@
 //! with branch and source, then the live terminal filling the rest. The other tabs are read-only
 //! views loaded from Core when opened.
 
-use crate::ctx::{signature, Ctx, Tab, UiCommand};
+use crate::ctx::{signature, Ctx, SettingsPage, Tab, UiCommand};
 use crate::dialogs;
 use crate::terminal::Terminals;
 use crate::theme::state_css;
@@ -596,8 +596,16 @@ impl AgentView {
                 text.set_tooltip_text(Some(&reason));
                 self.banner.append(&text);
                 let retry = button("Retry");
+                let ctx_settings = ctx.clone();
                 retry.connect_clicked(move |_| retry_agent(&ctx, &id));
                 self.banner.append(&retry);
+                if failure_needs_program_setting(&reason) {
+                    let settings = button("Open Settings");
+                    settings.connect_clicked(move |_| {
+                        ctx_settings.command(UiCommand::OpenSettings(SettingsPage::Agents))
+                    });
+                    self.banner.append(&settings);
+                }
             }
             Banner::Preparing => {
                 self.banner.add_css_class("info");

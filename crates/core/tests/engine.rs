@@ -86,6 +86,18 @@ fn agent_script() -> String {
         .to_string()
 }
 
+/// Looks for programs only in the test's own folders, and in what `shell` says.
+fn programs(
+    root: &Path,
+    shell: Option<PathBuf>,
+) -> Arc<switchyard_runner::programs::ProgramFinder> {
+    Arc::new(switchyard_runner::programs::ProgramFinder::new(
+        root.join("home"),
+        shell,
+        "/usr/bin:/bin:/usr/sbin:/sbin".into(),
+    ))
+}
+
 fn config(root: &Path, server: &str) -> CoreConfig {
     let sock_dir = root.join("run");
     std::fs::create_dir_all(&sock_dir).unwrap();
@@ -103,6 +115,7 @@ fn config(root: &Path, server: &str) -> CoreConfig {
         yard_binary: PathBuf::from("/usr/bin/true"),
         ssh_binary: PathBuf::from("/usr/bin/ssh"),
         claude_executable: Some(agent_script()),
+        programs: programs(root, None),
         codex_executable: Some(agent_script()),
         user: "tester".into(),
         agent_socket_dir: root.join("agents"),
@@ -3379,4 +3392,136 @@ async fn folders_the_owners_claude_settings_open_are_protected_and_a_broken_file
     let denied = claude_deny_write(&s, &rig.cfg);
     assert!(denied.contains(&format!("{home}/later")), "{denied:?}");
     assert!(!denied.contains(&format!("{home}/notes")), "{denied:?}");
+}
+
+/// Stops Core and starts it again with another configuration.
+async fn restart_with(rig: &mut Rig, change: impl FnOnce(&mut CoreConfig)) {
+    rig.core.take().unwrap().stop().await;
+    change(&mut rig.cfg);
+    let store = Arc::new(Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap());
+    rig.core = Some(start_core(&rig.cfg, store, rig.runner.clone()).await);
+    rig.client = Client::connect(&rig.cfg.socket_path).await;
+}
+
+fn write_program(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+/// Core started by launchd has a short PATH. The first release could not start Claude at all when
+/// it was installed in its usual place, `~/.local/bin`.
+#[tokio::test]
+async fn an_agent_is_found_through_the_owners_shell_even_when_tmux_already_runs() {
+    let mut rig = rig().await;
+    // A tmux server that an older Core started with its own short PATH.
+    let first = rig.scratch(json!({})).await;
+    assert!(Rig::file_has(&first, "env.log", "PATH=").await);
+
+    let tools = rig.root.join("tools");
+    write_program(
+        &tools.join("claude"),
+        &format!("#!/bin/sh\nexec '{}' \"$@\"\n", agent_script()),
+    );
+    let shell = rig.root.join("shell");
+    write_program(
+        &shell,
+        &format!(
+            "#!/bin/sh\nPATH='{}':$PATH; export PATH\nfor last; do :; done\neval \"$last\"\n",
+            tools.display()
+        ),
+    );
+    let root = rig.root.clone();
+    restart_with(&mut rig, |cfg| {
+        cfg.claude_executable = None;
+        cfg.programs = programs(&root, Some(shell));
+    })
+    .await;
+
+    let s = rig.scratch(json!({})).await;
+    assert!(
+        rig.screen_has(&Rig::tmux_name(&s), "agent ready").await,
+        "{s}"
+    );
+    let env = Rig::file(&s, "env.log");
+    assert!(
+        env.contains(&format!("\nPATH={}:/usr/bin:", tools.display())),
+        "{env}"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_agent_program_is_named_in_the_failure() {
+    let mut rig = rig().await;
+    restart_with(&mut rig, |cfg| cfg.claude_executable = None).await;
+    let s = rig.scratch(json!({})).await;
+    let failed = rig.wait_state(s["id"].as_str().unwrap(), "failed").await;
+    let reason = failed["failure_reason"].as_str().unwrap();
+    assert!(reason.contains("claude was not found"), "{reason}");
+
+    let list = rig.ok(5, "agents.programs", Value::Null).await;
+    assert_eq!(list[0]["agent"], "claude");
+    assert_eq!(list[0]["source"], "missing");
+    assert_eq!(list[0]["path"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_owners_path_for_an_agent_wins_and_a_wrong_one_is_refused() {
+    let mut rig = rig().await;
+    restart_with(&mut rig, |cfg| cfg.claude_executable = None).await;
+    let token = rig.unlock().await;
+    let mine = rig.root.join("home/apps/my claude");
+    write_program(
+        &mine,
+        &format!("#!/bin/sh\nexec '{}' \"$@\"\n", agent_script()),
+    );
+    // One that would be found automatically.
+    write_program(
+        &rig.root.join("home/.local/bin/claude"),
+        "#!/bin/sh\nexit 9\n",
+    );
+
+    let mut settings = rig.ok(3, "settings.get", Value::Null).await;
+    assert_eq!(settings["claude_path"], "");
+    std::fs::write(rig.root.join("home/notes.txt"), "x").unwrap();
+    for wrong in ["claude", "~/nothing/here", "~/apps", "~/notes.txt"] {
+        settings["claude_path"] = json!(wrong);
+        let code = rig
+            .err(
+                4,
+                "settings.save",
+                json!({"settings": settings, "admin_token": token}),
+            )
+            .await;
+        assert_eq!(code, error_code::INVALID_PARAMS, "{wrong}");
+    }
+    settings["claude_path"] = json!("~/apps/my claude");
+    rig.ok(
+        5,
+        "settings.save",
+        json!({"settings": settings, "admin_token": token}),
+    )
+    .await;
+    let list = rig.ok(6, "agents.programs", Value::Null).await;
+    assert_eq!(list[0]["source"], "setting");
+    assert_eq!(list[0]["path"], json!(mine));
+    let s = rig.scratch(json!({})).await;
+    assert!(
+        rig.screen_has(&Rig::tmux_name(&s), "agent ready").await,
+        "{s}"
+    );
+
+    // Gone later: say so, start no other copy, and still allow other settings to be saved.
+    std::fs::remove_file(&mine).unwrap();
+    let s = rig.scratch(json!({})).await;
+    let failed = rig.wait_state(s["id"].as_str().unwrap(), "failed").await;
+    let reason = failed["failure_reason"].as_str().unwrap();
+    assert!(reason.contains("in Settings"), "{reason}");
+    settings["poll_interval_seconds"] = json!(300);
+    rig.ok(
+        7,
+        "settings.save",
+        json!({"settings": settings, "admin_token": token}),
+    )
+    .await;
 }

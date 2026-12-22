@@ -311,8 +311,12 @@ impl Tmux {
         }
         script.push('\n');
 
-        let mut child = self
-            .command()
+        let mut client = self.command();
+        // For PATH, tmux prefers the client's value to the one given with `-e`.
+        if let Some(path) = spec.env.get("PATH") {
+            client.env("PATH", path);
+        }
+        let mut child = client
             .args(["start-server", ";", "source-file", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

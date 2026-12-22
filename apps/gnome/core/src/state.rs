@@ -38,6 +38,18 @@ pub enum Connectors {
     Loaded(Vec<ConnectorStatus>),
 }
 
+/// Which `claude` and `codex` this computer uses (`agents.programs`). Asked only when Settings opens.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Programs {
+    Unknown,
+    /// Asked; the first answer can take seconds.
+    Loading,
+    /// Core predates `agents.programs`; Settings hides the line, not the path entries.
+    Unsupported,
+    Failed(String),
+    Loaded(Vec<AgentProgram>),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     pub connection: Connection,
@@ -50,6 +62,7 @@ pub struct AppState {
     pub repos: Vec<RepoConfig>,
     pub credentials: Vec<CredentialBinding>,
     pub connectors: Connectors,
+    pub programs: Programs,
     pub usage: Option<UsageSummary>,
     pub extensions: Vec<Extension>,
     pub marketplaces: Vec<Marketplace>,
@@ -90,6 +103,7 @@ impl Default for AppState {
             repos: vec![],
             credentials: vec![],
             connectors: Connectors::Unknown,
+            programs: Programs::Unknown,
             usage: None,
             extensions: vec![],
             marketplaces: vec![],

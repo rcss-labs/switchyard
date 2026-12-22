@@ -9,6 +9,7 @@ pub mod link;
 pub use switchyard_proto::linkkey;
 pub mod ops;
 pub mod peer;
+pub mod programs;
 pub mod secure_socket;
 pub mod server;
 pub mod ssh;

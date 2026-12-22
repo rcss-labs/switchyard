@@ -906,6 +906,117 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // Press the visible Save button of the open settings pane.
+    static void pressSave(Harness &s)
+    {
+        QQuickItem *save = nullptr;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->isVisible() && item->property("text").toString().startsWith("Sav") && QByteArray(item->metaObject()->className()).startsWith("PrimaryButton")) save = item;
+        QVERIFY(save);
+        QMetaObject::invokeMethod(save, "clicked");
+    }
+
+    void theProgramsGroupShowsWhatIsInUseAndSavesAChosenPath()
+    {
+        Harness s;
+        s.daemon.settings.received.insert("sandbox_agents", false);
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        auto claudeStatus = [&] { return s.itemNamed("claudeProgramStatusText"); };
+        QVERIFY(QTest::qWaitFor([&] { return claudeStatus() && claudeStatus()->isVisible() && textOf(claudeStatus()) == "Found: /home/pavel/.local/bin/claude"; }, 4000));
+        QCOMPARE(textOf(s.itemNamed("codexProgramStatusText")), QString("Found: /usr/local/bin/codex"));
+        QCOMPARE(s.itemNamed("claudePathField")->property("placeholderText").toString(), QString("Found automatically"));
+        s.shot("49-settings-programs");
+        // Choose a path as typed (a link that changes with every update is kept as it is) and save.
+        s.itemNamed("claudePathField")->setProperty("text", "~/.local/bin/claude");
+        pressSave(s);
+        QVERIFY(QTest::qWaitFor([&] { return s.daemon.settings.toJson().value("claude_path").toString() == "~/.local/bin/claude"; }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return textOf(claudeStatus()) == "Using: /home/pavel/.local/bin/claude"; }, 3000));
+        QCOMPARE(s.daemon.settings.toJson().value("sandbox_agents"), QJsonValue(false)); // not reset by this save
+        QCOMPARE(s.itemNamed("claudePathField")->property("text").toString(), QString("~/.local/bin/claude"));
+        // Back to automatic.
+        QMetaObject::invokeMethod(s.itemNamed("claudeAutoButton"), "clicked");
+        QCOMPARE(s.itemNamed("claudePathField")->property("text").toString(), QString());
+        pressSave(s);
+        QVERIFY(QTest::qWaitFor([&] { return textOf(claudeStatus()) == "Found: /home/pavel/.local/bin/claude"; }, 3000));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aPathCoreRefusesIsShownAndTheTypedTextStays()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        s.itemNamed("codexPathField")->setProperty("text", "codex");
+        pressSave(s);
+        QVERIFY(QTest::qWaitFor([&] {
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->isVisible() && textOf(item).contains("must be a full path")) return true;
+            return false; }, 3000));
+        QCOMPARE(s.itemNamed("codexPathField")->property("text").toString(), QString("codex"));
+        QVERIFY(s.daemon.settings.toJson().value("codex_path").toString().isEmpty());
+        s.shot("50-settings-programs-refused");
+    }
+
+    void aMissingProgramIsReportedWithAWarning()
+    {
+        Harness s;
+        s.daemon.missingPrograms = {"codex"};
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QVERIFY(QTest::qWaitFor([&] { return textOf(s.itemNamed("codexProgramStatusText")) == "Not found. Install it or choose it here."; }, 4000));
+        QCOMPARE(textOf(s.itemNamed("claudeProgramStatusText")), QString("Found: /home/pavel/.local/bin/claude"));
+        s.shot("51-settings-programs-missing");
+    }
+
+    void aCoreWithoutAgentProgramsHidesOnlyTheProgramStatus()
+    {
+        Harness s;
+        s.daemon.programsMethod = false;
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QVERIFY(QTest::qWaitFor([&] { return s.controller.programsState() == "unsupported"; }, 3000));
+        s.settle();
+        QVERIFY(!s.itemNamed("claudeProgramStatus")->isVisible());
+        QVERIFY(s.itemNamed("claudePathField")->isVisible());
+        QVERIFY(s.itemNamed("claudeChooseButton")->isVisible());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theFirstLookupShowsThatItIsLoading()
+    {
+        Harness s;
+        s.server.setHandler("agents.programs", [](const QJsonObject &) { return FakeReply::defer(); });
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("claudeProgramStatusText") && textOf(s.itemNamed("claudeProgramStatusText")).startsWith("Looking for it"); }, 3000));
+        s.shot("52-settings-programs-loading");
+    }
+
+    void aFailureThatNamesTheProgramOffersOpenSettings()
+    {
+        Harness s;
+        s.daemon.sessions["s7"].failureReason = "claude was not found. Install it, then retry. For this computer you can also set its path in Settings.";
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s7", "terminal");
+        s.settle(600);
+        auto *open = s.itemNamed("failureOpenSettings");
+        QVERIFY(open && open->isVisible());
+        s.shot("53-agent-failed-program-missing");
+        QMetaObject::invokeMethod(open, "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return s.controller.section() == "settings" && s.controller.settingsSection() == "general"; }, 3000));
+    }
+
+    void anOrdinaryFailureHasNoOpenSettingsButton()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s7", "terminal");
+        s.settle(600);
+        QVERIFY(s.itemNamed("failureReason")->isVisible());
+        QVERIFY(!s.itemNamed("failureOpenSettings")->isVisible());
+    }
+
     void anOlderCoreShowsNoUpdateControlsAnywhere()
     {
         Harness s;
@@ -937,6 +1048,42 @@ private slots:
         QMetaObject::invokeMethod(s.mainView(), "openInbox");
         s.settle(300);
         s.shot("16-empty-inbox");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void everyPageOfAFreshInstallIsLaidOutFromTheTop()
+    {
+        Harness s(false, true);
+        s.daemon.settings.enabledSources.clear();
+        s.daemon.hosts.clear();
+        s.daemon.policies.clear();
+        s.daemon.credentials.clear();
+        s.daemon.repos.clear();
+        s.daemon.extensions.clear();
+        s.daemon.availablePlugins.clear();
+        s.daemon.marketplaces.clear();
+        QVERIFY(s.waitConnected());
+        s.settle(500);
+        s.shot("60-fresh-inbox-no-sources");
+        // The filter row sits at the top at its natural height; the empty message takes the space below it.
+        QQuickItem *inboxSearch = nullptr;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->isVisible() && item->property("placeholderText").toString() == "Search inbox") inboxSearch = item;
+        QVERIFY(inboxSearch);
+        QVERIFY(inboxSearch->mapToScene(QPointF(0, inboxSearch->height())).y() < s.window->height() * 0.1);
+        s.daemon.settings.enabledSources = {SourceKind::Jira, SourceKind::Github};
+        s.controller.refreshAll();
+        s.settle(500);
+        s.shot("61-fresh-inbox-sources-no-items");
+        for (const QString name : {"general", "sources", "agents", "policies", "credentials", "hosts", "finish", "obsidian"}) {
+            s.openSettings(name);
+            s.shot("62-fresh-settings-" + name);
+        }
+        s.openSkills();
+        s.shot("63-fresh-skills");
+        s.newAgent();
+        s.shot("64-fresh-new-agent");
+        s.closeSheets();
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 

@@ -58,6 +58,35 @@ impl Default for FakeUpdate {
     }
 }
 
+/// Both programs found through the owner's shell.
+pub fn found_programs() -> Vec<AgentProgram> {
+    vec![
+        AgentProgram {
+            agent: AgentKind::Claude,
+            source: ProgramSource::Found,
+            path: Some("/home/dev/.local/bin/claude".into()),
+            problem: None,
+        },
+        AgentProgram {
+            agent: AgentKind::Codex,
+            source: ProgramSource::Found,
+            path: Some("/usr/local/bin/codex".into()),
+            problem: None,
+        },
+    ]
+}
+
+/// Core's rule for `claude_path` and `codex_path`: empty, `~/...` or a full path.
+fn path_setting_problem(label: &str, value: &str) -> Option<String> {
+    if value.is_empty() || value.starts_with("~/") || value.starts_with('/') {
+        None
+    } else {
+        Some(format!(
+            "{label}: \"{value}\" is not a full path to an executable file."
+        ))
+    }
+}
+
 /// Everything the fake serves. Tests edit it through `FakeCore::data`.
 pub struct FakeData {
     pub sessions: Vec<Session>,
@@ -76,6 +105,8 @@ pub struct FakeData {
     /// `None` makes `connectors.*` answer method-not-found, like a Core that predates them.
     pub connectors: Option<Vec<ConnectorStatus>>,
     pub extensions: Vec<Extension>,
+    /// What `agents.programs` finds when no path is set. `None` answers method-not-found.
+    pub programs: Option<Vec<AgentProgram>>,
     /// Sandbox gaps per agent ("claude", "codex") for `policies.known_gaps`.
     pub known_gaps: BTreeMap<String, Vec<String>>,
     pub known_gaps_supported: bool,
@@ -120,6 +151,7 @@ impl Default for FakeData {
             diffs: HashMap::new(),
             connectors: None,
             extensions: vec![],
+            programs: Some(found_programs()),
             known_gaps: BTreeMap::new(),
             known_gaps_supported: true,
             available: vec![],
@@ -786,10 +818,41 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         SETTINGS_GET => ok(json!(data.settings)),
         SETTINGS_SAVE => {
             admin_check(data, params)?;
-            data.settings =
+            let new: Settings =
                 serde_json::from_value(params.get("settings").cloned().unwrap_or(Value::Null))
                     .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            if let Some(problem) = path_setting_problem("Claude Code", &new.claude_path)
+                .or_else(|| path_setting_problem("Codex", &new.codex_path))
+            {
+                return Err((error_code::INVALID_PARAMS, problem));
+            }
+            data.settings = new;
             ok(json!(data.settings))
+        }
+        AGENTS_PROGRAMS => {
+            let Some(found) = &data.programs else {
+                return Err((error_code::METHOD_NOT_FOUND, "method not found".into()));
+            };
+            let list: Vec<AgentProgram> = found
+                .iter()
+                .map(|p| {
+                    let set = match p.agent {
+                        AgentKind::Claude => &data.settings.claude_path,
+                        AgentKind::Codex => &data.settings.codex_path,
+                    };
+                    if set.is_empty() {
+                        p.clone()
+                    } else {
+                        AgentProgram {
+                            agent: p.agent,
+                            source: ProgramSource::Setting,
+                            path: Some(set.replace("~/", "/home/dev/")),
+                            problem: None,
+                        }
+                    }
+                })
+                .collect();
+            ok(json!(list))
         }
         CREDENTIALS_LIST => ok(json!(data.credentials)),
         CREDENTIALS_SAVE => {

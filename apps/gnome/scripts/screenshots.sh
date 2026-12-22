@@ -63,6 +63,7 @@ for scheme in ${SCHEMES:-light dark}; do
     shot agent-info "$scheme" "agent:ag-docdb:info" --unpriced gpt-9-codex
     shot agent-info-bottom "$scheme" "agent:ag-docdb:info:bottom"
     shot agent-failed "$scheme" "agent:ag-failed:terminal"
+    shot agent-failed-program "$scheme" "agent:ag-failed:terminal" --no-claude --program-failure
     shot agent-consent "$scheme" "agent:ag-consent:terminal"
     shot consent-dialog "$scheme" "consent:ag-consent"
     shot consent-dialog-unreviewable "$scheme" "consent:ag-unreviewable"
@@ -74,12 +75,18 @@ for scheme in ${SCHEMES:-light dark}; do
     shot extensions-old-core "$scheme" extensions --no-extensions
     shot inbox "$scheme" inbox
     shot inbox-empty "$scheme" inbox --empty
+    shot extensions-empty "$scheme" extensions --empty
+    for page in general sources agents policies credentials hosts finish obsidian; do
+        shot "settings-$page-empty" "$scheme" "settings:$page" --empty
+    done
     shot inbox-error "$scheme" inbox --fail inbox.list
     shot send-to-agent "$scheme" "send:item-do-4710"
     shot new-agent "$scheme" new-agent
     for page in general sources agents policies credentials hosts finish obsidian; do
         shot "settings-$page" "$scheme" "settings:$page"
     done
+    shot settings-agents-claude-missing "$scheme" "settings:agents" --no-claude
+    shot settings-agents-old-core "$scheme" "settings:agents" --no-programs
     shot settings-sources-old-core "$scheme" "settings:sources" --no-connectors
     shot update-available "$scheme" inbox --update
     shot update-downloading "$scheme" inbox --update-downloading

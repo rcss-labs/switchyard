@@ -17,12 +17,20 @@ SettingsPane {
         graduate.text = app.settings.graduate_root || ""
         checkUpdates.checked = app.settings.check_for_updates !== false
     }
-    Component.onCompleted: load()
-    Connections { target: app; function onSettingsChanged() { pane.load() } function onConfigChanged() { pane.load() } }
+    // Kept apart from load(): configChanged fires for unrelated loads and must not wipe a path being typed.
+    function loadPrograms() {
+        claudeProgram.text = app.settings.claude_path || ""
+        codexProgram.text = app.settings.codex_path || ""
+    }
+    // The first lookup can take seconds, so ask when the pane is shown, not at start-up.
+    onVisibleChanged: if (visible) app.refreshPrograms()
+    Component.onCompleted: { load(); loadPrograms(); if (visible) app.refreshPrograms() }
+    Connections { target: app; function onSettingsChanged() { pane.loadPrograms(); pane.load() } function onConfigChanged() { pane.load() } }
     onSaveRequested: saveSettings({
         poll_interval_seconds: poll.value, default_agent: agent.currentIndex === 1 ? "codex" : "claude",
         default_policy: policy.currentText, plan_first_sourced: planSourced.checked, plan_first_blank: planBlank.checked,
-        scratch_root: scratch.text, graduate_root: graduate.text, check_for_updates: checkUpdates.checked })
+        scratch_root: scratch.text, graduate_root: graduate.text, check_for_updates: checkUpdates.checked,
+        claude_path: claudeProgram.text.trim(), codex_path: codexProgram.text.trim() })
 
     Kirigami.FormLayout {
         Layout.fillWidth: true
@@ -33,6 +41,9 @@ SettingsPane {
         QQC2.CheckBox { id: planBlank; text: "For blank agents with a first prompt" }
         QQC2.TextField { id: scratch; Kirigami.FormData.label: "Scratch folders:"; Layout.fillWidth: true; font.family: "monospace" }
         QQC2.TextField { id: graduate; Kirigami.FormData.label: "Graduated repos go to:"; Layout.fillWidth: true; font.family: "monospace" }
+        Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: "Programs" }
+        ProgramRow { id: claudeProgram; agent: "claude"; Kirigami.FormData.label: "Claude Code:"; Layout.fillWidth: true }
+        ProgramRow { id: codexProgram; agent: "codex"; Kirigami.FormData.label: "Codex:"; Layout.fillWidth: true }
         Kirigami.Separator { visible: app.updateSupported; Kirigami.FormData.isSection: true; Kirigami.FormData.label: "Updates" }
         QQC2.Label {
             objectName: "versionLabel"

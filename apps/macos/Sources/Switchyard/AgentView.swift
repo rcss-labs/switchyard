@@ -80,6 +80,7 @@ private struct HeaderRow: View {
 /// At most one row, and only when something needs attention.
 private struct BannerRow: View {
     @Environment(AppStore.self) private var store
+    @AppStorage("settings.pane") private var settingsPane = "General"
     let session: Session
 
     var body: some View {
@@ -136,6 +137,9 @@ private struct BannerRow: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)
+                if session.failedForMissingProgram {
+                    Button("Open Settings") { settingsPane = "Agents"; store.route = .settings }.fixedSize()
+                }
                 Button("Retry") { Task { await store.retry(session.id) } }.buttonStyle(SignalButtonStyle(compact: true)).fixedSize()
             }
             .font(.callout).controlSize(.small)

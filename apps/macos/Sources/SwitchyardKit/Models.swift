@@ -555,6 +555,9 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var obsidianExportDir = ""
     public var sandboxAgents = true
     public var checkForUpdates = true
+    /// Full path of `claude` / `codex` on this computer (`~/` allowed). Empty: found automatically.
+    public var claudePath = ""
+    public var codexPath = ""
     public init() {}
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
@@ -563,6 +566,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case planFirstSourced = "plan_first_sourced", planFirstBlank = "plan_first_blank"
         case scratchRoot = "scratch_root", graduateRoot = "graduate_root", finishDefaults = "finish_defaults"
         case obsidianExportDir = "obsidian_export_dir", sandboxAgents = "sandbox_agents", checkForUpdates = "check_for_updates"
+        case claudePath = "claude_path", codexPath = "codex_path"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -583,6 +587,44 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         obsidianExportDir = try c.decodeIfPresent(String.self, forKey: .obsidianExportDir) ?? def.obsidianExportDir
         sandboxAgents = try c.decodeIfPresent(Bool.self, forKey: .sandboxAgents) ?? def.sandboxAgents
         checkForUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkForUpdates) ?? def.checkForUpdates
+        claudePath = try c.decodeIfPresent(String.self, forKey: .claudePath) ?? def.claudePath
+        codexPath = try c.decodeIfPresent(String.self, forKey: .codexPath) ?? def.codexPath
+    }
+}
+
+// MARK: - Agent programs (docs/api.md, "Finding the agent programs")
+
+public enum ProgramSource: String, Codable, Sendable, Equatable, Hashable {
+    /// The owner set its path.
+    case setting
+    /// Found through the owner's shell.
+    case found
+    case missing
+
+    /// A source from a newer Core counts as missing, so the owner is asked to choose.
+    public init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        self = ProgramSource(rawValue: raw) ?? .missing
+    }
+}
+
+/// One entry of `agents.programs`: which `claude` or `codex` is in use, on this computer.
+public struct AgentProgram: Codable, Sendable, Equatable, Hashable {
+    public var agent: AgentKind
+    public var source: ProgramSource
+    public var path: String?
+    /// Why it cannot be started, in the owner's words. Plain text.
+    public var problem: String?
+    public init(agent: AgentKind, source: ProgramSource, path: String? = nil, problem: String? = nil) {
+        self.agent = agent; self.source = source; self.path = path; self.problem = problem
+    }
+}
+
+extension Session {
+    /// The agent failed because its program was not found or the path set for it stopped working.
+    public var failedForMissingProgram: Bool {
+        guard state == .failed, let reason = failureReason else { return false }
+        return reason.hasPrefix("claude was not found") || reason.hasPrefix("codex was not found") || reason.contains("in Settings")
     }
 }
 
