@@ -67,12 +67,17 @@ public final class FakeCoreServer: @unchecked Sendable {
         }
         chmod(socketPath, 0o600)
         lock.withLock { listenFd = fd }
+        // This thread alone closes `fd`: closed elsewhere, its number could already belong to the next server's
+        // socket, and this thread would take that server's connections and never answer them.
         let t = Thread { [weak self] in
-            while true {
+            while let self, self.lock.withLock({ self.listenFd == fd }) {
+                var waiting = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                guard poll(&waiting, 1, 50) > 0 else { continue }
                 let c = accept(fd, nil, nil)
                 if c < 0 { break }
-                self?.serve(SocketConnection(fd: c))
+                self.serve(SocketConnection(fd: c))
             }
+            close(fd)
         }
         t.name = "fakecore.accept"
         t.start()
@@ -81,9 +86,9 @@ public final class FakeCoreServer: @unchecked Sendable {
 
     public func stop() {
         dropClients()
-        let fd: Int32 = lock.withLock { let f = listenFd; listenFd = -1; return f }
-        if fd >= 0 { shutdown(fd, SHUT_RDWR); close(fd) }
+        lock.withLock { listenFd = -1 }
         unlink(socketPath)
+        dropClients() // one that came in between
     }
 
     /// Closes every client connection, as if the daemon crashed.
