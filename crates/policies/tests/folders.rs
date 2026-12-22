@@ -689,6 +689,95 @@ fn codex_gets_no_deny_inside_a_denied_folder() {
 }
 
 #[test]
+fn leaving_out_a_nested_deny_opens_nothing() {
+    let r = rig();
+    let data = r.base.join("data");
+    let elsewhere = r.base.join("elsewhere");
+    let kept = data.join("kept");
+    for dir in [&elsewhere, &kept] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::os::unix::fs::symlink(&elsewhere, data.join("link")).unwrap();
+    let toml = |folders, denied: Vec<PathBuf>| {
+        let paths = sandbox(&r, folders)
+            .with_platform(SandboxPlatform::Linux)
+            .with_tmux_dirs(denied);
+        codex(&r, &paths)
+    };
+    let denies =
+        |toml: &str, path: &Path| toml.contains(&format!("\"{}\" = \"deny\"", path.display()));
+    // a link inside the denied folder leads out of it, so the outer entry does not cover it
+    assert!(denies(
+        &toml(vec![], vec![data.join("link")]),
+        &data.join("link")
+    ));
+    // an opened folder in between is open, so what is closed in it must be said
+    let inner = kept.join("secret");
+    assert!(denies(
+        &toml(vec![opened(&kept)], vec![inner.clone()]),
+        &inner
+    ));
+    // the denied folder itself is opened, or lies in an opened one: it stays denied
+    for folder in [&data, &r.base] {
+        assert!(denies(
+            &toml(vec![opened(folder)], vec![inner.clone()]),
+            &data
+        ));
+    }
+}
+
+/// On Linux Codex puts a file where an absent denied place would begin: nobody could make that
+/// folder, and two commands at a time stop each other.
+#[test]
+fn what_is_absent_in_an_opened_folder_is_not_denied_on_linux_unless_it_is_switchyards() {
+    let r = rig();
+    let there = r.base.join("there.sock");
+    std::fs::write(&there, "").unwrap();
+    let (absent, own) = (r.base.join("absent/x.sock"), r.base.join("later/agents"));
+    let paths = sandbox(&r, vec![opened(&r.base)])
+        .with_platform(SandboxPlatform::Linux)
+        .with_tmux_dirs(vec![there.clone(), absent.clone()])
+        .with_own_places(vec![own.clone()]);
+    let toml = codex(&r, &paths);
+    let denied = |p: &Path| toml.contains(&format!("\"{}\" = \"deny\"", p.display()));
+    assert!(denied(&there) && denied(&own), "{toml}");
+    assert!(!denied(&absent), "{toml}");
+    // outside opened folders the entry stays: it closes the place when it is made later
+    let closed = sandbox(&r, vec![])
+        .with_platform(SandboxPlatform::Linux)
+        .with_tmux_dirs(vec![absent.clone()]);
+    assert!(codex(&r, &closed).contains(&format!("\"{}\" = \"deny\"", absent.display())));
+}
+
+/// Codex keeps its shell snapshot in its private home, inside Switchyard's data, which its sandbox
+/// cannot read. `sh` (dash) then ends before the command: exit code 2 and no output.
+#[test]
+fn codex_uses_no_shell_snapshot_on_linux() {
+    let r = rig();
+    let made = |platform| codex(&r, &sandbox(&r, vec![]).with_platform(platform));
+    assert!(made(SandboxPlatform::Linux).contains("[features]\nshell_snapshot = false\n"));
+    assert!(!made(SandboxPlatform::MacOs).contains("shell_snapshot"));
+}
+
+#[test]
+fn every_folder_down_to_an_own_place_is_an_entry_also_before_it_exists() {
+    let r = rig();
+    std::fs::create_dir_all(r.base.join("real/a")).unwrap();
+    std::os::unix::fs::symlink(r.base.join("real"), r.base.join("way")).unwrap();
+    // configured through a link, and nothing below `a` is there yet
+    let own = r.base.join("way/a/b/c/agents");
+    let paths = sandbox(&r, vec![opened(&r.base)]).with_own_places(vec![own]);
+    let toml = codex(&r, &paths);
+    let has = |p: &str, access: &str| {
+        toml.contains(&format!("\"{}\" = \"{access}\"", r.base.join(p).display()))
+    };
+    for parent in ["real", "real/a", "real/a/b", "real/a/b/c"] {
+        assert!(has(parent, "write"), "{parent}: {toml}");
+    }
+    assert!(has("real/a/b/c/agents", "deny"), "{toml}");
+}
+
+#[test]
 fn a_link_in_the_place_of_git_or_codex_files_opens_nothing_outside_the_folder() {
     let r = rig();
     let folder = r.base.join("planted");
