@@ -921,7 +921,7 @@ impl SettingsView {
             let css = match host.status {
                 HostStatus::Connected => "state-review",
                 HostStatus::Connecting => "state-running",
-                HostStatus::Disconnected => "state-failed",
+                HostStatus::Disconnected | HostStatus::NeedsUpdate => "state-failed",
             };
             row.add_suffix(&chip(host_status_label(host.status), css));
             if host.name != LOCAL_HOST {

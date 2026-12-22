@@ -128,6 +128,10 @@ struct RunRecord {
 /// One file per session, `<data>/runs/<session>.json`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Record {
+    /// The data folder this was written in. A copy of it says nothing about who the processes
+    /// belong to: the Core of the original may be running them.
+    #[serde(default)]
+    folder: String,
     generation: u64,
     #[serde(default)]
     run: Option<RunRecord>,
@@ -162,6 +166,7 @@ struct Slot {
 impl Slot {
     fn record(&self) -> Record {
         Record {
+            folder: String::new(),
             generation: self.generation,
             run: self.run.as_ref().map(|r| r.record.clone()),
             turn_open: self.turn_open,
@@ -380,6 +385,10 @@ impl Engine {
         use std::io::Write;
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         let path = self.record_path(id);
+        let record = Record {
+            folder: self.data_folder(),
+            ..record.clone()
+        };
         let write = || -> std::io::Result<()> {
             let dir = path.parent().expect("inside the data directory");
             std::fs::DirBuilder::new()
@@ -392,7 +401,7 @@ impl Engine {
                 .create_new(true)
                 .mode(0o600)
                 .open(&tmp)?;
-            file.write_all(&serde_json::to_vec(record)?)?;
+            file.write_all(&serde_json::to_vec(&record)?)?;
             std::fs::rename(&tmp, &path)
         };
         if let Err(e) = write() {
@@ -401,7 +410,46 @@ impl Engine {
     }
 
     fn load_record(&self, id: &str) -> Option<Record> {
-        serde_json::from_slice(&std::fs::read(self.record_path(id)).ok()?).ok()
+        let mut record: Record =
+            serde_json::from_slice(&std::fs::read(self.record_path(id)).ok()?).ok()?;
+        if record.folder != self.data_folder() {
+            // The agent can be continued as any other, but nothing of its run is ended here.
+            if let Some(run) = &mut record.run {
+                (run.process, run.yard, run.proven) = (None, None, false);
+            }
+        }
+        Some(record)
+    }
+
+    fn data_folder(&self) -> String {
+        let real = crate::paths::real(&self.cfg.data_dir);
+        real.to_string_lossy().into_owned()
+    }
+
+    /// May a process of the agent still run (or be adopted)? Also asked for a session that was
+    /// over before this Core started: its process may have outlived the Core that knew it. `None`: it was never run directly. What cannot be
+    /// read counts as a run.
+    pub(crate) fn run_may_remain(&self, id: &str) -> Option<bool> {
+        if let Some(slot) = self.runs().slots.get(id) {
+            return Some(slot.run.is_some());
+        }
+        let bytes = match std::fs::read(self.record_path(id)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => return Some(true),
+        };
+        let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
+            return Some(true);
+        };
+        // Before its process is reported, only the terminal that claimed it is known.
+        Some(
+            record
+                .run
+                .is_some_and(|run| match run.process.or(run.yard) {
+                    Some(known) => known.alive(),
+                    None => true,
+                }),
+        )
     }
 
     /// Saves the slot and makes `Session.terminal` say what it says.
@@ -468,6 +516,15 @@ impl Engine {
             for (k, v) in base_env(&self.cfg.home) {
                 env.entry(k).or_insert(v);
             }
+        } else {
+            // The Runner adds PATH and finds the program.
+            let home = self
+                .workspace(&session.host)
+                .map_err(|e| e.message)?
+                .home()
+                .await
+                .map_err(|e| e.0)?;
+            env.entry("HOME".into()).or_insert(home);
         }
         let restart = {
             let mut inner = self.runs();
@@ -808,7 +865,7 @@ impl Engine {
                 .ok_or_else(|| not_found("host"))?;
             let (run_id, generation) = (launch.run_id.clone(), launch.generation);
             links
-                .exec(
+                .call(
                     &session.host,
                     "offer_launch",
                     json!({"session_id": session.id, "generation": generation, "launch": launch}),
@@ -1034,8 +1091,10 @@ impl Engine {
             }
         }
         let session = id.to_string();
+        // Its own socket too: another Core of this user may know the same session.
+        let socket = self.agent_socket_path(id);
         let ended = tokio::task::spawn_blocking(move || {
-            switchyard_proto::sweep::sweep_session(&session, &Default::default())
+            switchyard_proto::sweep::sweep_session(&session, &Default::default(), &socket)
         })
         .await;
         for left in ended.into_iter().flatten().flatten() {
@@ -1165,6 +1224,25 @@ impl Engine {
             conn.notify(method::RUN_RESTART);
         }
         empty()
+    }
+
+    /// A Runner says that a CLI still runs on its host (its link or it was gone). Yes only for
+    /// the very run Core has for that session, which the dispatcher found on that host; whatever
+    /// else is refused, the Runner stops. The run stays with the `yard run` of this side: what
+    /// the host says about processes means nothing here.
+    pub(crate) fn runs_adopt_on_host(&self, p: AdoptRun) -> ApiResult {
+        let known = self.runs().slots.get(&p.session_id).is_some_and(|slot| {
+            slot.run.as_ref().is_some_and(|r| {
+                r.record.run_id == p.run_id
+                    && r.record.generation == p.generation
+                    && !r.ending
+                    && r.stop.is_none()
+            })
+        });
+        match known {
+            true => empty(),
+            false => Err(conflict("Core does not know this run")),
+        }
     }
 
     fn terminals_register(&self, conn: &Conn, p: RegisterTerminal) -> ApiResult {

@@ -116,6 +116,9 @@ pub struct SandboxPaths {
     /// The agent runs directly in a terminal (no tmux): its state comes from hook events alone
     /// and approvals are answered by hooks that wait. Off: the events and hooks of before.
     pub direct_state: bool,
+    /// Where a Runner on the agent's computer keeps its sockets. Whoever reaches them can take
+    /// another agent's launch, with its secrets.
+    pub runner_dirs: Vec<PathBuf>,
 }
 
 impl SandboxPaths {
@@ -145,6 +148,15 @@ impl SandboxPaths {
                 tmux_dirs.push(PathBuf::from(socket));
             }
         }
+        // Where a Runner on this computer would be (it may be a host of another one).
+        let runner_dirs = [
+            env_path("SWITCHYARD_RUNNER_DIR"),
+            env_path("XDG_RUNTIME_DIR").map(|d| d.join("switchyard-runner")),
+            env_path("HOME").map(|d| d.join(".local/state/switchyard-runner")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         Self {
             data_dir,
             main_socket,
@@ -157,10 +169,15 @@ impl SandboxPaths {
             extra_dirs: Vec::new(),
             protected_links: Vec::new(),
             direct_state: false,
+            runner_dirs,
         }
     }
     pub fn with_direct_state(mut self, direct: bool) -> Self {
         self.direct_state = direct;
+        self
+    }
+    pub fn with_runner_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.runner_dirs = dirs;
         self
     }
     pub fn with_runtime_dir(mut self, dir: PathBuf) -> Self {
@@ -283,6 +300,11 @@ fn session_secrets(paths: &SandboxPaths) -> Vec<String> {
     }
     if let Some(sock) = &paths.ssh_auth_sock {
         out.push(text(sock));
+    }
+    for dir in &paths.runner_dirs {
+        for name in ["run.sock", "control.sock"] {
+            out.push(text(&dir.join(name)));
+        }
     }
     // another agent's tmux server would let a script answer its own approval prompt
     for dir in &paths.tmux_dirs {
@@ -603,6 +625,7 @@ pub fn claude_settings(
         // each of these runs a command from any settings file, outside the sandbox
         "statusLine": { "type": "command", "command": "true" },
         "fileSuggestion": { "type": "command", "command": "true" },
+        "subagentStatusLine": { "type": "command", "command": "true" },
         "otelHeadersHelper": "true",
         // a skill's inline !`command` ran as the skill loaded, without a PreToolUse call (live)
         "disableSkillShellExecution": true,

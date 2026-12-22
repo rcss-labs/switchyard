@@ -17,6 +17,11 @@ pub fn socket_path_from(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Opt
     }
 }
 
+/// The path with its links resolved, or as it is when that is not possible.
+pub fn real(path: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

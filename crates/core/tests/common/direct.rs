@@ -159,7 +159,7 @@ pub async fn rig_with(tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
     }
 }
 
-async fn start_core(cfg: &CoreConfig) -> CoreHandle {
+pub async fn start_core(cfg: &CoreConfig) -> CoreHandle {
     let store = Arc::new(Store::open(cfg.data_dir.join("switchyard.db")).unwrap());
     let broker = Arc::new(Broker::new(Arc::new(NoCommands)).with_platform(Platform::MacOs));
     let http = Arc::new(FakeHttp::new(|_| HttpResponse::json(200, &json!({}))));
@@ -638,5 +638,163 @@ impl Drop for App {
     fn drop(&mut self) {
         self.task.abort();
         self.yards.lock().unwrap().clear();
+    }
+}
+
+/// Another computer: the real Runner with a home of its own, reached through a fake ssh that
+/// connects to its socket (the link) or runs `yard run --host` there.
+pub struct RemoteHost {
+    pub home: PathBuf,
+    pub run_dir: PathBuf,
+    stop: Option<tokio::sync::watch::Sender<bool>>,
+}
+
+/// Ends what one session left behind. Never everything that has a mark: on this computer that
+/// could be the agents of another Core.
+struct SessionSweeper(switchyard_runner::runs::MarkerSweeper);
+impl switchyard_runner::runs::Sweeper for SessionSweeper {
+    fn sweep_session(&self, id: &str, live: &std::collections::HashSet<String>) -> usize {
+        self.0.sweep_session(id, live)
+    }
+    fn sweep_all(&self, _: &std::collections::HashSet<String>) -> usize {
+        0
+    }
+}
+
+const FAKE_SSH: &str = r#"#!/bin/sh
+all="$*"
+while [ "$1" != "--" ]; do shift; done
+shift 2
+case "$all" in
+  *" run --host "*)
+    shift
+    exec env -i PATH=/usr/bin:/bin TERM="$TERM" HOME='@HOME@' SWITCHYARD_RUNNER_DIR='@DIR@' \
+      '@YARD@' "$@" ;;
+esac
+exec python3 -c '
+import os, socket, sys, threading
+while os.read(0, 1) not in (b"\n", b""): pass
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+def up():
+    while True:
+        d = os.read(0, 65536)
+        if not d: os._exit(0)
+        s.sendall(d)
+threading.Thread(target=up, daemon=True).start()
+while True:
+    d = s.recv(65536)
+    if not d: os._exit(0)
+    while d: d = d[os.write(1, d):]
+' '@DIR@/control.sock'
+"#;
+
+impl RemoteHost {
+    /// Set `cfg.ssh_binary` to `RemoteHost::ssh(root)` before Core starts.
+    pub fn ssh(root: &Path) -> PathBuf {
+        root.join("ssh")
+    }
+
+    pub fn start(root: &Path, yard: &str) -> RemoteHost {
+        use std::os::unix::fs::PermissionsExt;
+        let mut host = RemoteHost {
+            home: root.join("box"),
+            run_dir: root.join("boxrun"),
+            stop: None,
+        };
+        for dir in [&host.home, &host.run_dir] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let script = FAKE_SSH
+            .replace("@HOME@", &host.home.display().to_string())
+            .replace("@DIR@", &host.run_dir.display().to_string())
+            .replace("@YARD@", yard);
+        let ssh = Self::ssh(root);
+        std::fs::write(&ssh, script).unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        host.start_runner();
+        host
+    }
+
+    pub fn start_runner(&mut self) {
+        use switchyard_runner::agents::AgentSockets;
+        use switchyard_runner::ops::{LocalBackend, OpExecutor};
+        use switchyard_runner::server::{Runner, RunnerConfig};
+        let mut config = RunnerConfig::in_dir(&self.run_dir);
+        // These tests may themselves run inside an agent, which carries the session's mark.
+        config.check_marker = false;
+        config.sweeper = Arc::new(SessionSweeper(switchyard_runner::runs::MarkerSweeper::new(
+            self.run_dir.join("agents"),
+        )));
+        let programs = Arc::new(switchyard_runner::programs::ProgramFinder::new(
+            &self.home,
+            None,
+            "/usr/bin:/bin".into(),
+        ));
+        config.programs = Some(programs.clone());
+        let sockets = AgentSockets::new(
+            self.run_dir.clone(),
+            config.expected_uid,
+            config.upstream_timeout,
+        );
+        let tmux = switchyard_workspace::tmux::Tmux::new("unused").with_binary("/usr/bin/false");
+        let backend = LocalBackend::new(tmux, self.home.clone())
+            .with_programs(programs)
+            .with_agent_socket(config.agent_socket.clone())
+            .with_agent_sockets(sockets.clone())
+            .with_yard("/usr/bin/true".into());
+        let executor = Arc::new(OpExecutor(Arc::new(backend)));
+        let runner = Runner::bind_with(config, executor, sockets).unwrap();
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        tokio::spawn(runner.run(stopped));
+        self.stop = Some(stop);
+    }
+
+    pub async fn stop_runner(&mut self) {
+        let _ = self.stop.take().unwrap().send(true);
+        let socket = self.run_dir.join("run.sock");
+        until("the Runner is down", || !socket.exists()).await;
+    }
+
+    /// A program the owner installed on that computer.
+    pub fn install(&self, name: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = self.home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(name), format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// `yard run --host` there, as far as the Runner sees it.
+    pub async fn run_socket(&self) -> Client {
+        Client::connect(&self.run_dir.join("run.sock")).await
+    }
+}
+
+impl Rig {
+    pub async fn add_host(&mut self, name: &str) {
+        let token = self.ok("admin.unlock", Value::Null).await["admin_token"].clone();
+        self.ok(
+            "hosts.add",
+            json!({"name": name, "ssh_target": "u@box", "admin_token": token}),
+        )
+        .await;
+        self.wait_host(name, "connected").await;
+    }
+
+    pub async fn wait_host(&mut self, name: &str, status: &str) -> Value {
+        for _ in 0..POLLS {
+            let hosts = self.ok("hosts.list", Value::Null).await;
+            let host = hosts.as_array().unwrap().iter().find(|h| h["name"] == name);
+            if let Some(h) = host.filter(|h| h["status"] == status) {
+                return h.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!(
+            "never {status}: {}",
+            self.ok("hosts.list", Value::Null).await
+        );
     }
 }

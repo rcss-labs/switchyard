@@ -5,7 +5,7 @@ use crate::call::SetTokenParams;
 use switchyard_intake::obsidian;
 use switchyard_proto::{
     AgentKind, ConnectorStatus, CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig,
-    SessionState, SourceKind,
+    SessionState, SourceKind, LOCAL_HOST,
 };
 use switchyard_secrets::Secret;
 
@@ -27,6 +27,9 @@ fn source_kind(name: &str) -> Option<SourceKind> {
         _ => None,
     }
 }
+
+/// For each question to one agent CLI.
+const CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 impl Engine {
     pub(crate) fn policies_save(&self, profile: PolicyProfile) -> ApiResult {
@@ -158,8 +161,45 @@ impl Engine {
         if let Some(links) = self.links() {
             links.remove(name);
         }
+        self.host_clis.lock().unwrap().remove(name);
         self.store.delete_host(name).map_err(store_err)?;
         empty()
+    }
+
+    /// Which agent CLIs a computer has. What was found stays for the time it is not connected.
+    pub(crate) async fn hosts_check(&self, name: &str) -> ApiResult {
+        let found = if name == LOCAL_HOST {
+            let engine = self.arc();
+            let clis = tokio::task::spawn_blocking(move || {
+                [AgentKind::Claude, AgentKind::Codex]
+                    .map(|agent| engine.check_cli(agent, CHECK_LIMIT))
+                    .to_vec()
+            })
+            .await
+            .map_err(internal)?;
+            Some(clis)
+        } else {
+            let known = self
+                .links()
+                .is_some_and(|l| l.hosts().iter().any(|h| h.name == name));
+            if !known {
+                return Err(not_found("host"));
+            }
+            match self.host_connected(name) {
+                true => self.workspace(name)?.check_clis().await.ok(),
+                false => None,
+            }
+        };
+        let connected = name == LOCAL_HOST || self.host_connected(name);
+        let mut last = self.host_clis.lock().unwrap();
+        if let Some(clis) = found {
+            last.insert(name.to_string(), clis);
+        }
+        to_value(&switchyard_proto::HostCheck {
+            host: name.to_string(),
+            connected,
+            clis: last.get(name).cloned().unwrap_or_default(),
+        })
     }
 
     pub(crate) fn repos_save(&self, repo: RepoConfig) -> ApiResult {

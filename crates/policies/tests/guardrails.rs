@@ -3136,6 +3136,7 @@ fn claude_settings_pin_every_scalar_a_repository_could_flip() {
         assert_eq!(s[key]["command"], "true", "{key}");
     }
     assert_eq!(s["otelHeadersHelper"], "true");
+    assert_eq!(s["subagentStatusLine"]["command"], "true");
     // live: a repository skill's inline !`cmd` ran as the skill loaded, with no hook call
     assert_eq!(s["disableSkillShellExecution"], true);
     assert_eq!(s["defaultShell"], "bash");

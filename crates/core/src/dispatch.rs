@@ -8,14 +8,10 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use switchyard_proto::{error_code, method, Ping, Request, Response, RpcError};
+use switchyard_proto::{error_code, Ping, Request, Response, RpcError};
 use switchyard_runner::peer::{Handler, INVALID_REQUEST};
-use switchyard_runner::AGENT_METHODS;
+use switchyard_runner::{is_link_method, AGENT_METHODS};
 use tokio::sync::{mpsc, watch};
-
-/// Methods a Runner's link may call besides an agent's: how the CLI of a remote run is doing.
-/// Nothing else of `runs.*` is served to a host.
-const LINK_METHODS: &[&str] = &[method::RUNS_STARTED, method::RUNS_EXITED];
 
 /// A connection as calls see it: where to push lines, and who is at the other end.
 #[derive(Clone)]
@@ -134,7 +130,7 @@ impl Dispatcher {
         // methods it may not use.
         let served = match scope {
             Scope::Local => true,
-            Scope::Host(_) => AGENT_METHODS.contains(&method) || LINK_METHODS.contains(&method),
+            Scope::Host(_) => is_link_method(method),
             Scope::Session(_) => AGENT_METHODS.contains(&method),
         };
         if !served {
