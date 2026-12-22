@@ -87,6 +87,15 @@ mod tests {
         }
     }
 
+    /// Lets everything that is queued on the main loop run.
+    fn pump_until_idle() {
+        let context = glib::MainContext::default();
+        for _ in 0..20 {
+            while context.iteration(false) {}
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// A program that prints far more than a pty holds (so it can only finish if somebody reads),
     /// then writes a marker file. `argv[1]` is the file.
     fn noisy_program(marker_file: &std::path::Path) -> Vec<String> {
@@ -224,12 +233,18 @@ echo THE-LAST-LINE
         // the signals are emitted as the library does when the dialog goes away by itself.
         dialog.emit_by_name::<()>("closed", &[]);
         dialog.emit_by_name::<()>("closed", &[]);
+        pump_until("the dialog that went away to count as Cancel", || {
+            !answers.borrow().is_empty()
+        });
+        pump_until_idle();
         assert_eq!(
             *answers.borrow(),
             vec![app_core::terminalhost::QuitAnswer::Cancel]
         );
 
-        // Quit is only the Quit button, and an answer is delivered once even if the dialog then closes.
+        // Quit is only the Quit button. (Libadwaita emits `closed` BEFORE `response` when a button is
+        // pressed; a hand-emitted `closed` makes it answer Cancel itself, so that real order is
+        // covered by scripts/e2e-direct.sh with a real click, not here.)
         let answers = Rc::new(RefCell::new(vec![]));
         let sink = answers.clone();
         let dialog = crate::quit::present(
@@ -245,6 +260,7 @@ echo THE-LAST-LINE
         );
         dialog.emit_by_name::<()>("response", &[&"quit"]);
         dialog.emit_by_name::<()>("closed", &[]);
+        pump_until_idle();
         assert_eq!(
             *answers.borrow(),
             vec![app_core::terminalhost::QuitAnswer::Quit]

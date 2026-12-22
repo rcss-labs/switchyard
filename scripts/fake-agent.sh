@@ -5,9 +5,11 @@
 #
 # Input lines (typed into its tmux pane):
 #   run <command>   gate <command> through the PreToolUse hook, then "run" it
+#   work            report a turn that has started (UserPromptSubmit), so the agent shows as working
 #   probe           try main-only methods through $SWITCHYARD_SOCKET; prints the outcome
 #   exit            quit with status 0
 set -euo pipefail
+if [[ -n "${FAKE_AGENT_LOG:-}" ]]; then trap 'echo "$(date +%T) pid $$ exit $? args: $*" >>"$FAKE_AGENT_LOG"' EXIT; fi
 
 settings=""
 prompt=""
@@ -106,6 +108,11 @@ print(json.load(sys.stdin)["hookSpecificOutput"]["permissionDecision"])')"
           | bash -c "$event_command" || true
       fi
       ;;
+    work)
+      # A turn starts: the agent is working until it is stopped.
+      printf '{"hook_event_name":"UserPromptSubmit","session_id":"agent-own-id"}' | bash -c "$event_command" || true
+      echo "working"
+      ;;
     probe)
       python3 - <<'PY'
 import json, os, socket
@@ -129,3 +136,5 @@ PY
     exit) exit 0 ;;
   esac
 done
+# The terminal went away (end of input): like a real CLI hung up on, that is not a clean exit.
+exit 129

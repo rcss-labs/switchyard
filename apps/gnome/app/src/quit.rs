@@ -2,6 +2,7 @@
 
 use adw::prelude::*;
 use app_core::terminalhost::{QuitAnswer, QuitDialog};
+use gtk::glib;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -37,8 +38,12 @@ pub fn present(
     alert.connect_response(None, move |_, response| {
         on_response(QuitAnswer::from_response(response))
     });
-    // A dialog that is closed without any response is Cancel too.
-    alert.connect_closed(move |_| answer(QuitAnswer::Cancel));
+    // A dialog that is closed without any response is Cancel too. Libadwaita emits `closed` before
+    // the `response` of a button, so Cancel waits for the main loop: a response that follows wins.
+    alert.connect_closed(move |_| {
+        let answer = answer.clone();
+        glib::idle_add_local_once(move || answer(QuitAnswer::Cancel));
+    });
     alert.present(Some(parent));
     alert
 }
