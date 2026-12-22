@@ -191,16 +191,32 @@ fn codex_that_does_not_answer_is_read_from_its_settings() {
 fn a_hang_is_remembered_for_a_while_and_then_forgotten() {
     let (home, fake, ext) = setup(codex_hangs);
     codex_home_on_disk(home.path());
-    let ext = ext.with_codex_fallback(Duration::from_secs(5), Duration::from_millis(300));
+    let memory = Duration::from_millis(600);
+    let ext = ext.with_codex_fallback(Duration::from_secs(5), memory);
+    // The hang is noted after `before` and before `after`, so it is remembered until some time
+    // between `before + memory` and `after + memory`. Nothing here depends on how fast the
+    // machine is: a check is only made where the clock proves which side of that it is on.
+    let before = std::time::Instant::now();
     ext.list(&ListFilter::default()).unwrap();
     ext.list(&ListFilter::default()).unwrap();
+    let after = std::time::Instant::now();
     assert_eq!(fake.count("codex plugin list"), 1, "asked again at once");
     assert!(ext.last_warnings()[0].contains("Codex did not answer"));
 
     // Listing during the memory must not stretch it.
-    std::thread::sleep(Duration::from_millis(200));
+    std::thread::sleep(memory / 2);
     ext.list(&ListFilter::default()).unwrap();
-    std::thread::sleep(Duration::from_millis(200));
+    if std::time::Instant::now() < before + memory {
+        assert_eq!(
+            fake.count("codex plugin list"),
+            1,
+            "asked during the memory"
+        );
+    }
+    std::thread::sleep(
+        (after + memory + Duration::from_millis(20))
+            .saturating_duration_since(std::time::Instant::now()),
+    );
     ext.list(&ListFilter::default()).unwrap();
     assert_eq!(fake.count("codex plugin list"), 2, "never asked again");
 }
