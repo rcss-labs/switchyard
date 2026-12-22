@@ -62,6 +62,11 @@ impl AgentSockets {
         self.controller.clone()
     }
 
+    /// Where the `yard run --host` processes are noted for the Runner after this one.
+    pub(crate) fn yards_file(&self) -> PathBuf {
+        self.dir.join("yards.json")
+    }
+
     /// `<dir>/agents/<first 16 alphanumerics of the id>.sock`: short enough for `sun_path`.
     pub fn path_for(&self, session_id: &str) -> PathBuf {
         let short: String = session_id

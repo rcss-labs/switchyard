@@ -88,7 +88,7 @@ pub struct RunProcess {
 }
 
 /// A process as it is found again: the pid alone may have been given to another one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Process {
     pub pid: u32,
     /// As the system reports it; only compared.

@@ -14,7 +14,8 @@
 //!   never inherits them and never hears about them.
 //! - When the link has been down for 60 s every run is stopped. A link that comes back while that
 //!   stop runs does not undo it.
-//! - A Runner that was restarted knows no run. Those whose `yard run --host` finds it again are
+//! - A Runner that was restarted knows no run, only which processes hosted them (`yards.json`, so
+//!   that nothing below them can claim). Those whose `yard run --host` finds it again are
 //!   held until Core is back, which then says for each whether it goes on.
 //! - Nothing here logs, formats or keeps a launch's environment longer than the offer's life.
 
@@ -162,6 +163,8 @@ struct State {
     /// The newest generation seen for each session: an older or equal one is not accepted again.
     generations: HashMap<String, u64>,
     loss_timer: Option<AbortHandle>,
+    /// The `yard run --host` processes of the Runner before this one that still live.
+    earlier_yards: Vec<Process>,
     /// Without a Core, until when runs may go on.
     may_wait_until: Option<Instant>,
     next_conn: u64,
@@ -209,6 +212,13 @@ impl Hub {
         timings: RunTimings,
         check_marker: bool,
     ) -> Arc<Hub> {
+        let earlier_yards = std::fs::read(sockets.yards_file())
+            .ok()
+            .and_then(|text| serde_json::from_slice::<Vec<Process>>(&text).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(Process::is_there)
+            .collect();
         Arc::new(Hub {
             timings,
             controller: sockets.controller(),
@@ -216,7 +226,10 @@ impl Hub {
             sweeper,
             programs,
             check_marker,
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State {
+                earlier_yards,
+                ..State::default()
+            }),
             sweep_gate: tokio::sync::Mutex::new(()),
         })
     }
@@ -759,7 +772,23 @@ impl Hub {
                 detached_timer: None,
             },
         );
+        // Before the launch is handed out: from then on there can be something below it.
+        self.note_yards(&st);
         Ok(launch)
+    }
+
+    /// Notes the `yard run --host` processes for the next Runner. It then knows what an agent is
+    /// from its first moment, before they have come back to it.
+    fn note_yards(&self, st: &State) {
+        let runs = st.runs.values().map(|r| &r.yard);
+        let yards: Vec<&Process> = runs.chain(&st.earlier_yards).collect();
+        let file = self.sockets.yards_file();
+        let new = file.with_extension("new");
+        let written = std::fs::write(&new, json!(yards).to_string())
+            .and_then(|()| std::fs::rename(&new, &file));
+        if let Err(e) = written {
+            tracing::warn!("the running agents could not be noted: {e}");
+        }
     }
 
     fn release_claim(&self, session_id: &str, token: u64) {
@@ -782,6 +811,7 @@ impl Hub {
             st.runs
                 .values()
                 .map(|r| (r.process.map(|(p, _)| p), r.yard.clone()))
+                .chain(st.earlier_yards.iter().map(|yard| (None, yard.clone())))
                 .unzip()
         };
         let runs: Vec<RunProcess> = runs.into_iter().flatten().collect();
@@ -922,6 +952,7 @@ impl Hub {
         run.peer = Some(peer);
         run.yard = yard;
         run.process = process;
+        self.note_yards(&st);
         drop(st);
         if found {
             // The agent's own socket went with the Runner that opened it.
@@ -961,6 +992,7 @@ impl Hub {
             if let Some(t) = run.detached_timer {
                 t.abort();
             }
+            self.note_yards(&st);
             (run.session_id, run.owner, run.ended)
         };
         {

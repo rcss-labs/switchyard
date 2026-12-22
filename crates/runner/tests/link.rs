@@ -1752,6 +1752,29 @@ async fn what_a_run_that_is_only_held_starts_cannot_claim() {
     assert!(said.contains("agent cannot start or adopt"), "{said}");
 }
 
+/// And before it is held: the new Runner knows it from its first moment.
+#[tokio::test]
+async fn what_a_run_starts_cannot_claim_right_after_a_runner_restart() {
+    let mut runner = Restartable::start(patient());
+    let kit = HostKit::new();
+    let link = linked(&runner.f, CORE_A).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    let mut run = FakeRun::connect(runner.f.dir.path()).await;
+    run.claim("s1").await.unwrap();
+    drop(link);
+    runner.crash().await;
+    runner.start_again();
+    let link = linked(&runner.f, CORE_A).await;
+    offer(&link, "s2", "r2", 1).await.unwrap();
+    // The `yard run` of s1 (this process) has not come back yet.
+    let mut below = kit.host_terminal(runner.f.dir.path(), "s2");
+    assert_ne!(exit_code(&mut below).await, Some(0));
+    let said = below.text();
+    assert!(said.contains("agent cannot start or adopt"), "{said}");
+    let mut own = FakeRun::connect(runner.f.dir.path()).await;
+    assert_eq!(own.claim("s2").await.unwrap()["run_id"], "r2");
+}
+
 /// A Runner that can be ended like its process, with every connection it holds.
 struct Restartable {
     f: Fixture,
