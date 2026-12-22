@@ -208,7 +208,7 @@ private struct TabRow: View {
                 Label(session.path, systemImage: "folder").font(.caption).lineLimit(1).truncationMode(.head).foregroundStyle(.secondary)
             }
             if width < 1000 { EmptyView() } else if let item = store.sourceItem(session.sourceItemId) {
-                if let url = URL(string: item.url) {
+                if let url = ExternalLinks.safeURL(item.url, source: item.source, jiraBaseUrl: store.settings.jiraBaseUrl) {
                     Link(destination: url) { Label(item.externalId, systemImage: item.source.symbol) }.font(.caption)
                 }
             } else {

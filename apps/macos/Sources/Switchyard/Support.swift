@@ -75,7 +75,11 @@ struct MarkdownView: View {
 
     private func inline(_ s: String) -> Text {
         if var a = try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-            if !allowLinks { for run in a.runs where run.link != nil { a[run.range].link = nil } }
+            // Ticket text, briefs and file contents come from outside: only links that pass the same check as every other link stay.
+            for run in a.runs {
+                guard let link = run.link else { continue }
+                if !allowLinks || ExternalLinks.safeURL(link.absoluteString) == nil { a[run.range].link = nil }
+            }
             return Text(a)
         }
         return Text(s)
