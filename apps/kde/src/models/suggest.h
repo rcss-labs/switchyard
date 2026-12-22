@@ -39,6 +39,9 @@ public:
     Q_INVOKABLE void ownerChose();
     /// The window opened or closed (or Create was pressed): forget everything; an answer on its way is dropped.
     Q_INVOKABLE void reset();
+    /// Off while a remote host is chosen: candidates are folders on this computer. Nothing is asked, filled in or sent
+    /// as `extra_folders` then; turning it on again asks again for what is on screen.
+    Q_INVOKABLE void setEnabled(bool enabled);
     Q_INVOKABLE void setAlsoChecked(int index, bool checked);
     Q_INVOKABLE void addFolder(const QString &path);
     Q_INVOKABLE void removeAdded(int index);
@@ -57,8 +60,8 @@ private:
     RpcFunction m_rpc;
     QTimer m_pause;
     int m_generation = 0;
-    bool m_chosen = false, m_looking = false;
-    QString m_text, m_agent;
+    bool m_chosen = false, m_looking = false, m_enabled = true;
+    QString m_text, m_agent, m_itemId;
     QString m_reason, m_hint, m_problem;
     QList<Offered> m_also;
     QList<Offered> m_added;

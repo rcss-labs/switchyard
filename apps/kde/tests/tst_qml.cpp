@@ -686,6 +686,41 @@ private slots:
         QCOMPARE(repoField(s), QString("/home/sam/IdeaProjects/mine"));
     }
 
+    void aRemoteHostGetsNoSuggestionNoOfferOfFoldersAndNoExtraFolders()
+    {
+        Harness s;
+        Host remote;
+        remote.name = "build-box"; remote.status = HostStatus::Connected;
+        s.daemon.hosts.insert(remote.name, remote);
+        QVERIFY(s.waitConnected());
+        QVERIFY(QTest::qWaitFor([&] { return s.controller.hostNames().contains("build-box"); }, 3000));
+        sendToAgent(s, "i1");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "alsoRepo0"); }, 3000));
+        s.itemNamed("hostBox")->setProperty("currentIndex", 1);
+        QVERIFY(QTest::qWaitFor([&] { return !shown(s, "alsoAllow"); }, 3000));
+        QVERIFY(!shown(s, "suggestStatus"));
+        const int asked = s.daemon.suggestAsked.size();
+        pressCreate(s);
+        QVERIFY(QTest::qWaitFor([&] { return !s.daemon.lastCreate.isEmpty(); }, 3000));
+        QVERIFY(!s.daemon.lastCreate.contains("extra_folders"));
+        QCOMPARE(s.daemon.suggestAsked.size(), asked);
+    }
+
+    void switchingBackToThisComputerBringsTheOfferBack()
+    {
+        Harness s;
+        Host remote;
+        remote.name = "build-box"; remote.status = HostStatus::Connected;
+        s.daemon.hosts.insert(remote.name, remote);
+        QVERIFY(s.waitConnected());
+        QVERIFY(QTest::qWaitFor([&] { return s.controller.hostNames().contains("build-box"); }, 3000));
+        sendToAgent(s, "i1");
+        s.itemNamed("hostBox")->setProperty("currentIndex", 1);
+        QVERIFY(QTest::qWaitFor([&] { return !shown(s, "alsoAllow"); }, 3000));
+        s.itemNamed("hostBox")->setProperty("currentIndex", 0);
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "alsoRepo0"); }, 3000));
+    }
+
     void foldersAddedByTheOwnerGoIntoTheRequestButNeverTheMainRepository()
     {
         Harness s;

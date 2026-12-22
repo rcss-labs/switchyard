@@ -34,6 +34,9 @@ QQC2.ItemDelegate {
         }
         Kirigami.Icon {
             Layout.alignment: Qt.AlignTop
+            // Painted through a dialog that is taller than the window (the scrolling "New agent" sheet at 960x640),
+            // as a stray icon beside its labels; nothing needs it while a dialog covers the list.
+            visible: Brand.overlayCount === 0
             source: row.source === "slack" ? "chat-conversation" : row.source === "github" ? "vcs-merge-request" : "view-task"
             implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth
         }

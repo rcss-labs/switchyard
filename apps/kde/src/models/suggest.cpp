@@ -56,6 +56,7 @@ void WorkspaceSuggestController::reset()
     m_pause.stop();
     m_chosen = false;
     m_text.clear();
+    m_itemId.clear();
     m_added.clear();
     clearAnswer();
     emit changed();
@@ -79,7 +80,22 @@ void WorkspaceSuggestController::ownerChose()
 void WorkspaceSuggestController::startForItem(const QString &itemId, const QString &agent)
 {
     reset();
-    ask(QJsonObject{{"source_item_id", itemId}, {"agent", agent}}, m_generation);
+    m_itemId = itemId;
+    m_agent = agent;
+    if (m_enabled) ask(QJsonObject{{"source_item_id", itemId}, {"agent", agent}}, m_generation);
+}
+
+void WorkspaceSuggestController::setEnabled(bool enabled)
+{
+    if (enabled == m_enabled) return;
+    m_enabled = enabled;
+    ++m_generation; // what is on its way no longer counts
+    m_pause.stop();
+    clearAnswer();
+    emit changed();
+    if (!m_enabled || m_chosen) return;
+    if (!m_itemId.isEmpty()) ask(QJsonObject{{"source_item_id", m_itemId}, {"agent", m_agent}}, m_generation);
+    else if (m_text.size() >= kMinimumCharacters) m_pause.start();
 }
 
 void WorkspaceSuggestController::textEdited(const QString &text, const QString &agent)
@@ -92,7 +108,7 @@ void WorkspaceSuggestController::textEdited(const QString &text, const QString &
     const bool wasShowing = m_looking || !m_reason.isEmpty() || !m_hint.isEmpty() || !m_problem.isEmpty() || !m_also.isEmpty();
     clearAnswer();
     if (wasShowing) emit changed();
-    if (m_text.size() < kMinimumCharacters) return;
+    if (m_text.size() < kMinimumCharacters || !m_enabled) return;
     m_pause.start();
 }
 
@@ -158,6 +174,7 @@ void WorkspaceSuggestController::removeAdded(int index)
 QStringList WorkspaceSuggestController::extraFolders(const QString &mainPath) const
 {
     QStringList out;
+    if (!m_enabled) return out;
     auto take = [&](const QString &path) { if (path != mainPath && !out.contains(path)) out << path; };
     for (const auto &o : m_also) if (o.checked) take(o.path);
     for (const auto &o : m_added) take(o.path);

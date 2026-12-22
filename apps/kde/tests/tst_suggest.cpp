@@ -273,6 +273,40 @@ private slots:
         QCOMPARE(c.extraFolders("/r/ci"), QStringList({"/home/me/notes"}));
     }
 
+    void aRemoteHostAsksForNothingFillsNothingAndSendsNoFolders()
+    {
+        Core core;
+        WorkspaceSuggestController c(core.rpc());
+        QSignalSpy filled(&c, &WorkspaceSuggestController::repositorySuggested);
+        c.startForItem("i1", "claude");
+        core.answer(0, obj(kTwoRepos));
+        c.setAlsoChecked(0, true);
+        c.addFolder("/home/me/notes");
+        c.startForItem("i1", "claude"); // a second question is on its way when the owner picks the remote host
+        c.setEnabled(false);
+        QVERIFY(!c.looking());
+        core.answer(1, obj(kTwoRepos)); // dropped
+        QCOMPARE(filled.size(), 1);
+        QVERIFY(c.also().isEmpty() && c.reason().isEmpty());
+        QCOMPARE(c.extraFolders("/r/x"), QStringList());
+        c.startForItem("i1", "claude");
+        QCOMPARE(core.asked.size(), 2); // nothing asked while it is off
+    }
+
+    void switchingBackToThisComputerAsksAgain()
+    {
+        Core core;
+        WorkspaceSuggestController c(core.rpc());
+        c.setEnabled(false);
+        c.startForItem("i1", "claude");
+        QCOMPARE(core.asked.size(), 0);
+        c.setEnabled(true);
+        QCOMPARE(core.asked.size(), 1);
+        QCOMPARE(core.asked[0].params.value("source_item_id").toString(), QString("i1"));
+        c.addFolder("/home/me/notes");
+        QCOMPARE(c.extraFolders("/r/x"), QStringList({"/home/me/notes"}));
+    }
+
     void resettingForgetsEverything()
     {
         Core core;
