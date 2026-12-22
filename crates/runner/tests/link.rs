@@ -1052,6 +1052,27 @@ async fn an_old_run_that_will_not_stop_blocks_the_new_launch_and_keeps_the_offer
 }
 
 #[tokio::test]
+async fn the_end_of_a_run_that_nobody_adopted_is_reported() {
+    let (f, log) = start_with_sweeper();
+    let link = linked(&f, CORE_A).await;
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    run.claim("s1").await.unwrap();
+    run.started("r1", CLI_PID).await.unwrap();
+    drop(run); // connection gone, nothing reported, and nobody comes back
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while seen(&f, "runs.exited").is_empty() && std::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        seen(&f, "runs.exited").first().map(|e| e["run_id"].clone()),
+        Some(json!("r1")),
+        "Core waits for a run that is over"
+    );
+    assert!(log.lock().unwrap().iter().any(|l| l == "session:s1:live="));
+}
+
+#[tokio::test]
 async fn an_old_run_whose_yard_run_vanished_is_swept_before_the_new_launch() {
     let (f, log) = start_with_sweeper();
     let link = linked(&f, CORE_A).await;

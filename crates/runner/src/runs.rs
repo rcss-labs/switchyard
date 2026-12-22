@@ -392,8 +392,11 @@ impl Hub {
                                 .lock()
                                 .unwrap()
                                 .runs
-                                .get(&run_id)
-                                .is_some_and(|r| r.conn.is_none());
+                                .get_mut(&run_id)
+                                .filter(|r| r.conn.is_none())
+                                // This task is that timer; `finish_run` must not end it.
+                                .map(|r| r.detached_timer = None)
+                                .is_some();
                             if still {
                                 hub.finish_run(&run_id, exit_with(ExitCause::TerminalClosed))
                                     .await;
