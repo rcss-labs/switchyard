@@ -1,35 +1,27 @@
 import AppKit
 import Observation
-import SwiftTerm
 import SwiftUI
 import SwitchyardKit
 
-/// One live terminal per agent, running `yard attach <id>`. The view and its process are owned
-/// by the registry, not by SwiftUI, so switching agents or tabs never restarts a terminal.
+/// One live terminal per agent. The view and its program are owned by the registry, not by SwiftUI,
+/// so switching agents or tabs never restarts a terminal; a hidden one keeps running without drawing.
 @MainActor @Observable
-final class AgentTerminal: NSObject, LocalProcessTerminalViewDelegate {
+final class AgentTerminal {
     let agentId: String
-    let view: LocalProcessTerminalView
+    let view: GhosttyTerminalView
     private(set) var exitCode: Int32?
     private(set) var exited = false
     private(set) var failure: String?
+    var processId: pid_t? { view.processId }
 
-    /// Tests give each terminal its own yard instead of sharing the environment variable.
-    private let yardOverride: String?
+    /// What to run, asked at every start; nil when it cannot be found.
+    private let program: @MainActor () -> TerminalProgram?
 
-    init(agentId: String, yardOverride: String? = nil) {
+    init(agentId: String, program: (@MainActor () -> TerminalProgram?)? = nil) {
         self.agentId = agentId
-        self.yardOverride = yardOverride
-        view = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
-        super.init()
-        view.processDelegate = self
-        // The terminal stays dark whatever the theme is: its scroller and selection follow this too.
-        view.appearance = NSAppearance(named: .darkAqua)
-        view.nativeBackgroundColor = Brand.nsCarbon
-        view.nativeForegroundColor = Brand.nsOffWhite
-        view.caretColor = Brand.nsOrange
-        view.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        view.setAccessibilityLabel("Agent terminal")
+        self.program = program ?? { YardLocator.locate().map { .attach(to: agentId, yard: $0) } }
+        view = GhosttyTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        view.onExit = { [weak self] status in self?.ended(status) }
         launch()
     }
 
@@ -39,17 +31,15 @@ final class AgentTerminal: NSObject, LocalProcessTerminalViewDelegate {
     func launch() {
         launchedAt = Date()
         exited = false; exitCode = nil; failure = nil
-        guard let yard = yardOverride ?? YardLocator.locate() else {
+        guard let program = program() else {
             failure = "The yard command was not found in the app bundle or on PATH."
             return
         }
-        var environment = ProcessInfo.processInfo.environment
-        environment["TERM"] = "xterm-256color"
-        environment["COLORTERM"] = "truecolor"
-        environment["SWITCHYARD_SOCKET"] = CoreClient.defaultSocketPath()
-        view.startProcess(executable: yard, args: ["attach", agentId],
-                          environment: environment.map { "\($0.key)=\($0.value)" }, execName: "yard")
+        if !view.start(program) { failure = "The terminal could not be started." }
     }
+
+    /// Types text into the program.
+    func send(_ text: String) { view.type(text) }
 
     private var restartDeadline = Date.distantPast
 
@@ -57,60 +47,67 @@ final class AgentTerminal: NSObject, LocalProcessTerminalViewDelegate {
     /// network approval does this). For the next while, whenever the attach ends it attaches again.
     func expectRestart() {
         restartDeadline = Date().addingTimeInterval(30)
-        if exited { Task { try? await Task.sleep(for: .seconds(1)); self.relaunchIfDetached() } }
+        if exited { relaunchInASecond() }
     }
 
     /// Attaches again if the attach command had ended, for example because it ran before Core had
     /// started the agent's tmux session. A live terminal is left alone.
     func relaunchIfDetached() { if exited { launch() } }
 
-    func terminate() { if !exited && failure == nil { view.terminate() } }
+    /// Closes the terminal. Returns when the program and everything it started here has ended.
+    func end(limit: Duration = .seconds(5)) async {
+        view.onExit = nil
+        await view.end(limit: limit)
+    }
 
-    nonisolated func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
-    nonisolated func setTerminalTitle(source: LocalProcessTerminalView, title: String) {}
-    nonisolated func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
-    nonisolated func processTerminated(source: TerminalView, exitCode: Int32?) {
-        Task { @MainActor in
-            self.exitCode = exitCode
-            self.exited = true
-            // Core creates an agent before its tmux session exists, so an attach that fails at once
-            // is tried again a few times instead of leaving the owner on "Terminal detached".
-            if Date() < self.restartDeadline {
-                try? await Task.sleep(for: .seconds(1))
-                self.relaunchIfDetached()
-            } else if exitCode != 0, Date().timeIntervalSince(self.launchedAt) < 5, self.quickExits < 6 {
-                self.quickExits += 1
-                try? await Task.sleep(for: .seconds(1))
-                self.relaunchIfDetached()
-            } else if Date().timeIntervalSince(self.launchedAt) >= 5 {
-                self.quickExits = 0
-            }
+    func terminate() { Task { await end() } }
+
+    private func ended(_ status: Int32) {
+        exitCode = status
+        exited = true
+        // Core creates an agent before its tmux session exists, so an attach that fails at once
+        // is tried again a few times instead of leaving the owner on "Terminal detached".
+        if Date() < restartDeadline {
+            relaunchInASecond()
+        } else if status != 0, Date().timeIntervalSince(launchedAt) < 5, quickExits < 6 {
+            quickExits += 1
+            relaunchInASecond()
+        } else if Date().timeIntervalSince(launchedAt) >= 5 {
+            quickExits = 0
         }
     }
-    nonisolated func processFailedToStart(source: TerminalView, error: LocalProcessError) {
-        Task { @MainActor in
-            self.failure = "Could not start yard: \(error)"
-        }
+
+    private func relaunchInASecond() {
+        Task { try? await Task.sleep(for: .seconds(1)); self.relaunchIfDetached() }
     }
 }
 
 @MainActor
 final class TerminalRegistry {
     private var terminals: [String: AgentTerminal] = [:]
+    private let program: (@MainActor (String) -> TerminalProgram?)?
+
+    /// `program` says what the terminal of an agent runs; `yard attach` without it.
+    init(program: (@MainActor (String) -> TerminalProgram?)? = nil) { self.program = program }
 
     func existing(_ id: String) -> AgentTerminal? { terminals[id] }
 
     func terminal(for id: String) -> AgentTerminal {
         if let t = terminals[id] { return t }
-        let t = AgentTerminal(agentId: id)
+        let t: AgentTerminal
+        if let program { t = AgentTerminal(agentId: id, program: { program(id) }) } else { t = AgentTerminal(agentId: id) }
         terminals[id] = t
         return t
     }
 
-    /// Ends every attach client. Agents live in their own sessions, so this never ends an agent.
-    func detachAll() { terminals.values.forEach { $0.terminate() } }
+    /// Closes every terminal, all at the same time.
+    func endAll() async {
+        let ending = terminals.values.map { terminal in Task { await terminal.end() } }
+        terminals = [:]
+        for task in ending { await task.value }
+    }
 
-    /// Ends the attach client of agents that no longer exist. The agents themselves live in tmux.
+    /// Closes the terminals of agents that no longer exist.
     func prune(keeping ids: Set<String>) {
         for (id, t) in terminals where !ids.contains(id) {
             t.terminate()
@@ -146,19 +143,23 @@ struct TerminalHost: NSViewRepresentable {
     let focus: Bool
 
     func makeNSView(context: Context) -> TerminalContainerView {
-        let container = TerminalContainerView()
-        container.wantsLayer = true
-        container.appearance = NSAppearance(named: .darkAqua)
-        container.layer?.backgroundColor = Brand.nsCarbon.cgColor
-        return container
+        TerminalContainerView()
     }
 
     func updateNSView(_ container: TerminalContainerView, context: Context) {
+        let opened = container.hosted !== terminal.view
         container.hosted = terminal.view
         container.layoutSubtreeIfNeeded()
-        if focus {
-            DispatchQueue.main.async { terminal.view.window?.makeFirstResponder(terminal.view) }
-        }
+        guard focus else { return }
+        DispatchQueue.main.async { Self.takeKeyboard(terminal.view, evenFromText: opened) }
+        // The sidebar takes the keyboard itself a moment after a click or when the window appears.
+        if opened { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { Self.takeKeyboard(terminal.view, evenFromText: false) } }
+    }
+
+    /// Opening an agent moves the keyboard to its terminal. Afterwards a field the owner types in keeps it.
+    private static func takeKeyboard(_ view: NSView, evenFromText: Bool) {
+        guard let window = view.window, window.firstResponder !== view, evenFromText || !(window.firstResponder is NSText) else { return }
+        window.makeFirstResponder(view)
     }
 }
 
@@ -178,7 +179,6 @@ struct TerminalPane: View {
                        action: ("Reattach", { terminal.launch() }))
             }
         }
-        .background(Brand.carbonBlack)
     }
 
     private func notice(icon: String, title: String, detail: String, action: (String, () -> Void)?) -> some View {

@@ -18,10 +18,11 @@ BRANDING  := ../../branding
 help:
 	@sed -n '2,6p' Makefile | sed 's/^# \{0,1\}//'
 
-app: $(BUILD)/Switchyard.icns
+app: $(BUILD)/Switchyard.icns .ghostty/ghostty-LICENSE
 	swift build -c release --product Switchyard
-	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
+	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources/Licenses"
 	cp "$$(swift build -c release --show-bin-path)/Switchyard" "$(APP)/Contents/MacOS/Switchyard"
+	install -m 0644 .ghostty/ghostty-LICENSE "$(APP)/Contents/Resources/Licenses/"
 	cp "$(BUILD)/Switchyard.icns" "$(APP)/Contents/Resources/Switchyard.icns"
 	sed -e 's/@VERSION@/$(VERSION)/g' -e 's/@BUNDLE_ID@/$(BUNDLE_ID)/g' -e 's/@MIN_OS@/$(MIN_OS)/g' \
 	    Resources/Info.plist.in > "$(APP)/Contents/Info.plist"
@@ -30,12 +31,16 @@ app: $(BUILD)/Switchyard.icns
 	codesign --verify --deep --strict "$(APP)"
 	@echo "Built $(APP) (version $(VERSION), bundle id $(BUNDLE_ID))"
 
+# Ghostty's terminal library, once: needs Xcode and takes a few minutes.
+.ghostty/ghostty-LICENSE:
+	scripts/build-ghostty.sh
+
 $(BUILD)/Switchyard.icns: $(BRANDING)/switchyard-icon.svg scripts/make-icon.swift
 	mkdir -p $(BUILD)
 	swift scripts/make-icon.swift $(BRANDING)/switchyard-icon.svg $(BUILD)/Switchyard.iconset
 	iconutil -c icns $(BUILD)/Switchyard.iconset -o $@
 
-test:
+test: .ghostty/ghostty-LICENSE
 	swift test
 
 run-fake: app
