@@ -42,7 +42,7 @@ private struct SettingsDraft<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView { content($draft).padding(16).frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity) }
+            ScrollView { content($draft).padding(16).frame(maxWidth: 1240, alignment: .leading).frame(maxWidth: .infinity) }
             Divider()
             if let error = store.settingsError {
                 Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).textSelection(.enabled)
@@ -65,13 +65,40 @@ private struct SettingsDraft<Content: View>: View {
     }
 }
 
+/// Two grouped forms next to each other in a wide window, one form in a narrow one.
+struct FormColumns<L: View, R: View>: View {
+    @ViewBuilder var left: () -> L
+    @ViewBuilder var right: () -> R
+    @State private var width: CGFloat = 0
+    var body: some View {
+        Group {
+            if width > 1000 { HStack(alignment: .top, spacing: 0) { Form(content: left); Form(content: right) } }
+            else { Form { left(); right() }.frame(maxWidth: 720) }
+        }
+        .formStyle(.grouped).scrollDisabled(true).scrollContentBackground(.hidden).frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+}
+
 private struct GeneralPane: View {
     @Environment(AppStore.self) private var store
     @Binding var draft: CoreSettings
     @State private var version: String?
 
+    @AppStorage(ThemePreference.defaultsKey, store: ClientDefaults.current) private var theme = ThemePreference.system.rawValue
+
     var body: some View {
-        Form {
+        FormColumns {
+            Section("Appearance") {
+                Picker("Theme", selection: $theme) { ForEach(ThemePreference.allCases) { Text($0.rawValue).tag($0.rawValue) } }.pickerStyle(.segmented)
+                    .onChange(of: theme) { _, new in ThemePreference(rawValue: new)?.apply() }
+            }
+            Section("Workspaces") {
+                folderField("Scratch folders", $draft.scratchRoot)
+                folderField("Graduate root", $draft.graduateRoot)
+            }
+        } right: {
+            UpdateSettingsSection(draft: $draft)
             Section("Core") {
                 LabeledContent("Status") {
                     switch store.connection {
@@ -80,28 +107,16 @@ private struct GeneralPane: View {
                     case .disconnected(let r): Label(r, systemImage: "bolt.slash.fill").foregroundStyle(.red)
                     }
                 }
-                LabeledContent("Socket") { Text(store.socketPath).font(.system(.callout, design: .monospaced)).textSelection(.enabled) }
                 LabeledContent("Version") { Text(version ?? "unknown") }
             }
-            UpdateSettingsSection(draft: $draft)
-            Section("Workspaces") {
-                folderField("Scratch folders", $draft.scratchRoot)
-                folderField("Graduate root", $draft.graduateRoot)
-            }
-            Section("Today") {
-                LabeledContent("Estimated cost") { Text(costText(store.usageToday)).monospacedDigit() }
-                LabeledContent("Tokens in / out") {
-                    Text("\(formatTokens(store.usageToday.total.inputTokens)) / \(formatTokens(store.usageToday.total.outputTokens))").monospacedDigit()
-                }
-            }
         }
-        .formStyle(.grouped)
         .task(id: store.connection) { version = try? await store.client.ping() }
     }
 
     private func folderField(_ title: String, _ value: Binding<String>) -> some View {
         HStack {
-            TextField(title, text: value).font(.system(.body, design: .monospaced))
+            Text(title)
+            TextField(title, text: value).labelsHidden().multilineTextAlignment(.trailing).font(.system(.body, design: .monospaced))
             Button("Choose…") { if let p = pickFolder(message: title) { value.wrappedValue = p } }
         }
     }
@@ -111,7 +126,7 @@ private struct SourcesPane: View {
     @Binding var draft: CoreSettings
 
     var body: some View {
-        Form {
+        FormColumns {
             Section("Enabled sources") {
                 ForEach(SourceKind.allCases, id: \.self) { kind in
                     Toggle(kind.label, isOn: Binding(
@@ -130,12 +145,12 @@ private struct SourcesPane: View {
                 TextField("Email", text: $draft.jiraEmail)
                 TextField("JQL", text: $draft.jiraJql, axis: .vertical).font(.system(.body, design: .monospaced)).lineLimit(2...4)
             }
+        } right: {
             Section("Slack") {
                 TextField("Trigger emoji", text: $draft.slackTriggerEmoji, prompt: Text("robot_face"))
             }
             ConnectorTokens(names: [("jira", "Jira API token"), ("github", "GitHub token"), ("slack", "Slack token")])
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -190,7 +205,7 @@ private struct AgentsPane: View {
 
     var body: some View {
         SettingsDraft { draft in
-            Form {
+            FormColumns {
                 Section("Defaults") {
                     Picker("Agent", selection: draft.defaultAgent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
                     Picker("Policy", selection: draft.defaultPolicy) {
@@ -204,6 +219,7 @@ private struct AgentsPane: View {
                     ProgramRow(agent: .claude, path: draft.claudePath)
                     ProgramRow(agent: .codex, path: draft.codexPath)
                 }
+            } right: {
                 Section("Repositories") {
                     if store.repos.isEmpty { Text("No repositories yet.").foregroundStyle(.secondary) }
                     ForEach(store.repos) { repo in
@@ -225,7 +241,6 @@ private struct AgentsPane: View {
                     }
                 }
             }
-            .formStyle(.grouped)
         }
         .sheet(item: $editing) { RepoEditor(repo: $0) }
         .task { await store.loadPrograms() }

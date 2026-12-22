@@ -33,8 +33,7 @@ struct RootView: View {
         .searchable(text: $store.searchText, placement: .toolbar, prompt: "Search agents and inbox")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { store.showNewAgent = true } label: { Label("New agent", systemImage: "plus") }
-                    .buttonStyle(SignalButtonStyle(compact: true))
+                NewAgentButton { store.showNewAgent = true }
                     .disabled(store.connection != .connected)
                     .help("Start an agent with no ticket (Command-N)")
             }
@@ -42,7 +41,26 @@ struct RootView: View {
         .background(WindowFrameAutosave())
         .sheet(isPresented: $store.showNewAgent) { NewAgentSheet() }
         .overlay(alignment: .bottomTrailing) { ToastView() }
+        .confirmationDialog("Save your changes to \(store.toolFiles.current?.file.title ?? "the file")?", isPresented: Binding(get: { store.toolFiles.confirmingLeave }, set: { if !$0 { Task { await store.toolFiles.resolveLeave(.cancel) } } }), titleVisibility: .visible) {
+            Button("Save") { Task { await store.toolFiles.resolveLeave(.save) } }
+            Button("Discard changes", role: .destructive) { Task { await store.toolFiles.resolveLeave(.discard) } }
+            Button("Keep editing", role: .cancel) { Task { await store.toolFiles.resolveLeave(.cancel) } }
+        } message: {
+            Text("The file has edits that are not saved yet.")
+        }
         .onChange(of: store.sessions.map(\.id)) { _, ids in model.terminals.prune(keeping: Set(ids)) }
+    }
+}
+
+/// The one prominent button in the toolbar: a full orange button with its name, not a small plus.
+struct NewAgentButton: View {
+    let action: () -> Void
+    var body: some View {
+        let button = Button(action: action) {
+            Label("New Agent", systemImage: "plus").labelStyle(.titleAndIcon).fontWeight(.semibold).foregroundStyle(Brand.carbonBlack)
+        }
+        if #available(macOS 26, *) { button.buttonStyle(.glassProminent).tint(Brand.signalOrange) }
+        else { button.buttonStyle(.borderedProminent).tint(Brand.signalOrange) }
     }
 }
 
@@ -90,6 +108,8 @@ struct DetailView: View {
             case .agent(let id):
                 if let session = store.session(id) { AgentView(session: session) }
                 else { EmptyState(title: "Agent not found", symbol: "questionmark.folder", message: "It may have been discarded.") }
+            case .usage: UsageView()
+            case .machine: MachineView()
             case .extensions: ExtensionsView()
             case .hosts: HostsView()
             case .settings: SettingsView()
@@ -172,7 +192,7 @@ struct SidebarView: View {
 
     var body: some View {
         @Bindable var store = store
-        List(selection: Binding(get: { store.route }, set: { if let r = $0 { store.route = r } })) {
+        List(selection: Binding(get: { store.route }, set: { if let r = $0 { go(to: r) } })) {
             Label("Inbox", systemImage: "tray.full")
                 .badge(store.unseenCount)
                 .tag(Route.inbox)
@@ -195,6 +215,8 @@ struct SidebarView: View {
             }
 
             Section {
+                Label("Usage", systemImage: "chart.bar").tag(Route.usage)
+                Label("Machine", systemImage: "cpu").tag(Route.machine)
                 Label("Skills & Plugins", systemImage: "puzzlepiece.extension").tag(Route.extensions)
                 Label("Hosts", systemImage: "server.rack").tag(Route.hosts)
                 Label("Settings", systemImage: "gearshape").tag(Route.settings)
@@ -214,6 +236,13 @@ struct SidebarView: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
         }
+    }
+
+    /// Leaving the Global files with unsaved edits asks first.
+    private func go(to route: Route) {
+        guard route != store.route else { return }
+        if store.route == .extensions, store.toolsSection == .files { store.toolFiles.askBeforeLeaving { store.route = route } }
+        else { store.route = route }
     }
 
     private var connectionColor: Color {

@@ -2,7 +2,7 @@ import Foundation
 
 /// What the app restores after quit and reopen. Window frame is kept by AppKit's own autosave.
 public struct ViewState: Codable, Equatable, Sendable {
-    /// `inbox`, `agent:<id>`, `hosts`, `settings` or `extensions`.
+    /// `inbox`, `agent:<id>`, `usage`, `machine`, `hosts`, `settings` or `extensions`.
     public var route = "inbox"
     /// Selected tab per agent id.
     public var tabs: [String: String] = [:]
@@ -14,6 +14,14 @@ public struct ViewState: Codable, Equatable, Sendable {
     public var extensionScope: String?
     public var extensionText = ""
     public var sidebarWidth: Double?
+    // Choices on the Usage, Machine and Skills & Plugins screens. Optional, so a state saved by an older version still loads.
+    public var usageDays: Int?
+    public var usageMetric: String?
+    public var usageGrouping: String?
+    public var usageSortColumn: String?
+    public var usageSortAscending: Bool?
+    public var machinePeriod: String?
+    public var toolsSection: String?
     public init() {}
 }
 

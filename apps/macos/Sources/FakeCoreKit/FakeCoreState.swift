@@ -6,7 +6,7 @@ import SwitchyardKit
 public final class FakeCoreState: @unchecked Sendable {
     public static let adminToken = "fake-admin-token"
 
-    private let lock = NSLock()
+    let lock = NSLock()
     public var emit: (@Sendable (Event) -> Void)?
     public private(set) var sessions: [Session]
     public private(set) var approvals: [Approval]
@@ -20,6 +20,24 @@ public final class FakeCoreState: @unchecked Sendable {
     public var connectorsEnabled = true
     public var extensionsEnabled = true
     public var knownGapsEnabled = true
+
+    // MARK: Usage history, machine load and the AI tools' files (docs/api.md)
+
+    /// false: usage.history, machine.status and tool_files.* answer "method not found", as an older Core does.
+    public var insightEnabled = true
+    public enum MachineScenario: Sendable { case normal, justStarted, sparse }
+    public var machineScenario = MachineScenario.normal
+    /// false: no agent has worked yet, so the usage history is empty.
+    public var usageSampleEnabled = true
+    /// More agents in the usage history and on the machine, to see how the tables behave with many rows.
+    public var extraInsightSessions = 0
+    public internal(set) var machineStatusCalls = 0
+    public internal(set) var lastMachinePeriod: MachinePeriod?
+    public internal(set) var lastUsageDays: Int?
+    /// What `extensions.warnings` answers.
+    public var extensionWarnings: [String] = []
+    public var extensionWarningsEnabled = true
+    var toolFiles: [FakeToolFile] = FakeToolFile.sample
 
     // MARK: Agent programs (docs/api.md, "Finding the agent programs")
 
@@ -168,9 +186,12 @@ public final class FakeCoreState: @unchecked Sendable {
     }
 
     public static func empty() -> FakeCoreState {
-        FakeCoreState(sessions: [], approvals: [], inbox: [], policies: [balancedProfile], credentials: [],
-                      hosts: [AgentHost(name: localHostName, sshTarget: "", daemonVersion: "0.1.0", status: .connected)],
-                      repos: [], settings: CoreSettings())
+        let state = FakeCoreState(sessions: [], approvals: [], inbox: [], policies: [balancedProfile], credentials: [],
+                                  hosts: [AgentHost(name: localHostName, sshTarget: "", daemonVersion: "0.1.0", status: .connected)],
+                                  repos: [], settings: CoreSettings())
+        state.usageSampleEnabled = false
+        state.machineScenario = .justStarted
+        return state
     }
 
     // MARK: Mutation helpers (also used by tests to drive events)
@@ -344,6 +365,12 @@ public final class FakeCoreState: @unchecked Sendable {
              "extensions.update", "extensions.remove", "marketplaces.list", "marketplaces.add", "marketplaces.remove":
             guard extensionsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
             return try handleExtensions(method: method, params: params, requireAdmin: requireAdmin)
+        case "usage.history", "machine.status", "tool_files.list", "tool_files.read", "tool_files.save":
+            guard insightEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
+            return try handleInsight(method: method, params: params, requireAdmin: requireAdmin)
+        case "extensions.warnings":
+            guard extensionsEnabled, extensionWarningsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
+            return try enc(extensionWarnings)
         case "updates.status", "updates.check", "updates.install":
             guard updatesEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
             if method == "updates.install" { return try enc(try installUpdate(version: try str("version"))) }

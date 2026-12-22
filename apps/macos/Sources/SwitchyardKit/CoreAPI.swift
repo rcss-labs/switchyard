@@ -228,4 +228,23 @@ extension CoreClient {
     public func usageSummary(day: String? = nil) async throws -> UsageSummary {
         try await call("usage.summary", params: day.map { ["day": .string($0)] })
     }
+
+    // MARK: Usage history, machine load and the AI tools' files. A Core without them answers "method not found".
+
+    public func usageHistory(days: Int) async throws -> UsageHistory { try await call("usage.history", params: ["days": .number(Double(days))]) }
+    public func machineStatus(period: MachinePeriod) async throws -> MachineStatus {
+        try await call("machine.status", params: ["period": .string(period.rawValue)])
+    }
+    public func listToolFiles() async throws -> [ToolFile] { try await lossyList("tool_files.list") }
+    public func readToolFile(_ id: String) async throws -> ToolFileContent { try await call("tool_files.read", params: idParams(id)) }
+    /// `revision` is the one that was read; Core refuses (-32005) when the file has changed since.
+    public func saveToolFile(_ id: String, content: String, revision: String?, adminToken: String) async throws -> ToolFileContent {
+        try await call("tool_files.save", params: idParams(id, ["content": .string(content), "revision": revision.map(JSONValue.string) ?? .null,
+                                                                 "admin_token": .string(adminToken)]))
+    }
+    /// What the most recent extensions call could not read. A Core without the method has nothing to say.
+    public func extensionWarnings() async throws -> [String] {
+        do { return try await call("extensions.warnings") }
+        catch let e as CoreError where e.isMethodNotFound { return [] }
+    }
 }

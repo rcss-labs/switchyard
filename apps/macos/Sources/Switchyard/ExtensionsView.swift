@@ -19,8 +19,34 @@ struct ExtensionsView: View {
     }
 
     var body: some View {
-        @Bindable var store = store
         VStack(spacing: 0) {
+            Picker("Section", selection: Binding(get: { store.toolsSection }, set: choose)) {
+                ForEach(ToolsSection.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.vertical, 8)
+            Divider()
+            if store.toolsSection == .files { ToolFilesView() } else { list }
+        }
+        .navigationTitle("Skills & Plugins")
+    }
+
+    /// Leaving the files with unsaved edits asks first.
+    private func choose(_ next: ToolsSection) {
+        guard next != store.toolsSection else { return }
+        if store.toolsSection == .files { store.toolFiles.askBeforeLeaving { store.toolsSection = next } } else { store.toolsSection = next }
+    }
+
+    private var list: some View {
+        @Bindable var store = store
+        return VStack(spacing: 0) {
+            if !store.extensionWarnings.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(store.extensionWarnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(Brand.orangeText) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6)
+                .background(Brand.signalOrange.opacity(0.1))
+                Divider()
+            }
             HStack(spacing: 10) {
                 Picker("CLI", selection: $store.extensionFilter.agent) {
                     Text("All CLIs").tag(AgentKind?.none)
@@ -67,7 +93,6 @@ struct ExtensionsView: View {
                 .frame(maxHeight: .infinity)
             }
         }
-        .navigationTitle("Skills & Plugins")
         .sheet(isPresented: $store.showInstallSheet) { InstallPluginSheet() }
         .sheet(isPresented: $store.showMarketplacesSheet) { MarketplacesSheet() }
     }

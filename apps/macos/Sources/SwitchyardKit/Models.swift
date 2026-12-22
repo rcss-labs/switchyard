@@ -169,11 +169,13 @@ public struct TokenUsage: Codable, Sendable, Equatable, Hashable {
     public var cacheReadTokens: UInt64 = 0
     public var cacheWriteTokens: UInt64 = 0
     public var estimatedCostUsd: Double = 0
+    /// Models seen with no known price; their cost counts as zero, so a total with any is a lower bound.
+    public var unpricedModels: [String] = []
     public init() {}
     enum CodingKeys: String, CodingKey {
         case inputTokens = "input_tokens", outputTokens = "output_tokens"
         case cacheReadTokens = "cache_read_tokens", cacheWriteTokens = "cache_write_tokens"
-        case estimatedCostUsd = "estimated_cost_usd"
+        case estimatedCostUsd = "estimated_cost_usd", unpricedModels = "unpriced_models"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -182,6 +184,7 @@ public struct TokenUsage: Codable, Sendable, Equatable, Hashable {
         cacheReadTokens = try c.decodeIfPresent(UInt64.self, forKey: .cacheReadTokens) ?? 0
         cacheWriteTokens = try c.decodeIfPresent(UInt64.self, forKey: .cacheWriteTokens) ?? 0
         estimatedCostUsd = try c.decodeIfPresent(Double.self, forKey: .estimatedCostUsd) ?? 0
+        unpricedModels = try c.decodeIfPresent([String].self, forKey: .unpricedModels) ?? []
     }
 }
 
