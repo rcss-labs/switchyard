@@ -1867,7 +1867,13 @@ fn cli_pid(f: &Fixture) -> i32 {
     seen(f, "runs.started")[0]["pid"].as_i64().unwrap() as i32
 }
 
+/// It can still do something. One that has ended stays on the list until its parent collects it,
+/// and signal 0 finds it there; on Linux its command line is empty then.
 fn alive(pid: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    if std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| c.is_empty()) {
+        return false;
+    }
     // SAFETY: signal 0 only asks whether the process exists.
     unsafe { libc::kill(pid, 0) == 0 }
 }
@@ -2038,28 +2044,33 @@ async fn the_agent_of_a_killed_yard_run_is_gone_before_its_successor_is_handed_o
     let f = start_runner_with(|c| {
         c.timings = patient();
         let agents = c.control_socket.parent().unwrap().join("agents");
+        // As it is once an agent's socket was opened. Without it nothing is known to be an agent's.
+        std::fs::create_dir(&agents).unwrap();
         c.sweeper = Arc::new(switchyard_runner::runs::MarkerSweeper::new(agents));
     });
     let kit = HostKit::new();
     let link = linked(&f, CORE_A).await;
+    // The sweep takes nothing for a session that has no real id.
+    let id = "5d0f8c3e-1b2a-4c4d-8e6f-7a8b9c0d1e2f";
     let mut launch = launch_json("r1", 1, "x");
     // It ignores the hangup of its terminal and, on Linux, the signal for the death of its parent.
     let stubborn = kit.cli("fake-codex", "trap '' HUP TERM\nexec sleep 60");
     launch["argv"] = json!([stubborn]);
-    launch["env"]["SWITCHYARD_SESSION_ID"] = json!("s1");
+    launch["env"]["SWITCHYARD_SESSION_ID"] = json!(id);
     launch["env"]["SWITCHYARD_SOCKET"] = json!(f.dir.path().join("agents/s1.sock"));
-    offer_with(&link, "s1", launch, 1).await.unwrap();
-    let mut term = kit.host_terminal(f.dir.path(), "s1");
+    offer_with(&link, id, launch, 1).await.unwrap();
+    let mut term = kit.host_terminal(f.dir.path(), id);
     wait_for("the start report", || !seen(&f, "runs.started").is_empty()).await;
     let old = cli_pid(&f);
     assert!(alive(old));
     term.child.kill().unwrap();
     term.child.wait().unwrap();
     assert!(alive(old), "nothing ended it with its parent");
-    offer(&link, "s1", "r2", 2).await.unwrap();
+    offer(&link, id, "r2", 2).await.unwrap();
     let mut next = FakeRun::connect(f.dir.path()).await;
-    assert_eq!(next.claim("s1").await.unwrap()["run_id"], "r2");
-    assert!(!alive(old));
+    assert_eq!(next.claim(id).await.unwrap()["run_id"], "r2");
+    let state = std::fs::read_to_string(format!("/proc/{old}/stat"));
+    assert!(!alive(old), "{state:?}");
 }
 
 /// On Linux a sandbox lets an agent connect to every socket it can see. The name of the socket and
