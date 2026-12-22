@@ -171,6 +171,11 @@ async fn rig() -> Rig {
 
 /// For tests about a used-up approval: it must not also expire while a slow machine gets there.
 async fn rig_with_once_ttl(once_retry_ttl: Duration) -> Rig {
+    rig_built(once_retry_ttl, false).await
+}
+
+/// `wrapped_tmux`: Core runs tmux through a small script in the rig's folder, so a test can take tmux away.
+async fn rig_built(once_retry_ttl: Duration, wrapped_tmux: bool) -> Rig {
     let dir = private_tempdir();
     let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join("home")).unwrap();
@@ -181,6 +186,20 @@ async fn rig_with_once_ttl(once_retry_ttl: Duration) -> Rig {
     );
     let mut cfg = config(&root, &server);
     cfg.once_retry_ttl = once_retry_ttl;
+    if wrapped_tmux {
+        let wrapper = root.join("tmux-wrapper.sh");
+        std::fs::write(
+            &wrapper,
+            format!("#!/bin/sh\nexec {} \"$@\"\n", tmux_binary().display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &wrapper,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        cfg.tmux_binary = Some(wrapper);
+    }
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
     let store = Arc::new(Store::open(cfg.data_dir.join("switchyard.db")).unwrap());
     let runner = Arc::new(FakeRunner::default());
@@ -4189,6 +4208,26 @@ async fn a_failed_session_whose_agent_is_still_alive_is_kept_and_not_stopped() {
     assert_eq!(result["removed"], json!([]), "{result}");
     assert!(
         kept_reason(&result, id).contains("still running"),
+        "{result}"
+    );
+    assert!(rig.listed(id).await);
+    assert!(rig.tmux.exists(&Rig::tmux_name(&s)).unwrap(), "not stopped");
+}
+
+#[tokio::test]
+async fn when_it_cannot_be_told_whether_the_agent_runs_the_session_is_kept() {
+    let mut rig = rig_built(Duration::from_secs(2), true).await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap();
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    rig.set_state(id, switchyard_proto::SessionState::Failed);
+    // tmux cannot be started any more: nothing says the agent has stopped
+    std::fs::remove_file(rig.root.join("tmux-wrapper.sh")).unwrap();
+
+    let result = rig.remove(&[id]).await;
+    assert_eq!(result["removed"], json!([]), "{result}");
+    assert!(
+        kept_reason(&result, id).contains("could not be checked"),
         "{result}"
     );
     assert!(rig.listed(id).await);

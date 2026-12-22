@@ -58,13 +58,14 @@ impl Engine {
                 let _ = ws.tmux_kill(&session.tmux_target).await;
             }
             Ok(None) => {}
-            Err(e) if session.host != LOCAL_HOST => {
+            // "No tmux server" is not an error (it answers None above). Any other failure means we cannot
+            // tell whether the agent still runs, and a running agent is never dropped from the list.
+            Err(e) => {
                 return Err(format!(
                     "it could not be checked whether its agent still runs: {}",
                     e.0
                 ));
             }
-            Err(_) => {}
         }
 
         // The last of its usage is recorded before the logs Core reads it from are deleted.
