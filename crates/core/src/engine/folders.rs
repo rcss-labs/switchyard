@@ -100,20 +100,6 @@ impl Engine {
                 protected.push((dir.to_path_buf(), "Switchyard's own sockets".into()));
             }
         }
-        for other in self.store.list_sessions().unwrap_or_default() {
-            // a workspace another agent works in may be shared (it is only said); one that no
-            // agent works in any more is not the owner's to hand to a new agent through this
-            if other.id != session_id
-                && other.host == LOCAL_HOST
-                && !other.path.is_empty()
-                && !runs_an_agent(&other)
-            {
-                protected.push((
-                    PathBuf::from(&other.path),
-                    "it is another session's workspace".into(),
-                ));
-            }
-        }
         // Folders the owner's own Claude settings open in every session are never the agent's.
         if let Ok(ws) = self.workspace(LOCAL_HOST) {
             let project = (!workspace.as_os_str().is_empty())

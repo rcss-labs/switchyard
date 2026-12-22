@@ -1076,3 +1076,48 @@ async fn told_to_go_on(s: &Value, times: usize) -> bool {
     }
     false
 }
+
+#[tokio::test]
+async fn a_repository_an_earlier_agent_finished_in_can_be_opened_for_another_agent() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("my-repo"));
+    let first = rig
+        .ok(
+            "sessions.create",
+            json!({"workspace": {"kind": "folder", "path": repo}, "name": "Earlier"}),
+        )
+        .await;
+    let first_id = first["id"].as_str().unwrap().to_string();
+    for _ in 0..POLLS {
+        if rig.session(&first_id).await["state"] != "preparing" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let steps = json!({"open_draft_pr": false, "comment_back": false,
+                       "export_to_obsidian": false, "remove_worktree": false});
+    rig.ok("sessions.finish", json!({"id": first_id, "steps": steps}))
+        .await;
+    assert!(matches!(
+        rig.session(&first_id).await["state"].as_str(),
+        Some("done" | "review")
+    ));
+    // by extra_folders
+    let b = rig
+        .ok(
+            "sessions.create",
+            json!({"workspace": {"kind": "scratch"}, "extra_folders": [repo]}),
+        )
+        .await;
+    assert_eq!(b["extra_folders"], json!([repo.display().to_string()]));
+    // by approval
+    let id = rig.scratch(json!({})).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let v = rig
+        .bash(&id, &format!("touch {}/new.txt", repo.display()))
+        .await;
+    let approval = rig.pending(&id, &v).await;
+    assert_eq!(approval["folder"]["path"], repo.display().to_string());
+}
