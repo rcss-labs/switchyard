@@ -212,6 +212,7 @@ struct CredentialBinding {
 
 struct Host {
     QString name, sshTarget, daemonVersion;
+    QString updateCommand; // only for needs_update: what the owner runs, sent by Core
     HostStatus status = HostStatus::Disconnected;
     static std::optional<Host> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;

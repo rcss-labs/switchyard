@@ -48,6 +48,10 @@ import FakeCoreKit
         #expect(try host("needs_update").status == .needsUpdate)
         #expect(HostStatus.needsUpdate.label == "Update Switchyard on this computer")
         #expect(try host("from_the_future").status == .unknown, "one new value does not hide the host")
+        // Core sends the command for the owner to copy; connected hosts have none.
+        let old = try CoreJSON.decoder.decode(AgentHost.self, from: Data(#"{"name":"h","ssh_target":"u@h","status":"needs_update","update_command":"yard host add h u@h"}"#.utf8))
+        #expect(old.updateCommand == "yard host add h u@h")
+        #expect(try host("connected").updateCommand == nil)
     }
 
     @Test func terminalWantedIsAnEvent() throws {

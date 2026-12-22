@@ -248,6 +248,11 @@ async fn an_older_runner_is_shown_as_needing_an_update() {
     old_runner(&host);
     let shown = rig.wait_host("box", "needs_update").await;
     assert_eq!(shown["daemon_version"], "0.1.1");
+    // The apps only show this; it is the exact command for the owner to copy.
+    assert_eq!(
+        shown["update_command"], "yard host add box u@box",
+        "{shown}"
+    );
     let check = rig.ok("hosts.check", json!({"name": "box"})).await;
     assert_eq!(check["connected"], false, "{check}");
     // An agent for it is not started, and the owner reads why.
@@ -259,7 +264,11 @@ async fn an_older_runner_is_shown_as_needing_an_update() {
         s["failure_reason"]
             .as_str()
             .unwrap_or_default()
-            .contains("Update Switchyard on box"),
+            .contains("Update Switchyard on box")
+            && s["failure_reason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("yard host add box u@box"),
         "{s}"
     );
 }
@@ -439,4 +448,78 @@ async fn idle_agent(rig: &mut Rig, host: &RemoteHost) -> Running {
     std::fs::create_dir_all(&conversations).unwrap();
     std::fs::write(conversations.join(format!("{}.jsonl", run.id)), "{}\n").unwrap();
     run
+}
+
+#[tokio::test]
+async fn only_a_host_that_needs_an_update_has_an_update_command() {
+    let (mut rig, _host) = remote().await;
+    let shown = rig.wait_host("box", "connected").await;
+    assert!(shown.get("update_command").is_none(), "{shown}");
+}
+
+fn key_of(rig: &Rig) -> String {
+    std::fs::read_to_string(rig.cfg.data_dir.join("hosts/box.key")).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn adding_the_same_host_again_updates_it_with_the_new_key() {
+    let (mut rig, _host) = remote().await;
+    let new_key = "ab".repeat(32);
+    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"].clone();
+    let host = rig
+        .ok(
+            "hosts.add",
+            json!({"name": "box", "ssh_target": "u@box", "link_key": new_key, "admin_token": token}),
+        )
+        .await;
+    assert_eq!(host["name"], "box", "{host}");
+    assert_eq!(
+        key_of(&rig).trim(),
+        new_key,
+        "Core presents the new key from now on"
+    );
+    let all = rig.ok("hosts.list", Value::Null).await;
+    assert_eq!(all.as_array().unwrap().len(), 1, "one record: {all}");
+    rig.wait_host("box", "connected").await;
+}
+
+#[tokio::test]
+async fn adding_the_same_host_again_without_a_key_changes_nothing() {
+    let (mut rig, _host) = remote().await;
+    let before = key_of(&rig);
+    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"].clone();
+    rig.ok(
+        "hosts.add",
+        json!({"name": "box", "ssh_target": "u@box", "admin_token": token}),
+    )
+    .await;
+    assert_eq!(key_of(&rig), before);
+    rig.wait_host("box", "connected").await;
+}
+
+#[tokio::test]
+async fn a_name_that_belongs_to_another_target_is_refused_and_keeps_its_key() {
+    let (mut rig, _host) = remote().await;
+    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"].clone();
+    let own = "ef".repeat(32);
+    rig.ok(
+        "hosts.add",
+        json!({"name": "box", "ssh_target": "u@box", "link_key": own, "admin_token": token}),
+    )
+    .await;
+    let before = key_of(&rig);
+    assert_eq!(before.trim(), own);
+    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"].clone();
+    let (code, message) = rig
+        .err(
+            "hosts.add",
+            json!({"name": "box", "ssh_target": "me@other", "link_key": "cd".repeat(32), "admin_token": token}),
+        )
+        .await;
+    assert_eq!(code, error_code::CONFLICT);
+    assert!(
+        message.contains("box") && message.contains("u@box") && message.contains("me@other"),
+        "{message}"
+    );
+    assert_eq!(key_of(&rig), before, "the old host still works");
 }

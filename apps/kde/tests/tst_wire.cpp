@@ -256,8 +256,11 @@ private slots:
 
     void aHostWhoseRunnerIsTooOldNeedsAnUpdateAndAnUnknownStatusIsDisconnected()
     {
-        const auto old = Host::fromJson(obj(R"({"name":"box","ssh_target":"u@box","status":"needs_update","daemon_version":"0.1.0"})"));
+        const auto old = Host::fromJson(obj(R"({"name":"box","ssh_target":"u@box","status":"needs_update","daemon_version":"0.1.0","update_command":"yard host add box u@box"})"));
         QCOMPARE(old->status, HostStatus::NeedsUpdate);
+        QCOMPARE(old->updateCommand, QString("yard host add box u@box"));
+        QCOMPARE(old->toJson().value("update_command").toString(), QString("yard host add box u@box"));
+        QVERIFY(Host::fromJson(obj(R"({"name":"box","ssh_target":"u@box","status":"connected"})"))->updateCommand.isEmpty());
         QCOMPARE(old->toJson().value("status").toString(), QString("needs_update"));
         QCOMPARE(Host::fromJson(obj(R"({"name":"box","ssh_target":"u@box","status":"from_the_future"})"))->status, HostStatus::Disconnected);
     }

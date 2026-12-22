@@ -60,6 +60,13 @@ pub fn host_status_label(status: HostStatus) -> &'static str {
     }
 }
 
+/// What to tell the owner under a host that needs an update. Core sends the command; nothing is
+/// built here, so that every app says the same.
+pub fn host_update_text(host: &Host) -> Option<String> {
+    let command = host.update_command.as_deref().filter(|c| !c.is_empty())?;
+    Some(format!("Run this on this computer:\n{command}"))
+}
+
 pub fn rule_mode_label(mode: RuleMode) -> &'static str {
     match mode {
         RuleMode::Allow => "Allow",
@@ -909,6 +916,23 @@ mod tests {
     use super::*;
     use crate::testing::sample_data;
     use chrono::Duration;
+
+    #[test]
+    fn a_host_that_needs_an_update_shows_the_command_core_sent_and_others_show_nothing() {
+        let mut host = Host {
+            name: "dev".into(),
+            ssh_target: "me@dev".into(),
+            daemon_version: Some("0.1.1".into()),
+            status: HostStatus::NeedsUpdate,
+            update_command: Some("yard host add dev me@dev".into()),
+        };
+        assert_eq!(
+            host_update_text(&host).as_deref(),
+            Some("Run this on this computer:\nyard host add dev me@dev")
+        );
+        host.update_command = None;
+        assert_eq!(host_update_text(&host), None);
+    }
 
     #[test]
     fn failed_agents_have_their_own_group_and_preparing_ones_sit_under_running() {

@@ -620,12 +620,14 @@ public struct AgentHost: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var sshTarget: String
     public var daemonVersion: String?
     public var status: HostStatus
+    /// Only for `needs_update`: what the owner runs on this Mac, as Core sends it.
+    public var updateCommand: String?
     public var id: String { name }
-    public init(name: String, sshTarget: String, daemonVersion: String? = nil, status: HostStatus) {
-        self.name = name; self.sshTarget = sshTarget; self.daemonVersion = daemonVersion; self.status = status
+    public init(name: String, sshTarget: String, daemonVersion: String? = nil, status: HostStatus, updateCommand: String? = nil) {
+        self.name = name; self.sshTarget = sshTarget; self.daemonVersion = daemonVersion; self.status = status; self.updateCommand = updateCommand
     }
     enum CodingKeys: String, CodingKey {
-        case name, sshTarget = "ssh_target", daemonVersion = "daemon_version", status
+        case name, sshTarget = "ssh_target", daemonVersion = "daemon_version", status, updateCommand = "update_command"
     }
 }
 

@@ -8,14 +8,14 @@ Status: decided for v1. Core and Runner speak link protocol 2; protocol 1, which
 
 ```
 laptop                                             remote host
-Core --- ssh -T host switchyard-runner bridge ---> bridge --- control.sock --- Runner daemon
+Core --- ssh -T host .local/bin/switchyard-runner bridge ---> bridge --- control.sock --- Runner daemon
  ^                                                                                  |
  |   one bidirectional JSON-RPC stream (stdin/stdout of the ssh child)              +--- agent.sock
  +--- hook.check / hook.event / creds.* come back up the same stream ------------- yard (started by the agent)
 ```
 
 - The Runner is a long-lived user service (systemd user unit). It listens on two private sockets (0600, in a 0700 directory, peer UID checked): `control.sock` for Core and `agent.sock` for `yard` on that host. Directory: `$SWITCHYARD_RUNNER_DIR`, else `$XDG_RUNTIME_DIR/switchyard-runner`.
-- `switchyard-runner bridge` copies its stdin/stdout to `control.sock`. Core spawns `ssh ... -- <target> switchyard-runner bridge` and speaks line-delimited JSON-RPC 2.0 over the child's stdin/stdout. Both ends can send requests on this one stream (`crates/runner/src/peer.rs`).
+- `switchyard-runner bridge` copies its stdin/stdout to `control.sock`. Core spawns `ssh ... -- <target> .local/bin/switchyard-runner bridge` and speaks line-delimited JSON-RPC 2.0 over the child's stdin/stdout. Both ends can send requests on this one stream (`crates/runner/src/peer.rs`).
 - Agents on the remote host get `SWITCHYARD_SOCKET=<runner dir>/agent.sock`, so the same `yard hook check` and `yard creds ...` binaries work unchanged.
 
 ### Why not `ssh -L` / `-R` socket forwarding
@@ -27,7 +27,7 @@ Core --- ssh -T host switchyard-runner bridge ---> bridge --- control.sock --- R
 
 ## SSH invocation
 
-`ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ClearAllForwardings=yes -o ForwardAgent=no -o ForwardX11=no -- <target> switchyard-runner bridge`
+`ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ClearAllForwardings=yes -o ForwardAgent=no -o ForwardX11=no -- <target> .local/bin/switchyard-runner bridge`
 
 - **Host key checking is never disabled** and is not configurable. An unknown or changed host key makes the link fail; the stderr line from ssh is logged. The user adds the key by running `ssh <target>` once.
 - `BatchMode=yes`: no password or passphrase prompts. Auth is key or agent as configured in `~/.ssh/config`.

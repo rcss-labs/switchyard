@@ -696,8 +696,10 @@ fn fake_ssh(machine: &str) -> FakeSsh {
         "ssh",
         format!(
             "#!/bin/sh\nprintf 'ssh' >> '{log}'\nfor a in \"$@\"; do printf ' [%s]' \"$a\" >> '{log}'; done\nprintf '\\n' >> '{log}'\n\
-             case \"$*\" in *'uname -sm'*) echo 'Linux {machine}';; *'cat > '*) cat >> '{log}.stdin';; esac\n",
-            log = log.display()
+             if [ -f '{fail}' ] && case \"$*\" in *\"$(cat '{fail}')\"*) true;; *) false;; esac; then echo 'boom' >&2; exit 1; fi\n\
+             case \"$*\" in *'uname -sm'*) echo 'Linux {machine}';; *'cat .local/share/switchyard/runner-link.hash'*) cat '{log}.oldhash' 2>/dev/null;; *'echo yes'*) test -f '{log}.hadrunner' && echo yes;; *'cat > '*) cat >> '{log}.stdin';; esac\n",
+            log = log.display(),
+            fail = dir.path().join("fail-on").display()
         ),
     );
     write(
@@ -732,6 +734,15 @@ impl FakeSsh {
     fn log(&self) -> String {
         std::fs::read_to_string(self.dir.path().join("calls.log")).unwrap_or_default()
     }
+    /// Every ssh command that contains this text fails.
+    fn fail_on(&self, text: &str) {
+        std::fs::write(self.dir.path().join("fail-on"), text).unwrap();
+    }
+    /// The host has a Runner and a link key from an earlier installation.
+    fn has_runner(&self, hash: &str) {
+        std::fs::write(self.dir.path().join("calls.log.hadrunner"), "").unwrap();
+        std::fs::write(self.dir.path().join("calls.log.oldhash"), hash).unwrap();
+    }
 }
 
 fn host_add(core: &FakeCore, fake: &FakeSsh, args: &[&str]) -> Output {
@@ -743,9 +754,23 @@ fn host_add(core: &FakeCore, fake: &FakeSsh, args: &[&str]) -> Output {
 fn host_core() -> FakeCore {
     fake_core(|req| match req["method"].as_str().unwrap() {
         "admin.unlock" => Reply::Result(json!({"admin_token": "adm"})),
+        "hosts.list" => Reply::Result(json!([])),
         "hosts.add" => {
             Reply::Result(json!({"name": "dev", "ssh_target": "me@dev", "status": "connecting"}))
         }
+        _ => Reply::Error(-32603, "unexpected"),
+    })
+}
+
+/// A Core that knows `dev` at `target`.
+fn host_core_knowing(target: &'static str, add: Reply) -> FakeCore {
+    let add = std::sync::Mutex::new(Some(add));
+    fake_core(move |req| match req["method"].as_str().unwrap() {
+        "admin.unlock" => Reply::Result(json!({"admin_token": "adm"})),
+        "hosts.list" => {
+            Reply::Result(json!([{"name": "dev", "ssh_target": target, "status": "needs_update"}]))
+        }
+        "hosts.add" => add.lock().unwrap().take().unwrap(),
         _ => Reply::Error(-32603, "unexpected"),
     })
 }
@@ -791,8 +816,8 @@ fn host_add_installs_the_runner_with_strict_ssh_then_registers_the_host() {
         .collect();
     assert_eq!(
         methods,
-        ["admin.unlock", "hosts.add"],
-        "registered only after the install"
+        ["hosts.list", "admin.unlock", "hosts.add"],
+        "asks first, registers only after the install"
     );
 }
 
@@ -823,7 +848,12 @@ fn host_add_stops_without_registering_when_the_runner_for_the_arch_is_missing() 
     assert!(String::from_utf8_lossy(&out.stderr).contains("switchyard-runner-linux-amd64"));
     assert!(!fake.log().contains("scp"), "nothing was copied");
     assert!(
-        core.requests.lock().unwrap().is_empty(),
+        !core
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r["method"] == "hosts.add"),
         "the host was not registered"
     );
 }
@@ -1175,4 +1205,108 @@ fn a_prompt_that_core_holds_is_blocked() {
         &[],
     );
     assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn host_add_for_a_name_of_another_target_stops_before_the_host_is_touched() {
+    let fake = fake_ssh("x86_64");
+    let core = host_core_knowing("me@elsewhere", Reply::Error(-32603, "must not be called"));
+    let out = host_add(&core, &fake, &["host", "add", "dev", "me@dev"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("dev") && err.contains("me@elsewhere") && err.contains("me@dev"),
+        "{err}"
+    );
+    assert!(fake.log().is_empty(), "ssh was never run: {}", fake.log());
+}
+
+#[test]
+fn host_add_asks_for_the_password_before_the_host_is_touched() {
+    let fake = fake_ssh("x86_64");
+    let core = fake_core(|req| match req["method"].as_str().unwrap() {
+        "hosts.list" => Reply::Result(json!([])),
+        "admin.unlock" => Reply::Error(-32002, "cancelled"),
+        _ => Reply::Error(-32603, "unexpected"),
+    });
+    let out = host_add(&core, &fake, &["host", "add", "dev", "me@dev"]);
+    assert!(!out.status.success());
+    assert!(fake.log().is_empty(), "ssh was never run: {}", fake.log());
+}
+
+#[test]
+fn host_add_for_the_same_target_updates_the_host() {
+    let fake = fake_ssh("x86_64");
+    fake.has_runner("0123");
+    let core = host_core_knowing(
+        "me@dev",
+        Reply::Result(json!({"name": "dev", "ssh_target": "me@dev", "status": "connecting"})),
+    );
+    let out = host_add(&core, &fake, &["host", "add", "dev", "me@dev"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("updated dev"));
+    let requests = core.requests.lock().unwrap();
+    let add = requests
+        .iter()
+        .find(|r| r["method"] == "hosts.add")
+        .unwrap();
+    assert!(add["params"]["link_key"].as_str().is_some(), "{add}");
+    assert!(
+        fake.log().contains("runner.prev"),
+        "the earlier runner is kept meanwhile"
+    );
+    assert!(fake
+        .log()
+        .contains("rm -f .local/bin/switchyard-runner.prev"));
+}
+
+#[test]
+fn a_failure_halfway_puts_the_earlier_runner_and_key_back() {
+    let fake = fake_ssh("x86_64");
+    fake.has_runner("0123456789abcdef");
+    fake.fail_on("systemctl --user daemon-reload");
+    let core = host_core_knowing("me@dev", Reply::Error(-32603, "must not be called"));
+    let out = host_add(&core, &fake, &["host", "add", "dev", "me@dev"]);
+    assert!(!out.status.success());
+    let log = fake.log();
+    assert!(
+        log.contains("mv -f .local/bin/switchyard-runner.prev .local/bin/switchyard-runner"),
+        "{log}"
+    );
+    let hashes = std::fs::read_to_string(fake.dir.path().join("calls.log.stdin")).unwrap();
+    assert!(
+        hashes.contains("0123456789abcdef"),
+        "the earlier key was written back: {hashes}"
+    );
+    assert!(
+        !core
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r["method"] == "hosts.add"),
+        "Core still has the earlier key"
+    );
+}
+
+#[test]
+fn when_core_refuses_the_host_the_earlier_runner_and_key_are_put_back() {
+    let fake = fake_ssh("x86_64");
+    fake.has_runner("0123456789abcdef");
+    let core = host_core_knowing("me@dev", Reply::Error(-32005, "refused"));
+    let out = host_add(&core, &fake, &["host", "add", "dev", "me@dev"]);
+    assert!(!out.status.success());
+    let log = fake.log();
+    assert!(
+        log.contains("mv -f .local/bin/switchyard-runner.prev .local/bin/switchyard-runner"),
+        "{log}"
+    );
+    assert!(
+        log.matches("systemctl --user restart").count() >= 2,
+        "restarted again: {log}"
+    );
 }

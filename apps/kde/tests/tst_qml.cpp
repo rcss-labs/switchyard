@@ -1849,13 +1849,17 @@ private slots:
         Harness s;
         QVERIFY(s.waitConnected());
         s.daemon.hosts["debian-box"].status = HostStatus::NeedsUpdate;
+        s.daemon.hosts["debian-box"].updateCommand = "yard host add debian-box me@debian-box";
         s.controller.refreshAll();
         s.openSettings("hosts");
-        QVERIFY(QTest::qWaitFor([&] {
+        auto shown = [&](const QString &text) {
             for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
-                if (item->property("text").toString() == "Update Switchyard on this computer") return item->isVisible();
+                if (item->property("text").toString() == text) return item->isVisible();
             return false;
-        }, 5000));
+        };
+        QVERIFY(QTest::qWaitFor([&] { return shown("Update Switchyard on this computer"); }, 5000));
+        // Core's command, as text the owner can select (a read-only TextEdit, not a label).
+        QVERIFY(shown("yard host add debian-box me@debian-box"));
         s.shot("76-host-needs-update");
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }

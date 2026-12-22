@@ -327,6 +327,7 @@ std::optional<Host> Host::fromJson(const QJsonObject &o)
     h.name = str(o, "name");
     h.sshTarget = str(o, "ssh_target");
     h.daemonVersion = str(o, "daemon_version");
+    h.updateCommand = str(o, "update_command");
     h.status = enumField(o, "status", HostStatus::Disconnected);
     return h;
 }
@@ -334,6 +335,7 @@ QJsonObject Host::toJson() const
 {
     QJsonObject o{{"name", name}, {"ssh_target", sshTarget}, {"status", toWire(status)}};
     putIf(o, "daemon_version", daemonVersion);
+    putIf(o, "update_command", updateCommand);
     return o;
 }
 

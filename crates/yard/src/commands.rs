@@ -593,31 +593,70 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
             ssh_target,
             no_install,
         } => {
+            if !install::valid_target(&ssh_target) {
+                return Err(Failure::new("the ssh target must look like user@host"));
+            }
+            // Everything that can be refused is asked before the host is touched.
+            let known = ctx.call(method::HOSTS_LIST, Value::Null)?;
+            let existing = known
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|h| h.get("name").and_then(Value::as_str) == Some(name.as_str()));
+            let updating = match existing {
+                Some(h) if h.get("ssh_target").and_then(Value::as_str) == Some(ssh_target.as_str()) => true,
+                Some(h) => {
+                    return Err(Failure::new(format!(
+                        "the name {name} belongs to {}, not {ssh_target}: choose another name, or remove it first with `yard host remove {name}`",
+                        h.get("ssh_target").and_then(Value::as_str).unwrap_or("another host")
+                    )))
+                }
+                None => false,
+            };
+            let token = ctx.admin_token()?;
             // Core presents this key to the host's Runner; the host keeps only its hash.
+            let mut installed = None;
             let link_key = if no_install {
                 None
             } else {
                 let key = switchyard_proto::linkkey::generate()
                     .map_err(|e| Failure::new(format!("no random numbers: {e}")))?;
                 let env = install::InstallEnv::from_env().map_err(Failure::new)?;
-                install::install_runner(
-                    &env,
-                    &ssh_target,
-                    &switchyard_proto::linkkey::sha256_hex(key.as_bytes()),
-                    &mut |m| eprintln!("yard: {m}"),
-                )
-                .map_err(Failure::new)?;
+                if updating {
+                    eprintln!("yard: {name} is known: updating its Runner");
+                }
+                installed = Some(
+                    install::install_runner(
+                        &env,
+                        &ssh_target,
+                        &switchyard_proto::linkkey::sha256_hex(key.as_bytes()),
+                        &mut |m| eprintln!("yard: {m}"),
+                    )
+                    .map_err(Failure::new)?,
+                );
                 Some(key)
             };
-            let token = ctx.admin_token()?;
             let mut params = json!({"name": name, "ssh_target": ssh_target, "admin_token": token});
             if let Some(key) = link_key {
                 params["link_key"] = json!(key);
             }
-            let host = ctx.call(method::HOSTS_ADD, params)?;
+            let host = match ctx.call(method::HOSTS_ADD, params) {
+                Ok(host) => host,
+                Err(e) => {
+                    // Core still holds the old key: the host must keep the old Runner and key too.
+                    if let Some(done) = &installed {
+                        done.undo(&mut |m| eprintln!("yard: {m}"));
+                    }
+                    return Err(e.into());
+                }
+            };
+            if let Some(done) = &installed {
+                done.finish();
+            }
             writeln!(
                 out,
-                "added {}",
+                "{} {}",
+                if updating { "updated" } else { "added" },
                 host.get("name").and_then(Value::as_str).unwrap_or(&name)
             )
             .map_err(io_failure)

@@ -606,6 +606,11 @@ struct HostsView: View {
                         VStack(alignment: .leading) {
                             Text(host.name).fontWeight(.medium)
                             Text(host.sshTarget.isEmpty ? "This Mac" : host.sshTarget).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                            if let command = host.updateCommand {
+                                // Core's command, selectable so that it can be copied as it is.
+                                Text("Run this on this computer:").font(.caption).foregroundStyle(.secondary)
+                                Text(command).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                            }
                         }
                         Spacer()
                         Text(host.status.label).foregroundStyle(.secondary).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 260, alignment: .trailing)
