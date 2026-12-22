@@ -3620,6 +3620,7 @@ async fn removing_keeps_what_is_not_finished_or_unknown_and_says_why() {
     let running_id = running["id"].as_str().unwrap();
     let done_id = done["id"].as_str().unwrap();
     rig.ok(1, "sessions.discard", json!({"id": done_id})).await;
+    rig.agent_ready(&running).await;
 
     let result = rig.remove(&[running_id, "no-such-agent", done_id]).await;
     assert_eq!(result["removed"], json!([done_id]), "{result}");
