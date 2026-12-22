@@ -38,11 +38,9 @@ fn timings() -> LinkTimings {
 async fn setup() -> Remote {
     let h = start();
     let runner_dir = private_tempdir();
-    let runner = Runner::bind(
-        RunnerConfig::in_dir(runner_dir.path()),
-        Arc::new(NotIntegrated),
-    )
-    .unwrap();
+    let mut config = RunnerConfig::in_dir(runner_dir.path());
+    config.check_marker = false; // the calls come from this test, not from an agent
+    let runner = Runner::bind(config, Arc::new(NotIntegrated)).unwrap();
     let (stop, rx) = watch::channel(false);
     tokio::spawn(runner.run(rx));
     let dispatcher = {

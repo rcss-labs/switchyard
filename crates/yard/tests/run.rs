@@ -163,13 +163,17 @@ impl FakeCore {
 
     /// Sends a notification on the newest connection.
     fn push(&self, method: &str) {
+        self.push_with(method, json!({}));
+    }
+
+    fn push_with(&self, method: &str, params: Value) {
         let conns = self.state.conns.lock().unwrap();
         let (_, stream) = conns.last().expect("no connection");
         let mut w = stream;
         writeln!(
             w,
             "{}",
-            json!({"jsonrpc": "2.0", "method": method, "params": {}})
+            json!({"jsonrpc": "2.0", "method": method, "params": params})
         )
         .unwrap();
     }
@@ -689,6 +693,34 @@ fn restart_runs_the_next_launch_in_the_same_pty_and_restores_modes() {
     assert_eq!(rig.core.requests("runs.claim").len(), 2);
 }
 
+/// The first CLI ended by itself, or was restarted already, when Core's word arrived.
+#[test]
+fn a_restart_meant_for_the_run_before_does_not_restart_this_one() {
+    let rig = Rig::new();
+    let log = rig.p("log.txt");
+    let body = "echo ready >> \"$1\"\nwhile :; do sleep 0.1; done";
+    let args = vec![rig.cli("cli", body), log.to_string_lossy().into()];
+    rig.core.queue(launch("r1", 1, args.clone(), base_env()));
+    rig.core.queue(launch("r2", 2, args, base_env()));
+    let mut yard = rig.run("s1");
+    let starts = |n: usize| read_file(&log).matches("ready\n").count() == n;
+    wait_until("the first CLI", 20, || starts(1));
+    rig.core.push_with("restart", json!({"generation": 1}));
+    wait_until("the second CLI", 20, || starts(2));
+    rig.core.push_with("restart", json!({"generation": 1}));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        yard.child.try_wait().unwrap().is_none(),
+        "{}",
+        yard.pty.text()
+    );
+    assert_eq!(rig.core.requests("runs.claim").len(), 2);
+    // One that is meant for it still counts.
+    rig.core.push_with("restart", json!({"generation": 2}));
+    rig.core.wait_request("runs.claim", 3);
+    yard.wait(20);
+}
+
 #[test]
 fn core_going_away_keeps_child_and_adopts_again() {
     let mut rig = Rig::new();
@@ -826,6 +858,21 @@ fn ssh_kind_255_waits_for_host_and_claims_again() {
     assert_eq!(yard.wait(30).code(), Some(0));
     assert!(yard.pty.text().contains("connected-again"));
     assert_eq!(rig.core.requests("runs.exited")[1]["cause"], "exited");
+}
+
+#[test]
+fn an_ssh_that_was_killed_is_a_lost_connection() {
+    let rig = Rig::new();
+    let killed = rig.cli("ssh-killed", "kill -KILL $$");
+    rig.core
+        .queue(json!({"run_id": "r1", "generation": 1, "kind": "ssh",
+        "argv": [killed, "-tt", "--", "user@box", "yard run --host s1"]}));
+    let _yard = rig.run("s1");
+    let exited = rig.core.wait_request("runs.exited", 1);
+    assert_eq!(exited["cause"], "connection", "{exited}");
+    wait_until("another claim", 20, || {
+        rig.core.requests("runs.claim").len() >= 2
+    });
 }
 
 /// A `yard run` that lost its ssh and waits for the host must still obey the terminal and the

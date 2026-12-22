@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{json, Value};
+mod common;
+use common::{codex_config, codex_config_read_only};
 use switchyard_policies::*;
 use switchyard_proto::model::{AgentKind, Capability as C, PolicyProfile, RuleMode as M};
 use switchyard_proto::rpc::HookCheck;
@@ -1406,6 +1408,65 @@ fn claude_sandbox_denies_tools_and_agents_that_hand_out_secrets() {
     );
 }
 
+/// On Linux a sandboxed command reaches every socket it can see, so it must see only its own.
+#[test]
+fn a_claude_sandbox_on_linux_hides_the_sockets_of_the_other_agents() {
+    let opened = |folder: &str| vec![OpenedFolder::new(PathBuf::from(folder), "")];
+    for (dir, opened) in [
+        ("/run/user/1000/switchyard-agents", vec![]),
+        ("/home/u/.local/state/switchyard-runner/agents", vec![]),
+        (
+            "/home/u/.local/state/switchyard-runner/agents",
+            opened("/home/u"),
+        ),
+        ("/run/user/1000/switchyard-agents", opened("/")),
+    ] {
+        let paths = SandboxPaths::new(
+            "/d".into(),
+            "/d/c.sock".into(),
+            format!("{dir}/a.sock").into(),
+        )
+        .with_platform(SandboxPlatform::Linux)
+        .with_home("/home/u".into())
+        .with_own_places(vec![dir.into()])
+        .with_runner_dirs(vec!["/home/u/.local/state/switchyard-runner".into()])
+        .with_opened_folders(opened);
+        let settings = claude_settings(
+            "/usr/local/bin/yard",
+            "s1",
+            Path::new("/w/ws"),
+            &balanced_profile(),
+            &paths,
+            true,
+        );
+        let files = &settings["sandbox"]["filesystem"];
+        assert!(
+            strings(&files["denyRead"]).contains(&dir.to_string()),
+            "{files}"
+        );
+        assert!(
+            strings(&files["allowRead"]).contains(&format!("{dir}/a.sock")),
+            "{files}"
+        );
+        // The Runner's shared socket answers for every session of the host.
+        let shared = "/home/u/.local/state/switchyard-runner/agent.sock".to_string();
+        assert!(strings(&files["denyRead"]).contains(&shared), "{files}");
+    }
+    // A folder that holds more than sockets is not hidden: the agent could not work.
+    let paths = SandboxPaths::new("/d".into(), "/d/c.sock".into(), "/w/a.sock".into())
+        .with_platform(SandboxPlatform::Linux);
+    let settings = claude_settings(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        &paths,
+        true,
+    );
+    let hidden = strings(&settings["sandbox"]["filesystem"]["denyRead"]);
+    assert!(!hidden.contains(&"/w".to_string()), "{hidden:?}");
+}
+
 #[test]
 fn sandboxes_hide_tmux_servers_on_both_platforms() {
     for platform in [SandboxPlatform::MacOs, SandboxPlatform::Linux] {
@@ -1431,6 +1492,14 @@ fn sandboxes_hide_tmux_servers_on_both_platforms() {
         )
         .config_toml;
         for hidden in ["/tmp/tmux-1000", "/var/tmp/tm/tmux-1000"] {
+            // by its real path for Linux: on a Mac, where this test may run, /tmp is a link
+            let (_, base) = hidden.split_once("/tmp/").unwrap();
+            let folder = hidden.strip_suffix(base).unwrap();
+            let hidden = match platform {
+                SandboxPlatform::MacOs => PathBuf::from(hidden),
+                SandboxPlatform::Linux => std::fs::canonicalize(folder).unwrap().join(base),
+            };
+            let hidden = hidden.display();
             assert!(
                 toml.contains(&format!("\"{hidden}\" = \"deny\"")),
                 "{platform:?} codex: {hidden}\n{toml}"
@@ -1590,7 +1659,7 @@ fn claude_sandbox_can_be_switched_off_with_one_parameter() {
 
 #[test]
 fn codex_config_for_planning_cannot_write_the_workspace() {
-    let toml = switchyard_policies::codex_config_read_only(
+    let toml = codex_config_read_only(
         "/usr/local/bin/yard",
         "s1",
         Path::new("/w/ws"),
@@ -1637,6 +1706,100 @@ fn codex_config_trusts_exactly_the_session_folder() {
         "{toml}"
     );
     assert_eq!(toml.matches("trust_level").count(), 1, "{toml}");
+}
+
+/// The files an owner gets who sets nothing: Core's default folders lie in the home, where they are
+/// secret places of their own as well.
+#[test]
+fn codex_can_read_its_file_with_the_default_folders() {
+    let home = Path::new("/Users/u");
+    for (platform, data, socket, agents) in [
+        (
+            SandboxPlatform::MacOs,
+            "/Users/u/Library/Application Support/Switchyard",
+            "/Users/u/Library/Application Support/Switchyard/core.sock",
+            "/var/folders/ab/cdef/T/switchyard-agents",
+        ),
+        (
+            SandboxPlatform::Linux,
+            "/Users/u/.local/share/switchyard",
+            "/run/user/1000/switchyard.sock",
+            "/run/user/1000/switchyard-agents",
+        ),
+    ] {
+        let paths = SandboxPaths::new(
+            PathBuf::from(data),
+            PathBuf::from(socket),
+            PathBuf::from(agents).join("s1.sock"),
+        )
+        .with_runtime_dir(PathBuf::from("/run/user/1000"))
+        .with_platform(platform);
+        let scratch = home.join("switchyard/scratch/s1");
+        for read_only in [false, true] {
+            let make = if read_only {
+                codex_config_read_only
+            } else {
+                codex_config
+            };
+            let launch = make("yard", "s1", &scratch, &balanced_profile(), home, &paths);
+            let file: toml::Table = launch.config_toml.parse().unwrap();
+            let places = &file["permissions"]["switchyard"]["filesystem"];
+            assert_eq!(places[data].as_str(), Some("deny"), "{platform:?}");
+        }
+    }
+}
+
+/// On Linux Codex mounts something over every place of the profile. A mount on a link, or a second
+/// one on the same file (`/bin/x` beside `/usr/bin/x`, `/var/run` beside `/run`), fails, and then
+/// no command starts.
+#[test]
+fn codex_on_linux_mounts_each_place_once_and_never_on_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let home = root.join("home");
+    let kept = root.join("dotfiles");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(kept.join("ssh")).unwrap();
+    std::fs::write(kept.join("netrc"), "made up").unwrap();
+    std::os::unix::fs::symlink(kept.join("ssh"), home.join(".ssh")).unwrap();
+    std::os::unix::fs::symlink("../dotfiles/ssh", home.join(".aws")).unwrap();
+    std::os::unix::fs::symlink(kept.join("netrc"), home.join(".netrc")).unwrap();
+    std::os::unix::fs::symlink(root.join("not-there"), home.join(".kube")).unwrap();
+    let toml = codex_config(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        &home,
+        &sandbox_paths(SandboxPlatform::Linux),
+    )
+    .config_toml;
+    let table = toml
+        .split("[permissions.switchyard.filesystem]\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n[").next())
+        .unwrap();
+    let places: Vec<(&Path, &str)> = table
+        .lines()
+        .filter_map(|line| line.trim().split_once("\" = \""))
+        .map(|(place, access)| (Path::new(&place[1..]), access.trim_end_matches('"')))
+        .collect();
+    assert!(places.len() > 20, "{table}");
+    let mut seen = std::collections::HashSet::new();
+    for (place, _) in &places {
+        assert!(seen.insert(*place), "{} twice", place.display());
+        for part in place.ancestors() {
+            assert!(!part.is_symlink(), "{} is behind a link", place.display());
+        }
+    }
+    for real in ["dotfiles/ssh", "dotfiles/netrc", "not-there"] {
+        let real = root.join(real);
+        assert!(
+            places.contains(&(real.as_path(), "deny")),
+            "{} is not closed\n{table}",
+            real.display()
+        );
+    }
 }
 
 #[test]

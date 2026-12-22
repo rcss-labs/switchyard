@@ -41,9 +41,15 @@ passed in as `SandboxPaths::agent_socket`; keep it outside the data directory if
   macOS-only. The block therefore sets `allowAllUnixSockets: true`, and the sockets that matter are
   hidden with `denyRead`: Core's main socket and data dir, `/var/run/docker.sock`,
   `/run/docker.sock`, `~/.docker/run/docker.sock`, `/run/podman/podman.sock`, Colima and Rancher
-  Desktop sockets. `SSH_AUTH_SOCK` is hidden too. Not hidden: sockets at other paths, which Switchyard cannot know.
+  Desktop sockets, `SSH_AUTH_SOCK`, and the folder with the sockets of all agents except the session's own one, also
+  when the owner opened the home folder. Not hidden: sockets at other paths, which Switchyard cannot know.
   Hiding relies on bubblewrap masking denied paths; the owner has not confirmed it on a Linux host
   (see "What has been observed") and needs a live check (connect to the main socket from a sandboxed command, expect failure).
+- **Codex on Linux:** its sandbox lets an agent connect to every socket it can see and does not
+  enforce the `unix_sockets` list there (seen with 0.163.0). Denying the folder with the agents'
+  sockets would cut off the agent's own socket as well, and opening a folder for writing would let
+  it replace that socket and answer its own hooks. So the folder stays visible, and only Core's and
+  the Runner's check of who connects keeps one agent from speaking for another (`docs/api.md`).
 
 ## TLS for Go tools on macOS (`gh`, `terraform`)
 
@@ -91,6 +97,12 @@ Core's data dir and main socket, and container sockets are `deny`. The agent soc
 only in `network.unix_sockets`, never a `write` entry: on Linux Codex takes every `write` entry for a
 folder and does not start when one is a file. It therefore has to lie outside the data directory,
 which is `deny`. The git places (see "Git") are `write` and `read`.
+
+On Linux Codex mounts something over every entry. A mount on a link (`~/.ssh` that leads into a
+dotfiles folder), a second one on the same file (`/bin/pass` and `/usr/bin/pass`,
+`/var/run/docker.sock` and `/run/docker.sock`) or one inside a closed folder fails, and then no
+command starts. So the profile names every place by its real path, once, and leaves out what lies in
+a closed folder (`mountable_places`). Closing the real path closes every link to it.
 
 From the owner's own `~/.codex/config.toml` the profile takes four values by name, so that an agent
 starts as the owner is used to: `tui.theme`, `tui.status_line`, `model` and

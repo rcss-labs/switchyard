@@ -1415,6 +1415,7 @@ dependencies = [
  "switchyard-proto",
  "tempfile",
  "thiserror",
+ "toml",
 ]
 
 [[package]]

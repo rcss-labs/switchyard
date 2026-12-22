@@ -530,6 +530,10 @@ fn leftover() {
     };
     // SAFETY: a plain system call.
     unsafe { libc::setsid() };
+    if std::env::var_os("LEFTOVER_STAYS").is_some() {
+        // SAFETY: a plain system call.
+        unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+    }
     std::fs::write(format!("{pid_file}.tmp"), std::process::id().to_string()).unwrap();
     std::fs::rename(format!("{pid_file}.tmp"), &pid_file).unwrap();
     std::thread::sleep(Duration::from_secs(120));
@@ -542,12 +546,16 @@ fn is_there(pid: i32) -> bool {
 
 /// Lets the agent start a program that detaches itself. Returns its pid.
 async fn start_leftover(s: &Value) -> i32 {
+    start_leftover_with(s, "").await
+}
+
+async fn start_leftover_with(s: &Value, env: &str) -> i32 {
     let dir = Path::new(s["path"].as_str().unwrap()).join(".switchyard");
     let exe = std::env::current_exe().unwrap();
     std::fs::write(
         dir.join("do"),
         format!(
-            "LEFTOVER_PID_FILE='{}' '{}' --ignored --exact leftover >/dev/null 2>&1 &",
+            "{env} LEFTOVER_PID_FILE='{}' '{}' --ignored --exact leftover >/dev/null 2>&1 &",
             dir.join("left").display(),
             exe.display()
         ),
@@ -581,6 +589,44 @@ async fn what_an_agent_left_behind_is_ended_with_its_run_but_not_with_another_on
     let _again = rig.yard(id).await;
     rig.ok("sessions.discard", json!({"id": left[1].0})).await;
     assert!(!alive(left[1].2), "gone before its folder is");
+}
+
+/// The end of a run does not sweep when the next launch waits already; its claim does.
+#[tokio::test]
+async fn what_an_agent_left_behind_is_gone_before_its_successor_starts() {
+    let mut rig = rig().await;
+    for take_over in [false, true] {
+        let s = rig
+            .scratch(json!({"first_prompt": "add it", "plan_first": true}))
+            .await;
+        let id = id_of(&s);
+        let yard = rig.yard(&id).await;
+        rig.event(&id, "Stop", json!({"last_assistant_message": "# Plan"}))
+            .await;
+        rig.wait_for(&id, "plan ready", |s| s["waiting_reason"] == "plan_ready")
+            .await;
+        // It takes no notice of SIGTERM, so ending it takes longer than a claim that does not wait.
+        let pid = start_leftover_with(&s, "LEFTOVER_STAYS=1").await;
+        assert!(is_there(pid));
+        let _second = if take_over {
+            let extra = json!({"take_over": true});
+            Some(Yard::claim(&rig.cfg, &id, extra).await.unwrap())
+        } else {
+            rig.ok("sessions.approve_plan", json!({"id": id})).await;
+            yard.start_number(2).await;
+            None
+        };
+        until("the CLI starts again", || {
+            file(&s, "starts.log").matches("\n--\n").count() == 2
+        })
+        .await;
+        let dir = Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+        assert!(
+            !dir.join("not-alone").exists(),
+            "both worked at once (take over: {take_over})"
+        );
+        assert!(!is_there(pid));
+    }
 }
 
 /// The owner copied the data folder, or restored a backup, and starts a second Core on it.
@@ -1275,6 +1321,44 @@ async fn an_agent_whose_terminal_keeps_dying_is_given_up_on() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("started for ever: {seen}");
+}
+
+/// The stop did not work, so nothing was done with it: the agent is as open as before.
+#[tokio::test]
+async fn an_agent_that_did_not_stop_in_time_is_not_taken_for_stopped_later() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    yard.ignore_core();
+    let (code, _) = rig.err("sessions.discard", json!({"id": id})).await;
+    assert_eq!(code, CONFLICT);
+    assert_ne!(rig.session(&id).await["state"], "done");
+    // Later its terminal is closed: it is cut off like any other, and comes back.
+    yard.close_terminal();
+    yard.ended().await;
+    let now = rig
+        .wait_for(&id, "interrupted", |s| s.get("interruption").is_some())
+        .await;
+    assert_eq!(now["interruption"]["cause"], "terminal_closed", "{now}");
+}
+
+#[tokio::test]
+async fn an_agent_that_does_not_stop_is_not_finished() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    yard.ignore_core();
+    let (code, why) = rig
+        .err("sessions.finish", json!({"id": id, "steps": {}}))
+        .await;
+    assert_eq!(code, CONFLICT);
+    assert!(why.contains("still running"), "{why}");
+    let now = rig.session(&id).await;
+    assert_ne!(now["state"], "done", "{now}");
+    assert_eq!(now["terminal"], "elsewhere", "{now}");
+    assert!(now["ended_at"].is_null(), "{now}");
 }
 
 #[tokio::test]
@@ -2196,4 +2280,165 @@ async fn core_starts_with_documents_of_a_later_version_and_leaves_them() {
             .unwrap();
         assert!(kept.contains(value), "{table}");
     }
+}
+
+// ---- one agent never speaks for another, nor for the owner ----
+
+/// Lets the CLI of `s` make calls at once, each on a connection of its own; the answers, in
+/// order. `null`: none in time (some calls start the agent program, which answers nothing here).
+async fn calls_from_the_cli(s: &Value, env: &str, calls: &[(String, &str, Value)]) -> Vec<Value> {
+    let dir = Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+    let calls: Vec<Value> = calls
+        .iter()
+        .map(|(socket, method, params)| {
+            let line = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+            json!([socket, line.to_string()])
+        })
+        .collect();
+    std::fs::write(dir.join("calls.json"), json!(calls).to_string()).unwrap();
+    std::fs::write(
+        dir.join("call.py"),
+        r#"
+import json, socket, sys, time
+asked = []
+for path, line in json.load(open(sys.argv[1])):
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(path)
+    s.sendall((line + "\n").encode())
+    asked.append(s)
+until = time.time() + 15
+for s in asked:
+    s.settimeout(max(until - time.time(), 0.1))
+    try:
+        answer = s.makefile("r").readline()
+    except OSError:
+        answer = ""
+    print(answer.strip() or "null", flush=True)
+"#,
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(dir.join("did"));
+    std::fs::write(
+        dir.join("do.tmp"),
+        format!(
+            "{env} python3 '{0}/call.py' '{0}/calls.json'",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::rename(dir.join("do.tmp"), dir.join("do")).unwrap();
+    until("the calls are made", || dir.join("did").exists()).await;
+    let said = file(s, "did");
+    let answers: Vec<Value> = said
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|_| panic!("{said}")))
+        .collect();
+    assert_eq!(answers.len(), calls.len(), "{said}");
+    answers
+}
+
+#[tokio::test]
+async fn an_agent_cannot_speak_for_another_one_on_its_socket() {
+    let mut rig = rig().await;
+    let (a, b) = (rig.scratch(json!({})).await, rig.scratch(json!({})).await);
+    let (ida, idb) = (id_of(&a), id_of(&b));
+    let (yard_a, _yard_b) = (rig.yard(&ida).await, rig.yard(&idb).await);
+    let socket = yard_a.launch().env["SWITCHYARD_SOCKET"].clone();
+    let read = json!({"session_id": ida, "tool_name": "Read", "tool_input": {"file_path": "x"}});
+    let calls = [
+        (socket.clone(), "hook.check", read),
+        (
+            socket.clone(),
+            "hook.event",
+            json!({"session_id": ida, "event": "Stop"}),
+        ),
+        (
+            socket.clone(),
+            "creds.git",
+            json!({"session_id": ida, "operation": "get", "input": ""}),
+        ),
+        (
+            socket.clone(),
+            "hook.permission",
+            json!({"session_id": ida, "tool_name": "Bash", "tool_input": {"command": "ls"}}),
+        ),
+    ];
+    let before = rig.session(&ida).await;
+    // Naming the other session in its environment does not help either.
+    for env in ["", &format!("env SWITCHYARD_SESSION_ID='{ida}'")] {
+        for r in calls_from_the_cli(&b, env, &calls).await {
+            assert_eq!(error(&r).0, DENIED, "{r}");
+        }
+    }
+    assert_eq!(rig.session(&ida).await["state"], before["state"]);
+    // Its own CLI is served.
+    let own = calls_from_the_cli(&a, "", &calls[..1]).await;
+    assert_eq!(own[0]["result"]["mode"], "allow", "{own:?}");
+}
+
+/// Everything an agent may ask on the owner's socket: it changes and decides nothing. A new
+/// method belongs here only if that is true for it.
+const AGENTS_MAY_READ: &[&str] = &[
+    "agents.programs",
+    "approvals.list",
+    "connectors.list",
+    "credentials.list",
+    "events.subscribe",
+    "extensions.available",
+    "extensions.get",
+    "extensions.list",
+    "extensions.warnings",
+    "hosts.list",
+    "inbox.list",
+    "machine.status",
+    "marketplaces.list",
+    "notes.list",
+    "policies.known_gaps",
+    "policies.list",
+    "repos.list",
+    "sessions.attach_command",
+    "sessions.brief",
+    "sessions.diff",
+    "sessions.get",
+    "sessions.list",
+    "sessions.plan",
+    "sessions.rules",
+    "settings.get",
+    "system.ping",
+    "tool_files.list",
+    "tool_files.read",
+    "updates.status",
+    "usage.history",
+    "usage.summary",
+];
+
+#[tokio::test]
+async fn an_agent_decides_and_changes_nothing_on_the_owners_socket() {
+    use switchyard_core::call::METHODS;
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = id_of(&s);
+    let _yard = rig.yard(&id).await;
+    let main = rig.cfg.socket_path.display().to_string();
+    // Real parameters for the ones that matter most: they are refused for who asks.
+    let real = |method: &str| match method {
+        "approvals.decide" => json!({"id": "a", "decision": "once", "answered_from": "app"}),
+        "sessions.discard" | "sessions.continue" => json!({"id": id}),
+        "hook.event" => json!({"session_id": id, "event": "Stop"}),
+        _ => json!({}),
+    };
+    let calls: Vec<(String, &str, Value)> = METHODS
+        .iter()
+        .map(|m| (main.clone(), *m, real(m)))
+        .collect();
+    let answers = calls_from_the_cli(&s, "", &calls).await;
+    for ((_, method, _), r) in calls.iter().zip(&answers) {
+        let refused = r["error"]["code"] == DENIED;
+        assert_eq!(refused, !AGENTS_MAY_READ.contains(method), "{method}: {r}");
+    }
+    for method in AGENTS_MAY_READ {
+        assert!(METHODS.contains(method), "{method} is gone");
+    }
+    // The owner is not hindered.
+    rig.ok("sessions.discard", json!({"id": id})).await;
 }

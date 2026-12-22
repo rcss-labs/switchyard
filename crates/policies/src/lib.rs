@@ -27,5 +27,5 @@ pub use evaluate::{decide, evaluate, Grant};
 pub use folders::{about_folder, folder_candidates, is_own_place, leads_to, visible};
 pub use gitfiles::GitDirs;
 pub use gitplaces::{git_places, outside_git_record, own_git_dirs, GitPlaces};
-pub use paths::protected_link_targets;
+pub use paths::{mountable_places, protected_link_targets, Access};
 pub use profile::{balanced_profile, validate_overrides, PolicyError};

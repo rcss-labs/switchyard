@@ -12,3 +12,4 @@ thiserror.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }

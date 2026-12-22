@@ -19,6 +19,7 @@ use switchyard_proto::{
     Launch, LaunchKind, NoticeKind, RegisterTerminal, RunExit, RunExited, RunStarted, StopAll,
     StopAllResult, StopPlan, StopReason, TerminalStatus, WaitingReason, LOCAL_HOST,
 };
+use switchyard_runner::caller::{speaks_for, RunProcesses};
 
 /// How long Core waits for a run to end after asking `yard run` to stop it. Its own sequence
 /// takes at most 8 s.
@@ -577,13 +578,14 @@ impl Engine {
                 .flatten();
             slot.run.as_mut().and_then(|run| {
                 run.restarting = true;
-                run.conn.clone()
+                Some((run.conn.clone()?, run.record.generation))
             })
         };
         self.slot_changed(&session.id);
-        if let Some(conn) = restart {
-            // If it cannot be told, its connection is ending, and the offer goes to another.
-            conn.notify(method::RUN_RESTART);
+        if let Some((conn, generation)) = restart {
+            // If it cannot be told, its connection is ending, and the offer goes to another. The
+            // run may end by itself meanwhile: the next one must not take this for its own.
+            conn.notify(method::RUN_RESTART, json!({"generation": generation}));
         }
         Ok(())
     }
@@ -621,26 +623,38 @@ impl Engine {
             .any(|p| procs::environment_value(*p, "SWITCHYARD_SESSION_ID").is_some())
     }
 
-    fn refuse_agents(&self, conn: &Conn) -> Result<(), RpcError> {
-        if conn.peer_pid.is_some_and(|pid| !self.peer_is_agent(pid)) {
-            return Ok(());
-        }
-        Err(rpc(
-            error_code::POLICY_DENIED,
-            "an agent cannot start, take over or report runs",
-        ))
+    /// Does `pid` belong to the agent of `session`? See [`speaks_for`].
+    pub(crate) fn peer_speaks_for(&self, pid: u32, session: &str) -> bool {
+        let Some(chain) = procs::ancestry(pid) else {
+            return false;
+        };
+        let known: Vec<(String, [Option<ProcId>; 2])> = self
+            .runs()
+            .slots
+            .iter()
+            .filter_map(|(id, s)| Some((id, s.run.as_ref()?)))
+            .map(|(id, r)| (id.clone(), [r.record.process, r.record.yard]))
+            .collect();
+        let runs: Vec<RunProcesses> = known
+            .into_iter()
+            .map(|(session, of)| RunProcesses {
+                session,
+                pids: of
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| chain.contains(&p.pid) && p.alive())
+                    .map(|p| p.pid)
+                    .collect(),
+            })
+            .collect();
+        speaks_for(session, &chain, &runs, |pid| {
+            procs::environment_value(pid, "SWITCHYARD_SESSION_ID")
+        })
     }
 
     // ---- the methods ----
 
     pub(crate) async fn runs_call(&self, conn: &Conn, call: Call) -> ApiResult {
-        // Looking up processes reads the system's tables: not on an async thread.
-        {
-            let (engine, conn) = (self.arc(), conn.clone());
-            tokio::task::spawn_blocking(move || engine.refuse_agents(&conn))
-                .await
-                .map_err(internal)??;
-        }
         match call {
             Call::RunsClaim(p) => self.runs_claim(conn, p).await,
             Call::RunsStarted(p) => self.runs_started(Some(conn), p, None).await,
@@ -679,6 +693,35 @@ impl Engine {
         }))
     }
 
+    /// An earlier version ran this session's agent in tmux on another computer, whose Runner has
+    /// tried to end it. What came of that is known once it is connected; until then nothing starts.
+    fn settle_old_agent_of_host(&self, session: &Session) -> Result<(), RpcError> {
+        if session.tmux_target.is_empty() || session.host == LOCAL_HOST {
+            return Ok(());
+        }
+        if let Some(refusal) = self.nothing_offered(session) {
+            return Err(refusal);
+        }
+        let known = self.links().and_then(|l| l.old_agents(&session.host));
+        match known {
+            None => Err(conflict(format!("{} is not connected", session.host))),
+            Some(Some(why)) => {
+                self.withdraw(&session.id);
+                self.hold(session, &why);
+                Err(self
+                    .nothing_offered(session)
+                    .unwrap_or_else(|| conflict(why)))
+            }
+            Some(None) => {
+                self.update_session(&session.id, |s| {
+                    s.tmux_target.clear();
+                    true
+                })?;
+                Ok(())
+            }
+        }
+    }
+
     async fn runs_claim(&self, conn: &Conn, p: ClaimRun) -> ApiResult {
         let id = p.session_id.clone();
         self.session(&id)?;
@@ -708,6 +751,7 @@ impl Engine {
         // Each round removes one obstacle: a run that holds the session, then a missing offer.
         for _ in 0..4 {
             let session = self.session(id)?;
+            self.settle_old_agent_of_host(&session)?;
             let yard = conn.peer_pid.and_then(ProcId::of);
             let next = {
                 let mut inner = self.runs();
@@ -1235,9 +1279,9 @@ impl Engine {
         tracing::info!(session = %p.session_id, "a running agent was adopted");
         // What it could not be told while it was away.
         if stop {
-            conn.notify(method::RUN_STOP);
+            conn.notify(method::RUN_STOP, json!({}));
         } else if restart {
-            conn.notify(method::RUN_RESTART);
+            conn.notify(method::RUN_RESTART, json!({"generation": p.generation}));
         } else {
             let (engine, id) = (self.arc(), p.session_id);
             tokio::spawn(async move { engine.finish_restart(&id, lost).await });
@@ -1546,7 +1590,7 @@ impl Engine {
         };
         match conn {
             Some(conn) => {
-                conn.notify(method::RUN_STOP);
+                conn.notify(method::RUN_STOP, json!({}));
             }
             // Nobody is there to stop it properly.
             None => self.end_left_behind(id, &run_id),
@@ -1565,9 +1609,19 @@ impl Engine {
                 }
             }
         };
-        tokio::time::timeout(STOP_LIMIT, gone)
-            .await
-            .map_err(|_| conflict("the agent is still running; try again in a moment"))?;
+        if tokio::time::timeout(STOP_LIMIT, gone).await.is_err() {
+            // What the stop was for does not happen, so the agent goes on: how it ends later is
+            // judged by that end. Only a stop of everything (quit, update) still counts then.
+            let mut inner = self.runs();
+            if let Some(run) = inner.slot(id).run.as_mut() {
+                if run.record.run_id == run_id && run.stop == Some(cause) {
+                    run.stop = run.stop.filter(|c| matches!(c, StopCause::All(_)));
+                }
+            }
+            return Err(conflict(
+                "the agent is still running; try again in a moment",
+            ));
+        }
         if cause == StopCause::Ended {
             self.sweep_leftovers(id, None).await;
         }
@@ -1701,7 +1755,9 @@ impl Engine {
                 Some(why) => self.hold(session, &why),
                 None => {
                     let _ = self.update_session(id, |s| {
-                        s.tmux_target.clear();
+                        if s.host == LOCAL_HOST {
+                            s.tmux_target.clear();
+                        } // else its Runner has to say so first (`settle_old_agent_of_host`)
                         s.failure_reason = None; // of an earlier start
                         true
                     });

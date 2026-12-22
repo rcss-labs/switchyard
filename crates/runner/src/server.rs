@@ -5,7 +5,9 @@
 use crate::peer::{rpc_error, Handler, Peer, WeakPeer};
 use crate::programs::ProgramFinder;
 use crate::runs::{Hub, NoSweeper, RunTimings, Sweeper};
-use crate::secure_socket::{bind_secure, current_uid, peer_uid_matches, BindError, SocketGuard};
+use crate::secure_socket::{
+    bind_secure, current_uid, peer_pid, peer_uid_matches, BindError, SocketGuard,
+};
 use crate::AGENT_METHODS;
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -60,6 +62,9 @@ pub struct RunnerConfig {
     /// run inside an agent.
     pub check_marker: bool,
     pub version: String,
+    /// Why agents that an earlier version ran in tmux may still work here. Told to Core, which
+    /// then does not start their sessions by itself.
+    pub old_agents: Option<String>,
     /// How long a relayed agent call may wait for Core.
     pub upstream_timeout: Duration,
     pub expected_uid: u32,
@@ -77,6 +82,7 @@ impl RunnerConfig {
             programs: None,
             check_marker: true,
             version: env!("CARGO_PKG_VERSION").into(),
+            old_agents: None,
             upstream_timeout: Duration::from_secs(30),
             expected_uid: current_uid(),
         }
@@ -98,7 +104,7 @@ pub fn default_dir() -> PathBuf {
     home.join(".local/state/switchyard-runner")
 }
 
-use crate::agents::{answer_limit, AgentSockets, Controller};
+use crate::agents::{answer_limit, refuse_strangers, AgentSockets, Controller};
 
 /// One control connection. Nothing is served before `runner.hello` has made it the Core of this
 /// host.
@@ -108,6 +114,7 @@ struct ControlConn {
     me: WeakPeer,
     executor: Arc<dyn Executor>,
     version: String,
+    old_agents: Option<String>,
 }
 
 #[async_trait]
@@ -115,7 +122,11 @@ impl Handler for ControlConn {
     async fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         if method == "runner.hello" {
             let protocol = self.hub.hello(self.conn, self.me.upgrade(), &params)?;
-            return Ok(json!({"runner_version": self.version, "protocol": protocol}));
+            let mut answer = json!({"runner_version": self.version, "protocol": protocol});
+            if let Some(why) = &self.old_agents {
+                answer["old_agents"] = json!(why);
+            }
+            return Ok(answer);
         }
         if !self.hub.controller_calls(self.conn) {
             return Err(rpc_error(
@@ -226,7 +237,10 @@ fn supervise_conn(
     });
 }
 
+/// One connection on `agent.sock`, which answers for every session of this host.
 struct AgentHandler {
+    sockets: Arc<AgentSockets>,
+    peer_pid: Option<u32>,
     controller: Controller,
     timeout: Duration,
 }
@@ -240,6 +254,13 @@ impl Handler for AgentHandler {
                 format!("{method} is not available on a remote host"),
             ));
         }
+        let session = params.get("session_id").and_then(Value::as_str);
+        refuse_strangers(
+            &self.sockets.hub(),
+            self.peer_pid,
+            session.unwrap_or_default(),
+        )
+        .await?;
         let peer = self.controller.lock().unwrap().clone();
         match peer {
             Some(peer) if !peer.is_closed() => {
@@ -261,7 +282,7 @@ pub struct Runner {
     hub: Arc<Hub>,
     _guards: (SocketGuard, SocketGuard, SocketGuard),
     controller: Controller,
-    _sockets: Arc<AgentSockets>,
+    sockets: Arc<AgentSockets>,
     executor: Arc<dyn Executor>,
     config: RunnerConfig,
 }
@@ -288,7 +309,7 @@ impl Runner {
         let (agent, g2) = bind_secure(&config.agent_socket)?;
         let (run, g3) = bind_secure(&config.run_socket)?;
         let hub = Hub::new(
-            sockets.controller(),
+            sockets.clone(),
             config.sweeper.clone(),
             config.programs.clone(),
             config.timings.clone(),
@@ -301,7 +322,7 @@ impl Runner {
             hub,
             _guards: (g1, g2, g3),
             controller: sockets.controller(),
-            _sockets: sockets,
+            sockets,
             executor,
             config,
         })
@@ -309,10 +330,6 @@ impl Runner {
 
     /// Serves until `shutdown` turns true.
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
-        let agent_handler: Arc<dyn Handler> = Arc::new(AgentHandler {
-            controller: self.controller.clone(),
-            timeout: self.config.upstream_timeout,
-        });
         let uid = self.config.expected_uid;
         let hub = self.hub.clone();
         hub.start();
@@ -330,11 +347,12 @@ impl Runner {
                     let conn = hub.new_conn();
                     let (executor, version, conn_hub) =
                         (self.executor.clone(), self.config.version.clone(), hub.clone());
+                    let old_agents = self.config.old_agents.clone();
                     // The newest Core with the same identity wins: after a network drop the old
                     // connection can look alive for minutes, and Core must be able to reconnect
                     // at once. A different Core is refused while this one is alive (see Hub).
                     let peer = Peer::start_cyclic(r, w, move |me| {
-                        Arc::new(ControlConn { hub: conn_hub, conn, me, executor, version })
+                        Arc::new(ControlConn { hub: conn_hub, conn, me, executor, version, old_agents })
                     }, None);
                     let (keep_hub, close_hub) = (hub.clone(), hub.clone());
                     supervise_conn(
@@ -347,7 +365,7 @@ impl Runner {
                 accepted = self.run.accept() => {
                     let Ok((stream, _)) = accepted else { continue };
                     if !peer_uid_matches(&stream, uid) { continue }
-                    let peer_pid = stream.peer_cred().ok().and_then(|c| c.pid()).map(|p| p as u32);
+                    let peer_pid = peer_pid(&stream);
                     let (r, w) = stream.into_split();
                     let conn = hub.new_conn();
                     let conn_hub = hub.clone();
@@ -365,8 +383,14 @@ impl Runner {
                 accepted = self.agent.accept() => {
                     let Ok((stream, _)) = accepted else { continue };
                     if !peer_uid_matches(&stream, uid) { continue }
+                    let handler = Arc::new(AgentHandler {
+                        sockets: self.sockets.clone(),
+                        peer_pid: peer_pid(&stream),
+                        controller: self.controller.clone(),
+                        timeout: self.config.upstream_timeout,
+                    });
                     let (r, w) = stream.into_split();
-                    let peer = Peer::start(r, w, agent_handler.clone(), None);
+                    let peer = Peer::start(r, w, handler, None);
                     tokio::spawn(async move {
                         peer.closed().await;
                     });

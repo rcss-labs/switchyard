@@ -3,8 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod common;
+use common::codex_config;
 use switchyard_policies::{
-    balanced_profile, codex_config, git_places, own_git_dirs, SandboxPaths, SandboxPlatform,
+    balanced_profile, git_places, own_git_dirs, SandboxPaths, SandboxPlatform,
 };
 
 const PLATFORMS: [SandboxPlatform; 2] = [SandboxPlatform::MacOs, SandboxPlatform::Linux];

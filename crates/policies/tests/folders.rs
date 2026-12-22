@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{json, Value};
+mod common;
+use common::{codex_config, codex_config_read_only};
 use switchyard_policies::*;
 use switchyard_proto::model::{Capability as C, RuleMode as M};
 use switchyard_proto::rpc::HookCheck;
@@ -258,22 +260,6 @@ fn strings(v: &Value) -> Vec<String> {
         .collect()
 }
 
-/// TOML does not allow a key twice in one table; two opened folders must not repeat one.
-fn toml_is_valid(text: &str) {
-    let mut seen = std::collections::HashSet::new();
-    let mut table = String::new();
-    for line in text.lines() {
-        if line.starts_with('[') {
-            table = line.to_string();
-        } else if let Some((key, _)) = line.split_once(" = ") {
-            assert!(
-                seen.insert((table.clone(), key.to_string())),
-                "twice: {line}"
-            );
-        }
-    }
-}
-
 #[test]
 fn two_opened_folders_of_one_repository_do_not_repeat_a_key() {
     let r = rig();
@@ -288,7 +274,8 @@ fn two_opened_folders_of_one_repository_do_not_repeat_a_key() {
         &["worktree", "add", "-q", "-b", "w2", wt2.to_str().unwrap()],
     );
     let paths = sandbox(&r, vec![opened(&wt1), opened(&wt2)]);
-    let normal = codex_config(
+    // parsed there: TOML does not allow a key twice in one table
+    codex_config(
         "yard",
         "s1",
         &r.ws,
@@ -296,7 +283,6 @@ fn two_opened_folders_of_one_repository_do_not_repeat_a_key() {
         &r.base.join("home"),
         &paths,
     );
-    toml_is_valid(&normal.config_toml);
 }
 
 // ---------- the repository behind an opened folder ----------
@@ -549,9 +535,7 @@ fn switchyards_own_places_stay_closed_in_a_folder_that_holds_them() {
 
 fn codex(r: &Rig, paths: &SandboxPaths) -> String {
     let home = r.base.join("home");
-    let toml = codex_config("yard", "s1", &r.ws, &balanced_profile(), &home, paths).config_toml;
-    toml_is_valid(&toml);
-    toml
+    codex_config("yard", "s1", &r.ws, &balanced_profile(), &home, paths).config_toml
 }
 
 #[test]

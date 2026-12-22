@@ -27,8 +27,11 @@ impl Engine {
     /// Why the agent of this session may still run in the terminal an earlier version gave it.
     /// `None`: it does not, or never did.
     pub(super) fn old_agent_remains(&self, session: &Session) -> Option<String> {
-        if session.tmux_target.is_empty() || session.host != switchyard_proto::LOCAL_HOST {
+        if session.tmux_target.is_empty() {
             return None;
+        }
+        if session.host != switchyard_proto::LOCAL_HOST {
+            return self.links()?.old_agents(&session.host)?;
         }
         if let OldServer::Unknown(why) = &*self.old_tmux.lock().unwrap() {
             return Some(why.to_string());

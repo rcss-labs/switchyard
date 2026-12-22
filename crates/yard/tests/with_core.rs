@@ -104,6 +104,8 @@ impl Yard {
 impl Drop for Yard {
     fn drop(&mut self) {
         let _ = self.child.kill();
+        // On macOS a process does not end while its terminal still holds something unread.
+        self.master.take();
         let _ = self.child.wait();
     }
 }
@@ -332,4 +334,129 @@ async fn an_agent_on_another_computer_runs_in_the_terminal_here() {
         })
         .await;
     assert!(now.get("interruption").is_none(), "{now}");
+}
+
+/// The Runner (or the other computer) ends the agent while ssh is healthy.
+#[tokio::test]
+async fn an_agent_that_is_stopped_on_its_host_comes_back_in_the_same_terminal() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, env!("CARGO_BIN_EXE_yard")));
+    })
+    .await;
+    rig.add_host("box").await;
+    let s = rig
+        .scratch(json!({"host": "box", "first_prompt": "x"}))
+        .await;
+    let id = id_of(&s);
+    let mut y = yard(&rig, &["run", &id], None);
+    until("the CLI is up there", || starts(&s) == 1).await;
+    rig.wait_terminal(&id, "elsewhere").await;
+    // The fake ssh becomes `yard run --host`, so it is what this side knows as its CLI.
+    // SAFETY: a signal to a process below the terminal this test started.
+    unsafe { libc::kill(cli_pid(&rig, &id), libc::SIGTERM) };
+    until("the CLI is up there again", || starts(&s) == 2).await;
+    let now = rig
+        .wait_for(&id, "running again", |s| {
+            s["terminal"] == "elsewhere" && s.get("interruption").is_none()
+        })
+        .await;
+    assert_ne!(now["state"], "failed", "{now}");
+    assert!(y.text().contains("Reconnecting"), "{}", y.text());
+}
+
+/// A dead ssh says nothing about the agent on the host, whatever killed it.
+#[tokio::test]
+async fn an_agent_whose_ssh_was_killed_comes_back_after_the_old_one_is_gone() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, env!("CARGO_BIN_EXE_yard")));
+        // Here ssh is a process of its own, which can die while `yard run --host` goes on.
+        let script = std::fs::read_to_string(&c.ssh_binary).unwrap();
+        assert!(script.contains("exec env -i"));
+        std::fs::write(&c.ssh_binary, script.replace("exec env -i", "env -i")).unwrap();
+    })
+    .await;
+    rig.add_host("box").await;
+    for signal in [libc::SIGKILL, libc::SIGTERM, libc::SIGHUP] {
+        let s = rig
+            .scratch(json!({"host": "box", "first_prompt": "x"}))
+            .await;
+        let id = id_of(&s);
+        let mut y = yard(&rig, &["run", &id], None);
+        until("the CLI is up there", || starts(&s) == 1).await;
+        rig.wait_terminal(&id, "elsewhere").await;
+        let old: i32 = file(&s, "pids.log").trim().parse().unwrap();
+        // SAFETY: a signal to a process below the terminal this test started.
+        unsafe { libc::kill(cli_pid(&rig, &id), signal) };
+        until("the CLI is up there again", || {
+            let again = starts(&s) == 2;
+            assert!(!(again && alive(old)), "two agents on one conversation");
+            again
+        })
+        .await;
+        let now = rig
+            .wait_for(&id, "running again", |s| {
+                s["terminal"] == "elsewhere" && s.get("interruption").is_none()
+            })
+            .await;
+        assert_ne!(now["state"], "failed", "{signal}: {now}");
+        assert!(y.text().contains("Reconnecting"), "{}", y.text());
+    }
+}
+
+/// The Runner drops an offer with the link it came over: it holds secrets. The terminal that was
+/// about to claim it has to get another one.
+#[tokio::test]
+async fn an_agent_starts_although_the_link_was_lost_between_its_offer_and_its_claim() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, env!("CARGO_BIN_EXE_yard")));
+        // The first `yard run --host` comes late; the link says which process it is.
+        let script = std::fs::read_to_string(&c.ssh_binary).unwrap();
+        let dir = root.display();
+        let late = format!(
+            "[ -f '{dir}/go' ] || {{ touch '{dir}/late'; \
+             while [ ! -f '{dir}/go' ]; do sleep 0.05; done; }}\n    exec env -i"
+        );
+        let script = script.replace("exec env -i", &late).replace(
+            "exec python3",
+            &format!("echo $$ > '{dir}/link'\nexec python3"),
+        );
+        std::fs::write(&c.ssh_binary, script).unwrap();
+    })
+    .await;
+    rig.add_host("box").await;
+    let s = rig
+        .scratch(json!({"host": "box", "first_prompt": "add it"}))
+        .await;
+    let id = id_of(&s);
+    let mut y = yard(&rig, &["run", &id], None);
+    let (late, link) = (rig.root.join("late"), rig.root.join("link"));
+    until("ssh is on its way", || late.exists()).await;
+    let old = std::fs::read_to_string(&link).unwrap();
+    // SAFETY: a signal to the fake ssh of the link, which this test's Core started.
+    unsafe { libc::kill(old.trim().parse().unwrap(), libc::SIGKILL) };
+    until("the link is back", || {
+        std::fs::read_to_string(&link).is_ok_and(|new| !new.trim().is_empty() && new != old)
+    })
+    .await;
+    rig.wait_host("box", "connected").await;
+    std::fs::write(rig.root.join("go"), "").unwrap();
+    until("the CLI is up there", || starts(&s) == 1).await;
+    let now = rig
+        .wait_for(&id, "running", |s| {
+            s["terminal"] == "elsewhere" && s.get("interruption").is_none()
+        })
+        .await;
+    assert_ne!(now["state"], "failed", "{now}: {}", y.text());
+    let args = file(&s, "argv.log");
+    assert!(args.contains("add it"), "its first message: {args}");
+    assert!(!args.contains("--resume"), "{args}");
 }

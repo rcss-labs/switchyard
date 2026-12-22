@@ -4,8 +4,9 @@ use switchyard_runner::server::{default_dir, Runner, RunnerConfig};
 use tokio::sync::watch;
 
 /// Ends the agents that an earlier version of the Runner started in tmux. Whatever is left of
-/// them is swept like any other leftover before a session's next launch.
-async fn end_old_agents(agents: std::path::PathBuf) {
+/// them is swept like any other leftover before a session's next launch. Returns why some may
+/// still work.
+async fn end_old_agents(agents: std::path::PathBuf) -> Option<String> {
     use switchyard_proto::oldtmux::{end_old_server, OldServer};
     let name = std::env::var("SWITCHYARD_TMUX_SERVER").unwrap_or_else(|_| "switchyard".into());
     let base = std::env::var_os("TMUX_TMPDIR")
@@ -18,16 +19,17 @@ async fn end_old_agents(agents: std::path::PathBuf) {
         end_old_server(&socket, Some(&agents), std::time::Duration::from_secs(5))
     })
     .await;
-    match ended {
-        Ok(OldServer::None) => {}
+    let why = match ended {
+        Ok(OldServer::None) => return None,
         Ok(OldServer::Ended) => {
-            eprintln!("switchyard-runner: ended the agents of an earlier version")
+            eprintln!("switchyard-runner: ended the agents of an earlier version");
+            return None;
         }
-        Ok(OldServer::Unknown(why)) => {
-            eprintln!("switchyard-runner: an earlier version's agents: {why}")
-        }
-        Err(e) => eprintln!("switchyard-runner: an earlier version's agents: {e}"),
-    }
+        Ok(OldServer::Unknown(why)) => why,
+        Err(_) => "it could not be asked",
+    };
+    eprintln!("switchyard-runner: an earlier version's agents: {why}");
+    Some(why.to_string())
 }
 
 const USAGE: &str = "switchyard-runner: remote execution component for Switchyard Core
@@ -120,7 +122,7 @@ async fn serve() -> i32 {
         .with_yard(yard);
     let executor = Arc::new(OpExecutor(Arc::new(backend)));
     // Before the first Core can offer a launch.
-    end_old_agents(default_dir().join("agents")).await;
+    config.old_agents = end_old_agents(default_dir().join("agents")).await;
     let runner = match Runner::bind_with(config, executor, sockets) {
         Ok(r) => r,
         Err(e) => {

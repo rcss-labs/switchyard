@@ -5,6 +5,7 @@
 
 pub mod agents;
 pub mod bridge;
+pub mod caller;
 pub mod check;
 pub mod codexlook;
 pub mod gitrec;

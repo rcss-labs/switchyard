@@ -3,6 +3,8 @@
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+mod common;
+use common::codex_config;
 use switchyard_policies::*;
 use switchyard_proto::model::PolicyProfile;
 

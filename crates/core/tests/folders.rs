@@ -734,7 +734,9 @@ async fn a_restart_that_core_did_not_live_to_see_is_made_up_for() {
     rig.stop_core().await;
     rig.start_core().await;
     let mut conn = adopt(&rig, &id, &first, &cli).await;
-    assert_eq!(conn.recv().await.unwrap()["method"], "restart");
+    let notice = conn.recv().await.unwrap();
+    assert_eq!(notice["method"], "restart");
+    assert_eq!(notice["params"]["generation"], first.generation, "{notice}");
     let r = conn.call(2, "runs.claim", json!({"session_id": id})).await;
     let launch: Launch = serde_json::from_value(r["result"].clone()).unwrap();
     assert!(told(&launch).contains(RETRY), "{:?}", launch.argv);

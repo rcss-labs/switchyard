@@ -114,7 +114,8 @@ impl Rig {
 
     /// The agent's own socket: the only one that serves hooks that wait.
     async fn agent(&self, id: &str) -> Client {
-        Client::connect(&self.core.engine.open_agent_socket(id).unwrap()).await
+        // No `yard run` stands behind these sessions, so the mark has to say whose hook this is.
+        Client::connect_as(id, &self.core.engine.open_agent_socket(id).unwrap()).await
     }
 
     async fn permission(&self, id: &str, params: Value) -> Value {
@@ -510,4 +511,23 @@ async fn a_hook_that_waits_is_denied_when_the_session_ends_under_it() {
     let v = waiting.recv().await.unwrap();
     assert_eq!(v["result"]["answer"], "deny", "{v}");
     rig.core.stop().await;
+}
+
+/// Hooks outlive their run for a moment, and nobody knows a caller without a mark.
+#[tokio::test]
+async fn without_a_run_the_mark_says_whose_hook_it_is() {
+    let mut rig = rig().await;
+    let (own, other) = (rig.add("claude", "none"), rig.add("claude", "none"));
+    let socket = rig.core.engine.open_agent_socket(&own).unwrap();
+    let call = json!({"session_id": own, "tool_name": "Read", "tool_input": {"file_path": "x"}});
+    let mut hook = Client::connect_as(&own, &socket).await;
+    let r = hook.call(1, "hook.check", call.clone()).await;
+    assert_eq!(r["result"]["mode"], "allow", "{r}");
+    for mut wrong in [
+        Client::connect_as(&other, &socket).await,
+        Client::connect(&socket).await,
+    ] {
+        let r = wrong.call(1, "hook.check", call.clone()).await;
+        assert_eq!(r["error"]["code"], -32003, "{r}");
+    }
 }

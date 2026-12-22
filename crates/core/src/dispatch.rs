@@ -3,7 +3,7 @@
 use crate::admin::AdminTokens;
 use crate::api::{Api, Scope};
 use crate::bus::{EventBus, Line};
-use crate::call::Call;
+use crate::call::{Call, OPEN_TO_AGENTS};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,9 +30,9 @@ impl Conn {
         self.gone.load(Ordering::SeqCst)
     }
 
-    /// Pushes a notification without parameters. False when the peer cannot be told.
-    pub fn notify(&self, method: &str) -> bool {
-        let line = json!({"jsonrpc": "2.0", "method": method, "params": {}}).to_string();
+    /// Pushes a notification. False when the peer cannot be told.
+    pub fn notify(&self, method: &str, params: Value) -> bool {
+        let line = json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string();
         !self.is_gone() && self.out.try_send(line.into()).is_ok()
     }
 }
@@ -138,6 +138,35 @@ impl Dispatcher {
                 error_code::POLICY_DENIED,
                 format!("{method} is not available to an agent"),
             ));
+        }
+        // Who asks comes before what is asked: every agent runs as the owner's user, so neither
+        // the socket's mode nor its name says who that is.
+        match scope {
+            Scope::Local if !OPEN_TO_AGENTS.contains(&method) => {
+                let agent = match conn {
+                    Some(conn) => self.api.is_agent(conn).await,
+                    None => true,
+                };
+                if agent {
+                    return Err(rpc(
+                        error_code::POLICY_DENIED,
+                        format!("an agent cannot use {method}; only the owner can"),
+                    ));
+                }
+            }
+            Scope::Session(own) => {
+                let its_own = match conn {
+                    Some(conn) => self.api.speaks_for(conn, own).await,
+                    None => false,
+                };
+                if !its_own {
+                    return Err(rpc(
+                        error_code::POLICY_DENIED,
+                        "this socket serves only the agent it belongs to",
+                    ));
+                }
+            }
+            _ => {}
         }
         let call = Call::parse(method, &params)?;
         call.validate()?;

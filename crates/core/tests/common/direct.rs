@@ -659,6 +659,10 @@ pub struct RemoteHost {
     /// The system that computer has, whatever the one here is.
     pub platform: SandboxPlatform,
     stop: Option<tokio::sync::watch::Sender<bool>>,
+    /// The sockets of its agents. They outlive a stopped Runner here, as it is no process.
+    pub sockets: Option<Arc<switchyard_runner::agents::AgentSockets>>,
+    /// Why agents of an earlier version may still work there, for the next `start_runner`.
+    pub old_agents: Option<String>,
 }
 
 /// Ends what one session left behind. Never everything that has a mark: on this computer that
@@ -718,6 +722,8 @@ impl RemoteHost {
             run_dir: root.join("boxrun"),
             platform,
             stop: None,
+            sockets: None,
+            old_agents: None,
         };
         for dir in [&host.home, &host.run_dir] {
             std::fs::create_dir_all(dir).unwrap();
@@ -741,6 +747,7 @@ impl RemoteHost {
         let mut config = RunnerConfig::in_dir(&self.run_dir);
         // These tests may themselves run inside an agent, which carries the session's mark.
         config.check_marker = false;
+        config.old_agents = self.old_agents.clone();
         config.sweeper = Arc::new(SessionSweeper(switchyard_runner::runs::MarkerSweeper::new(
             self.run_dir.join("agents"),
         )));
@@ -755,6 +762,7 @@ impl RemoteHost {
             config.expected_uid,
             config.upstream_timeout,
         );
+        self.sockets = Some(sockets.clone());
         let facts = switchyard_runner::host::runner_facts(&self.home, &self.run_dir)
             .with_platform(self.platform);
         let backend = LocalBackend::new(self.home.clone())
