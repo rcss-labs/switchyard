@@ -187,11 +187,10 @@ wire_enum!(CredentialVisibility {
     HelperOnly,
     EnvVisible
 });
-wire_enum!(HostStatus {
-    Connected,
-    Connecting,
-    Disconnected
-});
+wire_enum!(
+    /// `NeedsUpdate`: the Runner there is too old for this Core; nothing is sent to it.
+    HostStatus { Connected, Connecting, Disconnected, NeedsUpdate }
+);
 wire_enum!(ExtensionKind { Plugin, Skill });
 wire_enum!(
     /// Where an extension comes from. `Plugin` means it is part of a plugin.

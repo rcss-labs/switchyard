@@ -1424,6 +1424,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "tempfile",
  "uuid",
 ]
 
@@ -2139,6 +2140,7 @@ dependencies = [
  "switchyard-runner",
  "switchyard-secrets",
  "switchyard-store",
+ "switchyard-workspace",
  "tempfile",
  "tokio",
 ]

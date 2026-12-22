@@ -2,7 +2,7 @@
 //!
 //! Every process Switchyard starts for an agent carries `SWITCHYARD_SESSION_ID=<session id>` in its
 //! environment, and the variable is inherited by everything the agent starts. When a run ends,
-//! when Core or the Runner starts, and when a host reconnects, [`sweep`] ends the processes that
+//! when Core or the Runner starts, and when a host reconnects, [`sweep_all`] and [`sweep_session`] end the processes that
 //! carry the variable but belong to no live run. It is a library so that Core, `yard run` and the
 //! Runner can all use it.
 //!
@@ -14,6 +14,14 @@
 //! - its environment could be read and holds `SWITCHYARD_SESSION_ID` exactly once (or repeated
 //!   with the same value), with a value that is a well-formed session id, compared whole and
 //!   never as a prefix or substring;
+//! - its environment also holds `SWITCHYARD_SOCKET` naming a socket that is the caller's
+//!   `socket_scope` or lies below it (a Runner passes its `agents` directory, Core the exact
+//!   socket of one session), compared by whole path parts after resolving links on both sides: the marker alone proves a process was started for *a*
+//!   session, not by *this* Core or Runner, and another Switchyard of the same user (the app
+//!   and a Runner on one computer, two Cores) has processes with the same marker. A process
+//!   without that variable, with a value that has `..`, is relative, appears twice with different
+//!   values, or does not resolve into the scope, is left alone, and the socket is checked again
+//!   right before every signal;
 //! - it belongs to the caller's user (real and effective uid);
 //! - no live run in the `live` set has that session id;
 //! - it is not the caller or one of the caller's ancestors;
@@ -44,6 +52,7 @@
 //! session id (the value that was asked for) leave this module.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The variable every agent process carries.
@@ -87,12 +96,15 @@ pub struct Killed {
 pub enum SweepError {
     /// Empty or not shaped like a session id: refused so that nothing is ever matched loosely.
     InvalidSessionId,
+    /// The socket scope is empty, relative, the root, or has `..`: nothing is ended.
+    BadScope,
 }
 
 impl std::fmt::Display for SweepError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SweepError::InvalidSessionId => f.write_str("not a valid session id"),
+            SweepError::BadScope => f.write_str("not a usable socket scope"),
         }
     }
 }
@@ -108,12 +120,14 @@ pub fn is_valid_session_id(id: &str) -> bool {
         })
 }
 
-/// The processes of this user that carry the marker of `id`, whether or not a run is live.
-pub fn processes_of_session(id: &str) -> Result<Vec<ProcInfo>, SweepError> {
+/// The processes of this user that carry the marker of `id`, whether or not a run is live and
+/// whoever started them. Lists only; kept for the tests, so nothing outside them can ask it.
+#[cfg(test)]
+pub(crate) fn processes_of_session(id: &str) -> Result<Vec<ProcInfo>, SweepError> {
     if !is_valid_session_id(id) {
         return Err(SweepError::InvalidSessionId);
     }
-    Ok(scan(&|s| s == id)
+    Ok(scan(&|s| s == id, None)
         .into_iter()
         .map(|c| ProcInfo {
             pid: c.pid,
@@ -124,27 +138,37 @@ pub fn processes_of_session(id: &str) -> Result<Vec<ProcInfo>, SweepError> {
 }
 
 /// Ends the processes of one session unless a run for it is live.
-pub fn sweep_session(id: &str, live: &HashSet<RunKey>) -> Result<Vec<Killed>, SweepError> {
+pub fn sweep_session(
+    id: &str,
+    live: &HashSet<RunKey>,
+    socket_scope: &Path,
+) -> Result<Vec<Killed>, SweepError> {
     if !is_valid_session_id(id) {
         return Err(SweepError::InvalidSessionId);
     }
-    Ok(sweep_filtered(live, TERM_GRACE, &|s| s == id))
+    let scope = check_scope(socket_scope)?;
+    Ok(sweep_filtered(live, TERM_GRACE, &|s| s == id, &scope))
 }
 
 /// Ends every marked process of this user that belongs to no live run.
-pub fn sweep(live: &HashSet<RunKey>) -> Vec<Killed> {
-    sweep_filtered(live, TERM_GRACE, &|_| true)
+pub fn sweep_all(live: &HashSet<RunKey>, socket_scope: &Path) -> Result<Vec<Killed>, SweepError> {
+    let scope = check_scope(socket_scope)?;
+    Ok(sweep_filtered(live, TERM_GRACE, &|_| true, &scope))
 }
 
 fn sweep_filtered(
     live: &HashSet<RunKey>,
     grace: Duration,
     accept: &dyn Fn(&str) -> bool,
+    scope: &Path,
 ) -> Vec<Killed> {
+    let Some(root) = resolve(scope) else {
+        return Vec::new();
+    };
     let live_ids: HashSet<&str> = live.iter().map(|k| k.session_id.as_str()).collect();
-    let targets: Vec<Target> = scan(&|s| accept(s) && !live_ids.contains(s))
+    let targets: Vec<Target> = scan(&|s| accept(s) && !live_ids.contains(s), Some(&root))
         .into_iter()
-        .map(Target::open)
+        .map(|c| Target::open(c, &root))
         .collect();
     for t in &targets {
         t.signal(libc::SIGTERM);
@@ -190,14 +214,15 @@ pub(crate) struct Identity {
 #[derive(Debug, Clone)]
 struct Candidate {
     pid: u32,
+    #[cfg_attr(not(test), allow(dead_code))] // only the test listing reads it
     ppid: u32,
     start: u64,
     session_id: String,
 }
 
-/// All marked processes of this user whose session passes `accept`; never the caller or its
-/// ancestors.
-fn scan(accept: &dyn Fn(&str) -> bool) -> Vec<Candidate> {
+/// All marked processes of this user whose session passes `accept` and whose socket is below
+/// `root`; never the caller or its ancestors. `root` is `None` only in tests that list.
+fn scan(accept: &dyn Fn(&str) -> bool, root: Option<&Path>) -> Vec<Candidate> {
     let me = std::process::id();
     let ids: HashMap<u32, Identity> = sys::list_pids()
         .into_iter()
@@ -225,6 +250,9 @@ fn scan(accept: &dyn Fn(&str) -> bool) -> Vec<Candidate> {
         if !is_valid_session_id(&session) || !accept(&session) {
             continue;
         }
+        if root.is_some_and(|root| !socket_is_below(&env, root)) {
+            continue;
+        }
         out.push(Candidate {
             pid,
             ppid: id.ppid,
@@ -235,10 +263,59 @@ fn scan(accept: &dyn Fn(&str) -> bool) -> Vec<Candidate> {
     out
 }
 
+/// A scope that can be used: absolute, not the root, no `..`.
+fn check_scope(scope: &Path) -> Result<PathBuf, SweepError> {
+    use std::path::Component;
+    let ok = scope.is_absolute()
+        && scope.components().count() > 1
+        && scope
+            .components()
+            .all(|c| !matches!(c, Component::ParentDir | Component::CurDir));
+    if ok {
+        Ok(scope.to_path_buf())
+    } else {
+        Err(SweepError::BadScope)
+    }
+}
+
+/// The path with every link resolved. A socket file may be gone already, so when the path itself
+/// does not resolve its parent directory is resolved and the name put back.
+fn resolve(path: &Path) -> Option<PathBuf> {
+    if let Ok(resolved) = std::fs::canonicalize(path) {
+        return Some(resolved);
+    }
+    let dir = std::fs::canonicalize(path.parent()?).ok()?;
+    Some(dir.join(path.file_name()?))
+}
+
+/// `SWITCHYARD_SOCKET` of the process is an absolute path without `..` that resolves to `root`
+/// or below it (`root` already resolved; compared by whole path parts, so `agents-other` is not
+/// below `agents`). Missing, relative, given twice with different values, or unresolvable: no.
+pub(crate) fn socket_is_below(env: &[Vec<u8>], root: &Path) -> bool {
+    use std::path::Component;
+    let Some(value) = env_value(env, "SWITCHYARD_SOCKET") else {
+        return false;
+    };
+    let socket = Path::new(&value);
+    if !socket.is_absolute()
+        || socket
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return false;
+    }
+    resolve(socket).is_some_and(|socket| socket.starts_with(root))
+}
+
 /// The value of the marker, whole. `None` when it is missing or given twice with different values
 /// (then nobody can say which one the process meant).
 pub(crate) fn marker_value(env: &[Vec<u8>]) -> Option<String> {
-    let prefix = format!("{MARKER}=");
+    env_value(env, MARKER)
+}
+
+/// The value of one variable, whole; `None` when missing or given twice with different values.
+fn env_value(env: &[Vec<u8>], name: &str) -> Option<String> {
+    let prefix = format!("{name}=");
     let mut found: Option<&[u8]> = None;
     for entry in env {
         if let Some(v) = entry.strip_prefix(prefix.as_bytes()) {
@@ -254,13 +331,16 @@ pub(crate) fn marker_value(env: &[Vec<u8>]) -> Option<String> {
 /// A found process, ready to be signalled.
 struct Target {
     cand: Candidate,
+    /// The resolved socket scope, checked again before every signal.
+    root: PathBuf,
     #[cfg(target_os = "linux")]
     pidfd: Option<std::os::fd::OwnedFd>,
 }
 
 impl Target {
-    fn open(cand: Candidate) -> Self {
+    fn open(cand: Candidate, root: &Path) -> Self {
         Self {
+            root: root.to_path_buf(),
             #[cfg(target_os = "linux")]
             pidfd: sys::pidfd_open(cand.pid),
             cand,
@@ -272,9 +352,21 @@ impl Target {
         same_process(sys::identity(self.cand.pid).as_ref(), self.cand.start)
     }
 
+    /// The environment is read again: the marker is the same and the socket is still in scope.
+    /// Unreadable is "no".
+    fn still_ours(&self) -> bool {
+        match sys::environment(self.cand.pid) {
+            Some(env) => {
+                marker_value(&env).as_deref() == Some(self.cand.session_id.as_str())
+                    && socket_is_below(&env, &self.root)
+            }
+            None => false,
+        }
+    }
+
     /// Sends `sig` only if the process is still the one that was found, checked right now.
     fn signal(&self, sig: i32) -> bool {
-        if !self.is_there() {
+        if !self.is_there() || !self.still_ours() {
             return false;
         }
         #[cfg(target_os = "linux")]
@@ -514,6 +606,8 @@ mod sys {
     }
 }
 
+// Rule for every test here: no test may call `sweep_all`, or `sweep_filtered` with `|_| true`,
+// with a scope outside its own temporary directory. A sweep ends processes.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,6 +616,39 @@ mod tests {
 
     fn new_id() -> String {
         uuid::Uuid::new_v4().to_string()
+    }
+
+    /// The directory the tests treat as "ours" (and a lookalike and a stranger beside it). One per
+    /// test binary run; only processes the tests start are ever matched by it.
+    struct Dirs {
+        _tmp: tempfile::TempDir,
+        ours: PathBuf,
+        lookalike: PathBuf,
+        stranger: PathBuf,
+    }
+    fn dirs() -> &'static Dirs {
+        static D: std::sync::OnceLock<Dirs> = std::sync::OnceLock::new();
+        D.get_or_init(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = std::fs::canonicalize(tmp.path()).unwrap();
+            let make = |n: &str| {
+                let d = base.join(n);
+                std::fs::create_dir(&d).unwrap();
+                d
+            };
+            Dirs {
+                ours: make("agents"),
+                lookalike: make("agents-other"),
+                stranger: make("elsewhere"),
+                _tmp: tmp,
+            }
+        })
+    }
+    fn scope() -> PathBuf {
+        dirs().ours.clone()
+    }
+    fn own_socket() -> PathBuf {
+        dirs().ours.join(format!("{}.sock", new_id()))
     }
 
     /// A process the test started; ended at the end of the test whatever happens.
@@ -536,6 +663,9 @@ mod tests {
     /// Apple's own programs (`/bin/sh`, `sleep`), so only a program of ours can carry a marker
     /// there. `helper_process` below does the work when `SWEEP_TEST_MODE` is set.
     fn command(mode: &str, marker: Option<&str>) -> Command {
+        command_with(mode, marker, Some(own_socket()))
+    }
+    fn command_with(mode: &str, marker: Option<&str>, socket: Option<PathBuf>) -> Command {
         let mut c = Command::new(std::env::current_exe().unwrap());
         c.args([
             "--exact",
@@ -547,14 +677,20 @@ mod tests {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-        c.env_remove(MARKER);
+        c.env_remove(MARKER).env_remove("SWITCHYARD_SOCKET");
         if let Some(m) = marker {
             c.env(MARKER, m);
+        }
+        if let Some(socket) = socket {
+            c.env("SWITCHYARD_SOCKET", socket);
         }
         c
     }
     fn start(mode: &str, marker: Option<&str>) -> Started {
         Started(command(mode, marker).spawn().unwrap())
+    }
+    fn start_with(mode: &str, marker: &str, socket: Option<PathBuf>) -> Started {
+        Started(command_with(mode, Some(marker), socket).spawn().unwrap())
     }
 
     /// Not a test: the process the others start. Does nothing in a normal run.
@@ -571,6 +707,10 @@ mod tests {
             // Leaves a child behind and ends: the child has no parent from the test any more.
             let mut c = command("sleep", None);
             c.env(MARKER, std::env::var(MARKER).unwrap());
+            c.env(
+                "SWITCHYARD_SOCKET",
+                std::env::var("SWITCHYARD_SOCKET").unwrap(),
+            );
             println!("ORPHAN {}", c.spawn().unwrap().id());
             return;
         }
@@ -611,7 +751,7 @@ mod tests {
             .collect()
     }
     fn quick(id: &str, live: &HashSet<RunKey>) -> Vec<Killed> {
-        sweep_filtered(live, Duration::from_millis(600), &|s| s == id)
+        sweep_filtered(live, Duration::from_millis(600), &|s| s == id, &scope())
     }
 
     #[test]
@@ -633,7 +773,7 @@ mod tests {
                 "{bad:?}"
             );
             assert_eq!(
-                sweep_session(bad, &HashSet::new()),
+                sweep_session(bad, &HashSet::new(), &scope()),
                 Err(SweepError::InvalidSessionId),
                 "{bad:?}"
             );
@@ -681,7 +821,12 @@ mod tests {
         wait_found(&other_id, other.0.id());
         // Both ids are asked for; the one with a live run is skipped.
         let both = |s: &str| s == live_id || s == other_id;
-        let killed = sweep_filtered(&live_of(&[&live_id]), Duration::from_millis(600), &both);
+        let killed = sweep_filtered(
+            &live_of(&[&live_id]),
+            Duration::from_millis(600),
+            &both,
+            &scope(),
+        );
         assert!(
             killed.iter().all(|k| k.session_id == other_id),
             "{killed:?}"
@@ -711,22 +856,187 @@ mod tests {
         assert!(!same_process(Some(&theirs), 7));
     }
 
+    /// The marker says "started for some session", not "started by this Core or Runner": another
+    /// Switchyard of the same user has processes with the same marker.
+    #[test]
+    fn a_marked_process_of_another_directory_survives_and_ours_ends() {
+        let id = new_id();
+        let mut ours = start_with("sleep", &id, Some(own_socket()));
+        let mut elsewhere = start_with(
+            "sleep",
+            &id,
+            Some(dirs().stranger.join(format!("{id}.sock"))),
+        );
+        let mut no_socket = start_with("sleep", &id, None);
+        // A directory whose name only starts like ours.
+        let mut lookalike = start_with(
+            "sleep",
+            &id,
+            Some(dirs().lookalike.join(format!("{id}.sock"))),
+        );
+        // Any `..` in the value is refused, whether it ends up inside or outside.
+        let mut dotdot_in = start_with(
+            "sleep",
+            &id,
+            Some(dirs().ours.join("../agents").join(format!("{id}.sock"))),
+        );
+        let mut dotdot_out = start_with(
+            "sleep",
+            &id,
+            Some(dirs().ours.join("../elsewhere").join(format!("{id}.sock"))),
+        );
+        // A relative socket path is nobody's.
+        let mut relative = start_with("sleep", &id, Some(PathBuf::from("agents/x.sock")));
+        for p in [
+            &ours,
+            &elsewhere,
+            &no_socket,
+            &lookalike,
+            &dotdot_in,
+            &dotdot_out,
+            &relative,
+        ] {
+            wait_found(&id, p.0.id());
+        }
+        let killed = quick(&id, &HashSet::new());
+        let ended: HashSet<u32> = killed.iter().map(|k| k.pid).collect();
+        assert!(wait_ended(&mut ours));
+        assert_eq!(ended, HashSet::from([ours.0.id()]), "{killed:?}");
+        for (name, p) in [
+            ("another directory", &mut elsewhere),
+            ("no socket variable", &mut no_socket),
+            ("a directory named like ours", &mut lookalike),
+            ("a path with .. that stays inside", &mut dotdot_in),
+            ("a path leaving ours by ..", &mut dotdot_out),
+            ("a relative path", &mut relative),
+        ] {
+            assert!(running(p), "{name} was ended");
+        }
+    }
+
+    #[test]
+    fn a_socket_reached_through_a_link_out_of_the_directory_is_not_ours() {
+        let id = new_id();
+        let link = dirs().ours.join(format!("link-{id}"));
+        std::os::unix::fs::symlink(&dirs().stranger, &link).unwrap();
+        let mut through_link = start_with("sleep", &id, Some(link.join(format!("{id}.sock"))));
+        wait_found(&id, through_link.0.id());
+        let killed = quick(&id, &HashSet::new());
+        assert!(killed.is_empty(), "{killed:?}");
+        assert!(running(&mut through_link));
+        let _ = std::fs::remove_file(link);
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_resolved_matches_nothing() {
+        let id = new_id();
+        let mut p = start_with("sleep", &id, Some(own_socket()));
+        wait_found(&id, p.0.id());
+        let nowhere = dirs().ours.join("does-not-exist");
+        let killed = sweep_filtered(
+            &HashSet::new(),
+            Duration::from_millis(300),
+            &|s| s == id,
+            &nowhere,
+        );
+        assert!(killed.is_empty());
+        assert!(running(&mut p));
+    }
+
+    #[test]
+    fn a_scope_that_is_empty_relative_or_the_root_is_refused() {
+        // Only `check_scope` is asked about bad scopes. Never call `sweep_all`, or `sweep_filtered`
+        // with `|_| true`, with a scope outside this test module's own temporary directory: if the
+        // check ever regressed, the test itself would end every agent of whoever runs it.
+        for bad in ["", "/", "agents", "./agents", "/tmp/../tmp"] {
+            assert_eq!(
+                check_scope(Path::new(bad)),
+                Err(SweepError::BadScope),
+                "{bad:?}"
+            );
+        }
+        assert!(check_scope(&dirs().ours).is_ok());
+        // The public entry points refuse before looking at any process; a fresh random id means
+        // that nothing could match even if they did not.
+        let fresh = new_id();
+        for bad in ["", "/", "agents"] {
+            assert_eq!(
+                sweep_session(&fresh, &HashSet::new(), Path::new(bad)),
+                Err(SweepError::BadScope),
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// Core passes the exact socket of one session: a process with that socket is its own, the
+    /// same session id with another socket (a second Core) is not. The file need not exist.
+    #[test]
+    fn the_scope_may_be_one_socket_that_is_already_gone() {
+        let id = new_id();
+        let mine = own_socket();
+        let mut ours = start_with("sleep", &id, Some(mine.clone()));
+        let mut second_core = start_with("sleep", &id, Some(own_socket()));
+        wait_found(&id, ours.0.id());
+        wait_found(&id, second_core.0.id());
+        let killed = sweep_session(&id, &HashSet::new(), &mine).unwrap();
+        assert_eq!(killed.len(), 1, "{killed:?}");
+        assert!(wait_ended(&mut ours));
+        assert!(running(&mut second_core));
+    }
+
+    /// The socket is looked at again right before the signal, not only when the process was found.
+    #[test]
+    fn a_process_that_is_not_in_scope_at_signal_time_is_not_signalled() {
+        let id = new_id();
+        let mut p = start_with("sleep", &id, Some(own_socket()));
+        wait_found(&id, p.0.id());
+        let found = scan(&|s| s == id, None)
+            .into_iter()
+            .find(|c| c.pid == p.0.id())
+            .unwrap();
+        let resolved_other = std::fs::canonicalize(&dirs().stranger).unwrap();
+        let target = Target::open(found.clone(), &resolved_other);
+        assert!(!target.signal(libc::SIGKILL));
+        assert!(running(&mut p));
+        let resolved_ours = std::fs::canonicalize(&dirs().ours).unwrap();
+        assert!(Target::open(found, &resolved_ours).signal(libc::SIGKILL));
+        assert!(wait_ended(&mut p));
+    }
+
+    #[test]
+    fn the_socket_is_compared_by_whole_components() {
+        let root = std::fs::canonicalize(&dirs().ours).unwrap();
+        let e = |p: &Path| format!("SWITCHYARD_SOCKET={}", p.display()).into_bytes();
+        assert!(socket_is_below(&[e(&root.join("a.sock"))], &root));
+        assert!(!socket_is_below(
+            &[e(&dirs().lookalike.join("a.sock"))],
+            &root
+        ));
+        assert!(!socket_is_below(&[b"SWITCHYARD_SOCKET=".to_vec()], &root));
+        assert!(!socket_is_below(&[], &root));
+        // given twice with different values: unknown, so no
+        assert!(!socket_is_below(
+            &[e(&root.join("a.sock")), e(&root.join("b.sock"))],
+            &root
+        ));
+    }
+
     #[test]
     fn pid_reuse_is_not_killed() {
         let id = new_id();
         let mut p = start("sleep", Some(&id));
         wait_found(&id, p.0.id());
-        let found = scan(&|s| s == id)
+        let found = scan(&|s| s == id, None)
             .into_iter()
             .find(|c| c.pid == p.0.id())
             .unwrap();
         // The same pid with another start time is another process.
-        let reused = Target::open(found.clone()).with_start(found.start + 1);
+        let reused = Target::open(found.clone(), &scope()).with_start(found.start + 1);
         assert!(!reused.signal(libc::SIGKILL));
         assert!(!reused.signal(libc::SIGTERM));
         assert!(running(&mut p));
         // The right start time is signalled.
-        assert!(Target::open(found).signal(libc::SIGKILL));
+        assert!(Target::open(found, &scope()).signal(libc::SIGKILL));
         assert!(wait_ended(&mut p));
     }
 
@@ -748,7 +1058,12 @@ mod tests {
         let mut p = start("ignore_term", Some(&id));
         wait_found(&id, p.0.id());
         std::thread::sleep(Duration::from_millis(200)); // let the trap be set
-        let killed = sweep_filtered(&HashSet::new(), Duration::from_millis(500), &|s| s == id);
+        let killed = sweep_filtered(
+            &HashSet::new(),
+            Duration::from_millis(500),
+            &|s| s == id,
+            &scope(),
+        );
         let mine = killed.iter().find(|k| k.pid == p.0.id()).unwrap();
         assert_eq!(mine.outcome, Outcome::Killed);
         assert!(wait_ended(&mut p));

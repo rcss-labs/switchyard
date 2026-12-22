@@ -32,3 +32,4 @@ switchyard-intake.workspace = true
 switchyard-policies.workspace = true
 switchyard-secrets.workspace = true
 switchyard-store.workspace = true
+switchyard-workspace.workspace = true

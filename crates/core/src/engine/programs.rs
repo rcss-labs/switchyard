@@ -81,6 +81,30 @@ impl Engine {
         }
     }
 
+    pub(crate) fn check_cli(
+        &self,
+        agent: AgentKind,
+        limit: std::time::Duration,
+    ) -> switchyard_proto::CliCheck {
+        let used = self.program(agent);
+        match used.path {
+            Some(path) => switchyard_runner::check::check_cli(
+                agent,
+                Some(std::path::Path::new(&path)),
+                &self.cfg.programs,
+                limit,
+            ),
+            None => switchyard_proto::CliCheck {
+                agent,
+                found: false,
+                path: None,
+                version: None,
+                logged_in: None,
+                problem: used.problem,
+            },
+        }
+    }
+
     pub(crate) async fn agents_programs(&self) -> ApiResult {
         let engine = self.arc();
         let list = tokio::task::spawn_blocking(move || {

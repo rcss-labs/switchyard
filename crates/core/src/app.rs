@@ -7,7 +7,7 @@ use crate::remote::HostLinks;
 use crate::server::{Server, ServerConfig, ShutdownHandle};
 use std::sync::Arc;
 use switchyard_intake::HttpClient;
-use switchyard_runner::link::LinkTimings;
+use switchyard_runner::link::{CoreIdentity, LinkTimings};
 use switchyard_runner::ssh::SshOptions;
 use switchyard_secrets::Broker;
 use switchyard_store::Store;
@@ -56,7 +56,12 @@ pub async fn start(
     engine.set_dispatcher(server.dispatcher());
     engine.set_links(Arc::new(
         HostLinks::new(server.dispatcher(), LinkTimings::default(), ssh)
-            .with_key_dir(config.data_dir.join("hosts")),
+            .with_key_dir(config.data_dir.join("hosts"))
+            .with_identity(CoreIdentity {
+                core_id: crate::remote::stored_core_id(&config.data_dir),
+                // Protocol 2 has no tmux operations.
+                protocol: if config.direct_terminal { 2 } else { 1 },
+            }),
     ));
     engine.start().await.map_err(|e| e.message)?;
     let shutdown = server.shutdown_handle();

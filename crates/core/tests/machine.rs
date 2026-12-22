@@ -140,7 +140,9 @@ async fn a_running_session_appears_with_its_processes_and_folder_size() {
             .as_array()
             .and_then(|s| s.iter().find(|s| s["session_id"] == id.as_str()))
             .map(|s| s["folder_bytes"].clone());
-        if with_session && folder.as_ref().is_some_and(|f| f.is_u64()) {
+        // empty until a window in which the processor time could be read
+        let today = last["today"].is_object();
+        if with_session && today && folder.as_ref().is_some_and(|f| f.is_u64()) {
             break;
         }
     }

@@ -440,7 +440,9 @@ impl Engine {
                     session.clone(),
                     sandbox_paths.platform,
                 );
+                let engine = self.arc();
                 let git = tokio::task::spawn_blocking(move || {
+                    let _settling = engine.git_layout.lock().unwrap();
                     gitrec::session_git(&data_dir, &snapshot, platform)
                 })
                 .await
@@ -454,7 +456,11 @@ impl Engine {
                      there can change which settings git uses in the session's folder."
                         .into(),
                 );
-                sandbox_paths
+                // `<Runner's directory>/agents/<session>.sock`
+                match Path::new(&socket).parent().and_then(Path::parent) {
+                    Some(dir) => sandbox_paths.with_runner_dirs(vec![dir.to_path_buf()]),
+                    None => sandbox_paths,
+                }
             }
         };
         let isolate = self
@@ -1720,6 +1726,7 @@ impl Engine {
         prompt: Option<String>,
     ) -> Result<(), ResumeFailure> {
         use ResumeFailure::*;
+        let _starting = self.mark_starting(id);
         let session = self.session(id).map_err(|e| Keep(e.message))?;
         let ws = self.workspace(&session.host).map_err(|e| Keep(e.message))?;
         self.drop_once_hosts(&session).await;
