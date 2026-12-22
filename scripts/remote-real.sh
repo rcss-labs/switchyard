@@ -53,7 +53,8 @@ run_c() { # name, extra docker args...
 up() {
   down >/dev/null 2>&1 || true
   [[ -x "$bin/switchyard-core" ]] || { echo "run build first" >&2; exit 1; }
-  d network create "$net" >/dev/null
+  # Internal: the containers reach each other and nothing else, so no CLI can reach a real API.
+  d network create --internal "$net" >/dev/null
   /bin/rm -rf "$state/key"; mkdir -p "$state/key"
   ssh-keygen -q -t ed25519 -N '' -C 'remote-real test key' -f "$state/key/id_ed25519"
   chmod 644 "$state/key/id_ed25519"   # only this test's key; the container copies it with mode 600
