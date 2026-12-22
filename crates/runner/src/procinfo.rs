@@ -22,13 +22,24 @@ pub fn parent_of(pid: u32) -> Option<u32> {
     after.split_whitespace().nth(1)?.parse().ok()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub fn parent_of(pid: u32) -> Option<u32> {
-    let out = std::process::Command::new("/bin/ps")
-        .args(["-o", "ppid=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    String::from_utf8(out.stdout).ok()?.trim().parse().ok()
+    // `struct proc_bsdshortinfo`; unlike PROC_PIDTBSDINFO it is answered for other users'
+    // processes too, such as the `login` above every shell in Terminal.
+    const PROC_PIDT_SHORTBSDINFO: i32 = 13;
+    let mut info = [0u32; 16];
+    let size = std::mem::size_of_val(&info) as i32;
+    // SAFETY: the buffer is `size` bytes, the size of the structure this flavor fills in.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            PROC_PIDT_SHORTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    (got == size && info[0] == pid).then_some(info[1])
 }
 
 /// `pid` and everything above it, nearest first. Ends at pid 1, at an unreadable process or after
@@ -134,14 +145,22 @@ fn start_of(pid: u32) -> Option<String> {
     after.split_whitespace().nth(19).map(str::to_owned)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn start_of(pid: u32) -> Option<String> {
-    let out = std::process::Command::new("/bin/ps")
-        .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-    (!text.is_empty()).then_some(text)
+    // SAFETY: an all-zero proc_bsdinfo is a valid value for this plain C struct.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: `info` is `size` bytes.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    (got == size).then(|| format!("{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec))
 }
 
 /// Is one of `above` really above `pid`? The process itself does not count.
