@@ -353,7 +353,8 @@ async fn each_session_has_its_own_agent_socket_and_cannot_speak_for_another() {
         .tempdir_in("/tmp")
         .unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let config = RunnerConfig::in_dir(dir.path());
+    let mut config = RunnerConfig::in_dir(dir.path());
+    config.check_marker = false;
     let sockets = AgentSockets::new(
         dir.path().to_path_buf(),
         config.expected_uid,
@@ -420,6 +421,7 @@ async fn an_agent_may_wait_for_the_owner_longer_than_for_other_answers() {
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut config = RunnerConfig::in_dir(dir.path());
     config.upstream_timeout = Duration::from_millis(200);
+    config.check_marker = false;
     let sockets = AgentSockets::new(
         dir.path().to_path_buf(),
         config.expected_uid,
@@ -2056,4 +2058,79 @@ async fn the_agent_of_a_killed_yard_run_is_gone_before_its_successor_is_handed_o
     let mut next = FakeRun::connect(f.dir.path()).await;
     assert_eq!(next.claim("s1").await.unwrap()["run_id"], "r2");
     assert!(!alive(old));
+}
+
+/// On Linux a sandbox lets an agent connect to every socket it can see. The name of the socket and
+/// of the session say nothing about who asks.
+#[tokio::test]
+async fn an_agent_on_a_host_cannot_speak_for_another_one() {
+    use switchyard_runner::agents::AgentSockets;
+    let dir = tempfile::Builder::new()
+        .prefix("sr")
+        .tempdir_in("/tmp")
+        .unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = RunnerConfig::in_dir(dir.path());
+    config.check_marker = false;
+    config.timings = patient();
+    let (uid, limit) = (config.expected_uid, config.upstream_timeout);
+    let sockets = AgentSockets::new(dir.path().to_path_buf(), uid, limit);
+    let own = sockets.open("s1").unwrap();
+    let shared = config.agent_socket.clone();
+    let runner = Runner::bind_with(config, Arc::new(EchoExecutor), sockets).unwrap();
+    let (stop, stopped) = watch::channel(false);
+    tokio::spawn(runner.run(stopped));
+    let f = Fixture {
+        dir,
+        stop,
+        core: Arc::new(FakeCore {
+            seen: Mutex::new(vec![]),
+            adopt_answer: Mutex::new(None),
+            log: Arc::new(Mutex::new(vec![])),
+        }),
+    };
+    let kit = HostKit::new();
+    let link = linked(&f, CORE_A).await;
+    let script = kit.tools.path().join("ask.py");
+    std::fs::write(
+        &script,
+        r#"
+import socket, sys
+for path in sys.argv[1:]:
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(10)
+    s.connect(path)
+    s.sendall(b'{"jsonrpc":"2.0","id":1,"method":"hook.check","params":{"session_id":"s1"}}\n')
+    print(s.makefile().readline().strip(), flush=True)
+"#,
+    )
+    .unwrap();
+    let mut answers = Vec::new();
+    let mut terminals = Vec::new();
+    for session in ["s1", "s2"] {
+        let said = kit.tools.path().join(session);
+        let mut launch = launch_json(session, 1, "x");
+        launch["argv"] = json!([kit.cli(
+            &format!("cli-{session}"),
+            &format!(
+                "python3 '{}' '{}' '{}' > '{3}.tmp' 2>&1\nmv '{3}.tmp' '{3}'\nexec sleep 60",
+                script.display(),
+                own.display(),
+                shared.display(),
+                said.display(),
+            ),
+        )]);
+        offer_with(&link, session, launch, 1).await.unwrap();
+        terminals.push(kit.host_terminal(f.dir.path(), session));
+        wait_for("the CLI to have asked", || said.exists()).await;
+        answers.push(std::fs::read_to_string(&said).unwrap());
+    }
+    assert_eq!(answers[0].matches("\"allow\"").count(), 2, "{answers:?}");
+    let denied = error_code::POLICY_DENIED.to_string();
+    assert_eq!(answers[1].matches(&denied).count(), 2, "{answers:?}");
+    assert_eq!(
+        seen(&f, "hook.check").len(),
+        2,
+        "nothing of it reaches Core"
+    );
 }

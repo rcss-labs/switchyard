@@ -2197,3 +2197,97 @@ async fn core_starts_with_documents_of_a_later_version_and_leaves_them() {
         assert!(kept.contains(value), "{table}");
     }
 }
+
+// ---- one agent never speaks for another, nor for the owner ----
+
+/// Lets the CLI of `s` make calls at once, each on a connection of its own; the answers, in
+/// order. `null`: none in time (some calls start the agent program, which answers nothing here).
+async fn calls_from_the_cli(s: &Value, env: &str, calls: &[(String, &str, Value)]) -> Vec<Value> {
+    let dir = Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+    let calls: Vec<Value> = calls
+        .iter()
+        .map(|(socket, method, params)| {
+            let line = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+            json!([socket, line.to_string()])
+        })
+        .collect();
+    std::fs::write(dir.join("calls.json"), json!(calls).to_string()).unwrap();
+    std::fs::write(
+        dir.join("call.py"),
+        r#"
+import json, socket, sys, time
+asked = []
+for path, line in json.load(open(sys.argv[1])):
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(path)
+    s.sendall((line + "\n").encode())
+    asked.append(s)
+until = time.time() + 15
+for s in asked:
+    s.settimeout(max(until - time.time(), 0.1))
+    try:
+        answer = s.makefile("r").readline()
+    except OSError:
+        answer = ""
+    print(answer.strip() or "null", flush=True)
+"#,
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(dir.join("did"));
+    std::fs::write(
+        dir.join("do.tmp"),
+        format!(
+            "{env} python3 '{0}/call.py' '{0}/calls.json'",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::rename(dir.join("do.tmp"), dir.join("do")).unwrap();
+    until("the calls are made", || dir.join("did").exists()).await;
+    let said = file(s, "did");
+    let answers: Vec<Value> = said
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|_| panic!("{said}")))
+        .collect();
+    assert_eq!(answers.len(), calls.len(), "{said}");
+    answers
+}
+
+#[tokio::test]
+async fn an_agent_cannot_speak_for_another_one_on_its_socket() {
+    let mut rig = rig().await;
+    let (a, b) = (rig.scratch(json!({})).await, rig.scratch(json!({})).await);
+    let (ida, idb) = (id_of(&a), id_of(&b));
+    let (yard_a, _yard_b) = (rig.yard(&ida).await, rig.yard(&idb).await);
+    let socket = yard_a.launch().env["SWITCHYARD_SOCKET"].clone();
+    let read = json!({"session_id": ida, "tool_name": "Read", "tool_input": {"file_path": "x"}});
+    let calls = [
+        (socket.clone(), "hook.check", read),
+        (
+            socket.clone(),
+            "hook.event",
+            json!({"session_id": ida, "event": "Stop"}),
+        ),
+        (
+            socket.clone(),
+            "creds.git",
+            json!({"session_id": ida, "operation": "get", "input": ""}),
+        ),
+        (
+            socket.clone(),
+            "hook.permission",
+            json!({"session_id": ida, "tool_name": "Bash", "tool_input": {"command": "ls"}}),
+        ),
+    ];
+    let before = rig.session(&ida).await;
+    // Naming the other session in its environment does not help either.
+    for env in ["", &format!("env SWITCHYARD_SESSION_ID='{ida}'")] {
+        for r in calls_from_the_cli(&b, env, &calls).await {
+            assert_eq!(error(&r).0, DENIED, "{r}");
+        }
+    }
+    assert_eq!(rig.session(&ida).await["state"], before["state"]);
+    // Its own CLI is served.
+    let own = calls_from_the_cli(&a, "", &calls[..1]).await;
+    assert_eq!(own[0]["result"]["mode"], "allow", "{own:?}");
+}

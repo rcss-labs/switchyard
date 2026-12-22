@@ -226,6 +226,20 @@ impl SandboxPaths {
             .collect()
     }
 
+    /// The folder that holds the sockets of all agents, when it has to be hidden: macOS allows a
+    /// command only the socket that is named, Linux every socket it can see. `None` when the
+    /// folder is not one for sockets alone.
+    fn folder_of_agent_sockets(&self, workspace: &Path) -> Option<&Path> {
+        let folder = self.agent_socket.parent()?;
+        let holds_more = |place: &Path| !place.as_os_str().is_empty() && place.starts_with(folder);
+        (self.platform == SandboxPlatform::Linux
+            && folder.parent().is_some()
+            && !holds_more(workspace)
+            && !holds_more(&self.data_dir)
+            && !self.home.as_deref().is_some_and(holds_more))
+        .then_some(folder)
+    }
+
     pub fn new(data_dir: PathBuf, main_socket: PathBuf, agent_socket: PathBuf) -> Self {
         let mut tmux_dirs: Vec<PathBuf> = Vec::new();
         if let Some(uid) = current_uid() {
@@ -402,8 +416,12 @@ fn session_secrets(paths: &SandboxPaths) -> Vec<String> {
         out.push(text(sock));
     }
     for dir in &paths.runner_dirs {
-        for name in ["run.sock", "control.sock"] {
-            out.push(text(&dir.join(name)));
+        // `agent.sock` answers for every session of the host.
+        for name in ["run.sock", "control.sock", "agent.sock"] {
+            let socket = dir.join(name);
+            if socket != paths.agent_socket {
+                out.push(text(&socket));
+            }
         }
     }
     // the owner's tmux server would let a script answer its own approval prompt
@@ -461,6 +479,7 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
     }
     deny_read.push(text(&paths.data_dir));
     deny_read.push(text(&paths.main_socket));
+    deny_read.extend(paths.folder_of_agent_sockets(workspace).map(text));
     deny_read.extend(CONTAINER_SOCKETS.iter().map(|s| s.to_string()));
     deny_read.extend(secret_tools(paths.platform));
     deny_read.extend(session_secrets(paths));

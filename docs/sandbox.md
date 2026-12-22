@@ -41,9 +41,15 @@ passed in as `SandboxPaths::agent_socket`; keep it outside the data directory if
   macOS-only. The block therefore sets `allowAllUnixSockets: true`, and the sockets that matter are
   hidden with `denyRead`: Core's main socket and data dir, `/var/run/docker.sock`,
   `/run/docker.sock`, `~/.docker/run/docker.sock`, `/run/podman/podman.sock`, Colima and Rancher
-  Desktop sockets. Not hidden: `SSH_AUTH_SOCK` and other sockets at paths Switchyard cannot know.
+  Desktop sockets, and the folder with the sockets of all agents except the session's own one, also
+  when the owner opened the home folder. Not hidden: `SSH_AUTH_SOCK` and other sockets at paths Switchyard cannot know.
   Hiding relies on bubblewrap masking denied paths; the owner has not confirmed it on a Linux host
   (see "What has been observed") and needs a live check (connect to the main socket from a sandboxed command, expect failure).
+- **Codex on Linux:** its sandbox lets an agent connect to every socket it can see and does not
+  enforce the `unix_sockets` list there (seen with 0.163.0). Denying the folder with the agents'
+  sockets would cut off the agent's own socket as well, and opening a folder for writing would let
+  it replace that socket and answer its own hooks. So the folder stays visible, and only Core's and
+  the Runner's check of who connects keeps one agent from speaking for another (`docs/api.md`).
 
 ## TLS for Go tools on macOS (`gh`, `terraform`)
 

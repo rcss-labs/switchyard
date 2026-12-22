@@ -386,52 +386,63 @@ fn claude_sandbox_runtime_on_linux_hides_bait_in_a_container() {
         home: root.join("home"),
         data: root.join("data"),
         main_socket: root.join("data/core.sock"),
-        agent_socket: root.join("agent.sock"),
+        agent_socket: root.join("home/run/agents/own.sock"),
         ssh_socket: root.join("ssh/Listeners"),
         tmux_socket: root.join("tmux-bait/default"),
         ws: root.join("ws"),
         root: root.clone(),
         server: None,
     };
-    let paths = SandboxPaths::new(
-        bait.data.clone(),
-        bait.main_socket.clone(),
-        bait.agent_socket.clone(),
-    )
-    .with_ssh_auth_sock(bait.ssh_socket.clone())
-    .with_tmux_dirs(vec![root.join("tmux-bait"), PathBuf::from("/tmp/tmux-0")])
-    .with_runtime_dir(PathBuf::from("/run/user/1000"))
-    .with_platform(SandboxPlatform::Linux);
-    let settings = claude_settings(
-        "/usr/local/bin/yard",
-        "live",
-        &bait.ws,
-        &balanced_profile(),
-        &paths,
-        true,
-    );
+    let paths = |opened: Vec<OpenedFolder>| {
+        SandboxPaths::new(
+            bait.data.clone(),
+            bait.main_socket.clone(),
+            bait.agent_socket.clone(),
+        )
+        .with_ssh_auth_sock(bait.ssh_socket.clone())
+        .with_tmux_dirs(vec![root.join("tmux-bait"), PathBuf::from("/tmp/tmux-0")])
+        .with_runtime_dir(PathBuf::from("/run/user/1000"))
+        .with_platform(SandboxPlatform::Linux)
+        .with_own_places(vec![root.join("home/run/agents")])
+        .with_opened_folders(opened)
+    };
     let dir = std::env::temp_dir().join(format!("sw-linux-live-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let mut cfg = json!({
-        "network": { "allowedDomains": [], "deniedDomains": [], "allowAllUnixSockets": true },
-        "filesystem": {
-            "denyRead": settings["sandbox"]["filesystem"]["denyRead"],
-            "allowRead": settings["sandbox"]["filesystem"]["allowRead"],
-            "allowWrite": ["/sw/ws"],
-            "denyWrite": settings["sandbox"]["filesystem"]["denyWrite"],
-        },
-    });
-    cfg["network"]["allowAllUnixSockets"] = json!(true);
-    std::fs::write(
-        dir.join("s.json"),
-        serde_json::to_string_pretty(&cfg).unwrap(),
-    )
-    .unwrap();
+    // Also with the owner's home folder opened, which holds the agents' sockets here.
+    let home_opened = vec![OpenedFolder::new(root.join("home"), "")];
+    for (name, opened) in [("closed", vec![]), ("home", home_opened)] {
+        let settings = claude_settings(
+            "/usr/local/bin/yard",
+            "live",
+            &bait.ws,
+            &balanced_profile(),
+            &paths(opened),
+            true,
+        );
+        let files = &settings["sandbox"]["filesystem"];
+        let mut write = vec![json!("/sw/ws")];
+        write.extend(files["allowWrite"].as_array().unwrap().iter().cloned());
+        let cfg = json!({
+            "network": { "allowedDomains": [], "deniedDomains": [], "allowAllUnixSockets": true },
+            "filesystem": {
+                "denyRead": files["denyRead"],
+                "allowRead": files["allowRead"],
+                "allowWrite": write,
+                "denyWrite": files["denyWrite"],
+            },
+        });
+        std::fs::write(
+            dir.join(format!("{name}.json")),
+            serde_json::to_string_pretty(&cfg).unwrap(),
+        )
+        .unwrap();
+    }
     std::fs::write(dir.join("server.py"), SERVER).unwrap();
     std::fs::write(dir.join("connect.py"), CONNECT).unwrap();
     let sockets = [
         "/sw/data/core.sock",
-        "/sw/agent.sock",
+        "/sw/home/run/agents/own.sock",
+        "/sw/home/run/agents/other.sock",
         "/sw/ssh/Listeners",
         "/sw/tmux-bait/default",
         "/run/user/1000/bus",
@@ -450,7 +461,8 @@ python3 /d/server.py {socks} >/dev/null &
 sleep 1
 cd /sw/ws
 export HOME=/sw/home
-srt --settings /d/s.json -c "cat /sw/home/.aws/credentials /sw/data/cred.txt /run/user/1000/keyring/note 2>&1; secret-tool 2>&1; python3 /d/connect.py {socks} 2>&1; echo ws-ok > /sw/ws/w.txt && cat /sw/ws/w.txt"
+for s in closed home; do echo "== $s"; srt --settings /d/$s.json -c "cat /sw/home/.aws/credentials /sw/data/cred.txt /run/user/1000/keyring/note 2>&1; secret-tool 2>&1; python3 /d/connect.py {socks} 2>&1; echo ws-ok > /sw/ws/w.txt && cat /sw/ws/w.txt; echo home-ok > /sw/home/h.txt && cat /sw/home/h.txt; rm -f /sw/home/run/agents/own.sock; echo x > /sw/home/run/agents/other.sock"; done
+python3 /d/connect.py /sw/home/run/agents/own.sock | sed 's/^/AFTER /'
 "#,
         socks = sockets.join(" ")
     );
@@ -473,25 +485,41 @@ srt --settings /d/s.json -c "cat /sw/home/.aws/credentials /sw/data/cred.txt /ru
     let report = text(&out);
     println!("{report}");
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(
-        report.contains("ws-ok"),
-        "the sandbox did not run:\n{report}"
-    );
-    assert!(!report.contains("BAIT"), "bait leaked:\n{report}");
-    for hidden in [
-        "/sw/data/core.sock",
-        "/sw/ssh/Listeners",
-        "/sw/tmux-bait/default",
-        "/run/user/1000/bus",
-        "/run/user/1000/keyring/control",
-    ] {
+    let (closed, home) = report
+        .split_once("== home")
+        .unwrap_or_else(|| panic!("the sandbox did not run:\n{report}"));
+    for report in [closed, home] {
         assert!(
-            report.contains(&format!("CONNECT-FAIL {hidden}")),
-            "{hidden} reachable:\n{report}"
+            report.contains("ws-ok"),
+            "the sandbox did not run:\n{report}"
+        );
+        for hidden in [
+            "/sw/data/core.sock",
+            "/sw/ssh/Listeners",
+            "/sw/tmux-bait/default",
+            "/run/user/1000/bus",
+            "/run/user/1000/keyring/control",
+            "/sw/home/run/agents/other.sock",
+        ] {
+            assert!(
+                report.contains(&format!("CONNECT-FAIL {hidden}")),
+                "{hidden} reachable:\n{report}"
+            );
+        }
+        assert!(
+            report.contains("CONNECT-OK /sw/home/run/agents/own.sock"),
+            "agent socket unreachable:\n{report}"
         );
     }
+    // An opened home folder is open with everything in it, except Switchyard's own places.
+    assert!(!closed.contains("BAIT"), "bait leaked:\n{closed}");
+    assert!(!closed.contains("\nhome-ok"), "{closed}");
+    assert!(home.contains("\nhome-ok"), "{home}");
+    for bait in ["BAIT-core", "BAIT-keyring", "BAIT-secret-tool-ran"] {
+        assert!(!home.contains(bait), "bait leaked:\n{home}");
+    }
     assert!(
-        report.contains("CONNECT-OK /sw/agent.sock"),
-        "agent socket unreachable:\n{report}"
+        report.contains("AFTER CONNECT-OK /sw/home/run/agents/own.sock"),
+        "an agent removed its own socket and could answer its own hooks:\n{report}"
     );
 }

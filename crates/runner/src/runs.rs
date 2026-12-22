@@ -20,8 +20,9 @@
 //! - Nothing here logs, formats or keeps a launch's environment longer than the offer's life.
 
 use crate::agents::{AgentSockets, Controller};
+use crate::caller::{speaks_for, RunProcesses};
 use crate::peer::{rpc_error, Peer, WeakPeer};
-use crate::procinfo::{is_agent_process, is_below, Process, RunProcess};
+use crate::procinfo::{is_agent_process, is_below, lineage, marked_session, Process, RunProcess};
 use crate::programs::ProgramFinder;
 use crate::LINK_PROTOCOL;
 use serde_json::{json, Value};
@@ -163,8 +164,9 @@ struct State {
     /// The newest generation seen for each session: an older or equal one is not accepted again.
     generations: HashMap<String, u64>,
     loss_timer: Option<AbortHandle>,
-    /// The `yard run --host` processes of the Runner before this one that still live.
-    earlier_yards: Vec<Process>,
+    /// The `yard run --host` processes of the Runner before this one that still live, with their
+    /// sessions.
+    earlier_yards: Vec<(String, Process)>,
     /// Without a Core, until when runs may go on.
     may_wait_until: Option<Instant>,
     next_conn: u64,
@@ -214,15 +216,15 @@ impl Hub {
     ) -> Arc<Hub> {
         let earlier_yards = std::fs::read(sockets.yards_file())
             .ok()
-            .and_then(|text| serde_json::from_slice::<Vec<Process>>(&text).ok())
+            .and_then(|text| serde_json::from_slice::<Vec<(String, Process)>>(&text).ok())
             .unwrap_or_default()
             .into_iter()
-            .filter(Process::is_there)
+            .filter(|(_, yard)| yard.is_there())
             .collect();
-        Arc::new(Hub {
+        let hub = Arc::new(Hub {
             timings,
             controller: sockets.controller(),
-            sockets,
+            sockets: sockets.clone(),
             sweeper,
             programs,
             check_marker,
@@ -231,7 +233,9 @@ impl Hub {
                 ..State::default()
             }),
             sweep_gate: tokio::sync::Mutex::new(()),
-        })
+        });
+        sockets.set_hub(&hub);
+        hub
     }
 
     /// After a restart: when Core has not come back within the link-loss time, the runs that were
@@ -780,8 +784,12 @@ impl Hub {
     /// Notes the `yard run --host` processes for the next Runner. It then knows what an agent is
     /// from its first moment, before they have come back to it.
     fn note_yards(&self, st: &State) {
-        let runs = st.runs.values().map(|r| &r.yard);
-        let yards: Vec<&Process> = runs.chain(&st.earlier_yards).collect();
+        let runs = st.runs.values().map(|r| (&r.session_id, &r.yard));
+        let earlier = st
+            .earlier_yards
+            .iter()
+            .map(|(session, yard)| (session, yard));
+        let yards: Vec<(&String, &Process)> = runs.chain(earlier).collect();
         let file = self.sockets.yards_file();
         let new = file.with_extension("new");
         let written = std::fs::write(&new, json!(yards).to_string())
@@ -811,7 +819,11 @@ impl Hub {
             st.runs
                 .values()
                 .map(|r| (r.process.map(|(p, _)| p), r.yard.clone()))
-                .chain(st.earlier_yards.iter().map(|yard| (None, yard.clone())))
+                .chain(
+                    st.earlier_yards
+                        .iter()
+                        .map(|(_, yard)| (None, yard.clone())),
+                )
                 .unzip()
         };
         let runs: Vec<RunProcess> = runs.into_iter().flatten().collect();
@@ -830,6 +842,59 @@ impl Hub {
                 "an agent cannot start or adopt a run",
             )
         })
+    }
+
+    /// Refuses a caller on an agent socket that does not belong to the agent of `session_id`.
+    pub(crate) async fn refuse_strangers(
+        &self,
+        peer_pid: Option<u32>,
+        session_id: &str,
+    ) -> Result<(), RpcError> {
+        let known: Vec<(String, Option<u32>, Process)> = {
+            let st = self.state.lock().unwrap();
+            st.runs
+                .values()
+                .map(|r| {
+                    let cli = r.process.map(|(p, _)| p.pid);
+                    (r.session_id.clone(), cli, r.yard.clone())
+                })
+                .chain(
+                    st.earlier_yards
+                        .iter()
+                        .map(|(s, y)| (s.clone(), None, y.clone())),
+                )
+                .collect()
+        };
+        let session = session_id.to_owned();
+        let check_marker = self.check_marker;
+        let its_own = tokio::task::spawn_blocking(move || {
+            let Some(pid) = peer_pid else { return false };
+            let (chain, _) = lineage(pid);
+            let runs: Vec<RunProcesses> = known
+                .into_iter()
+                .map(|(session, cli, yard)| {
+                    let yard = Some(yard).filter(|y| chain.contains(&y.pid) && y.is_there());
+                    RunProcesses {
+                        session,
+                        // The CLI's own end is reported at once, and its pid with it.
+                        pids: cli.into_iter().chain(yard.map(|y| y.pid)).collect(),
+                    }
+                })
+                .collect();
+            speaks_for(&session, &chain, &runs, |pid| match check_marker {
+                true => marked_session(pid),
+                false => Some(session.clone()),
+            })
+        })
+        .await
+        .unwrap_or(false);
+        if its_own {
+            return Ok(());
+        }
+        Err(rpc_error(
+            error_code::POLICY_DENIED,
+            "this socket serves only the agent it belongs to",
+        ))
     }
 
     // ----- reports from `yard run --host` ---------------------------------------------------

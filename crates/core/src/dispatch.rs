@@ -139,6 +139,23 @@ impl Dispatcher {
                 format!("{method} is not available to an agent"),
             ));
         }
+        // Who asks comes before what is asked: every agent runs as the owner's user, so neither
+        // the socket's mode nor its name says who that is.
+        match scope {
+            Scope::Session(own) => {
+                let its_own = match conn {
+                    Some(conn) => self.api.speaks_for(conn, own).await,
+                    None => false,
+                };
+                if !its_own {
+                    return Err(rpc(
+                        error_code::POLICY_DENIED,
+                        "this socket serves only the agent it belongs to",
+                    ));
+                }
+            }
+            _ => {}
+        }
         let call = Call::parse(method, &params)?;
         call.validate()?;
 

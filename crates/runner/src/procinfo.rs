@@ -74,6 +74,21 @@ fn carries_marker(pid: u32) -> Option<bool> {
     )
 }
 
+/// The session that `pid` was started for; `None` when it says none or cannot be read.
+#[cfg(target_os = "linux")]
+pub fn marked_session(pid: u32) -> Option<String> {
+    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    environ.split(|b| *b == 0).find_map(|entry| {
+        let (name, value) = std::str::from_utf8(entry).ok()?.split_once('=')?;
+        (name == SESSION_MARKER).then(|| value.to_owned())
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn marked_session(_pid: u32) -> Option<String> {
+    None
+}
+
 #[cfg(not(target_os = "linux"))]
 fn carries_marker(_pid: u32) -> Option<bool> {
     // No portable way to read another process's environment here; hosts are Linux.

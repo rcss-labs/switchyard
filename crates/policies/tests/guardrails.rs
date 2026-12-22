@@ -1406,6 +1406,65 @@ fn claude_sandbox_denies_tools_and_agents_that_hand_out_secrets() {
     );
 }
 
+/// On Linux a sandboxed command reaches every socket it can see, so it must see only its own.
+#[test]
+fn a_claude_sandbox_on_linux_hides_the_sockets_of_the_other_agents() {
+    let opened = |folder: &str| vec![OpenedFolder::new(PathBuf::from(folder), "")];
+    for (dir, opened) in [
+        ("/run/user/1000/switchyard-agents", vec![]),
+        ("/home/u/.local/state/switchyard-runner/agents", vec![]),
+        (
+            "/home/u/.local/state/switchyard-runner/agents",
+            opened("/home/u"),
+        ),
+        ("/run/user/1000/switchyard-agents", opened("/")),
+    ] {
+        let paths = SandboxPaths::new(
+            "/d".into(),
+            "/d/c.sock".into(),
+            format!("{dir}/a.sock").into(),
+        )
+        .with_platform(SandboxPlatform::Linux)
+        .with_home("/home/u".into())
+        .with_own_places(vec![dir.into()])
+        .with_runner_dirs(vec!["/home/u/.local/state/switchyard-runner".into()])
+        .with_opened_folders(opened);
+        let settings = claude_settings(
+            "/usr/local/bin/yard",
+            "s1",
+            Path::new("/w/ws"),
+            &balanced_profile(),
+            &paths,
+            true,
+        );
+        let files = &settings["sandbox"]["filesystem"];
+        assert!(
+            strings(&files["denyRead"]).contains(&dir.to_string()),
+            "{files}"
+        );
+        assert!(
+            strings(&files["allowRead"]).contains(&format!("{dir}/a.sock")),
+            "{files}"
+        );
+        // The Runner's shared socket answers for every session of the host.
+        let shared = "/home/u/.local/state/switchyard-runner/agent.sock".to_string();
+        assert!(strings(&files["denyRead"]).contains(&shared), "{files}");
+    }
+    // A folder that holds more than sockets is not hidden: the agent could not work.
+    let paths = SandboxPaths::new("/d".into(), "/d/c.sock".into(), "/w/a.sock".into())
+        .with_platform(SandboxPlatform::Linux);
+    let settings = claude_settings(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        &paths,
+        true,
+    );
+    let hidden = strings(&settings["sandbox"]["filesystem"]["denyRead"]);
+    assert!(!hidden.contains(&"/w".to_string()), "{hidden:?}");
+}
+
 #[test]
 fn sandboxes_hide_tmux_servers_on_both_platforms() {
     for platform in [SandboxPlatform::MacOs, SandboxPlatform::Linux] {

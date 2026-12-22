@@ -19,6 +19,7 @@ use switchyard_proto::{
     Launch, LaunchKind, NoticeKind, RegisterTerminal, RunExit, RunExited, RunStarted, StopAll,
     StopAllResult, StopPlan, StopReason, TerminalStatus, WaitingReason, LOCAL_HOST,
 };
+use switchyard_runner::caller::{speaks_for, RunProcesses};
 
 /// How long Core waits for a run to end after asking `yard run` to stop it. Its own sequence
 /// takes at most 8 s.
@@ -629,6 +630,35 @@ impl Engine {
             error_code::POLICY_DENIED,
             "an agent cannot start, take over or report runs",
         ))
+    }
+
+    /// Does `pid` belong to the agent of `session`? See [`speaks_for`].
+    pub(crate) fn peer_speaks_for(&self, pid: u32, session: &str) -> bool {
+        let Some(chain) = procs::ancestry(pid) else {
+            return false;
+        };
+        let known: Vec<(String, [Option<ProcId>; 2])> = self
+            .runs()
+            .slots
+            .iter()
+            .filter_map(|(id, s)| Some((id, s.run.as_ref()?)))
+            .map(|(id, r)| (id.clone(), [r.record.process, r.record.yard]))
+            .collect();
+        let runs: Vec<RunProcesses> = known
+            .into_iter()
+            .map(|(session, of)| RunProcesses {
+                session,
+                pids: of
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| chain.contains(&p.pid) && p.alive())
+                    .map(|p| p.pid)
+                    .collect(),
+            })
+            .collect();
+        speaks_for(session, &chain, &runs, |pid| {
+            procs::environment_value(pid, "SWITCHYARD_SESSION_ID")
+        })
     }
 
     // ---- the methods ----
