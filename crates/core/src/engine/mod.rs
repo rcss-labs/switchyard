@@ -107,6 +107,9 @@ pub struct Engine {
     /// Sessions that restart on purpose with their once-hosts (an approval or the closing of a
     /// spent host): any other resume drops them.
     pub(crate) keeping_once: Mutex<std::collections::HashSet<String>>,
+    /// Sessions whose agent is being replaced to close a spent once-host: a prompt that arrives
+    /// now went to the old agent.
+    pub(crate) replacing: Mutex<std::collections::HashSet<String>>,
     /// Sessions with a watcher that closes their once-hosts when the approved call expires.
     pub(crate) watching: Mutex<std::collections::HashSet<String>>,
     /// Hosts a session may not call because a spent once-host is being closed before its turn.
@@ -151,6 +154,7 @@ impl Engine {
             resuming: Mutex::new(Default::default()),
             closing: Mutex::new(Default::default()),
             keeping_once: Mutex::new(Default::default()),
+            replacing: Mutex::new(Default::default()),
             watching: Mutex::new(Default::default()),
             refusing: Mutex::new(Default::default()),
             resume_log: Mutex::new(HashMap::new()),

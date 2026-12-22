@@ -144,6 +144,11 @@ async fn start_core(cfg: &CoreConfig, store: Arc<Store>, runner: Arc<FakeRunner>
 }
 
 async fn rig() -> Rig {
+    rig_with_once_ttl(Duration::from_secs(2)).await
+}
+
+/// For tests about a used-up approval: it must not also expire while a slow machine gets there.
+async fn rig_with_once_ttl(once_retry_ttl: Duration) -> Rig {
     let dir = private_tempdir();
     let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join("home")).unwrap();
@@ -152,7 +157,8 @@ async fn rig() -> Rig {
         std::process::id(),
         root.file_name().unwrap().to_string_lossy()
     );
-    let cfg = config(&root, &server);
+    let mut cfg = config(&root, &server);
+    cfg.once_retry_ttl = once_retry_ttl;
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
     let store = Arc::new(Store::open(cfg.data_dir.join("switchyard.db")).unwrap());
     let runner = Arc::new(FakeRunner::default());
@@ -2746,7 +2752,7 @@ async fn claude_once_host_spent(rig: &mut Rig, host: &str) -> (Value, String, St
 
 #[tokio::test]
 async fn a_new_turn_never_runs_with_a_spent_once_host_open() {
-    let mut rig = rig().await;
+    let mut rig = rig_with_once_ttl(Duration::from_secs(60)).await;
     let (s, id, name) = claude_once_host_spent(&mut rig, "turn-once.example").await;
     // the owner sends a message before any Stop closed the host
     rig.ok(
@@ -2776,8 +2782,41 @@ async fn a_new_turn_never_runs_with_a_spent_once_host_open() {
 }
 
 #[tokio::test]
+async fn a_message_sent_right_after_a_turn_ends_is_not_lost_while_a_spent_host_closes() {
+    let mut rig = rig_with_once_ttl(Duration::from_secs(60)).await;
+    let (s, id, name) = claude_once_host_spent(&mut rig, "quick-once.example").await;
+    // The turn ends, which starts the closing, and the owner sends the next message at once.
+    rig.ok(95, "hook.event", json!({"session_id": id, "event": "Stop"}))
+        .await;
+    rig.ok(
+        96,
+        "hook.event",
+        json!({"session_id": id, "event": "UserPromptSubmit", "payload": {"prompt": "quick one"}}),
+    )
+    .await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(25);
+    while std::time::Instant::now() < deadline {
+        if !claude_domains(&s, &rig.cfg).contains(&"quick-once.example".to_string())
+            && Rig::file(&s, "stdin.log").contains("quick one")
+        {
+            assert!(rig.screen_has(&name, "(resumed").await);
+            // typed once, not by both closings
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let typed = Rig::file(&s, "stdin.log").matches("quick one").count();
+            assert_eq!(typed, 1);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!(
+        "the message was lost; host still open: {}",
+        claude_domains(&s, &rig.cfg).contains(&"quick-once.example".to_string())
+    );
+}
+
+#[tokio::test]
 async fn unsent_text_is_put_back_when_a_spent_host_is_closed_after_the_limit() {
-    let mut rig = rig().await;
+    let mut rig = rig_with_once_ttl(Duration::from_secs(60)).await;
     let (s, id, name) = claude_once_host_spent(&mut rig, "limit-once.example").await;
     let dir = std::path::Path::new(s["path"].as_str().unwrap()).join(".switchyard");
     std::fs::write(dir.join("draw-prompt"), "").unwrap();

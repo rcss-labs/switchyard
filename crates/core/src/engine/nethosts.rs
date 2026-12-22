@@ -218,12 +218,17 @@ impl Engine {
     /// A new turn starts while a spent `once` host is still open: no call to it is allowed from
     /// now on, and as soon as the UserPromptSubmit hook has returned the agent is restarted with
     /// the host closed and the submitted prompt typed again, so the turn never used the host.
+    ///
+    /// The closing after the previous turn may be running already. While it only waits it gives
+    /// way (see `wait_until_idle`); once it restarts the agent, the prompt that the old agent
+    /// took is typed again here, or the owner's message would be lost.
     pub(crate) async fn close_before_turn(&self, session: &Session, prompt: Option<String>) {
         let Ok(ws) = self.workspace(&session.host) else {
             return;
         };
         let (current, keep) = self.spent_hosts(session, &ws).await;
-        if keep.len() == current.len() {
+        let being_replaced = self.replacing.lock().unwrap().contains(&session.id);
+        if keep.len() == current.len() && !being_replaced {
             return;
         }
         let spent: Vec<String> = current
@@ -234,26 +239,38 @@ impl Engine {
         self.refusing
             .lock()
             .unwrap()
-            .insert(session.id.clone(), spent);
-        if let Some(engine) = self.me.upgrade() {
-            let session = session.clone();
-            tokio::spawn(async move {
-                // The hook that told us is still being answered: let it return first.
-                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                if engine.closing.lock().unwrap().insert(session.id.clone()) {
-                    let ws = engine.workspace(&session.host);
-                    if let Ok(ws) = ws {
-                        if engine.close_if_still_spent(&session, &ws).await {
-                            if let Some(text) = prompt.filter(|p| !p.trim().is_empty()) {
-                                let _ = engine.type_into_agent(&ws, &session, &text).await;
-                            }
-                        }
-                    }
-                    engine.closing.lock().unwrap().remove(&session.id);
+            .insert(session.id.clone(), spent.clone());
+        let Some(engine) = self.me.upgrade() else {
+            return;
+        };
+        let session = session.clone();
+        tokio::spawn(async move {
+            // The hook that told us is still being answered: let it return first.
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            let mut mine = engine.closing.lock().unwrap().insert(session.id.clone());
+            for _ in 0..600 {
+                if mine {
+                    break;
                 }
-                engine.refusing.lock().unwrap().remove(&session.id);
-            });
-        }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                mine = engine.closing.lock().unwrap().insert(session.id.clone());
+            }
+            if mine {
+                let closed_here = engine.close_if_still_spent(&session, &ws).await;
+                // Closed by the other closing, which restarted the agent that had the prompt. A
+                // host that is still there was approved again: that turn goes on undisturbed.
+                let now_open = engine.net_hosts(&session, &ws).await;
+                let replaced = being_replaced
+                    || (!spent.is_empty() && !now_open.iter().any(|h| spent.contains(&h.host)));
+                if closed_here || replaced {
+                    if let Some(text) = prompt.filter(|p| !p.trim().is_empty()) {
+                        let _ = engine.type_into_agent(&ws, &session, &text).await;
+                    }
+                }
+                engine.closing.lock().unwrap().remove(&session.id);
+            }
+            engine.refusing.lock().unwrap().remove(&session.id);
+        });
     }
 
     /// Hosts this session may not call right now because they are about to be closed.
@@ -293,10 +310,15 @@ impl Engine {
     async fn close_if_still_spent(&self, session: &Session, ws: &Workspace) -> bool {
         // Re-read: a new approval may have armed the host again while we waited.
         let (current, keep) = self.spent_hosts(session, ws).await;
-        if keep.len() == current.len() || self.save_net_hosts(session, ws, &keep).await.is_err() {
+        if keep.len() == current.len() {
             return false;
         }
-        self.restart_with_resume(&session.id).await
+        // From here until the new agent is up, a prompt goes to an agent that is about to end.
+        self.replacing.lock().unwrap().insert(session.id.clone());
+        let closed = self.save_net_hosts(session, ws, &keep).await.is_ok()
+            && self.restart_with_resume(&session.id).await;
+        self.replacing.lock().unwrap().remove(&session.id);
+        closed
     }
 
     /// Waits for the Stop hook to have returned and the agent to be idle at an empty input box.
@@ -307,6 +329,10 @@ impl Engine {
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         let started = tokio::time::Instant::now();
         loop {
+            // A new turn has started: `close_before_turn` closes the host now, not after it.
+            if self.refusing.lock().unwrap().contains_key(&session.id) {
+                return None;
+            }
             if let Ok(state) = ws.tmux_box(&session.tmux_target).await {
                 if state.idle {
                     return Some(String::new());
