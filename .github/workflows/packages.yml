@@ -72,8 +72,7 @@ jobs:
           restore-keys: swift-${{ runner.arch }}-
 
       - name: Build and test the Mac app
-        working-directory: apps/macos
-        run: swift build --build-tests && swift test --skip-build
+        run: apps/macos/scripts/test.sh
 
       - name: Build tmux
         if: steps.tmux.outputs.cache-hit != 'true'

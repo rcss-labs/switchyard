@@ -20,6 +20,10 @@ cpus="${MAC_RUNNER_CPUS:-6}"
 memory_mb="${MAC_RUNNER_MEMORY_MB:-8192}"
 vms="${MAC_RUNNER_VMS:-1}"
 
+# shellcheck disable=SC2016 # for the shell inside the virtual machine
+GUARD_CHECK='test -x /usr/local/bin/switchyard-job-guard.sh &&
+    grep -qx "ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/switchyard-job-guard.sh" ~/actions-runner/.env'
+
 usage() {
     cat <<'USAGE'
 Usage: mac-runner.sh COMMAND
@@ -30,18 +34,23 @@ Usage: mac-runner.sh COMMAND
   uninstall  Stop it and send the jobs back to GitHub's Macs
   status     Show whether it runs, and what is waiting
 
-Needs tart (brew install openai/tools/tart), jq, and gh signed in as an admin of the repository.
+Needs tart (brew install openai/tools/tart), jq, and gh signed in as an admin of the repository, and
+softnet, which keeps a job away from this Mac and its network. After every update of softnet:
+  sudo chown root "$(readlink -f "$(command -v softnet)")"
+  sudo chmod u+s "$(readlink -f "$(command -v softnet)")"
 
 Only jobs of branches in the repository itself are taken, never those of a fork. The virtual machine
 gets no credentials except a registration that is good for one job.
 
 While it runs, the repository variable MAC_RUNNER tells the workflows to use it. Without the variable
-they use GitHub's Macs.
+they use GitHub's Macs. If this Mac is lost or stays off, delete the variable, or jobs wait for it:
+  gh variable delete MAC_RUNNER
 
 Environment:
   MAC_RUNNER_CPUS       Processors for a virtual machine (default: 6)
   MAC_RUNNER_MEMORY_MB  Memory for a virtual machine (default: 8192)
   MAC_RUNNER_VMS        Jobs at the same time, 1 or 2 (default: 1; macOS allows two at most)
+  MAC_RUNNER_OPEN_NETWORK  Set to 1 to run without softnet
 
 Exit codes: 0 success, 1 failure, 2 usage error, 3 something needed is missing
 USAGE
@@ -115,7 +124,8 @@ curl -fsS --proto '=https' https://sh.rustup.rs | sh -s -- -y --quiet --profile 
 sudo tee /usr/local/bin/switchyard-job-guard.sh >/dev/null <<GUARD
 #!/bin/bash
 set -euo pipefail
-from="\$(/opt/homebrew/bin/jq -r '.pull_request.head.repo.full_name // .repository.full_name' "\$GITHUB_EVENT_PATH")"
+# A pull request always has to name our repository: that of a deleted fork names none.
+from="\$(/opt/homebrew/bin/jq -r 'if has("pull_request") then .pull_request.head.repo.full_name else .repository.full_name end' "\$GITHUB_EVENT_PATH")"
 if [[ \$GITHUB_REPOSITORY != "$repo" || \$from != "$repo" ]]; then
     echo "This machine only runs jobs of branches in $repo, not of \$from."
     exit 1
@@ -131,8 +141,13 @@ echo "$HOME/.cargo/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/
 # The image is good only when all of this works.
 "$HOME/.cargo/bin/cargo" clippy --version
 ~/actions-runner/bin/Runner.Listener --version
-test -x /usr/local/bin/switchyard-job-guard.sh
-grep -q job-guard ~/actions-runner/.env
+grep -qx 'ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/switchyard-job-guard.sh' ~/actions-runner/.env
+try_guard() { GITHUB_REPOSITORY="$repo" GITHUB_EVENT_PATH=<(echo "$1") /usr/local/bin/switchyard-job-guard.sh; }
+ours="{\"repository\":{\"full_name\":\"$repo\"}"
+try_guard "$ours}"
+try_guard "$ours,\"pull_request\":{\"head\":{\"repo\":{\"full_name\":\"$repo\"}}}}"
+if try_guard "$ours,\"pull_request\":{\"head\":{\"repo\":{\"full_name\":\"someone/fork\"}}}}"; then exit 1; fi
+if try_guard "$ours,\"pull_request\":{\"head\":{\"repo\":null}}}"; then exit 1; fi
 swift --version
 sync
 echo "setup finished"
@@ -185,6 +200,11 @@ run_job() (
     caffeinate -i tart run --no-graphics --no-audio --no-clipboard $(network_options) "$vm" >"$logfile" 2>&1 &
     pid=$!
     wait_for_vm "$vm"
+    # Without the guard a fork's job that asks for this runner by name would be run.
+    if ! tart exec "$vm" /bin/bash -c "$GUARD_CHECK"; then
+        log "the image has no job guard: run '$0 image' again"
+        exit 1
+    fi
     registration="$(gh api -X POST "repos/$REPO/actions/runners/generate-jitconfig" \
         -f name="$vm" -F runner_group_id=1 -f "labels[]=$LABEL")"
     runner="$(jq -r .runner.id <<<"$registration")"
@@ -211,6 +231,9 @@ count() { if [[ -z $1 ]]; then echo 0; else wc -l <<<"$1" | tr -d ' '; fi; }
 run_loop() {
     vm_exists "$IMAGE" || die 3 "no image yet: run '$0 image' first"
     if [[ $vms != 1 && $vms != 2 ]]; then die 2 "MAC_RUNNER_VMS must be 1 or 2"; fi
+    if [[ -z $(network_options) && ${MAC_RUNNER_OPEN_NETWORK:-} != 1 ]]; then
+        die 3 "softnet is not set up, so a job could reach this Mac and its network (see --help)"
+    fi
     mkdir -p "$HOME_DIR/logs" "$HOME_DIR/free"
     if ! mkdir "$HOME_DIR/lock" 2>/dev/null; then
         if kill -0 "$(cat "$HOME_DIR/lock/pid" 2>/dev/null)" 2>/dev/null; then die 1 "it already runs"; fi
@@ -235,9 +258,6 @@ run_loop() {
     trap stop EXIT
     trap 'exit 0' TERM INT
     gh variable set MAC_RUNNER --repo "$REPO" --body "$LABEL"
-    if [[ -z $(network_options) ]]; then
-        log "softnet is not set up, so a job can reach this Mac's network"
-    fi
     log "waiting for jobs ($vms at a time, $cpus processors, $memory_mb MB)"
     local waiting running free
     while true; do
