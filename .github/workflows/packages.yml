@@ -17,7 +17,8 @@ concurrency:
 jobs:
   pkg:
     name: macOS installer (.pkg)
-    runs-on: macos-latest
+    # Our own Mac while scripts/mac-runner.sh runs there. A release is always built by GitHub.
+    runs-on: ${{ vars.MAC_RUNNER || 'macos-latest' }}
     timeout-minutes: 45
     steps:
       - name: Check out
@@ -31,9 +32,10 @@ jobs:
       - name: Build
         run: packaging/macos/build-pkg.sh
 
-  # Pull requests are checked on Intel Macs, which start at once. Switchyard ships for Apple silicon.
+  # Switchyard ships for Apple silicon. Without our own Mac, ci.yml uses Intel Macs, so this covers it.
   apple-silicon:
     name: Tests on Apple silicon
+    if: vars.MAC_RUNNER == ''
     runs-on: macos-latest
     timeout-minutes: 45
     steps:

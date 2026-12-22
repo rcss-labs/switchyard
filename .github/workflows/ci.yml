@@ -17,7 +17,7 @@ concurrency:
 jobs:
   rust:
     name: Rust (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os != 'mac' && matrix.os || !github.event.pull_request.head.repo.fork && vars.MAC_RUNNER || 'macos-26-intel' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -26,10 +26,11 @@ jobs:
           - name: ubuntu-26.04
             os: ubuntu-26.04
           # GitHub's Apple silicon Macs are short: jobs waited up to 15 minutes and were then cancelled.
-          # Intel Macs start at once, so they check pull requests, and packages.yml runs the same tests
-          # on Apple silicon after every merge. The name is the one that main's protection asks for.
+          # "mac" is a virtual machine on our own Mac while scripts/mac-runner.sh runs there (it sets
+          # MAC_RUNNER), and otherwise, and always for a fork, an Intel Mac of GitHub, which starts at
+          # once. The name is the one that main's protection asks for.
           - name: macos-latest
-            os: macos-26-intel
+            os: mac
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -134,15 +135,15 @@ jobs:
 
   update:
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os != 'mac' && matrix.os || !github.event.pull_request.head.repo.fork && vars.MAC_RUNNER || 'macos-26-intel' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          # One job for both, on Intel for the reason above.
+          # One job for both; "mac" is explained above.
           - name: macOS app, and update an installed copy
-            os: macos-26-intel
+            os: mac
           # Both supported Ubuntu releases: only a real machine shows whether the service starts.
           - name: Update an installed copy (ubuntu-24.04)
             os: ubuntu-24.04
