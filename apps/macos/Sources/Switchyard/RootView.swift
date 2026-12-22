@@ -77,6 +77,14 @@ struct DetailView: View {
             VStack(spacing: 10) { ProgressView(); Text("Connecting to Switchyard Core").foregroundStyle(.secondary) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
+            screen
+        }
+    }
+
+    // Without the full-size frame a screen that is shorter than the window (a filter row and a short
+    // message) is centred together with the banner inset, leaving a blank band at the top.
+    @ViewBuilder private var screen: some View {
+        Group {
             switch store.route {
             case .inbox: InboxView()
             case .agent(let id):
@@ -87,6 +95,7 @@ struct DetailView: View {
             case .settings: SettingsView()
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
 

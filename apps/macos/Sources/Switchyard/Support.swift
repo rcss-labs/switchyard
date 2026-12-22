@@ -20,6 +20,7 @@ struct Remote<Value: Sendable, Content: View>: View {
                 } description: { Text(m) } actions: {
                     Button("Try again") { Task { await reload() } }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task(id: id) { await reload() }
@@ -111,6 +112,7 @@ struct EmptyState: View {
         ContentUnavailableView {
             Label(title, systemImage: symbol)
         } description: { if let message { Text(message) } }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
