@@ -96,6 +96,8 @@ pub enum Event {
     HostChanged(Host),
     /// Skills, plugins or marketplaces changed; clients re-list.
     ExtensionsChanged {},
+    /// The updater moved on: found a release, made progress, or failed.
+    UpdateChanged(UpdateStatus),
     /// Something to show as a native notification.
     Notice {
         kind: NoticeKind,
@@ -114,6 +116,7 @@ pub enum NoticeKind {
     AgentFailed,
     CredentialsExpiring,
     SsoLoginNeeded,
+    UpdateAvailable,
 }
 
 pub mod method {
@@ -174,6 +177,9 @@ pub mod method {
     pub const USAGE_SUMMARY: &str = "usage.summary";
     pub const CONNECTORS_LIST: &str = "connectors.list";
     pub const CONNECTORS_SET_TOKEN: &str = "connectors.set_token";
+    pub const UPDATES_STATUS: &str = "updates.status";
+    pub const UPDATES_CHECK: &str = "updates.check";
+    pub const UPDATES_INSTALL: &str = "updates.install";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -219,6 +225,12 @@ pub struct CreateSession {
     /// policy. Required when the repository has any.
     #[serde(default)]
     pub trust_project_hooks: Option<bool>,
+}
+
+/// `updates.install`: the version the owner saw and agreed to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstallUpdate {
+    pub version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

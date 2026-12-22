@@ -471,6 +471,8 @@ pub struct Settings {
     pub obsidian_export_dir: String,
     /// Run agents inside their CLI's OS sandbox, which allows only the per-session socket.
     pub sandbox_agents: bool,
+    /// Look for new releases in the background. "Check now" works either way.
+    pub check_for_updates: bool,
 }
 
 impl Default for Settings {
@@ -491,8 +493,61 @@ impl Default for Settings {
             finish_defaults: FinishSteps::default(),
             obsidian_export_dir: String::new(),
             sandbox_agents: true,
+            check_for_updates: true,
         }
     }
+}
+
+/// What the updater is doing right now. Whether there is something to install is
+/// `UpdateStatus::available`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatePhase {
+    #[default]
+    Idle,
+    Checking,
+    Downloading,
+    /// The system asks for the owner's password, then replaces the installed files.
+    Installing,
+}
+
+/// A release that is newer than the installed version and has a package for this system.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AvailableUpdate {
+    pub version: String,
+    /// Release notes as Markdown, from the release page: untrusted text.
+    #[serde(default)]
+    pub notes: String,
+    /// The release page.
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub published_at: Option<DateTime<Utc>>,
+    /// Download size in bytes.
+    #[serde(default)]
+    pub size: u64,
+}
+
+/// Result of the `updates.*` methods and data of the `update_changed` event.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpdateStatus {
+    /// Version of the running Core.
+    pub current_version: String,
+    #[serde(default)]
+    pub phase: UpdatePhase,
+    #[serde(default)]
+    pub available: Option<AvailableUpdate>,
+    /// Percent, while downloading.
+    #[serde(default)]
+    pub progress: Option<u8>,
+    /// Why the last check or install did not work, in the owner's words.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Why this copy cannot update itself (for example a developer build). Null when it can.
+    #[serde(default)]
+    pub blocker: Option<String>,
+    #[serde(default)]
+    pub last_checked: Option<DateTime<Utc>>,
 }
 
 /// One connector credential slot. The value is never returned.

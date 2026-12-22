@@ -66,10 +66,24 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `usage.summary` | `{day?: "YYYY-MM-DD"}` | `{total: TokenUsage, by_session: {id: TokenUsage}, unpriced_models: string[]}` |
 | `connectors.list` | none | `{name, is_set}[]` for `jira`, `github`, `slack`, `onepassword`; never values |
 | `connectors.set_token` (admin) | `{name, token}` | `{}`; stored in the platform secret store, never echoed or logged |
+| `updates.status` | none | `UpdateStatus` |
+| `updates.check` | none | `UpdateStatus`, after looking for a new release now |
+| `updates.install` | `{version}` | `UpdateStatus`, at once; the rest arrives as `update_changed` events (see "Updates") |
 
 New in this revision, all additive: `Session.failure_reason` (string or null, set when `state` is `failed`); `TokenUsage.unpriced_models` (models seen in the transcripts with no price; their cost counts as 0, so the total is a lower bound); `connectors.*`. Clients must ignore unknown fields and default these when absent.
 
 "Send to agent" is `sessions.create` with a `source_item_id`.
+
+## Updates
+
+Core finds, downloads and installs new versions; clients only show `UpdateStatus` and offer "Update now".
+
+`UpdateStatus`: `current_version` (of the running Core), `phase` (`idle`, `checking`, `downloading`, `installing`), `available` (null, or `{version, notes, url, published_at, size}`; `notes` is untrusted Markdown), `progress` (percent while downloading), `error` (why the last check or install did not work; plain words), `blocker` (why this copy cannot update itself; show it instead of "Update now", with the `url` as a link), `last_checked`. Unknown phases count as `idle`. A Core without the methods answers "method not found": show nothing.
+
+- **Checking.** With the setting `check_for_updates` (default true) Core looks shortly after it starts and every six hours. A version found for the first time also produces a `notice` of kind `update_available`. A failed background check is silent; `updates.check` reports it in `error`.
+- **"Update now"** calls `updates.install` with the version on screen. -32005 when that is no longer the version on offer, or an install is already running. Phases: `downloading`, then `installing` while the system asks for the owner's password. If the owner cancels or it fails, the phase returns to `idle` with `available` still set and `error` saying why.
+- **Restart.** The installer replaces Core, so the connection drops. Agents keep running. After reconnecting, a client compares its own version with `current_version`: if Core is newer, the client's files were replaced too and it must be started again. A client in which the owner pressed "Update now" restarts itself; any other shows "Switchyard was updated to X" with a "Restart Switchyard" button. An unchanged `current_version` after reconnecting means it was not installed.
+- **"Later"** hides the message until the client is started again or a newer version appears; Settings still shows it.
 
 ## Agent caller restrictions
 
