@@ -187,6 +187,7 @@ impl Stats {
 #[serde(rename_all = "PascalCase", default)]
 pub struct DiskUsage {
     pub layers_size: Option<i64>,
+    #[serde(deserialize_with = "null_is_default")]
     pub images: Vec<DfImage>,
     pub volumes: Option<Vec<DfVolume>>,
 }
@@ -222,13 +223,38 @@ impl DiskUsage {
 
     pub fn volumes_bytes(&self) -> Option<u64> {
         let volumes = self.volumes.as_ref()?;
-        // a size of -1 is a volume Docker has not measured
-        Some(
-            volumes
-                .iter()
-                .filter_map(|v| v.usage_data.as_ref())
-                .map(|u| u.size.max(0) as u64)
-                .sum(),
+        if volumes.is_empty() {
+            return Some(0);
+        }
+        // a size of -1 is a volume Docker has not measured; when none was, nothing is known
+        let measured: Vec<u64> = volumes
+            .iter()
+            .filter_map(|v| v.usage_data.as_ref())
+            .filter(|u| u.size >= 0)
+            .map(|u| u.size as u64)
+            .collect();
+        (!measured.is_empty()).then(|| measured.iter().sum())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disk_usage_says_null_for_what_it_did_not_measure() {
+        let df: DiskUsage =
+            serde_json::from_str(r#"{"LayersSize":0,"Images":null,"Volumes":null}"#).unwrap();
+        assert_eq!((df.images_bytes(), df.volumes_bytes()), (Some(0), None));
+        let df: DiskUsage = serde_json::from_str(
+            r#"{"LayersSize":5,"Images":[],"Volumes":[{"UsageData":{"Size":-1}},{"UsageData":null}]}"#,
         )
+        .unwrap();
+        assert_eq!(df.volumes_bytes(), None, "no volume was measured");
+        let df: DiskUsage = serde_json::from_str(
+            r#"{"Images":[{"Size":7}],"Volumes":[{"UsageData":{"Size":-1}},{"UsageData":{"Size":50}}]}"#,
+        )
+        .unwrap();
+        assert_eq!((df.images_bytes(), df.volumes_bytes()), (Some(7), Some(50)));
     }
 }
