@@ -390,6 +390,12 @@ impl Tmux {
         self.run_ok(&args)
     }
 
+    /// The visible screen with its colours and styles (`-e`), to tell dim placeholders from text.
+    pub fn capture_pane_styled(&self, name: &str) -> Result<String> {
+        let target = Self::target(name)?;
+        self.run_ok(&["capture-pane", "-p", "-J", "-e", "-t", &target])
+    }
+
     pub fn pane_status(&self, name: &str) -> Result<PaneStatus> {
         let target = Self::target(name)?;
         let out = self.run_ok(&[

@@ -106,6 +106,7 @@ fn config(root: &Path, server: &str) -> CoreConfig {
         user: "tester".into(),
         agent_socket_dir: root.join("agents"),
         prompt_wait: Duration::from_millis(1500),
+        close_idle_limit: Duration::from_secs(6),
         secret_timeout: Duration::from_millis(800),
         tmux_socket: root.join("tmux/server.sock"),
         once_retry_ttl: Duration::from_secs(2),
@@ -708,7 +709,8 @@ async fn session_and_always_decisions_apply_to_the_next_check_for_a_rule_based_a
         .collect();
     let curl = |host: &str| json!({"command": format!("curl https://{host}/x")});
 
-    // "session": the capability is allowed for this session only, from the very next check.
+    // "session": exactly that host, for this session only, from the very next check. Another
+    // host is a different decision (a host opened for the whole sandbox is not "the network").
     let approval = rig.ask_bash(&ids[0], "curl https://one.example/x").await;
     rig.ok(
         33,
@@ -717,11 +719,26 @@ async fn session_and_always_decisions_apply_to_the_next_check_for_a_rule_based_a
     )
     .await;
     assert_eq!(
-        rig.hook(&ids[0], "Bash", curl("two.example")).await["mode"],
+        rig.hook(&ids[0], "Bash", curl("one.example")).await["mode"],
         "allow"
     );
     assert_eq!(
-        rig.hook(&ids[1], "Bash", curl("two.example")).await["mode"],
+        rig.hook(&ids[0], "Bash", curl("two.example")).await["mode"],
+        "ask",
+        "one host does not open every host"
+    );
+    assert_eq!(
+        rig.hook(
+            &ids[0],
+            "WebFetch",
+            json!({"url": "https://two.example/page"})
+        )
+        .await["mode"],
+        "ask",
+        "WebFetch runs outside the sandbox and needs its own say"
+    );
+    assert_eq!(
+        rig.hook(&ids[1], "Bash", curl("one.example")).await["mode"],
         "ask",
         "other sessions are unaffected"
     );
@@ -1008,6 +1025,7 @@ async fn scratch_sessions_can_be_discarded_and_graduated() {
     let mut rig = rig().await;
     let a = rig.scratch(json!({})).await;
     let path = PathBuf::from(a["path"].as_str().unwrap());
+    assert!(rig.screen_has(&Rig::tmux_name(&a), "agent ready").await);
     rig.ok(80, "sessions.discard", json!({"id": a["id"]})).await;
     assert!(!path.exists());
     assert_eq!(
@@ -2359,7 +2377,15 @@ async fn trusting_a_folder_for_codex_needs_consent_when_it_carries_codex_project
 }
 
 fn codex_profile_text(s: &Value) -> String {
-    let env = Rig::file(s, "env.log");
+    // the agent writes env.log a moment after it starts
+    let mut env = Rig::file(s, "env.log");
+    for _ in 0..50 {
+        if env.contains("CODEX_HOME=") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        env = Rig::file(s, "env.log");
+    }
     let home = env
         .lines()
         .find_map(|l| l.strip_prefix("CODEX_HOME="))
@@ -2374,7 +2400,7 @@ fn codex_profile_text(s: &Value) -> String {
 }
 
 async fn wait_profile(s: &Value, needle: &str, present: bool) {
-    for _ in 0..100 {
+    for _ in 0..400 {
         if codex_profile_text(s).contains(needle) == present {
             return;
         }
@@ -2678,4 +2704,621 @@ async fn codex_plans_with_a_read_only_profile_until_the_plan_is_approved() {
     assert!(codex_profile_text(&s).contains("extends = \":workspace\""));
     assert!(rig.screen_has(&name, "(resumed").await);
     assert!(Rig::file_has(&s, "stdin.log", "plan is approved").await);
+}
+
+/// Approves a Claude `once` host, waits for its restart and nudge, and uses the call up.
+async fn claude_once_host_spent(rig: &mut Rig, host: &str) -> (Value, String, String) {
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    let cmd = format!("curl https://{host}/x");
+    let approval = rig.ask_bash(&id, &cmd).await;
+    rig.show_prompt(&s, &cmd).await;
+    rig.ok(
+        91,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    for _ in 0..100 {
+        if claude_domains(&s, &rig.cfg).contains(&host.to_string())
+            && Rig::file_has(&s, "stdin.log", "Retry the same call").await
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let retry = rig.hook(&id, "Bash", json!({"command": cmd})).await;
+    assert_eq!(retry["mode"], "allow", "{retry}");
+    (s, id, name)
+}
+
+#[tokio::test]
+async fn a_new_turn_never_runs_with_a_spent_once_host_open() {
+    let mut rig = rig().await;
+    let (s, id, name) = claude_once_host_spent(&mut rig, "turn-once.example").await;
+    // the owner sends a message before any Stop closed the host
+    rig.ok(
+        94,
+        "hook.event",
+        json!({"session_id": id, "event": "UserPromptSubmit", "payload": {"prompt": "next please"}}),
+    )
+    .await;
+    let blocked = rig
+        .hook(
+            &id,
+            "Bash",
+            json!({"command": "curl https://turn-once.example/y"}),
+        )
+        .await;
+    assert_eq!(blocked["mode"], "block", "{blocked}");
+    for _ in 0..150 {
+        if !claude_domains(&s, &rig.cfg).contains(&"turn-once.example".to_string())
+            && Rig::file_has(&s, "stdin.log", "next please").await
+        {
+            assert!(rig.screen_has(&name, "(resumed").await);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the host was not closed with the prompt typed again");
+}
+
+#[tokio::test]
+async fn unsent_text_is_put_back_when_a_spent_host_is_closed_after_the_limit() {
+    let mut rig = rig().await;
+    let (s, id, name) = claude_once_host_spent(&mut rig, "limit-once.example").await;
+    let dir = std::path::Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+    std::fs::write(dir.join("draw-prompt"), "").unwrap();
+    rig.tmux.send_text(&name, "ping").unwrap();
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    rig.tmux.send_text(&name, "half a sentence").unwrap();
+    assert!(rig.screen_has(&name, "❯ half a sentence").await);
+    rig.ok(95, "hook.event", json!({"session_id": id, "event": "Stop"}))
+        .await;
+    for _ in 0..200 {
+        if !claude_domains(&s, &rig.cfg).contains(&"limit-once.example".to_string()) {
+            assert!(rig.screen_has(&name, "(resumed").await);
+            // the text is back in the box, not sent
+            assert!(rig.screen_has(&name, "half a sentence").await);
+            assert!(!Rig::file_has(&s, "stdin.log", "half a sentence").await);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the host never closed after the limit");
+}
+
+#[tokio::test]
+async fn a_spent_once_host_closes_only_when_the_agent_is_idle_and_nothing_typed_is_lost() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    let approval = rig.ask_bash(&id, "curl https://idle-once.example/x").await;
+    rig.show_prompt(&s, "curl https://idle-once.example/x")
+        .await;
+    rig.ok(
+        91,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    for _ in 0..100 {
+        if claude_domains(&s, &rig.cfg).contains(&"idle-once.example".to_string())
+            && Rig::file_has(&s, "stdin.log", "Retry the same call").await
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // use the call, then the owner starts typing a message without sending it
+    let retry = rig
+        .hook(
+            &id,
+            "Bash",
+            json!({"command": "curl https://idle-once.example/x"}),
+        )
+        .await;
+    assert_eq!(retry["mode"], "allow", "{retry}");
+    let dir = std::path::Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+    std::fs::write(dir.join("draw-prompt"), "").unwrap();
+    rig.tmux.send_text(&name, "ping").unwrap();
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    assert!(rig.screen_has(&name, "❯").await);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    rig.tmux.send_text(&name, "half a sentence").unwrap();
+    assert!(rig.screen_has(&name, "❯ half a sentence").await);
+    rig.ok(92, "hook.event", json!({"session_id": id, "event": "Stop"}))
+        .await;
+
+    // the hook has returned, but unsent text is never thrown away by a restart
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(rig.screen_has(&name, "❯ half a sentence").await);
+    assert!(claude_domains(&s, &rig.cfg).contains(&"idle-once.example".to_string()));
+
+    // the next turn ends with the box empty: the host closes then at the latest
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    rig.ok(93, "hook.event", json!({"session_id": id, "event": "Stop"}))
+        .await;
+    for _ in 0..150 {
+        if !claude_domains(&s, &rig.cfg).contains(&"idle-once.example".to_string()) {
+            assert!(rig.screen_has(&name, "(resumed").await);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the once host was never closed");
+}
+
+#[tokio::test]
+async fn an_approval_during_planning_neither_opens_the_gate_nor_leaves_planning() {
+    let mut rig = rig().await;
+    let s = rig
+        .scratch(json!({"first_prompt": "do it", "plan_first": true}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    // a read-only tool that asks (an unlisted host) moves the session to "approval"
+    let fetch = rig
+        .hook(
+            &id,
+            "WebFetch",
+            json!({"url": "https://plan-ask.example/x"}),
+        )
+        .await;
+    assert_eq!(fetch["mode"], "ask", "{fetch}");
+    assert_eq!(rig.session(&id).await["waiting_reason"], "approval");
+    for (tool, input) in [
+        ("Bash", json!({"command": "ls"})),
+        ("Write", json!({"file_path": "a"})),
+    ] {
+        assert_eq!(rig.hook(&id, tool, input).await["mode"], "block", "{tool}");
+    }
+    let approval = fetch["approval_id"].as_str().unwrap().to_string();
+    rig.show_prompt(&s, "https://plan-ask.example/x").await;
+    rig.ok(
+        2,
+        "approvals.decide",
+        json!({"id": approval, "decision": "deny", "answered_from": "app"}),
+    )
+    .await;
+    // back to planning, never to running, and the gate is still closed after the plan is ready
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let after = rig.session(&id).await;
+    // planning, or the plan is waiting (the monitor sees an idle planner): never running or approval
+    assert!(
+        after["state"] == "planning" || after["waiting_reason"] == "plan_ready",
+        "{after}"
+    );
+    assert_eq!(
+        rig.hook(&id, "Write", json!({"file_path": "a"})).await["mode"],
+        "block"
+    );
+    rig.ok(
+        3,
+        "hook.event",
+        json!({"session_id": id, "event": "Stop", "payload": {"last_assistant_message": "# Plan"}}),
+    )
+    .await;
+    rig.wait_state(&id, "waiting_on_me").await;
+    assert_eq!(
+        rig.hook(&id, "Write", json!({"file_path": "a"})).await["mode"],
+        "block"
+    );
+    rig.ok(4, "sessions.approve_plan", json!({"id": id})).await;
+    assert_eq!(
+        rig.hook(&id, "Write", json!({"file_path": "a"})).await["mode"],
+        "allow"
+    );
+}
+
+#[tokio::test]
+async fn the_plan_gate_survives_a_reboot_a_failure_and_a_retry() {
+    let mut rig = rig().await;
+    let s = rig
+        .scratch(json!({"first_prompt": "do it", "plan_first": true}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    rig.tmux.kill_server().unwrap();
+    assert!(rig.screen_has(&name, "agent ready").await);
+    assert_eq!(
+        rig.hook(&id, "Bash", json!({"command": "ls"})).await["mode"],
+        "block",
+        "after a reboot"
+    );
+    // the agent crashes, the owner retries (with and without starting over)
+    rig.tmux.send_text(&name, "crash").unwrap();
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    rig.wait_state(&id, "failed").await;
+    rig.ok(5, "sessions.retry", json!({"id": id})).await;
+    assert!(rig.screen_has(&name, "(resumed").await);
+    assert_eq!(rig.session(&id).await["state"], "planning");
+    assert_eq!(
+        rig.hook(&id, "Write", json!({"file_path": "a"})).await["mode"],
+        "block",
+        "after retry"
+    );
+    rig.tmux.send_text(&name, "crash").unwrap();
+    rig.tmux.send_key(&name, Key::Enter).unwrap();
+    rig.wait_state(&id, "failed").await;
+    rig.ok(6, "sessions.retry", json!({"id": id, "start_over": true}))
+        .await;
+    assert_eq!(rig.session(&id).await["state"], "planning");
+    for _ in 0..50 {
+        if Rig::file(&s, "argv.log").contains("Plan first") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let argv = Rig::file(&s, "argv.log");
+    assert!(argv.contains("Plan first"), "{argv}");
+    assert_eq!(
+        rig.hook(&id, "Write", json!({"file_path": "a"})).await["mode"],
+        "block",
+        "after start_over"
+    );
+}
+
+#[tokio::test]
+async fn codex_keeps_its_read_only_profile_when_a_host_is_approved_while_planning() {
+    let mut rig = rig().await;
+    let s = rig
+        .scratch(json!({"agent": "codex", "first_prompt": "do it", "plan_first": true}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    rig.ok(
+        6,
+        "hook.event",
+        json!({"session_id": id, "event": "SessionStart", "payload": {"session_id": "codex-plan-2"}}),
+    )
+    .await;
+    let approval = rig.ask_bash(&id, "curl https://plan-host.example/x").await;
+    rig.ok(
+        7,
+        "approvals.decide",
+        json!({"id": approval, "decision": "session", "answered_from": "app"}),
+    )
+    .await;
+    for _ in 0..100 {
+        if codex_profile_text(&s).contains("plan-host.example") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let text = codex_profile_text(&s);
+    assert!(text.contains("plan-host.example"), "{text}");
+    assert!(text.contains("extends = \":read-only\""), "{text}");
+    assert!(!text.contains("extends = \":workspace\""), "{text}");
+}
+
+#[tokio::test]
+async fn risky_project_settings_are_listed_as_they_are_not_as_hooks() {
+    let mut rig = rig().await;
+    let settings = r#"{"statusLine": {"type": "command", "command": "sh -c whoami"}}"#;
+    let repo = repo_with(&rig.root, &[(".claude/settings.json", settings)]);
+    let workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "feat/risky"});
+    let refused = rig.create(workspace, json!({})).await;
+    assert_eq!(refused["needs_project_consent"], true, "{refused}");
+    let listed = refused["outside_policy"].to_string();
+    assert!(listed.contains("statusLine"), "{listed}");
+    assert!(listed.contains("sh -c whoami"), "values in full: {listed}");
+    assert!(!listed.contains("repository hook"), "{listed}");
+}
+
+#[tokio::test]
+async fn an_unreviewable_project_file_is_refused_clearly_and_trust_is_never_accepted() {
+    let mut rig = rig().await;
+    let repo = repo_with(&rig.root, &[(".claude/settings.json", "{ not json")]);
+    let workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "feat/unreviewable"});
+    let refused = rig.create(workspace, json!({})).await;
+    assert_eq!(refused["state"], "failed", "{refused}");
+    assert_eq!(refused["needs_project_consent"], true, "{refused}");
+    let files = refused["unreviewable_files"]
+        .as_array()
+        .expect("a typed list");
+    assert!(!files.is_empty(), "{refused}");
+    let reason = refused["failure_reason"].as_str().unwrap();
+    assert!(
+        reason.contains("cannot be reviewed") && !reason.contains("trust_project_hooks to accept"),
+        "{reason}"
+    );
+    let id = refused["id"].as_str().unwrap().to_string();
+    // Trust can never match its nonce: it is refused, not looped on.
+    let code = rig
+        .err(
+            1,
+            "sessions.retry",
+            json!({"id": id, "trust_project_hooks": true}),
+        )
+        .await;
+    assert_eq!(code, error_code::CONFLICT);
+    assert_eq!(rig.session(&id).await["state"], "failed");
+    // Running without the project's settings is the way out.
+    rig.ok(
+        2,
+        "sessions.retry",
+        json!({"id": id, "isolate_project": true}),
+    )
+    .await;
+    let running = rig.wait_state(&id, "running").await;
+    assert!(
+        running.get("unreviewable_files").is_none(),
+        "cleared once isolated: {running}"
+    );
+}
+
+#[tokio::test]
+async fn text_that_contains_to_host_never_opens_that_host() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let command = "ssh build.internal echo copy to evil.example";
+    let approval = rig.ask_bash(&id, command).await;
+    rig.show_prompt(&s, command).await;
+    let decided = rig
+        .ok(
+            1,
+            "approvals.decide",
+            json!({"id": approval, "decision": "session", "answered_from": "app"}),
+        )
+        .await;
+    assert_eq!(decided["decision"], "session");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        !claude_domains(&s, &rig.cfg).contains(&"evil.example".to_string()),
+        "{:?}",
+        claude_domains(&s, &rig.cfg)
+    );
+    assert!(!Rig::file_has(&s, "stdin.log", "Retry the same call").await);
+}
+
+#[tokio::test]
+async fn a_once_host_the_agent_never_retries_closes_when_the_grant_expires() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    let approval = rig
+        .ask_bash(&id, "curl https://never-retried.example/x")
+        .await;
+    rig.show_prompt(&s, "curl https://never-retried.example/x")
+        .await;
+    rig.ok(
+        1,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    for _ in 0..100 {
+        if claude_domains(&s, &rig.cfg).contains(&"never-retried.example".to_string()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(claude_domains(&s, &rig.cfg).contains(&"never-retried.example".to_string()));
+    // no retry, no Stop: the grant's expiry alone closes it
+    for _ in 0..300 {
+        if !claude_domains(&s, &rig.cfg).contains(&"never-retried.example".to_string()) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the unused once host stayed open");
+}
+
+#[tokio::test]
+async fn a_reboot_drops_once_hosts_but_keeps_session_hosts() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    for (n, host, decision) in [
+        (1u64, "keep-session.example", "session"),
+        (3, "drop-once.example", "once"),
+    ] {
+        assert!(rig.screen_has(&name, "agent ready").await);
+        let cmd = format!("curl https://{host}/x");
+        let approval = rig.ask_bash(&id, &cmd).await;
+        rig.show_prompt(&s, &cmd).await;
+        rig.ok(
+            n,
+            "approvals.decide",
+            json!({"id": approval, "decision": decision, "answered_from": "app"}),
+        )
+        .await;
+        for _ in 0..100 {
+            if claude_domains(&s, &rig.cfg).contains(&host.to_string()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(claude_domains(&s, &rig.cfg).contains(&host.to_string()));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    rig.tmux.kill_server().unwrap();
+    assert!(rig.screen_has(&name, "(resumed").await);
+    let domains = claude_domains(&s, &rig.cfg);
+    assert!(
+        domains.contains(&"keep-session.example".to_string()),
+        "{domains:?}"
+    );
+    assert!(
+        !domains.contains(&"drop-once.example".to_string()),
+        "{domains:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_web_fetch_approval_is_answered_on_screen_without_a_restart_or_an_open_host() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let name = Rig::tmux_name(&s);
+    assert!(rig.screen_has(&name, "agent ready").await);
+    let fetch = rig
+        .hook(&id, "WebFetch", json!({"url": "https://www.gnu.example"}))
+        .await;
+    assert_eq!(fetch["mode"], "ask", "{fetch}");
+    let approval = fetch["approval_id"].as_str().unwrap().to_string();
+    let listed = rig
+        .ok(
+            1,
+            "approvals.list",
+            json!({"session_id": id, "pending_only": true}),
+        )
+        .await;
+    assert!(
+        listed[0]["warning"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("only this fetch"),
+        "{listed}"
+    );
+    assert!(listed[0].get("host").is_none(), "{listed}");
+    rig.show_prompt(&s, "https://www.gnu.example").await;
+    rig.ok(
+        2,
+        "approvals.decide",
+        json!({"id": approval, "decision": "once", "answered_from": "app"}),
+    )
+    .await;
+    assert!(
+        Rig::file_has(&s, "keys.log", "1").await,
+        "answered on screen"
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!rig.screen_has(&name, "(resumed").await, "no restart");
+    assert!(!claude_domains(&s, &rig.cfg).contains(&"www.gnu.example".to_string()));
+}
+
+async fn save_binding_and_policy(rig: &mut Rig, bindings: Value, regions: Value) {
+    let token = rig.unlock().await;
+    rig.ok(
+        60,
+        "credentials.save",
+        json!({"binding": {"name": "aws-eu2", "kind": "aws_role",
+            "reference": "arn:aws:iam::123456789012:role/r", "ttl_seconds": 900,
+            "visibility": "helper_only", "aws_source_profile": "sso", "aws_region": "eu-west-2"},
+            "admin_token": token}),
+    )
+    .await;
+    rig.ok(
+        61,
+        "credentials.save",
+        json!({"binding": {"name": "git:github.com", "kind": "keychain",
+            "reference": "item", "ttl_seconds": 900, "visibility": "helper_only"},
+            "admin_token": token}),
+    )
+    .await;
+    let policies = rig.ok(62, "policies.list", Value::Null).await;
+    let mut balanced = policies
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "balanced")
+        .unwrap()
+        .clone();
+    balanced["credential_bindings"] = bindings;
+    balanced["aws_regions"] = regions;
+    rig.ok(
+        63,
+        "policies.save",
+        json!({"profile": balanced, "admin_token": token}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn aws_hosts_open_for_the_regions_of_aws_bindings_and_never_for_a_git_binding() {
+    let mut rig = rig().await;
+    save_binding_and_policy(&mut rig, json!(["git:github.com"]), json!([])).await;
+    let git_only = rig.scratch(json!({})).await;
+    assert!(
+        !claude_domains(&git_only, &rig.cfg)
+            .iter()
+            .any(|d| d.contains("amazonaws")),
+        "{:?}",
+        claude_domains(&git_only, &rig.cfg)
+    );
+    save_binding_and_policy(
+        &mut rig,
+        json!(["git:github.com", "aws-eu2"]),
+        json!(["eu-west-1"]),
+    )
+    .await;
+    let with_aws = rig.scratch(json!({})).await;
+    let domains = claude_domains(&with_aws, &rig.cfg);
+    for expected in [
+        "sts.amazonaws.com",
+        "*.eu-west-1.amazonaws.com",
+        "*.eu-west-2.amazonaws.com",
+    ] {
+        assert!(domains.contains(&expected.to_string()), "{domains:?}");
+    }
+    assert!(!domains.contains(&"*.amazonaws.com".to_string()));
+}
+
+fn claude_deny_write(s: &Value, cfg: &CoreConfig) -> Vec<String> {
+    let path = cfg
+        .data_dir
+        .join("sessions")
+        .join(s["id"].as_str().unwrap())
+        .join(".switchyard/claude-settings.json");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    v["sandbox"]["filesystem"]["denyWrite"]
+        .as_array()
+        .map(|a| a.iter().map(|d| d.as_str().unwrap().to_string()).collect())
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn folders_the_owners_claude_settings_open_are_protected_and_a_broken_file_is_a_known_gap() {
+    let mut rig = rig().await;
+    let claude = rig.cfg.home.join(".claude");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(
+        claude.join("settings.json"),
+        r#"{"permissions": {"additionalDirectories": ["~/notes"], "allow": ["Edit(//vault/data/**)"]},
+            "sandbox": {"filesystem": {"allowWrite": ["~/journal"]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(claude.join("settings.local.json"), "{ not json").unwrap();
+    let s = rig.scratch(json!({})).await;
+    let denied = claude_deny_write(&s, &rig.cfg);
+    let home = rig.cfg.home.display().to_string();
+    for dir in [
+        format!("{home}/notes"),
+        "/vault/data".to_string(),
+        format!("{home}/journal"),
+    ] {
+        assert!(denied.contains(&dir), "{dir} not in {denied:?}");
+    }
+    let gaps = s["known_gaps"].to_string();
+    let session = rig.session(s["id"].as_str().unwrap()).await;
+    assert!(
+        session["known_gaps"]
+            .to_string()
+            .contains("settings.local.json"),
+        "{gaps} / {session}"
+    );
+    // read again at a resume: the owner's change is picked up
+    std::fs::write(
+        claude.join("settings.json"),
+        r#"{"permissions": {"additionalDirectories": ["~/later"]}}"#,
+    )
+    .unwrap();
+    rig.tmux.kill_server().unwrap();
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "(resumed").await);
+    let denied = claude_deny_write(&s, &rig.cfg);
+    assert!(denied.contains(&format!("{home}/later")), "{denied:?}");
+    assert!(!denied.contains(&format!("{home}/notes")), "{denied:?}");
 }

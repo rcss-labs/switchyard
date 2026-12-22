@@ -141,21 +141,29 @@ impl Engine {
         } else {
             if d.decision == Once {
                 // One entry per part: a compound command is retried as a whole.
-                let parts = std::iter::once((approval.capability, approval.detail.clone())).chain(
+                let parts = std::iter::once((
+                    approval.capability,
+                    approval.detail.clone(),
+                    approval.host.clone(),
+                ))
+                .chain(
                     approval
                         .also
                         .iter()
-                        .map(|g| (g.capability, g.detail.clone())),
+                        .map(|g| (g.capability, g.detail.clone(), g.host.clone())),
                 );
                 let mut armed = self.armed.lock().unwrap();
-                for (capability, detail) in parts {
+                for (capability, detail, host) in parts {
                     armed.push(super::Armed {
                         session_id: session.id.clone(),
                         capability,
                         detail,
+                        host,
                         expires: std::time::Instant::now() + self.cfg.once_retry_ttl,
                     });
                 }
+                drop(armed);
+                self.watch_once_hosts(session);
             }
             "The approval was granted. Retry the same call now.".to_string()
         };
@@ -184,10 +192,10 @@ impl Engine {
             let failure = match check {
                 Answered::Sent { .. } => return Ok(()),
                 Answered::DetailMismatch => {
-                    "a different prompt is on screen; the approval was not answered"
+                    "a different prompt is on screen; the approval was not answered. Answer it in the terminal (the approval stays pending until you do)"
                 }
                 Answered::NoPrompt => {
-                    "the prompt is not on screen (not drawn yet, or answered in the terminal)"
+                    "the prompt is not on screen (not drawn yet, or answered in the terminal). Switchyard cannot read every prompt layout (MCP tools draw their own): answer it in the terminal"
                 }
             };
             if tokio::time::Instant::now() >= deadline {

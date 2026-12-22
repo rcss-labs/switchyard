@@ -211,6 +211,14 @@ pub struct Session {
     /// replaced by a fresh one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_started: bool,
+    /// The session was started plan-first: nothing may be written until the owner approves the plan.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan_first: bool,
+    /// Set only by `sessions.approve_plan`. A plan-first session without it is under the gate in
+    /// every state (approval, question, failed, retried, resumed, rebooted); sessions stored before
+    /// this field existed count as not approved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan_approved: bool,
     /// The session failed because the repository has its own Claude hooks and the owner has not
     /// accepted them (or they changed since). `outside_policy` lists them; retry with
     /// `trust_project_hooks` or `isolate_project`.
@@ -222,6 +230,12 @@ pub struct Session {
     /// Things in the repository that run outside the policy: its Claude hooks and MCP servers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outside_policy: Vec<String>,
+    /// Project files that cannot be shown to the owner (symlink, too large, not parseable, too many
+    /// rules), with the reason. While this is not empty `needs_project_consent` is true but trust
+    /// is never offered: only running without the project's settings (`isolate_project`) or
+    /// discarding the session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreviewable_files: Vec<String>,
     /// The repository uses Git LFS: files come as pointer files, because no filter runs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub uses_lfs: bool,
@@ -268,6 +282,9 @@ pub struct PolicyProfile {
 pub struct GatedPart {
     pub capability: Capability,
     pub detail: String,
+    /// The host this part would open (network parts), as data from the policy decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -288,6 +305,9 @@ pub struct Approval {
     /// Other gated parts of the same compound command, so the card can list all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<GatedPart>,
+    /// The host approving this would open in the agent's sandbox, from the policy decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     /// What approving really opens, in words for the owner (network approvals).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,

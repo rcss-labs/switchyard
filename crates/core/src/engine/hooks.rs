@@ -45,9 +45,7 @@ impl Engine {
         }
         // Core's own plan mode for Claude (its built-in one ends in a dialog with several "Yes"
         // options that cannot be answered reliably). Codex gets plan-first through its prompt.
-        let plan_unapproved = session.state == SessionState::Planning
-            || (session.state == SessionState::WaitingOnMe
-                && session.waiting_reason == Some(WaitingReason::PlanReady));
+        let plan_unapproved = self.plan_gated(&session);
         if plan_unapproved
             && session.agent == AgentKind::Claude
             && !READ_ONLY_TOOLS.contains(&check.tool_name.as_str())
@@ -65,6 +63,16 @@ impl Engine {
                 Capability::TamperWithGuardrails,
                 "Running outside the sandbox (sandbox_permissions: require_escalated) is not allowed. If the owner approved a host, retry the same command without it.",
             );
+        }
+        let refused = self.refused_hosts(&session.id);
+        if !refused.is_empty() {
+            let call = check.tool_input.to_string();
+            if let Some(host) = refused.iter().find(|h| call.contains(h.as_str())) {
+                return block(
+                    Capability::NetworkOutsideAllowlist,
+                    format!("{host} was approved for one call and is being closed again. Ask for approval again if the owner still wants it."),
+                );
+            }
         }
         let profile = self.profile(&session.policy)?;
         let mine: Vec<Approval> = self
@@ -151,8 +159,10 @@ impl Engine {
                         note: None,
                         decided_at: None,
                         also: verdict.also.clone(),
+                        host: eval.host.clone(),
                         warning: crate::engine::nethosts::warning_for(
                             verdict.capability,
+                            eval.host.as_deref(),
                             &eval.detail,
                         ),
                     };
@@ -186,8 +196,9 @@ impl Engine {
             )
             && self.pending_for(&session.id).is_empty()
         {
+            let resumed = self.active_state(&session);
             let _ = self.update_session(&session.id, |s| {
-                s.state = SessionState::Running;
+                s.state = resumed;
                 s.waiting_reason = None;
                 true
             });
@@ -245,15 +256,22 @@ impl Engine {
             "Stop" if prompts_on_screen => {
                 self.resolve_pending(&session.id, ApprovalDecision::Deny);
                 // The turn is over: hosts opened for one call close again.
-                self.close_spent_hosts(&session).await;
+                self.close_spent_hosts_later(&session);
             }
-            "Stop" => self.close_spent_hosts(&session).await,
+            "Stop" => self.close_spent_hosts_later(&session),
             // Typing while a question is open queues the message and fires this event with the
             // dialog still up: only when the dialog is gone from the screen was it dismissed.
             "UserPromptSubmit" if prompts_on_screen => {
                 if !self.dialog_on_screen(&session).await {
                     self.resolve_pending(&session.id, ApprovalDecision::Deny)
                 }
+                // A spent host must not serve this turn.
+                let prompt = event
+                    .payload
+                    .get("prompt")
+                    .and_then(|p| p.as_str())
+                    .map(str::to_string);
+                self.close_before_turn(&session, prompt).await;
             }
             _ => {}
         }
@@ -320,11 +338,15 @@ impl Engine {
 
     pub(crate) fn reset_state_if_idle(&self, session_id: &str) {
         if self.pending_for(session_id).is_empty() {
+            let resumed = self
+                .session(session_id)
+                .map(|s| self.active_state(&s))
+                .unwrap_or(SessionState::Running);
             let _ = self.update_session(session_id, |s| {
                 if s.state == SessionState::WaitingOnMe
                     && s.waiting_reason == Some(WaitingReason::Approval)
                 {
-                    s.state = SessionState::Running;
+                    s.state = resumed;
                     s.waiting_reason = None;
                     true
                 } else {

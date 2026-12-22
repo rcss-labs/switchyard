@@ -119,8 +119,11 @@ impl Engine {
             known_gaps: Vec::new(),
             agent_started: false,
             needs_project_consent: false,
+            plan_first: false,
+            plan_approved: false,
             consented_hooks: None,
             outside_policy: Vec::new(),
+            unreviewable_files: Vec::new(),
             uses_lfs: false,
             created_at: self.now(),
             ended_at: None,
@@ -304,7 +307,7 @@ impl Engine {
             let (gated, detail) = scan.gated(claude);
             if !gated.is_empty() {
                 let detail = detail.to_string();
-                if req.trust_project_hooks == Some(true) {
+                if req.trust_project_hooks == Some(true) && scan.unreviewable.is_empty() {
                     let _ = self.update_session(id, |s| {
                         s.consented_hooks = Some(detail.clone());
                         s.needs_project_consent = false;
@@ -316,6 +319,12 @@ impl Engine {
             }
         }
         created.tmux = true;
+        let session = self
+            .update_session(id, |s| {
+                s.plan_first = plan_first;
+                true
+            })
+            .unwrap_or(session);
         self.launch_agent(&session, &ws, &options).await?;
 
         self.update_session(id, |s| {
@@ -360,7 +369,20 @@ impl Engine {
         ws: &Workspace,
         options: &LaunchOptions,
     ) -> Result<(), String> {
-        let profile = self.profile(&session.policy).map_err(|e| e.message)?;
+        let mut profile = self.profile(&session.policy).map_err(|e| e.message)?;
+        // AWS hosts open only for the regions of the profile and of the AWS bindings it uses: a
+        // git or keychain binding must not open them.
+        for name in profile.credential_bindings.clone() {
+            if let Ok(Some(b)) = self.store.get_credential(&name) {
+                if b.kind == CredentialKind::AwsRole {
+                    if let Some(region) = b.aws_region.filter(|r| !r.is_empty()) {
+                        if !profile.aws_regions.contains(&region) {
+                            profile.aws_regions.push(region);
+                        }
+                    }
+                }
+            }
+        }
         let yard = if session.host == LOCAL_HOST {
             self.cfg.yard_binary.to_string_lossy().into_owned()
         } else {
@@ -412,19 +434,39 @@ impl Engine {
         // the policy.
         let claude_agent = session.agent == AgentKind::Claude;
         let outside_policy: Vec<String> = if !(claude_agent && isolate) {
-            scan.gated(claude_agent)
-                .0
-                .iter()
-                .map(|h| format!("repository hook {h}"))
-                .collect()
+            scan.gated(claude_agent).0.to_vec()
         } else {
             Vec::new()
         };
-        let known_gaps = switchyard_policies::known_gaps(session.agent, sandbox_paths.platform);
+        let mut known_gaps = switchyard_policies::known_gaps(session.agent, sandbox_paths.platform);
+        // Folders the owner's own Claude settings open for writing are not the agent's to write:
+        // read them again at every launch and resume (the owner's settings, and the project's own
+        // once the owner consented to them).
+        let sandbox_paths = {
+            let project = (!isolate).then_some(session.path.as_str());
+            let (dirs, problems) = match (ws.home().await, ws.claude_settings(project).await) {
+                (Ok(home), Ok(files)) => {
+                    let found = super::extradirs::collect(&files, Path::new(&home));
+                    (found.dirs, found.problems)
+                }
+                (_, Err(e)) | (Err(e), _) => (
+                    Vec::new(),
+                    vec![format!(
+                        "The owner's Claude settings could not be read ({}): folders they open for \
+                         writing are not protected from the agent",
+                        e.0
+                    )],
+                ),
+            };
+            known_gaps.extend(problems);
+            sandbox_paths.with_extra_dirs(dirs)
+        };
         let _ = self.update_session(&session.id, |s| {
             let changed = s.known_gaps != known_gaps
                 || s.outside_policy != outside_policy
+                || !s.unreviewable_files.is_empty()
                 || s.uses_lfs != scan.uses_lfs;
+            s.unreviewable_files.clear();
             s.known_gaps = known_gaps.clone();
             s.outside_policy = outside_policy.clone();
             s.uses_lfs = scan.uses_lfs;
@@ -475,7 +517,7 @@ impl Engine {
                 }
                 // Until the plan is approved Codex gets a read-only profile; approving writes the
                 // normal one and restarts it with its conversation.
-                let read_only = self.plan_unapproved(session);
+                let read_only = self.plan_gated(session);
                 let files = crate::policy::codex_config(
                     &yard,
                     &session.id,
@@ -784,16 +826,27 @@ impl Engine {
         }
     }
 
-    /// Is this session still under the plan gate (planning, or its plan waits for approval)?
-    pub(crate) fn plan_unapproved(&self, session: &Session) -> bool {
-        match session.state {
-            SessionState::Planning => true,
-            SessionState::WaitingOnMe => session.waiting_reason == Some(WaitingReason::PlanReady),
-            SessionState::Preparing | SessionState::Failed => {
-                !session.agent_started
-                    && self.load_request(&session.id).and_then(|r| r.plan_first) == Some(true)
-            }
-            _ => false,
+    /// Is this session under the plan gate? Only `sessions.approve_plan` opens it, and it stays
+    /// closed through approvals, questions, failures, retries, resumes, reboots and upgrades:
+    /// a session started plan-first, or one that is planning or has a plan waiting (stored before
+    /// the flags existed), counts as not approved until the flag says otherwise.
+    pub(crate) fn plan_gated(&self, session: &Session) -> bool {
+        if session.plan_approved {
+            return false;
+        }
+        session.plan_first
+            || session.state == SessionState::Planning
+            || (session.state == SessionState::WaitingOnMe
+                && session.waiting_reason == Some(WaitingReason::PlanReady))
+            || self.load_request(&session.id).and_then(|r| r.plan_first) == Some(true)
+    }
+
+    /// The state of a session that is working: planning under the gate, else running.
+    pub(crate) fn active_state(&self, session: &Session) -> SessionState {
+        if self.plan_gated(session) {
+            SessionState::Planning
+        } else {
+            SessionState::Running
         }
     }
 
@@ -809,12 +862,14 @@ impl Engine {
             // Codex was started with a read-only profile for planning: open the gate by writing
             // the normal profile and restarting it with its conversation.
             let opened = self.update_session(id, |s| {
+                s.plan_approved = true;
                 s.state = SessionState::Running;
                 s.waiting_reason = None;
                 true
             })?;
             if !self.restart_with_resume(id).await {
                 let _ = self.update_session(id, |s| {
+                    s.plan_approved = false;
                     s.state = SessionState::WaitingOnMe;
                     s.waiting_reason = Some(WaitingReason::PlanReady);
                     true
@@ -833,8 +888,21 @@ impl Engine {
             })?;
             return to_value(&updated);
         }
-        self.type_into_agent(&ws, &session, "The plan is approved. Implement it now.")
-            .await?;
+        // Open the gate first: the agent's first call after the approval line must be allowed.
+        let _ = self.update_session(id, |s| {
+            s.plan_approved = true;
+            true
+        });
+        if let Err(e) = self
+            .type_into_agent(&ws, &session, "The plan is approved. Implement it now.")
+            .await
+        {
+            let _ = self.update_session(id, |s| {
+                s.plan_approved = false;
+                true
+            });
+            return Err(e);
+        }
         let updated = self.update_session(id, |s| {
             s.state = SessionState::Running;
             s.waiting_reason = None;
@@ -1054,10 +1122,24 @@ impl Engine {
                 }
                 self.persist_request(id, &req);
             }
-            if p.trust_project_hooks == Some(true) && !session.path.is_empty() {
+            if p.isolate_project == Some(true) && session.agent == AgentKind::Claude {
+                // Running without the project's settings needs no consent for them.
+                let _ = self.update_session(id, |s| {
+                    s.needs_project_consent = false;
+                    s.unreviewable_files.clear();
+                    s.outside_policy.clear();
+                    true
+                });
+            } else if p.trust_project_hooks == Some(true) && !session.path.is_empty() {
                 // Consent covers what the hooks say right now, which the owner was shown.
                 let ws = self.workspace(&session.host)?;
                 let scan = self.scan_project(&session, &ws).await;
+                if !scan.unreviewable.is_empty() {
+                    return Err(conflict(format!(
+                        "these project files cannot be reviewed, so they cannot be trusted: {}",
+                        scan.unreviewable.join("; ")
+                    )));
+                }
                 let detail = scan.gated(session.agent == AgentKind::Claude).1.to_string();
                 let _ = self.update_session(id, |s| {
                     s.consented_hooks = Some(detail.clone());
@@ -1090,9 +1172,13 @@ impl Engine {
             }
             return Err(conflict(reason));
         }
+        let resumed = self
+            .session(id)
+            .map(|s| self.active_state(&s))
+            .unwrap_or(SessionState::Running);
         to_value(&self.update_session(id, |s| {
             if s.state == SessionState::Failed {
-                s.state = SessionState::Running;
+                s.state = resumed;
             }
             s.failure_reason = None;
             s.ended_at = None;
@@ -1405,8 +1491,12 @@ impl Engine {
                     };
                     if let Ok(None) = ws.tmux_status(&session.tmux_target).await {
                         self.resume_or_fail(&session.id).await;
-                    } else if let Err(e) = self.open_agent_socket(&session.id) {
-                        tracing::warn!(session = %session.id, "agent socket not recreated: {e}");
+                    } else {
+                        if let Err(e) = self.open_agent_socket(&session.id) {
+                            tracing::warn!(session = %session.id, "agent socket not recreated: {e}");
+                        }
+                        // Nothing is armed after Core restarted: a once host still open is spent.
+                        self.close_spent_hosts_later(&session);
                     }
                 }
                 _ => {}
@@ -1494,6 +1584,7 @@ impl Engine {
         use ResumeFailure::*;
         let session = self.session(id).map_err(|e| Keep(e.message))?;
         let ws = self.workspace(&session.host).map_err(|e| Keep(e.message))?;
+        self.drop_once_hosts(&session).await;
         match ws.is_dir(&session.path).await {
             Ok(true) if !session.path.is_empty() => {}
             Ok(_) => {
@@ -1535,7 +1626,8 @@ impl Engine {
                 return Err(Fail(self.consent_needed(id, &scan, claude)));
             }
         }
-        let mut plan_first_launch = false;
+        let gated = self.plan_gated(&session);
+        let mut plan_first_launch = gated;
         let options = match conversation {
             Some(conv) if !start_over => LaunchOptions {
                 resume: Some(conv),
@@ -1556,9 +1648,7 @@ impl Engine {
                     .source_item_id
                     .as_deref()
                     .and_then(|s| self.store.get_source_item(s).ok().flatten());
-                let planning = session.state == SessionState::Planning
-                    || (!session.agent_started
-                        && req.as_ref().and_then(|r| r.plan_first) == Some(true));
+                let planning = gated;
                 plan_first_launch = planning;
                 LaunchOptions {
                     resume: None,
@@ -1837,18 +1927,34 @@ impl Engine {
         claude: bool,
     ) -> String {
         let gated = scan.gated(claude).0;
-        let list: Vec<String> = gated
-            .iter()
-            .map(|h| format!("repository hook {h}"))
-            .collect();
+        let list: Vec<String> = gated.to_vec();
+        let unreviewable = scan.unreviewable.clone();
         let _ = self.update_session(id, |s| {
             s.needs_project_consent = true;
             s.outside_policy = list.clone();
+            s.unreviewable_files = unreviewable.clone();
             true
         });
+        if !unreviewable.is_empty() {
+            // Its consent text changes on every scan, so trust could never match: not offered.
+            return if claude {
+                format!(
+                    "these project files cannot be reviewed, so their content cannot be accepted: {}. \
+                     Retry with isolate_project to run without the repository's Claude settings, \
+                     or discard the session",
+                    unreviewable.join("; ")
+                )
+            } else {
+                format!(
+                    "these project files cannot be reviewed, so their content cannot be accepted \
+                     (Codex cannot ignore them): {}. Discard the session or fix the files",
+                    unreviewable.join("; ")
+                )
+            };
+        }
         if claude {
             format!(
-                "this repository's own Claude hooks run outside Switchyard's policy and sandbox: {}. \
+                "this repository's own Claude project settings run outside Switchyard's policy and sandbox: {}. \
                  Retry with trust_project_hooks to accept exactly these, or isolate_project to ignore \
                  the repository's Claude settings, CLAUDE.md and skills",
                 gated.join(", ")

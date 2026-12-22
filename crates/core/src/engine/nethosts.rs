@@ -17,40 +17,36 @@ pub(crate) struct NetHost {
     pub once: bool,
 }
 
-/// The host in an approval detail of the form `<what> to <host>`, if it is a plain host name.
-pub(crate) fn host_of_detail(detail: &str) -> Option<String> {
-    let host = detail.rsplit_once(" to ")?.1.trim().to_ascii_lowercase();
-    let valid = !host.is_empty()
-        && host.len() <= 253
-        && host.contains('.')
-        && host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-        && !host.starts_with(['.', '-'])
-        && host.parse::<std::net::IpAddr>().is_err();
-    valid.then_some(host)
-}
-
-/// Every host an approval would open: its own part and each `also` part.
+/// Every host an approval would open: the hosts the policy decision carried for its own part and
+/// each `also` part. Never parsed out of the text of a command.
 pub(crate) fn approved_hosts(approval: &Approval) -> Vec<String> {
-    std::iter::once((approval.capability, approval.detail.as_str()))
+    std::iter::once((approval.capability, approval.host.as_ref()))
         .chain(
             approval
                 .also
                 .iter()
-                .map(|g| (g.capability, g.detail.as_str())),
+                .map(|g| (g.capability, g.host.as_ref())),
         )
         .filter(|(c, _)| *c == Capability::NetworkOutsideAllowlist)
-        .filter_map(|(_, d)| host_of_detail(d))
+        .filter_map(|(_, h)| h.cloned())
         .collect()
 }
 
 /// What the owner is told an approval opens, for network approvals.
-pub(crate) fn warning_for(capability: Capability, detail: &str) -> Option<String> {
+pub(crate) fn warning_for(
+    capability: Capability,
+    host: Option<&str>,
+    detail: &str,
+) -> Option<String> {
     if capability != Capability::NetworkOutsideAllowlist {
         return None;
     }
-    let host = host_of_detail(detail)?;
+    let Some(host) = host else {
+        // A fetch made by the agent itself (WebFetch) is not in the sandbox: only this call.
+        return detail
+            .starts_with("web fetch")
+            .then(|| "Approving allows only this fetch. Nothing else is opened.".to_string());
+    };
     Some(format!(
         "Approving opens {host} in the agent's whole sandbox, not only for this command: any \
          command or script it runs can reach it (once: until its turn ends; session: until the \
@@ -130,37 +126,220 @@ impl Engine {
         let _ = self.restart_with_resume(&session.id).await;
     }
 
-    /// After a turn ends: close `once` hosts whose approved call is no longer armed.
-    pub(crate) async fn close_spent_hosts(&self, session: &Session) {
+    /// A `once` host lives for one approved call. Any resume that is not the deliberate restart of
+    /// an approval or of a closing (a reboot, a crash, a retry) drops them: the approval is gone
+    /// with the turn it was for.
+    pub(crate) async fn drop_once_hosts(&self, session: &Session) {
+        if self.keeping_once.lock().unwrap().contains(&session.id) {
+            return;
+        }
         let Ok(ws) = self.workspace(&session.host) else {
             return;
         };
+        self.armed
+            .lock()
+            .unwrap()
+            .retain(|a| a.session_id != session.id);
         let current = self.net_hosts(session, &ws).await;
+        let keep: Vec<NetHost> = current.iter().filter(|h| !h.once).cloned().collect();
+        if keep.len() != current.len() {
+            let _ = self.save_net_hosts(session, &ws, &keep).await;
+        }
+    }
+
+    /// Closes the session's once-hosts when the approved call has expired, even if the agent
+    /// never retries and no turn ends: waits for the expiry, then keeps trying (the agent may be
+    /// busy) until none is left open or the session is over.
+    pub(crate) fn watch_once_hosts(&self, session: &Session) {
+        let Some(engine) = self.me.upgrade() else {
+            return;
+        };
+        if !self.watching.lock().unwrap().insert(session.id.clone()) {
+            return;
+        }
+        let id = session.id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(engine.cfg.once_retry_ttl + std::time::Duration::from_millis(500))
+                .await;
+            loop {
+                let Ok(session) = engine.session(&id) else {
+                    break;
+                };
+                let Ok(ws) = engine.workspace(&session.host) else {
+                    break;
+                };
+                if !matches!(
+                    session.state,
+                    SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
+                ) {
+                    break;
+                }
+                let (current, keep) = engine.spent_hosts(&session, &ws).await;
+                if !current.iter().any(|h| h.once) {
+                    break;
+                }
+                if keep.len() != current.len() {
+                    engine.close_spent_hosts(&session).await;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+            engine.watching.lock().unwrap().remove(&id);
+        });
+    }
+
+    /// Closes spent hosts in the background, so the Stop hook is answered first.
+    pub(crate) fn close_spent_hosts_later(&self, session: &Session) {
+        if let Some(engine) = self.me.upgrade() {
+            let session = session.clone();
+            tokio::spawn(async move { engine.close_spent_hosts(&session).await });
+        }
+    }
+
+    /// The `once` hosts of this session that are open but whose approved call is used up or
+    /// expired.
+    async fn spent_hosts(&self, session: &Session, ws: &Workspace) -> (Vec<NetHost>, Vec<NetHost>) {
+        let current = self.net_hosts(session, ws).await;
         let armed: Vec<String> = self
             .armed
             .lock()
             .unwrap()
             .iter()
-            .filter(|a| a.session_id == session.id)
-            .filter_map(|a| host_of_detail(&a.detail))
+            .filter(|a| a.session_id == session.id && a.expires > std::time::Instant::now())
+            .filter_map(|a| a.host.clone())
             .collect();
         let keep: Vec<NetHost> = current
             .iter()
             .filter(|h| !h.once || armed.contains(&h.host))
             .cloned()
             .collect();
-        if keep.len() != current.len() && self.save_net_hosts(session, &ws, &keep).await.is_ok() {
-            let _ = self.restart_with_resume(&session.id).await;
+        (current, keep)
+    }
+
+    /// A new turn starts while a spent `once` host is still open: no call to it is allowed from
+    /// now on, and as soon as the UserPromptSubmit hook has returned the agent is restarted with
+    /// the host closed and the submitted prompt typed again, so the turn never used the host.
+    pub(crate) async fn close_before_turn(&self, session: &Session, prompt: Option<String>) {
+        let Ok(ws) = self.workspace(&session.host) else {
+            return;
+        };
+        let (current, keep) = self.spent_hosts(session, &ws).await;
+        if keep.len() == current.len() {
+            return;
+        }
+        let spent: Vec<String> = current
+            .iter()
+            .filter(|h| !keep.iter().any(|k| k.host == h.host))
+            .map(|h| h.host.clone())
+            .collect();
+        self.refusing
+            .lock()
+            .unwrap()
+            .insert(session.id.clone(), spent);
+        if let Some(engine) = self.me.upgrade() {
+            let session = session.clone();
+            tokio::spawn(async move {
+                // The hook that told us is still being answered: let it return first.
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                if engine.closing.lock().unwrap().insert(session.id.clone()) {
+                    let ws = engine.workspace(&session.host);
+                    if let Ok(ws) = ws {
+                        if engine.close_if_still_spent(&session, &ws).await {
+                            if let Some(text) = prompt.filter(|p| !p.trim().is_empty()) {
+                                let _ = engine.type_into_agent(&ws, &session, &text).await;
+                            }
+                        }
+                    }
+                    engine.closing.lock().unwrap().remove(&session.id);
+                }
+                engine.refusing.lock().unwrap().remove(&session.id);
+            });
+        }
+    }
+
+    /// Hosts this session may not call right now because they are about to be closed.
+    pub(crate) fn refused_hosts(&self, session_id: &str) -> Vec<String> {
+        self.refusing
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// After a turn ends: close `once` hosts whose approved call is no longer armed. The restart
+    /// kills the agent, so it waits until the Stop hook that triggered it has returned and the
+    /// agent sits idle at an empty input box. If the owner is typing and the box has not been
+    /// empty for `close_idle_limit`, the host is closed anyway and the unsent text is put back
+    /// into the box after the restart. Nothing is closed while the agent works.
+    pub(crate) async fn close_spent_hosts(&self, session: &Session) {
+        let Ok(ws) = self.workspace(&session.host) else {
+            return;
+        };
+        let (current, keep) = self.spent_hosts(session, &ws).await;
+        if keep.len() == current.len() {
+            return;
+        }
+        if !self.closing.lock().unwrap().insert(session.id.clone()) {
+            return;
+        }
+        if let Some(restore) = self.wait_until_idle(&ws, session).await {
+            if self.close_if_still_spent(session, &ws).await && !restore.is_empty() {
+                let _ = ws.tmux_send_text(&session.tmux_target, &restore).await;
+            }
+        }
+        self.closing.lock().unwrap().remove(&session.id);
+    }
+
+    async fn close_if_still_spent(&self, session: &Session, ws: &Workspace) -> bool {
+        // Re-read: a new approval may have armed the host again while we waited.
+        let (current, keep) = self.spent_hosts(session, ws).await;
+        if keep.len() == current.len() || self.save_net_hosts(session, ws, &keep).await.is_err() {
+            return false;
+        }
+        self.restart_with_resume(&session.id).await
+    }
+
+    /// Waits for the Stop hook to have returned and the agent to be idle at an empty input box.
+    /// Returns the text to put back after the restart (empty when nothing was typed). After
+    /// `close_idle_limit` an agent that is not working but holds the owner's unsent text counts as
+    /// ready too; None when it never was (still working, or the screen cannot be read).
+    async fn wait_until_idle(&self, ws: &Workspace, session: &Session) -> Option<String> {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let started = tokio::time::Instant::now();
+        loop {
+            if let Ok(state) = ws.tmux_box(&session.tmux_target).await {
+                if state.idle {
+                    return Some(String::new());
+                }
+                if !state.busy && started.elapsed() >= self.cfg.close_idle_limit {
+                    if let Some(typed) = state.typed.filter(|t| !t.is_empty()) {
+                        return Some(typed);
+                    }
+                }
+            }
+            if started.elapsed() >= self.cfg.close_idle_limit * 3 {
+                return None;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
     }
 
     /// Restarts the agent with its conversation so a changed profile takes effect, then waits for
     /// its input box.
     pub(crate) async fn restart_with_resume(&self, id: &str) -> bool {
-        if !self.resuming.lock().unwrap().insert(id.to_string()) {
-            return false;
+        // Another restart may be running (a closing, a monitor resume): wait for it, then restart
+        // again so this change is not lost.
+        let mut waited = 0;
+        while !self.resuming.lock().unwrap().insert(id.to_string()) {
+            waited += 1;
+            if waited > 600 {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
+        self.keeping_once.lock().unwrap().insert(id.to_string());
         let outcome = self.resume_session(id, false).await;
+        self.keeping_once.lock().unwrap().remove(id);
         self.resuming.lock().unwrap().remove(id);
         if let Err(e) = outcome {
             if let Ok(s) = self.session(id) {

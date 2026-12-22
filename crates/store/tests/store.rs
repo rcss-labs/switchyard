@@ -49,8 +49,11 @@ fn session(id: &str, state: SessionState) -> Session {
         known_gaps: Vec::new(),
         agent_started: false,
         needs_project_consent: false,
+        plan_first: false,
+        plan_approved: false,
         consented_hooks: None,
         outside_policy: Vec::new(),
+        unreviewable_files: Vec::new(),
         uses_lfs: false,
         created_at: ts(),
         ended_at: None,
@@ -60,6 +63,7 @@ fn session(id: &str, state: SessionState) -> Session {
 
 fn approval(id: &str) -> Approval {
     Approval {
+        host: None,
         id: id.into(),
         session_id: "s1".into(),
         capability: Capability::TerraformApply,

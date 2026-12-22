@@ -92,6 +92,7 @@ pub fn evaluate(
                 GatedPart {
                     capability: other.capability,
                     detail: other.detail.clone(),
+                    host: other.host.clone(),
                 },
                 1,
             )),
@@ -102,6 +103,7 @@ pub fn evaluate(
         also.push(GatedPart {
             capability: item.capability,
             detail: format!("{} (x{repeats_of_primary})", item.detail),
+            host: item.host.clone(),
         });
     }
     also.extend(counted.into_iter().map(|(mut part, n)| {

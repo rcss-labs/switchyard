@@ -310,6 +310,94 @@ pub fn input_box_holds(screen: &str, text: &str) -> bool {
         .is_some_and(|l| l.contains(probe.as_str()))
 }
 
+/// Removes terminal escape sequences from a capture made with `tmux capture-pane -e`.
+pub fn strip_escapes(styled: &str) -> String {
+    let mut out = String::with_capacity(styled.len());
+    let mut chars = styled.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for n in chars.by_ref() {
+                    if ('@'..='~').contains(&n) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// What the owner has typed into the input box and not sent, from a capture made with `-e`.
+/// Text drawn dim (SGR 2) is the agent's placeholder or suggestion, not the owner's, and counts as
+/// nothing. A non-breaking space after the cursor (Claude) is not text. None when no input box
+/// is on screen.
+pub fn input_box_text(styled: &str) -> Option<String> {
+    let line = styled.lines().rfind(|raw| {
+        let l = strip_escapes(raw);
+        let l = l.trim_matches(|c: char| c.is_whitespace() || BOX_CHARS.contains(&c));
+        l.starts_with(CURSOR_CHARS) && parse_option(l).is_none()
+    })?;
+    let mut typed = String::new();
+    let mut dim = false;
+    let mut seen_cursor = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                let mut params = String::new();
+                for n in chars.by_ref() {
+                    if ('@'..='~').contains(&n) {
+                        if n == 'm' {
+                            for p in params.split(';') {
+                                match p {
+                                    "" | "0" | "22" => dim = false,
+                                    "2" => dim = true,
+                                    _ => {}
+                                }
+                            }
+                        }
+                        break;
+                    }
+                    params.push(n);
+                }
+            }
+            continue;
+        }
+        if !seen_cursor {
+            if CURSOR_CHARS.contains(&c) {
+                seen_cursor = true;
+            }
+            continue;
+        }
+        if !dim && !BOX_CHARS.contains(&c) {
+            typed.push(c);
+        }
+    }
+    Some(typed.replace('\u{a0}', " ").trim().to_string())
+}
+
+/// Is the agent working or running a hook (so a restart would cut it off)?
+pub fn agent_busy(styled: &str) -> bool {
+    let lower = strip_escapes(styled).to_lowercase();
+    lower.contains("esc to interrupt")
+        || lower.contains("running stop hook")
+        || lower.contains("running hook")
+}
+
+/// Is the agent idle at an empty input box: nothing running, no hook still running, nothing typed?
+/// `styled` is a capture made with `-e`.
+pub fn agent_idle_at_empty_box(styled: &str) -> bool {
+    let screen = strip_escapes(styled);
+    input_box_ready(&screen)
+        && !agent_busy(styled)
+        && input_box_text(styled).is_some_and(|t| t.is_empty())
+}
+
 /// Is the agent's input box on screen (a line starting with a cursor mark) and no trust dialog?
 pub fn input_box_ready(screen: &str) -> bool {
     !trust_dialog_on_screen(screen)
@@ -544,6 +632,63 @@ pub fn infer_state(
 
 #[cfg(test)]
 mod tests {
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/box-{name}.txt",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn typed_text_is_told_from_placeholders_by_its_styling_on_real_captures() {
+        // captured live from real Claude and Codex with `tmux capture-pane -e -p`
+        assert_eq!(input_box_text(&fixture("codex-idle")).as_deref(), Some(""));
+        assert_eq!(
+            input_box_text(&fixture("codex-typed")).as_deref(),
+            Some("half a sentence")
+        );
+        assert_eq!(input_box_text(&fixture("claude-idle")).as_deref(), Some(""));
+        assert_eq!(
+            input_box_text(&fixture("claude-typed")).as_deref(),
+            Some("half a sentence")
+        );
+        assert!(agent_idle_at_empty_box(&fixture("codex-idle")));
+        assert!(agent_idle_at_empty_box(&fixture("claude-idle")));
+        assert!(!agent_idle_at_empty_box(&fixture("codex-typed")));
+        assert!(!agent_idle_at_empty_box(&fixture("claude-typed")));
+        // a dimmed Claude suggestion is a placeholder too
+        assert_eq!(
+            input_box_text("\u{1b}[39m❯\u{a0}\u{1b}[2mrun the curl again\u{1b}[0m\n").as_deref(),
+            Some("")
+        );
+        assert_eq!(input_box_text("no box here"), None);
+    }
+
+    #[test]
+    fn a_busy_agent_or_a_running_hook_is_not_idle() {
+        let hooking = "Running Stop hook...\n────\n❯ \n────\n";
+        assert!(!agent_idle_at_empty_box(hooking));
+        let busy = "working (esc to interrupt)\n────\n❯ \n────\n";
+        assert!(!agent_idle_at_empty_box(busy));
+    }
+
+    #[test]
+    fn input_box_checks_are_not_fooled_by_placeholders() {
+        for name in ["codex-idle", "claude-idle", "codex-typed", "claude-typed"] {
+            let plain = strip_escapes(&fixture(name));
+            assert!(input_box_ready(&plain), "{name}");
+        }
+        let idle = strip_escapes(&fixture("codex-idle"));
+        let typed = strip_escapes(&fixture("codex-typed"));
+        assert!(!input_box_holds(&idle, "half a sentence"));
+        assert!(input_box_holds(&typed, "half a sentence"));
+        // the placeholder is not what was typed
+        assert!(!input_box_holds(&idle, "Ask Codex to do anything else"));
+        let claude = strip_escapes(&fixture("claude-typed"));
+        assert!(input_box_holds(&claude, "half a sentence"));
+    }
+
     #[test]
     fn an_interrupted_claude_waits_for_the_owner() {
         use switchyard_proto::{SessionState, WaitingReason};
