@@ -1110,6 +1110,8 @@ async fn restart_recovers_live_sessions_resumes_lost_agents_and_fails_interrupte
     let mut rig = rig().await;
     let keep = rig.scratch(json!({"name": "keep"})).await;
     let lose = rig.scratch(json!({"name": "lose"})).await;
+    // An agent killed before it wrote its conversation is started afresh instead of resumed.
+    assert!(rig.screen_has(&Rig::tmux_name(&lose), "agent ready").await);
     let (keep_id, lose_id) = (
         keep["id"].as_str().unwrap().to_string(),
         lose["id"].as_str().unwrap().to_string(),
