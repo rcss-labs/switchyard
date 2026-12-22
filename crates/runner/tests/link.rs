@@ -1349,6 +1349,9 @@ impl HostTerminal {
 
 impl Drop for HostTerminal {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("terminal showed: {}", self.text());
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         // SAFETY: closing the master this struct opened.
@@ -1465,6 +1468,9 @@ impl HostKit {
                 ("HOME", self.tools.path().display().to_string()),
                 ("TERM", "xterm".into()),
                 ("SWITCHYARD_RUNNER_DIR", runner_dir.display().to_string()),
+                // `yard run --host` never connects to it, but on Linux `yard` refuses to start
+                // without one when XDG_RUNTIME_DIR is unset (a T2 point, see the report).
+                ("SWITCHYARD_SOCKET", "/nonexistent/core.sock".into()),
             ],
         )
     }
