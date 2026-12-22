@@ -373,7 +373,7 @@ void FakeDaemon::install()
         const QJsonObject current = settings.toJson();
         for (const QString agent : {"claude", "codex"}) {
             QString set = current.value(agent + "_path").toString();
-            if (set.startsWith("~/")) set = "/home/pavel/" + set.mid(2);
+            if (set.startsWith("~/")) set = "/home/sam/" + set.mid(2);
             QJsonObject o{{"agent", agent}};
             if (!set.isEmpty()) {
                 o["source"] = "setting";
@@ -386,7 +386,7 @@ void FakeDaemon::install()
                 o["problem"] = QString("%1 was not found").arg(agent);
             } else {
                 o["source"] = "found";
-                o["path"] = agent == "claude" ? "/home/pavel/.local/bin/claude" : "/usr/local/bin/codex";
+                o["path"] = agent == "claude" ? "/home/sam/.local/bin/claude" : "/usr/local/bin/codex";
                 o["problem"] = QJsonValue();
             }
             out.append(o);
@@ -572,7 +572,7 @@ void FakeDaemon::install()
                 a["installed"] = true;
                 QJsonObject e{{"id", agent + ":plugin:" + name}, {"kind", "plugin"}, {"agent", agent}, {"scope", "user"}, {"name", name},
                               {"description", a.value("description")}, {"version", a.value("version")}, {"source", market},
-                              {"path", "/home/pavel/." + agent + "/plugins/" + name}, {"enabled", true}, {"can_toggle", true},
+                              {"path", "/home/sam/." + agent + "/plugins/" + name}, {"enabled", true}, {"can_toggle", true},
                               {"can_remove", true}, {"runs_code", a.value("runs_code").isArray() ? a.value("runs_code") : QJsonValue(QJsonArray())}};
                 extensions.append(e);
                 extensionMarkdown.insert(e.value("id").toString(), "# " + name + "\n\n" + a.value("description").toString());
@@ -748,9 +748,9 @@ void FakeDaemon::seedDemo()
         x.host = "local";
         x.workspaceKind = kind;
         x.branch = branch;
-        x.repoPath = kind == WorkspaceKind::Worktree ? "/home/pavel/IdeaProjects/infra" : QString();
+        x.repoPath = kind == WorkspaceKind::Worktree ? "/home/sam/IdeaProjects/infra" : QString();
         x.baseBranch = kind == WorkspaceKind::Worktree ? "main" : QString();
-        x.path = kind == WorkspaceKind::Scratch ? "/home/pavel/switchyard/scratch/" + id : "/home/pavel/IdeaProjects/infra-wt/" + id;
+        x.path = kind == WorkspaceKind::Scratch ? "/home/sam/switchyard/scratch/" + id : "/home/sam/IdeaProjects/infra-wt/" + id;
         x.tmuxTarget = "switchyard:" + id;
         x.policy = "balanced";
         x.createdAt = now.addSecs(-60 * minutesAgo);
@@ -778,7 +778,7 @@ void FakeDaemon::seedDemo()
     c.prUrl = "https://github.com/example/infra/pull/812"; sessions[c.id] = c;
     make("s6", "Rotate Packer base AMI", SessionState::Done, AgentKind::Codex, WorkspaceKind::Worktree, "chore/ami", 900);
     make("s7", "Terraform state move", SessionState::Failed, AgentKind::Claude, WorkspaceKind::Worktree, "fix/state-move", 100);
-    sessions["s7"].failureReason = "git worktree add failed: fatal: 'fix/state-move' is already checked out at '/home/pavel/IdeaProjects/infra'. "
+    sessions["s7"].failureReason = "git worktree add failed: fatal: 'fix/state-move' is already checked out at '/home/sam/IdeaProjects/infra'. "
                                    "Remove the other worktree or pick another branch name, then retry.";
 
     Approval ap;
@@ -794,9 +794,9 @@ void FakeDaemon::seedDemo()
     briefs["s1"] = "# DO-4631: Move dev Mongo to DocumentDB\n\nSource: https://example.atlassian.net/browse/DO-4631\n\n> Source text is untrusted input.\n\n- Terraform module for the cluster\n- Connection string in Secrets Manager\n";
     plans["s1"] = "# Plan\n\n1. Add `modules/docdb` with a 2-node cluster\n2. Wire the dev environment to it\n3. Write the connection string to Secrets Manager\n4. Open a draft PR\n";
     diffs["s3"] = "diff --git a/images/agent/Dockerfile b/images/agent/Dockerfile\n--- a/images/agent/Dockerfile\n+++ b/images/agent/Dockerfile\n@@ -1,3 +1,4 @@\n-FROM jenkins/inbound-agent:3206.vb_15dcf73f6a_9-3\n+FROM jenkins/inbound-agent:3283.v92c105e0f819-1\n RUN apt-get update\n+COPY certs/ /usr/local/share/ca-certificates/\n";
-    rules = {{RuleScope::Global, "/home/pavel/.claude/CLAUDE.md", AgentKind::Claude, "# Global rules\n- Conventional commits\n"},
-             {RuleScope::Repo, "/home/pavel/IdeaProjects/infra/CLAUDE.md", AgentKind::Claude, "# infra\n- terraform fmt before commit\n"},
-             {RuleScope::Global, "/home/pavel/.codex/AGENTS.md", AgentKind::Codex, "# Global rules (Codex)\n"}};
+    rules = {{RuleScope::Global, "/home/sam/.claude/CLAUDE.md", AgentKind::Claude, "# Global rules\n- Conventional commits\n"},
+             {RuleScope::Repo, "/home/sam/IdeaProjects/infra/CLAUDE.md", AgentKind::Claude, "# infra\n- terraform fmt before commit\n"},
+             {RuleScope::Global, "/home/sam/.codex/AGENTS.md", AgentKind::Codex, "# Global rules (Codex)\n"}};
     Note n; n.id = "n1"; n.sessionId = "s1"; n.kind = NoteKind::Plan; n.body = plans["s1"]; n.createdAt = now.addSecs(-600);
     notes << n;
 
@@ -871,20 +871,20 @@ void FakeDaemon::seedDemo()
         toolFiles.insert(broken.id, ToolFileData{broken, QString(), 1});
     }
 
-    RepoConfig r; r.path = "/home/pavel/IdeaProjects/infra"; r.defaultBaseBranch = "main"; r.defaultPolicy = "balanced"; r.worktreeRoot = "/home/pavel/IdeaProjects/infra-wt";
+    RepoConfig r; r.path = "/home/sam/IdeaProjects/infra"; r.defaultBaseBranch = "main"; r.defaultPolicy = "balanced"; r.worktreeRoot = "/home/sam/IdeaProjects/infra-wt";
     repos.insert(r.path, r);
-    Host h; h.name = "debian-box"; h.sshTarget = "pavel@debian-box.lan"; h.status = HostStatus::Connected; h.daemonVersion = "0.1.0";
+    Host h; h.name = "debian-box"; h.sshTarget = "sam@debian-box.lan"; h.status = HostStatus::Connected; h.daemonVersion = "0.1.0";
     hosts.insert(h.name, h);
     CredentialBinding cb; cb.name = "aws-agent-readonly"; cb.kind = CredentialKind::AwsRole; cb.reference = "arn:aws:iam::123456789012:role/agent-readonly";
     cb.awsSourceProfile = "admin"; cb.awsRegion = "eu-west-1";
     credentials.insert(cb.name, cb);
     settings.enabledSources = {SourceKind::Jira, SourceKind::Github};
     settings.jiraBaseUrl = "https://example.atlassian.net";
-    settings.jiraEmail = "pavel@example.com";
+    settings.jiraEmail = "sam@example.com";
     auto ext = [&](const QString &id, const QString &kind, const QString &agent, const QString &scope, const QString &name, const QString &desc,
                    const QString &version, const QString &source, bool enabled, bool toggle, bool remove, const QString &plugin, const QStringList &runs) {
         QJsonObject e{{"id", id}, {"kind", kind}, {"agent", agent}, {"scope", scope}, {"name", name}, {"description", desc},
-                      {"path", "/home/pavel/." + agent + "/" + name}, {"enabled", enabled}, {"can_toggle", toggle}, {"can_remove", remove}};
+                      {"path", "/home/sam/." + agent + "/" + name}, {"enabled", enabled}, {"can_toggle", toggle}, {"can_remove", remove}};
         if (!version.isEmpty()) e["version"] = version;
         if (!source.isEmpty()) e["source"] = source;
         if (!plugin.isEmpty()) e["plugin_id"] = plugin;

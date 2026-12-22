@@ -246,7 +246,7 @@ async fn link_works_through_an_ssh_child_process_running_the_real_bridge() {
         program: ssh.display().to_string(),
         remote_command: vec!["bridge".into()],
     };
-    let connector = SshConnector::new("pavel@build-box", &options).unwrap();
+    let connector = SshConnector::new("sam@build-box", &options).unwrap();
     let mut link = link_to(&f, Arc::new(connector));
     connected(&mut link).await;
     let out = link
@@ -256,7 +256,7 @@ async fn link_works_through_an_ssh_child_process_running_the_real_bridge() {
     assert_eq!(out["op"], "x");
     let logged = std::fs::read_to_string(tools.path().join("argv.log")).unwrap();
     assert!(logged.contains("StrictHostKeyChecking=yes"));
-    assert!(logged.contains("pavel@build-box"));
+    assert!(logged.contains("sam@build-box"));
     assert!(!logged.contains("StrictHostKeyChecking=no"));
     // And a remote agent call travels back up the same channel.
     let v = agent_call(f.dir.path(), "hook.check", json!({}))

@@ -13,7 +13,7 @@
   <launchable type="desktop-id">com.rcsslabs.switchyard.desktop</launchable>
   <provides><binary>switchyard</binary></provides>
   <categories><category>Development</category></categories>
-  <url type="homepage">https://github.com/pavel-rcss/switchyard</url>
+  <url type="homepage">https://github.com/rcss-labs/switchyard</url>
   <content_rating type="oars-1.1"/>
   <releases><release version="0.1.0" date="2026-12-21"/></releases>
 </component>

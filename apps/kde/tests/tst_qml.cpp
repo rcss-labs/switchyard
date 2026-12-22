@@ -943,7 +943,7 @@ private slots:
         QVERIFY(s.waitConnected());
         s.openSettings("general");
         auto claudeStatus = [&] { return s.itemNamed("claudeProgramStatusText"); };
-        QVERIFY(QTest::qWaitFor([&] { return claudeStatus() && claudeStatus()->isVisible() && textOf(claudeStatus()) == "Found: /home/pavel/.local/bin/claude"; }, 4000));
+        QVERIFY(QTest::qWaitFor([&] { return claudeStatus() && claudeStatus()->isVisible() && textOf(claudeStatus()) == "Found: /home/sam/.local/bin/claude"; }, 4000));
         QCOMPARE(textOf(s.itemNamed("codexProgramStatusText")), QString("Found: /usr/local/bin/codex"));
         QCOMPARE(s.itemNamed("claudePathField")->property("placeholderText").toString(), QString("Found automatically"));
         s.shot("49-settings-programs");
@@ -951,14 +951,14 @@ private slots:
         s.itemNamed("claudePathField")->setProperty("text", "~/.local/bin/claude");
         pressSave(s);
         QVERIFY(QTest::qWaitFor([&] { return s.daemon.settings.toJson().value("claude_path").toString() == "~/.local/bin/claude"; }, 3000));
-        QVERIFY(QTest::qWaitFor([&] { return textOf(claudeStatus()) == "Using: /home/pavel/.local/bin/claude"; }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return textOf(claudeStatus()) == "Using: /home/sam/.local/bin/claude"; }, 3000));
         QCOMPARE(s.daemon.settings.toJson().value("sandbox_agents"), QJsonValue(false)); // not reset by this save
         QCOMPARE(s.itemNamed("claudePathField")->property("text").toString(), QString("~/.local/bin/claude"));
         // Back to automatic.
         QMetaObject::invokeMethod(s.itemNamed("claudeAutoButton"), "clicked");
         QCOMPARE(s.itemNamed("claudePathField")->property("text").toString(), QString());
         pressSave(s);
-        QVERIFY(QTest::qWaitFor([&] { return textOf(claudeStatus()) == "Found: /home/pavel/.local/bin/claude"; }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return textOf(claudeStatus()) == "Found: /home/sam/.local/bin/claude"; }, 3000));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -985,7 +985,7 @@ private slots:
         QVERIFY(s.waitConnected());
         s.openSettings("general");
         QVERIFY(QTest::qWaitFor([&] { return textOf(s.itemNamed("codexProgramStatusText")) == "Not found. Install it or choose it here."; }, 4000));
-        QCOMPARE(textOf(s.itemNamed("claudeProgramStatusText")), QString("Found: /home/pavel/.local/bin/claude"));
+        QCOMPARE(textOf(s.itemNamed("claudeProgramStatusText")), QString("Found: /home/sam/.local/bin/claude"));
         s.shot("51-settings-programs-missing");
     }
 

@@ -797,13 +797,13 @@ private slots:
         QCOMPARE(programs.size(), 2);
         QCOMPARE(programs.at(0).toMap().value("agent").toString(), QString("claude"));
         QCOMPARE(programs.at(0).toMap().value("source").toString(), QString("found"));
-        QCOMPARE(programs.at(0).toMap().value("path").toString(), QString("/home/pavel/.local/bin/claude"));
+        QCOMPARE(programs.at(0).toMap().value("path").toString(), QString("/home/sam/.local/bin/claude"));
 
         QVariantMap s = env.controller.settings();
         s["claude_path"] = "~/bin/claude";
         QVERIFY(call(env.controller, "settings.save", {{"settings", QJsonObject::fromVariantMap(s)}}).ok);
         QVERIFY(QTest::qWaitFor([&] { return env.controller.programs().at(0).toMap().value("source").toString() == "setting"; }));
-        QCOMPARE(env.controller.programs().at(0).toMap().value("path").toString(), QString("/home/pavel/bin/claude"));
+        QCOMPARE(env.controller.programs().at(0).toMap().value("path").toString(), QString("/home/sam/bin/claude"));
     }
 
     void aProgramThatCannotBeFoundIsReportedAsMissing()
@@ -909,12 +909,12 @@ private slots:
     {
         Env env;
         env.daemon.sessions["s1"].host = "debian-box";
-        env.daemon.sessions["s1"].path = "/home/pavel/work/s1";
+        env.daemon.sessions["s1"].path = "/home/sam/work/s1";
         env.daemon.sessions["s2"].host = "local";
-        env.daemon.sessions["s2"].path = "/home/pavel/work/s2";
+        env.daemon.sessions["s2"].path = "/home/sam/work/s2";
         FakeOpener opener;
         opener.code = "/usr/bin/code";
-        opener.folders = {"/home/pavel/work/s1"}; // even if the same path happens to exist here
+        opener.folders = {"/home/sam/work/s1"}; // even if the same path happens to exist here
         env.controller.setLinkOpener(&opener);
         QVERIFY(env.connected());
         env.controller.selectAgent("s1");

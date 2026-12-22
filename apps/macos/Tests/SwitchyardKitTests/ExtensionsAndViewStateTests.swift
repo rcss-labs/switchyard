@@ -61,7 +61,7 @@ func freshDefaults() -> UserDefaults {
         let auth = CountingAuthenticator()
         let store = makeStore(server: server, viewState: nil, auth: auth)
         store.start(); defer { store.stop() }
-        #expect(await waitUntil { store.hasLoaded })
+        #expect(await waitUntil { store.hasLoaded && store.extensionsSupported == true && !store.marketplaces.isEmpty })
         let ext = try #require(store.extensions.first { $0.canToggle && $0.enabled })
         let ok = await store.setExtensionEnabled(ext, enabled: false)
         #expect(ok)
@@ -75,7 +75,7 @@ func freshDefaults() -> UserDefaults {
         try server.start(); defer { server.stop() }
         let store = makeStore(server: server, viewState: nil)
         store.start(); defer { store.stop() }
-        #expect(await waitUntil { store.hasLoaded })
+        #expect(await waitUntil { store.hasLoaded && store.extensionsSupported == true && !store.marketplaces.isEmpty })
         let available = try await store.client.availablePlugins(agent: .claude)
         let candidate = try #require(available.first { !$0.installed })
         #expect(await store.installPlugin(candidate))
@@ -95,7 +95,7 @@ func freshDefaults() -> UserDefaults {
         try server.start(); defer { server.stop() }
         let store = makeStore(server: server, viewState: nil)
         store.start(); defer { store.stop() }
-        #expect(await waitUntil { store.hasLoaded })
+        #expect(await waitUntil { store.hasLoaded && store.extensionsSupported == true && !store.marketplaces.isEmpty })
         var profile = try #require(store.policies.first { $0.name == "balanced" })
         #expect(profile.mcpAllowlist == ["github__get_issue", "slack__*"])
         profile.networkAllowlist.append("example.com")
@@ -120,7 +120,7 @@ func freshDefaults() -> UserDefaults {
         try server.start(); defer { server.stop() }
         let store = makeStore(server: server, viewState: nil)
         store.start(); defer { store.stop() }
-        #expect(await waitUntil { store.hasLoaded })
+        #expect(await waitUntil { store.hasLoaded && store.extensionsSupported == false })
         #expect(store.extensionsSupported == false)
         #expect(store.toast == nil)
     }
