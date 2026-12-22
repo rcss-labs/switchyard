@@ -3524,6 +3524,45 @@ async fn a_dotfiles_link_target_is_protected_at_launch_and_at_every_hook_check()
     assert_eq!(verdict["mode"], "block", "{verdict}");
 }
 
+#[tokio::test]
+async fn a_one_mebibyte_file_with_many_escapes_saves_over_the_owners_socket_but_not_an_agents() {
+    let mut rig = rig().await;
+    // every character is escaped in JSON: the request line is about 3 MiB
+    let text = "\"\\\n".repeat(1024 * 1024 / 3) + "a";
+    assert_eq!(text.len(), 1024 * 1024);
+    let token = rig.unlock().await;
+    let saved = rig
+        .client
+        .call(
+            90,
+            "tool_files.save",
+            json!({"id": "claude/CLAUDE.md", "content": text, "revision": null, "admin_token": token}),
+        )
+        .await;
+    assert!(
+        saved.get("error").is_none(),
+        "{}",
+        &saved.to_string()[..200]
+    );
+    assert_eq!(
+        saved["result"]["content"].as_str().unwrap().len(),
+        text.len()
+    );
+    let read = rig
+        .ok(91, "tool_files.read", json!({"id": "claude/CLAUDE.md"}))
+        .await;
+    assert_eq!(read["content"].as_str().unwrap(), text);
+
+    // an agent's own socket keeps the 1 MiB limit
+    let s = rig.scratch(json!({})).await;
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    let mut agent = Client::connect(Path::new(&socket_of(&s))).await;
+    agent.send_raw_lossy(&"x".repeat(1024 * 1024 + 4096)).await;
+    let refused = agent.recv().await.unwrap();
+    assert_eq!(refused["error"]["code"], error_code::PARSE, "{refused}");
+    assert!(agent.recv().await.is_none(), "connection must close");
+}
+
 /// Stops Core and starts it again with another configuration.
 async fn restart_with(rig: &mut Rig, change: impl FnOnce(&mut CoreConfig)) {
     rig.core.take().unwrap().stop().await;

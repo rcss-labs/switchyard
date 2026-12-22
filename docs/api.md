@@ -186,6 +186,7 @@ The owner's global Claude Code and Codex files, for viewing and editing. `ToolFi
 - A symlink is followed when its target is a regular file of the same user; `path` is then the target, and saving writes there and keeps the link. Anything else unreadable (not UTF-8, larger than 1 MiB, another owner) is listed with `problem` in the owner's words and cannot be read or saved.
 - `revision` identifies the content that was read. Saving compares it with the file on disk, so an edit made elsewhere is never overwritten. The write is atomic and keeps the file's mode. The previous content is kept in Core's data directory (`tool-files-backup`, mode 0700, the last 10 per file).
 - `settings.json` must parse as JSON and `config.toml` as TOML; otherwise nothing is written and the message names the line.
+- One request line may be up to 8 MiB on the owner's socket (a 1 MiB file with every character escaped); agent sockets and Runner links stay at 1 MiB.
 - These files can hold secrets: content is never logged and never put in an event. The per-agent sockets do not serve these methods.
 
 ## Skills and plugins
