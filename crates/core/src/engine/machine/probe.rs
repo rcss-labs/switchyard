@@ -143,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn collects_the_pane_process_and_everything_below_it() {
+    fn collects_the_agent_process_and_everything_below_it() {
         let table = vec![
             p(1, 0, 1, "init"),
             p(100, 1, 10, "bash"),

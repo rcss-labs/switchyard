@@ -46,4 +46,12 @@ import Testing
         }
         #expect(GhosttyRuntime.shared.app != nil)
     }
+
+    /// Ghostty reads its settings from a file, one per line, and a font brings its own name.
+    @Test func aFontNameCannotBeAnotherSetting() {
+        #expect(TerminalLook.setting("font-family", "SF Mono") == "font-family = SF Mono")
+        for name in ["X\ncommand = /bin/sh", "X\rcommand = x", "\"X\"", "", "X\0"] {
+            #expect(TerminalLook.setting("font-family", name) == nil, "\(name)")
+        }
+    }
 }

@@ -103,7 +103,7 @@ Version: $version
 Architecture: $arch
 Maintainer: RCSS Labs <rcss-labs@users.noreply.github.com>
 Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
-Depends: tmux, git, openssh-client, bubblewrap, socat, pkexec, systemd, $store_tool, $libraries${modules:+, $modules}
+Depends: git, openssh-client, bubblewrap, socat, pkexec, systemd, $store_tool, $libraries${modules:+, $modules}
 Recommends: apparmor-profiles
 Provides: switchyard
 Conflicts: switchyard-$other

@@ -69,6 +69,8 @@ pub struct AgentView {
     ctx: Rc<Ctx>,
     terminals: Rc<Terminals>,
     banner: gtk::Box,
+    /// One quiet line when other agents already work in this agent's folder. Nothing is blocked.
+    folder_note: gtk::Label,
     stack: gtk::Stack,
     source: gtk::Box,
     brief: MarkdownPane,
@@ -109,6 +111,15 @@ impl AgentView {
         let banner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         banner.add_css_class("sy-banner");
         banner.set_visible(false);
+        let folder_note = dim_label("");
+        folder_note.set_wrap(true);
+        folder_note.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        folder_note.set_visible(false);
+        folder_note.set_margin_start(12);
+        folder_note.set_margin_end(12);
+        folder_note.set_margin_top(4);
+        folder_note.set_margin_bottom(4);
+        root.append(&folder_note);
         root.append(&banner);
 
         let stack = gtk::Stack::new();
@@ -203,6 +214,7 @@ impl AgentView {
             ctx,
             terminals,
             banner,
+            folder_note,
             stack,
             source,
             brief,
@@ -295,6 +307,7 @@ impl AgentView {
         let live: Vec<&String> = state.agents.keys().collect();
         self.terminals.prune(&live);
         self.refresh_header(state, &session);
+        self.refresh_folder_note(&session);
         self.refresh_banner(state, &session);
         self.refresh_tab_row(state, &session);
         self.refresh_approvals(state, &session);
@@ -478,6 +491,12 @@ impl AgentView {
 
     // ----- banner -----
 
+    fn refresh_folder_note(&self, session: &Session) {
+        let line = session_other_agents_line(&session.other_agents);
+        self.folder_note.set_visible(line.is_some());
+        self.folder_note.set_text(line.as_deref().unwrap_or(""));
+    }
+
     fn refresh_banner(self: &Rc<Self>, state: &AppState, session: &Session) {
         let banner = banner_for(session, state);
         let sig = signature(&(&banner, session.id.as_str()));
@@ -520,6 +539,7 @@ impl AgentView {
                 more,
                 also,
                 warning,
+                folder,
             } => {
                 self.banner.add_css_class("approval");
                 self.banner.set_orientation(gtk::Orientation::Vertical);
@@ -534,7 +554,7 @@ impl AgentView {
                 } else {
                     String::new()
                 };
-                let mut full = format!("Approval needed: {what} - {detail}{extra}");
+                let mut full = detail.clone();
                 if !also.is_empty() {
                     full.push_str("\nAllowing this also allows:");
                     for line in also_lines(&also) {
@@ -545,27 +565,36 @@ impl AgentView {
                     // What approving really opens, in full, beside the buttons.
                     full.push_str(&format!("\nWarning: {warning}"));
                 }
-                text.set_text(&full);
-                text.set_tooltip_text(Some(&detail));
+                for line in approval_folder_lines(folder.as_deref()) {
+                    full.push_str(&format!("\n{line}"));
+                }
+                // Only the title is bold, so that the path and what it means can be read calmly.
+                text.set_text(&format!("Approval needed: {what}{extra}"));
                 self.banner.append(&text);
-                for (caption, decision, tip) in [
-                    ("Allow once", ApprovalDecision::Once, ""),
-                    ("Allow for this agent", ApprovalDecision::Session, ""),
-                    (
-                        "Always",
-                        ApprovalDecision::Always,
-                        "Adds an allow rule to the policy. Asks you to confirm it is you.",
-                    ),
-                ] {
-                    let b = button(caption);
-                    if decision == ApprovalDecision::Once {
+                let body = gtk::Label::new(Some(&full));
+                body.set_xalign(0.0);
+                body.set_wrap(true);
+                body.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                body.set_selectable(true);
+                self.banner.append(&body);
+                for choice in approval_buttons(folder.as_deref()) {
+                    let b = button(&choice.label);
+                    // A long name from outside is cut in the middle of the row, never the buttons beside it.
+                    if let Some(label) = b.child().and_downcast::<gtk::Label>() {
+                        label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                        label.set_max_width_chars(40);
+                    }
+                    if choice.main {
                         b.add_css_class("suggested-action");
                     }
-                    if !tip.is_empty() {
+                    if let Some(tip) = choice.tip {
                         b.set_tooltip_text(Some(tip));
                     }
                     let (ctx, approval_id) = (ctx.clone(), approval_id.clone());
-                    b.connect_clicked(move |_| dialogs::decide(&ctx, &approval_id, decision, None));
+                    let (decision, open_folder) = (choice.decision, choice.open_folder);
+                    b.connect_clicked(move |_| {
+                        dialogs::decide_opening(&ctx, &approval_id, decision, None, open_folder)
+                    });
                     actions.append(&b);
                 }
                 let deny = button("Deny...");
@@ -667,6 +696,31 @@ impl AgentView {
                 text.set_text("Preparing the workspace...");
                 self.banner.append(&text);
             }
+            Banner::Interrupted => {
+                self.banner.add_css_class("info");
+                text.set_text(
+                    "This agent was stopped while it was working. A step may be half done.",
+                );
+                self.banner.append(&text);
+                let go_on = button("Continue");
+                go_on.add_css_class("suggested-action");
+                go_on.connect_clicked(move |_| continue_agent(&ctx, &id));
+                self.banner.append(&go_on);
+            }
+            Banner::AskingInTerminal { agent } => {
+                self.banner.add_css_class("info");
+                text.set_text(&format!(
+                    "{agent} is asking something. Answer it in the terminal."
+                ));
+                self.banner.append(&text);
+                let open = button("Open terminal");
+                open.connect_clicked(move |_| {
+                    if let Some(this) = this.upgrade() {
+                        this.show_tab(Tab::Terminal);
+                    }
+                });
+                self.banner.append(&open);
+            }
             Banner::Review { pr_url } => {
                 self.banner.add_css_class("info");
                 text.set_text("Draft pull request is open and waiting for review");
@@ -719,27 +773,62 @@ impl AgentView {
             if let Some(warning) = &approval.warning {
                 subtitle.push_str(&format!("\nWarning: {warning}"));
             }
+            for line in approval_folder_lines(approval.folder.as_ref()) {
+                subtitle.push_str(&format!("\n{line}"));
+            }
             row.set_subtitle(&app_core::markdown::escape(&subtitle));
             row.set_subtitle_lines(0);
             row.set_subtitle_selectable(true);
             let when = relative_time(approval.requested_at, now);
+            let mut folder_buttons: Option<gtk::FlowBox> = None;
             match approval.decision {
                 None => {
                     row.add_suffix(&chip(&format!("Waiting, {when}"), "state-waiting"));
-                    let once = gtk::Button::with_label("Allow once");
-                    once.set_valign(gtk::Align::Center);
-                    once.add_css_class("suggested-action");
-                    let (ctx, id) = (self.ctx.clone(), approval.id.clone());
-                    once.connect_clicked(move |_| {
-                        dialogs::decide(&ctx, &id, ApprovalDecision::Once, None)
+                    // With a folder the buttons carry a long name, so they get their own wrapping line
+                    // under the text; without one they stay beside it as before.
+                    let below = approval.folder.is_some().then(|| {
+                        let flow = gtk::FlowBox::new();
+                        flow.set_selection_mode(gtk::SelectionMode::None);
+                        flow.set_homogeneous(false);
+                        flow.set_column_spacing(6);
+                        flow.set_row_spacing(6);
+                        flow.set_max_children_per_line(6);
+                        flow.set_margin_start(12);
+                        flow.set_margin_end(12);
+                        flow.set_margin_bottom(12);
+                        flow
                     });
+                    let place = |b: &gtk::Button| match &below {
+                        Some(flow) => flow.append(b),
+                        None => row.add_suffix(b),
+                    };
+                    for choice in approval_tab_buttons(approval.folder.as_ref()) {
+                        let b = gtk::Button::with_label(&choice.label);
+                        b.set_valign(gtk::Align::Center);
+                        if let Some(label) = b.child().and_downcast::<gtk::Label>() {
+                            label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                            label.set_max_width_chars(40);
+                        }
+                        if choice.main {
+                            b.add_css_class("suggested-action");
+                        }
+                        if let Some(tip) = choice.tip {
+                            b.set_tooltip_text(Some(tip));
+                        }
+                        let (ctx, id) = (self.ctx.clone(), approval.id.clone());
+                        let (decision, open_folder) = (choice.decision, choice.open_folder);
+                        b.connect_clicked(move |_| {
+                            dialogs::decide_opening(&ctx, &id, decision, None, open_folder)
+                        });
+                        place(&b);
+                    }
                     let deny = gtk::Button::with_label("Deny...");
                     deny.set_valign(gtk::Align::Center);
                     let (ctx, id, root) =
                         (self.ctx.clone(), approval.id.clone(), self.root.clone());
                     deny.connect_clicked(move |_| dialogs::deny(&ctx, &root, &id));
-                    row.add_suffix(&once);
-                    row.add_suffix(&deny);
+                    place(&deny);
+                    folder_buttons = below;
                 }
                 Some(decision) => {
                     let from = approval
@@ -756,6 +845,13 @@ impl AgentView {
                 }
             }
             rows.append(&row);
+            if let Some(flow) = folder_buttons {
+                let line = gtk::ListBoxRow::new();
+                line.set_activatable(false);
+                line.set_selectable(false);
+                line.set_child(Some(&flow));
+                rows.append(&line);
+            }
         }
         self.approvals.append(&rows);
     }
@@ -1022,6 +1118,9 @@ impl AgentView {
         if let Some(to) = &session.graduated_to {
             facts.add(&fact("Graduated to", to));
         }
+        for folder in &session.extra_folders {
+            facts.add(&fact("Also allowed", folder));
+        }
         facts.add(&fact("Source", &source_label(session, state)));
         facts.add(&fact("Policy", &session.policy));
         facts.add(&fact(
@@ -1263,6 +1362,16 @@ fn approve_plan(ctx: &Rc<Ctx>, id: &str) {
     ctx.call::<Session>(method::SESSIONS_APPROVE_PLAN, json!({"id": id}), move |r| {
         ctx2.handle(r, |_| ctx2.toast("Plan approved"))
     });
+}
+
+fn continue_agent(ctx: &Rc<Ctx>, id: &str) {
+    let ctx2 = ctx.clone();
+    let controller = ctx.controller.clone();
+    let id_owned = id.to_string();
+    crate::ctx::on_main(
+        move |done| controller.continue_agent(&id_owned, done),
+        move |r| ctx2.handle(r, |_| ctx2.toast("Continuing")),
+    );
 }
 
 fn retry_agent(ctx: &Rc<Ctx>, id: &str) {

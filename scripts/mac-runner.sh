@@ -264,7 +264,8 @@ run_loop() {
     log "waiting for jobs ($vms at a time, $cpus processors, $memory_mb MB)"
     local waiting running free
     while true; do
-        waiting="$(waiting_jobs 2>/dev/null || echo 0)"
+        # Not "|| echo 0" inside: the count has printed a 0 by then, and two of them end the script.
+        waiting="$(waiting_jobs 2>/dev/null)" || waiting=0
         # A machine that has not taken its job yet is the answer to one of the waiting jobs.
         free="$(ls "$HOME_DIR/free")"
         waiting=$((waiting - $(count "$free")))

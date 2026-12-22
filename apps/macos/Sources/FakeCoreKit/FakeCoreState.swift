@@ -24,6 +24,30 @@ public final class FakeCoreState: @unchecked Sendable {
     public var removeEnabled = true
     /// Agents whose process is still alive: `sessions.remove` keeps them.
     public var liveAgentIds: Set<String> = []
+    /// false: workspace.suggest answers "method not found", as an older Core does.
+    public var suggestEnabled = true
+
+    // MARK: Direct terminals (docs/api.md, "Direct terminal")
+
+    /// true: `system.ping` names `direct_terminal`, and the run methods answer. Off, like a Core before it.
+    public var directTerminalEnabled = false
+    /// What `runs.stop_all` answered, and the clients that registered, for tests.
+    public internal(set) var registeredClients: [String] = []
+    public internal(set) var stopAllReasons: [String] = []
+
+    /// Turns the capability on and adds one agent in each state the terminal tab can be in.
+    public func enableDirectTerminals() {
+        let now = Date()
+        let extra = [
+            Session(id: "d1", name: "Asks in the terminal", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/d1", state: .waitingOnMe, waitingReason: .terminal, createdAt: now.addingTimeInterval(-3600), terminal: .live, lastEventAt: now),
+            Session(id: "d2", name: "Open in another window", agent: .codex, workspaceKind: .scratch, path: "~/switchyard/scratch/d2", state: .running, createdAt: now.addingTimeInterval(-3600), terminal: .elsewhere, lastEventAt: now),
+            Session(id: "d3", name: "Stopped in the middle", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/d3", state: .waitingOnMe, waitingReason: .interrupted, createdAt: now.addingTimeInterval(-7200),
+                    interruption: Interruption(cause: .appQuit, wasWorking: true, at: now.addingTimeInterval(-600)), lastEventAt: now.addingTimeInterval(-600)),
+            Session(id: "d4", name: "Left alone for days", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/d4", state: .running, createdAt: now.addingTimeInterval(-9 * 86_400), terminal: .none, lastEventAt: now.addingTimeInterval(-5 * 86_400)),
+        ]
+        lock.withLock { directTerminalEnabled = true; sessions.append(contentsOf: extra) }
+        extra.forEach { emit?(.sessionChanged($0)) }
+    }
 
     // MARK: Usage history, machine load and the AI tools' files (docs/api.md)
 
@@ -231,13 +255,27 @@ public final class FakeCoreState: @unchecked Sendable {
         }
 
         switch method {
-        case "system.ping": return ["version": "0.1.0-fake"]
+        case "system.ping":
+            return lock.withLock { directTerminalEnabled } ? ["version": "0.1.0-fake", "capabilities": [.string(Capabilities.directTerminal)]] : ["version": "0.1.0-fake"]
+        case "terminals.register":
+            guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: terminals.register") }
+            lock.withLock { registeredClients.append(params["client_id"]?.stringValue ?? "") }
+            // Core offers the launches that wait for a terminal.
+            let wanted = lock.withLock { sessions.filter { $0.terminal == .wanted }.map(\.id) }
+            for id in wanted { emit?(.terminalWanted(sessionId: id)) }
+            return [:]
+        case "runs.stop_all":
+            guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: runs.stop_all") }
+            lock.withLock { stopAllReasons.append(params["reason"]?.stringValue ?? "") }
+            return ["stopped": 0, "remaining": 0]
+        case "sessions.continue":
+            guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: sessions.continue") }
+            return try enc(try mutate(try str("id")) { $0.state = .running; $0.waitingReason = nil; $0.interruption = nil })
         case "admin.unlock":
             return ["admin_token": .string(Self.adminToken), "expires_at": .string(CoreJSON.formatDate(Date().addingTimeInterval(300)))]
         case "sessions.list": return try enc(lock.withLock { sessions })
         case "sessions.get": return try enc(try find(try str("id")))
         case "sessions.create": return try create(try dec("workspace", WorkspaceRequest.self), params: params)
-        case "sessions.attach_command": return ["argv": ["yard", "attach", .string(try str("id"))]]
         case "sessions.approve_plan":
             return try enc(try mutate(try str("id")) { $0.state = .running; $0.waitingReason = nil; if $0.planFirst { $0.planApproved = true } })
         case "sessions.request_plan_changes":
@@ -310,6 +348,9 @@ public final class FakeCoreState: @unchecked Sendable {
             let req = try CoreJSON.decoder.decode(DecideApproval.self, from: try CoreJSON.encoder.encode(params))
             if req.decision == .always { try requireAdmin2(req.adminToken) }
             return try enc(try decide(req))
+        case "workspace.suggest":
+            guard suggestEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
+            return try enc(try suggestion(params))
         case "inbox.list":
             var includeDismissed = false
             if case .bool(true)? = params["include_dismissed"] { includeDismissed = true }
@@ -543,16 +584,67 @@ public final class FakeCoreState: @unchecked Sendable {
         let (approval, sessionId, stillPending): (Approval, String, Bool) = try lock.withLock {
             guard let i = approvals.firstIndex(where: { $0.id == req.id }) else { throw RPCFailure(CoreError.notFoundCode, "no such approval") }
             guard approvals[i].isPending else { throw RPCFailure(CoreError.conflictCode, "already decided") }
+            if req.openFolder {
+                guard req.decision == .session, approvals[i].folder != nil else {
+                    throw RPCFailure(-32602, "open_folder needs decision session and an approval that has a folder")
+                }
+            }
             approvals[i].decision = req.decision
             approvals[i].answeredFrom = req.answeredFrom
             approvals[i].note = req.note
             approvals[i].decidedAt = Date()
             let sid = approvals[i].sessionId
+            if req.openFolder, let folder = approvals[i].folder, let k = sessions.firstIndex(where: { $0.id == sid }),
+               !sessions[k].extraFolders.contains(folder.path) {
+                sessions[k].extraFolders.append(folder.path)
+            }
             return (approvals[i], sid, approvals.contains { $0.sessionId == sid && $0.isPending })
         }
+        if req.openFolder, let s = lock.withLock({ sessions.first { $0.id == sessionId } }) { emit?(.sessionChanged(s)) }
         emit?(.approvalDecided(approval))
         if !stillPending { _ = try? mutate(sessionId) { $0.state = .running; $0.waitingReason = nil } }
         return approval
+    }
+
+    // MARK: workspace.suggest, scripted by item or by words in the text
+
+    static func strings(_ v: JSONValue?) -> [String] {
+        guard case .array(let items)? = v else { return [] }
+        return items.compactMap { $0.stringValue }
+    }
+
+    static let infraRepo = RepoCandidate(path: "/Users/me/IdeaProjects/infra", name: "infra")
+    static let ciToolsRepo = RepoCandidate(path: "/Users/me/IdeaProjects/ci-tools", name: "ci-tools")
+    static let vendorRepo = RepoCandidate(path: "/Users/me/IdeaProjects/vendor", name: "vendor")
+
+    /// How long Core takes over this question (to see "Finding the right repository…"); nil is no wait.
+    func extraDelay(method: String, params: JSONValue) -> Duration? {
+        guard method == "workspace.suggest" else { return nil }
+        if params["source_item_id"]?.stringValue == "i8" { return .seconds(20) }
+        if params["text"]?.stringValue?.lowercased().contains("slow") == true { return .seconds(20) }
+        return nil
+    }
+
+    private func suggestion(_ params: JSONValue) throws -> WorkspaceSuggestion {
+        let found = { (primary: RepoCandidate, also: [RepoCandidate], reason: String) in
+            WorkspaceSuggestion(primary: primary, also: also, confidence: .high, reason: reason, method: .agent)
+        }
+        if let id = params["source_item_id"]?.stringValue {
+            guard lock.withLock({ inbox.contains { $0.id == id } }) else { throw RPCFailure(CoreError.notFoundCode, "no such inbox item") }
+            switch id {
+            case "i6": return found(Self.infraRepo, [Self.ciToolsRepo, Self.vendorRepo], "It adds a CloudWatch alarm, and infra holds the monitoring Terraform. The alarm's notifications are wired in ci-tools.")
+            case "i3": return WorkspaceSuggestion(primary: Self.infraRepo, confidence: .high, reason: "The pull request link is on acme/infra.", method: .link)
+            case "i7": return WorkspaceSuggestion(primary: Self.infraRepo, also: [Self.ciToolsRepo], confidence: .low, reason: "It could be either.", method: .agent)
+            case "i8": return WorkspaceSuggestion(primary: nil, confidence: .none, reason: "", method: .none, problem: "Claude Code did not answer in 25 seconds.")
+            default: return WorkspaceSuggestion(primary: nil, confidence: .none, reason: "", method: .none)
+            }
+        }
+        let text = params["text"]?.stringValue?.lowercased() ?? ""
+        if text.contains("unsure") { return WorkspaceSuggestion(primary: Self.infraRepo, also: [Self.ciToolsRepo], confidence: .low, reason: "It could be either.", method: .agent) }
+        if text.contains("slow") { return WorkspaceSuggestion(primary: nil, confidence: .none, reason: "", method: .none, problem: "Claude Code did not answer in 25 seconds.") }
+        if text.contains("ci-tools") { return found(Self.ciToolsRepo, [], "The text names ci-tools.") }
+        if text.contains("infra") { return found(Self.infraRepo, [Self.ciToolsRepo, Self.vendorRepo], "The text names infra.") }
+        return WorkspaceSuggestion(primary: nil, confidence: .none, reason: "", method: .none)
     }
 
     private func create(_ ws: WorkspaceRequest, params: JSONValue) throws -> JSONValue {
@@ -571,8 +663,8 @@ public final class FakeCoreState: @unchecked Sendable {
         let agent = params["agent"]?.stringValue.flatMap(AgentKind.init(rawValue:)) ?? .claude
         let session = Session(id: id, name: name, sourceItemId: params["source_item_id"]?.stringValue, agent: agent,
                               host: params["host"]?.stringValue ?? localHostName, workspaceKind: kind, path: path,
-                              repoPath: repo, branch: branch, baseBranch: repo == nil ? nil : "main",
-                              tmuxTarget: "sy-\(id)", policy: params["policy"]?.stringValue ?? "balanced", state: .preparing)
+                              repoPath: repo, branch: branch, baseBranch: repo == nil ? nil : "main", policy: params["policy"]?.stringValue ?? "balanced", state: .preparing,
+                              extraFolders: Self.strings(params["extra_folders"]))
         lock.withLock { sessions.append(session) }
         emit?(.sessionChanged(session))
         var planFirst = false

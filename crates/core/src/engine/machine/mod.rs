@@ -22,6 +22,17 @@ use std::time::{Duration, Instant};
 use switchyard_intake::usage::{DayZone, LocalZone};
 use switchyard_proto::{MachinePeriod, MachineStatus};
 
+/// One process of this user; `None` when it does not exist (any more) or is another user's.
+#[cfg(target_os = "macos")]
+pub(crate) fn process(pid: u32) -> Option<probe::ProcInfo> {
+    macos::process_info(pid as i32)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn process(pid: u32) -> Option<probe::ProcInfo> {
+    linux::process_info(pid)
+}
+
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(10);
 const FOLDER_EVERY: Duration = Duration::from_secs(600);
 const FOLDER_LIMIT: Duration = Duration::from_secs(10);
@@ -35,8 +46,8 @@ struct Folder {
 struct Inner {
     sampler: Sampler,
     folders: HashMap<String, Folder>,
-    /// `(session id, pane pid)` as of the last whole-computer reading; tmux is asked only then.
-    panes: Vec<(String, u32)>,
+    /// `(session id, agent pid)` as of the last whole-computer reading.
+    roots: Vec<(String, u32)>,
 }
 
 /// Everything `machine.status` keeps between samples.
@@ -50,7 +61,7 @@ impl MachineState {
             inner: Mutex::new(Inner {
                 sampler: Sampler::new(interval.unwrap_or(DEFAULT_INTERVAL), Utc::now()),
                 folders: HashMap::new(),
-                panes: Vec::new(),
+                roots: Vec::new(),
             }),
         }
     }
@@ -61,7 +72,7 @@ pub(super) async fn machine_loop(engine: Arc<Engine>) {
         return;
     };
     let probe = Arc::new(Mutex::new(probe::system_probe()));
-    // the processes are read every step, the whole computer and tmux every point
+    // the processes are read every step, the whole computer every point
     let mut ticker =
         tokio::time::interval((interval / sampler::STEPS_PER_POINT).max(Duration::from_millis(1)));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -90,22 +101,22 @@ fn day_start_in(zone: &dyn DayZone, now: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 /// Reads the platform once: whole-computer counters, the process table and the counters of
-/// every process in the trees below the given pane pids.
+/// every process in the trees below the given agent pids.
 fn collect_reading(
     probe: &mut dyn Probe,
-    panes: &[(String, u32)],
+    roots: &[(String, u32)],
     whole: bool,
 ) -> (Reading, Instant) {
     let totals = whole.then(|| probe.totals());
     let taken = Instant::now();
-    let roots: Vec<u32> = panes.iter().map(|(_, pid)| *pid).collect();
+    let pids: Vec<u32> = roots.iter().map(|(_, pid)| *pid).collect();
     // nothing to ask about: do not read the process table
-    let table = if roots.is_empty() {
+    let table = if pids.is_empty() {
         Vec::new()
     } else {
-        probe.tree(&roots)
+        probe.tree(&pids)
     };
-    let sessions: Vec<(String, Vec<u32>)> = panes
+    let sessions: Vec<(String, Vec<u32>)> = roots
         .iter()
         .map(|(id, root)| (id.clone(), descendants(&table, &[*root])))
         .filter(|(_, pids)| !pids.is_empty())
@@ -185,14 +196,14 @@ impl Engine {
     /// One sample. Blocking: call it off the async threads.
     fn sample_machine(&self, probe: &mut dyn Probe, whole: bool) {
         if whole {
-            let panes = self.live_local_panes();
-            self.machine.inner.lock().unwrap().panes = panes;
+            let roots = self.live_local_runs();
+            self.machine.inner.lock().unwrap().roots = roots;
         }
-        let panes = self.machine.inner.lock().unwrap().panes.clone();
-        if panes.is_empty() && !whole {
+        let roots = self.machine.inner.lock().unwrap().roots.clone();
+        if roots.is_empty() && !whole {
             return;
         }
-        let (reading, _taken) = collect_reading(probe, &panes, whole);
+        let (reading, _taken) = collect_reading(probe, &roots, whole);
         let wall = Utc::now();
         let tick = Tick {
             mono: Instant::now(),
@@ -211,28 +222,6 @@ impl Engine {
                 self.measure_folder_if_due(&id);
             }
         }
-    }
-
-    /// `(session id, pane pid)` of the local sessions whose tmux session exists.
-    fn live_local_panes(&self) -> Vec<(String, u32)> {
-        let Some(binary) = self.cfg.tmux_binary.clone() else {
-            return Vec::new();
-        };
-        let Ok(tmux) = self.local_tmux(&binary) else {
-            return Vec::new();
-        };
-        let Ok(panes) = tmux.pane_pids() else {
-            return Vec::new();
-        };
-        let by_name: HashMap<&str, u32> = panes.iter().map(|(n, p)| (n.as_str(), *p)).collect();
-        let Ok(sessions) = self.store.list_sessions() else {
-            return Vec::new();
-        };
-        sessions
-            .into_iter()
-            .filter(|s| s.host == switchyard_proto::LOCAL_HOST)
-            .filter_map(|s| Some((s.id, *by_name.get(s.tmux_target.as_str())?)))
-            .collect()
     }
 
     /// The folder walk runs on its own blocking task, at most every ten minutes per session.
@@ -380,7 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn with_no_agent_panes_only_the_whole_computer_is_read_and_only_at_a_point() {
+    fn with_no_agent_roots_only_the_whole_computer_is_read_and_only_at_a_point() {
         let mut probe = Counting {
             inner: Fake {
                 asked: vec![],
@@ -421,7 +410,7 @@ mod tests {
         let mut inner = Inner {
             sampler: Sampler::new(Duration::from_secs(10), Utc::now()),
             folders: HashMap::new(),
-            panes: Vec::new(),
+            roots: Vec::new(),
         };
         let base = Instant::now();
         let wall = Utc::now();
@@ -503,7 +492,7 @@ mod tests {
         let inner = Inner {
             sampler: Sampler::new(Duration::from_secs(10), Utc::now()),
             folders: HashMap::new(),
-            panes: Vec::new(),
+            roots: Vec::new(),
         };
         let json = serde_json::to_value(build_status(&inner, MachinePeriod::Day, None)).unwrap();
         assert_eq!(json["history"], serde_json::json!([]));
@@ -585,7 +574,7 @@ mod tests {
             .unwrap();
         let mut probe = probe::system_probe();
         let mut sampler = Sampler::new(Duration::from_secs(4), Utc::now());
-        let panes = [("loop".to_string(), shell.id())];
+        let roots = [("loop".to_string(), shell.id())];
         let wall = Utc::now();
         let mut cores_seconds = 0.0;
         let mut covered = 0.0;
@@ -593,7 +582,7 @@ mod tests {
         let cores = f64::from(system_cores());
         for n in 0..16u32 {
             let whole = n.is_multiple_of(sampler::STEPS_PER_POINT);
-            let (reading, taken) = collect_reading(&mut *probe, &panes, whole);
+            let (reading, taken) = collect_reading(&mut *probe, &roots, whole);
             let tick = Tick {
                 mono: taken,
                 wall: wall + chrono::Duration::from_std(began.elapsed()).unwrap(),
@@ -644,7 +633,7 @@ mod tests {
             })
             .collect();
         std::thread::sleep(Duration::from_secs(1));
-        let panes: Vec<(String, u32)> = shells
+        let roots: Vec<(String, u32)> = shells
             .iter()
             .enumerate()
             .map(|(i, c)| (format!("s{i}"), c.id()))
@@ -659,7 +648,7 @@ mod tests {
         for i in 0..n {
             let whole = i.is_multiple_of(sampler::STEPS_PER_POINT);
             let before = cpu_seconds();
-            let (reading, taken) = collect_reading(&mut *probe, &panes, whole);
+            let (reading, taken) = collect_reading(&mut *probe, &roots, whole);
             let tick = Tick {
                 mono: taken,
                 wall: wall + chrono::Duration::from_std(begin.elapsed()).unwrap(),

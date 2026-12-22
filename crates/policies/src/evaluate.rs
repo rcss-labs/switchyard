@@ -58,7 +58,6 @@ pub fn evaluate(
             approval_id: None,
             also: Vec::new(),
             no_dialog: false,
-            in_opened_folder: false,
         };
     }
     let modes: Vec<RuleMode> = items
@@ -121,6 +120,5 @@ pub fn evaluate(
         approval_id: None,
         also,
         no_dialog: false,
-        in_opened_folder: false,
     }
 }

@@ -1,0 +1,147 @@
+import AppKit
+import SwiftUI
+import SwitchyardKit
+
+/// Every quit that code starts. Quits by the owner or by macOS arrive in `AppDelegate` on their own.
+@MainActor
+enum AppQuit {
+    enum Phase {
+        case running
+        /// The agents are being stopped and the new version started; the quit follows by itself.
+        case restarting
+        /// Everything was asked and stopped: the app goes without another question.
+        case ready
+    }
+    static var phase = Phase.running
+
+    /// Quits as Cmd+Q does. The run loop starts it, never the main queue: the answer "later" makes AppKit wait in
+    /// a run loop of its own, and as long as a block or a task of the main queue is what waits there, no other one
+    /// runs, so the answer would never come.
+    static func request() {
+        RunLoop.main.perform(inModes: [.default]) { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+    }
+
+    /// Longer than stopping the agents and closing the terminals may take (`AppDelegate.stopAgents`).
+    static var limit: TimeInterval = 20
+    private static var ending = false
+
+    /// Once the quit is agreed the app goes, even if something in it hangs. Its terminals close with it, and
+    /// `yard run` then stops its agent the same way as after a crash.
+    static func endAtTheLatest() {
+        guard !ending else { return }
+        ending = true
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + limit) { _exit(0) }
+    }
+}
+
+/// The one question asked before the app goes away (Cmd+Q, the menu bar's Quit, a restart for an update,
+/// logging out) while a global file has edits that are not saved. Closing the window does not quit the app
+/// and keeps the edits in memory, so it needs no question.
+@MainActor
+enum UnsavedEdits {
+    /// The name of the file with unsaved edits, if any.
+    static var fileName: (() -> String?)?
+
+    /// True when the app may go away now: nothing is unsaved, or the owner chose to discard.
+    static func mayQuit(verb: String, gerund: String) -> Bool {
+        guard let name = fileName?() else { return true }
+        let alert = NSAlert()
+        alert.messageText = "\(verb) with unsaved changes?"
+        alert.informativeText = "\(name) has edits that are not saved. \(gerund) now loses them."
+        alert.addButton(withTitle: "Keep Editing")
+        alert.addButton(withTitle: "\(verb) and Discard")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+}
+
+/// Replaces the running app by the version that was installed over it. The agents run in this app's terminals, so
+/// they stop first; the new app is started only then, and Core offers them to it.
+@MainActor
+enum AppRelauncher {
+    static func relaunch(_ model: AppModel) {
+        let url = Bundle.main.bundleURL
+        guard AppQuit.phase == .running, url.pathExtension == "app",
+              UnsavedEdits.mayQuit(verb: "Restart", gerund: "Restarting") else { model.store.restartDidNotHappen(); return }
+        AppQuit.phase = .restarting
+        Task {
+            await model.store.stopForRestart()
+            await model.terminals.endAll()
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = true
+            configuration.activates = !BackgroundRun.isOn
+            do {
+                // Quit only once the new instance exists, so a failed start leaves the app running.
+                _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+            } catch {
+                AppQuit.phase = .running
+                model.store.restartDidNotHappen()
+                return
+            }
+            AppQuit.phase = .ready
+            AppQuit.endAtTheLatest()
+            AppQuit.request()
+        }
+    }
+}
+
+/// Why macOS asks the app to quit. Logout, restart and shutdown cannot wait for an answer.
+enum QuitCause {
+    case owner, system
+    @MainActor static var current: QuitCause {
+        guard let why = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.enumCodeValue else { return .owner }
+        let system: [OSType] = [OSType(kAEShutDown), OSType(kAERestart), OSType(kAEReallyLogOut)]
+        return system.contains(why) ? .system : .owner
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard !BackgroundRun.isOn else { NSApp.setActivationPolicy(.prohibited); return }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+    }
+
+    /// Stops the agents and closes the terminals before the app goes away, so that their programs can end properly.
+    var stopAgents: (@MainActor (QuitCause) async -> Void)?
+    /// Agents are working, so the owner is asked.
+    var mustAsk: (@MainActor () -> Bool)?
+    /// Asks, once: whether the owner agreed.
+    var askToStop: (@MainActor () async -> Bool)?
+
+    @MainActor func connect(to model: AppModel) {
+        mustAsk = { model.store.quitQuestion(reason: .quit) != nil }
+        askToStop = { await model.store.askToStop(for: .quit) }
+        // Agents first stop the way their CLI expects (Core waits at most 10 s), then the terminals close.
+        // At logout and shutdown the whole wait is shorter than the 20 s the system gives.
+        stopAgents = { cause in
+            await model.store.stopAllRuns(reason: .appQuit, limit: cause == .system ? .seconds(8) : .seconds(10))
+            await model.terminals.endAll(limit: cause == .system ? .seconds(2) : .seconds(5))
+        }
+        UnsavedEdits.fileName = { model.store.toolFiles.isDirty ? model.store.toolFiles.current?.file.title : nil }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            if AppQuit.phase == .ready { return .terminateNow }
+            let cause = QuitCause.current
+            // Logout and shutdown cannot wait for an answer: nothing is asked, the agents are stopped correctly.
+            if cause == .owner {
+                // The restart for an update quits by itself in a moment, when the new version has started.
+                guard AppQuit.phase != .restarting, UnsavedEdits.mayQuit(verb: "Quit", gerund: "Quitting") else { return .terminateCancel }
+            }
+            guard let stopAgents else { return .terminateNow }
+            let asks = cause == .owner && mustAsk?() == true
+            if !asks { AppQuit.endAtTheLatest() }
+            Task { @MainActor in
+                // Asked once, as a sheet of the window (shown if it was closed); nothing is stopped unless the owner agrees.
+                if asks, let askToStop, !(await askToStop()) { sender.reply(toApplicationShouldTerminate: false); return }
+                AppQuit.endAtTheLatest()
+                await stopAgents(cause)
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}

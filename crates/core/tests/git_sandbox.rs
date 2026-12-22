@@ -404,8 +404,6 @@ fn check_opened(run: OpenedRunner) {
     assert!(ok, "{out}");
     for script in [
         "cat data/secret",
-        "echo x > data/x",
-        "echo x > data/secret",
         "rm data/secret",
         "mv data moved",
         "rm agent.sock",
@@ -413,6 +411,11 @@ fn check_opened(run: OpenedRunner) {
     ] {
         let (ok, out) = run(&rig, &paths, &rig.base, script);
         assert!(!ok, "{script}: {out}");
+    }
+    // Claude's sandbox on Linux lays an empty folder over the closed one, where a write succeeds
+    // and is lost: what counts is the disk.
+    for script in ["echo x > data/x", "echo x > data/secret"] {
+        run(&rig, &paths, &rig.base, script);
     }
     assert_eq!(std::fs::read_to_string(data.join("secret")).unwrap(), "own");
     assert!(!data.join("x").exists() && rig.base.join("agent.sock").exists());

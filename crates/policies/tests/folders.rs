@@ -81,7 +81,6 @@ fn check(tool: &str, input: Value, cwd: &Path) -> HookCheck {
         tool_name: tool.into(),
         tool_input: input,
         cwd: Some(cwd.to_string_lossy().into()),
-        permission_request: false,
     }
 }
 
@@ -802,10 +801,7 @@ fn claudes_lock_on_outside_writes_is_left_out_only_while_a_folder_is_open() {
     let open = made(vec![opened(&r.extra)]);
     let lock = "blockWritesOutsideWorkingDirectories";
     assert_eq!(closed["permissions"][lock], true);
-    assert!(closed["hooks"].get("PermissionRequest").is_none());
     assert!(open["permissions"].get(lock).is_none());
-    let answer = &open["hooks"]["PermissionRequest"][0]["hooks"][0]["args"];
-    assert_eq!(answer[1], "permission");
     // the check that decides every write in its place refuses when it cannot answer
     let check = &open["hooks"]["PreToolUse"][0];
     assert_eq!(check["matcher"], "*");
@@ -907,6 +903,22 @@ fn a_worktree_and_a_submodule_get_what_they_need_of_the_repository_they_belong_t
     let (allow, _) = claude_lists(&r, opened(&r.extra.join("lib")));
     let place = common.join("modules/lib").display().to_string();
     assert!(allow.contains(&place), "{allow:?}");
+
+    // On Linux Codex takes every `write` entry for a folder and does not start with a file.
+    let folders = vec![opened(&wt), opened(&r.extra), opened(&r.extra.join("lib"))];
+    let paths = sandbox(&r, folders).with_platform(SandboxPlatform::Linux);
+    let socket = paths.agent_socket.clone();
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    std::fs::write(&socket, "").unwrap();
+    let toml = codex(&r, &paths);
+    let writable: Vec<&str> = toml
+        .lines()
+        .filter_map(|l| l.strip_suffix("\" = \"write\"")?.strip_prefix('"'))
+        .collect();
+    assert!(writable.len() >= 6, "{writable:?}");
+    for place in writable {
+        assert!(!Path::new(place).is_file(), "{place} is a file");
+    }
 }
 
 #[test]

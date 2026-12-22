@@ -19,8 +19,8 @@ async fn main() {
     if std::env::args().any(|a| a == "--help" || a == "-h") {
         println!(
             "switchyard-core: the Switchyard daemon\n\n\
-             Environment: SWITCHYARD_SOCKET, SWITCHYARD_DATA_DIR, SWITCHYARD_TMUX_SERVER,\n\
-             SWITCHYARD_CLAUDE and SWITCHYARD_CODEX (agent executables). tmux and yard are found\n\
+             Environment: SWITCHYARD_SOCKET, SWITCHYARD_DATA_DIR,\n\
+             SWITCHYARD_CLAUDE and SWITCHYARD_CODEX (agent executables). yard is found\n\
              beside this executable first, then on PATH.\nStops on SIGINT or SIGTERM."
         );
         return;

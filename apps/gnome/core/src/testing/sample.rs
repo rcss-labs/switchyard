@@ -74,7 +74,7 @@ fn session(
         branch: branch.map(str::to_string),
         base_branch: branch.map(|_| "main".to_string()),
         graduated_to: None,
-        tmux_target: format!("sy-{id}"),
+        tmux_target: String::new(),
         policy: "balanced".into(),
         overrides: BTreeMap::new(),
         state,
@@ -91,6 +91,14 @@ fn session(
         known_gaps: vec![],
         outside_policy: vec![],
         uses_lfs: false,
+        terminal: TerminalStatus::None,
+        interruption: None,
+        last_message: None,
+        last_event_at: None,
+        extra_folders: vec![],
+        extra_folder_git: Default::default(),
+        other_agents: vec![],
+        folders_in_agent: vec![],
         created_at: Utc::now() - Duration::minutes(age_minutes),
         ended_at: None,
         usage: TokenUsage {
@@ -138,6 +146,8 @@ fn item(
 
 pub fn sample_data() -> FakeData {
     let mut data = FakeData::default();
+    // Agents run in the app's own terminals: a Core without this cannot run them at all.
+    data.direct_terminal = true;
     let mut docdb = session(
         "ag-docdb",
         "Move dev Mongo to DocumentDB",
@@ -290,6 +300,7 @@ pub fn sample_data() -> FakeData {
             also: vec![],
             warning: None,
             host: None,
+            folder: None,
         },
         Approval {
             id: "appr-0".into(),
@@ -304,6 +315,7 @@ pub fn sample_data() -> FakeData {
             also: vec![],
             warning: None,
             host: None,
+            folder: None,
         },
     ];
 
@@ -319,6 +331,7 @@ pub fn sample_data() -> FakeData {
         decided_at: None,
         also: vec![],
         host: Some("updates.example.test".into()),
+        folder: None,
         warning: Some(
             "Approving opens updates.example.test to everything this agent runs, scripts included, until the agent ends. The agent restarts with its conversation."
                 .into(),
@@ -689,4 +702,141 @@ pub fn sample_data() -> FakeData {
         .map(|s| (s.id.clone(), s.usage.clone()))
         .collect();
     data
+}
+
+/// What the fake answers to `workspace.suggest`, for the states the screens show.
+pub fn sample_suggestion(kind: &str) -> Option<WorkspaceSuggestion> {
+    let repo = |name: &str| RepoCandidate {
+        path: format!("/home/dev/IdeaProjects/{name}"),
+        name: name.into(),
+    };
+    let base = WorkspaceSuggestion {
+        primary: Some(repo("infra")),
+        also: vec![repo("infra-modules"), repo("platform-docs")],
+        confidence: SuggestConfidence::High,
+        reason: "The ticket moves the dev Mongo cluster, which the infra repository defines."
+            .into(),
+        method: SuggestMethod::Agent,
+        problem: None,
+    };
+    match kind {
+        "found" | "looking" => Some(base),
+        "unsure" => Some(WorkspaceSuggestion {
+            confidence: SuggestConfidence::Low,
+            reason: "The text mentions a cluster but no repository.".into(),
+            ..base
+        }),
+        "problem" => Some(WorkspaceSuggestion {
+            primary: None,
+            also: vec![],
+            confidence: SuggestConfidence::None,
+            reason: String::new(),
+            method: SuggestMethod::None,
+            problem: Some("Claude Code did not answer in 25 seconds.".into()),
+        }),
+        _ => None,
+    }
+}
+
+/// An agent that asks to write outside its workspace, in a repository that could be opened for it.
+/// `long` gives it a name and a path that test the layout.
+pub fn add_folder_approval(data: &mut FakeData, long: bool, dirty: bool) {
+    let (name, path) = if long {
+        (
+            "platform-infrastructure-modules-for-the-shared-data-services",
+            "/home/dev/IdeaProjects/clients/example-company/platform-infrastructure-modules-for-the-shared-data-services",
+        )
+    } else {
+        ("infra-modules", "/home/dev/IdeaProjects/infra-modules")
+    };
+    data.approvals.push(Approval {
+        id: "appr-folder".into(),
+        session_id: "ag-flaky".into(),
+        capability: Capability::FilesOutsideWorkspace,
+        detail: format!("Write {path}/network/main.tf"),
+        requested_at: Utc::now() - Duration::minutes(1),
+        decision: None,
+        answered_from: None,
+        note: None,
+        decided_at: None,
+        also: vec![],
+        host: None,
+        warning: None,
+        folder: Some(ApprovalFolder {
+            path: path.into(),
+            name: name.into(),
+            shown_path: path.into(),
+            access: ACCESS.into(),
+            about: None,
+            is_repo: true,
+            dirty,
+            other_agents: vec![],
+            only_whole_folder: false,
+        }),
+    });
+    if let Some(s) = data.sessions.iter_mut().find(|s| s.id == "ag-docdb") {
+        s.extra_folders = vec!["/home/dev/IdeaProjects/platform-docs".into(), path.into()];
+    }
+}
+
+/// What Core says about opening any folder (the full text names git data outside the folder, too).
+const ACCESS: &str = "The agent gets full access to this folder and everything in it for this session, git hooks and settings included.";
+
+/// A folder that only opens whole: the tool that asked cannot be allowed one file.
+pub fn whole_folder_only() -> ApprovalFolder {
+    ApprovalFolder {
+        path: "/home/dev/IdeaProjects/infra-modules".into(),
+        name: "infra-modules".into(),
+        shown_path: "/home/dev/IdeaProjects/infra-modules".into(),
+        access: ACCESS.into(),
+        about: None,
+        is_repo: true,
+        dirty: false,
+        other_agents: vec![],
+        only_whole_folder: true,
+    }
+}
+
+/// The three other kinds of folder an approval can carry, for the screenshots and the tests: the
+/// home folder (special, with a sentence about it), a folder other agents have open, and a folder
+/// that opens only whole.
+pub fn add_special_folder_approval(data: &mut FakeData, kind: &str) {
+    add_folder_approval(data, false, false);
+    let Some(approval) = data.approvals.iter_mut().find(|a| a.id == "appr-folder") else {
+        return;
+    };
+    let Some(folder) = approval.folder.as_mut() else {
+        return;
+    };
+    match kind {
+        "home" => {
+            folder.path = "/home/dev".into();
+            folder.shown_path = "/home/dev".into();
+            folder.name = "home folder".into();
+            folder.is_repo = false;
+            folder.about = Some(
+                "This is your home folder: it holds your documents, your logins and the start files of your programs."
+                    .into(),
+            );
+            approval.detail = "Write /home/dev/notes.txt".into();
+        }
+        "agents" => {
+            folder.other_agents = vec![
+                "DO-4702 Rotate agent certificates".into(),
+                "Review retry logic".into(),
+            ];
+            if let Some(s) = data.sessions.iter_mut().find(|s| s.id == "ag-flaky") {
+                s.other_agents = vec!["DO-4702 Rotate agent certificates".into()];
+            }
+        }
+        "whole" => {
+            *folder = ApprovalFolder {
+                path: folder.path.clone(),
+                shown_path: folder.shown_path.clone(),
+                name: folder.name.clone(),
+                ..whole_folder_only()
+            }
+        }
+        _ => {}
+    }
 }

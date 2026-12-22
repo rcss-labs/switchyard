@@ -157,7 +157,7 @@ Rectangle {
                             text: (row.agent === "codex" ? "Codex" : "Claude")
                                 + (row.host !== "local" ? " @ " + row.host : "")
                                 + (row.state === "failed" ? " - failed" : row.state === "preparing" ? " - preparing" : row.state === "planning" ? " - planning" : "")
-                                + (row.waitingReason === "plan_ready" ? " - plan ready" : row.waitingReason === "approval" ? " - approval" : row.waitingReason === "question" ? " - question" : row.waitingReason === "credentials_unavailable" ? " - credentials" : "")
+                                + (row.waitingReason === "plan_ready" ? " - plan ready" : row.waitingReason === "approval" ? " - approval" : row.waitingReason === "question" ? " - question" : row.waitingReason === "credentials_unavailable" ? " - credentials" : row.waitingReason === "interrupted" ? " - interrupted" : row.waitingReason === "terminal" ? " - terminal" : "")
                         }
                     }
                 }

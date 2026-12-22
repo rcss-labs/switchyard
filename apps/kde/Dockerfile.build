@@ -22,7 +22,7 @@ RUN apt-get update \
       qml6-module-qttest qml6-module-qtquick-dialogs qml6-module-org-kde-breeze \
       libkf6qqc2desktopstyle-data qml6-module-org-kde-desktop \
       breeze breeze-icon-theme fonts-noto-core fonts-hack \
-      xvfb xauth dbus dbus-x11 tmux imagemagick desktop-file-utils appstream \
+      xvfb xauth dbus dbus-x11 imagemagick desktop-file-utils appstream \
  && rm -rf /var/lib/apt/lists/*
 
 # git is only for scripts/e2e-core.sh, which runs the app against the real Core (it initialises scratch folders with git).
@@ -37,7 +37,16 @@ WORKDIR /src
 # Cheap liveness probe so orchestrators can tell the toolchain image is usable.
 HEALTHCHECK --interval=60s --timeout=5s CMD cmake --version >/dev/null || exit 1
 
+# The real `yard` for tests/tst_direct.cpp (yard run in a Konsole part). Same Rust toolchain as scripts/e2e-linux.Dockerfile.
+FROM rust:1.94-bookworm AS yard-build
+WORKDIR /work
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/work/target \
+    cargo build -q -p yard && cp target/debug/yard /yard
+
 FROM toolchain AS verify
+COPY --from=yard-build /yard /usr/local/bin/yard
 COPY --chown=builder:builder . /src
 WORKDIR /src/apps/kde
 RUN ./scripts/container-test.sh

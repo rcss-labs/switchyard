@@ -6,17 +6,35 @@ use crate::bus::{EventBus, Line};
 use crate::call::Call;
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use switchyard_proto::{error_code, Request, Response, RpcError};
+use switchyard_proto::{error_code, Ping, Request, Response, RpcError};
 use switchyard_runner::peer::{Handler, INVALID_REQUEST};
-use switchyard_runner::AGENT_METHODS;
+use switchyard_runner::{is_link_method, AGENT_METHODS};
 use tokio::sync::{mpsc, watch};
 
-/// What a connection offers to the dispatcher for `events.subscribe`.
+/// A connection as calls see it: where to push lines, and who is at the other end.
+#[derive(Clone)]
 pub struct Conn {
     pub id: u64,
     pub out: mpsc::Sender<Line>,
     pub kill: Arc<watch::Sender<bool>>,
+    /// The process that opened the connection, as the kernel reports it.
+    pub peer_pid: Option<u32>,
+    /// Set when the connection has ended; calls that arrived on it may still be running.
+    pub gone: Arc<AtomicBool>,
+}
+
+impl Conn {
+    pub fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
+    }
+
+    /// Pushes a notification without parameters. False when the peer cannot be told.
+    pub fn notify(&self, method: &str) -> bool {
+        let line = json!({"jsonrpc": "2.0", "method": method, "params": {}}).to_string();
+        !self.is_gone() && self.out.try_send(line.into()).is_ok()
+    }
 }
 
 pub enum Parsed {
@@ -86,6 +104,10 @@ impl Dispatcher {
         }
     }
 
+    pub fn api(&self) -> &dyn Api {
+        self.api.as_ref()
+    }
+
     pub fn bus(&self) -> &EventBus {
         &self.bus
     }
@@ -106,7 +128,12 @@ impl Dispatcher {
     ) -> Result<Value, RpcError> {
         // Scope first, before params are even parsed, so a remote caller learns nothing about
         // methods it may not use.
-        if matches!(scope, Scope::Host(_) | Scope::Session(_)) && !AGENT_METHODS.contains(&method) {
+        let served = match scope {
+            Scope::Local => true,
+            Scope::Host(_) => is_link_method(method),
+            Scope::Session(_) => AGENT_METHODS.contains(&method),
+        };
+        if !served {
             return Err(rpc(
                 error_code::POLICY_DENIED,
                 format!("{method} is not available to an agent"),
@@ -144,7 +171,10 @@ impl Dispatcher {
         }
 
         match call {
-            Call::SystemPing => Ok(json!({"version": self.version})),
+            Call::SystemPing => Ok(json!(Ping {
+                version: self.version.clone(),
+                capabilities: self.api.capabilities(),
+            })),
             Call::AdminUnlock => {
                 let (token, expires_at) = self.admin.issue();
                 Ok(json!({"admin_token": token, "expires_at": expires_at}))
@@ -159,6 +189,12 @@ impl Dispatcher {
                 self.bus
                     .subscribe(conn.id, conn.out.clone(), conn.kill.clone());
                 Ok(json!({}))
+            }
+            other if *scope == Scope::Local && other.belongs_to_connection() => {
+                let conn = conn.ok_or_else(|| {
+                    rpc(error_code::INVALID_PARAMS, "this call needs a connection")
+                })?;
+                self.api.connection_call(conn, other).await
             }
             other => self.api.call(scope, other).await,
         }

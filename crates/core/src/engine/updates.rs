@@ -323,7 +323,16 @@ impl Engine {
     }
 
     /// Starts the update the owner agreed to and returns at once.
-    pub(crate) fn install_update(self: &Arc<Self>, version: &str) -> ApiResult {
+    pub(crate) fn install_update(self: &Arc<Self>, version: &str, stop_agents: bool) -> ApiResult {
+        let started = self.start_update(version, stop_agents);
+        if started.is_err() && self.update_status().phase == UpdatePhase::Idle {
+            // The client may have stopped the agents for it.
+            self.update_did_not_happen();
+        }
+        started
+    }
+
+    fn start_update(self: &Arc<Self>, version: &str, stop_agents: bool) -> ApiResult {
         let installed = match &self.cfg.updates.installed {
             Ok(i) => i.clone(),
             Err(why) => return Err(conflict(why.clone())),
@@ -334,12 +343,20 @@ impl Engine {
                 "version {version} is not on offer any more; check for updates again"
             )));
         };
+        if !stop_agents {
+            if let Some(why) = self.update_would_stop() {
+                return Err(conflict(why));
+            }
+        }
         if !self.claim_update(UpdatePhase::Downloading) {
             return Err(conflict("Switchyard is already busy with an update"));
         }
         let engine = self.clone();
         tokio::spawn(async move {
-            let problem = match engine.download_and_install(&offer, &installed).await {
+            let problem = match engine
+                .download_and_install(&offer, &installed, stop_agents)
+                .await
+            {
                 Ok(()) => {
                     // The installer replaces this process, so normally nothing below runs.
                     tokio::time::sleep(engine.cfg.updates.restart_wait).await;
@@ -350,6 +367,7 @@ impl Engine {
                 Err(e) => e,
             };
             let _ = std::fs::remove_dir_all(engine.updates_dir());
+            engine.update_did_not_happen();
             engine.set_update(|s| {
                 s.phase = UpdatePhase::Idle;
                 s.progress = None;
@@ -363,6 +381,7 @@ impl Engine {
         &self,
         offer: &Offer,
         installed: &Installed,
+        stop_agents: bool,
     ) -> Result<(), String> {
         let package = offer
             .manifest
@@ -413,6 +432,8 @@ impl Engine {
         out.sync_all().await.map_err(disk)?;
         check.finish().map_err(|_| wrong)?;
 
+        // Only now: a download that fails costs no agent its turn.
+        self.stop_for_update(stop_agents).await?;
         self.set_update(|s| {
             s.phase = UpdatePhase::Installing;
             s.progress = None;

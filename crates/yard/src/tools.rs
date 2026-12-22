@@ -1,5 +1,5 @@
 //! Finding helper programs: next to our own executable first (the .pkg and .deb put tools like
-//! `tmux` beside the binaries), then absolute entries of PATH. Never the current directory.
+//! `yard` beside the binaries), then absolute entries of PATH. Never the current directory.
 
 use std::path::{Path, PathBuf};
 
@@ -50,14 +50,14 @@ mod tests {
     fn a_sibling_of_the_executable_beats_path_and_relative_path_entries_are_ignored() {
         let beside = tempfile::tempdir().unwrap();
         let on_path = tempfile::tempdir().unwrap();
-        let sibling = tool(beside.path(), "tmux");
-        let other = tool(on_path.path(), "tmux");
+        let sibling = tool(beside.path(), "ssh");
+        let other = tool(on_path.path(), "ssh");
         let path = std::env::join_paths([Path::new("relative/bin"), on_path.path()]).unwrap();
         assert_eq!(
-            locate_in("tmux", Some(beside.path()), Some(&path)),
+            locate_in("ssh", Some(beside.path()), Some(&path)),
             Some(sibling)
         );
-        assert_eq!(locate_in("tmux", None, Some(&path)), Some(other));
+        assert_eq!(locate_in("ssh", None, Some(&path)), Some(other));
         assert_eq!(locate_in("nope", Some(beside.path()), Some(&path)), None);
     }
 }

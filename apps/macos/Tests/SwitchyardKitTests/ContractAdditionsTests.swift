@@ -33,7 +33,7 @@ import FakeCoreKit
             guard method == "hosts.list" else { return nil }
             return .success([
                 ["name": "a", "ssh_target": "x", "status": "connected"],
-                ["name": "b", "ssh_target": "y", "status": "from_the_future"],
+                ["name": "b", "status": "connected"],
             ])
         }
         try server.start(); defer { server.stop() }

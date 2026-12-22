@@ -1,11 +1,29 @@
 //! `hook.check` and `hook.event`: policy evaluation, approvals and state transitions driven by
 //! the agent's own hooks.
 
+use super::asked::ToolCall;
 use super::*;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+use switchyard_proto::clock::Moment;
 use switchyard_proto::{
     AgentKind, AnsweredFrom, Approval, ApprovalDecision, Capability, HookCheck, HookEvent,
-    HookVerdict, NoticeKind, RuleMode, SessionState, WaitingReason,
+    HookPermission, HookPermissionVerdict, HookVerdict, NoticeKind, PermissionAnswer, RuleMode,
+    SessionState, TerminalStatus, WaitingReason,
 };
+
+/// The longest a hook waits for the owner: an hour less the minute `yard` keeps for itself.
+const MAX_HOLD: Duration = Duration::from_secs(3540);
+/// A run that has said nothing after this long is probably asking something before any hook runs
+/// (Claude's trust dialog, a login, an update notice).
+pub(crate) const SILENT_START: Duration = Duration::from_secs(5);
+
+/// Per directly run session: when its run began and whether its first hook event has come.
+#[derive(Default)]
+pub(crate) struct DirectWatch {
+    since: HashMap<String, Instant>,
+    spoke: HashSet<String>,
+}
 
 /// Tools Claude may use while its plan is not approved: nothing that changes anything.
 const READ_ONLY_TOOLS: &[&str] = &[
@@ -40,6 +58,10 @@ fn refuses_outside_file_tools(session: &Session) -> bool {
     session.agent == AgentKind::Claude && session.folders_in_agent.is_empty()
 }
 
+fn answer(answer: PermissionAnswer, message: Option<String>) -> ApiResult {
+    to_value(&HookPermissionVerdict { answer, message })
+}
+
 fn block(capability: Capability, reason: impl Into<String>) -> ApiResult {
     to_value(&HookVerdict {
         mode: RuleMode::Block,
@@ -48,14 +70,26 @@ fn block(capability: Capability, reason: impl Into<String>) -> ApiResult {
         approval_id: None,
         also: Vec::new(),
         no_dialog: false,
-        in_opened_folder: false,
     })
 }
 
 impl Engine {
     pub(crate) async fn hook_check(&self, check: HookCheck) -> ApiResult {
+        let id = check.session_id.clone();
+        let call = ToolCall::new(&check.tool_name, &check.tool_input, check.cwd.as_deref());
+        let verdict = self.judge_call(check).await;
+        if !verdict.as_ref().is_ok_and(|v| v["mode"] == "allow") {
+            self.forget_open_calls(&id, &call);
+        }
+        verdict
+    }
+
+    async fn judge_call(&self, check: HookCheck) -> ApiResult {
         let mut session = self.session(&check.session_id)?;
         self.mark_started(&mut session);
+        self.note_hook_event(&session.id, "PreToolUse");
+        self.note_has_spoken(&session.id);
+        let call = ToolCall::new(&check.tool_name, &check.tool_input, check.cwd.as_deref());
         if !live(session.state) {
             return block(Capability::LocalCommands, "this session is not running");
         }
@@ -155,6 +189,7 @@ impl Engine {
                 armed
                     .iter()
                     .filter(|a| a.session_id == session.id)
+                    .filter(|a| a.call.as_ref().is_none_or(|c| *c == call))
                     .map(|a| crate::policy::exact_grant(a.capability, &a.detail)),
             );
             let eval = evaluate(&with_armed);
@@ -172,6 +207,7 @@ impl Engine {
                 );
                 armed.retain(|a| {
                     !(a.session_id == session.id
+                        && a.call.as_ref().is_none_or(|c| *c == call)
                         && parts
                             .iter()
                             .any(|(c, d)| *c == a.capability && *d == a.detail))
@@ -180,16 +216,6 @@ impl Engine {
             eval
         };
         let mut verdict = eval.verdict;
-        if check.permission_request {
-            verdict.in_opened_folder = crate::policy::writes_only_in_opened(
-                &check,
-                workspace,
-                profile_for_retry.clone(),
-                &opened_folders,
-                &own_places,
-            );
-            return to_value(&verdict);
-        }
         // The folder an approval could open comes from the policy decision, never from the text of
         // a command, and only when the outside write is all that is asked.
         let may_open = profile_for_retry
@@ -221,19 +247,39 @@ impl Engine {
             verdict.capability = Capability::FilesOutsideWorkspace;
             verdict.no_dialog = true;
         }
+        // Allowed once after its hook had stopped waiting: this is that one call.
+        if verdict.mode == RuleMode::Ask
+            && !verdict.no_dialog
+            && self.take_ticket_for(&session.id, &call)
+        {
+            verdict.mode = RuleMode::Allow;
+        }
         if verdict.mode == RuleMode::Ask {
-            let existing = mine.iter().find(|a| {
-                let asked = a.folder.as_ref().filter(|f| f.only_whole_folder);
-                a.decision.is_none()
-                    && match (&folder, asked) {
-                        // every file in the folder is the same question
-                        (Some(wanted), Some(asked)) => wanted.path == asked.path,
-                        (None, None) => {
-                            a.capability == verdict.capability && a.detail == eval.detail
-                        }
-                        _ => false,
+            let mut existing = None;
+            if let Some(folder) = &folder {
+                // Every file in the folder is the same question, and no hook waits for its answer.
+                existing = mine.iter().find(|a| {
+                    a.decision.is_none()
+                        && only_whole_folder(a)
+                        && a.folder.as_ref().is_some_and(|f| f.path == folder.path)
+                });
+            } else {
+                let shown_alike = mine.iter().filter(|a| {
+                    a.decision.is_none()
+                        && a.capability == verdict.capability
+                        && a.detail == eval.detail
+                });
+                // What is shown may be cut: only the very same call shares an approval, and only
+                // while no hook waits for it. One from before a Core restart cannot be compared,
+                // and whoever waited for it is gone.
+                for a in shown_alike {
+                    if self.asked_for(&a.id, &call).is_none() {
+                        self.settle(&a.id, ApprovalDecision::Deny, None);
+                    } else if self.asked_already(&a.id, &call) {
+                        existing = Some(a);
                     }
-            });
+                }
+            }
             let approval = match existing {
                 Some(a) => a.clone(),
                 None => {
@@ -262,11 +308,8 @@ impl Engine {
                         ),
                         folder,
                     };
+                    self.note_asked(&approval, call.clone());
                     self.store.upsert_approval(&approval).map_err(store_err)?;
-                    self.screen_text
-                        .lock()
-                        .unwrap()
-                        .insert(approval.id.clone(), crate::policy::fallback_detail(&check));
                     self.bus
                         .publish(&Event::ApprovalRequested(approval.clone()));
                     if let Ok(s) = self.update_session(&session.id, |s| {
@@ -299,17 +342,24 @@ impl Engine {
                 true
             });
         }
+        if verdict.mode == RuleMode::Allow
+            && session.agent == AgentKind::Claude
+            && crate::policy::writes_only_in_opened(
+                &check,
+                workspace,
+                profile_for_retry,
+                &opened_folders,
+                &own_places,
+            )
+        {
+            self.note_open_call(&session.id, call);
+        }
+        if check.tool_name == "AskUserQuestion" && verdict.mode != RuleMode::Block {
+            if let Ok(fresh) = self.session(&session.id) {
+                self.set_waiting(&fresh, WaitingReason::Question, None);
+            }
+        }
         to_value(&verdict)
-    }
-
-    /// What the agent's own prompt shows for this approval.
-    pub(crate) fn shown_text(&self, approval: &Approval) -> String {
-        self.screen_text
-            .lock()
-            .unwrap()
-            .get(&approval.id)
-            .cloned()
-            .unwrap_or_else(|| approval.detail.clone())
     }
 
     pub(crate) fn pending_for(&self, session_id: &str) -> Vec<Approval> {
@@ -326,11 +376,29 @@ impl Engine {
 
     pub(crate) async fn hook_event(&self, event: HookEvent) -> ApiResult {
         let mut session = self.session(&event.session_id)?;
-        self.mark_started(&mut session);
+        // A CLI that started and was given nothing to do has no conversation to lose yet.
+        if !matches!(event.event.as_str(), "SessionStart" | "SessionEnd") {
+            self.mark_started(&mut session);
+        }
+        let turn_was_over = self.turn_is_over(&session.id);
+        if event.event == "UserPromptSubmit" && turn_was_over {
+            // What an earlier turn asked and nobody answered: its call is not made any more. (A
+            // message sent during a turn is queued, and what that turn asked stays open.)
+            self.resolve_pending(&session.id, ApprovalDecision::Deny);
+            self.forget_asked(&session.id);
+            let prompt = event.payload.get("prompt").and_then(|p| p.as_str());
+            if let Some(reason) = self
+                .hold_prompt_for_closing(&session, prompt.map(str::to_string))
+                .await
+            {
+                return Ok(json!({ "block": reason }));
+            }
+        }
         self.last_events
             .lock()
             .unwrap()
             .insert(session.id.clone(), event.event.clone());
+        self.note_hook_event(&session.id, &event.event);
         // Codex cannot ask: it is denied and told to wait, so it stops with the approval still
         // pending. Only Claude's events say anything about its pending prompts.
         if session.agent == AgentKind::Codex && session.conversation_id.is_none() {
@@ -346,49 +414,336 @@ impl Engine {
                 });
             }
         }
-        let prompts_on_screen = session.agent == AgentKind::Claude;
-        match event.event.as_str() {
-            "PostToolUse" => self.resolve_after_tool(&session, &event.payload),
-            "Stop" if prompts_on_screen => {
-                self.resolve_dialogs(&session.id, ApprovalDecision::Deny);
-                // The turn is over: hosts opened for one call close again.
-                self.close_spent_hosts_later(&session);
-            }
-            "Stop" => self.close_spent_hosts_later(&session),
-            // Typing while a question is open queues the message and fires this event with the
-            // dialog still up: only when the dialog is gone from the screen was it dismissed.
-            "UserPromptSubmit" if prompts_on_screen => {
-                if !self.dialog_on_screen(&session).await {
-                    self.resolve_dialogs(&session.id, ApprovalDecision::Deny)
-                }
-                // A spent host must not serve this turn.
-                let prompt = event
-                    .payload
-                    .get("prompt")
-                    .and_then(|p| p.as_str())
-                    .map(str::to_string);
-                self.close_before_turn(&session, prompt).await;
-            }
-            _ => {}
-        }
-        if event.event == "Stop" && session.state == SessionState::Planning {
-            self.plan_ready(&session.id, Some(&event.payload)).await;
-        } else {
-            self.refresh_session(&session.id).await;
-        }
+        self.apply_event(&session, &event).await;
         empty()
     }
 
-    /// Is a permission dialog still showing? Unknown (the screen cannot be read) counts as yes.
-    async fn dialog_on_screen(&self, session: &Session) -> bool {
-        let Ok(ws) = self.workspace(&session.host) else {
-            return true;
+    /// The whole state table of a directly run agent (docs/direct-terminal.md, section 3): what
+    /// Core shows follows from the hook events and from nothing on a screen.
+    pub(crate) async fn apply_event(&self, session: &Session, event: &HookEvent) {
+        let id = session.id.as_str();
+        self.note_has_spoken(id);
+        let now = self.now();
+        let _ = self.update_session(id, |s| {
+            s.last_event_at = Some(now);
+            true
+        });
+        let text = |key: &str| {
+            event
+                .payload
+                .get(key)
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty())
+                .map(str::to_string)
         };
-        !matches!(
-            ws.tmux_check_prompt(&session.tmux_target, ApprovalDecision::Deny, None)
-                .await,
-            Ok(switchyard_runner::ops::Answered::NoPrompt)
-        )
+        match event.event.as_str() {
+            "SessionStart" => {
+                if let Some(conversation) = text("session_id") {
+                    let _ = self.update_session(id, |s| {
+                        if s.conversation_id.is_none() {
+                            s.conversation_id = Some(conversation);
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                }
+                // It says that the CLI is up, not that it works: what else the session waits for
+                // (Continue after an interruption, the owner's next message) stays.
+                self.leave_waiting(id, &[WaitingReason::Terminal]);
+                let nothing_to_do = self.turn_is_over(id)
+                    && self
+                        .session(id)
+                        .is_ok_and(|s| s.state == SessionState::Running);
+                if nothing_to_do {
+                    if let Ok(fresh) = self.session(id) {
+                        self.set_waiting(&fresh, WaitingReason::Question, None);
+                    }
+                }
+            }
+            "UserPromptSubmit" | "PostToolUseFailure" => self.mark_working(id),
+            "PostToolUse" => {
+                self.resolve_after_tool(session, &event.payload);
+                self.mark_working(id);
+            }
+            "Stop" => {
+                if let Some(message) = text("last_assistant_message") {
+                    let _ = self.update_session(id, |s| {
+                        s.last_message = Some(message);
+                        true
+                    });
+                }
+                // The turn is over: nothing Claude asked is still open (a Codex call that was
+                // denied "ask again later" keeps its approval for the retry), and hosts opened
+                // for one call close again.
+                if session.agent == AgentKind::Claude {
+                    self.resolve_dialogs(id, ApprovalDecision::Deny);
+                }
+                let unused = self.forget_asked(id);
+                if session.agent == AgentKind::Codex && !unused.is_empty() {
+                    // Allowed after the agent was told to ask later, and it did not ask again.
+                    self.tell_granted(session, unused, None);
+                }
+                self.close_spent_hosts_later(session);
+                if session.state == SessionState::Planning {
+                    self.plan_ready(id, Some(&event.payload)).await;
+                } else {
+                    self.mark_idle(id, "waiting for you");
+                }
+            }
+            "Interrupt" => {
+                self.resolve_pending(id, ApprovalDecision::Deny);
+                self.forget_asked(id);
+                self.mark_idle(id, "interrupted");
+            }
+            "StopFailure" => {
+                let error = [text("error"), text("error_details")]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(": ");
+                let shown = if error.is_empty() {
+                    "the turn ended with an error".to_string()
+                } else {
+                    format!("The turn ended with an error: {error}")
+                };
+                self.resolve_pending(id, ApprovalDecision::Deny);
+                self.forget_asked(id);
+                let message = shown.clone();
+                let _ = self.update_session(id, |s| {
+                    s.last_message = Some(message);
+                    true
+                });
+                self.mark_idle(id, &shown);
+            }
+            "Notification" => {
+                let kind = text("notification_type").unwrap_or_default();
+                if matches!(kind.as_str(), "permission_prompt" | "elicitation_dialog")
+                    && self.pending_for(id).is_empty()
+                {
+                    if let Ok(fresh) = self.session(id) {
+                        if fresh.state == SessionState::Running {
+                            self.set_waiting(&fresh, WaitingReason::Terminal, None);
+                        }
+                    }
+                }
+            }
+            // The run's end is reported by `yard run`; this is only extra.
+            _ => {}
+        }
+    }
+
+    /// The agent is at work: whatever the owner was asked is answered (or never was a question).
+    fn mark_working(&self, id: &str) {
+        let mut answered = vec![
+            WaitingReason::Question,
+            WaitingReason::Terminal,
+            WaitingReason::Interrupted,
+        ];
+        if self.pending_for(id).is_empty() {
+            answered.push(WaitingReason::Approval);
+        }
+        self.leave_waiting(id, &answered);
+    }
+
+    fn leave_waiting(&self, id: &str, reasons: &[WaitingReason]) {
+        let Ok(session) = self.session(id) else {
+            return;
+        };
+        let resumed = self.active_state(&session);
+        let _ = self.update_session(id, |s| {
+            let leaves = s.state == SessionState::WaitingOnMe
+                && s.waiting_reason.is_some_and(|r| reasons.contains(&r));
+            if leaves {
+                s.state = resumed;
+                s.waiting_reason = None;
+            }
+            leaves
+        });
+    }
+
+    /// The agent waits for the owner's next message. A plan or missing credentials keep their
+    /// own reason: they wait for something else.
+    fn mark_idle(&self, id: &str, text: &str) {
+        let Ok(seen) = self.session(id) else { return };
+        if matches!(
+            (seen.state, seen.waiting_reason),
+            (
+                SessionState::WaitingOnMe,
+                Some(WaitingReason::PlanReady | WaitingReason::CredentialsUnavailable)
+            )
+        ) || self.pending_for(id).iter().any(only_whole_folder)
+            || !matches!(
+                seen.state,
+                SessionState::Running | SessionState::WaitingOnMe | SessionState::Planning
+            )
+        {
+            return;
+        }
+        self.set_waiting(
+            &seen,
+            WaitingReason::Question,
+            Some((NoticeKind::AgentFinished, text)),
+        );
+    }
+
+    /// A hook that waits for the owner's answer to a pending approval: `yard hook permission`
+    /// (Claude's `PermissionRequest`) and a Codex `PreToolUse` check that gave `approval_id`.
+    ///
+    /// Only an approval for this very call is answered here (`asked.rs`), and "Allow once" allows
+    /// one waiting hook. A dialog with no approval of Core's behind it is the terminal's (the
+    /// state says so). Answers `allow` for an owner's decision only, or at once for a call that
+    /// `hook.check` has just allowed and that writes only in opened folders; and `deny` when the
+    /// session is gone.
+    pub(crate) async fn hook_permission(&self, p: HookPermission) -> ApiResult {
+        use super::asked::NoClaim;
+        let session = self.session(&p.session_id)?;
+        self.mark_started(&mut session.clone());
+        let limit = Duration::from_secs(u64::from(p.wait_seconds.unwrap_or(3540))).min(MAX_HOLD);
+        let started = Moment::now();
+        let named = p.approval_id.is_some();
+        let launch = self.launch_number(&session.id);
+        let call = ToolCall::new(&p.tool_name, &p.tool_input, p.cwd.as_deref());
+        if !named
+            && live(session.state)
+            && self.take_open_call(&session.id, &call)
+            && self.writes_only_in_opened(&session, &p).await?
+        {
+            return answer(PermissionAnswer::Allow, None);
+        }
+        let ask_again = || {
+            answer(
+                PermissionAnswer::Deny,
+                Some(
+                    "this approval is not for this call any more; make the call again to ask"
+                        .into(),
+                ),
+            )
+        };
+        let claim = match self.claim_answer(&session.id, p.approval_id.as_deref(), &call) {
+            Ok(claim) => claim,
+            Err(NoClaim::NotAsked | NoClaim::Taken) if named => return ask_again(),
+            Err(_) => {
+                if let Ok(fresh) = self.session(&session.id) {
+                    if fresh.state == SessionState::Running {
+                        self.set_waiting(&fresh, WaitingReason::Terminal, None);
+                    }
+                }
+                return answer(PermissionAnswer::Undecided, None);
+            }
+        };
+        loop {
+            // The limit first: an answer nobody waits for any more must not be used up here.
+            if started.left(limit).is_zero() {
+                return answer(PermissionAnswer::Undecided, None);
+            }
+            let decided = self
+                .store
+                .get_approval(&claim.approval_id)
+                .map_err(store_err)?
+                .filter(|a| a.decision.is_some());
+            if let Some(decided) = decided {
+                return match decided.decision {
+                    Some(ApprovalDecision::Deny) | None => {
+                        answer(PermissionAnswer::Deny, decided.note)
+                    }
+                    Some(_) if super::approvals::answered_by_restart(&decided) => answer(
+                        PermissionAnswer::Deny,
+                        Some(super::approvals::APPROVED_RESTART.into()),
+                    ),
+                    Some(_) if self.restarts_since(&session.id, launch) => answer(
+                        PermissionAnswer::Deny,
+                        Some(super::approvals::APPROVED_RESTART.into()),
+                    ),
+                    Some(ApprovalDecision::Once) if !self.take_ticket(&claim.approval_id) => {
+                        // Used already, or answered in the terminal, where the call has run.
+                        if named {
+                            ask_again()
+                        } else {
+                            answer(PermissionAnswer::Undecided, None)
+                        }
+                    }
+                    Some(_) => answer(PermissionAnswer::Allow, None),
+                };
+            }
+            match self.session(&session.id) {
+                Ok(s) if live(s.state) => {}
+                _ => {
+                    return answer(
+                        PermissionAnswer::Deny,
+                        Some("this session is not running".into()),
+                    )
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Does the call write nothing but what lies, at this moment, in folders opened for the session?
+    async fn writes_only_in_opened(
+        &self,
+        session: &Session,
+        p: &HookPermission,
+    ) -> Result<bool, RpcError> {
+        let check = HookCheck {
+            session_id: p.session_id.clone(),
+            tool_name: p.tool_name.clone(),
+            tool_input: p.tool_input.clone(),
+            cwd: p.cwd.clone(),
+        };
+        Ok(crate::policy::writes_only_in_opened(
+            &check,
+            std::path::Path::new(&session.path),
+            self.profile(&session.policy)?,
+            &self.usable_folders(session).await.folders,
+            &self.own_places(),
+        ))
+    }
+
+    /// A run began (`runs.started`): the 5 s without a `SessionStart` count from now.
+    pub fn note_run_started(&self, session_id: &str) {
+        let mut watch = self.direct_watch.lock().unwrap();
+        watch.since.insert(session_id.to_string(), Instant::now());
+        watch.spoke.remove(session_id);
+    }
+
+    pub(crate) fn forget_watch(&self, session_id: &str) {
+        let mut watch = self.direct_watch.lock().unwrap();
+        watch.since.remove(session_id);
+        watch.spoke.remove(session_id);
+    }
+
+    pub(crate) fn note_has_spoken(&self, session_id: &str) {
+        let mut watch = self.direct_watch.lock().unwrap();
+        watch.spoke.insert(session_id.to_string());
+    }
+
+    /// One look of the monitor at a directly run session: a run that is alive and has not said
+    /// `SessionStart` within 5 s is asking something in the terminal.
+    pub(crate) fn watch_direct(&self, session: &Session) {
+        let silent = {
+            let mut watch = self.direct_watch.lock().unwrap();
+            if !matches!(
+                session.terminal,
+                TerminalStatus::Live | TerminalStatus::Elsewhere
+            ) {
+                watch.since.remove(&session.id);
+                watch.spoke.remove(&session.id);
+                return;
+            }
+            let Some(since) = watch.since.get(&session.id) else {
+                return;
+            };
+            !watch.spoke.contains(&session.id) && since.elapsed() >= SILENT_START
+        };
+        if silent
+            && matches!(
+                session.state,
+                SessionState::Running | SessionState::Planning
+            )
+        {
+            self.set_waiting(session, WaitingReason::Terminal, None);
+        }
     }
 
     fn resolve_after_tool(&self, session: &Session, payload: &serde_json::Value) {
@@ -400,13 +755,20 @@ impl Engine {
                 .unwrap_or_default()
                 .to_string(),
             tool_input: payload.get("tool_input").cloned().unwrap_or_default(),
-            cwd: None,
-            permission_request: false,
+            cwd: payload
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
         };
+        let call = ToolCall::new(&check.tool_name, &check.tool_input, check.cwd.as_deref());
+        self.take_open_call(&session.id, &call);
         let ran = crate::policy::fallback_detail(&check);
         for approval in self.pending_for(&session.id) {
-            if self.shown_text(&approval) == ran {
-                self.settle(&approval.id, ApprovalDecision::Once);
+            if self
+                .asked_for(&approval.id, &call)
+                .unwrap_or_else(|| approval.detail == ran)
+            {
+                self.settle(&approval.id, ApprovalDecision::Once, None);
                 break;
             }
         }
@@ -415,7 +777,17 @@ impl Engine {
 
     pub(crate) fn resolve_pending(&self, session_id: &str, decision: ApprovalDecision) {
         for approval in self.pending_for(session_id) {
-            self.settle(&approval.id, decision);
+            self.settle(&approval.id, decision, None);
+        }
+        self.reset_state_if_idle(session_id);
+    }
+
+    /// The agent is started again: its calls end unanswered, which the hooks that wait must not
+    /// take for a refusal by the owner.
+    pub(crate) fn close_pending_for_restart(&self, session_id: &str) {
+        for approval in self.pending_for(session_id) {
+            let why = super::approvals::UNANSWERED_RESTART;
+            self.settle(&approval.id, ApprovalDecision::Deny, Some(why));
         }
         self.reset_state_if_idle(session_id);
     }
@@ -425,19 +797,19 @@ impl Engine {
     fn resolve_dialogs(&self, session_id: &str, decision: ApprovalDecision) {
         for approval in self.pending_for(session_id) {
             if !only_whole_folder(&approval) {
-                self.settle(&approval.id, decision);
+                self.settle(&approval.id, decision, None);
             }
         }
         self.reset_state_if_idle(session_id);
     }
 
     /// Records a decision made in the agent's own prompt.
-    fn settle(&self, approval_id: &str, decision: ApprovalDecision) {
+    fn settle(&self, approval_id: &str, decision: ApprovalDecision, note: Option<&str>) {
         if let Ok(done) = self.store.decide_approval(
             approval_id,
             decision,
             AnsweredFrom::Terminal,
-            None,
+            note,
             self.now(),
         ) {
             self.bus.publish(&Event::ApprovalDecided(done));
@@ -450,12 +822,18 @@ impl Engine {
                 .session(session_id)
                 .map(|s| self.active_state(&s))
                 .unwrap_or(SessionState::Running);
+            let over = self.turn_is_over(session_id);
             let _ = self.update_session(session_id, |s| {
                 if s.state == SessionState::WaitingOnMe
                     && s.waiting_reason == Some(WaitingReason::Approval)
                 {
-                    s.state = resumed;
-                    s.waiting_reason = None;
+                    // the agent was told to stop and wait for this answer
+                    if over {
+                        s.waiting_reason = Some(WaitingReason::Question);
+                    } else {
+                        s.state = resumed;
+                        s.waiting_reason = None;
+                    }
                     true
                 } else {
                     false

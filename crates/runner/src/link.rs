@@ -2,7 +2,7 @@
 
 use crate::peer::{Handler, Peer};
 use crate::ssh::Connector;
-use crate::LINK_PROTOCOL;
+use crate::{linkkey, LINK_PROTOCOL};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,8 +12,17 @@ use tokio::sync::watch;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkStatus {
     Connecting,
-    Connected { runner_version: String },
-    Disconnected { reason: String },
+    Connected {
+        runner_version: String,
+    },
+    /// The Runner on the host speaks an older link protocol: it would
+    /// start agents in tmux, which Core no longer does. Nothing is sent to it until it is updated.
+    NeedsUpdate {
+        runner_version: String,
+    },
+    Disconnected {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -107,9 +116,44 @@ impl LinkHandle {
     }
 }
 
+/// The identity this process gives every host it connects to. Random per process: a Core that
+/// wants its runs to survive its own restart passes a stored one to [`supervise_as`].
+pub fn process_core_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        linkkey::generate().unwrap_or_else(|_| format!("core-{}-{:x}", std::process::id(), nanos()))
+    })
+}
+
+fn nanos() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
 /// Starts the supervisor. `handler` serves calls the Runner makes to Core over this link and
 /// must apply the host's scope itself.
 pub fn supervise(
+    connector: Arc<dyn Connector>,
+    handler: Arc<dyn Handler>,
+    timings: LinkTimings,
+    on_status: StatusCallback,
+) -> LinkHandle {
+    supervise_as(
+        process_core_id().to_owned(),
+        connector,
+        handler,
+        timings,
+        on_status,
+    )
+}
+
+/// Like [`supervise`], as the Core named `core_id` (16 to 128 letters, digits, `-`, `_`). A host
+/// lets only one Core at a time hold its link, and gives runs and launches only to the Core that
+/// made them: the same `core_id` after a reconnect or a restart is that Core again.
+pub fn supervise_as(
+    core_id: String,
     connector: Arc<dyn Connector>,
     handler: Arc<dyn Handler>,
     timings: LinkTimings,
@@ -128,11 +172,19 @@ pub fn supervise(
         loop {
             set_status(LinkStatus::Connecting);
             let started = Instant::now();
-            let reason =
-                match run_once(&*connector, &handler, &timings, &peer_tx, &set_status).await {
-                    Ok(()) => "link closed".to_string(),
-                    Err(e) => e,
-                };
+            let reason = match run_once(
+                &*connector,
+                &handler,
+                &timings,
+                &core_id,
+                &peer_tx,
+                &set_status,
+            )
+            .await
+            {
+                Ok(()) => "link closed".to_string(),
+                Err(e) => e,
+            };
             peer_tx.send_replace(None);
             set_status(LinkStatus::Disconnected { reason });
             if started.elapsed() > Duration::from_secs(30) {
@@ -163,6 +215,7 @@ async fn run_once(
     connector: &dyn Connector,
     handler: &Arc<dyn Handler>,
     timings: &LinkTimings,
+    core_id: &str,
     peer_tx: &watch::Sender<Option<Peer>>,
     set_status: &impl Fn(LinkStatus),
 ) -> Result<(), String> {
@@ -179,7 +232,7 @@ async fn run_once(
     let hello = peer
         .call(
             "runner.hello",
-            json!({"protocol": LINK_PROTOCOL}),
+            json!({"protocol": LINK_PROTOCOL, "core_id": core_id}),
             timings.handshake_timeout,
         )
         .await
@@ -189,11 +242,17 @@ async fn run_once(
         .and_then(Value::as_str)
         .unwrap_or("unknown")
         .to_string();
-    if hello.get("protocol").and_then(Value::as_u64) != Some(u64::from(LINK_PROTOCOL)) {
-        return Err("runner speaks a different link protocol".into());
+    match hello.get("protocol").and_then(Value::as_u64) {
+        Some(p) if p == u64::from(LINK_PROTOCOL) => {
+            peer_tx.send_replace(Some(peer.clone()));
+            set_status(LinkStatus::Connected { runner_version });
+        }
+        Some(p) if p < u64::from(LINK_PROTOCOL) => {
+            // Kept open and watched, but not offered to callers.
+            set_status(LinkStatus::NeedsUpdate { runner_version });
+        }
+        _ => return Err("runner speaks a different link protocol".into()),
     }
-    peer_tx.send_replace(Some(peer.clone()));
-    set_status(LinkStatus::Connected { runner_version });
 
     // Application-level keepalive: half-open TCP behind ssh can take minutes to notice.
     let mut ticker = tokio::time::interval(timings.ping_interval);

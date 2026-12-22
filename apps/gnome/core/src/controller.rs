@@ -24,6 +24,20 @@ pub enum Change {
     /// Anything in `AppState` may have changed: re-read a snapshot.
     State,
     Notice(Notice),
+    /// Core asks this app for a terminal for the agent (shown or not), and to run `yard run` in it.
+    TerminalWanted(String),
+}
+
+/// How `runs.stop_all` ended, from the app's side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopAll {
+    Stopped {
+        stopped: u32,
+        remaining: u32,
+    },
+    /// Core did not answer within the limit; the app goes on without it.
+    TimedOut,
+    Failed(String),
 }
 
 /// Stores an answer in a `Remote`. A dropped connection leaves what was there.
@@ -43,6 +57,15 @@ fn apply_remote<T>(slot: &mut Remote<T>, result: RpcResult<T>) {
             };
         }
     }
+}
+
+/// Unique per run of the app: a process id and the clock, enough to tell two windows apart.
+fn new_client_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("gnome-{}-{:x}", std::process::id(), nanos)
 }
 
 pub type Listener = Arc<dyn Fn(Change) + Send + Sync>;
@@ -86,6 +109,9 @@ struct Inner {
     listener: Mutex<Option<Listener>>,
     admin: Mutex<AdminCache>,
     gate: Mutex<Option<Arc<dyn AdminGate>>>,
+    /// Names this app to Core as a host of agent terminals.
+    client_id: String,
+    on_screen: Mutex<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -108,9 +134,86 @@ impl Controller {
                 listener: Mutex::new(None),
                 admin: Mutex::new(AdminCache::default()),
                 gate: Mutex::new(None),
+                client_id: new_client_id(),
+                on_screen: Mutex::new(None),
             }
         });
         Controller { inner }
+    }
+
+    /// The id this app gave `terminals.register`; `yard run` reads it from `SWITCHYARD_CLIENT_ID`.
+    pub fn client_id(&self) -> String {
+        self.inner.client_id.clone()
+    }
+
+    /// The agent the owner is looking at, told to Core so it is resumed first.
+    pub fn set_on_screen(&self, id: Option<String>) {
+        {
+            let mut on_screen = self.inner.on_screen.lock().unwrap();
+            if *on_screen == id {
+                return;
+            }
+            *on_screen = id;
+        }
+        self.register_terminals();
+    }
+
+    /// Tells Core this app can host agent terminals. Only for a Core that offers launches; the
+    /// registration ends with the connection, so it is made again after every reconnect.
+    fn register_terminals(&self) {
+        if !self.inner.state.lock().unwrap().direct_terminal() {
+            return;
+        }
+        let on_screen = self.inner.on_screen.lock().unwrap().clone();
+        self.inner.client.call_typed(
+            method::TERMINALS_REGISTER,
+            json!({"client_id": self.inner.client_id, "on_screen": on_screen}),
+            |_: RpcResult<Value>| {},
+        );
+    }
+
+    /// `sessions.continue`: restart an interrupted agent with its conversation.
+    pub fn continue_agent(&self, id: &str, done: impl FnOnce(RpcResult<Session>) + Send + 'static) {
+        self.inner
+            .client
+            .call_typed(method::SESSIONS_CONTINUE, json!({"id": id}), done);
+    }
+
+    /// `runs.stop_all`, answered at most after `limit` whatever Core does. `done` runs exactly once.
+    pub fn stop_all_runs(
+        &self,
+        reason: crate::terminalhost::QuitReason,
+        limit: std::time::Duration,
+        done: impl FnOnce(StopAll) + Send + 'static,
+    ) {
+        type Done = Box<dyn FnOnce(StopAll) + Send>;
+        let once: Arc<Mutex<Option<Done>>> = Arc::new(Mutex::new(Some(Box::new(done))));
+        let finish = {
+            let once = once.clone();
+            move |answer: StopAll| {
+                if let Some(done) = once.lock().unwrap().take() {
+                    done(answer);
+                }
+            }
+        };
+        let on_time = finish.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(limit);
+            on_time(StopAll::TimedOut);
+        });
+        self.inner.client.call_typed(
+            method::RUNS_STOP_ALL,
+            json!({"reason": reason.wire()}),
+            move |result: RpcResult<Value>| {
+                finish(match result {
+                    Ok(value) => StopAll::Stopped {
+                        stopped: value["stopped"].as_u64().unwrap_or(0) as u32,
+                        remaining: value["remaining"].as_u64().unwrap_or(0) as u32,
+                    },
+                    Err(e) => StopAll::Failed(e.user_message()),
+                })
+            },
+        );
     }
 
     pub fn set_listener(&self, listener: Listener) {
@@ -164,11 +267,16 @@ impl Controller {
                     }
                 });
             }
-            ClientEvent::Ready { version } => {
+            ClientEvent::Ready {
+                version,
+                capabilities,
+            } => {
                 self.update(|s| {
                     s.connection = Connection::Connected { version };
+                    s.capabilities = capabilities;
                     s.update_ui.restarting_since = None;
                 });
+                self.register_terminals();
                 self.load_all();
             }
             ClientEvent::Disconnected { error } => {
@@ -178,6 +286,10 @@ impl Controller {
                 });
             }
             ClientEvent::Event(event) => {
+                if let Event::TerminalWanted { session_id } = &event {
+                    self.emit(Change::TerminalWanted(session_id.clone()));
+                    return;
+                }
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
                 let reload_extensions = matches!(event, Event::ExtensionsChanged {});
                 let notice = self.inner.state.lock().unwrap().apply_event(event);
@@ -421,16 +533,23 @@ impl Controller {
 
     /// "Update Now": Core downloads and installs `version`; progress arrives as `update_changed`.
     /// The app remembers that the owner asked, so it restarts itself when Core came back newer.
+    /// `stop_agents` is the owner's agreement that agents running in terminals are stopped by the
+    /// update (Core refuses while runs are live otherwise); it is sent only when true.
     pub fn install_update(
         &self,
         version: &str,
+        stop_agents: bool,
         done: impl FnOnce(RpcResult<UpdateStatus>) + Send + 'static,
     ) {
         self.update(|s| s.update_ui.pressed_install = true);
         let this = self.clone();
         self.update_call(
             method::UPDATES_INSTALL,
-            json!({ "version": version }),
+            if stop_agents {
+                json!({ "version": version, "stop_agents": true })
+            } else {
+                json!({ "version": version })
+            },
             move |result| {
                 if let Err(e) = &result {
                     this.update(|s| s.update_ui.pressed_install = false);
@@ -841,6 +960,28 @@ impl Controller {
         );
     }
 
+    /// Which repository a new agent needs. The caller treats -32601 (an older Core) and any other
+    /// failure as "no suggestion", never as an error to show.
+    pub fn suggest_workspace(
+        &self,
+        source_item_id: Option<String>,
+        text: Option<String>,
+        agent: Option<AgentKind>,
+        done: impl FnOnce(RpcResult<WorkspaceSuggestion>) + Send + 'static,
+    ) {
+        let mut params = json!({});
+        if let Some(id) = source_item_id {
+            params["source_item_id"] = json!(id);
+        }
+        if let Some(text) = text {
+            params["text"] = json!(text);
+        }
+        if let Some(agent) = agent {
+            params["agent"] = json!(agent);
+        }
+        self.request(method::WORKSPACE_SUGGEST, params, done);
+    }
+
     /// Starts a stopped agent again. `RetryChoice` answers the repository-hooks question when asked.
     pub fn retry_agent(
         &self,
@@ -865,12 +1006,29 @@ impl Controller {
         note: Option<String>,
         done: impl FnOnce(RpcResult<Approval>) + Send + 'static,
     ) {
-        let params = json!({
+        self.decide_approval_opening(approval_id, decision, answered_from, note, false, done);
+    }
+
+    /// `open_folder` opens the approval's folder for the rest of the session. It is only sent when
+    /// true, so a Core that predates it, and every other decision, see exactly what they always saw.
+    pub fn decide_approval_opening(
+        &self,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        answered_from: AnsweredFrom,
+        note: Option<String>,
+        open_folder: bool,
+        done: impl FnOnce(RpcResult<Approval>) + Send + 'static,
+    ) {
+        let mut params = json!({
             "id": approval_id,
             "decision": decision,
             "answered_from": answered_from,
             "note": note,
         });
+        if open_folder {
+            params["open_folder"] = json!(true);
+        }
         // "Always" changes the policy, so it needs the admin token (design 8.3).
         if decision == ApprovalDecision::Always {
             self.request_admin(method::APPROVALS_DECIDE, params, done);

@@ -11,6 +11,8 @@ pub mod machine;
 pub mod markdown;
 pub mod secret;
 pub mod state;
+pub mod suggest;
+pub mod terminalhost;
 /// Fake Core and sample data. Only for tests and screenshots; the shipped binary builds without it.
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

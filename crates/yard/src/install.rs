@@ -16,8 +16,6 @@ ExecStart=%h/.local/bin/switchyard-runner serve
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Restart=on-failure
 RestartSec=5
-# tmux servers started by the runner must outlive a runner restart.
-KillMode=process
 
 [Install]
 WantedBy=default.target
@@ -149,11 +147,11 @@ pub fn install_runner(
     ssh(
         env,
         target,
-        "command -v tmux >/dev/null && command -v git >/dev/null",
+        "command -v git >/dev/null",
         None,
-        "checking for tmux and git",
+        "checking for git",
     )
-    .map_err(|_| "tmux and git must be installed on the remote host".to_string())?;
+    .map_err(|_| "git must be installed on the remote host".to_string())?;
 
     say("copying the runner");
     ssh(

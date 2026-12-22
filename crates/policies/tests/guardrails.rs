@@ -82,7 +82,6 @@ fn hook(f: &Fixture, tool: &str, input: Value) -> HookCheck {
         tool_name: tool.into(),
         tool_input: input,
         cwd: Some(f.ws.to_string_lossy().into()),
-        permission_request: false,
     }
 }
 
@@ -1850,7 +1849,6 @@ fn hook_output_adapters_fail_closed() {
         approval_id: None,
         also: vec![],
         no_dialog: false,
-        in_opened_folder: false,
     };
     let claude_allow = claude_hook_output(&v(M::Allow, "ok"));
     assert_eq!(claude_allow.exit_code, 0);
@@ -1931,7 +1929,7 @@ fn codex_config_confines_the_agent() {
     assert!(toml.contains("[[hooks.PreToolUse]]"));
     assert!(toml.contains("matcher = \".*\""));
     assert!(
-        toml.contains("command = \"/usr/local/bin/yard hook check --agent codex --session s1\"")
+        toml.contains("command = \"/usr/local/bin/yard hook check --agent codex --session s1 --wait-seconds 3540\"")
     );
     assert!(launch.args.windows(2).any(|w| w == ["-p", "switchyard-s1"]));
     // Codex exits with "cannot be used multiple times" when the launcher adds its own.
@@ -3166,6 +3164,7 @@ fn claude_settings_pin_every_scalar_a_repository_could_flip() {
         assert_eq!(s[key]["command"], "true", "{key}");
     }
     assert_eq!(s["otelHeadersHelper"], "true");
+    assert_eq!(s["subagentStatusLine"]["command"], "true");
     // live: a repository skill's inline !`cmd` ran as the skill loaded, with no hook call
     assert_eq!(s["disableSkillShellExecution"], true);
     assert_eq!(s["defaultShell"], "bash");

@@ -28,6 +28,16 @@ pub struct HookOutput {
 /// Longer than `yard hook check`'s own 5 s deadline, short enough to notice a hang.
 const PRE_TOOL_TIMEOUT_SECONDS: u64 = 30;
 
+/// The most that Codex gives its `SessionEnd` and `Interrupt` hooks; it warns about more.
+const CODEX_END_HOOK_TIMEOUT_SECONDS: u64 = 3;
+
+/// How long a hook that waits for the owner may run (a directly run agent: the held Claude
+/// `PermissionRequest` hook and the held Codex `PreToolUse` check).
+const HELD_HOOK_TIMEOUT_SECONDS: u64 = 3600;
+/// `yard` answers this long before the CLI would cut the hook off: a Codex hook that is cut off
+/// lets the call go on, so the hook must always get to say "deny" (or, for Claude, nothing) itself.
+const HELD_HOOK_WAIT_SECONDS: u64 = 3540;
+
 /// Paths under the home directory an agent must never read (design 9, credentials on disk).
 pub(crate) const HOME_SECRET_PATHS: &[(&str, bool)] = &[
     (".aws", false),
@@ -106,6 +116,9 @@ pub struct SandboxPaths {
     /// `protected_link_targets`). The lexical `~/.claude` and `~/.codex` are denied by name, but
     /// a sandbox sees the real path, so the targets of owner-made links are denied too.
     pub protected_links: Vec<PathBuf>,
+    /// Where a Runner on the agent's computer keeps its sockets. Whoever reaches them can take
+    /// another agent's launch, with its secrets.
+    pub runner_dirs: Vec<PathBuf>,
     /// Folders the owner opened for this session: nothing in them is held back, except in the
     /// session's own workspace and in `own_places`. Not `extra_dirs`: those are folders to protect.
     pub opened_folders: Vec<OpenedFolder>,
@@ -141,6 +154,24 @@ impl OpenedFolder {
         let outside_git = crate::gitplaces::outside_places(&path, recorded);
         Self { path, outside_git }
     }
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Where a Runner on this computer would keep its sockets (it may be a host of another one).
+pub fn runner_dirs() -> Vec<PathBuf> {
+    [
+        env_path("SWITCHYARD_RUNNER_DIR"),
+        env_path("XDG_RUNTIME_DIR").map(|d| d.join("switchyard-runner")),
+        env_path("HOME").map(|d| d.join(".local/state/switchyard-runner")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 impl SandboxPaths {
@@ -219,11 +250,6 @@ impl SandboxPaths {
     }
 
     pub fn new(data_dir: PathBuf, main_socket: PathBuf, agent_socket: PathBuf) -> Self {
-        let env_path = |name: &str| {
-            std::env::var_os(name)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        };
         let mut tmux_dirs: Vec<PathBuf> = Vec::new();
         if let Some(uid) = current_uid() {
             let dir = format!("tmux-{uid}");
@@ -255,10 +281,15 @@ impl SandboxPaths {
             tmux_dirs,
             extra_dirs: Vec::new(),
             protected_links: Vec::new(),
+            runner_dirs: runner_dirs(),
             opened_folders: Vec::new(),
             own_places: Vec::new(),
             home: crate::paths::home_dir(),
         }
+    }
+    pub fn with_runner_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.runner_dirs = dirs;
+        self
     }
     pub fn with_opened_folders(mut self, folders: Vec<OpenedFolder>) -> Self {
         self.opened_folders = folders;
@@ -393,7 +424,12 @@ fn session_secrets(paths: &SandboxPaths) -> Vec<String> {
     if let Some(sock) = &paths.ssh_auth_sock {
         out.push(text(sock));
     }
-    // another agent's tmux server would let a script answer its own approval prompt
+    for dir in &paths.runner_dirs {
+        for name in ["run.sock", "control.sock"] {
+            out.push(text(&dir.join(name)));
+        }
+    }
+    // the owner's tmux server would let a script answer its own approval prompt
     for dir in &paths.tmux_dirs {
         out.push(text(dir));
     }
@@ -548,6 +584,19 @@ fn hook_entry(yard: &str, session: &str, verb: &str, fail_closed: bool) -> Value
         hook["statusMessage"] = json!("Checking Switchyard policy");
     }
     hook
+}
+
+/// The `PermissionRequest` hook: it waits for the owner's answer in the app. It is not fail
+/// closed (Claude shows its own dialog when it says nothing), and `yard` itself denies when Core
+/// is gone.
+fn permission_hook_entry(yard: &str, session: &str) -> Value {
+    json!({
+        "type": "command",
+        "command": yard,
+        "args": ["hook", "permission", "--agent", "claude", "--session", session,
+                 "--wait-seconds", HELD_HOOK_WAIT_SECONDS.to_string()],
+        "timeout": HELD_HOOK_TIMEOUT_SECONDS,
+    })
 }
 
 /// Real targets of the owner's links in `~/.claude` and `~/.codex`, except one that holds the
@@ -734,27 +783,42 @@ pub fn claude_settings(
         // each of these runs a command from any settings file, outside the sandbox
         "statusLine": { "type": "command", "command": "true" },
         "fileSuggestion": { "type": "command", "command": "true" },
+        "subagentStatusLine": { "type": "command", "command": "true" },
         "otelHeadersHelper": "true",
         // a skill's inline !`command` ran as the skill loaded, without a PreToolUse call (live)
         "disableSkillShellExecution": true,
         "defaultShell": "bash",
     });
+    // That lock has no exception for one folder that lets all of it be written: listed as a working
+    // directory, its `.claude` and `.mcp.json` stay closed to the shell and its settings files to
+    // every tool (seen with 2.1.355). So a session with an opened folder goes without it: outside,
+    // the file tools meet the PreToolUse hook alone, which fails closed. Claude still asks before it
+    // writes what it calls protected (`.git`, `.vscode`, ...), whatever that hook says; Core answers
+    // the PermissionRequest hook at once for the opened folders.
     if paths.opened_folders.is_empty() {
         settings["permissions"]["blockWritesOutsideWorkingDirectories"] = json!(true);
-    } else {
-        // That lock has no exception for one folder that lets all of it be written: listed as a
-        // working directory, its `.claude` and `.mcp.json` stay closed to the shell and its
-        // settings files to every tool (seen with 2.1.355). So a session with an opened folder goes
-        // without it: outside, the file tools meet the PreToolUse hook alone, which fails closed.
-        // Claude still asks before it writes what it calls protected (`.git`, `.vscode`, ...),
-        // whatever that hook says; this one answers for the opened folders.
-        settings["hooks"]["PermissionRequest"] = json!([{
-            "matcher": "*", "hooks": [hook_entry(yard_path, session_id, "permission", false)]
-        }]);
     }
     if sandbox {
         settings["sandbox"] = claude_sandbox(workspace_root, profile, paths);
     }
+    let report = |matcher: bool| {
+        let mut entry = json!({ "hooks": [hook_entry(yard_path, session_id, "event", false)] });
+        if matcher {
+            entry["matcher"] = json!("*");
+        }
+        json!([entry])
+    };
+    let hooks = settings["hooks"]
+        .as_object_mut()
+        .expect("hooks is an object");
+    for name in ["SessionStart", "SessionEnd", "Interrupt", "StopFailure"] {
+        hooks.insert(name.to_string(), report(false));
+    }
+    hooks.insert("PostToolUseFailure".to_string(), report(true));
+    hooks.insert(
+        "PermissionRequest".to_string(),
+        json!([{ "matcher": "*", "hooks": [permission_hook_entry(yard_path, session_id)] }]),
+    );
     settings
 }
 
@@ -996,20 +1060,36 @@ fn codex_config_mode(
     for d in network_domains(profile) {
         toml.push_str(&format!("{} = \"allow\"\n", toml_string(&d)));
     }
-    for (event, verb, matcher) in [
+    let events: [(&str, &str, Option<&str>); 8] = [
         ("PreToolUse", "check", Some(".*")),
         ("PostToolUse", "event", Some(".*")),
         ("UserPromptSubmit", "event", None),
         ("Stop", "event", None),
-    ] {
+        ("SessionStart", "event", None),
+        ("SessionEnd", "event", None),
+        ("Interrupt", "event", None),
+        ("PermissionRequest", "permission", Some(".*")),
+    ];
+    for (event, verb, matcher) in events {
+        // Codex waits for the owner inside its policy check and its permission hook
+        let held = verb == "check" || verb == "permission";
         toml.push_str(&format!("\n[[hooks.{event}]]\n"));
         if let Some(m) = matcher {
             toml.push_str(&format!("matcher = {}\n", toml_string(m)));
         }
         toml.push_str(&format!("\n[[hooks.{event}.hooks]]\ntype = \"command\"\n"));
+        let mut line = command(verb);
+        let timeout = if held {
+            line.push_str(&format!(" --wait-seconds {HELD_HOOK_WAIT_SECONDS}"));
+            HELD_HOOK_TIMEOUT_SECONDS
+        } else if matches!(event, "SessionEnd" | "Interrupt") {
+            CODEX_END_HOOK_TIMEOUT_SECONDS
+        } else {
+            PRE_TOOL_TIMEOUT_SECONDS
+        };
         toml.push_str(&format!(
-            "command = {}\ntimeout = {PRE_TOOL_TIMEOUT_SECONDS}\n",
-            toml_string(&command(verb))
+            "command = {}\ntimeout = {timeout}\n",
+            toml_string(&line)
         ));
         if event == "PreToolUse" {
             toml.push_str("statusMessage = \"Checking Switchyard policy\"\n");

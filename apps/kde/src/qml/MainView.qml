@@ -122,6 +122,8 @@ Item {
     }
     LinkTicketDialog { id: linkDialog; agent: app.selectedAgent }
     UnsavedGuard { id: unsaved }
+    QuitDialog { id: quitDialog }
+    Connections { target: app; function onQuitAsked(names, reason) { quitDialog.ask(names, reason) } }
 
     // Opening an agent from a notification or the tray lands on its tab.
     Connections {

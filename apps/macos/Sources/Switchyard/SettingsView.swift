@@ -96,6 +96,9 @@ private struct GeneralPane: View {
             Section("Workspaces") {
                 folderField("Scratch folders", $draft.scratchRoot)
                 folderField("Graduate root", $draft.graduateRoot)
+                Toggle("Suggest the repository for a new agent", isOn: $draft.suggestWorkspace)
+                Text("Sends the ticket's text and the names, origins and short descriptions of your repositories to Claude Code or Codex")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         } right: {
             UpdateSettingsSection(draft: $draft)
@@ -605,7 +608,7 @@ struct HostsView: View {
                             Text(host.sshTarget.isEmpty ? "This Mac" : host.sshTarget).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text(host.status.rawValue.capitalized).foregroundStyle(.secondary)
+                        Text(host.status.label).foregroundStyle(.secondary).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 260, alignment: .trailing)
                         if let v = host.daemonVersion { Badge(text: "v\(v)") }
                         if host.name != localHostName { Button("Remove", role: .destructive) { removing = host } }
                     }
@@ -623,7 +626,7 @@ struct HostsView: View {
         }
     }
 
-    private func color(_ s: HostStatus) -> Color { s == .connected ? .green : s == .connecting ? .yellow : .red }
+    private func color(_ s: HostStatus) -> Color { s == .connected ? .green : s == .connecting || s == .needsUpdate ? .yellow : .red }
 }
 
 private struct AddHostSheet: View {

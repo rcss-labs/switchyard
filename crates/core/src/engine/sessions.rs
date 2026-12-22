@@ -11,7 +11,6 @@ use switchyard_proto::{
     NoteKind, NoticeKind, RuleMode, SessionState, SourceItem, WaitingReason, WorkspaceKind,
     WorkspaceRequest, LOCAL_HOST,
 };
-use switchyard_runner::ops::TmuxNew;
 use switchyard_workspace::launch::{self, LaunchSpec};
 use switchyard_workspace::{expand_tilde, git};
 
@@ -22,9 +21,10 @@ read-only tools, then reply with your complete plan as your final message and st
 struct Created {
     worktree: Option<(String, String, String)>,
     scratch: Option<(String, String)>,
-    tmux: bool,
+    launched: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct LaunchOptions {
     /// Resume this conversation instead of starting a new one.
     pub resume: Option<String>,
@@ -120,7 +120,7 @@ impl Engine {
             branch: None,
             base_branch: None,
             graduated_to: None,
-            tmux_target: format!("sy-{id}"),
+            tmux_target: String::new(),
             policy,
             overrides: req.overrides.clone(),
             state: SessionState::Preparing,
@@ -137,6 +137,10 @@ impl Engine {
             outside_policy: Vec::new(),
             unreviewable_files: Vec::new(),
             uses_lfs: false,
+            terminal: Default::default(),
+            interruption: None,
+            last_message: None,
+            last_event_at: None,
             folders_in_agent: Vec::new(),
             other_agents,
             extra_folder_git: extra_folders
@@ -343,7 +347,7 @@ impl Engine {
                 }
             }
         }
-        created.tmux = true;
+        created.launched = true;
         let session = self
             .update_session(id, |s| {
                 s.plan_first = plan_first;
@@ -398,7 +402,8 @@ impl Engine {
         (!parts.is_empty()).then(|| parts.join("\n\n"))
     }
 
-    /// Writes the per-session files on the session's host and starts the agent in tmux.
+    /// Writes the per-session files on the session's host and offers
+    /// its launch to the session's terminal (runs.rs).
     pub(crate) async fn launch_agent(
         &self,
         session: &Session,
@@ -465,7 +470,9 @@ impl Engine {
                     session.clone(),
                     sandbox_paths.platform,
                 );
+                let engine = self.arc();
                 let git = tokio::task::spawn_blocking(move || {
+                    let _settling = engine.git_layout.lock().unwrap();
                     gitrec::session_git(&data_dir, &snapshot, platform)
                 })
                 .await
@@ -479,7 +486,11 @@ impl Engine {
                      there can change which settings git uses in the session's folder."
                         .into(),
                 );
-                sandbox_paths
+                // `<Runner's directory>/agents/<session>.sock`
+                match Path::new(&socket).parent().and_then(Path::parent) {
+                    Some(dir) => sandbox_paths.with_runner_dirs(vec![dir.to_path_buf()]),
+                    None => sandbox_paths,
+                }
             }
         };
         let isolate = self
@@ -641,10 +652,21 @@ impl Engine {
                     &sandbox_paths,
                     read_only,
                 );
+                // A remote host's own file is not read: its agents start with Codex's defaults.
+                let config_toml = if session.host == LOCAL_HOST {
+                    let own = Path::new(&home).join(".codex/config.toml");
+                    super::codexlook::with_owners_look(
+                        &files.config_toml,
+                        &own,
+                        spec.model.is_some(),
+                    )
+                } else {
+                    files.config_toml
+                };
                 let codex_home = private.clone();
                 ws.write_file(
                     &format!("{codex_home}/{}.config.toml", files.profile_name),
-                    &files.config_toml,
+                    &config_toml,
                     0o600,
                 )
                 .await
@@ -667,41 +689,12 @@ impl Engine {
             spec.env.insert("CODEX_HOME".into(), h);
         }
         let launch = launch::build(&spec).map_err(|e| e.to_string())?;
-        ws.tmux_new(TmuxNew {
-            name: session.tmux_target.clone(),
-            cwd: session.path.clone(),
-            env: launch.env,
-            argv: launch.argv,
-        })
-        .await
-        .map_err(|e| e.0)?;
-        if session.agent == AgentKind::Claude {
-            self.answer_trust_dialog(session, ws.clone());
-        }
-        Ok(())
-    }
-
-    /// Claude asks "Do you trust this folder?" in every folder it has not met, with No
-    /// preselected, so a new agent would wait for ever while Core says it is running. A session
-    /// only gets here after the owner chose the folder and, for a repository with hooks, accepted
-    /// them (`needs_project_consent` stops it earlier). The dialog is answered only when it is
-    /// exactly the trust dialog and names exactly this session's folder. `~/.claude.json` is
-    /// never edited.
-    fn answer_trust_dialog(&self, session: &Session, ws: Workspace) {
-        let (target, path) = (session.tmux_target.clone(), session.path.clone());
-        tokio::spawn(async move {
-            for _ in 0..200 {
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                match ws.tmux_trust_folder(&target, &path).await {
-                    Ok(true) | Err(_) => return,
-                    Ok(false) => {}
-                }
-            }
-        });
+        // Claude's trust dialog is the owner's to answer, in the terminal.
+        self.offer_launch(session, launch, options).await
     }
 
     /// Environment for the agent: where Core is, plus credential helpers. Nothing from Core's own
-    /// environment is inherited (tmux starts from a scrubbed base), so AWS_* variables and personal
+    /// environment is inherited, so AWS_* variables and personal
     /// tokens are absent unless a binding explicitly makes one visible.
     async fn session_env(
         &self,
@@ -820,8 +813,8 @@ impl Engine {
         let Ok(ws) = self.workspace(&session.host) else {
             return;
         };
-        if created.tmux {
-            let _ = ws.tmux_kill(&session.tmux_target).await;
+        if created.launched {
+            let _ = self.stop_agent(&session).await;
         }
         if let Some((repo, root, path)) = &created.worktree {
             let _ = ws.remove_worktree(repo, root, path, true).await;
@@ -893,14 +886,7 @@ impl Engine {
                 .and_then(|v| v.as_str())
                 .map(str::to_string),
         };
-        if let Some(text) = from_payload {
-            return Some(text);
-        }
-        let ws = self.workspace(&session.host).ok()?;
-        let screen = ws.tmux_capture(&session.tmux_target, 200).await.ok()?;
-        let tail: Vec<&str> = screen.lines().rev().take(80).collect();
-        let text = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
-        (!text.trim().is_empty()).then(|| format!("(captured from the terminal)\n\n{text}"))
+        from_payload
     }
 
     /// Called when a planning agent stops: stores the plan and asks the user.
@@ -971,58 +957,30 @@ impl Engine {
         {
             return Err(conflict("the session has no plan waiting for approval"));
         }
-        let ws = self.workspace(&session.host)?;
-        if session.agent == AgentKind::Codex {
-            // Codex was started with a read-only profile for planning: open the gate by writing
-            // the normal profile and restarting it with its conversation.
-            let opened = self.update_session(id, |s| {
-                s.plan_approved = true;
-                s.state = SessionState::Running;
-                s.waiting_reason = None;
-                true
-            })?;
-            if !self.restart_with_resume(id).await {
-                let _ = self.update_session(id, |s| {
-                    s.plan_approved = false;
-                    s.state = SessionState::WaitingOnMe;
-                    s.waiting_reason = Some(WaitingReason::PlanReady);
-                    true
-                });
-                return Err(conflict(
-                    "Codex could not be restarted with write access; the plan is still waiting",
-                ));
-            }
-            let session = self.session(id).unwrap_or(opened);
-            self.type_into_agent(&ws, &session, "The plan is approved. Implement it now.")
-                .await?;
-            let updated = self.update_session(id, |s| {
-                s.state = SessionState::Running;
-                s.waiting_reason = None;
-                true
-            })?;
-            return to_value(&updated);
-        }
-        // Open the gate first: the agent's first call after the approval line must be allowed.
-        let _ = self.update_session(id, |s| {
+        const APPROVED: &str = "The plan is approved. Implement it now.";
+        // The gate opens before the agent can make its first call. Codex also gets its
+        // normal profile through the restart.
+        self.update_session(id, |s| {
             s.plan_approved = true;
-            true
-        });
-        if let Err(e) = self
-            .type_into_agent(&ws, &session, "The plan is approved. Implement it now.")
-            .await
-        {
-            let _ = self.update_session(id, |s| {
-                s.plan_approved = false;
-                true
-            });
-            return Err(e);
-        }
-        let updated = self.update_session(id, |s| {
             s.state = SessionState::Running;
             s.waiting_reason = None;
             true
         })?;
-        to_value(&updated)
+        if self.restart_run(id, Some(APPROVED.into())).await {
+            return to_value(&self.session(id)?);
+        }
+        let _ = self.update_session(id, |s| {
+            s.plan_approved = false;
+            // A session that failed meanwhile stays failed, with its reason.
+            if s.state != SessionState::Failed {
+                s.state = SessionState::WaitingOnMe;
+                s.waiting_reason = Some(WaitingReason::PlanReady);
+            }
+            true
+        });
+        Err(conflict(
+            "the agent could not be restarted; the plan is not approved yet",
+        ))
     }
 
     pub(crate) async fn sessions_request_plan_changes(&self, id: &str, note: &str) -> ApiResult {
@@ -1032,59 +990,27 @@ impl Engine {
         {
             return Err(conflict("the session has no plan waiting for review"));
         }
-        let ws = self.workspace(&session.host)?;
         let text = format!("Revise the plan: {note} Reply with the full revised plan, then stop and wait for approval.");
-        self.type_into_agent(&ws, &session, &text).await?;
-        let updated = self.update_session(id, |s| {
+        // Planning before the restart: the gate must not depend on what happens meanwhile.
+        self.update_session(id, |s| {
+            s.plan_first = true;
             s.state = SessionState::Planning;
             s.waiting_reason = None;
             true
         })?;
-        to_value(&updated)
-    }
-
-    /// Types one line into the agent. Newlines would submit early, so they become spaces.
-    pub(crate) async fn type_into_agent(
-        &self,
-        ws: &Workspace,
-        session: &Session,
-        text: &str,
-    ) -> Result<(), RpcError> {
-        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let target = &session.tmux_target;
-        let screen = |ws: &Workspace| {
-            let ws = ws.clone();
-            let target = target.clone();
-            async move { ws.tmux_capture(&target, 0).await.map_err(|e| internal(e.0)) }
-        };
-        // A trust dialog takes any key as an answer (a typed line once made Codex quit).
-        if switchyard_workspace::state::trust_dialog_on_screen(&screen(ws).await?) {
-            return Err(conflict(
-                "the agent is showing its trust dialog; nothing was typed",
-            ));
+        if self.restart_run(id, Some(text)).await {
+            return to_value(&self.session(id)?);
         }
-        ws.tmux_send_text(target, &line)
-            .await
-            .map_err(|e| internal(e.0))?;
-        // Text that arrives together with Enter can be taken for a paste, and the Enter then only
-        // adds a line. Wait, press Enter, and press it again while the text is still in the box.
-        for attempt in 0..4 {
-            tokio::time::sleep(std::time::Duration::from_millis(if attempt == 0 {
-                600
-            } else {
-                800
-            }))
-            .await;
-            if attempt > 0
-                && !switchyard_workspace::state::input_box_holds(&screen(ws).await?, &line)
-            {
-                return Ok(());
+        let _ = self.update_session(id, |s| {
+            if s.state == SessionState::Planning {
+                s.state = SessionState::WaitingOnMe;
+                s.waiting_reason = Some(WaitingReason::PlanReady);
             }
-            ws.tmux_send_key(target, "enter")
-                .await
-                .map_err(|e| internal(e.0))?;
-        }
-        Ok(())
+            true
+        });
+        Err(conflict(
+            "the agent could not be restarted; the plan still waits for you",
+        ))
     }
 
     pub(crate) async fn sessions_plan(&self, id: &str) -> ApiResult {
@@ -1120,38 +1046,8 @@ impl Engine {
         if matches!(session.state, SessionState::Preparing) {
             return Err(conflict("the session is still preparing"));
         }
-        if session.host == LOCAL_HOST {
-            let tmux = self
-                .cfg
-                .tmux_binary
-                .clone()
-                .ok_or_else(|| internal("tmux was not found beside Core or on PATH"))?;
-            let argv = self
-                .local_tmux(&tmux)?
-                .attach_argv(&session.tmux_target)
-                .map_err(internal)?;
-            return Ok(json!({"argv": argv}));
-        }
-        let target = self
-            .links()
-            .and_then(|l| l.hosts().into_iter().find(|h| h.name == session.host))
-            .map(|h| h.ssh_target)
-            .ok_or_else(|| not_found("host"))?;
-        let argv = vec![
-            self.cfg.ssh_binary.to_string_lossy().into_owned(),
-            "-t".into(),
-            "-o".into(),
-            "StrictHostKeyChecking=yes".into(),
-            "--".into(),
-            target,
-            "tmux".into(),
-            "-L".into(),
-            self.cfg.tmux_server.clone(),
-            "attach-session".into(),
-            "-t".into(),
-            format!("={}", session.tmux_target),
-        ];
-        Ok(json!({"argv": argv}))
+        // `yard run` reaches a remote host by itself.
+        Ok(json!({"argv": [self.cfg.yard_binary, "run", session.id]}))
     }
 
     pub(crate) async fn sessions_diff(&self, id: &str) -> ApiResult {
@@ -1224,6 +1120,12 @@ impl Engine {
         let session = self.session(id)?;
         if session.state != SessionState::Failed {
             return Err(conflict("only a failed session can be retried"));
+        }
+        if self.old_agent_works(&session) {
+            return Err(conflict(
+                "the agent still runs in the terminal that the earlier version of Switchyard \
+                 gave it; end it there first",
+            ));
         }
         // The owner's answer about the repository's hooks is kept for later resumes.
         if p.trust_project_hooks.is_some() || p.isolate_project.is_some() {
@@ -1321,7 +1223,9 @@ impl Engine {
             ));
         }
         let ws = self.workspace(&session.host)?;
-        self.stop_agent(&ws, &session).await?;
+        // Nothing brings the agent back while its folder goes away.
+        let _busy = self.wait_until_free(id).await?;
+        self.stop_agent(&session).await?;
         if session.workspace_kind == WorkspaceKind::Worktree {
             // Only what Core made: the worktree (refused when it has changes) and its empty branch.
             if let (false, Some(repo)) = (session.path.is_empty(), session.repo_path.as_deref()) {
@@ -1350,6 +1254,7 @@ impl Engine {
             s.ended_at = Some(self.now());
             true
         })?;
+        self.forget_run(id);
         empty()
     }
 
@@ -1386,7 +1291,7 @@ impl Engine {
             .to_string_lossy()
             .into_owned();
         // The folder moves and git is run in it: no agent process may still be active there.
-        self.stop_agent(&ws, &session).await?;
+        self.stop_agent(&session).await?;
         let new_path = ws
             .graduate(&scratch_root, &session.path, &dest_root, &session.name)
             .await
@@ -1470,10 +1375,12 @@ impl Engine {
                 Err(e) => warnings.push(format!("export failed: {e}")),
             }
         }
+        // Nothing brings the agent back while it is finished.
+        let _busy = self.wait_until_free(id).await?;
         if steps.remove_worktree && has_branch {
-            self.stop_agent(&ws, &session).await?;
+            self.stop_agent(&session).await?;
         } else {
-            let _ = ws.tmux_kill(&session.tmux_target).await;
+            let _ = self.stop_agent(&session).await;
         }
         if steps.remove_worktree && has_branch {
             if let Some(repo) = &session.repo_path {
@@ -1497,6 +1404,7 @@ impl Engine {
             s.ended_at = Some(self.now());
             true
         })?;
+        self.forget_run(id);
         Ok(json!({"session": finished, "warnings": warnings}))
     }
 
@@ -1548,40 +1456,8 @@ impl Engine {
 
     // ---- restart recovery ----
 
-    /// Reconciles stored sessions with what is actually running. tmux sessions survive a Core
-    /// restart, so a live one is simply picked up again by the monitor.
-    /// Core stopped after a folder was added and before the agent was restarted for it: the
-    /// agent's sandbox lacks the folder. Restart it now and tell it to go on.
-    fn finish_folder_restart_later(&self, session: &Session) {
-        if session.extra_folders.is_empty() {
-            return;
-        }
-        let Some(engine) = self.me.upgrade() else {
-            return;
-        };
-        let id = session.id.clone();
-        tokio::spawn(async move {
-            let Ok(session) = engine.session(&id) else {
-                return;
-            };
-            let usable = engine.usable_folders(&session).await.folders;
-            let missing: Vec<String> = usable
-                .iter()
-                .map(|f| f.to_string_lossy().into_owned())
-                .filter(|f| !session.folders_in_agent.contains(f))
-                .collect();
-            if missing.is_empty() {
-                return;
-            }
-            engine.restart_with_resume(&id).await;
-            if let (Ok(ws), Ok(session)) = (engine.workspace(&session.host), engine.session(&id)) {
-                let text = "A folder that was opened for this session is now open for writing. \
-                            Retry the same call now.";
-                let _ = engine.type_into_agent(&ws, &session, text).await;
-            }
-        });
-    }
-
+    /// Reconciles stored sessions with what is actually running. Agents survive a Core restart, so
+    /// a live one is adopted again.
     pub(crate) async fn recover(&self) {
         let Ok(sessions) = self.store.list_sessions() else {
             return;
@@ -1607,7 +1483,7 @@ impl Engine {
                             _ => None,
                         },
                         scratch: None,
-                        tmux: true,
+                        launched: true,
                     };
                     let mut created = created;
                     if session.workspace_kind == WorkspaceKind::Scratch && !session.path.is_empty()
@@ -1630,22 +1506,8 @@ impl Engine {
                     );
                 }
                 SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe => {
-                    if session.host != LOCAL_HOST {
-                        continue; // checked by the monitor once the host link is up
-                    }
-                    let Ok(ws) = self.workspace(&session.host) else {
-                        continue;
-                    };
-                    if let Ok(None) = ws.tmux_status(&session.tmux_target).await {
-                        self.resume_or_fail(&session.id).await;
-                    } else {
-                        if let Err(e) = self.open_agent_socket(&session.id) {
-                            tracing::warn!(session = %session.id, "agent socket not recreated: {e}");
-                        }
-                        // Nothing is armed after Core restarted: a once host still open is spent.
-                        self.close_spent_hosts_later(&session);
-                        self.finish_folder_restart_later(&session);
-                    }
+                    self.recover_run(&session);
+                    self.refuse_spent_hosts(&session).await;
                 }
                 _ => {}
             }
@@ -1718,7 +1580,7 @@ pub(crate) fn plan_from_payload(
 }
 
 impl Engine {
-    /// Brings an agent back after its tmux session was lost: same workspace, policy, overrides
+    /// Brings an agent back after it was lost: same workspace, policy, overrides
     /// and conversation, with settings regenerated. The agent waits for input.
     ///
     /// It never starts over by itself. A fresh agent with the original prompt is only started
@@ -1729,7 +1591,20 @@ impl Engine {
         id: &str,
         start_over: bool,
     ) -> Result<(), ResumeFailure> {
+        // A message that was on its way to the conversation goes with it.
+        let prompt = (!start_over).then(|| self.undelivered_prompt(id)).flatten();
+        self.resume_with(id, start_over, prompt).await
+    }
+
+    /// Like [`Self::resume_session`]; a resumed conversation goes on with `prompt`.
+    pub(crate) async fn resume_with(
+        &self,
+        id: &str,
+        start_over: bool,
+        prompt: Option<String>,
+    ) -> Result<(), ResumeFailure> {
         use ResumeFailure::*;
+        let _starting = self.mark_starting(id);
         let session = self.session(id).map_err(|e| Keep(e.message))?;
         let ws = self.workspace(&session.host).map_err(|e| Keep(e.message))?;
         self.drop_once_hosts(&session).await;
@@ -1756,30 +1631,21 @@ impl Engine {
                     )))
                 }
             },
-            (Some(conv), AgentKind::Codex) => Some(conv.clone()),
+            (Some(conv), AgentKind::Codex) => {
+                // No Runner operation looks into a remote CODEX_HOME, so there it is assumed.
+                let looked_for = session.host == LOCAL_HOST;
+                (!looked_for || self.codex_conversation_exists(&session, conv).await)
+                    .then(|| conv.clone())
+            }
             (None, _) => None,
         };
-        // The hooks that run outside the policy must still be the ones the owner accepted: an
-        // agent can edit them between launches.
-        {
-            let claude = session.agent == AgentKind::Claude;
-            let isolate = claude
-                && self
-                    .load_request(id)
-                    .and_then(|r| r.isolate_project)
-                    .unwrap_or(false);
-            let scan = self.scan_project(&session, &ws).await;
-            let (gated, detail) = scan.gated(claude);
-            if !isolate && !gated.is_empty() && session.consented_hooks.as_deref() != Some(detail) {
-                return Err(Fail(self.consent_needed(id, &scan, claude)));
-            }
-        }
+        self.check_consent(&session, &ws).await.map_err(Fail)?;
         let gated = self.plan_gated(&session);
         let mut plan_first_launch = gated;
         let options = match conversation {
             Some(conv) if !start_over => LaunchOptions {
                 resume: Some(conv),
-                first_prompt: None,
+                first_prompt: prompt,
             },
             _ => {
                 let planned = session.waiting_reason == Some(WaitingReason::PlanReady);
@@ -1809,14 +1675,21 @@ impl Engine {
                 }
             }
         };
-        let _ = ws.tmux_kill(&session.tmux_target).await;
         // Their prompts died with the old terminal.
-        self.resolve_pending(id, switchyard_proto::ApprovalDecision::Deny);
+        self.close_pending_for_restart(id);
+        self.forget_asked(id);
         if options.resume.is_none() {
             // A fresh agent has no conversation behind the old one.
             let _ = self.update_session(id, |s| {
                 s.agent_started = false;
                 s.waiting_reason = None;
+                if s.state == SessionState::WaitingOnMe {
+                    s.state = if plan_first_launch {
+                        SessionState::Planning
+                    } else {
+                        SessionState::Running
+                    };
+                }
                 true
             });
         }
@@ -1851,12 +1724,83 @@ impl Engine {
         Ok(())
     }
 
-    /// Resumes a session whose tmux session vanished, unless it keeps vanishing.
+    /// The hooks that run outside the policy must still be the ones the owner accepted: an agent
+    /// can edit them between launches.
+    async fn check_consent(&self, session: &Session, ws: &Workspace) -> Result<(), String> {
+        let claude = session.agent == AgentKind::Claude;
+        let isolate = claude
+            && self
+                .load_request(&session.id)
+                .and_then(|r| r.isolate_project)
+                .unwrap_or(false);
+        let scan = self.scan_project(session, ws).await;
+        let (gated, detail) = scan.gated(claude);
+        if !isolate && !gated.is_empty() && session.consented_hooks.as_deref() != Some(detail) {
+            return Err(self.consent_needed(&session.id, &scan, claude));
+        }
+        Ok(())
+    }
+
+    /// Builds a launch again that was offered long ago and never claimed.
+    pub(crate) async fn launch_again(
+        &self,
+        session: &Session,
+        options: &LaunchOptions,
+    ) -> Result<(), ResumeFailure> {
+        let ws = self
+            .workspace(&session.host)
+            .map_err(|e| ResumeFailure::Keep(e.message))?;
+        self.check_consent(session, &ws)
+            .await
+            .map_err(ResumeFailure::Fail)?;
+        self.launch_agent(session, &ws, options)
+            .await
+            .map_err(ResumeFailure::Keep)
+    }
+
+    /// Codex writes one file per conversation in the session's private `CODEX_HOME`, with the
+    /// conversation's id at the end of its name.
+    async fn codex_conversation_exists(&self, session: &Session, conversation: &str) -> bool {
+        let root = self
+            .cfg
+            .data_dir
+            .join("sessions")
+            .join(&session.id)
+            .join(".switchyard/sessions");
+        let ending = format!("-{conversation}.jsonl");
+        tokio::task::spawn_blocking(move || {
+            let mut files = Vec::new();
+            super::usage::collect_rollouts(&root, 0, &mut files);
+            files.iter().any(|f| {
+                f.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(&ending))
+            })
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Resumes a session whose agent is gone, unless it keeps vanishing.
     pub(crate) async fn resume_or_fail(&self, id: &str) {
         if !self.resuming.lock().unwrap().insert(id.to_string()) {
             return;
         }
-        let outcome = if self.resume_allowed(id) {
+        // It may have been ended since the caller looked.
+        if !self
+            .session(id)
+            .is_ok_and(|s| super::runs::is_live(s.state))
+        {
+            self.resuming.lock().unwrap().remove(id);
+            return;
+        }
+        // Quitting the app or losing a connection often says nothing about the agent.
+        let harmless = self.session(id).is_ok_and(|s| {
+            use switchyard_proto::InterruptionCause::*;
+            s.interruption
+                .is_some_and(|i| matches!(i.cause, AppQuit | Update | Connection))
+        });
+        let outcome = if harmless || self.resume_allowed(id) {
             self.resume_session(id, false).await
         } else {
             Err(ResumeFailure::Fail(
@@ -1866,9 +1810,11 @@ impl Engine {
         self.resuming.lock().unwrap().remove(id);
         match outcome {
             Ok(()) => {
-                self.note_resume(id);
+                if !harmless {
+                    self.note_resume(id);
+                }
                 self.resume_notes.lock().unwrap().remove(id);
-                tracing::info!(session = id, "resumed an agent whose tmux session was lost");
+                tracing::info!(session = id, "resumed an agent");
             }
             Err(ResumeFailure::Fail(reason)) => self.fail_session(id, &reason),
             Err(ResumeFailure::Keep(reason)) => {
@@ -1911,31 +1857,7 @@ impl Engine {
             .push(std::time::Instant::now());
     }
 
-    /// Saves the pane's recent text so it survives tmux. Private to the owner (0600).
-    pub(crate) async fn save_scrollback(&self, session: &Session, ws: &Workspace) {
-        {
-            let mut last = self.scrollback_saved.lock().unwrap();
-            let now = std::time::Instant::now();
-            if last
-                .get(&session.id)
-                .is_some_and(|t| now.duration_since(*t) < std::time::Duration::from_secs(10))
-            {
-                return;
-            }
-            last.insert(session.id.clone(), now);
-        }
-        let Ok(text) = ws.tmux_capture(&session.tmux_target, 2000).await else {
-            return;
-        };
-        if let Ok(dir) = self.private_dir(session, ws).await {
-            let _ = ws
-                .write_file(&format!("{dir}/scrollback.txt"), &text, 0o600)
-                .await;
-        }
-    }
-
     pub(crate) async fn remove_scrollback(&self, session: &Session, ws: &Workspace) {
-        self.scrollback_saved.lock().unwrap().remove(&session.id);
         if let Ok(dir) = self.private_dir(session, ws).await {
             let _ = ws.remove_file(&format!("{dir}/scrollback.txt")).await;
         }
@@ -1957,6 +1879,19 @@ impl Engine {
             engine: self,
             id: id.to_string(),
         })
+    }
+}
+
+impl Engine {
+    /// Like `mark_busy`, but waits for whatever restarts the session right now.
+    pub(crate) async fn wait_until_free(&self, id: &str) -> Result<Busy<'_>, RpcError> {
+        for _ in 0..1200 {
+            if let Ok(busy) = self.mark_busy(id) {
+                return Ok(busy);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        Err(conflict("the session is busy; try again in a moment"))
     }
 }
 
@@ -2003,18 +1938,13 @@ impl Engine {
         if let Some(dir) = runtime {
             paths = paths.with_runtime_dir(dir);
         }
-        // Core's private tmux server: whoever reaches its socket controls every agent.
+        // The owner's own tmux: whoever reaches its socket can type into every window in it.
         // SAFETY: getuid has no preconditions.
         let uid = unsafe { libc::getuid() };
-        // Core's own server first: the directory its socket is in.
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        if let Some(dir) = self.cfg.tmux_socket.parent() {
-            dirs.push(dir.to_path_buf());
-        }
-        dirs.extend([
+        let mut dirs = vec![
             PathBuf::from(format!("/tmp/tmux-{uid}")),
             PathBuf::from(format!("/private/tmp/tmux-{uid}")),
-        ]);
+        ];
         if let Some(base) = std::env::var_os("TMUX_TMPDIR").filter(|s| !s.is_empty()) {
             dirs.push(PathBuf::from(base).join(format!("tmux-{uid}")));
         }
@@ -2023,28 +1953,12 @@ impl Engine {
 }
 
 impl Engine {
-    /// Stops the agent's tmux session and waits until it is really gone. Worktree removal, graduate
+    /// Stops the agent and waits until it is really gone. Worktree removal, graduate
     /// and discard run git and move files in the workspace; an agent still writing there could
     /// plant configuration between the checks and the commands.
-    pub(crate) async fn stop_agent(
-        &self,
-        ws: &Workspace,
-        session: &Session,
-    ) -> Result<(), RpcError> {
-        let _ = ws.tmux_kill(&session.tmux_target).await;
-        for _ in 0..30 {
-            match ws.tmux_status(&session.tmux_target).await {
-                Ok(None) => return Ok(()),
-                Err(_) => return Ok(()),
-                Ok(Some(_)) => {
-                    let _ = ws.tmux_kill(&session.tmux_target).await;
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
-            }
-        }
-        Err(conflict(
-            "the agent is still running; try again in a moment",
-        ))
+    pub(crate) async fn stop_agent(&self, session: &Session) -> Result<(), RpcError> {
+        self.stop_run(&session.id, super::runs::StopCause::Ended)
+            .await
     }
 }
 

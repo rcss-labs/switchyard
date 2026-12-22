@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use switchyard_proto::{Event, Host, HostStatus, RpcError};
-use switchyard_runner::link::{supervise, LinkHandle, LinkStatus, LinkTimings};
+use switchyard_runner::link::{process_core_id, supervise_as, LinkHandle, LinkStatus, LinkTimings};
 use switchyard_runner::ssh::{Connector, SshConnector, SshOptions, SshTargetError};
 
 struct Entry {
@@ -31,6 +31,40 @@ pub struct HostLinks {
     /// Where each host's link key lives (`<name>.key`).
     key_dir: Option<std::path::PathBuf>,
     links: Mutex<HashMap<String, Entry>>,
+    core_id: String,
+}
+
+/// The name by which hosts know this Core again after a restart: they stop the runs of a Core
+/// that does not come back. It belongs to the data folder: a Core that was started on a copy of
+/// it is another one, and gets a name of its own.
+pub fn stored_core_id(data_dir: &std::path::Path) -> String {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = data_dir.join("core-id.json");
+    let folder = crate::paths::real(data_dir).display().to_string();
+    let stored = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .filter(|v| v["folder"] == folder.as_str())
+        .and_then(|v| v["id"].as_str().map(str::to_string))
+        .filter(|id| switchyard_proto::linkkey::is_valid_key(id));
+    if let Some(id) = stored {
+        return id;
+    }
+    let id = process_core_id().to_string();
+    let write = || -> std::io::Result<()> {
+        let _ = std::fs::remove_file(&path);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        file.write_all(json!({"id": id, "folder": folder}).to_string().as_bytes())
+    };
+    if let Err(e) = write() {
+        tracing::warn!("hosts will not know this Core again after a restart: {e}");
+    }
+    id
 }
 
 fn host_status(status: &LinkStatus) -> HostStatus {
@@ -38,12 +72,15 @@ fn host_status(status: &LinkStatus) -> HostStatus {
         LinkStatus::Connecting => HostStatus::Connecting,
         LinkStatus::Connected { .. } => HostStatus::Connected,
         LinkStatus::Disconnected { .. } => HostStatus::Disconnected,
+        LinkStatus::NeedsUpdate { .. } => HostStatus::NeedsUpdate,
     }
 }
 
 fn daemon_version(status: &LinkStatus) -> Option<String> {
     match status {
-        LinkStatus::Connected { runner_version } => Some(runner_version.clone()),
+        LinkStatus::Connected { runner_version } | LinkStatus::NeedsUpdate { runner_version } => {
+            Some(runner_version.clone())
+        }
         _ => None,
     }
 }
@@ -56,7 +93,13 @@ impl HostLinks {
             ssh,
             key_dir: None,
             links: Mutex::new(HashMap::new()),
+            core_id: process_core_id().to_string(),
         }
+    }
+
+    pub fn with_core_id(mut self, core_id: String) -> Self {
+        self.core_id = core_id;
+        self
     }
 
     pub fn with_key_dir(mut self, dir: std::path::PathBuf) -> Self {
@@ -129,7 +172,13 @@ impl HostLinks {
                 status: host_status(&status),
             }));
         });
-        let handle = supervise(connector, handler, self.timings.clone(), on_status);
+        let handle = supervise_as(
+            self.core_id.clone(),
+            connector,
+            handler,
+            self.timings.clone(),
+            on_status,
+        );
         links.insert(
             name.to_string(),
             Entry {
@@ -140,7 +189,7 @@ impl HostLinks {
         Ok(())
     }
 
-    /// Stops the link. Remote tmux sessions keep running; only Core's control is dropped.
+    /// Stops the link; only Core's control is dropped.
     pub fn remove(&self, name: &str) -> bool {
         self.forget_key(name);
         self.links.lock().unwrap().remove(name).is_some()
@@ -195,6 +244,12 @@ impl HostLinks {
                 code: switchyard_proto::error_code::NOT_FOUND,
                 message: format!("unknown host {host}"),
             })?;
+            if matches!(entry.handle.status(), LinkStatus::NeedsUpdate { .. }) {
+                return Err(RpcError {
+                    code: switchyard_proto::error_code::CONFLICT,
+                    message: format!("Update Switchyard on {host}: the version there is too old"),
+                });
+            }
             entry.handle.call_future(method, params, timeout)
         };
         fut.await

@@ -45,12 +45,14 @@ impl Engine {
     /// The only places an approval never opens: whoever can write here can give approvals. A
     /// folder above them opens without them. To drop the exception, return an empty list.
     pub(crate) fn own_places(&self) -> Vec<PathBuf> {
-        vec![
+        // The data directory holds the run records; the Runner's one its `run.sock`.
+        let mut places = vec![
             self.cfg.data_dir.clone(),
             self.cfg.agent_socket_dir.clone(),
             self.cfg.socket_path.clone(),
-            self.cfg.tmux_socket.clone(),
-        ]
+        ];
+        places.extend(switchyard_policies::runner_dirs());
+        places
     }
 
     /// The names of the other running agents that have one of `folders` open, as their
@@ -204,8 +206,8 @@ impl Engine {
         .await
         .ok()
         .flatten()?;
-        // The hook that asked is waiting for this answer: a huge repository must not make it
-        // time out. Not knowing is not "clean".
+        // `yard hook check` denies after 5 s without an answer, and then no hook waits for the
+        // owner: a huge repository must not take that long. Not knowing is not "clean".
         let dirty = async {
             if !is_repo {
                 return false;
@@ -214,7 +216,7 @@ impl Engine {
             let check = tokio::task::spawn_blocking(move || {
                 switchyard_workspace::git::is_dirty(&repo).unwrap_or(true)
             });
-            tokio::time::timeout(Duration::from_secs(5), check)
+            tokio::time::timeout(Duration::from_secs(2), check)
                 .await
                 .map_or(true, |done| done.unwrap_or(true))
         };
@@ -234,10 +236,14 @@ impl Engine {
         if holds_own {
             access.push_str(" Switchyard's own data and sockets in it stay closed.");
         }
-        let name = folder
-            .file_name()
-            .map(|n| visible(&n.to_string_lossy()))
-            .unwrap_or_else(|| shown_path.clone());
+        // For the button "Allow <name> for this session": the home folder's own name is the
+        // owner's, and `/` has none.
+        let home = std::fs::canonicalize(&self.cfg.home).unwrap_or_else(|_| self.cfg.home.clone());
+        let name = match folder.file_name() {
+            None => "whole computer".into(),
+            Some(_) if folder == home => "home folder".into(),
+            Some(name) => visible(&name.to_string_lossy()),
+        };
         Some(ApprovalFolder {
             path: folder.to_string_lossy().into_owned(),
             name,

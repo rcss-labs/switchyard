@@ -7,9 +7,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use switchyard_proto::{
-    error_code, Capability, CreateSession, CredentialBinding, DecideApproval, FinishSteps,
-    HookCheck, HookEvent, InstallUpdate, PolicyProfile, RepoConfig, RpcError, RuleMode, Settings,
+    error_code, AgentKind, Capability, CreateSession, CredentialBinding, DecideApproval,
+    FinishSteps, HookCheck, HookEvent, HookPermission, InstallUpdate, PolicyProfile, RepoConfig,
+    RpcError, RuleMode, Settings,
 };
+use switchyard_proto::{AdoptRun, ClaimRun, RegisterTerminal, RunExited, RunStarted, StopAll};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct IdParams {
@@ -71,6 +73,16 @@ pub struct CredsGitParams {
     pub session_id: String,
     pub operation: String,
     pub input: String,
+}
+/// `workspace.suggest`: an inbox item, or free text, or both.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct WorkspaceSuggestParams {
+    #[serde(default)]
+    pub source_item_id: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub agent: Option<AgentKind>,
 }
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct InboxListParams {
@@ -289,6 +301,14 @@ calls! {
         ApprovalsDecide(DecideApproval) = "approvals.decide",
         HookCheck(HookCheck) = "hook.check",
         HookEvent(HookEvent) = "hook.event",
+        SessionsContinue(IdParams) = "sessions.continue",
+        RunsClaim(ClaimRun) = "runs.claim",
+        RunsStarted(RunStarted) = "runs.started",
+        RunsExited(RunExited) = "runs.exited",
+        RunsAdopt(AdoptRun) = "runs.adopt",
+        RunsStopAll(StopAll) = "runs.stop_all",
+        TerminalsRegister(RegisterTerminal) = "terminals.register",
+        HookPermission(HookPermission) = "hook.permission",
         CredsAws(CredsAwsParams) = "creds.aws",
         CredsGit(CredsGitParams) = "creds.git",
         InboxList(InboxListParams) = "inbox.list",
@@ -301,6 +321,7 @@ calls! {
         CredentialsDelete(NameParams) = "credentials.delete",
         HostsAdd(HostsAddParams) = "hosts.add",
         HostsRemove(NameParams) = "hosts.remove",
+        HostsCheck(NameParams) = "hosts.check",
         ReposSave(SaveRepoParams) = "repos.save",
         NotesList(SessionIdParams) = "notes.list",
         NotesExport(SessionIdParams) = "notes.export",
@@ -321,6 +342,7 @@ calls! {
         MarketplacesAdd(MarketplaceAddParams) = "marketplaces.add",
         MarketplacesRemove(MarketplaceRemoveParams) = "marketplaces.remove",
         UpdatesInstall(InstallUpdate) = "updates.install",
+        WorkspaceSuggest(WorkspaceSuggestParams) = "workspace.suggest",
     }
 }
 
@@ -368,11 +390,27 @@ impl Call {
         }
     }
 
+    /// Calls whose meaning depends on the connection they arrive on.
+    pub fn belongs_to_connection(&self) -> bool {
+        matches!(
+            self,
+            Call::RunsClaim(_)
+                | Call::RunsStarted(_)
+                | Call::RunsExited(_)
+                | Call::RunsAdopt(_)
+                | Call::RunsStopAll(_)
+                | Call::TerminalsRegister(_)
+        )
+    }
+
     /// The session a call acts on behalf of, for host scoping.
     pub fn session_id(&self) -> Option<&str> {
         match self {
             Call::HookCheck(h) => Some(&h.session_id),
             Call::HookEvent(h) => Some(&h.session_id),
+            Call::RunsExited(r) => Some(&r.session_id),
+            Call::RunsAdopt(a) => Some(&a.session_id),
+            Call::HookPermission(h) => Some(&h.session_id),
             Call::CredsAws(c) => Some(&c.session_id),
             Call::CredsGit(c) => Some(&c.session_id),
             _ => None,
@@ -402,6 +440,21 @@ impl Call {
             {
                 bad("id must be 1 to 256 characters")
             }
+            Call::SessionsContinue(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
+            Call::RunsClaim(c)
+                if !id_ok(&c.session_id) || c.client_id.as_deref().is_some_and(|id| !id_ok(id)) =>
+            {
+                bad("session_id and client_id must be 1 to 256 characters")
+            }
+            Call::TerminalsRegister(r) if !id_ok(&r.client_id) => {
+                bad("client_id must be 1 to 256 characters")
+            }
+            Call::RunsAdopt(a) if !id_ok(&a.session_id) || !id_ok(&a.run_id) => {
+                bad("session_id and run_id are required")
+            }
+            Call::RunsExited(r) if !id_ok(&r.session_id) || !id_ok(&r.run_id) => {
+                bad("session_id and run_id are required")
+            }
             Call::SessionsRetry(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
             Call::SessionsRemove(p) if p.ids.is_empty() || p.ids.len() > 1000 => {
                 bad("ids must hold 1 to 1000 session ids")
@@ -409,11 +462,25 @@ impl Call {
             Call::SessionsRemove(p) if p.ids.iter().any(|id| !id_ok(id)) => {
                 bad("each id must be 1 to 256 characters")
             }
+            Call::WorkspaceSuggest(p)
+                if p.source_item_id.as_deref().is_some_and(|id| !id_ok(id)) =>
+            {
+                bad("source_item_id must be 1 to 256 characters")
+            }
+            Call::WorkspaceSuggest(p)
+                if p.source_item_id.is_none()
+                    && p.text.as_deref().is_none_or(|t| t.trim().is_empty()) =>
+            {
+                bad("source_item_id or text is required")
+            }
             Call::HookCheck(h) if !id_ok(&h.session_id) || h.tool_name.is_empty() => {
                 bad("session_id and tool_name are required")
             }
             Call::HookEvent(h) if !id_ok(&h.session_id) || h.event.is_empty() => {
                 bad("session_id and event are required")
+            }
+            Call::HookPermission(h) if !id_ok(&h.session_id) || h.tool_name.is_empty() => {
+                bad("session_id and tool_name are required")
             }
             Call::CredsAws(c) if !id_ok(&c.session_id) || c.binding.is_empty() => {
                 bad("session_id and binding are required")
@@ -564,6 +631,10 @@ mod tests {
                 json!({"session_id": "s", "tool_name": "Bash", "tool_input": {}}),
             ),
             ("hook.event", json!({"session_id": "s", "event": "Stop"})),
+            (
+                "hook.permission",
+                json!({"session_id": "s", "tool_name": "Bash", "tool_input": {}}),
+            ),
             ("creds.aws", json!({"session_id": "s", "binding": "b"})),
             (
                 "creds.git",
@@ -635,6 +706,7 @@ mod tests {
             APPROVALS_DECIDE,
             HOOK_CHECK,
             HOOK_EVENT,
+            HOOK_PERMISSION,
             CREDS_AWS,
             CREDS_GIT,
             INBOX_LIST,

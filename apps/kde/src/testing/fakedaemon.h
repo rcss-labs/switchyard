@@ -1,5 +1,8 @@
 // A stateful fake Switchyard Core: implements docs/api.md on top of FakeServer with in-memory data.
 #pragma once
+#include <QPointer>
+#include <QSet>
+#include <QLocalSocket>
 
 #include <QMap>
 
@@ -27,6 +30,10 @@ public:
     sy::Settings settings;
     QMap<QString, QString> briefs, plans, diffs;
     QList<sy::RuleFile> rules;
+    /// Like Core offering a resume to a registered client: the session a client says is on screen gets `terminal_wanted`
+    /// (once) when it is running, planning or waiting on the owner. Tests turn it off to start terminals themselves.
+    bool offerOnScreen = true;
+    QSet<QString> offered;
     QStringList attachArgv{"sh", "-c", "echo fake agent; exec sleep 100000"};
     QStringList inboxRefreshErrors;
     QMap<QString, bool> connectors{{"jira", false}, {"github", false}, {"slack", false}, {"op-service-account", false}};
@@ -70,6 +77,32 @@ public:
     sy::MachineStatus machineStatus(const QString &period) const;
     sy::UsageHistory usageHistory(int days) const;
 
+    // workspace.suggest (docs/api.md "Suggested repository"). `suggestions` is keyed by a source item id; typed text
+    // gets the entry whose key it contains (case does not matter), else `noSuggestion`. A false switch answers
+    // "method not found" (an older Core); `suggestDeferred` holds the answers until the test releases them, so the
+    // "still looking" state can be seen. `suggestAsked` is what the app sent.
+    bool suggestMethod = true, suggestDeferred = false;
+    QMap<QString, QJsonObject> suggestions;
+    QJsonObject noSuggestion;
+    QList<QJsonObject> suggestAsked;
+    QJsonObject lastCreate, lastDecide; // the params of the last sessions.create and approvals.decide
+
+    // Direct terminal (docs/api.md "Direct terminal"). `capabilities` is what system.ping answers: empty is an older Core
+    // (tests clear it for that),
+    // which also answers -32601 to the methods below. `stopAllDefer` holds the answer of runs.stop_all until the test
+    // releases it. The lists are what the app sent.
+    QStringList capabilities{"direct_terminal"};
+    bool stopAllDefer = false;
+    QList<QJsonObject> registered, stopAllCalls, continueCalls;
+    // Runs, as `yard run` talks to Core: runs.claim answers `launch` (a Launch, docs/api.md) and the claiming connection is
+    // the run's connection; runs.started and runs.exited are recorded. runs.stop_all sends `stop` to every live run and
+    // answers when each has reported runs.exited.
+    QJsonObject launch;
+    QList<QJsonObject> claims, startedRuns, exitedRuns;
+    QMap<QString, QPointer<QLocalSocket>> runLinks; // session id -> its run's connection, while live
+    /// Push `terminal_wanted` for a session and mark it as waiting for a terminal.
+    void wantTerminal(const QString &sessionId);
+
     /// The params of the last `sessions.retry`, to check what the app asked for.
     QJsonObject lastRetry;
 
@@ -81,6 +114,8 @@ public:
     int updateStepMs = 20;               // time between progress steps
     int restartGapMs = 0;                // how long the socket stays closed while Core "restarts"
     QString lastInstallVersion;
+    QJsonObject lastInstallParams;
+    QString installRefusal; // when set, updates.install answers -32005 with it, whatever the params
     /// A newer release is on offer. `url` is the release page.
     void offerUpdate(const QString &version, const QString &notes = "- Faster start\n- Fixes", const QString &url = "https://github.com/rcss-labs/switchyard/releases/tag/v");
     void pushUpdate();                   // push update_changed with `update`
@@ -92,6 +127,9 @@ public:
     /// Change a session and push `session_changed`.
     void setState(const QString &id, sy::SessionState state, std::optional<sy::WaitingReason> reason = std::nullopt);
     void addApproval(const sy::Approval &approval); // pushes approval_requested, moves the agent to waiting
+    /// A sample request to write outside the workspace. `kind`: "plain" (a clean repository), "dirty", "home" (the home folder, with
+    /// the sentence about it), "agents" (other agents have it open) or "whole" (only the whole folder can be allowed).
+    static sy::Approval folderApproval(const QString &kind, const QString &id, const QString &sessionId);
     void pushSession(const sy::Session &session);
 
 private:

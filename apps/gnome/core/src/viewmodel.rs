@@ -23,6 +23,8 @@ pub fn waiting_reason_label(reason: WaitingReason) -> &'static str {
         WaitingReason::Approval => "approval needed",
         WaitingReason::Question => "has a question",
         WaitingReason::CredentialsUnavailable => "credentials unavailable",
+        WaitingReason::Terminal => "asking in the terminal",
+        WaitingReason::Interrupted => "stopped mid-work",
     }
 }
 
@@ -54,6 +56,7 @@ pub fn host_status_label(status: HostStatus) -> &'static str {
         HostStatus::Connected => "Connected",
         HostStatus::Connecting => "Connecting",
         HostStatus::Disconnected => "Disconnected",
+        HostStatus::NeedsUpdate => "Update Switchyard on this computer",
     }
 }
 
@@ -321,6 +324,8 @@ pub fn group_count(state: &AppState, group: Group) -> usize {
 }
 
 /// The single banner row of an agent, only when it needs something (design 12.1).
+// One banner is built per refresh and dropped; the approval's folder text makes that variant the large one.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Banner {
     Approval {
@@ -331,6 +336,8 @@ pub enum Banner {
         also: Vec<GatedPart>,
         /// What approving really opens, as Core words it. Shown in full beside the buttons.
         warning: Option<String>,
+        /// The folder allowing this for the session would open.
+        folder: Option<Box<ApprovalFolder>>,
     },
     PlanReady,
     /// The repository has settings that run outside the policy (hooks, MCP servers, risky settings);
@@ -346,6 +353,181 @@ pub enum Banner {
     Review {
         pr_url: String,
     },
+    /// The run ended in the middle of a turn (the app quit, the connection dropped): the agent waits
+    /// for Continue, because a command may have run halfway and the owner decides.
+    Interrupted,
+    /// The CLI asks something Core cannot see (trust dialog, login, a network prompt): answered in the
+    /// terminal. Names the program as the owner knows it.
+    AskingInTerminal {
+        agent: &'static str,
+    },
+}
+
+/// One button of an approval. `main` is the one that looks like the main action.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApprovalButton {
+    pub label: String,
+    pub decision: ApprovalDecision,
+    /// Sent as `open_folder`: only with `Session` and an approval that has a folder.
+    pub open_folder: bool,
+    pub main: bool,
+    pub tip: Option<&'static str>,
+}
+
+/// The buttons of the banner. Deny is separate: it asks for a note first.
+pub fn approval_buttons(folder: Option<&ApprovalFolder>) -> Vec<ApprovalButton> {
+    let button = |label: &str, decision, main, tip| ApprovalButton {
+        label: label.to_string(),
+        decision,
+        open_folder: false,
+        main,
+        tip,
+    };
+    match folder {
+        Some(folder) => approval_tab_buttons(Some(folder)),
+        None => vec![
+            button("Allow once", ApprovalDecision::Once, true, None),
+            button(
+                "Allow for this agent",
+                ApprovalDecision::Session,
+                false,
+                None,
+            ),
+            button(
+                "Always",
+                ApprovalDecision::Always,
+                false,
+                Some("Adds an allow rule to the policy. Asks you to confirm it is you."),
+            ),
+        ],
+    }
+}
+
+/// The buttons where there is less room (the Approvals tab): the same meaning, fewer of them.
+pub fn approval_tab_buttons(folder: Option<&ApprovalFolder>) -> Vec<ApprovalButton> {
+    match folder {
+        None => vec![ApprovalButton {
+            label: "Allow once".into(),
+            decision: ApprovalDecision::Once,
+            open_folder: false,
+            main: true,
+            tip: None,
+        }],
+        Some(folder) => {
+            let mut buttons = vec![ApprovalButton {
+                label: format!("Allow {} for this session", folder_name(folder)),
+                decision: ApprovalDecision::Session,
+                open_folder: true,
+                main: true,
+                tip: Some("Opens the folder for the rest of this session. The agent restarts with its conversation."),
+            }];
+            // The tool that asked cannot be allowed one file: only the whole folder, or Deny.
+            if !folder.only_whole_folder {
+                buttons.push(ApprovalButton {
+                    label: "Only this file".into(),
+                    decision: ApprovalDecision::Once,
+                    open_folder: false,
+                    main: false,
+                    tip: None,
+                });
+            }
+            buttons
+        }
+    }
+}
+
+/// Whether "Allow once" may be offered anywhere (notification, tray, buttons) for this approval.
+pub fn allows_once(folder: Option<&ApprovalFolder>) -> bool {
+    !folder.is_some_and(|f| f.only_whole_folder)
+}
+
+/// The folder's name from outside as one plain line; without one, the last part of its path.
+fn folder_name(folder: &ApprovalFolder) -> String {
+    let name = crate::suggest::plain_line(&folder.name);
+    if !name.is_empty() {
+        return name;
+    }
+    let last = folder
+        .path
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    let last = crate::suggest::plain_line(last);
+    if last.is_empty() {
+        "this folder".into()
+    } else {
+        last
+    }
+}
+
+/// The names of other agents as one plain line: at most three, then how many more.
+fn names_line(names: &[String]) -> String {
+    let names: Vec<String> = names
+        .iter()
+        .map(|n| crate::suggest::plain_line(n))
+        .filter(|n| !n.is_empty())
+        .collect();
+    let mut shown = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    if names.len() > 3 {
+        shown.push_str(&format!(" and {} more", names.len() - 3));
+    }
+    shown
+}
+
+/// "Other agents have it open: A, B", in an approval for a folder they already have.
+pub fn other_agents_line(names: &[String]) -> Option<String> {
+    let list = names_line(names);
+    if list.is_empty() {
+        return None;
+    }
+    let lead = if names.len() == 1 {
+        "Another agent has it open"
+    } else {
+        "Other agents have it open"
+    };
+    Some(format!("{lead}: {list}"))
+}
+
+/// The same for a new agent whose folder others already have. Nothing is blocked.
+pub fn session_other_agents_line(names: &[String]) -> Option<String> {
+    let list = names_line(names);
+    if list.is_empty() {
+        return None;
+    }
+    let lead = if names.len() == 1 {
+        "Another agent works in this folder too"
+    } else {
+        "Other agents work in this folder too"
+    };
+    Some(format!("{lead}: {list}"))
+}
+
+/// What allowing the folder opens: the path as shown (never the real one when they differ), what
+/// access means, what a special folder is, whether it has uncommitted changes, and who else has it.
+/// Empty without a folder. All of it is outside text, shown as plain lines.
+pub fn approval_folder_lines(folder: Option<&ApprovalFolder>) -> Vec<String> {
+    let Some(folder) = folder else { return vec![] };
+    let shown = if folder.shown_path.trim().is_empty() {
+        &folder.path
+    } else {
+        &folder.shown_path
+    };
+    let mut lines = vec![crate::suggest::one_line(shown)];
+    let access = crate::suggest::one_line(&folder.access);
+    if !access.is_empty() {
+        lines.push(access);
+    }
+    if let Some(about) = folder.about.as_deref().map(crate::suggest::one_line) {
+        if !about.is_empty() {
+            lines.push(about);
+        }
+    }
+    if folder.dirty {
+        lines.push("It has uncommitted changes".into());
+    }
+    lines.extend(other_agents_line(&folder.other_agents));
+    lines
 }
 
 /// One line per gated part of the same command. Allow covers the whole command, so each is listed.
@@ -365,20 +547,6 @@ pub fn known_gaps_lines(gaps: &[String]) -> Vec<String> {
         }
     }
     lines
-}
-
-/// How long to wait before attaching a terminal again after its attach command ended, or None to
-/// stop and offer a button. Approving a network call restarts the agent, so its tmux session is
-/// replaced and the old attach ends; the view follows by itself while the agent is still alive.
-pub fn reattach_delay(
-    state: SessionState,
-    quick_exits_in_a_row: u32,
-) -> Option<std::time::Duration> {
-    let alive = matches!(
-        state,
-        SessionState::Running | SessionState::WaitingOnMe | SessionState::Preparing
-    );
-    (alive && quick_exits_in_a_row <= 8).then(|| std::time::Duration::from_millis(1200))
 }
 
 /// The plan's Approve button stays reachable while a plan-first agent has no approved plan, whatever
@@ -407,6 +575,7 @@ pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
             more: pending.count(),
             also: first.also.clone(),
             warning: first.warning.clone(),
+            folder: first.folder.clone().map(Box::new),
         });
     }
     match session.waiting_reason {
@@ -415,6 +584,12 @@ pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
         }
         Some(WaitingReason::CredentialsUnavailable) => return Some(Banner::Credentials),
         Some(WaitingReason::Question) => return Some(Banner::Question),
+        Some(WaitingReason::Interrupted) => return Some(Banner::Interrupted),
+        Some(WaitingReason::Terminal) => {
+            return Some(Banner::AskingInTerminal {
+                agent: agent_kind_label(session.agent),
+            })
+        }
         _ => {}
     }
     if state.needs_consent(&session.id) {
@@ -873,14 +1048,218 @@ mod tests {
         }
     }
 
+    fn folder(name: &str, dirty: bool) -> ApprovalFolder {
+        ApprovalFolder {
+            path: format!("/home/dev/code/{name}"),
+            name: name.into(),
+            shown_path: format!("/home/dev/code/{name}"),
+            access: "The agent gets full access to this folder for this session.".into(),
+            about: None,
+            is_repo: true,
+            dirty,
+            other_agents: vec![],
+            only_whole_folder: false,
+        }
+    }
+
+    fn captions(buttons: &[ApprovalButton]) -> Vec<(&str, ApprovalDecision, bool)> {
+        buttons
+            .iter()
+            .map(|b| (b.label.as_str(), b.decision, b.open_folder))
+            .collect()
+    }
+
     #[test]
-    fn a_terminal_follows_a_restarted_agent_but_not_an_ended_one() {
-        assert!(reattach_delay(SessionState::Running, 1).is_some());
-        assert!(reattach_delay(SessionState::WaitingOnMe, 3).is_some());
-        assert!(reattach_delay(SessionState::Done, 1).is_none());
-        assert!(reattach_delay(SessionState::Failed, 1).is_none());
-        // A tmux session that never comes back stops being retried.
-        assert!(reattach_delay(SessionState::Running, 20).is_none());
+    fn an_approval_without_a_folder_keeps_its_buttons() {
+        assert_eq!(
+            captions(&approval_buttons(None)),
+            vec![
+                ("Allow once", ApprovalDecision::Once, false),
+                ("Allow for this agent", ApprovalDecision::Session, false),
+                ("Always", ApprovalDecision::Always, false),
+            ]
+        );
+        assert_eq!(
+            captions(&approval_tab_buttons(None)),
+            vec![("Allow once", ApprovalDecision::Once, false)]
+        );
+        assert!(approval_folder_lines(None).is_empty());
+    }
+
+    #[test]
+    fn an_approval_with_a_folder_offers_the_folder_first_and_only_this_file_second() {
+        let infra = folder("infra", false);
+        let expected = vec![
+            (
+                "Allow infra for this session",
+                ApprovalDecision::Session,
+                true,
+            ),
+            ("Only this file", ApprovalDecision::Once, false),
+        ];
+        assert_eq!(captions(&approval_buttons(Some(&infra))), expected);
+        assert_eq!(captions(&approval_tab_buttons(Some(&infra))), expected);
+        assert!(
+            approval_buttons(Some(&infra))[0].main,
+            "the folder is the main button"
+        );
+    }
+
+    #[test]
+    fn when_one_file_cannot_be_allowed_only_the_whole_folder_is_offered() {
+        let mut whole = folder("infra", false);
+        whole.only_whole_folder = true;
+        let expected = vec![(
+            "Allow infra for this session",
+            ApprovalDecision::Session,
+            true,
+        )];
+        assert_eq!(captions(&approval_buttons(Some(&whole))), expected);
+        assert_eq!(captions(&approval_tab_buttons(Some(&whole))), expected);
+        assert!(!allows_once(Some(&whole)));
+        assert!(allows_once(Some(&folder("infra", false))));
+        assert!(allows_once(None));
+    }
+
+    #[test]
+    fn the_folder_lines_say_the_shown_path_the_access_and_what_else_there_is_to_know() {
+        assert_eq!(
+            approval_folder_lines(Some(&folder("infra", false))),
+            vec![
+                "/home/dev/code/infra",
+                "The agent gets full access to this folder for this session."
+            ]
+        );
+        let mut busy = folder("infra", true);
+        busy.about = Some("This is your home folder.".into());
+        busy.other_agents = vec!["Fix lint".into()];
+        assert_eq!(
+            approval_folder_lines(Some(&busy)),
+            vec![
+                "/home/dev/code/infra",
+                "The agent gets full access to this folder for this session.",
+                "This is your home folder.",
+                "It has uncommitted changes",
+                "Another agent has it open: Fix lint",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_real_path_is_never_shown_when_it_differs_and_an_older_core_shows_the_path() {
+        let mut odd = folder("infra", false);
+        odd.path = "/home/dev/\u{202e}code".into();
+        odd.shown_path = r"/home/dev/\u{202e}code".into();
+        let lines = approval_folder_lines(Some(&odd));
+        assert_eq!(lines[0], r"/home/dev/\u{202e}code");
+        assert!(lines.iter().all(|l| !l.contains('\u{202e}')));
+        let mut older = folder("infra", false);
+        older.shown_path = String::new();
+        older.access = String::new();
+        assert_eq!(
+            approval_folder_lines(Some(&older)),
+            vec!["/home/dev/code/infra"]
+        );
+    }
+
+    #[test]
+    fn other_agents_are_one_plain_line_and_a_long_list_is_cut() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(other_agents_line(&[]), None);
+        assert_eq!(
+            other_agents_line(&names(&["A"])).as_deref(),
+            Some("Another agent has it open: A")
+        );
+        assert_eq!(
+            other_agents_line(&names(&["A", "B"])).as_deref(),
+            Some("Other agents have it open: A, B")
+        );
+        assert_eq!(
+            other_agents_line(&names(&["A", "B", "C", "D", "E"])).as_deref(),
+            Some("Other agents have it open: A, B, C and 2 more")
+        );
+        assert_eq!(
+            session_other_agents_line(&names(&["A", "B"])).as_deref(),
+            Some("Other agents work in this folder too: A, B")
+        );
+        assert_eq!(
+            session_other_agents_line(&names(&["A"])).as_deref(),
+            Some("Another agent works in this folder too: A")
+        );
+        assert_eq!(session_other_agents_line(&[]), None);
+    }
+
+    #[test]
+    fn a_name_from_outside_is_one_plain_line_and_an_empty_one_falls_back_to_the_folder() {
+        let mut odd = folder("infra", false);
+        odd.name = "<b>in\nfra</b>".into();
+        assert_eq!(
+            approval_buttons(Some(&odd))[0].label,
+            "Allow <b>in fra</b> for this session"
+        );
+        odd.name = "  ".into();
+        assert_eq!(
+            approval_buttons(Some(&odd))[0].label,
+            "Allow infra for this session"
+        );
+        odd.path = "/".into();
+        assert_eq!(
+            approval_buttons(Some(&odd))[0].label,
+            "Allow this folder for this session"
+        );
+    }
+
+    #[test]
+    fn the_approval_banner_carries_the_folder() {
+        let mut data = sample_data();
+        let mut approval = data
+            .approvals
+            .iter()
+            .find(|a| a.id == "appr-1")
+            .unwrap()
+            .clone();
+        approval.folder = Some(folder("infra", true));
+        let session = data
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == approval.session_id)
+            .unwrap()
+            .clone();
+        let state = AppState {
+            approvals: vec![approval.clone()],
+            ..AppState::default()
+        };
+        match banner_for(&session, &state).unwrap() {
+            Banner::Approval { folder, .. } => {
+                assert_eq!(folder.as_deref(), approval.folder.as_ref())
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn interrupted_shows_continue_and_the_terminal_reason_points_at_the_terminal() {
+        let state = AppState::default();
+        let mut s = sample_data().sessions.remove(0);
+        s.state = SessionState::WaitingOnMe;
+        s.waiting_reason = Some(WaitingReason::Interrupted);
+        // Stopped, or brought back live and waiting in its terminal: Continue is in the banner.
+        for terminal in [TerminalStatus::None, TerminalStatus::Live] {
+            s.terminal = terminal;
+            assert_eq!(banner_for(&s, &state), Some(Banner::Interrupted));
+        }
+        s.waiting_reason = Some(WaitingReason::Terminal);
+        s.agent = AgentKind::Claude;
+        assert_eq!(
+            banner_for(&s, &state),
+            Some(Banner::AskingInTerminal {
+                agent: "Claude Code"
+            })
+        );
+        assert_eq!(
+            waiting_reason_label(WaitingReason::Terminal),
+            "asking in the terminal"
+        );
     }
 
     #[test]

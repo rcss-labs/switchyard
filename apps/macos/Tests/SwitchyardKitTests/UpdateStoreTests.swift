@@ -113,6 +113,51 @@ private func makeUpdateStore(server: FakeCoreServer, appVersion: String? = "0.1.
         #expect(relaunches == 1)
     }
 
+    @Test func aRestartingAppLeavesTheAgentsToTheNewOneUnlessItStaysAfterAll() async throws {
+        let (server, store) = try started { $0.state.enableDirectTerminals() }; defer { store.stop(); server.stop() }
+        var relaunches = 0
+        store.relaunchHandler = { relaunches += 1 }
+        #expect(await waitUntil { store.hasLoaded && store.directTerminal })
+        await store.installUpdate()
+        #expect(await waitUntil(timeout: .seconds(10)) { relaunches == 1 })
+        let registered = server.state.registeredClients.count
+        store.open(agent: "s1")
+        store.restartApp()
+        try? await Task.sleep(for: .milliseconds(400))
+        #expect(server.state.registeredClients.count == registered)
+        #expect(relaunches == 1)
+        var opened: [String] = []
+        store.startTerminal = { opened.append($0) }
+        store.wakeTerminal("s1")
+        #expect(opened.isEmpty, "Start of a sleeping agent belongs to the new app, too")
+        // The new version could not be started, or the owner keeps editing.
+        store.restartDidNotHappen()
+        #expect(await waitUntil { server.state.registeredClients.count == registered + 1 })
+        #expect(store.updatePresentation.kind == .updated, "the restart is offered again")
+    }
+
+    @Test func aRestartAsksOnceBeforeItStopsWorkingAgents() async throws {
+        let (server, store) = try started { $0.state.enableDirectTerminals() }; defer { store.stop(); server.stop() }
+        var relaunches = 0
+        store.relaunchHandler = { relaunches += 1 }
+        #expect(await waitUntil { store.hasLoaded && store.directTerminal })
+        server.state.setCurrentVersion("0.2.0")
+        server.dropClients()
+        #expect(await waitUntil { store.updatePresentation.kind == .updated })
+        var working = try #require(store.session("d1")); working.state = .running
+        store.apply(.sessionChanged(working))
+        store.restartApp()
+        #expect(await waitUntil { store.pendingStop != nil })
+        #expect(relaunches == 0)
+        store.pendingStop?.resolve(.button(0))
+        #expect(await waitUntil { store.pendingStop == nil })
+        #expect(relaunches == 0)
+        store.restartApp()
+        #expect(await waitUntil { store.pendingStop != nil })
+        store.pendingStop?.resolve(.button(1))
+        #expect(await waitUntil { relaunches == 1 })
+    }
+
     @Test func aMatchingAppAndCoreShowNothingExtra() async throws {
         let (server, store) = try started(appVersion: "0.1.0"); defer { store.stop(); server.stop() }
         #expect(await waitUntil { store.hasLoaded })

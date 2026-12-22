@@ -9,8 +9,8 @@ Item {
     property var agent: ({})
     property string error: ""
 
-    function decide(id, decision, note) {
-        app.decideApproval(id, decision, note || "", function(ok, r, m) { tab.error = ok ? "" : m })
+    function decide(id, decision, note, openFolder) {
+        app.decideApproval(id, decision, note || "", function(ok, r, m) { tab.error = ok ? "" : m }, openFolder === true)
     }
 
     ColumnLayout {
@@ -45,6 +45,8 @@ Item {
                 required property bool pending
                 required property var also
                 required property string warning
+                required property var folder
+                readonly property bool hasFolder: folder !== undefined && folder !== null && folder.shownPath !== undefined
                 width: ListView.view.width - Kirigami.Units.largeSpacing * 2
                 x: Kirigami.Units.largeSpacing
                 implicitHeight: col.implicitHeight + Kirigami.Units.largeSpacing * 2
@@ -63,7 +65,7 @@ Item {
                             textFormat: Text.PlainText
                             opacity: 0.8
                             text: card.pending ? "Pending, " + app.formatTime(card.requestedAt)
-                                : (card.decision === "once" ? "Allowed once" : card.decision === "session" ? "Allowed for this agent" : card.decision === "always" ? "Always allowed" : "Denied")
+                                : (card.decision === "once" ? "Allowed once" : card.decision === "session" ? (card.hasFolder ? "Allowed for this session" : "Allowed for this agent") : card.decision === "always" ? "Always allowed" : "Denied")
                                   + " from the " + (card.answeredFrom === "terminal" ? "terminal" : "app") + ", " + app.formatTime(card.requestedAt)
                         }
                     }
@@ -92,14 +94,29 @@ Item {
                         text: card.warning
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
-                        font.bold: true
+                    }
+                    QQC2.Label {
+                        objectName: "approvalCardFolder"
+                        visible: card.pending && card.hasFolder
+                        Layout.fillWidth: true
+                        text: card.hasFolder ? card.folder.text : ""
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                     }
                     QQC2.Label { textFormat: Text.PlainText; visible: card.note !== ""; text: "Note: " + card.note; opacity: 0.8; Layout.fillWidth: true; wrapMode: Text.Wrap }
                     RowLayout {
-                        visible: card.pending
+                        visible: card.pending && !card.hasFolder
                         QQC2.Button { text: "Allow once"; onClicked: tab.decide(card.approvalId, "once") }
                         QQC2.Button { text: "Allow for this agent"; onClicked: tab.decide(card.approvalId, "session") }
                         QQC2.Button { text: "Always"; onClicked: tab.decide(card.approvalId, "always") }
+                        QQC2.Button { text: "Deny..."; onClicked: { deny.approvalId = card.approvalId; deny.open() } }
+                    }
+                    // A request to write outside the workspace: the folder for the session, only this file, deny.
+                    RowLayout {
+                        objectName: "folderButtons"
+                        visible: card.pending && card.hasFolder
+                        QQC2.Button { objectName: "cardAllowFolder"; text: card.hasFolder ? "Allow " + card.folder.buttonName + " for this session" : ""; highlighted: true; onClicked: tab.decide(card.approvalId, "session", "", true) }
+                        QQC2.Button { objectName: "cardOnlyThisFile"; visible: card.hasFolder && card.folder.allowsOnce; text: "Only this file"; onClicked: tab.decide(card.approvalId, "once") }
                         QQC2.Button { text: "Deny..."; onClicked: { deny.approvalId = card.approvalId; deny.open() } }
                     }
                 }

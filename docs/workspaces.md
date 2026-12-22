@@ -38,5 +38,5 @@ Owner's request: when an agent is created from a ticket, message or text, Switch
 - New agent and "Send to agent": the repository field fills in from `workspace.suggest`, at once for an inbox item, and for typed text when typing pauses for 1.5 s and it has at least 20 characters. "Finding the right repository…" beside the field, which stays usable; Create never waits. A choice of the owner is never overwritten.
 - Under the field: the reason, in plain text. Low confidence or none: nothing is filled in, "Not sure which repository this needs", with the candidates as a hint.
 - "Also allow changes in": the suggested other repositories, unticked, and "Add folder…". Ticked ones become `extra_folders`.
-- Approval card with `folder`: the main button "Allow <name> for this session" (`session` + `open_folder`), then "Only this file", then Deny. `dirty`: "It has uncommitted changes".
+- Approval card with `folder`: the main button "Allow <name> for this session" (`session` + `open_folder`), then "Only this file" (not when `only_whole_folder` is set: that answer is refused), then Deny. `dirty`: "It has uncommitted changes".
 - The agent's Info lists its folders. Settings has the switch, with what is sent.

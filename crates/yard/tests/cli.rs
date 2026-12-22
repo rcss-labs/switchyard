@@ -322,6 +322,29 @@ fn hook_event_never_fails_the_agent() {
     assert_eq!(req["params"]["payload"]["x"], 1);
 }
 
+/// Codex ends the hooks of these two events after 3 s. Core has the event by then, and works on it
+/// whether or not the hook still waits.
+#[test]
+fn the_report_of_an_ending_agent_is_over_before_codex_cuts_it_off() {
+    for event in ["SessionEnd", "Interrupt"] {
+        let core = fake_core(|_| {
+            std::thread::sleep(Duration::from_secs(6));
+            Reply::Result(json!({}))
+        });
+        let started = std::time::Instant::now();
+        let out = yard(
+            &core.socket,
+            &["hook", "event", "--agent", "codex", "--session", "s"],
+            &json!({"hook_event_name": event}).to_string(),
+            &[],
+        );
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(2900), "{event}: {took:?}");
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(core.requests.lock().unwrap()[0]["params"]["event"], event);
+    }
+}
+
 fn aws_reply() -> Reply {
     Reply::Result(json!({
         "Version": 1, "AccessKeyId": "AKIAEXAMPLE", "SecretAccessKey": "s3cr3t-value",
@@ -413,31 +436,6 @@ fn creds_git_relays_input_and_prints_core_output() {
         req["params"]["input"],
         "protocol=https\nhost=github.com\n\n"
     );
-}
-
-#[test]
-fn attach_execs_the_argv_from_core() {
-    let core = fake_core(|_| Reply::Result(json!({"argv": ["/bin/echo", "attached", "a b"]})));
-    let out = yard(&core.socket, &["attach", "sy-1"], "", &[]);
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "attached a b\n");
-    assert_eq!(
-        core.requests.lock().unwrap()[0]["params"],
-        json!({"id": "sy-1"})
-    );
-}
-
-#[test]
-fn attach_refuses_an_invalid_command() {
-    for reply in [
-        json!({"argv": []}),
-        json!({"argv": [""]}),
-        json!({"argv": ["x", 5]}),
-        json!({}),
-    ] {
-        let core = fake_core(move |_| Reply::Result(reply.clone()));
-        let out = yard(&core.socket, &["attach", "s"], "", &[]);
-        assert_eq!(out.status.code(), Some(1));
-    }
 }
 
 fn session_json() -> Value {
@@ -871,4 +869,310 @@ fn plugins_and_skills_list_filter_by_kind_and_mark_code_running_parts() {
     let v: Value = serde_json::from_slice(&skills.stdout).unwrap();
     assert_eq!(v.as_array().unwrap().len(), 1);
     assert_eq!(v[0]["name"], "beta");
+}
+
+// ---- hooks that wait for the owner (docs/direct-terminal.md, sections 3 and 4) ----
+
+const PERMISSION_STDIN: &str = r#"{"session_id":"c","hook_event_name":"PermissionRequest","cwd":"/work","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
+
+fn permission_decision(out: &Output) -> Value {
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = stdout_json(out);
+    assert_eq!(
+        v["hookSpecificOutput"]["hookEventName"],
+        "PermissionRequest"
+    );
+    v["hookSpecificOutput"]["decision"].clone()
+}
+
+#[test]
+fn permission_hook_returns_app_decision() {
+    for (answer, message, behavior) in [("allow", None, "allow"), ("deny", Some("not now"), "deny")]
+    {
+        let core = fake_core(move |_| {
+            let mut v = json!({"answer": answer});
+            if let Some(m) = message {
+                v["message"] = json!(m);
+            }
+            Reply::Result(v)
+        });
+        let out = yard(
+            &core.socket,
+            &[
+                "hook",
+                "permission",
+                "--agent",
+                "claude",
+                "--session",
+                "s",
+                "--wait-seconds",
+                "7",
+            ],
+            PERMISSION_STDIN,
+            &[],
+        );
+        let d = permission_decision(&out);
+        assert_eq!(d["behavior"], behavior);
+        if let Some(m) = message {
+            assert!(d["message"].as_str().unwrap().contains(m), "{d}");
+        }
+        let req = core.requests.lock().unwrap()[0].clone();
+        assert_eq!(req["method"], "hook.permission");
+        assert_eq!(req["params"]["session_id"], "s");
+        assert_eq!(req["params"]["tool_name"], "Bash");
+        assert_eq!(req["params"]["wait_seconds"], 7);
+    }
+}
+
+#[test]
+fn permission_hook_gives_up_before_timeout_without_deciding() {
+    // "undecided" is the owner's own dialog's turn: nothing is printed, and never an allow.
+    let core = fake_core(|_| Reply::Result(json!({"answer": "undecided"})));
+    let out = yard(
+        &core.socket,
+        &["hook", "permission", "--session", "s"],
+        PERMISSION_STDIN,
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        out.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    // the default wait leaves a minute of the hook's own hour
+    assert_eq!(
+        core.requests.lock().unwrap()[0]["params"]["wait_seconds"],
+        3540
+    );
+}
+
+#[test]
+fn core_unreachable_denies() {
+    let gone = PathBuf::from("/tmp/yd-no-such-socket");
+    let out = yard(
+        &gone,
+        &["hook", "permission", "--session", "s"],
+        PERMISSION_STDIN,
+        &[],
+    );
+    assert_eq!(permission_decision(&out)["behavior"], "deny");
+    // a Core that stops answering is as good as gone, and the hook ends by itself
+    let core = fake_core(|_| Reply::Silent);
+    let started = Instant::now();
+    let out = yard(
+        &core.socket,
+        &[
+            "hook",
+            "permission",
+            "--session",
+            "s",
+            "--wait-seconds",
+            "1",
+        ],
+        PERMISSION_STDIN,
+        &[],
+    );
+    assert_eq!(permission_decision(&out)["behavior"], "deny");
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    // no session and bad input are denials too, without asking Core
+    let out = yard(&core.socket, &["hook", "permission"], PERMISSION_STDIN, &[]);
+    assert_eq!(permission_decision(&out)["behavior"], "deny");
+    let out = yard(
+        &core.socket,
+        &["hook", "permission", "--session", "s"],
+        "nope",
+        &[],
+    );
+    assert_eq!(permission_decision(&out)["behavior"], "deny");
+}
+
+#[test]
+fn codex_check_waits_then_allows_or_denies_with_note() {
+    for (answer, message, silent, wants) in [
+        ("allow", None, true, ""),
+        (
+            "deny",
+            Some("use the other one"),
+            false,
+            "use the other one",
+        ),
+        ("undecided", None, false, "has not answered"),
+    ] {
+        let core = fake_core(move |req| {
+            if req["method"] == "hook.check" {
+                return Reply::Result(json!({"mode": "ask", "capability": "local_commands",
+                    "reason": "r", "approval_id": "ap1"}));
+            }
+            let mut v = json!({"answer": answer});
+            if let Some(m) = message {
+                v["message"] = json!(m);
+            }
+            Reply::Result(v)
+        });
+        let out = yard(
+            &core.socket,
+            &[
+                "hook",
+                "check",
+                "--agent",
+                "codex",
+                "--session",
+                "s",
+                "--wait-seconds",
+                "30",
+            ],
+            HOOK_STDIN,
+            &[],
+        );
+        assert_eq!(out.status.code(), Some(0), "{answer}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(stdout.trim().is_empty(), silent, "{answer}: {stdout}");
+        if !silent {
+            let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+            assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+            assert!(
+                v["hookSpecificOutput"]["permissionDecisionReason"]
+                    .as_str()
+                    .unwrap()
+                    .contains(wants),
+                "{answer}: {v}"
+            );
+        }
+        let reqs = core.requests.lock().unwrap().clone();
+        assert_eq!(reqs[1]["method"], "hook.permission");
+        assert_eq!(reqs[1]["params"]["approval_id"], "ap1");
+    }
+    // Core vanishing while the hook waits blocks the call (exit 2), it never lets it through.
+    let core = fake_core(|req| {
+        if req["method"] == "hook.check" {
+            Reply::Result(json!({"mode": "ask", "capability": "local_commands",
+                "reason": "r", "approval_id": "ap1"}))
+        } else {
+            Reply::Error(-32603, "gone")
+        }
+    });
+    let out = yard(
+        &core.socket,
+        &[
+            "hook",
+            "check",
+            "--agent",
+            "codex",
+            "--session",
+            "s",
+            "--wait-seconds",
+            "30",
+        ],
+        HOOK_STDIN,
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn codex_check_without_wait_still_denies_and_asks_to_retry() {
+    let core = fake_core(|_| {
+        Reply::Result(json!({"mode": "ask", "capability": "local_commands",
+            "reason": "r", "approval_id": "ap1"}))
+    });
+    let out = yard(
+        &core.socket,
+        &["hook", "check", "--agent", "codex", "--session", "s"],
+        HOOK_STDIN,
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("retry"));
+    assert_eq!(core.requests.lock().unwrap().len(), 1);
+}
+
+/// Codex lets a call go on when its hook is cut off, and the limit goes on while the computer
+/// sleeps: an answer that is found only after waking up is too late, also an "allow".
+#[test]
+fn an_allow_found_after_the_limit_is_a_denial() {
+    let core = fake_core(|req| {
+        if req["method"] == "hook.check" {
+            return Reply::Result(json!({"mode": "ask", "capability": "local_commands",
+                "reason": "r", "approval_id": "ap1"}));
+        }
+        // The owner answers while the hook stands still.
+        std::thread::sleep(Duration::from_secs(2));
+        Reply::Result(json!({"answer": "allow"}))
+    });
+    let run = |stop_for: Option<Duration>| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_yard"))
+            .arg("--socket")
+            .arg(&core.socket)
+            .args(["hook", "check", "--agent", "codex", "--session", "s"])
+            .args(["--wait-seconds", "3"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(HOOK_STDIN.as_bytes())
+            .unwrap();
+        if let Some(time) = stop_for {
+            std::thread::sleep(Duration::from_secs(1));
+            let pid = child.id() as i32;
+            // SAFETY: stops and continues the child this test started.
+            unsafe { libc::kill(pid, libc::SIGSTOP) };
+            std::thread::sleep(time);
+            // SAFETY: as above.
+            unsafe { libc::kill(pid, libc::SIGCONT) };
+        }
+        child.wait_with_output().unwrap()
+    };
+    let out = run(None);
+    assert_eq!(
+        (out.status.code(), out.stdout.len()),
+        (Some(0), 0),
+        "allowed"
+    );
+    let out = run(Some(Duration::from_secs(14)));
+    let denied =
+        out.status.code() == Some(2) || String::from_utf8_lossy(&out.stdout).contains("\"deny\"");
+    assert!(denied, "{out:?}");
+}
+
+/// A message sent while a host that was open for one call is still open: Core starts the agent
+/// again with it, so the CLI must not take it now.
+#[test]
+fn a_prompt_that_core_holds_is_blocked() {
+    let core = fake_core(|_| Reply::Result(json!({"block": "x.example is closed now"})));
+    let stdin = r#"{"hook_event_name":"UserPromptSubmit","prompt":"next"}"#;
+    let out = yard(
+        &core.socket,
+        &["hook", "event", "--session", "s"],
+        stdin,
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let v = stdout_json(&out);
+    assert_eq!(v["decision"], "block");
+    assert_eq!(v["reason"], "x.example is closed now");
+    // Anything else says nothing.
+    let core = fake_core(|_| Reply::Result(json!({})));
+    let out = yard(
+        &core.socket,
+        &["hook", "event", "--session", "s"],
+        stdin,
+        &[],
+    );
+    assert!(out.stdout.is_empty());
 }

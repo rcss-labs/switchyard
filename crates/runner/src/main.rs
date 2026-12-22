@@ -1,8 +1,34 @@
 use std::sync::Arc;
 use switchyard_runner::ops::{LocalBackend, OpExecutor};
 use switchyard_runner::server::{default_dir, Runner, RunnerConfig};
-use switchyard_workspace::tmux::Tmux;
 use tokio::sync::watch;
+
+/// Ends the agents that an earlier version of the Runner started in tmux. Whatever is left of
+/// them is swept like any other leftover before a session's next launch.
+async fn end_old_agents(agents: std::path::PathBuf) {
+    use switchyard_proto::oldtmux::{end_old_server, OldServer};
+    let name = std::env::var("SWITCHYARD_TMUX_SERVER").unwrap_or_else(|_| "switchyard".into());
+    let base = std::env::var_os("TMUX_TMPDIR")
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or_else(|| "/tmp".into());
+    // SAFETY: getuid has no preconditions.
+    let folder = format!("tmux-{}", unsafe { libc::getuid() });
+    let socket = std::path::Path::new(&base).join(folder).join(name);
+    let ended = tokio::task::spawn_blocking(move || {
+        end_old_server(&socket, Some(&agents), std::time::Duration::from_secs(5))
+    })
+    .await;
+    match ended {
+        Ok(OldServer::None) => {}
+        Ok(OldServer::Ended) => {
+            eprintln!("switchyard-runner: ended the agents of an earlier version")
+        }
+        Ok(OldServer::Unknown(why)) => {
+            eprintln!("switchyard-runner: an earlier version's agents: {why}")
+        }
+        Err(e) => eprintln!("switchyard-runner: an earlier version's agents: {e}"),
+    }
+}
 
 const USAGE: &str = "switchyard-runner: remote execution component for Switchyard Core
 
@@ -12,7 +38,8 @@ Usage:
   switchyard-runner --help
 
 Sockets live in $SWITCHYARD_RUNNER_DIR, else $XDG_RUNTIME_DIR/switchyard-runner.
-Agents on this host reach Core through agent.sock; set SWITCHYARD_SOCKET to it.";
+Agents on this host reach Core through agent.sock; set SWITCHYARD_SOCKET to it.
+`yard run --host` claims its launch on run.sock in the same directory.";
 
 fn main() {
     // Invoked through a symlink named `yard`: behave as the CLI (hooks and credential
@@ -70,12 +97,6 @@ async fn serve() -> i32 {
         Some(hash) => switchyard_runner::server::LinkAuth::KeyHash(hash),
         None => switchyard_runner::server::LinkAuth::Refuse,
     };
-    let server_name =
-        std::env::var("SWITCHYARD_TMUX_SERVER").unwrap_or_else(|_| "switchyard".into());
-    let mut tmux = Tmux::new(server_name);
-    if let Some(path) = switchyard_runner::tools::locate("tmux") {
-        tmux = tmux.with_binary(path.to_string_lossy());
-    }
     let home = std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
         .unwrap_or_default();
@@ -86,12 +107,18 @@ async fn serve() -> i32 {
         config.upstream_timeout,
     );
     let programs = Arc::new(switchyard_runner::programs::ProgramFinder::from_env(&home));
-    let backend = LocalBackend::new(tmux, home)
+    config.programs = Some(programs.clone());
+    config.sweeper = Arc::new(switchyard_runner::runs::MarkerSweeper::new(
+        default_dir().join("agents"),
+    ));
+    let backend = LocalBackend::new(home)
         .with_programs(programs)
         .with_agent_socket(config.agent_socket.clone())
         .with_agent_sockets(sockets.clone())
         .with_yard(yard);
     let executor = Arc::new(OpExecutor(Arc::new(backend)));
+    // Before the first Core can offer a launch.
+    end_old_agents(default_dir().join("agents")).await;
     let runner = match Runner::bind_with(config, executor, sockets) {
         Ok(r) => r,
         Err(e) => {

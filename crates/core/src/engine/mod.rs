@@ -3,6 +3,8 @@
 
 mod admin;
 mod approvals;
+pub(crate) mod asked;
+mod codexlook;
 mod creds;
 mod ext;
 pub(crate) mod extradirs;
@@ -13,10 +15,14 @@ mod inbox;
 mod machine;
 mod monitor;
 mod nethosts;
+mod oldtmux;
+mod procs;
 mod programs;
 mod remove;
+pub(crate) mod runs;
 mod sessions;
 mod statusline;
+mod suggest;
 mod tool_files;
 pub mod updates;
 mod usage;
@@ -41,7 +47,6 @@ use switchyard_proto::{error_code, Event, PolicyProfile, RpcError, Session, Sett
 use switchyard_runner::ops::{Backend, LocalBackend, RemoteBackend, Workspace};
 use switchyard_secrets::Broker;
 use switchyard_store::{Store, StoreError};
-use switchyard_workspace::tmux::Tmux;
 use tokio::sync::watch;
 
 pub type ApiResult = Result<Value, RpcError>;
@@ -72,6 +77,7 @@ pub(crate) fn store_err(e: StoreError) -> RpcError {
     match e {
         StoreError::NotFound(what) => rpc(error_code::NOT_FOUND, format!("{what} not found")),
         StoreError::Conflict(m) => conflict(m),
+        e @ StoreError::NotUnderstood(_) => conflict(e.to_string()),
         other => internal(other),
     }
 }
@@ -84,8 +90,10 @@ fn is_over(state: SessionState) -> bool {
     )
 }
 
-/// An approved-once Codex call waiting for its single retry.
+/// An approved-once call waiting for its single retry.
 pub(crate) struct Armed {
+    /// The whole call; `None` when it is not known any more (Core was restarted since).
+    pub call: Option<asked::ToolCall>,
     pub session_id: String,
     pub capability: switchyard_proto::Capability,
     pub detail: String,
@@ -104,29 +112,37 @@ pub struct Engine {
     pub(crate) links: OnceLock<Arc<HostLinks>>,
     /// Last hook event name per session, for state inference.
     pub(crate) last_events: Mutex<HashMap<String, String>>,
-    /// What the agent's own prompt shows for a pending approval (the raw command, path or URL),
-    /// which differs from the classifier's `detail`. Lost on restart; the detail is the fallback.
-    pub(crate) screen_text: Mutex<HashMap<String, String>>,
+    /// Which directly run agents have said their first hook event since their run started.
+    pub(crate) direct_watch: Mutex<hooks::DirectWatch>,
     pub(crate) armed: Mutex<Vec<Armed>>,
     /// Sessions being resumed right now, and recent resume times (to stop a crash loop).
     pub(crate) resuming: Mutex<std::collections::HashSet<String>>,
-    /// Sessions whose agent is about to be restarted to take an opened folder.
-    pub(crate) opening_folder: Mutex<std::collections::HashSet<String>>,
-    /// Sessions whose spent once-hosts are being closed right now.
-    pub(crate) closing: Mutex<std::collections::HashSet<String>>,
+    /// Sessions whose agent is being started (one entry for each start).
+    pub(crate) starting: Mutex<Vec<String>>,
+    /// Held while the layout of a repository is made or given back.
+    pub(crate) git_layout: Mutex<()>,
+    /// What became of the tmux server of an earlier version when Core started.
+    old_tmux: Mutex<switchyard_proto::oldtmux::OldServer>,
+    /// Folders (session, path) that an approval opened and that the restart of the agent, which is
+    /// still to come, puts into its sandbox.
+    pub(crate) opening_folder: Mutex<std::collections::HashSet<(String, PathBuf)>>,
     /// Sessions that restart on purpose with their once-hosts (an approval or the closing of a
     /// spent host): any other resume drops them.
     pub(crate) keeping_once: Mutex<std::collections::HashSet<String>>,
-    /// Sessions whose agent is being replaced to close a spent once-host: a prompt that arrives
-    /// now went to the old agent.
-    pub(crate) replacing: Mutex<std::collections::HashSet<String>>,
     /// Sessions with a watcher that closes their once-hosts when the approved call expires.
     pub(crate) watching: Mutex<std::collections::HashSet<String>>,
     /// Hosts a session may not call because a spent once-host is being closed before its turn.
     pub(crate) refusing: Mutex<std::collections::HashMap<String, Vec<String>>>,
+    pub(crate) runs: runs::RunTable,
+    pub(crate) asked: Mutex<asked::AskedCalls>,
+    /// Set once Core knows again what it knew before its start.
+    recovered: tokio::sync::watch::Sender<bool>,
+    /// Six characters that stand for this Core's data folder.
+    folder_tag: String,
+    /// What `hosts.check` last found on each host.
+    host_clis: Mutex<HashMap<String, Vec<switchyard_proto::CliCheck>>>,
     pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
     pub(crate) resume_notes: Mutex<HashMap<String, String>>,
-    pub(crate) scrollback_saved: Mutex<HashMap<String, std::time::Instant>>,
     pub(crate) dispatcher: OnceLock<Arc<crate::dispatch::Dispatcher>>,
     /// Per-session agent sockets of local sessions.
     pub(crate) agent_sockets: Mutex<HashMap<String, crate::server::AgentSocket>>,
@@ -137,6 +153,8 @@ pub struct Engine {
     pub(crate) usage_ingest: usage::IngestState,
     pub(crate) updates: updates::UpdateState,
     machine: machine::MachineState,
+    /// The memory and private folders of `workspace.suggest`.
+    suggest: suggest::Suggester,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     me: std::sync::Weak<Engine>,
 }
@@ -154,9 +172,12 @@ impl Engine {
             cfg.home.clone(),
         ));
         let machine = machine::MachineState::new(cfg.machine_interval);
+        let suggest = suggest::Suggester::new(cfg.data_dir.join("suggest"), suggest::RUN_LIMIT);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
+            folder_tag: folder_tag(&cfg.data_dir),
+            suggest,
             cfg,
             store,
             bus,
@@ -166,20 +187,24 @@ impl Engine {
             prices: PriceTable::builtin(),
             links: OnceLock::new(),
             last_events: Mutex::new(HashMap::new()),
+            direct_watch: Mutex::new(Default::default()),
             armed: Mutex::new(Vec::new()),
             resuming: Mutex::new(Default::default()),
-            opening_folder: Mutex::new(Default::default()),
-            closing: Mutex::new(Default::default()),
+            starting: Mutex::default(),
+            git_layout: Mutex::default(),
+            old_tmux: Mutex::new(switchyard_proto::oldtmux::OldServer::None),
+            opening_folder: Mutex::default(),
             keeping_once: Mutex::new(Default::default()),
-            replacing: Mutex::new(Default::default()),
             watching: Mutex::new(Default::default()),
             refusing: Mutex::new(Default::default()),
+            runs: runs::RunTable::new(),
+            asked: Mutex::new(Default::default()),
+            recovered: tokio::sync::watch::channel(false).0,
+            host_clis: Mutex::new(HashMap::new()),
             resume_log: Mutex::new(HashMap::new()),
             resume_notes: Mutex::new(HashMap::new()),
-            scrollback_saved: Mutex::new(HashMap::new()),
             dispatcher: OnceLock::new(),
             agent_sockets: Mutex::new(HashMap::new()),
-            screen_text: Mutex::new(HashMap::new()),
             session_lock: Mutex::new(()),
             stop: watch::channel(false).0,
             usage_ingest: usage::IngestState::default(),
@@ -203,13 +228,37 @@ impl Engine {
         let short: String = session_id
             .chars()
             .filter(|c| c.is_ascii_alphanumeric())
+            .take(10)
+            .collect();
+        // A process that has this path in its environment belongs to this Core, not to another
+        // one of the same user that knows the same session (from a copied data folder).
+        self.cfg
+            .agent_socket_dir
+            .join(format!("{short}{}.sock", self.folder_tag))
+    }
+
+    /// The name that agents in tmux had, which only depends on the session.
+    pub(crate) fn old_agent_socket_path(&self, session_id: &str) -> PathBuf {
+        let short: String = session_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
             .take(16)
             .collect();
         self.cfg.agent_socket_dir.join(format!("{short}.sock"))
     }
 
+    /// What a host says about its runs right after a Core start waits until Core knows them again.
+    async fn wait_recovered(&self) {
+        let mut recovered = self.recovered.subscribe();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            recovered.wait_for(|done| *done),
+        )
+        .await;
+    }
+
     /// Starts (or keeps) the session's own socket and returns its path.
-    pub(crate) fn open_agent_socket(&self, session_id: &str) -> Result<PathBuf, String> {
+    pub fn open_agent_socket(&self, session_id: &str) -> Result<PathBuf, String> {
         use std::os::unix::fs::DirBuilderExt;
         let path = self.agent_socket_path(session_id);
         let mut sockets = self.agent_sockets.lock().unwrap();
@@ -249,6 +298,7 @@ impl Engine {
     /// background loops. Call once, after `set_links`.
     pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
         self.seed().map_err(store_err)?;
+        self.suggest.clear_leftovers();
         if let Some(links) = self.links.get() {
             for host in self.store.list_hosts().map_err(store_err)? {
                 if let Err(e) = links.add(&host.name, &host.ssh_target) {
@@ -256,9 +306,12 @@ impl Engine {
                 }
             }
         }
+        self.end_old_tmux().await;
         self.recover().await;
         self.release_left_git().await;
+        self.recovered.send_replace(true);
         let mut tasks = self.tasks.lock().unwrap();
+        tasks.push(tokio::spawn(runs::runs_loop(self.clone())));
         tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
         tasks.push(tokio::spawn(usage::usage_loop(self.clone())));
         tasks.push(tokio::spawn(machine::machine_loop(self.clone())));
@@ -268,11 +321,18 @@ impl Engine {
     }
 
     fn seed(&self) -> Result<(), StoreError> {
-        if self.store.get_policy_profile("balanced")?.is_none() {
+        // One of a later version is there and stays; it is not replaced by the default.
+        fn missing<T>(got: Result<Option<T>, StoreError>) -> Result<bool, StoreError> {
+            match got {
+                Err(StoreError::NotUnderstood(_)) => Ok(false),
+                other => Ok(other?.is_none()),
+            }
+        }
+        if missing(self.store.get_policy_profile("balanced"))? {
             self.store
                 .upsert_policy_profile(&crate::policy::balanced_profile())?;
         }
-        if self.store.get_settings()?.is_none() {
+        if missing(self.store.get_settings())? {
             self.store.put_settings(&Settings::default())?;
         }
         Ok(())
@@ -304,10 +364,7 @@ impl Engine {
     pub(crate) fn close_session_socket(&self, session: &Session) {
         self.close_agent_socket(&session.id);
         if session.host == switchyard_proto::LOCAL_HOST && !session.path.is_empty() {
-            // Without the list nobody knows who else works there; the next start releases it.
-            if let Ok(others) = self.store.list_sessions() {
-                gitrec::release_git(session, &others);
-            }
+            self.release_git_of(session);
         } else if session.host != switchyard_proto::LOCAL_HOST {
             if let (Ok(ws), Ok(runtime)) = (
                 self.workspace(&session.host),
@@ -353,31 +410,10 @@ impl Engine {
         Ok(())
     }
 
-    /// The private tmux server: its socket lives in a 0700 directory of Core's own.
-    pub(crate) fn local_tmux(&self, binary: &std::path::Path) -> Result<Tmux, RpcError> {
-        use std::os::unix::fs::DirBuilderExt;
-        if let Some(dir) = self.cfg.tmux_socket.parent() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)
-                .map_err(internal)?;
-        }
-        Ok(Tmux::new(self.cfg.tmux_server.clone())
-            .with_binary(binary.to_string_lossy())
-            .with_socket(self.cfg.tmux_socket.clone()))
-    }
-
     /// Workspace operations for the host a session runs on.
     pub(crate) fn workspace(&self, host: &str) -> Result<Workspace, RpcError> {
         if host == switchyard_proto::LOCAL_HOST {
-            let tmux_binary = self
-                .cfg
-                .tmux_binary
-                .clone()
-                .ok_or_else(|| internal("tmux was not found beside Core or on PATH"))?;
-            let tmux = self.local_tmux(&tmux_binary)?;
-            let backend = LocalBackend::new(tmux, self.cfg.home.clone())
+            let backend = LocalBackend::new(self.cfg.home.clone())
                 .with_programs(self.cfg.programs.clone())
                 .with_agent_socket(self.cfg.socket_path.clone())
                 .with_yard(self.cfg.yard_binary.clone());
@@ -403,6 +439,18 @@ impl Engine {
 
 #[async_trait]
 impl Api for Engine {
+    fn capabilities(&self) -> Vec<String> {
+        vec![switchyard_proto::CAPABILITY_DIRECT_TERMINAL.to_string()]
+    }
+
+    async fn connection_call(&self, conn: &crate::dispatch::Conn, call: Call) -> ApiResult {
+        self.runs_call(conn, call).await
+    }
+
+    fn disconnected(&self, conn: &crate::dispatch::Conn, core_is_stopping: bool) {
+        self.connection_ended(conn, core_is_stopping);
+    }
+
     async fn call(&self, scope: &Scope, call: Call) -> ApiResult {
         // Remote links only ever reach hook and credential methods (enforced by the dispatcher).
         match call {
@@ -413,6 +461,27 @@ impl Api for Engine {
             Call::SessionsApprovePlan(p) => self.sessions_approve_plan(&p.id).await,
             Call::SessionsRequestPlanChanges(p) => {
                 self.sessions_request_plan_changes(&p.id, &p.note).await
+            }
+            Call::SessionsContinue(p) => self.sessions_continue(&p.id).await,
+            // From a Runner's link: the dispatcher checked that the session is on that host.
+            Call::RunsExited(p) => {
+                self.wait_recovered().await;
+                self.runs_exited(p)
+            }
+            Call::RunsStarted(p) => match scope {
+                Scope::Host(host) => {
+                    self.wait_recovered().await;
+                    self.runs_started(None, p, Some(host.as_str())).await
+                }
+                _ => Err(invalid("this call needs a connection")),
+            },
+            Call::RunsAdopt(p) => {
+                self.wait_recovered().await;
+                self.runs_adopt_on_host(p)
+            }
+            Call::HostsCheck(p) => self.hosts_check(&p.name).await,
+            Call::RunsClaim(_) | Call::RunsStopAll(_) | Call::TerminalsRegister(_) => {
+                Err(unknown_method(&call))
             }
             Call::SessionsRetry(p) => self.sessions_retry(p).await,
             Call::PoliciesKnownGaps(p) => {
@@ -439,6 +508,12 @@ impl Api for Engine {
             Call::ApprovalsDecide(d) => self.approvals_decide(d).await,
             Call::HookCheck(check) => self.hook_check(check).await,
             Call::HookEvent(event) => self.hook_event(event).await,
+            // Only the session's own agent socket (or its host's link) waits on its approvals.
+            Call::HookPermission(_) if matches!(scope, Scope::Local) => Err(rpc(
+                error_code::POLICY_DENIED,
+                "hook.permission is served on the agent's own socket only",
+            )),
+            Call::HookPermission(p) => self.hook_permission(p).await,
             Call::CredsAws(p) => self.creds_aws(scope, p).await,
             Call::CredsGit(p) => self.creds_git(p).await,
             Call::InboxList(p) => self.inbox_list(p.include_dismissed.unwrap_or(false)),
@@ -502,7 +577,8 @@ impl Api for Engine {
                 self.check_for_update(false).await;
                 to_value(&self.update_status())
             }
-            Call::UpdatesInstall(p) => self.arc().install_update(&p.version),
+            Call::WorkspaceSuggest(p) => self.workspace_suggest(p).await,
+            Call::UpdatesInstall(p) => self.arc().install_update(&p.version, p.stop_agents),
             Call::SystemPing | Call::EventsSubscribe | Call::AdminUnlock => {
                 Err(internal("handled by the dispatcher"))
             }
@@ -518,8 +594,24 @@ impl Api for Engine {
     }
 
     async fn shutdown(&self) {
+        self.suggest.stop();
         self.stop_background();
     }
+}
+
+fn folder_tag(data_dir: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let real = crate::paths::real(data_dir);
+    let mut hash = switchyard_proto::linkkey::sha256_hex(real.as_os_str().as_bytes());
+    hash.truncate(6);
+    hash
+}
+
+fn unknown_method(call: &Call) -> RpcError {
+    rpc(
+        error_code::METHOD_NOT_FOUND,
+        format!("unknown method {}", call.method()),
+    )
 }
 
 pub(crate) fn empty() -> ApiResult {

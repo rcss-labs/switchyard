@@ -18,7 +18,13 @@ final class RecordingNotifier: Notifying, @unchecked Sendable {
     private let lock = NSLock()
     private var _posted: [(NoticeKind, String, String?)] = []
     var posted: [(NoticeKind, String, String?)] { lock.withLock { _posted } }
+    private var _allowsOnce: [Bool] = []
+    var allowsOnce: [Bool] { lock.withLock { _allowsOnce } }
     func post(kind: NoticeKind, title: String, body: String, sessionId: String?) { lock.withLock { _posted.append((kind, title, sessionId)) } }
+    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, allowsOnce: Bool) {
+        lock.withLock { _allowsOnce.append(allowsOnce) }
+        post(kind: kind, title: title, body: body, sessionId: sessionId)
+    }
 }
 
 @MainActor
@@ -136,7 +142,7 @@ func makeStore(server: FakeCoreServer, auth: CountingAuthenticator = CountingAut
 
         server.stop()
         #expect(await waitUntil { if case .disconnected = store.connection { return true }; return false })
-        server.state.upsert(Session(id: "s99", name: "New while away", tmuxTarget: "t", state: .running))
+        server.state.upsert(Session(id: "s99", name: "New while away", state: .running))
         try server.start(); defer { server.stop() }
         #expect(await waitUntil { store.connection == .connected && store.sessions.contains { $0.id == "s99" } })
     }

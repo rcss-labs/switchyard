@@ -39,6 +39,8 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
     private let enabled: Bool
     private let handler: @Sendable (NotificationAction) -> Void
     private static let approvalCategory = "switchyard.approval"
+    /// For an approval that can only be allowed for the whole folder: Deny only, the rest is answered in the app.
+    private static let wholeFolderCategory = "switchyard.approval.whole-folder"
 
     init(handler: @escaping @Sendable (NotificationAction) -> Void) {
         let env = ProcessInfo.processInfo.environment
@@ -54,16 +56,23 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
         center.delegate = self
         let allow = UNNotificationAction(identifier: "allow", title: "Allow once")
         let deny = UNNotificationAction(identifier: "deny", title: "Deny", options: [.destructive])
-        center.setNotificationCategories([UNNotificationCategory(identifier: Self.approvalCategory, actions: [allow, deny], intentIdentifiers: [])])
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier: Self.approvalCategory, actions: [allow, deny], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Self.wholeFolderCategory, actions: [deny], intentIdentifiers: []),
+        ])
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
     func post(kind: NoticeKind, title: String, body: String, sessionId: String?) {
+        post(kind: kind, title: title, body: body, sessionId: sessionId, allowsOnce: true)
+    }
+
+    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, allowsOnce: Bool) {
         guard enabled else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
-        if kind == .approvalNeeded { content.categoryIdentifier = Self.approvalCategory }
+        if kind == .approvalNeeded { content.categoryIdentifier = allowsOnce ? Self.approvalCategory : Self.wholeFolderCategory }
         content.userInfo = ["kind": kind.rawValue, "session_id": sessionId ?? ""]
         let id = UUID().uuidString
         let center = UNUserNotificationCenter.current()

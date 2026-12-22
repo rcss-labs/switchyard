@@ -9,8 +9,11 @@
 //! (`waiting_on_me`, `jira`, ...), never numeric codes. The store seeds nothing.
 
 use chrono::{DateTime, NaiveDate, Utc};
+use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{de::DeserializeOwned, Serialize};
+use serde_json::Value;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use switchyard_proto::*;
@@ -26,6 +29,9 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    /// The document was written by a later Switchyard, or is damaged. It is left as it is.
+    #[error("{0} was saved by a later version of Switchyard; this version leaves it as it is")]
+    NotUnderstood(String),
     /// The requested row does not exist.
     #[error("not found: {0}")]
     NotFound(String),
@@ -55,8 +61,71 @@ fn to_json<T: Serialize>(value: &T) -> Result<String> {
     Ok(serde_json::to_string(value)?)
 }
 
-fn from_json<T: DeserializeOwned>(text: &str) -> Result<T> {
-    Ok(serde_json::from_str(text)?)
+/// Reads one document, and names it once in the log when this version cannot. Not the reason:
+/// it can quote the document.
+fn from_json<T: DeserializeOwned>(table: &str, key: &str, text: &str) -> Result<T> {
+    static NAMED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    serde_json::from_str(text).map_err(|_| {
+        let what = format!("{table} {key}");
+        let mut named = NAMED.lock().unwrap_or_else(|e| e.into_inner());
+        if named.insert(what.clone()) {
+            tracing::warn!(
+                "this version cannot read {what} in the database; it is kept as it is and left out"
+            );
+        }
+        StoreError::NotUnderstood(what)
+    })
+}
+
+/// The document to store for `value` in place of the one with this key. What a later version
+/// added to the stored one is carried over; one that cannot be read is not replaced.
+fn replacement<T: Serialize + DeserializeOwned>(
+    conn: &Connection,
+    table: &str,
+    key_column: &str,
+    key: &str,
+    value: &T,
+) -> Result<String> {
+    let Some(text) = doc_text(conn, table, key_column, key)? else {
+        return to_json(value);
+    };
+    let understood: T = from_json(table, key, &text)?;
+    let mut new = serde_json::to_value(value)?;
+    keep_unknown(
+        &serde_json::from_str(&text)?,
+        &serde_json::to_value(understood)?,
+        &mut new,
+    );
+    to_json(&new)
+}
+
+/// Adds the fields of `stored` that this version does not know (they are missing in `understood`,
+/// what it made of the same document) to `new`. Inside lists nothing is matched up.
+fn keep_unknown(stored: &Value, understood: &Value, new: &mut Value) {
+    let (Value::Object(stored), Value::Object(understood), Value::Object(new)) =
+        (stored, understood, new)
+    else {
+        return;
+    };
+    for (name, value) in stored {
+        match (understood.get(name), new.get_mut(name)) {
+            (None, None) => {
+                new.insert(name.clone(), value.clone());
+            }
+            (Some(known), Some(new)) => keep_unknown(value, known, new),
+            _ => {}
+        }
+    }
+}
+
+fn doc_text(conn: &Connection, table: &str, key_column: &str, key: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT data FROM {table} WHERE {key_column} = ?1"),
+            [key],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 /// Reads one document by key. `table` and `key_column` are internal constants, never user input.
@@ -66,26 +135,31 @@ fn get_doc<T: DeserializeOwned>(
     key_column: &str,
     key: &str,
 ) -> Result<Option<T>> {
-    let text: Option<String> = conn
-        .query_row(
-            &format!("SELECT data FROM {table} WHERE {key_column} = ?1"),
-            [key],
-            |row| row.get(0),
-        )
-        .optional()?;
-    text.map(|t| from_json(&t)).transpose()
+    doc_text(conn, table, key_column, key)?
+        .map(|t| from_json(table, key, &t))
+        .transpose()
 }
 
+/// The documents this version can read, of `SELECT <key>, data FROM <table>` and what follows.
 fn list_docs<T: DeserializeOwned>(
     conn: &Connection,
-    sql: &str,
+    table: &str,
+    key_column: &str,
+    rest: &str,
     args: impl rusqlite::Params,
 ) -> Result<Vec<T>> {
-    let mut stmt = conn.prepare(sql)?;
-    let rows = stmt.query_map(args, |row| row.get::<_, String>(0))?;
+    let mut stmt = conn.prepare(&format!("SELECT {key_column}, data FROM {table} {rest}"))?;
+    let rows = stmt.query_map(args, |row| {
+        Ok((row.get::<_, SqlValue>(0)?, row.get::<_, String>(1)?))
+    })?;
     let mut out = Vec::new();
-    for text in rows {
-        out.push(from_json(&text?)?);
+    for row in rows {
+        let (key, text) = row?;
+        let key = match key {
+            SqlValue::Text(key) => key,
+            other => format!("{other:?}"),
+        };
+        out.extend(from_json(table, &key, &text).ok());
     }
     Ok(out)
 }
@@ -164,10 +238,12 @@ impl Store {
     }
 
     pub fn put_settings(&self, settings: &Settings) -> Result<()> {
-        self.conn().execute(
+        let conn = self.conn();
+        let data = replacement(&conn, "settings", "id", "1", settings)?;
+        conn.execute(
             "INSERT INTO settings (id, data) VALUES (1, ?1)
              ON CONFLICT(id) DO UPDATE SET data = excluded.data",
-            [to_json(settings)?],
+            [data],
         )?;
         Ok(())
     }
@@ -182,7 +258,9 @@ impl Store {
     pub fn list_source_items(&self) -> Result<Vec<SourceItem>> {
         list_docs(
             &self.conn(),
-            "SELECT data FROM source_items ORDER BY updated_at DESC, id",
+            "source_items",
+            "id",
+            "ORDER BY updated_at DESC, id",
             [],
         )
     }
@@ -202,17 +280,17 @@ impl Store {
     pub fn upsert_source_item(&self, incoming: &SourceItem) -> Result<SourceItem> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let existing: Option<String> = tx
+        let existing: Option<(String, String)> = tx
             .query_row(
-                "SELECT data FROM source_items WHERE source = ?1 AND external_id = ?2",
+                "SELECT id, data FROM source_items WHERE source = ?1 AND external_id = ?2",
                 params![enum_text(&incoming.source), incoming.external_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
         let stored = match existing {
             None => incoming.clone(),
-            Some(text) => {
-                let old: SourceItem = from_json(&text)?;
+            Some((id, text)) => {
+                let old: SourceItem = from_json("source_items", &id, &text)?;
                 let mut merged = incoming.clone();
                 merged.id = old.id.clone();
                 merged.seen = old.seen;
@@ -301,7 +379,9 @@ impl Store {
     pub fn list_sessions(&self) -> Result<Vec<Session>> {
         list_docs(
             &self.conn(),
-            "SELECT data FROM sessions ORDER BY created_at, id",
+            "sessions",
+            "id",
+            "ORDER BY created_at, id",
             [],
         )
     }
@@ -315,6 +395,7 @@ impl Store {
     pub fn upsert_session_at(&self, session: &Session, at: DateTime<Utc>) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let data = replacement(&tx, "sessions", "id", &session.id, session)?;
         history::record_state(&tx, session, at)?;
         history::remember_session(&tx, session)?;
         tx.execute(
@@ -329,7 +410,7 @@ impl Store {
                 enum_text(&session.agent),
                 session.source_item_id,
                 timestamp(session.created_at),
-                to_json(session)?
+                data
             ],
         )?;
         tx.commit()?;
@@ -356,11 +437,7 @@ impl Store {
     }
 
     pub fn list_policy_profiles(&self) -> Result<Vec<PolicyProfile>> {
-        list_docs(
-            &self.conn(),
-            "SELECT data FROM policy_profiles ORDER BY name",
-            [],
-        )
+        list_docs(&self.conn(), "policy_profiles", "name", "ORDER BY name", [])
     }
 
     pub fn upsert_policy_profile(&self, profile: &PolicyProfile) -> Result<()> {
@@ -378,11 +455,7 @@ impl Store {
     }
 
     pub fn list_credentials(&self) -> Result<Vec<CredentialBinding>> {
-        list_docs(
-            &self.conn(),
-            "SELECT data FROM credentials ORDER BY name",
-            [],
-        )
+        list_docs(&self.conn(), "credentials", "name", "ORDER BY name", [])
     }
 
     pub fn upsert_credential(&self, binding: &CredentialBinding) -> Result<()> {
@@ -400,7 +473,7 @@ impl Store {
     }
 
     pub fn list_hosts(&self) -> Result<Vec<Host>> {
-        list_docs(&self.conn(), "SELECT data FROM hosts ORDER BY name", [])
+        list_docs(&self.conn(), "hosts", "name", "ORDER BY name", [])
     }
 
     pub fn upsert_host(&self, host: &Host) -> Result<()> {
@@ -418,7 +491,7 @@ impl Store {
     }
 
     pub fn list_repos(&self) -> Result<Vec<RepoConfig>> {
-        list_docs(&self.conn(), "SELECT data FROM repos ORDER BY path", [])
+        list_docs(&self.conn(), "repos", "path", "ORDER BY path", [])
     }
 
     pub fn upsert_repo(&self, repo: &RepoConfig) -> Result<()> {
@@ -429,19 +502,21 @@ impl Store {
         delete_doc(&self.conn(), "repos", "path", path)
     }
 
-    fn upsert_named<T: Serialize>(
+    fn upsert_named<T: Serialize + DeserializeOwned>(
         &self,
         table: &str,
         key_column: &str,
         key: &str,
         value: &T,
     ) -> Result<()> {
-        self.conn().execute(
+        let conn = self.conn();
+        let data = replacement(&conn, table, key_column, key, value)?;
+        conn.execute(
             &format!(
                 "INSERT INTO {table} ({key_column}, data) VALUES (?1, ?2)
                  ON CONFLICT({key_column}) DO UPDATE SET data = excluded.data"
             ),
-            params![key, to_json(value)?],
+            params![key, data],
         )?;
         Ok(())
     }
@@ -456,22 +531,21 @@ impl Store {
     pub fn list_notes(&self, session_id: &str) -> Result<Vec<Note>> {
         list_docs(
             &self.conn(),
-            "SELECT data FROM notes WHERE session_id = ?1 ORDER BY created_at, id",
+            "notes",
+            "id",
+            "WHERE session_id = ?1 ORDER BY created_at, id",
             [session_id],
         )
     }
 
     pub fn upsert_note(&self, note: &Note) -> Result<()> {
-        self.conn().execute(
+        let conn = self.conn();
+        let data = replacement(&conn, "notes", "id", &note.id, note)?;
+        conn.execute(
             "INSERT INTO notes (id, session_id, created_at, data) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(id) DO UPDATE SET session_id = excluded.session_id,
                created_at = excluded.created_at, data = excluded.data",
-            params![
-                note.id,
-                note.session_id,
-                timestamp(note.created_at),
-                to_json(note)?
-            ],
+            params![note.id, note.session_id, timestamp(note.created_at), data],
         )?;
         Ok(())
     }
@@ -490,7 +564,9 @@ impl Store {
     pub fn list_approvals(&self) -> Result<Vec<Approval>> {
         list_docs(
             &self.conn(),
-            "SELECT data FROM approvals ORDER BY requested_at, id",
+            "approvals",
+            "id",
+            "ORDER BY requested_at, id",
             [],
         )
     }
@@ -499,7 +575,9 @@ impl Store {
     pub fn list_pending_approvals(&self) -> Result<Vec<Approval>> {
         list_docs(
             &self.conn(),
-            "SELECT data FROM approvals WHERE decision IS NULL ORDER BY requested_at, id",
+            "approvals",
+            "id",
+            "WHERE decision IS NULL ORDER BY requested_at, id",
             [],
         )
     }
@@ -522,6 +600,7 @@ impl Store {
                 approval.id
             )));
         }
+        let data = replacement(&tx, "approvals", "id", &approval.id, approval)?;
         tx.execute(
             "INSERT INTO approvals (id, session_id, decision, requested_at, data)
              VALUES (?1, ?2, ?3, ?4, ?5)
@@ -533,7 +612,7 @@ impl Store {
                 approval.session_id,
                 approval.decision.as_ref().map(enum_text),
                 timestamp(approval.requested_at),
-                to_json(approval)?
+                data
             ],
         )?;
         tx.commit()?;
@@ -568,9 +647,10 @@ impl Store {
         approval.answered_from = Some(answered_from);
         approval.note = note.map(str::to_owned);
         approval.decided_at = Some(decided_at);
+        let data = replacement(&tx, "approvals", "id", id, &approval)?;
         tx.execute(
             "UPDATE approvals SET decision = ?2, data = ?3 WHERE id = ?1 AND decision IS NULL",
-            params![id, enum_text(&decision), to_json(&approval)?],
+            params![id, enum_text(&decision), data],
         )?;
         tx.commit()?;
         Ok(approval)
@@ -807,6 +887,7 @@ fn parse_models(json: &str) -> Vec<String> {
 }
 
 fn write_source_item(tx: &Transaction<'_>, item: &SourceItem) -> Result<()> {
+    let data = replacement(tx, "source_items", "id", &item.id, item)?;
     tx.execute(
         "INSERT INTO source_items (id, source, external_id, updated_at, data)
          VALUES (?1, ?2, ?3, ?4, ?5)
@@ -818,7 +899,7 @@ fn write_source_item(tx: &Transaction<'_>, item: &SourceItem) -> Result<()> {
             enum_text(&item.source),
             item.external_id,
             timestamp(item.updated_at),
-            to_json(item)?
+            data
         ],
     )?;
     Ok(())
