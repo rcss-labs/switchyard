@@ -243,7 +243,7 @@ private func loadedStore(_ state: FakeCoreState = .sample(), auth: CountingAuthe
         await store.usage.load()
         let r = try #require(store.usage.report)
         #expect(r.days.count == 7 && !r.isEmpty && (r.totalCost ?? 0) > 0)
-        #expect(server.state.lastUsageDays == 7)
+        #expect(server.state.usageRequests.contains(7))
     }
 
     @Test func aCoreWithoutTheMethodIsNotAnError() async throws {

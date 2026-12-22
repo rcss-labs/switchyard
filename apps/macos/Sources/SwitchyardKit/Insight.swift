@@ -209,12 +209,15 @@ public struct MachineStatus: Codable, Sendable, Equatable {
     public var history: [MachinePoint]
     public var sessions: [MachineSession]
     public var today: MachineDay?
+    /// nil from an older Core, and until Core has looked at Docker for the first time: then nothing about Docker is shown.
+    public var docker: DockerStatus?
     enum CodingKeys: String, CodingKey {
         case cores, memoryTotalBytes = "memory_total_bytes", diskFreeBytes = "disk_free_bytes"
-        case intervalSeconds = "interval_seconds", history, sessions, today
+        case intervalSeconds = "interval_seconds", history, sessions, today, docker
     }
     public init(cores: UInt32, memoryTotalBytes: UInt64, diskFreeBytes: UInt64?, intervalSeconds: UInt32,
-                history: [MachinePoint], sessions: [MachineSession], today: MachineDay?) {
+                history: [MachinePoint], sessions: [MachineSession], today: MachineDay?, docker: DockerStatus? = nil) {
+        self.docker = docker
         self.cores = cores; self.memoryTotalBytes = memoryTotalBytes; self.diskFreeBytes = diskFreeBytes
         self.intervalSeconds = intervalSeconds; self.history = history; self.sessions = sessions; self.today = today
     }
@@ -227,6 +230,150 @@ public struct MachineStatus: Codable, Sendable, Equatable {
         history = (try c.decodeIfPresent([Lossy<MachinePoint>].self, forKey: .history) ?? []).compactMap(\.value)
         sessions = (try c.decodeIfPresent([Lossy<MachineSession>].self, forKey: .sessions) ?? []).compactMap(\.value)
         today = try c.decodeIfPresent(MachineDay.self, forKey: .today)
+        // Docker is a side matter: whatever is wrong with it must not hide the graphs.
+        docker = (try? c.decodeIfPresent(DockerStatus.self, forKey: .docker)) ?? nil
+    }
+}
+
+// MARK: Docker (docs/api.md, "Containers")
+
+/// Text that comes from Docker, images or Compose files is shown as it is, but never with characters that move or hide text
+/// (line breaks, terminal escapes, right-to-left overrides), and never longer than a line of any use.
+func plainText(_ text: String) -> String {
+    let kept = text.unicodeScalars.map { scalar -> Character in
+        switch scalar.properties.generalCategory {
+        case .control, .lineSeparator, .paragraphSeparator: return scalar == "\t" || scalar == "\n" || scalar == "\r" ? " " : "\u{FFFD}"
+        case .format: return "\u{FFFD}"
+        default: return Character(scalar)
+        }
+    }
+    return String(String(kept).prefix(400))
+}
+
+public enum DockerState: String, Codable, Sendable, Equatable {
+    case running
+    case notInstalled = "not_installed"
+    case notRunning = "not_running"
+    case noAccess = "no_access"
+    /// A state from a newer Core counts as "not running", as the contract says.
+    public init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        self = DockerState(rawValue: raw) ?? .notRunning
+    }
+}
+
+/// Docker on this computer. Everything but `state` is empty unless it is `running`.
+public struct DockerStatus: Codable, Sendable, Equatable {
+    public var state: DockerState
+    /// What the engine calls itself, for example "Docker Desktop". Plain text.
+    public var name: String?
+    public var version: String?
+    public var imagesBytes: UInt64?
+    public var volumesBytes: UInt64?
+    public var containers: [MachineContainer]
+    enum CodingKeys: String, CodingKey { case state, name, version, imagesBytes = "images_bytes", volumesBytes = "volumes_bytes", containers }
+    public init(state: DockerState, name: String? = nil, version: String? = nil, imagesBytes: UInt64? = nil, volumesBytes: UInt64? = nil,
+                containers: [MachineContainer] = []) {
+        self.state = state; self.name = name; self.version = version; self.imagesBytes = imagesBytes; self.volumesBytes = volumesBytes
+        self.containers = containers
+    }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        state = (try? c.decodeIfPresent(DockerState.self, forKey: .state)) ?? .notRunning
+        name = ((try? c.decodeIfPresent(String.self, forKey: .name)) ?? nil).map(plainText)
+        version = ((try? c.decodeIfPresent(String.self, forKey: .version)) ?? nil).map(plainText)
+        imagesBytes = (try? c.decodeIfPresent(UInt64.self, forKey: .imagesBytes)) ?? nil
+        volumesBytes = (try? c.decodeIfPresent(UInt64.self, forKey: .volumesBytes)) ?? nil
+        // A container that cannot be read, or has no way to be told from another, is left out; the rest stay.
+        let all = (try? c.decodeIfPresent([Lossy<MachineContainer>].self, forKey: .containers))?.compactMap(\.value) ?? []
+        containers = state == .running ? all.filter { !$0.id.isEmpty } : []
+    }
+    /// "Docker Desktop 29.3.1", or whatever part of it Core knows.
+    public var engineText: String? {
+        let parts = [name, version].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+}
+
+public enum ContainerRelation: String, Codable, Sendable, Equatable {
+    /// Started from the agent's own folder, or using a folder inside it.
+    case ownFolder = "own_folder"
+    /// Started from the repository the agent works in, but not from the agent's own folder.
+    case repository
+    case none
+    public init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        self = ContainerRelation(rawValue: raw) ?? .none
+    }
+}
+
+public enum ContainerHealth: String, Codable, Sendable, Equatable {
+    case healthy, starting, unhealthy
+    /// It has no health check.
+    case none
+    public init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        self = ContainerHealth(rawValue: raw) ?? .none
+    }
+}
+
+/// A running container. Every text in it comes from images and Compose files: show it as plain text only.
+public struct MachineContainer: Codable, Sendable, Equatable, Identifiable {
+    /// The first 12 characters of the container's id.
+    public var id: String
+    public var name: String
+    public var image: String
+    public var project: String?
+    public var service: String?
+    /// Core sets it exactly when `relation` is not `none`.
+    public var sessionId: String?
+    public var relation: ContainerRelation
+    public var health: ContainerHealth
+    /// Now; processor as a share of the whole computer. Any figure may be nil.
+    public var load: Load
+    /// nil when the container has no limit of its own.
+    public var memoryLimitBytes: UInt64?
+    /// Oldest first, one entry for each point of the machine's history; nil where it did not run or was not read.
+    public var cpuHistory: [Double?]
+    /// "8081 -> 8080"; only published ports.
+    public var ports: [String]
+    public var folder: String?
+    /// "/on/this/computer -> /in/the/container"
+    public var mounts: [String]
+    public var volumes: [String]
+    public var startedAt: Date?
+    public var restarts: UInt32
+    enum CodingKeys: String, CodingKey {
+        case id, name, image, project, service, sessionId = "session_id", relation, health, load
+        case memoryLimitBytes = "memory_limit_bytes", cpuHistory = "cpu_history", ports, folder, mounts, volumes
+        case startedAt = "started_at", restarts
+    }
+    public init(id: String, name: String = "", image: String = "", project: String? = nil, service: String? = nil, sessionId: String? = nil,
+                relation: ContainerRelation = .none, health: ContainerHealth = .none, load: Load = Load(), memoryLimitBytes: UInt64? = nil,
+                cpuHistory: [Double?] = [], ports: [String] = [], folder: String? = nil, mounts: [String] = [], volumes: [String] = [],
+                startedAt: Date? = nil, restarts: UInt32 = 0) {
+        self.id = id; self.name = name; self.image = image; self.project = project; self.service = service; self.sessionId = sessionId
+        self.relation = relation; self.health = health; self.load = load; self.memoryLimitBytes = memoryLimitBytes; self.cpuHistory = cpuHistory
+        self.ports = ports; self.folder = folder; self.mounts = mounts; self.volumes = volumes; self.startedAt = startedAt; self.restarts = restarts
+    }
+    /// Every field may be missing or of a type this app does not know; a field that cannot be read counts as missing.
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        func text(_ key: CodingKeys) -> String? { ((try? c.decodeIfPresent(String.self, forKey: key)) ?? nil).map(plainText) }
+        func list(_ key: CodingKeys) -> [String] { ((try? c.decodeIfPresent([String].self, forKey: key)) ?? []).map(plainText) }
+        id = text(.id) ?? ""
+        name = text(.name) ?? ""
+        image = text(.image) ?? ""
+        project = text(.project); service = text(.service)
+        sessionId = text(.sessionId)
+        relation = (try? c.decodeIfPresent(ContainerRelation.self, forKey: .relation)) ?? .none
+        health = (try? c.decodeIfPresent(ContainerHealth.self, forKey: .health)) ?? .none
+        load = (try? c.decodeIfPresent(Load.self, forKey: .load)) ?? Load()
+        memoryLimitBytes = (try? c.decodeIfPresent(UInt64.self, forKey: .memoryLimitBytes)) ?? nil
+        cpuHistory = (try? c.decodeIfPresent([Double?].self, forKey: .cpuHistory)) ?? []
+        ports = list(.ports); folder = text(.folder); mounts = list(.mounts); volumes = list(.volumes)
+        startedAt = (try? c.decodeIfPresent(Date.self, forKey: .startedAt)) ?? nil
+        restarts = (try? c.decodeIfPresent(UInt32.self, forKey: .restarts)) ?? 0
     }
 }
 
