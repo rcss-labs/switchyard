@@ -138,7 +138,6 @@ cat >~/actions-runner/.env <<ENV
 LANG=en_US.UTF-8
 ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/switchyard-job-guard.sh
 ENV
-echo "$HOME/.cargo/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin" >~/actions-runner/.path
 
 # The image is good only when all of this works.
 "$HOME/.cargo/bin/cargo" clippy --version
@@ -212,7 +211,9 @@ run_job() (
     runner="$(jq -r .runner.id <<<"$registration")"
     # shellcheck disable=SC2016 # for the shell inside
     jq -r .encoded_jit_config <<<"$registration" |
-        tart exec -i "$vm" /bin/bash -c 'read -r config; cd ~/actions-runner; exec ./run.sh --jitconfig "$config"' \
+        tart exec -i "$vm" /bin/bash -c 'read -r config; cd ~/actions-runner
+            export PATH="$HOME/.cargo/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
+            exec ./run.sh --jitconfig "$config"' \
             >>"$logfile" 2>&1 &
     work=$!
     log "$vm started"
@@ -274,7 +275,7 @@ run_loop() {
             waiting=$((waiting - 1)) running=$((running + 1))
             sleep 1
         done
-        sleep 20 &
+        sleep 10 &
         wait $! || true
     done
 }
