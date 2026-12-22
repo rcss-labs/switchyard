@@ -24,10 +24,11 @@ pub struct Context {
     /// (`protected_link_targets`). They are guarded like the lexical locations.
     pub protected_links: Vec<PathBuf>,
     /// Folders the owner opened for this session (`Session.extra_folders`), already checked by
-    /// the caller. Writes there count as inside the workspace; the files that protect the
-    /// workspace (`.git/hooks`, `.claude`, `.codex`, `.mcp.json`, ...) protect them in the same
-    /// way. A folder that is a link now is ignored.
+    /// the caller. Everything in them is allowed, except in the workspace, which keeps its own
+    /// rules, and in `own_places`. A folder that is a link now is ignored.
     pub opened_folders: Vec<PathBuf>,
+    /// Switchyard's own data and sockets ([`crate::is_own_place`]).
+    pub own_places: Vec<PathBuf>,
 }
 
 impl Context {
@@ -44,6 +45,7 @@ impl Context {
             origin_url: None,
             protected_links: Vec::new(),
             opened_folders: Vec::new(),
+            own_places: Vec::new(),
         }
     }
 }
@@ -55,9 +57,6 @@ pub enum Floor {
     None,
     /// At least `ask`; only a grant for exactly this detail lifts it.
     Ask,
-    /// At least `ask`, every time: a decision for the session does not lift it, only a grant
-    /// that is used up by one call does.
-    AskAlways,
     /// Always `block`, whatever the profile, overrides or grants say.
     Block,
 }

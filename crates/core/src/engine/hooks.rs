@@ -105,7 +105,12 @@ impl Engine {
         };
         // Folders the owner opened are looked at again at every check: one that became a link
         // elsewhere is not written to.
-        let opened_folders = self.usable_folders(&session, false).await.folders;
+        let opened_folders = self.usable_folders(&session).await.folders;
+        let own_places = if session.host == switchyard_proto::LOCAL_HOST {
+            self.own_places()
+        } else {
+            Vec::new()
+        };
         let evaluate = |grants: &[switchyard_policies::Grant]| {
             crate::policy::evaluate(
                 &check,
@@ -118,6 +123,7 @@ impl Engine {
                     origin_url: origin_url.clone(),
                     protected_links: protected_links.clone(),
                     opened_folders: opened_folders.clone(),
+                    own_places: own_places.clone(),
                 },
             )
         };
@@ -133,7 +139,7 @@ impl Engine {
                 armed
                     .iter()
                     .filter(|a| a.session_id == session.id)
-                    .map(|a| crate::policy::once_grant(a.capability, &a.detail)),
+                    .map(|a| crate::policy::exact_grant(a.capability, &a.detail)),
             );
             let eval = evaluate(&with_armed);
             if eval.verdict.mode == RuleMode::Allow
@@ -146,6 +152,7 @@ impl Engine {
                     session.branch.clone(),
                     profile_for_retry.clone(),
                     &opened_folders,
+                    &own_places,
                 );
                 armed.retain(|a| {
                     !(a.session_id == session.id

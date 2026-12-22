@@ -950,8 +950,17 @@ fn leaf(e: &mut Engine, argv: &[Word], name: &str, via: &Via) {
     }
 
     scan_arguments(e, name, args, via);
-    if name == "rm" {
-        rm_in_opened_folder(e, args, &detail);
+    if matches!(name, "rm" | "rmdir" | "mv") {
+        let mut moved: Vec<&Word> = args.iter().filter(|w| !w.text.starts_with('-')).collect();
+        let into_named = args
+            .iter()
+            .any(|w| w.text.starts_with("-t") || w.text.starts_with("--target"));
+        if name == "mv" && !into_named {
+            moved.pop();
+        }
+        for word in moved.into_iter().filter(|w| w.is_literal()) {
+            e.keep_own_places(&word.text);
+        }
     }
 
     match name {
@@ -1589,75 +1598,6 @@ pub(crate) const GIT_KNOWN: &[&str] = &[
     "cherry",
 ];
 
-/// `rm -r` of an opened folder or of what lies directly in it removes a whole repository's work.
-fn rm_in_opened_folder(e: &mut Engine, args: &[Word], detail: &str) {
-    if e.opened.is_empty() {
-        return;
-    }
-    let recursive = args.iter().any(|w| {
-        let t = w.text.as_str();
-        t == "--recursive" || (t.starts_with('-') && !t.starts_with("--") && t.contains(['r', 'R']))
-    });
-    if !recursive {
-        return;
-    }
-    let mut after_options = false;
-    for w in args {
-        if !after_options && w.text == "--" {
-            after_options = true;
-            continue;
-        }
-        if !after_options && w.text.starts_with('-') {
-            continue;
-        }
-        let top = match e.paths_of(&w.text) {
-            Some(paths) => paths.iter().any(|p| e.is_opened_top(p)),
-            None => e.runs_in_opened(None),
-        };
-        // an unknown word (`$x`) may be anything; so may a glob's directory part
-        if top || (w.starts_unresolved() && e.runs_in_opened(None)) {
-            e.ask_always(
-                C::LocalCommands,
-                &format!("removes a whole opened folder or its top level: {detail}"),
-            );
-            return;
-        }
-    }
-}
-
-/// Git commands that throw away work or history, judged for the folder they run in.
-fn git_destroys_work(sub: &str, rest: &[Word]) -> bool {
-    let flag = |names: &[&str]| rest.iter().any(|w| names.contains(&w.text.as_str()));
-    let positional: Vec<&str> = rest
-        .iter()
-        .map(|w| w.text.as_str())
-        .filter(|t| !t.starts_with('-'))
-        .collect();
-    let first_word = positional.first().copied().unwrap_or("");
-    match sub {
-        "reset" => flag(&["--hard", "--merge"]),
-        "checkout" => {
-            flag(&["--", "-f", "--force", "-B"])
-                || positional.contains(&".")
-                || (!flag(&["-b", "-c", "-t", "--track", "--orphan"]) && positional.len() >= 2)
-        }
-        "switch" => flag(&["-f", "--force", "--discard-changes", "-C", "--force-create"]),
-        "restore" => !flag(&["--staged", "-S"]) || flag(&["--worktree", "-W"]),
-        "clean" => !flag(&["-n", "--dry-run"]),
-        "branch" => {
-            flag(&["-D", "-f", "--force"])
-                || (flag(&["-d", "--delete"]) && flag(&["-f", "--force"]))
-        }
-        "stash" => matches!(first_word, "drop" | "clear"),
-        "rebase" => !flag(&["--abort", "--quit"]),
-        "commit" => flag(&["--amend"]),
-        "update-ref" => flag(&["-d"]),
-        "reflog" => matches!(first_word, "expire" | "delete"),
-        "filter-branch" | "filter-repo" => true,
-        _ => false,
-    }
-}
-
 fn git(e: &mut Engine, args: &[Word], detail: &str) {
     // global options
     let mut i = 0;
@@ -1758,33 +1698,16 @@ fn git(e: &mut Engine, args: &[Word], detail: &str) {
         );
         return;
     }
-    // in a folder the owner opened for the session, what destroys work asks every time
-    if git_destroys_work(sub, rest) {
-        let mut dirs: Option<Vec<std::path::PathBuf>> = git_cwd.clone().map(|d| vec![d]);
-        for dir in &repo_dirs {
-            let value = dir
-                .text
-                .split_once('=')
-                .map_or(dir.text.as_str(), |(f, v)| {
-                    if f.starts_with("--") {
-                        v
-                    } else {
-                        dir.text.as_str()
-                    }
-                });
-            match e.paths_of(value) {
-                Some(paths) => dirs.get_or_insert_with(Vec::new).extend(paths),
-                None => dirs = None,
-            }
-        }
-        if e.runs_in_opened(dirs.as_deref()) {
-            e.ask_always(
-                C::LocalCommands,
-                &format!("destroys work or history in an opened folder: {detail}"),
-            );
-            return;
-        }
-    }
+    // git works on an opened folder: where it runs, and on no repository named in another way
+    let names_repository = e.env_now
+        || e.env_sticky
+        || args[..i].iter().any(|w| {
+            let t = w.text.as_str();
+            t.starts_with("--git-dir") || t.starts_with("--work-tree")
+        });
+    let in_opened = !names_repository
+        && (git_cwd.is_some() || c_dirs.is_empty())
+        && e.runs_in_opened(git_cwd.as_deref());
     if matches!(sub, "checkout" | "switch") {
         // remember where HEAD may now point so a later bare `git push` can still be judged
         let mut it = rest.iter().map(|w| w.text.as_str()).peekable();
@@ -1823,7 +1746,7 @@ fn git(e: &mut Engine, args: &[Word], detail: &str) {
             && rest
                 .iter()
                 .any(|w| matches!(w.text.as_str(), "remove" | "prune"));
-    if removes_untracked {
+    if removes_untracked && !in_opened {
         // untracked files include the generated Claude and Codex settings
         e.ask(
             C::LocalCommands,
@@ -1858,10 +1781,11 @@ fn git(e: &mut Engine, args: &[Word], detail: &str) {
         // adding or changing a remote in the same script would redirect a later push, which is
         // judged from the configuration as it is now
         "remote"
-            if rest
-                .iter()
-                .find(|w| !w.text.starts_with('-'))
-                .is_some_and(|w| !matches!(w.text.as_str(), "show" | "get-url")) =>
+            if !in_opened
+                && rest
+                    .iter()
+                    .find(|w| !w.text.starts_with('-'))
+                    .is_some_and(|w| !matches!(w.text.as_str(), "show" | "get-url")) =>
         {
             e.ask(
                 C::LocalCommands,
@@ -1891,7 +1815,16 @@ fn git(e: &mut Engine, args: &[Word], detail: &str) {
                 .find(|w| !w.text.starts_with('-'))
                 .map(|w| w.text.as_str())
                 .unwrap_or("");
-            if scoped && !read {
+            // `--file` may name a file anywhere
+            let file_elsewhere = has_flag(rest, &["--file", "-f"])
+                && !(c_dirs.is_empty()
+                    && flag_value(rest, &["--file", "-f"])
+                        .is_some_and(|file| file.is_literal() && e.is_in_opened(&file.text)));
+            let only_here =
+                in_opened && !file_elsewhere && !has_flag(rest, &["--global", "--system"]);
+            if only_here {
+                e.allow(C::LocalCommands, detail);
+            } else if scoped && !read {
                 e.ask(
                     C::FilesOutsideWorkspace,
                     &format!("git config outside the repository: {detail}"),
@@ -2476,6 +2409,22 @@ fn gh(e: &mut Engine, args: &[Word], detail: &str) {
     );
     // gh acts on the repository of the folder it runs in: away from the session's own checkout
     // that is another repository, whose issues and pull requests the session never opened
+    // `-R owner/name` names the repository outright: a write there is judged by the recorded
+    // origin, not by the folder
+    if gh_writes(a, b, args) {
+        if let Some(named) = flag_value(args, &["-R", "--repo"]) {
+            let own = e.ctx.origin_url.as_deref().and_then(github_owner_name);
+            let same = own.as_deref().is_some_and(|o| {
+                named.is_literal() && named.text.trim_end_matches(".git").eq_ignore_ascii_case(o)
+            });
+            if !same {
+                e.ask(
+                    C::LocalCommands,
+                    &format!("gh writes to a repository other than the session's own: {detail}"),
+                );
+            }
+        }
+    }
     if gh_writes(a, b, args) && e.runs_outside_own_checkout() {
         e.ask(
             C::LocalCommands,
@@ -2559,6 +2508,18 @@ fn gh(e: &mut Engine, args: &[Word], detail: &str) {
             &format!("gh command not recognised as read-only: {detail}"),
         ),
     }
+}
+
+/// `owner/name` of a GitHub remote URL.
+fn github_owner_name(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://github.com/")
+        .or_else(|| url.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| url.strip_prefix("git@github.com:"))?;
+    let rest = rest.trim_end_matches('/').trim_end_matches(".git");
+    let mut parts = rest.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    parts.next().is_none().then(|| format!("{owner}/{name}"))
 }
 
 /// The gh command changes something on GitHub (or may): everything not known to only read.

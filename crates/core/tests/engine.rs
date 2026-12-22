@@ -4784,3 +4784,88 @@ async fn a_repository_is_suggested_by_link_or_by_a_headless_agent_and_never_with
         error_code::NOT_FOUND
     );
 }
+
+/// Starts Core again after `change` ran on the stored sessions, as if it had crashed before.
+async fn after_a_crash(rig: &mut Rig, change: impl FnOnce(&Store)) {
+    rig.core.take().unwrap().stop().await;
+    let store = Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap();
+    change(&store);
+    drop(store);
+    let store = Arc::new(Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap());
+    rig.core = Some(start_core(&rig.cfg, store, rig.runner.clone()).await);
+    rig.client = Client::connect(&rig.cfg.socket_path).await;
+}
+
+fn set_state(store: &Store, session: &Value, state: switchyard_proto::SessionState) {
+    let id = session["id"].as_str().unwrap();
+    let mut stored = store.get_session(id).unwrap().unwrap();
+    stored.state = state;
+    store.upsert_session(&stored).unwrap();
+}
+
+async fn folder_agent(rig: &mut Rig, name: &str) -> (PathBuf, Value) {
+    let repo = rig.cfg.home.join("switchyard").join(name);
+    if !repo.exists() {
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+    }
+    let repo = repo.canonicalize().unwrap();
+    let s = rig
+        .create(json!({"kind": "folder", "path": repo}), json!({}))
+        .await;
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    (repo.join(".git/commondir"), s)
+}
+
+#[tokio::test]
+async fn core_gives_repositories_their_layout_back_at_start_when_no_agent_is_left() {
+    use switchyard_proto::SessionState::{Failed, Preparing};
+    let mut rig = rig().await;
+    let (ended, ended_s) = folder_agent(&mut rig, "ended").await;
+    let (interrupted, interrupted_s) = folder_agent(&mut rig, "interrupted").await;
+    let (foreign, foreign_s) = folder_agent(&mut rig, "foreign").await;
+    let (shared, shared_s) = folder_agent(&mut rig, "shared").await;
+    let (_, _still_working) = folder_agent(&mut rig, "shared").await;
+    let (alive, alive_s) = folder_agent(&mut rig, "alive").await;
+    for s in [&ended_s, &foreign_s, &shared_s] {
+        rig.tmux.kill(&Rig::tmux_name(s)).unwrap();
+    }
+    for file in [&ended, &interrupted, &shared, &alive] {
+        std::fs::write(file, "./\n").unwrap();
+    }
+    std::fs::write(&foreign, "../.git\n").unwrap();
+
+    after_a_crash(&mut rig, |store| {
+        for s in [&ended_s, &foreign_s, &shared_s, &alive_s] {
+            set_state(store, s, Failed);
+        }
+        set_state(store, &interrupted_s, Preparing);
+    })
+    .await;
+
+    assert!(!ended.exists(), "no agent is left there");
+    assert!(!interrupted.exists(), "its preparation was given up");
+    assert!(foreign.exists(), "not what Core writes");
+    assert!(shared.exists(), "another agent still works there");
+    assert!(alive.exists(), "its process still runs, whatever the state");
+}
+
+#[tokio::test]
+async fn core_leaves_the_layout_when_it_cannot_tell_whether_an_agent_runs() {
+    let mut rig = rig_built(Duration::from_secs(2), true).await;
+    let (commondir, s) = folder_agent(&mut rig, "unknown").await;
+    std::fs::write(&commondir, "./\n").unwrap();
+    let wrapper = rig.root.join("tmux-wrapper.sh");
+    let working = std::fs::read_to_string(&wrapper).unwrap();
+    std::fs::write(&wrapper, "#!/bin/sh\necho 'no answer' >&2\nexit 1\n").unwrap();
+    after_a_crash(&mut rig, |store| {
+        set_state(store, &s, switchyard_proto::SessionState::Failed)
+    })
+    .await;
+    assert!(commondir.exists());
+
+    std::fs::write(&wrapper, working).unwrap();
+    rig.tmux.kill(&Rig::tmux_name(&s)).unwrap();
+    after_a_crash(&mut rig, |_| {}).await;
+    assert!(!commondir.exists());
+}

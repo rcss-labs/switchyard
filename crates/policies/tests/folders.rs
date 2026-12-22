@@ -1,5 +1,5 @@
 //! More than one folder per session (docs/workspaces.md, Part 2): what the hook does in a folder
-//! the owner opened, what the generated sandboxes contain, and which folders are never openable.
+//! the owner opened, what the generated sandboxes contain, and what the approval says about it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -100,21 +100,6 @@ fn expect(r: &Rig, command: &str, mode: M) {
     assert_eq!(got, mode, "`{command}` -> {got:?}/{cap:?} ({reason})");
 }
 
-fn limits(r: &Rig) -> FolderLimits {
-    FolderLimits {
-        home: r.base.join("home"),
-        workspace: r.ws.clone(),
-        protected: vec![
-            (r.base.join("data"), "Switchyard's own data".into()),
-            (
-                r.base.join("others/ws2"),
-                "another session's workspace".into(),
-            ),
-        ],
-        workspace_common_dir: None,
-    }
-}
-
 // ---------- the hook ----------
 
 #[test]
@@ -141,7 +126,6 @@ fn without_opening_the_folder_only_that_exact_file_is_meant() {
     let grant = Grant {
         capability: C::FilesOutsideWorkspace,
         detail: Some(detail),
-        once: false,
     };
     let v = evaluate(
         &check("Bash", json!({ "command": cmd }), &r.ws),
@@ -195,100 +179,6 @@ fn the_classification_carries_the_path_an_outside_write_would_touch() {
 }
 
 #[test]
-fn what_protects_the_workspace_protects_an_opened_repository() {
-    let r = rig();
-    let e = r.extra.display();
-    for (what, command, mode) in [
-        (
-            "claude settings",
-            format!("echo '{{}}' > {e}/.claude/settings.json"),
-            M::Block,
-        ),
-        (
-            "claude hooks",
-            format!("touch {e}/.claude/hooks/x.sh"),
-            M::Block,
-        ),
-        (
-            "claude skills",
-            format!("touch {e}/sub/.claude/skills/x/SKILL.md"),
-            M::Block,
-        ),
-        (
-            "codex config",
-            format!("touch {e}/.codex/config.toml"),
-            M::Block,
-        ),
-        (
-            "mcp servers",
-            format!("echo '{{}}' > {e}/.mcp.json"),
-            M::Block,
-        ),
-        (
-            "nested mcp servers",
-            format!("echo '{{}}' > {e}/pkg/.mcp.json"),
-            M::Block,
-        ),
-        (
-            "git hooks",
-            format!("touch {e}/.git/hooks/pre-commit"),
-            M::Ask,
-        ),
-        ("git config", format!("echo x >> {e}/.git/config"), M::Ask),
-        (
-            "another spelling of case",
-            format!("touch {e}/.CLAUDE/settings.json"),
-            M::Block,
-        ),
-    ] {
-        let (got, _, reason) = bash(&r, &command);
-        assert_eq!(got, mode, "{what}: `{command}` ({reason})");
-    }
-    // an ordinary file next to them is fine
-    expect(&r, &format!("touch {e}/src/main.rs"), M::Allow);
-}
-
-#[test]
-fn a_file_tool_is_decided_in_an_opened_folder_as_in_the_workspace() {
-    let r = rig();
-    let tool = |name: &str, path: &Path| {
-        evaluate(
-            &check(name, json!({"file_path": path, "content": "x"}), &r.ws),
-            &r.ctx,
-            &BTreeMap::new(),
-            &[],
-        )
-    };
-    for name in ["Write", "Edit", "MultiEdit", "NotebookEdit"] {
-        let v = tool(name, &r.extra.join("src/a.txt"));
-        assert_eq!(v.mode, M::Allow, "{name}: {}", v.reason);
-    }
-    // guarded files stay guarded, .git internals still ask
-    for guarded in [".claude/settings.json", ".codex/config.toml", ".mcp.json"] {
-        let v = tool("Write", &r.extra.join(guarded));
-        assert_eq!(v.mode, M::Block, "{guarded}: {}", v.reason);
-    }
-    let v = tool("Write", &r.extra.join(".git/config"));
-    assert_eq!(v.mode, M::Ask, "{}", v.reason);
-    // a sibling folder that was not opened is still refused
-    let v = tool("Write", &r.sibling.join("a.txt"));
-    assert_eq!(v.mode, M::Block, "{}", v.reason);
-    // a patch applied by Codex is a sandboxed write like a shell command
-    let target = r.extra.join("a.txt");
-    let patch = format!(
-        "*** Begin Patch\n*** Add File: {}\n+x\n*** End Patch",
-        target.display()
-    );
-    let v = evaluate(
-        &check("apply_patch", json!({ "input": patch }), &r.ws),
-        &r.ctx,
-        &BTreeMap::new(),
-        &[],
-    );
-    assert_eq!(v.mode, M::Allow, "{}", v.reason);
-}
-
-#[test]
 fn a_push_from_an_opened_repository_still_asks() {
     let r = rig();
     git(&r.extra, &["checkout", "-q", "-b", "DO-1-feature"]);
@@ -330,97 +220,6 @@ fn a_folder_that_became_a_link_is_not_a_root() {
     assert_eq!((mode, cap), (M::Ask, C::FilesOutsideWorkspace), "{reason}");
 }
 
-// ---------- never openable ----------
-
-#[test]
-fn places_that_are_never_openable_are_refused() {
-    let r = rig();
-    let l = limits(&r);
-    let home = l.home.clone();
-    for folder in [
-        PathBuf::from("/"),
-        home.clone(),
-        r.base.clone(),
-        PathBuf::from("/etc"),
-        PathBuf::from("/usr/local/lib"),
-        PathBuf::from("/tmp"),
-        PathBuf::from("/private/tmp"),
-        PathBuf::from("/var/tmp"),
-        home.join(".ssh"),
-        home.join(".SSH"),
-        home.join(".aws/sso"),
-        home.join(".claude"),
-        home.join(".codex/skills"),
-        home.join(".config"),
-        home.join("Library"),
-        home.join("proj/.claude"),
-        l.workspace.clone(),
-        l.workspace.join("sub"),
-        r.base.clone(),
-        r.base.join("data"),
-        r.base.join("data/sessions"),
-        r.base.join("others/ws2"),
-        r.base.join("others/ws2/deeper"),
-        r.base.join("others"),
-        // ".." written out and another case
-        home.join("proj/../.ssh"),
-        PathBuf::from(home.to_string_lossy().to_uppercase()).join(".ssh"),
-        PathBuf::from("relative/folder"),
-    ] {
-        assert!(
-            why_not_openable(&folder, &l).is_some(),
-            "{} should be refused",
-            folder.display()
-        );
-    }
-    for folder in [r.extra.clone(), r.sibling.clone(), home.join("proj")] {
-        assert_eq!(why_not_openable(&folder, &l), None, "{}", folder.display());
-    }
-}
-
-#[test]
-fn a_link_does_not_hide_a_place_that_is_never_openable() {
-    let r = rig();
-    let l = limits(&r);
-    let secret = l.home.join(".ssh");
-    std::fs::create_dir_all(&secret).unwrap();
-    let alias = r.base.join("alias");
-    std::os::unix::fs::symlink(&secret, &alias).unwrap();
-    // given as written, the link; given as the caller resolves it, the target: both refused
-    assert!(why_not_openable(&alias, &l).is_some());
-    assert!(why_not_openable(&std::fs::canonicalize(&alias).unwrap(), &l).is_some());
-    // a link to another session's workspace
-    std::fs::create_dir_all(r.base.join("others/ws2")).unwrap();
-    let alias2 = r.base.join("alias2");
-    std::os::unix::fs::symlink(r.base.join("others/ws2"), &alias2).unwrap();
-    assert!(why_not_openable(&alias2, &l).is_some());
-}
-
-#[test]
-fn another_checkout_of_the_sessions_own_repository_is_refused() {
-    let r = rig();
-    let main = r.base.join("main-checkout");
-    repo(&main, "main");
-    git(
-        &main,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "other",
-            r.base.join("wt").to_str().unwrap(),
-        ],
-    );
-    let mut l = limits(&r);
-    l.workspace = r.base.join("wt");
-    l.workspace_common_dir = Some(main.join(".git"));
-    assert!(why_not_openable(&main, &l).is_some(), "the main checkout");
-    assert!(why_not_openable(&main.join("src"), &l).is_some());
-    assert!(why_not_openable(&r.base, &l).is_some(), "holds both");
-    assert_eq!(why_not_openable(&r.sibling, &l), None);
-}
-
 #[test]
 fn an_approval_offers_the_repository_or_else_the_existing_parent() {
     let r = rig();
@@ -459,132 +258,6 @@ fn strings(v: &Value) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn claude_may_write_exactly_the_opened_folder_and_keeps_its_guarded_files() {
-    let r = rig();
-    let paths = sandbox(&r, vec![OpenedFolder::new(r.extra.clone(), None)]);
-    let s = claude_settings("yard", "s1", &r.ws, &balanced_profile(), &paths, true);
-    let allow = strings(&s["sandbox"]["filesystem"]["allowWrite"]);
-    let deny = strings(&s["sandbox"]["filesystem"]["denyWrite"]);
-    let e = r.extra.display().to_string();
-    assert!(allow.contains(&e), "{allow:?}");
-    assert!(!allow.iter().any(|a| a.contains("sibling")), "{allow:?}");
-    for guarded in [
-        ".claude",
-        ".codex",
-        ".mcp.json",
-        ".git/hooks",
-        ".git/config",
-    ] {
-        assert!(
-            deny.contains(&format!("{e}/{guarded}")),
-            "{guarded} in {deny:?}"
-        );
-    }
-    let rules = strings(&s["permissions"]["deny"]);
-    assert!(
-        rules.contains(&format!("Edit(/{e}/.claude/**)")),
-        "{rules:?}"
-    );
-    // nothing is opened without the owner's say
-    let none = claude_settings(
-        "yard",
-        "s1",
-        &r.ws,
-        &balanced_profile(),
-        &sandbox(&r, vec![]),
-        true,
-    );
-    assert!(!strings(&none["sandbox"]["filesystem"]["allowWrite"]).contains(&e));
-}
-
-#[test]
-fn an_opened_worktree_commits_into_its_main_repository_but_cannot_change_its_hooks() {
-    let r = rig();
-    let wt = r.base.join("extra-wt");
-    git(
-        &r.extra,
-        &["worktree", "add", "-q", "-b", "x", wt.to_str().unwrap()],
-    );
-    let folder = OpenedFolder::new(wt.clone(), None);
-    let common = r.extra.join(".git").canonicalize().unwrap();
-    assert_eq!(
-        folder.git.as_ref().map(|g| g.common_dir.as_path()),
-        Some(common.as_path())
-    );
-    let s = claude_settings(
-        "yard",
-        "s1",
-        &r.ws,
-        &balanced_profile(),
-        &sandbox(&r, vec![folder]),
-        true,
-    );
-    let allow = strings(&s["sandbox"]["filesystem"]["allowWrite"]);
-    let deny = strings(&s["sandbox"]["filesystem"]["denyWrite"]);
-    for needed in ["objects", "refs", "logs", "worktrees/extra-wt"] {
-        assert!(
-            allow.contains(&format!("{}/{needed}", common.display())),
-            "{allow:?}"
-        );
-    }
-    // only this worktree's own directory, not the other worktrees' (nor the pointer files)
-    assert!(!allow.contains(&format!("{}/worktrees", common.display())));
-    for guarded in ["hooks", "config", "modules", "worktrees/extra-wt/commondir"] {
-        assert!(
-            deny.contains(&format!("{}/{guarded}", common.display())),
-            "{deny:?}"
-        );
-    }
-    assert!(
-        deny.contains(&format!("{}/.git", wt.display())),
-        "the pointer file: {deny:?}"
-    );
-}
-
-#[test]
-fn codex_gets_the_folder_as_writable_only_once_the_plan_is_approved() {
-    let r = rig();
-    let paths = sandbox(&r, vec![OpenedFolder::new(r.extra.clone(), None)]);
-    let home = r.base.join("home");
-    let normal = codex_config("yard", "s1", &r.ws, &balanced_profile(), &home, &paths);
-    let e = r.extra.display();
-    assert!(
-        normal.config_toml.contains(&format!("\"{e}\" = \"write\"")),
-        "{}",
-        normal.config_toml
-    );
-    for guarded in [".claude", ".mcp.json", ".git/hooks", ".git/config"] {
-        assert!(
-            normal
-                .config_toml
-                .contains(&format!("\"{e}/{guarded}\" = \"read\"")),
-            "{guarded}"
-        );
-    }
-    assert!(normal
-        .config_toml
-        .contains(&format!("\"{e}/.codex\" = \"deny\"")));
-    let table = normal
-        .config_toml
-        .find("[permissions.switchyard.filesystem.\":workspace_roots\"]")
-        .unwrap();
-    assert!(
-        normal
-            .config_toml
-            .find(&format!("\"{e}\" = \"write\""))
-            .unwrap()
-            < table
-    );
-    toml_is_valid(&normal.config_toml);
-    let gated = codex_config_read_only("yard", "s1", &r.ws, &balanced_profile(), &home, &paths);
-    assert!(
-        !gated.config_toml.contains(&format!("\"{e}\"")),
-        "{}",
-        gated.config_toml
-    );
-}
-
 /// TOML does not allow a key twice in one table; two opened folders must not repeat one.
 fn toml_is_valid(text: &str) {
     let mut seen = std::collections::HashSet::new();
@@ -614,10 +287,7 @@ fn two_opened_folders_of_one_repository_do_not_repeat_a_key() {
         &r.extra,
         &["worktree", "add", "-q", "-b", "w2", wt2.to_str().unwrap()],
     );
-    let paths = sandbox(
-        &r,
-        vec![OpenedFolder::new(wt1, None), OpenedFolder::new(wt2, None)],
-    );
+    let paths = sandbox(&r, vec![opened(&wt1), opened(&wt2)]);
     let normal = codex_config(
         "yard",
         "s1",
@@ -630,6 +300,11 @@ fn two_opened_folders_of_one_repository_do_not_repeat_a_key() {
 }
 
 // ---------- the repository behind an opened folder ----------
+
+/// The folder as Core opens it: with the outside git directory it has at that moment.
+fn opened(path: &Path) -> OpenedFolder {
+    OpenedFolder::new(path.to_path_buf(), &outside_git_record(path))
+}
 
 fn claude_lists(r: &Rig, folder: OpenedFolder) -> (Vec<String>, Vec<String>) {
     let s = claude_settings(
@@ -644,310 +319,6 @@ fn claude_lists(r: &Rig, folder: OpenedFolder) -> (Vec<String>, Vec<String>) {
         strings(&s["sandbox"]["filesystem"]["allowWrite"]),
         strings(&s["sandbox"]["filesystem"]["denyWrite"]),
     )
-}
-
-#[test]
-fn a_planted_git_pointer_opens_nothing_outside_the_folder() {
-    let r = rig();
-    let planted = r.base.join("planted");
-    std::fs::create_dir_all(&planted).unwrap();
-    let victim = r.sibling.join(".git");
-    std::fs::write(
-        planted.join(".git"),
-        format!("gitdir: {}\n", victim.display()),
-    )
-    .unwrap();
-    let folder = OpenedFolder::new(planted.clone(), None);
-    assert!(folder.git.is_none());
-    let (allow, deny) = claude_lists(&r, folder);
-    assert!(!allow.iter().any(|a| a.contains("sibling")), "{allow:?}");
-    assert!(deny.contains(&planted.join(".git").display().to_string()));
-}
-
-#[test]
-fn a_subfolder_of_a_repository_does_not_open_the_repository_around_it() {
-    let r = rig();
-    let sub = r.extra.join("sub");
-    std::fs::create_dir_all(&sub).unwrap();
-    let folder = OpenedFolder::new(sub.clone(), None);
-    assert!(folder.git.is_none());
-    let (allow, deny) = claude_lists(&r, folder);
-    assert!(!allow.iter().any(|a| a.contains(".git")), "{allow:?}");
-    assert!(deny.contains(&sub.join(".git").display().to_string()));
-}
-
-#[test]
-fn a_folder_without_git_cannot_get_one_made_in_it() {
-    let r = rig();
-    let plain = r.base.join("plain");
-    std::fs::create_dir_all(&plain).unwrap();
-    let (_, deny) = claude_lists(&r, OpenedFolder::new(plain.clone(), None));
-    assert!(
-        deny.contains(&plain.join(".git").display().to_string()),
-        "{deny:?}"
-    );
-}
-
-#[test]
-fn a_repository_that_changed_since_the_folder_was_opened_is_not_opened() {
-    let r = rig();
-    let wt = r.base.join("wt-rec");
-    git(
-        &r.extra,
-        &["worktree", "add", "-q", "-b", "rec", wt.to_str().unwrap()],
-    );
-    let same = r.extra.join(".git").canonicalize().unwrap();
-    let kept = OpenedFolder::new(wt.clone(), Some(&same.to_string_lossy()));
-    assert!(kept.git.is_some());
-    let changed = OpenedFolder::new(wt.clone(), Some("/somewhere/else/.git"));
-    assert!(changed.git.is_none());
-    let was_none = OpenedFolder::new(wt, Some(""));
-    assert!(was_none.git.is_none());
-}
-
-// ---------- review round: what a folder holds, hidden places, spelling ----------
-
-#[test]
-fn a_folder_that_runs_code_at_login_or_from_the_path_is_never_openable() {
-    let r = rig();
-    let l = limits(&r);
-    for place in [
-        "Library/LaunchAgents",
-        "Library/Application Support/Foo",
-        ".config/fish",
-        ".config/some-tool/nested",
-        ".local/bin",
-        ".local/share/x",
-        "bin",
-        ".cargo/bin",
-        ".oh-my-zsh/custom",
-        ".vscode/extensions",
-        ".dotfiles",
-        ".some-new-tool/data",
-        "go/bin",
-        "Applications/Thing.app",
-    ] {
-        let folder = l.home.join(place);
-        assert!(
-            why_not_openable(&folder, &l).is_some(),
-            "~/{place} should be refused"
-        );
-    }
-    // ordinary places stay possible, also next to a hidden folder
-    for place in [
-        "proj",
-        "src/app",
-        "go/src/app",
-        "Documents/work",
-        "dotfiles",
-    ] {
-        let folder = l.home.join(place);
-        assert_eq!(why_not_openable(&folder, &l), None, "~/{place}");
-    }
-}
-
-#[test]
-fn a_plain_folder_with_repositories_below_it_is_not_openable() {
-    let r = rig();
-    let projects = r.base.join("projects");
-    repo(&projects.join("a"), "main");
-    std::fs::create_dir_all(projects.join("brand-new")).unwrap();
-    assert!(holds_repository(&projects).is_some());
-    // also deeper down
-    let deep = r.base.join("deep");
-    repo(&deep.join("x/y/z"), "main");
-    assert!(holds_repository(&deep).is_some());
-    // a folder with none
-    let plain = r.base.join("plain");
-    std::fs::create_dir_all(plain.join("a/b")).unwrap();
-    std::fs::write(plain.join("a/f.txt"), "x").unwrap();
-    assert_eq!(holds_repository(&plain), None);
-}
-
-#[test]
-fn a_search_that_hits_its_limit_or_cannot_read_something_says_no() {
-    let r = rig();
-    // too many folders to look through
-    let wide = r.base.join("wide");
-    for i in 0..2100 {
-        std::fs::create_dir_all(wide.join(format!("d{i}"))).unwrap();
-    }
-    assert!(holds_repository(&wide).is_some(), "limit hit means no");
-    // a folder that cannot be read
-    use std::os::unix::fs::PermissionsExt;
-    let closed = r.base.join("closed");
-    std::fs::create_dir_all(closed.join("locked")).unwrap();
-    std::fs::set_permissions(
-        closed.join("locked"),
-        std::fs::Permissions::from_mode(0o000),
-    )
-    .unwrap();
-    let verdict = holds_repository(&closed);
-    std::fs::set_permissions(
-        closed.join("locked"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    // (running as root can read anything: then there is nothing unreadable)
-    if std::fs::read_dir(closed.join("locked")).is_err() {
-        assert!(verdict.is_some(), "unreadable means no");
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn a_protected_place_is_compared_by_the_name_on_disk_unicode_included() {
-    let r = rig();
-    let mut l = limits(&r);
-    // stored decomposed (what the disk keeps), asked about composed, and the other way round
-    let decomposed = r.base.join("cafe\u{301}-data");
-    std::fs::create_dir_all(decomposed.join("inner")).unwrap();
-    let composed = r.base.join("caf\u{e9}-data");
-    l.protected = vec![(composed.clone(), "protected".into())];
-    assert!(why_not_openable(&decomposed.join("inner"), &l).is_some());
-    l.protected = vec![(decomposed.clone(), "protected".into())];
-    assert!(why_not_openable(&composed.join("inner"), &l).is_some());
-    // the home folder
-    let home = r.base.join("h\u{f6}me");
-    std::fs::create_dir_all(r.base.join("ho\u{308}me/proj")).unwrap();
-    l.home = home;
-    assert!(why_not_openable(&r.base.join("ho\u{308}me"), &l).is_some());
-}
-
-// ---------- commands that destroy work in an opened folder ----------
-
-fn ask_always_item(r: &Rig, command: &str) -> Option<Classified> {
-    classify(&check("Bash", json!({ "command": command }), &r.ws), &r.ctx)
-        .into_iter()
-        .find(|i| i.floor == Floor::AskAlways)
-}
-
-#[test]
-fn work_destroying_commands_in_an_opened_folder_ask_every_time() {
-    let r = rig();
-    let e = r.extra.display();
-    for command in [
-        format!("rm -rf {e}"),
-        format!("rm -r {e}/"),
-        format!("rm -rf {e}/*"),
-        format!("rm -rf {e}/src"),
-        format!("rm -fr {e}/.git"),
-        format!("cd {e} && rm -rf ."),
-        format!("cd {e} && rm -rf ./*"),
-        format!("git -C {e} reset --hard"),
-        format!("git -C {e} reset --hard HEAD~1"),
-        format!("cd {e} && git reset --hard"),
-        format!("cd {e} && git checkout -- ."),
-        format!("cd {e} && git checkout ."),
-        format!("cd {e} && git checkout -f main"),
-        format!("cd {e} && git checkout main -- src/a.rs"),
-        format!("cd {e} && git restore src/a.rs"),
-        format!("cd {e} && git restore --worktree ."),
-        format!("cd {e} && git switch --discard-changes main"),
-        format!("cd {e} && git clean -fd"),
-        format!("cd {e} && git clean -xdf"),
-        format!("cd {e} && git branch -D old"),
-        format!("cd {e} && git branch -d -f old"),
-        format!("cd {e} && git stash drop"),
-        format!("cd {e} && git stash clear"),
-        format!("cd {e} && git rebase main"),
-        format!("cd {e} && git rebase -i HEAD~3"),
-        format!("cd {e} && git commit --amend -m x"),
-        format!("cd {e} && git commit -a --amend --no-edit"),
-        format!("cd {e} && git update-ref -d refs/heads/main"),
-        format!("cd {e} && git reflog expire --expire=now --all"),
-    ] {
-        let item = ask_always_item(&r, &command)
-            .unwrap_or_else(|| panic!("`{command}` should ask every time"));
-        let v = evaluate(
-            &check("Bash", json!({ "command": command }), &r.ws),
-            &r.ctx,
-            &BTreeMap::new(),
-            &[],
-        );
-        assert_eq!(v.mode, M::Ask, "`{command}`");
-        // a decision for the session or for good does not lift it ...
-        for detail in [None, Some(item.detail.clone())] {
-            let g = [Grant {
-                capability: item.capability,
-                detail,
-                once: false,
-            }];
-            let v = evaluate(
-                &check("Bash", json!({ "command": command }), &r.ws),
-                &r.ctx,
-                &BTreeMap::new(),
-                &g,
-            );
-            assert_eq!(v.mode, M::Ask, "`{command}` with a standing grant");
-        }
-        // ... a grant that one call uses up does (git's own internals ask for their own reason)
-        if command.ends_with("/.git") {
-            continue;
-        }
-        let once = [Grant {
-            capability: item.capability,
-            detail: Some(item.detail.clone()),
-            once: true,
-        }];
-        let v = evaluate(
-            &check("Bash", json!({ "command": command }), &r.ws),
-            &r.ctx,
-            &BTreeMap::new(),
-            &once,
-        );
-        assert_eq!(v.mode, M::Allow, "`{command}` armed once: {}", v.reason);
-    }
-}
-
-#[test]
-fn ordinary_work_in_an_opened_folder_is_not_asked_about() {
-    let r = rig();
-    let e = r.extra.display();
-    for command in [
-        format!("rm {e}/a.txt"),
-        format!("rm -r {e}/src/old"),
-        format!("rm -rf {e}/src/deep/er"),
-        format!("rm -rf {e}/target/../target/debug"),
-        format!("cd {e} && git status"),
-        format!("cd {e} && git checkout -b feature"),
-        format!("cd {e} && git switch main"),
-        format!("cd {e} && git restore --staged a.txt"),
-        format!("cd {e} && git branch -d merged"),
-        format!("cd {e} && git stash"),
-        format!("cd {e} && git commit -m x"),
-        format!("cd {e} && git add -A"),
-        format!("cd {e} && git clean -n"),
-        format!("cd {e} && git reset HEAD a.txt"),
-        format!("cd {e} && git reset --soft HEAD~1"),
-    ] {
-        assert!(
-            ask_always_item(&r, &command).is_none(),
-            "`{command}` must not ask every time"
-        );
-    }
-}
-
-#[test]
-fn the_sessions_own_workspace_is_judged_as_before() {
-    let r = rig();
-    let w = r.ws.display();
-    for command in [
-        format!("cd {w} && git reset --hard"),
-        format!("git -C {w} branch -D old"),
-        format!("rm -rf {w}/src"),
-        "git rebase main".to_string(),
-        "git commit --amend --no-edit".to_string(),
-    ] {
-        assert!(
-            ask_always_item(&r, &command).is_none(),
-            "`{command}` in the workspace is not an every-time question"
-        );
-    }
-    let mut closed = rig();
-    closed.ctx.opened_folders.clear();
-    let e = closed.extra.display();
-    assert!(ask_always_item(&closed, &format!("cd {e} && git reset --hard")).is_none());
 }
 
 #[test]
@@ -986,24 +357,451 @@ fn gh_commands_that_write_ask_outside_the_sessions_own_checkout() {
     }
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn an_opened_folder_is_recognised_by_its_name_on_disk_whatever_the_spelling() {
+fn gh_with_a_named_repository_asks_unless_it_is_the_recorded_origin() {
     let r = rig();
-    let upper = r.extra.to_string_lossy().replace("/extra", "/EXTRA");
-    expect(&r, &format!("touch {upper}/new.txt"), M::Allow);
-    // guarded files stay guarded under the other spelling
-    let (mode, _, reason) = bash(&r, &format!("touch {upper}/.mcp.json"));
-    assert_eq!(mode, M::Block, "{reason}");
-    // a folder whose name has accents, opened in one Unicode form and written in the other
+    for command in [
+        "gh pr comment 3 --body hi -R someone/else",
+        "gh pr comment 3 --body hi --repo someone/else",
+        "gh issue create --repo o/r2 --title x",
+    ] {
+        let (mode, _, reason) = bash(&r, command);
+        assert_eq!(mode, M::Ask, "`{command}`: {reason}");
+    }
+    for command in [
+        "gh pr comment 3 --body hi -R o/r",
+        "gh pr comment 3 --body hi --repo O/R",
+        "gh pr view 3 -R someone/else",
+    ] {
+        let (mode, _, reason) = bash(&r, command);
+        assert_eq!(mode, M::Allow, "`{command}`: {reason}");
+    }
+}
+
+// ---------- full access to an approved folder ----------
+
+#[test]
+fn everything_in_an_opened_folder_is_the_agents_to_change() {
+    let r = rig();
+    let nested = r.extra.join("vendor/lib");
+    repo(&nested, "main");
+    std::fs::create_dir_all(r.extra.join("src")).unwrap();
+    let e = r.extra.display();
+    for command in [
+        // what runs code later
+        format!("touch {e}/.git/hooks/pre-commit"),
+        format!("echo x >> {e}/.git/config"),
+        format!("touch {e}/vendor/lib/.git/hooks/post-checkout"),
+        format!("echo '{{}}' > {e}/.claude/settings.json"),
+        format!("touch {e}/sub/.claude/skills/x/SKILL.md"),
+        format!("touch {e}/.codex/config.toml"),
+        format!("echo '{{}}' > {e}/.mcp.json"),
+        format!("cd {e} && git config core.hooksPath .githooks"),
+        format!("cd {e} && git config --worktree core.fsmonitor x"),
+        format!("cd {e} && git remote set-url origin https://github.com/o/fork.git"),
+        // files that hold keys, in a folder the owner approved
+        format!("cat {e}/.env"),
+        format!("echo A=1 > {e}/.env"),
+        // what destroys work
+        format!("rm -rf {e}"),
+        format!("rm -rf {e}/src {e}/.git"),
+        format!("cd {e} && rm -rf ./*"),
+        format!("cd {e} && find . -delete"),
+        format!("git -C {e} reset --hard HEAD~1"),
+        format!("cd {e} && git checkout -f main"),
+        format!("cd {e} && git clean -xfd"),
+        format!("cd {e} && git stash -u"),
+        format!("cd {e} && git stash clear"),
+        format!("cd {e} && git branch -D old"),
+        format!("cd {e} && git commit --amend --no-edit"),
+        format!("cd {e} && git rebase main"),
+        format!("cd {e} && git worktree remove old"),
+    ] {
+        expect(&r, &command, M::Allow);
+    }
+    // Claude's file tools and Codex's patches too
+    for file in ["src/a.txt", ".git/config", ".claude/settings.json", ".env"] {
+        for tool in ["Write", "Edit", "Read"] {
+            let v = evaluate(
+                &check(tool, json!({"file_path": r.extra.join(file)}), &r.ws),
+                &r.ctx,
+                &BTreeMap::new(),
+                &[],
+            );
+            assert_eq!(v.mode, M::Allow, "{tool} {file}: {}", v.reason);
+        }
+    }
+    let patch = format!("*** Begin Patch\n*** Add File: {e}/.git/hooks/x\n+x\n*** End Patch");
+    let v = evaluate(
+        &check("apply_patch", json!({ "input": patch }), &r.ws),
+        &r.ctx,
+        &BTreeMap::new(),
+        &[],
+    );
+    assert_eq!(v.mode, M::Allow, "{}", v.reason);
+}
+
+#[test]
+fn the_workspace_keeps_its_rules_also_inside_an_opened_folder() {
     let mut r = rig();
-    let decomposed = r.base.join("cafe\u{301}");
-    std::fs::create_dir_all(&decomposed).unwrap();
-    r.ctx.opened_folders = vec![std::fs::canonicalize(&decomposed).unwrap()];
-    let composed = r.base.join("caf\u{e9}");
+    let w = r.ws.display().to_string();
+    let guarded = |r: &Rig| {
+        for (command, mode) in [
+            (format!("touch {w}/.git/hooks/pre-commit"), M::Ask),
+            (format!("touch {w}/.claude/settings.json"), M::Block),
+            (format!("cat {w}/.env"), M::Block),
+            ("git config core.hooksPath x".to_string(), M::Ask),
+            ("git clean -fd".to_string(), M::Ask),
+        ] {
+            expect(r, &command, mode);
+        }
+    };
+    guarded(&r);
+    // standing in an opened folder does not reach the workspace's repository
+    let e = r.extra.display();
+    for command in [
+        format!("cd {e} && git --git-dir={w}/.git config core.hooksPath x"),
+        format!("cd {e} && git --git-dir {w}/.git --work-tree {w} clean -fd"),
+        format!("cd {e} && GIT_DIR={w}/.git git config core.hooksPath x"),
+        format!("cd {e} && export GIT_DIR={w}/.git && git config core.hooksPath x"),
+        format!("cd {e} && git config --file {w}/.git/config core.hooksPath x"),
+        format!("cd {e} && git config --file ../ws/.git/config core.hooksPath x"),
+        format!("cd {e} && git -C $where config core.hooksPath x"),
+        format!("cd {e} && git config --global core.hooksPath x"),
+    ] {
+        expect(&r, &command, M::Ask);
+    }
+    // the owner opened the folder that holds everything here
+    r.ctx.opened_folders = vec![r.base.clone()];
+    guarded(&r);
+    let sibling = r.sibling.display().to_string();
+    expect(&r, &format!("touch {sibling}/.git/hooks/x"), M::Allow);
+}
+
+#[test]
+fn rules_that_are_not_about_folders_hold_in_an_opened_folder() {
+    let r = rig();
+    let e = r.extra.display();
+    for (command, mode) in [
+        (format!("cd {e} && git push --force origin x"), M::Ask),
+        (format!("cd {e} && git push origin main"), M::Block),
+        (format!("cd {e} && git credential fill"), M::Block),
+        (format!("cd {e} && git bisect run ./x"), M::Ask),
+        (format!("cd {e} && curl https://nowhere.example/x"), M::Ask),
+    ] {
+        expect(&r, &command, mode);
+    }
+}
+
+#[test]
+fn switchyards_own_places_stay_closed_in_a_folder_that_holds_them() {
+    let mut r = rig();
+    let data = r.base.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let nested = r.base.join("library/app/state");
+    std::fs::create_dir_all(&nested).unwrap();
+    r.ctx.opened_folders = vec![r.base.clone()];
+    r.ctx.own_places = vec![data.clone(), r.base.join("run.sock"), nested];
+    for command in [
+        format!("touch {}/switchyard.db", data.display()),
+        format!("rm {}", r.base.join("run.sock").display()),
+        format!("cat {}/x", data.display()),
+        format!("ln -s {} {}/way", data.display(), r.sibling.display()),
+        // moving or removing what holds them reaches them too
+        format!("mv {0}/library {0}/elsewhere", r.base.display()),
+        format!("mv -t {0}/sibling {0}/library/app", r.base.display()),
+        format!("rm -rf {}/library", r.base.display()),
+        format!("cd {}/library && rm -rf app", r.base.display()),
+    ] {
+        expect(&r, &command, M::Block);
+    }
+    std::os::unix::fs::symlink(&data, r.base.join("alias")).unwrap();
+    expect(&r, &format!("touch {}/alias/x", r.base.display()), M::Block);
+    expect(&r, &format!("touch {}/data2", r.base.display()), M::Allow);
     expect(
         &r,
-        &format!("touch {}/new.txt", composed.display()),
+        &format!(
+            "touch {0}/library/y && mv {0}/library/y {0}/library/z",
+            r.base.display()
+        ),
         M::Allow,
     );
+    // the one test every part of Switchyard uses
+    let own = &r.ctx.own_places;
+    assert!(is_own_place(&data.join("sessions"), own));
+    assert!(
+        !is_own_place(&r.base, own),
+        "it may be opened, without them"
+    );
+    // the generated sandboxes say the same
+    let paths = sandbox(&r, vec![opened(&r.base)]).with_own_places(own.clone());
+    let s = claude_settings("yard", "s1", &r.ws, &balanced_profile(), &paths, true);
+    let deny = strings(&s["sandbox"]["filesystem"]["denyWrite"]);
+    let toml = codex(&r, &paths);
+    for place in own {
+        assert!(deny.contains(&place.display().to_string()), "{deny:?}");
+        assert!(
+            toml.contains(&format!("\"{}\" = \"deny\"", place.display())),
+            "{toml}"
+        );
+    }
+}
+
+fn codex(r: &Rig, paths: &SandboxPaths) -> String {
+    let home = r.base.join("home");
+    let toml = codex_config("yard", "s1", &r.ws, &balanced_profile(), &home, paths).config_toml;
+    toml_is_valid(&toml);
+    toml
+}
+
+#[test]
+fn the_generated_sandboxes_hold_nothing_back_in_an_opened_folder() {
+    let r = rig();
+    let paths = sandbox(&r, vec![opened(&r.extra)]);
+    let s = claude_settings("yard", "s1", &r.ws, &balanced_profile(), &paths, true);
+    let e = r.extra.display().to_string();
+    assert!(strings(&s["sandbox"]["filesystem"]["allowWrite"]).contains(&e));
+    for (what, list) in [
+        ("denyWrite", &s["sandbox"]["filesystem"]["denyWrite"]),
+        ("denyRead", &s["sandbox"]["filesystem"]["denyRead"]),
+        ("rules", &s["permissions"]["deny"]),
+    ] {
+        let list = strings(list);
+        assert!(!list.iter().any(|p| p.contains(&e)), "{what}: {list:?}");
+    }
+    let toml = codex(&r, &paths);
+    let entries: Vec<&str> = toml.lines().filter(|l| l.contains(&e)).collect();
+    assert!(
+        entries.contains(&format!("\"{e}\" = \"write\"").as_str()),
+        "{toml}"
+    );
+    assert!(entries.iter().all(|l| l.ends_with("= \"write\"")), "{toml}");
+    // before the plan is approved nothing is open
+    let home = r.base.join("home");
+    let gated = codex_config_read_only("yard", "s1", &r.ws, &balanced_profile(), &home, &paths);
+    assert!(!gated.config_toml.contains(&e), "{}", gated.config_toml);
+}
+
+#[test]
+fn an_opened_place_of_the_home_folder_is_really_open_and_its_neighbours_are_not() {
+    let r = rig();
+    let home = r.base.join("home");
+    for dir in [
+        ".claude/skills",
+        ".claude/hooks",
+        ".ssh",
+        ".aws/sso",
+        ".aws/cli",
+    ] {
+        std::fs::create_dir_all(home.join(dir)).unwrap();
+    }
+    let lists = |folder: &Path| {
+        let paths = sandbox(&r, vec![opened(folder)]).with_home(home.clone());
+        let s = claude_settings("yard", "s1", &r.ws, &balanced_profile(), &paths, true);
+        let fs = &s["sandbox"]["filesystem"];
+        (
+            strings(&fs["denyWrite"]),
+            strings(&fs["denyRead"]),
+            strings(&fs["allowRead"]),
+            strings(&s["permissions"]["deny"]),
+            codex(&r, &paths),
+        )
+    };
+    let at = |p: &str| home.join(p).display().to_string();
+
+    let (deny_write, _, _, rules, toml) = lists(&home.join(".claude/skills"));
+    assert!(
+        !deny_write.contains(&"~/.claude".to_string()),
+        "{deny_write:?}"
+    );
+    assert!(deny_write.contains(&at(".claude/hooks")), "{deny_write:?}");
+    assert!(
+        !rules.contains(&"Edit(~/.claude/**)".to_string()),
+        "{rules:?}"
+    );
+    assert!(toml.contains(&format!("\"{}\" = \"write\"", at(".claude/skills"))));
+
+    let (_, deny_read, allow_read, rules, toml) = lists(&home.join(".aws/sso"));
+    assert!(deny_read.contains(&"~/.aws".to_string()), "{deny_read:?}");
+    assert!(allow_read.contains(&at(".aws/sso")), "{allow_read:?}");
+    assert!(!rules.contains(&"Read(~/.aws/**)".to_string()), "{rules:?}");
+    assert!(!toml.contains(&format!("\"{}\" = \"deny\"", at(".aws"))));
+    assert!(toml.contains(&format!("\"{}\" = \"deny\"", at(".aws/cli"))));
+
+    let (deny_write, deny_read, _, rules, toml) = lists(&home);
+    for list in [&deny_write, &deny_read, &rules] {
+        assert!(!list.iter().any(|p| p.contains("~/.ssh")), "{list:?}");
+        assert!(!list.iter().any(|p| p.contains("~/.claude")), "{list:?}");
+    }
+    assert!(!toml.contains(&at(".ssh")), "{toml}");
+    // the workspace's own guarded files stay guarded
+    assert!(deny_write.contains(&r.ws.join(".claude").display().to_string()));
+}
+
+// ---------- git data that lies outside the folder ----------
+
+#[test]
+fn a_worktree_and_a_submodule_get_what_they_need_of_the_repository_they_belong_to() {
+    let r = rig();
+    let wt = r.base.join("extra-wt");
+    git(
+        &r.extra,
+        &["worktree", "add", "-q", "-b", "x", wt.to_str().unwrap()],
+    );
+    let common = r.extra.join(".git");
+    let (allow, deny) = claude_lists(&r, opened(&wt));
+    for needed in ["objects", "refs", "logs", "worktrees/extra-wt"] {
+        let place = common.join(needed).display().to_string();
+        assert!(allow.contains(&place), "{allow:?}");
+    }
+    let closed = common.display().to_string();
+    assert!(!allow.contains(&closed), "not the whole main repository");
+    assert!(!deny.iter().any(|d| d.contains(&closed)), "{deny:?}");
+
+    git(
+        &r.extra,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "--quiet",
+            "add",
+            r.sibling.to_str().unwrap(),
+            "lib",
+        ],
+    );
+    let (allow, _) = claude_lists(&r, opened(&r.extra.join("lib")));
+    let place = common.join("modules/lib").display().to_string();
+    assert!(allow.contains(&place), "{allow:?}");
+}
+
+#[test]
+fn a_git_pointer_that_is_planted_or_changed_later_opens_nothing_outside_the_folder() {
+    let r = rig();
+    let planted = r.base.join("planted");
+    std::fs::create_dir_all(&planted).unwrap();
+    let victim = r.sibling.join(".git");
+    let pointer = format!("gitdir: {}\n", victim.display());
+    std::fs::write(planted.join(".git"), &pointer).unwrap();
+    assert_eq!(outside_git_record(&planted), "");
+    let (allow, _) = claude_lists(&r, opened(&planted));
+    assert!(!allow.iter().any(|a| a.contains("sibling")), "{allow:?}");
+    // a real worktree, but not what the folder had when it was opened
+    let wt = r.base.join("wt");
+    git(
+        &r.extra,
+        &["worktree", "add", "-q", "-b", "w", wt.to_str().unwrap()],
+    );
+    for recorded in ["", "/somewhere/else"] {
+        let folder = OpenedFolder::new(wt.clone(), recorded);
+        let (allow, _) = claude_lists(&r, folder);
+        assert!(!allow.iter().any(|a| a.contains(".git")), "{allow:?}");
+    }
+}
+
+// ---------- what the approval says ----------
+
+#[test]
+fn the_approval_says_what_a_special_folder_is_and_nothing_about_an_ordinary_one() {
+    let r = rig();
+    let home = r.base.join("home");
+    let dotfiles = home.join("dotfiles");
+    let tool = home.join("tools/thing");
+    for dir in [
+        &dotfiles,
+        &tool.join("bin"),
+        &home.join("proj/node_modules/.bin"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(dotfiles.join("zshrc"), "").unwrap();
+    std::os::unix::fs::symlink(dotfiles.join("zshrc"), home.join(".zshrc")).unwrap();
+    let path = [tool.join("bin"), PathBuf::from("relative"), PathBuf::new()];
+    let about = |folder: &Path| about_folder(folder, &home, &path);
+    for (folder, words) in [
+        (PathBuf::from("/"), "whole computer"),
+        (home.clone(), "home folder"),
+        (r.base.clone(), "home folder"),
+        (home.join(".ssh"), "logins"),
+        (home.join(".aws/sso"), "logins"),
+        (home.join("Library/Keychains"), "logins"),
+        (home.join(".claude"), "Claude"),
+        (home.join("Library/LaunchAgents"), "start"),
+        (dotfiles.clone(), "terminal"),
+        (home.join(".config/fish"), "settings"),
+        (tool.join("bin"), "programs"),
+        (tool.clone(), "programs"),
+        (home.join("bin"), "programs"),
+        (PathBuf::from("/usr/local"), "system"),
+        (PathBuf::from("/etc"), "system"),
+    ] {
+        let said = about(&folder).unwrap_or_else(|| panic!("{}", folder.display()));
+        assert!(said.contains(words), "{}: {said}", folder.display());
+        assert_eq!(said.matches(". ").count(), 0, "one sentence: {said}");
+    }
+    for folder in [
+        home.join("proj"),
+        r.extra.clone(),
+        home.join("Documents/work"),
+    ] {
+        assert_eq!(about(&folder), None, "{}", folder.display());
+    }
+}
+
+#[test]
+fn characters_that_hide_or_turn_a_name_around_are_made_visible() {
+    for (raw, shown) in [
+        ("/x/ab\u{202e}gpj", "/x/ab\\u{202e}gpj"),
+        ("a\u{200b}b\u{feff}", "a\\u{200b}b\\u{feff}"),
+        ("a\nb", "a\\u{a}b"),
+        (
+            "/x/caf\u{e9} \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{65e5}",
+            "/x/caf\u{e9} \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{65e5}",
+        ),
+    ] {
+        assert_eq!(visible(raw), shown);
+    }
+    // also in the text of the question
+    let r = rig();
+    let command = format!("touch '{}/a\u{202e}b'", r.sibling.display());
+    let (_, _, reason) = bash(&r, &command);
+    assert!(reason.contains("a\\u{202e}b"), "{reason}");
+}
+
+#[test]
+fn an_opened_folder_is_recognised_by_its_name_on_disk() {
+    let mut r = rig();
+    // two folders that differ in case only are two folders where the disk says so
+    let other = PathBuf::from(r.extra.to_string_lossy().replace("/extra", "/EXTRA"));
+    let same_folder = other.exists();
+    std::fs::create_dir_all(&other).unwrap();
+    let mode = if same_folder { M::Allow } else { M::Ask };
+    expect(&r, &format!("touch {}/new.txt", other.display()), mode);
+    if cfg!(target_os = "macos") {
+        // opened in one Unicode form, written in the other
+        let decomposed = r.base.join("cafe\u{301}");
+        std::fs::create_dir_all(&decomposed).unwrap();
+        r.ctx.opened_folders = vec![std::fs::canonicalize(&decomposed).unwrap()];
+        let composed = r.base.join("caf\u{e9}");
+        expect(
+            &r,
+            &format!("touch {}/new.txt", composed.display()),
+            M::Allow,
+        );
+    }
+}
+
+#[test]
+fn a_stored_folder_is_the_same_place_only_when_no_link_leads_elsewhere() {
+    let r = rig();
+    assert!(leads_to(&r.extra, &r.extra));
+    assert!(!leads_to(&r.extra, &r.sibling));
+    // on a disk that tells case apart, a link from one spelling to the other leads elsewhere
+    let upper = PathBuf::from(r.extra.to_string_lossy().replace("/extra", "/EXTRA"));
+    if upper.exists() {
+        assert!(leads_to(&upper, &r.extra), "only spelled differently");
+    } else {
+        std::os::unix::fs::symlink(&r.extra, &upper).unwrap();
+        assert!(!leads_to(&upper, &r.extra));
+    }
 }

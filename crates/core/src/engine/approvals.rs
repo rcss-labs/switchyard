@@ -183,17 +183,10 @@ impl Engine {
         if self.plan_gated(session) {
             return Err(conflict("approve the plan before a folder is opened"));
         }
-        let real = self
-            .check_folder(
-                &session.id,
-                &folder.path,
-                &super::folders::PlannedWorkspace::default(),
-            )
-            .await
-            .map_err(invalid)?;
+        let real = self.check_folder(&folder.path).await.map_err(invalid)?;
         // what the owner was shown must be what is opened: a folder that has become a link since
         // the approval was asked leads somewhere else now
-        if real.to_string_lossy().to_lowercase() != folder.path.to_lowercase() {
+        if !switchyard_policies::leads_to(std::path::Path::new(&folder.path), &real) {
             return Err(conflict(format!(
                 "the folder {} now leads to {}; it was not opened",
                 folder.path,
@@ -213,7 +206,7 @@ impl Engine {
             }
             s.extra_folders.push(text.clone());
             s.extra_folder_git
-                .insert(text.clone(), super::folders::git_record(path));
+                .insert(text.clone(), switchyard_policies::outside_git_record(path));
             added = true;
             true
         })?;

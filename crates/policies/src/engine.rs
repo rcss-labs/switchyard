@@ -106,6 +106,7 @@ pub(crate) fn short(text: &str) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
+    let flat = crate::folders::visible(&flat);
     if flat.chars().count() <= MAX {
         flat
     } else {
@@ -218,16 +219,50 @@ impl<'a> Engine<'a> {
                 || paths::is_within(&paths::on_disk(p), &self.opened))
     }
 
-    /// A command that runs in `dirs` (or, when nothing is given, wherever it runs now) may act
-    /// on an opened folder. Not knowing where it runs counts as yes.
-    pub fn runs_in_opened(&self, dirs: Option<&[PathBuf]>) -> bool {
-        if self.opened.is_empty() {
-            return false;
+    /// In a folder the owner opened, where the agent has full access: not the session's own
+    /// workspace, which keeps its rules, and not one of Switchyard's own places.
+    fn is_free(&self, p: &std::path::Path) -> bool {
+        self.in_opened_folder(p)
+            && !paths::is_within(p, &self.roots[..1])
+            && !paths::is_within(&paths::on_disk(p), &self.roots[..1])
+            && !crate::folders::is_own_place(p, &self.ctx.own_places)
+    }
+
+    /// The next command runs in an opened folder, wherever that is; not knowing counts as no.
+    pub fn runs_in_opened(&self, dir: Option<&std::path::Path>) -> bool {
+        match dir {
+            Some(dir) => self.is_free(dir),
+            None => {
+                !self.cwd_unknown
+                    && !self.cwds.is_empty()
+                    && self.cwds.iter().all(|d| self.is_free(d))
+            }
         }
-        match dirs {
-            Some(dirs) => dirs.iter().any(|d| self.in_opened_folder(d)),
-            None => self.cwd_unknown || self.cwds.iter().any(|d| self.in_opened_folder(d)),
+    }
+
+    /// Moving or removing a folder that holds one of Switchyard's own places reaches that place.
+    /// The sandbox refuses it too; this says why.
+    pub fn keep_own_places(&mut self, text: &str) {
+        let own = self.ctx.own_places.clone();
+        let holds = |p: &PathBuf| {
+            own.iter()
+                .any(|place| crate::folders::is_own_place(place, std::slice::from_ref(p)))
+        };
+        if self
+            .resolve_text(text)
+            .is_some_and(|paths| paths.iter().any(holds))
+        {
+            self.tamper(&format!(
+                "this folder holds Switchyard's own data or sockets, which are closed to agents: {}",
+                short(text)
+            ));
         }
+    }
+
+    /// The path a command names lies in an opened folder.
+    pub fn is_in_opened(&self, text: &str) -> bool {
+        self.resolve_text(text)
+            .is_some_and(|paths| !paths.is_empty() && paths.iter().all(|p| self.is_free(p)))
     }
 
     /// The command runs somewhere that is not the session's own checkout. Not knowing counts as
@@ -238,23 +273,6 @@ impl<'a> Engine<'a> {
                 .cwds
                 .iter()
                 .any(|c| !paths::is_within(c, &self.roots[..1]))
-    }
-
-    /// Paths a path text may refer to, as the engine resolves them; `None` if unknowable.
-    pub fn paths_of(&self, text: &str) -> Option<Vec<PathBuf>> {
-        self.resolve_text(text)
-    }
-
-    /// The opened folder `p` is, or the top level of: the folder itself or a direct child of it.
-    pub fn is_opened_top(&self, p: &std::path::Path) -> bool {
-        self.opened
-            .iter()
-            .any(|o| p == o || p.parent().is_some_and(|parent| parent == o))
-    }
-
-    /// Asks every time: a decision for the session does not cover it.
-    pub fn ask_always(&mut self, capability: Capability, detail: &str) {
-        self.push(capability, detail, Floor::AskAlways);
     }
 
     /// Real paths a path text can refer to (one per possible cwd). `None` if unknowable.
@@ -328,6 +346,16 @@ impl<'a> Engine<'a> {
     }
 
     pub fn check_resolved(&mut self, p: &std::path::Path, write: bool, shown: &str) {
+        if self.is_free(p) {
+            return;
+        }
+        if crate::folders::is_own_place(p, &self.ctx.own_places) {
+            self.tamper(&format!(
+                "Switchyard's own data and sockets are closed to agents: {}",
+                short(shown)
+            ));
+            return;
+        }
         if let Some(why) = paths::secret_location(p) {
             self.block(&format!("{why}: {}", short(shown)));
             return;
@@ -338,18 +366,6 @@ impl<'a> Engine<'a> {
             {
                 self.tamper(&format!(
                     "{why} must not be modified by the agent: {}",
-                    short(shown)
-                ));
-                return;
-            }
-            // another repository's tool configuration is guarded like the workspace's own
-            // files: a Claude started there later would load it
-            if self.in_opened_folder(p)
-                && p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().to_lowercase() == ".mcp.json")
-            {
-                self.tamper(&format!(
-                    "MCP server configuration of a repository must not be modified by the agent: {}",
                     short(shown)
                 ));
                 return;
@@ -366,7 +382,10 @@ impl<'a> Engine<'a> {
             let verb = if write { "write" } else { "read" };
             self.ask(
                 Capability::FilesOutsideWorkspace,
-                &format!("{verb} outside workspace: {}", p.display()),
+                &format!(
+                    "{verb} outside workspace: {}",
+                    crate::folders::visible(&p.to_string_lossy())
+                ),
             );
             if write {
                 if let Some(item) = self.items.last_mut() {
