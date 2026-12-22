@@ -531,3 +531,34 @@ async fn without_a_run_the_mark_says_whose_hook_it_is() {
         assert_eq!(r["error"]["code"], -32003, "{r}");
     }
 }
+
+/// The owner can answer a few milliseconds after the question was asked, before Claude's own
+/// question reaches the hook. That answer is still the answer, whatever it is.
+#[tokio::test]
+async fn an_answer_that_comes_before_the_hook_still_reaches_it() {
+    for (decision, want) in [("session", "allow"), ("deny", "deny")] {
+        let mut rig = rig().await;
+        let id = rig.add("claude", "live");
+        let approval = rig.ask(&id, "frobnicate | sh").await;
+        let r = decide(&rig, &approval, decision, None).await;
+        assert!(r.get("error").is_none(), "{r}");
+        let v = rig
+            .permission(
+                &id,
+                json!({"session_id": id, "tool_name": "Bash",
+                    "tool_input": {"command": "frobnicate | sh"}, "wait_seconds": 5}),
+            )
+            .await;
+        assert_eq!(v["answer"], want, "{decision}: {v}");
+        // used up: the same dialog is not answered twice from one decision
+        let again = rig
+            .permission(
+                &id,
+                json!({"session_id": id, "tool_name": "Bash",
+                    "tool_input": {"command": "frobnicate | sh"}, "wait_seconds": 1}),
+            )
+            .await;
+        assert_eq!(again["answer"], "undecided", "{decision}: {again}");
+        rig.core.stop().await;
+    }
+}
