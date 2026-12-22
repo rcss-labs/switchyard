@@ -7,6 +7,10 @@ Kirigami.Dialog {
     standardButtons: Kirigami.Dialog.NoButton
     padding: Kirigami.Units.largeSpacing
     preferredWidth: Kirigami.Units.gridUnit * 34
+    // Kirigami slides a dialog in from 2 grid units lower than where it ends up. A dialog as tall as the window runs out
+    // of the window while it does, Qt then moves it by itself, and "y" is bound to a height that moves with it (binding loop).
+    // So it never gets taller than the window minus that slide and the same space above.
+    maximumHeight: absoluteMaximumHeight - Kirigami.Units.gridUnit * 4
     onOpened: Brand.overlayCount++
     onClosed: Brand.overlayCount = Math.max(0, Brand.overlayCount - 1)
 }

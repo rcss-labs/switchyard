@@ -576,6 +576,8 @@ void AppController::unlockAdmin(const QJSValue &callback)
 void AppController::registerTerminalHost()
 {
     if (!directTerminal()) return;
+    // An app that is being replaced hosts nothing new: Core would offer it an agent that starts just before the restart.
+    if (m_installRequested || m_relaunching || !m_updatedTo.isEmpty()) return;
     // Registering again only updates what is on screen; Core starts the one on screen first.
     QJsonObject params{{"client_id", m_clientId}};
     if (!m_selected.isEmpty()) params.insert("on_screen", m_selected);
@@ -1054,8 +1056,11 @@ void AppController::applyUpdate(const UpdateStatus &status)
     } else {
         m_installingWhileConnected = false;
     }
-    // A failed install ends the request; "Try Again" makes a new one.
-    if (m_installRequested && status.phase == UpdatePhase::Idle && !status.error.isEmpty()) m_installRequested = false;
+    // A failed install ends the request; "Try Again" makes a new one. This app stays, so it hosts terminals again.
+    if (m_installRequested && status.phase == UpdatePhase::Idle && !status.error.isEmpty()) {
+        m_installRequested = false;
+        if (m_client.state() == CoreClient::State::Connected) registerTerminalHost();
+    }
     evaluateVersions();
     Q_EMIT updateChanged();
 }
@@ -1080,6 +1085,7 @@ void AppController::evaluateVersions()
             m_installRequested = false;
             m_sawInstalling = false;
             if (m_update.error.isEmpty()) m_updateLocalError = QStringLiteral("The update was not installed.");
+            registerTerminalHost();
         }
         return;
     }
@@ -1106,6 +1112,7 @@ void AppController::relaunchFailed()
 {
     m_relaunching = false;
     m_installRequested = false;
+    if (m_client.state() == CoreClient::State::Connected) registerTerminalHost();
     evaluateVersions();
     Q_EMIT updateChanged();
 }
@@ -1150,12 +1157,12 @@ void AppController::askBeforeStopping(const QString &reason, std::function<void(
     Q_EMIT quitAsked(names, reason);
 }
 
-void AppController::stopAllRuns(const QString &reason, std::function<void()> then)
+void AppController::stopAllRuns(const QString &reason, std::function<void()> then, int limitMs)
 {
     // Core answers when every run ended or after 10 s; the app does not wait longer than that either way.
     auto done = std::make_shared<std::function<void()>>(std::move(then));
     auto finish = [done] { if (auto f = std::exchange(*done, nullptr)) f(); };
-    QTimer::singleShot(m_quitWaitMs, this, finish);
+    QTimer::singleShot(limitMs >= 0 ? limitMs : m_quitWaitMs, this, finish);
     m_client.call(QLatin1String(method::RunsStopAll), {{"reason", reason}}, this, [finish](const RpcResult &) { finish(); });
 }
 

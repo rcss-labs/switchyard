@@ -19,12 +19,12 @@ pub fn state_label(state: SessionState) -> &'static str {
 
 pub fn waiting_reason_label(reason: WaitingReason) -> &'static str {
     match reason {
-        WaitingReason::PlanReady => "plan ready",
-        WaitingReason::Approval => "approval needed",
-        WaitingReason::Question => "has a question",
-        WaitingReason::CredentialsUnavailable => "credentials unavailable",
-        WaitingReason::Terminal => "asking in the terminal",
-        WaitingReason::Interrupted => "stopped mid-work",
+        WaitingReason::PlanReady => "Plan ready",
+        WaitingReason::Approval => "Approval needed",
+        WaitingReason::Question => "Has a question",
+        WaitingReason::CredentialsUnavailable => "Credentials unavailable",
+        WaitingReason::Terminal => "Asking in the terminal",
+        WaitingReason::Interrupted => "Stopped in the middle of its work",
     }
 }
 
@@ -1281,10 +1281,27 @@ mod tests {
                 agent: "Claude Code"
             })
         );
-        assert_eq!(
-            waiting_reason_label(WaitingReason::Terminal),
-            "asking in the terminal"
-        );
+    }
+
+    /// The words of the sidebar rows and the header chip are the macOS app's, letter for letter.
+    #[test]
+    fn the_words_of_a_waiting_agent_are_the_same_as_in_the_mac_app() {
+        for (reason, mac) in [
+            (WaitingReason::PlanReady, "Plan ready"),
+            (WaitingReason::Approval, "Approval needed"),
+            (WaitingReason::Question, "Has a question"),
+            (
+                WaitingReason::CredentialsUnavailable,
+                "Credentials unavailable",
+            ),
+            (WaitingReason::Terminal, "Asking in the terminal"),
+            (
+                WaitingReason::Interrupted,
+                "Stopped in the middle of its work",
+            ),
+        ] {
+            assert_eq!(waiting_reason_label(reason), mac);
+        }
     }
 
     #[test]

@@ -87,13 +87,16 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     );
     let (prompt, prompt_frame) = text_view(80);
     prompt_group.add(&prompt_frame);
+    content.append(&prompt_group);
+    // Under the box it belongs to: a group puts its rows above its other children.
     let plan_first = adw::SwitchRow::new();
     plan_first.set_title("Plan first");
     plan_first
         .set_subtitle("Ask for a plan and wait for approval. Skipped without a first prompt.");
     plan_first.set_active(defaults.plan_first);
-    prompt_group.add(&plan_first);
-    content.append(&prompt_group);
+    let plan_group = group("", "");
+    plan_group.add(&plan_first);
+    content.append(&plan_group);
     let basics = group(
         "",
         "A blank agent starts at a terminal with no ticket behind it.",

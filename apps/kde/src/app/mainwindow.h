@@ -46,6 +46,8 @@ public:
     /// Whether a system tray exists to hold the app when the window is closed. Without one, closing the window is Quit.
     /// Replaced in tests.
     void setTrayAvailable(std::function<bool()> available) { m_trayAvailable = std::move(available); }
+    /// Whether the desktop is ending the session (logout, shutdown). Replaced in tests.
+    void setSessionEnding(std::function<bool()> ending) { m_sessionEnding = std::move(ending); }
     /// What actually ends the app. Replaced in tests.
     void setQuitter(std::function<void()> quitter) { m_quitter = std::move(quitter); }
 
@@ -59,6 +61,7 @@ protected:
 
 private:
     void quitNow();
+    void stopAgentsForSessionEnd();
     void relaunchNow(const QString &version);
     void placeTerminal();
     void updateTray();
@@ -80,6 +83,7 @@ private:
     Launcher m_launcher;
     std::function<void()> m_quitter;
     std::function<bool()> m_trayAvailable;
+    std::function<bool()> m_sessionEnding;
     QStringList m_arguments; // the command line this run started with, passed on to the new one
     QTimer m_geometryTimer;
 };

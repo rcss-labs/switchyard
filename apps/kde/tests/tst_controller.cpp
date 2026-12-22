@@ -264,6 +264,47 @@ private slots:
         QCOMPARE(env.server.countOf("terminals.register"), 0);
     }
 
+    // After the update Core comes back as the new version while this app still runs: it registers with that Core as a
+    // terminal host, Core offers it an agent, and the agent starts here just before the app restarts. Once the app knows
+    // it is being replaced it no longer registers.
+    void anAppThatIsBeingReplacedByAnUpdateDoesNotRegisterAsATerminalHostWithTheNewCore()
+    {
+        Env env;
+        env.controller.setAppVersion("0.1.0");
+        env.controller.setExecutablePath("/opt/switchyard/bin/switchyard");
+        env.daemon.offerUpdate("0.2.0");
+        env.daemon.updateStepMs = 60;
+        env.daemon.restartGapMs = 150;
+        QVERIFY(env.connected());
+        QTRY_COMPARE(env.daemon.registered.size(), 1);
+        QTRY_VERIFY(env.controller.updateInfo().value("canInstall").toBool());
+        QSignalSpy relaunch(&env.controller, &AppController::relaunchRequested);
+        env.controller.installUpdate();
+        env.controller.confirmQuit(); // working agents: the owner agrees that the update stops them
+        QVERIFY(QTest::qWaitFor([&] { return relaunch.count() == 1; }, 8000));
+        QTest::qWait(400); // the new Core has been connected for a while by now
+        QCOMPARE(env.daemon.registered.size(), 1);
+    }
+
+    void anInstallThatDidNotHappenGivesTheTerminalHostBackToThisApp()
+    {
+        Env env;
+        env.controller.setAppVersion("0.1.0");
+        env.controller.setExecutablePath("/opt/switchyard/bin/switchyard");
+        env.daemon.offerUpdate("0.2.0");
+        env.daemon.updateStepMs = 40;
+        env.daemon.installOutcome = "cancelled";
+        QVERIFY(env.connected());
+        QTRY_COMPARE(env.daemon.registered.size(), 1);
+        QTRY_VERIFY(env.controller.updateInfo().value("canInstall").toBool());
+        env.controller.installUpdate();
+        env.controller.confirmQuit();
+        QTRY_VERIFY2(!env.controller.updateInfo().value("error").toString().isEmpty(), "the install should have been refused");
+        // Core is still the old one and this app stays: it must be a host for the agents of this Core.
+        env.controller.selectAgent("s3");
+        QTRY_VERIFY(env.daemon.registered.size() >= 2);
+    }
+
     void terminalWantedIsPassedOnPerSession()
     {
         Env env;

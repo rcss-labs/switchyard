@@ -13,6 +13,7 @@ use app_core::controller::RetryChoice;
 use app_core::forms::override_choices;
 use app_core::markdown::{classify_diff_line, diff_summary, to_pango, DiffLine};
 use app_core::state::AppState;
+use app_core::terminalhost::{banner_offers_continue, wording};
 use app_core::viewmodel::*;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -240,6 +241,17 @@ impl AgentView {
             restoring: Cell::new(false),
         });
         let weak = Rc::downgrade(&view);
+        let for_pane = weak.clone();
+        view.terminals.set_on_pane_changed(move |id| {
+            let Some(view) = for_pane.upgrade() else { return };
+            if view.current_id().as_deref() != Some(id) {
+                return;
+            }
+            let state = view.ctx.controller.snapshot();
+            if let Some(session) = view.session(&state) {
+                view.refresh_banner(&state, &session);
+            }
+        });
         view.stack.connect_visible_child_name_notify(move |_| {
             if let Some(v) = weak.upgrade() {
                 v.tab_changed();
@@ -371,10 +383,15 @@ impl AgentView {
                 self.ctx.save_view();
             }
         }
+        let state = self.ctx.controller.snapshot();
         if tab == Tab::Terminal {
-            if let Some(session) = self.session(&self.ctx.controller.snapshot()) {
+            if let Some(session) = self.session(&state) {
                 self.terminals.show(&session, true);
             }
+        }
+        // Whether the banner offers Continue depends on the tab.
+        if let Some(session) = self.session(&state) {
+            self.refresh_banner(&state, &session);
         }
         self.load_tab(tab);
     }
@@ -405,9 +422,7 @@ impl AgentView {
         self.detail_chips.append(&chip(&session.policy, ""));
         self.header.append(&self.detail_chips);
         let state_text = match (session.state, session.waiting_reason) {
-            (SessionState::WaitingOnMe, Some(r)) => {
-                format!("Waiting on me: {}", waiting_reason_label(r))
-            }
+            (SessionState::WaitingOnMe, Some(r)) => waiting_reason_label(r).to_string(),
             (s, _) => state_label(s).to_string(),
         };
         let state_chip = chip(&state_text, state_css(session.state));
@@ -504,7 +519,12 @@ impl AgentView {
 
     fn refresh_banner(self: &Rc<Self>, state: &AppState, session: &Session) {
         let banner = banner_for(session, state);
-        let sig = signature(&(&banner, session.id.as_str()));
+        // The terminal page of an interrupted agent has Continue: the banner then only says what happened.
+        let pane = (self.current_tab() == Tab::Terminal)
+            .then(|| self.terminals.pane_view(&session.id))
+            .flatten();
+        let offers_continue = banner_offers_continue(pane.as_ref());
+        let sig = signature(&(&banner, session.id.as_str(), offers_continue));
         if sig == self.banner_sig.get() {
             return;
         }
@@ -548,17 +568,20 @@ impl AgentView {
             } => {
                 self.banner.add_css_class("approval");
                 self.banner.set_orientation(gtk::Orientation::Vertical);
-                let actions = gtk::FlowBox::new();
-                actions.set_selection_mode(gtk::SelectionMode::None);
-                actions.set_homogeneous(false);
-                actions.set_column_spacing(6);
-                actions.set_row_spacing(6);
-                actions.set_max_children_per_line(6);
-                let extra = if more > 0 {
-                    format!("  (+{more} more)")
+                // The text and the buttons sit side by side while the row is wide enough and the buttons
+                // go under the text when it is not; they never stretch to fill the row.
+                let row = gtk::FlowBox::new();
+                row.set_selection_mode(gtk::SelectionMode::None);
+                row.set_homogeneous(false);
+                row.set_column_spacing(12);
+                row.set_row_spacing(6);
+                row.set_max_children_per_line(2);
+                let more_text = if more > 0 {
+                    format!(" (+{more} more)")
                 } else {
                     String::new()
                 };
+                // The whole text for the tooltip; the banner keeps to a few lines, the Approvals tab has it all.
                 let mut full = detail.clone();
                 if !also.is_empty() {
                     full.push_str("\nAllowing this also allows:");
@@ -566,22 +589,40 @@ impl AgentView {
                         full.push_str(&format!("\n  {line}"));
                     }
                 }
-                if let Some(warning) = &warning {
-                    // What approving really opens, in full, beside the buttons.
-                    full.push_str(&format!("\nWarning: {warning}"));
-                }
-                for line in approval_folder_lines(folder.as_deref()) {
-                    full.push_str(&format!("\n{line}"));
-                }
-                // Only the title is bold, so that the path and what it means can be read calmly.
-                text.set_text(&format!("Approval needed: {what}{extra}"));
-                self.banner.append(&text);
-                let body = gtk::Label::new(Some(&full));
+                text.set_text(&format!("Approval needed: {what}{more_text}"));
+                text.set_wrap(false);
+                text.set_selectable(false);
+                text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                text.set_hexpand(false);
+                let body = gtk::Label::new(Some(&detail));
                 body.set_xalign(0.0);
                 body.set_wrap(true);
                 body.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-                body.set_selectable(true);
-                self.banner.append(&body);
+                body.set_lines(2);
+                body.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                body.set_max_width_chars(60);
+                let also_note = (!also.is_empty()).then(|| {
+                    let note = gtk::Label::new(Some(&format!(
+                        "+{} more {}",
+                        also.len(),
+                        if also.len() == 1 { "part" } else { "parts" }
+                    )));
+                    note.set_xalign(0.0);
+                    note.add_css_class("dim-label");
+                    note
+                });
+                let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                words.set_hexpand(true);
+                words.set_valign(gtk::Align::Center);
+                words.set_tooltip_text(Some(&full));
+                words.append(&text);
+                words.append(&body);
+                if let Some(note) = &also_note {
+                    words.append(note);
+                }
+                let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                actions.set_halign(gtk::Align::End);
+                actions.set_valign(gtk::Align::Center);
                 for choice in approval_buttons(folder.as_deref()) {
                     let b = button(&choice.label);
                     // A long name from outside is cut in the middle of the row, never the buttons beside it.
@@ -606,7 +647,23 @@ impl AgentView {
                 let (ctx, root) = (ctx.clone(), self.root.clone());
                 deny.connect_clicked(move |_| dialogs::deny(&ctx, &root, &approval_id));
                 actions.append(&deny);
-                self.banner.append(&actions);
+                row.append(&words);
+                row.append(&actions);
+                self.banner.append(&row);
+                // What approving really opens is read in full, under the buttons it belongs to.
+                let mut notes: Vec<String> = vec![];
+                if let Some(warning) = &warning {
+                    notes.push(format!("Warning: {warning}"));
+                }
+                notes.extend(approval_folder_lines(folder.as_deref()));
+                if !notes.is_empty() {
+                    let notes = gtk::Label::new(Some(&notes.join("\n")));
+                    notes.set_xalign(0.0);
+                    notes.set_wrap(true);
+                    notes.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                    notes.set_selectable(true);
+                    self.banner.append(&notes);
+                }
             }
             Banner::PlanReady => {
                 self.banner.add_css_class("info");
@@ -703,14 +760,14 @@ impl AgentView {
             }
             Banner::Interrupted => {
                 self.banner.add_css_class("info");
-                text.set_text(
-                    "This agent was stopped while it was working. A step may be half done.",
-                );
+                text.set_text(wording::INTERRUPTED);
                 self.banner.append(&text);
-                let go_on = button("Continue");
-                go_on.add_css_class("suggested-action");
-                go_on.connect_clicked(move |_| continue_agent(&ctx, &id));
-                self.banner.append(&go_on);
+                if offers_continue {
+                    let go_on = button(wording::CONTINUE);
+                    go_on.add_css_class("suggested-action");
+                    go_on.connect_clicked(move |_| continue_agent(&ctx, &id));
+                    self.banner.append(&go_on);
+                }
             }
             Banner::AskingInTerminal { agent } => {
                 self.banner.add_css_class("info");

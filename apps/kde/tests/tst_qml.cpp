@@ -84,6 +84,8 @@ struct Harness {
     bool waitConnected() { return QTest::qWaitFor([&] { return controller.connectionState() == "connected" && (controller.agentCount() > 0 || daemon.sessions.isEmpty()); }, 5000); }
     QQuickItem *mainView() { return window->quickWidget()->rootObject()->findChild<QQuickItem *>("mainView"); }
     void settle(int ms = 250) { QTest::qWait(ms); }
+    /// The smallest window the app is made for, whatever SY_WINDOW_SIZE says.
+    void smallestWindow() { window->resize(960, 640); settle(300); }
     void shot(const QString &name)
     {
         const QString dir = qEnvironmentVariable("SY_SCREENSHOT_DIR");
@@ -352,6 +354,24 @@ private slots:
         s.shot("09e-new-agent-known-gaps");
         s.itemNamed("agentBox")->setProperty("currentIndex", 1); // Codex
         QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("sheetKnownGapsText0") && s.itemNamed("sheetKnownGapsText0")->property("text").toString().contains("Codex"); }, 3000));
+        s.closeSheets();
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void newAgentDialogKeepsItsButtonsInViewAndHasNoBindingLoopAtTheSmallestWindow()
+    {
+        Harness s;
+        s.smallestWindow();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        s.newAgent();
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("sheetKnownGaps")->isVisible(); }, 3000)); // the tallest the dialog gets
+        s.settle(400);
+        auto *accept = s.itemNamed("sheetButtonsAccept");
+        QVERIFY(accept && accept->isVisible());
+        const QPointF bottom = accept->mapToScene(QPointF(0, accept->height()));
+        QVERIFY2(bottom.y() <= s.window->quickWidget()->height(), qPrintable(QString("Start agent ends at %1 in a window %2 high").arg(bottom.y()).arg(s.window->quickWidget()->height())));
+        QVERIFY2(accept->mapToScene(QPointF(0, 0)).y() >= 0, "Start agent starts above the window");
         s.closeSheets();
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
@@ -903,6 +923,46 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // At the smallest window the buttons of the approval banner are all there, whole, and the banner leaves the terminal
+    // most of the page: it never pushes "Deny..." out of the window or squeezes a button's text.
+    void theApprovalBannerKeepsEveryButtonWholeInsideTheSmallestWindowAndLeavesTheTerminalMostOfIt()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.window->resize(960, 640);
+        auto visibleButton = [&](const QString &text) -> QQuickItem * {
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->isVisible() && item->property("text").toString() == text && item->property("down").isValid()) return item;
+            return nullptr;
+        };
+        auto checkWhole = [&](const QStringList &texts, const char *what) {
+            for (const QString &text : texts) {
+                auto *b = visibleButton(text);
+                QVERIFY2(b, qPrintable(QString("%1: no button \"%2\"").arg(what, text)));
+                const QRectF r(b->mapToScene(QPointF(0, 0)), QSizeF(b->width(), b->height()));
+                QVERIFY2(r.left() >= 0 && r.right() <= s.window->width(), qPrintable(QString("%1: \"%2\" runs outside the window (%3..%4 of %5)").arg(what, text).arg(r.left()).arg(r.right()).arg(s.window->width())));
+                QVERIFY2(b->width() >= b->implicitWidth() - 1, qPrintable(QString("%1: \"%2\" is squeezed to %3 of %4").arg(what, text).arg(b->width()).arg(b->implicitWidth())));
+            }
+            const QRect t = s.window->terminalHost()->geometry();
+            QVERIFY2(t.height() >= s.window->quickWidget()->height() * 0.70, qPrintable(QString("%1: the terminal is %2 of %3 high").arg(what).arg(t.height()).arg(s.window->quickWidget()->height())));
+        };
+        // A plain approval, with the "more parts" note.
+        s.controller.openAgent("s2", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->isVisible() || visibleButton("Deny...") != nullptr; }, 5000));
+        s.settle(600);
+        checkWhole({"Allow once", "Allow for this agent", "Always", "Deny..."}, "plain approval");
+        // One with a folder and a long name: the folder button is long, and the folder is explained under it.
+        Approval a;
+        a.id = "apw"; a.sessionId = "s3"; a.capability = Capability::FilesOutsideWorkspace; a.detail = "/home/sam/IdeaProjects/ci-tools/Jenkinsfile";
+        a.folder = ApprovalFolder{"/home/sam/IdeaProjects/ci-tools", "ci-tools", true, true};
+        a.requestedAt = QDateTime::currentDateTimeUtc();
+        s.daemon.addApproval(a);
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "allowFolderButton"); }, 3000));
+        s.settle(600);
+        checkWhole({"Allow ci-tools for this session", "Only this file", "Deny..."}, "folder approval");
+    }
+
     void onlyThisFileSendsOnceAndAPlainApprovalKeepsItsButtons()
     {
         Harness s;
@@ -1054,7 +1114,7 @@ private slots:
         const QRect t = s.window->terminalHost()->geometry();
         const QSize w = s.window->quickWidget()->size();
         QVERIFY2(t.height() > w.height() * 0.7, qPrintable(QString("terminal %1x%2 in window %3x%4").arg(t.width()).arg(t.height()).arg(w.width()).arg(w.height())));
-        QVERIFY(t.width() > w.width() * 0.75);
+        QVERIFY2(t.width() > w.width() * 0.7, qPrintable(QString("terminal %1x%2 in window %3x%4").arg(t.width()).arg(t.height()).arg(w.width()).arg(w.height()))); // the sidebar takes the rest
         QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->processId("s3") > 0; }, 5000));
         const int pid = s.window->terminalHost()->processId("s3");
 
@@ -1083,6 +1143,40 @@ private slots:
         s.newAgent();
         QVERIFY(!s.window->terminalHost()->isVisible());
         QVERIFY(s.window->terminalHost()->isProcessAlive("s3"));
+    }
+
+    // The desktop ends the session: a window that ignores the close holds the logout up. It closes, after asking Core to stop
+    // the agents correctly, for as long as the short time there is allows.
+    void closingBecauseTheDesktopEndsTheSessionIsNeverHeldBackAndStopsTheAgents()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        bool ending = false;
+        s.window->setTrayAvailable([] { return true; }); // a tray would hold the app on an ordinary close
+        s.window->setSessionEnding([&] { return ending; });
+        s.window->show();
+        {
+            QCloseEvent ordinary;
+            QApplication::sendEvent(s.window.get(), &ordinary);
+            QVERIFY2(!ordinary.isAccepted(), "an ordinary close keeps the app in the tray");
+            QCOMPARE(s.daemon.stopAllCalls.size(), 0);
+        }
+        ending = true;
+        {
+            QCloseEvent event;
+            QApplication::sendEvent(s.window.get(), &event);
+            QVERIFY2(event.isAccepted(), "the close was held back while the desktop ends the session");
+            QCOMPARE(s.daemon.stopAllCalls.size(), 1);
+            QCOMPARE(s.daemon.stopAllCalls.at(0).value("reason").toString(), QString("app_quit"));
+        }
+        // Core does not answer: the logout is still not held up for long.
+        s.daemon.stopAllDefer = true;
+        QElapsedTimer waited;
+        waited.start();
+        QCloseEvent again;
+        QApplication::sendEvent(s.window.get(), &again);
+        QVERIFY(again.isAccepted());
+        QVERIFY2(waited.elapsed() < 5000, qPrintable(QString("waited %1 ms").arg(waited.elapsed())));
     }
 
     void disconnectedStateOffersAWorkingStartCoreButton()
@@ -1491,7 +1585,7 @@ private slots:
         for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
             if (item->isVisible() && item->property("placeholderText").toString() == "Search inbox") inboxSearch = item;
         QVERIFY(inboxSearch);
-        QVERIFY(inboxSearch->mapToScene(QPointF(0, inboxSearch->height())).y() < s.window->height() * 0.1);
+        QVERIFY(inboxSearch->mapToScene(QPointF(0, inboxSearch->height())).y() < s.window->height() * 0.2); // at the top, not centred; 64 px of 640 is the top row
         s.daemon.settings.enabledSources = {SourceKind::Jira, SourceKind::Github};
         s.controller.refreshAll();
         s.settle(500);

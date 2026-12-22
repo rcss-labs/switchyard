@@ -282,6 +282,16 @@ impl AppState {
         !self.is_connected() && updates::is_restarting(&self.update_ui, now)
     }
 
+    /// The owner started an update here, or Core already runs a newer version than this app: the app
+    /// is about to be replaced and takes on no new agents.
+    pub fn being_replaced(&self) -> bool {
+        self.update_ui.pressed_install
+            || self
+                .update
+                .as_ref()
+                .is_some_and(|u| self.update_ui.app_is_behind(u))
+    }
+
     /// The Core version this app has to restart for, if any.
     pub fn relaunch_target(&self) -> Option<String> {
         if self.updates_unsupported || !self.is_connected() {

@@ -161,8 +161,13 @@ impl Controller {
     /// Tells Core this app can host agent terminals. Only for a Core that offers launches; the
     /// registration ends with the connection, so it is made again after every reconnect.
     fn register_terminals(&self) {
-        if !self.inner.state.lock().unwrap().direct_terminal() {
-            return;
+        {
+            let state = self.inner.state.lock().unwrap();
+            // An app that is being replaced hosts nothing new: Core would offer it an agent that starts
+            // just before the restart.
+            if !state.direct_terminal() || state.being_replaced() {
+                return;
+            }
         }
         let on_screen = self.inner.on_screen.lock().unwrap().clone();
         self.inner.client.call_typed(
@@ -553,6 +558,7 @@ impl Controller {
             move |result| {
                 if let Err(e) = &result {
                     this.update(|s| s.update_ui.pressed_install = false);
+                    this.register_terminals();
                     if e.is_conflict() {
                         // Not the version on offer any more: show what is.
                         this.load_update_status();
@@ -575,7 +581,12 @@ impl Controller {
             match &result {
                 Ok(status) => {
                     let status = status.clone();
+                    let was_replaced = this.snapshot().being_replaced();
                     this.update(|s| s.apply_update_status(status));
+                    // The install ended without a newer Core: this app stays and hosts terminals again.
+                    if was_replaced && !this.snapshot().being_replaced() {
+                        this.register_terminals();
+                    }
                 }
                 Err(e) if e.is_method_not_found() => this.update(|s| {
                     s.updates_unsupported = true;
