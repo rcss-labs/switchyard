@@ -1,0 +1,25 @@
+[package]
+name = "switchyard-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "switchyard_update"
+path = "src/lib.rs"
+
+[[bin]]
+name = "switchyard-update-helper"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+base64 = "0.23.1"
+ring = "0.17"
+libc = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -2,7 +2,7 @@
 
 # Switchyard
 
-A native desktop control room for AI coding agents (Claude Code and Codex) on macOS and Linux (KDE).
+A native desktop control room for AI coding agents (Claude Code and Codex) on macOS and Linux (KDE and GNOME).
 
 A railway switchyard is where many trains are coordinated, routed, separated and dispatched safely. Switchyard does that for agents: it takes work from Jira, GitHub and Slack (or starts a blank agent), gives each agent its own workspace and terminal, keeps it inside configurable guardrails with short-lived scoped credentials, and shows in one window which agents are running and which are waiting on you.
 
@@ -10,7 +10,7 @@ A railway switchyard is where many trains are coordinated, routed, separated and
 
 | Part | Name |
 |---|---|
-| Desktop app (SwiftUI on macOS, Qt 6 + Kirigami on KDE) | **Switchyard** |
+| Desktop app (SwiftUI on macOS, Qt 6 + Kirigami on KDE, GTK 4 + libadwaita on GNOME) | **Switchyard** |
 | Rust daemon | **Switchyard Core** |
 | Remote execution component | **Switchyard Runner** |
 | Guardrails and permissions | **Switchyard Policies** |
@@ -18,9 +18,30 @@ A railway switchyard is where many trains are coordinated, routed, separated and
 
 ## Status
 
-Design stage. Nothing is built yet.
+Early version, in testing: see the [releases](https://github.com/rcss-labs/switchyard/releases). Not yet recommended for important accounts or repositories.
 
-- [Design document](docs/design.md)
+Real Claude Code and Codex sessions have been run through Core on macOS (arm64): folder trust, approvals, plan first, and resuming the conversation after Core and tmux were killed. Not yet tested: the Jira, GitHub and Slack connectors with real accounts, AWS role credentials, 1Password and KWallet, a Runner on a real remote host, the packages on real desktops (the Linux ones were installed in clean containers, x86-64 under emulation; the macOS one was unpacked and its signature checked), Codex's sandbox on Linux, and any sandbox on a real Linux desktop (Claude's was checked in a container). The last independent security review was not completed. The macOS package is not signed or notarized with an Apple Developer ID.
+
+## Packages
+
+| System | Package | Built with |
+|---|---|---|
+| macOS 15 or later, Apple silicon | `Switchyard-<version>.pkg` | `packaging/macos/build-pkg.sh` |
+| Kubuntu 26.04 | `switchyard-kde_<version>_<arch>.deb` | `packaging/linux/build-deb-container.sh` |
+| Ubuntu 24.04 and 26.04, Debian 13 | `switchyard-gnome_<version>_<arch>.deb` | `packaging/linux/build-deb-container.sh` |
+
+Claude Code or Codex must already be installed and signed in.
+
+An installed copy tells you when a new version is released here, and **Update Now** installs it. Agents keep running. Only packages signed with Switchyard's release key are accepted.
+
+## Documentation
+
+- [Core API](docs/api.md)
+- [Sandbox, and what it does not cover](docs/sandbox.md)
+- [Remote hosts](docs/remote.md)
+- [Slack setup](docs/slack.md)
+- [Releasing](docs/releasing.md)
+- [Design document](docs/design.md) and [build plan](docs/plan.md)
 - [Branding](branding/README.md)
 
 ## License

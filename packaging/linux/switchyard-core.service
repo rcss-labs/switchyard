@@ -1,0 +1,29 @@
+# systemd user unit for switchyard-core.
+# Installed to ~/.config/systemd/user/ by packaging/install.sh, and to
+# /usr/lib/systemd/user/ by packaging/linux/build-deb.sh (which rewrites the
+# binary directory to /usr/bin). Enable with: systemctl --user enable --now switchyard-core
+
+[Unit]
+Description=Switchyard Core daemon
+Documentation=https://github.com/rcss-labs/switchyard
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/switchyard-core
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=5
+
+# tmux servers started by Core are children of the daemon. With KillMode=process,
+# stopping or restarting the daemon signals only the main process, so agent
+# sessions keep running and are recovered when Core comes back.
+KillMode=process
+
+# No sandboxing options here. In a user's own service manager ProtectSystem and the
+# like need a user namespace, which Ubuntu's AppArmor refuses, so Core would not start;
+# LockPersonality and other filters switch NoNewPrivileges on, which breaks sudo and
+# the update's password prompt for everything Core starts. Agents have their own sandbox.
+
+[Install]
+WantedBy=default.target

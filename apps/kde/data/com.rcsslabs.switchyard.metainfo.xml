@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.rcsslabs.switchyard</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Switchyard</name>
+  <developer id="com.rcsslabs"><name>RCSS Labs</name></developer>
+  <summary>Run and supervise AI coding agents in one place</summary>
+  <description>
+    <p>Switchyard shows every Claude Code and Codex agent you run, which ones are waiting on you, and keeps each agent inside the guardrails you set. The live terminal of the selected agent takes most of the window.</p>
+    <p>This is the KDE edition, built with Qt 6, Kirigami and the Konsole KPart. It needs Switchyard Core running as a user service.</p>
+  </description>
+  <launchable type="desktop-id">com.rcsslabs.switchyard.desktop</launchable>
+  <provides><binary>switchyard</binary></provides>
+  <categories><category>Development</category></categories>
+  <url type="homepage">https://github.com/pavel-rcss/switchyard</url>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="0.1.0" date="2026-12-21"/></releases>
+</component>

@@ -1,0 +1,328 @@
+//! Small widget helpers shared by the views.
+
+use adw::prelude::*;
+use gtk::glib;
+
+pub fn label(text: &str) -> gtk::Label {
+    let l = gtk::Label::new(Some(text));
+    l.set_xalign(0.0);
+    l
+}
+
+pub fn dim_label(text: &str) -> gtk::Label {
+    let l = label(text);
+    l.add_css_class("dim-label");
+    l
+}
+
+/// A small rounded badge such as the agent kind or the state.
+pub fn chip(text: &str, css: &str) -> gtk::Label {
+    let l = gtk::Label::new(Some(text));
+    l.add_css_class("sy-chip");
+    if !css.is_empty() {
+        l.add_css_class(css);
+    }
+    l.set_valign(gtk::Align::Center);
+    l
+}
+
+pub fn clear_box(container: &gtk::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+}
+
+pub fn clear_list(list: &gtk::ListBox) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+}
+
+pub fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
+    let s = gtk::ScrolledWindow::new();
+    s.set_child(Some(child));
+    s.set_vexpand(true);
+    s.set_hexpand(true);
+    s.set_hscrollbar_policy(gtk::PolicyType::Never);
+    s
+}
+
+/// Centered, width-limited column used by every form-like page.
+pub fn clamped(child: &impl IsA<gtk::Widget>, max: i32) -> adw::Clamp {
+    let c = adw::Clamp::new();
+    c.set_maximum_size(max);
+    c.set_tightening_threshold(max - 100);
+    c.set_child(Some(child));
+    c.set_margin_top(12);
+    c.set_margin_bottom(18);
+    c.set_margin_start(12);
+    c.set_margin_end(12);
+    c
+}
+
+pub fn open_uri(uri: &str) {
+    if uri.starts_with("https://") || uri.starts_with("http://") {
+        let _ = gtk::gio::AppInfo::launch_default_for_uri(uri, gtk::gio::AppLaunchContext::NONE);
+    }
+}
+
+/// Reads the text of a TextView.
+pub fn text_of(view: &gtk::TextView) -> String {
+    let buffer = view.buffer();
+    buffer
+        .text(&buffer.start_iter(), &buffer.end_iter(), false)
+        .to_string()
+}
+
+pub fn set_text(view: &gtk::TextView, text: &str) {
+    view.buffer().set_text(text);
+}
+
+pub fn string_list(items: &[&str]) -> gtk::StringList {
+    gtk::StringList::new(items)
+}
+
+pub fn combo_row(title: &str, items: &[&str], selected: u32) -> adw::ComboRow {
+    let row = adw::ComboRow::new();
+    row.set_title(title);
+    row.set_model(Some(&string_list(items)));
+    row.set_selected(selected);
+    row
+}
+
+pub fn selected_string(row: &adw::ComboRow) -> Option<String> {
+    row.selected_item()
+        .and_then(|o| o.downcast::<gtk::StringObject>().ok())
+        .map(|s| s.string().to_string())
+}
+
+pub fn select_by_string(row: &adw::ComboRow, wanted: &str) {
+    if let Some(model) = row.model() {
+        for i in 0..model.n_items() {
+            if let Some(item) = model
+                .item(i)
+                .and_then(|o| o.downcast::<gtk::StringObject>().ok())
+            {
+                if item.string() == wanted {
+                    row.set_selected(i);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+pub fn entry_row(title: &str, text: &str) -> adw::EntryRow {
+    let row = adw::EntryRow::new();
+    row.set_title(title);
+    row.set_text(text);
+    row
+}
+
+/// Folder picker button for an entry row.
+pub fn add_folder_button(row: &adw::EntryRow, parent: &impl IsA<gtk::Widget>) {
+    let button = icon_button("folder-open-symbolic", "Choose a folder");
+    let entry = row.clone();
+    let parent = parent.clone().upcast::<gtk::Widget>();
+    button.connect_clicked(move |_| {
+        let dialog = gtk::FileDialog::new();
+        dialog.set_title("Choose a folder");
+        let entry = entry.clone();
+        let window = parent.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+        dialog.select_folder(
+            window.as_ref(),
+            gtk::gio::Cancellable::NONE,
+            move |result| {
+                if let Ok(file) = result {
+                    if let Some(path) = file.path() {
+                        entry.set_text(&path.to_string_lossy());
+                    }
+                }
+            },
+        );
+    });
+    row.add_suffix(&button);
+}
+
+pub fn spinner_page(text: &str) -> adw::StatusPage {
+    let page = adw::StatusPage::new();
+    page.set_title(text);
+    let spinner = gtk::Spinner::new();
+    spinner.set_spinning(true);
+    spinner.set_width_request(32);
+    spinner.set_height_request(32);
+    page.set_child(Some(&spinner));
+    page
+}
+
+pub fn pill_button(text: &str, suggested: bool) -> gtk::Button {
+    let b = gtk::Button::with_label(text);
+    b.add_css_class("pill");
+    if suggested {
+        b.add_css_class("suggested-action");
+    }
+    b
+}
+
+/// An AdwDialog with a header bar, scrolled content and a primary action.
+pub struct FormDialog {
+    pub dialog: adw::Dialog,
+    pub primary: gtk::Button,
+    pub error: gtk::Label,
+    pub cancel: gtk::Button,
+}
+
+pub fn form_dialog(
+    title: &str,
+    primary_label: &str,
+    content: &impl IsA<gtk::Widget>,
+    width: i32,
+    height: i32,
+) -> FormDialog {
+    let dialog = adw::Dialog::new();
+    dialog.set_title(title);
+    dialog.set_content_width(width);
+    dialog.set_content_height(height);
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    header.set_show_start_title_buttons(false);
+    header.set_show_end_title_buttons(false);
+    let cancel = gtk::Button::with_label("Cancel");
+    let d = dialog.clone();
+    cancel.connect_clicked(move |_| {
+        d.close();
+    });
+    header.pack_start(&cancel);
+    let primary = gtk::Button::with_label(primary_label);
+    primary.add_css_class("suggested-action");
+    header.pack_end(&primary);
+    toolbar.add_top_bar(&header);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    // The normal page margin, so headings and descriptions do not touch the dialog edge.
+    body.set_margin_start(18);
+    body.set_margin_end(18);
+    body.set_margin_top(12);
+    body.set_margin_bottom(18);
+    body.append(content);
+    let error = gtk::Label::new(None);
+    error.set_wrap(true);
+    error.set_xalign(0.0);
+    error.add_css_class("error");
+    error.set_visible(false);
+    body.append(&error);
+    toolbar.set_content(Some(&scrolled(&body)));
+    dialog.set_child(Some(&toolbar));
+    dialog.set_default_widget(Some(&primary));
+    FormDialog {
+        dialog,
+        primary,
+        error,
+        cancel,
+    }
+}
+
+pub fn pref_page_box() -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    b.set_margin_top(6);
+    b
+}
+
+pub fn group(title: &str, description: &str) -> adw::PreferencesGroup {
+    let g = adw::PreferencesGroup::new();
+    if !title.is_empty() {
+        g.set_title(title);
+    }
+    if !description.is_empty() {
+        g.set_description(Some(description));
+    }
+    g
+}
+
+/// Runs `argv` without a shell and reports success or the first line of its error output.
+pub fn run_argv(argv: &[&str], done: impl FnOnce(Result<(), String>) + 'static) {
+    let flags = gtk::gio::SubprocessFlags::STDERR_PIPE | gtk::gio::SubprocessFlags::STDOUT_SILENCE;
+    let os: Vec<&std::ffi::OsStr> = argv.iter().map(std::ffi::OsStr::new).collect();
+    match gtk::gio::Subprocess::newv(&os, flags) {
+        Err(e) => done(Err(e.to_string())),
+        Ok(process) => {
+            glib::spawn_future_local(async move {
+                let result = process.communicate_utf8_future(None::<String>).await;
+                match result {
+                    Ok((_, stderr)) => {
+                        if process.is_successful() {
+                            done(Ok(()))
+                        } else {
+                            let first = stderr
+                                .map(|s| s.to_string())
+                                .unwrap_or_default()
+                                .lines()
+                                .next()
+                                .unwrap_or("The command failed.")
+                                .to_string();
+                            done(Err(first))
+                        }
+                    }
+                    Err(e) => done(Err(e.to_string())),
+                }
+            });
+        }
+    }
+}
+
+/// A flat icon button with a tooltip and the same text as its accessible name.
+pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
+    let button = gtk::Button::from_icon_name(icon);
+    button.add_css_class("flat");
+    button.set_valign(gtk::Align::Center);
+    button.set_tooltip_text(Some(tooltip));
+    button.update_property(&[gtk::accessible::Property::Label(tooltip)]);
+    button
+}
+
+/// A quiet but visible note listing what the sandbox cannot cover. Hidden when there is nothing to say.
+pub struct KnownGapsNote {
+    pub root: gtk::Box,
+    text: gtk::Label,
+}
+
+impl KnownGapsNote {
+    pub fn new() -> KnownGapsNote {
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        root.set_visible(false);
+        root.set_valign(gtk::Align::Start);
+        let icon = gtk::Image::from_icon_name("dialog-information-symbolic");
+        icon.set_valign(gtk::Align::Start);
+        icon.add_css_class("dim-label");
+        root.append(&icon);
+        let text = gtk::Label::new(None);
+        text.set_wrap(true);
+        text.set_xalign(0.0);
+        text.set_hexpand(true);
+        text.set_selectable(true);
+        text.add_css_class("caption");
+        text.add_css_class("sy-secondary");
+        root.append(&text);
+        KnownGapsNote { root, text }
+    }
+
+    pub fn set(&self, gaps: &[String]) {
+        let lines = app_core::viewmodel::known_gaps_lines(gaps);
+        self.root.set_visible(!lines.is_empty());
+        if lines.is_empty() {
+            return;
+        }
+        let body = lines
+            .iter()
+            .map(|l| format!("\u{2022} {}", l))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.text
+            .set_text(&format!("The sandbox does not cover:\n{body}"));
+    }
+}
+
+impl Default for KnownGapsNote {
+    fn default() -> Self {
+        Self::new()
+    }
+}

@@ -1,0 +1,282 @@
+# Agent sandbox
+
+Switchyard layers three controls around an agent. The PreToolUse hook (`yard hook check`) decides
+what may run. The OS sandbox bounds what an allowed command can reach, which covers scripts the
+agent writes and then runs. Permission deny rules cover the file tools, which run outside the
+sandbox.
+
+`claude_settings(.., paths, sandbox)` emits a `sandbox` block unless `sandbox` is false. That
+parameter is the single escape hatch and is independent of the policy profile. Keys are checked
+against the Claude Code sandbox docs (sandbox-setup, sandbox-reference, sandbox-troubleshooting,
+settings-reference).
+
+## What the generated settings do
+
+| Key | Value | Why |
+| --- | --- | --- |
+| `enabled`, `failIfUnavailable` | true | A session never silently runs unsandboxed. |
+| `allowUnsandboxedCommands` | false | No "retry outside the sandbox" escape. |
+| `autoAllowBashIfSandboxed` | false | The hook stays in charge of approval. |
+| `excludedCommands` | `[]` | Excluded commands run with no limits. Never list `gh`, `terraform`, `git`, `docker` or any other command that can run arbitrary code. |
+| `filesystem.denyRead` | credential paths, Core data dir, Core main socket, `.env` files, container sockets | Hidden from sandboxed commands. |
+| `filesystem.allowRead` | this session's agent socket | Re-opens it if it lives under the hidden data dir. |
+| `filesystem.allowWrite` | the shared `.git`'s `objects`, `refs`, `logs`, `worktrees` | A worktree commits into the main repository. |
+| `filesystem.denyWrite` | `.claude`, `.codex`, `.switchyard`, `~/.claude`, `~/.codex`, shared `.git`'s `hooks`, `config`, `config.worktree`, `modules`, and a worktree's `.git` file | Hooks and configuration run code outside the sandbox later. |
+| `network.allowedDomains` | the profile allowlist plus `*.amazonaws.com` | Unknown hosts prompt by default. |
+| `network.strictAllowlist` | always true | Unknown hosts are refused, so Claude's own "Allow host in the sandbox?" box never offers a way around Switchyard's record. Approving a host in Switchyard opens exactly that host (restart with the conversation). |
+
+Not covered by `allowWrite`: `packed-refs` (written by `git gc`, `git branch -d`). Those commands
+fail in the sandbox; run them yourself.
+
+`permissions.deny` repeats the Read rules for the credential paths and Core's data directory and
+socket, because Read, Edit and Write run outside the sandbox.
+
+## Unix sockets
+
+Core gets a separate restricted socket per session (credentials and hook methods only). Its path is
+passed in as `SandboxPaths::agent_socket`; keep it outside the data directory if you can.
+
+- **macOS:** `network.allowUnixSockets` lists exactly that path.
+- **Linux and WSL2:** the seccomp filter blocks `socket(AF_UNIX)`, and `allowUnixSockets` is
+  macOS-only. The block therefore sets `allowAllUnixSockets: true`, and the sockets that matter are
+  hidden with `denyRead`: Core's main socket and data dir, `/var/run/docker.sock`,
+  `/run/docker.sock`, `~/.docker/run/docker.sock`, `/run/podman/podman.sock`, Colima and Rancher
+  Desktop sockets. Not hidden: `SSH_AUTH_SOCK` and other sockets at paths Switchyard cannot know.
+  Hiding relies on bubblewrap masking denied paths; the owner has not confirmed it on a Linux host
+  (see "What has been observed") and needs a live check (connect to the main socket from a sandboxed command, expect failure).
+
+## TLS for Go tools on macOS (`gh`, `terraform`)
+
+Go programs verify certificates through macOS's `trustd`, which the sandbox blocks by default.
+Two fixes exist; the choice is `enableWeakerNetworkIsolation: true` on macOS only.
+
+- `excludedCommands: ["gh *", "terraform *"]` removes the sandbox for those commands. Both can run
+  arbitrary code (`gh alias set --shell`, extensions, terraform `local-exec` and external
+  providers), so this would hand the agent an unsandboxed shell. Rejected.
+- `enableWeakerNetworkIsolation` keeps the sandbox but opens the `trustd` service. The cost is a
+  possible side channel for data leaving through that service. Accepted.
+
+## Linux prerequisites (packages)
+
+```bash
+sudo apt-get install bubblewrap socat
+```
+
+Ubuntu 24.04 and later restrict unprivileged user namespaces with AppArmor
+(`sysctl kernel.apparmor_restrict_unprivileged_userns` returns 1), which stops bubblewrap
+(`setting up uid map: Permission denied`). With `failIfUnavailable` the session then refuses to
+start, so the package should ship this profile:
+
+```bash
+sudo tee /etc/apparmor.d/bwrap > /dev/null <<'EOT'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+EOT
+sudo systemctl reload apparmor
+```
+
+The fallback is `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, which lifts the
+restriction for every program until reboot. Debian does not restrict user namespaces by default.
+Check with `/sandbox` in Claude Code, or `/status` ("Sandbox not running").
+
+## Codex
+
+The generated profile reaches the same bar with Codex's own filesystem table: credential paths,
+Core's data dir and main socket, and container sockets are `deny`. The agent socket is `write`
+and is listed after the data directory entry. The shared `.git`'s `objects`, `refs`, `logs` and
+`worktrees` are `write`; `hooks`, `config`, `config.worktree` and `modules` are `read`. Open point:
+if Codex lets a `deny` on a directory win over a `write` on a path inside it, keep the agent socket
+outside the data directory.
+
+## Known gaps
+
+- Claude on macOS: Apple's `curl` rejects some sites with "unable to get local issuer certificate"
+  (seen with `example.com`; `github.com` and `gnu.org` work). Reproduced with Claude 2.1.354 and a
+  bare sandbox without any Switchyard setting, so approving the site does not help.
+- Hooks, local MCP servers and Claude's file tools run outside the sandbox; the hook and the deny
+  rules cover them.
+- A command that writes a script inside the workspace and the agent later asks to run it is
+  sandboxed when it runs, but code in the workspace that the user runs themselves is not.
+- Git writes in a worktree can move local refs (for example `refs/heads/main`); pushes are still
+  decided by the hook.
+- Case: guarded names (`.git`, `.claude`, `.aws`, ...) are compared lowercased and Unicode-aware
+  by the hook, and an existing ancestor is resolved to its real path first (unit tests). Claude's
+  `permissions.deny` patterns ignore letter case: checked live with 2.1.353, where `Read(**/.env)`
+  also refused `.ENV`.
+
+## Secret tools, sockets and tmux (configured)
+
+- `denyRead` / Codex `deny`: `security`, `pbpaste`, `op`, `pass`, `bw` and friends (macOS), and
+  `secret-tool`, `kwallet-query`, `xclip`, `wl-paste` and friends (Linux); the session bus,
+  keyring, gnupg and ssh-agent sockets under the real `XDG_RUNTIME_DIR`; `SSH_AUTH_SOCK`;
+  `/Library/Keychains`; the tmux socket directories (`/tmp/tmux-UID`, `/private/tmp/tmux-UID`,
+  `$TMUX_TMPDIR/tmux-UID`).
+
+## What has been observed, and what is only configured
+
+Observed live by the owner: Claude Code's sandbox on macOS, before the secret-tool, socket and
+tmux entries were added. Nothing from this round has been run by the owner.
+
+Observed by the agent that wrote this (one machine, macOS, local tests):
+- `codex sandbox` hides bait files and Unix sockets under `/private/tmp`, including
+  `.AWS/CREDENTIALS` in another case, and keeps the session's agent socket reachable. Without the
+  `network.unix_sockets` table every socket stayed open.
+- `/usr/bin/security` can be started inside both sandboxes despite the `denyRead` / `deny` entry
+  (neither filters which programs run), but it finds nothing: with the generated settings
+  `security find-generic-password` exits 44 (not found), and 0 outside the sandbox. What protects
+  the login keychain is hiding `~/Library/Keychains`; denying only the tool left its items
+  visible. A keychain file kept elsewhere is not hidden.
+- A seatbelt profile cannot be applied around `codex sandbox`: `sandbox_apply: Operation not
+  permitted`.
+- `sandbox_live` (run on 2026-12-22 with `sandbox-runtime` 0.0.84 on macOS and in a
+  `node:24-bookworm` container, and with `codex sandbox` on macOS; all three tests pass): bait
+  credentials, Core's data and socket, the ssh-agent and tmux sockets are out of reach and the
+  session's agent socket stays reachable. In the container also the session bus, the keyring
+  directory, `secret-tool` and the Docker socket. These tests hand the generated file and socket
+  rules to the runtime directly, not through Claude Code.
+
+Not run by anyone: every Linux entry for Codex, Claude's Linux sandbox on a real desktop, whether
+a sandboxed script on Linux can add a skill in a subfolder, and the `[xX]` permission patterns.
+
+## Codex on macOS: keychain tools (evidence)
+
+From the 0.163.0 binary's embedded seatbelt profile: `(deny default)` is followed by
+`(allow process-exec)` and `(allow process-fork)` with no path filter, and `com.apple.SecurityServer`
+is in the `mach-lookup` allowlist (it is needed for TLS). The permission-profile TOML only offers
+filesystem entries, network and Unix sockets; it cannot narrow process execution or Mach
+services. A filesystem `deny` of the binary (literal, glob or its directory) did not stop
+`/usr/bin/security` from running, but it finds no item because `~/Library/Keychains` is denied
+(`sandbox_live`). An outer seatbelt profile cannot be put around Codex because
+macOS refuses to apply a second one. The one design left is to run Codex with its own sandbox off
+inside an outer profile that Switchyard generates (as Claude's `srt` does); that moves every
+filesystem and network rule out of Codex and still leaves in-process Security framework calls, so it
+was not built. `known_gaps(agent, platform)` in the policies API returns the text to show when a
+session starts.
+
+## What actually stops a script from pushing to main
+
+Short answer: today, only the host. The hook judges the command line it is shown. A script the
+agent runs (`sh build.sh`, `python tool.py`, `make`) can call `git push origin HEAD:main`, or
+`curl` the GitHub API, and the hook never sees that inner command. Inside the sandbox the network is
+scoped by host (`github.com` is allowed, so it passes) and by nothing finer: no repository, no
+branch. The credentials come from the git credential helper (the keychain helper on macOS, a
+stored token on Linux), which the sandbox does not hide from git; only direct reads of the token
+files are denied. So with the agent's normal git credentials, a script can push to a protected branch.
+
+Exact push forms the hook allows without asking (everything else asks and says why): plain
+`git push [known harmless flags] [origin] [<own-branch>]` from the workspace's own checkout, with the
+origin URL Core recorded (`Context.origin_url`), a statically known non-protected destination, no
+environment assignment or export before it, no `-c`, `--git-dir`, `--work-tree` or `-C` outside the
+checkout, and no repository config that rewrites URLs or refspecs. The owner's own git config
+(includes, `includeIf`, continuation lines, `insteadOf`) is read properly and does not cause asks;
+only the repository's agent-writable config does. Forced pushes, push options, other remotes, URLs,
+`ext::`, `rebase --exec`, `bisect run`, `--upload-pack`, `submodule`, and fetches from anywhere but
+origin also ask.
+
+What would actually stop it, none of which Switchyard can do from the hook:
+- Server-side branch protection on `main` (and other protected branches). This is the real guard.
+- A repository-scoped, short-lived token or a deploy key for the agent identity, without write
+  access to protected branches, handed out by a Switchyard credential helper instead of the
+  owner's keychain login.
+- Removing the owner's own git credentials from the agent's reach (credential helper outside the
+  sandbox, per-session helper with a branch-scoped token).
+- A pre-push hook installed by the owner outside the workspace (`core.hooksPath` set by Core, not
+  writable by the sandbox) that refuses protected branches. Not built.
+
+## Network hosts that are open
+
+The sandbox allows only `profile.network_allowlist` plus, for a profile with AWS credential
+bindings, `sts.amazonaws.com`, `iam.amazonaws.com` and `*.<region>.amazonaws.com` for each region in
+`profile.aws_regions`. Bindings carry no region, so the regions come from the profile; with none, only
+the two global endpoints open and regional AWS calls fail until regions are listed (the safe default).
+`*.amazonaws.com` is never opened: it covers every account's S3 buckets, API Gateway and EC2 hosts.
+
+Open by default (the balanced profile): `github.com`, `api.github.com`, `raw.githubusercontent.com`,
+`objects.githubusercontent.com` (not `*.githubusercontent.com`, which includes gist and user-uploaded
+content), the npm, PyPI, crates.io and Go proxy hosts. These stay open and are exfiltration channels
+by nature: a script can put data in a GitHub API call with the agent's credentials, in a package-
+registry URL path, or in a request to a regional AWS host it has bindings for. Host scope is all the
+sandbox can enforce.
+
+## Another repository inside the workspace
+
+Git picks the nearest directory that has `.git`, or that itself holds `HEAD`, `objects` and `refs`
+(a bare repository). The hook treats such a directory as a different repository, guards its files like
+`.git`, and allows a push only when git's directory belongs to the workspace's own checkout. A push
+also asks if an earlier command in the same line could have created, cloned, copied, linked or
+unpacked a repository (`git init/clone/worktree/submodule`, `cp`, `mv`, `ln`, `tar`, `curl`...) and
+git would run anywhere but the workspace root. A script can still do any of this out of sight.
+
+## Pinned Claude settings (and what cannot be pinned)
+
+`--settings` outranks a repository's `.claude/settings*.json` for single values and ranks below
+managed settings; lists and objects merge across files (official docs). The generated file pins:
+`disableAllHooks: false` (live: a repository's `true` switched our hook off until pinned),
+`defaultMode`, `disableBypassPermissionsMode`, `disableAutoMode`, `enableAllProjectMcpServers`,
+`sandbox.enabled/failIfUnavailable/allowUnsandboxedCommands/autoAllowBashIfSandboxed/
+enableWeakerNestedSandbox`, and `statusLine`, `fileSuggestion`, `otelHeadersHelper` set to a no-op
+command (they run a command from any file). This replaces the owner's own status line for the session.
+
+Cannot be pinned (`UNPINNABLE_CLAUDE_KEYS`): `hooks` (a repository's hooks run too), `permissions.allow`
+and `additionalDirectories`, `sandbox.excludedCommands`, `sandbox.network.allowedDomains` and
+`allowUnixSockets`, `sandbox.filesystem.allowRead/allowWrite`, `enabledMcpjsonServers`, `enabledPlugins`,
+`extraKnownMarketplaces`, `env`; `apiKeyHelper`, `awsAuthRefresh` and `awsCredentialExport` run a command
+from any file but a no-op would break the owner's login; `sandbox.network.strictAllowlist` is read only
+from user or managed settings, so `--settings` may not set it. The docs say project `allow` rules wait
+for workspace trust while `deny` and `ask` apply at once; an untrusted folder in a test may therefore
+hide a weakness that a trusted one has (unproven for the sandbox keys).
+
+## Extra directories from the owner's own Claude settings
+
+`permissions.additionalDirectories` in `~/.claude/settings.json` (and `settings.local.json`, and the
+workspace's `.claude/settings*.json`) makes a folder a working directory in every session, which
+`blockWritesOutsideWorkingDirectories` then no longer covers, and it cannot be unset from `--settings`
+(it is a list). Core passes those folders in `SandboxPaths::with_extra_dirs`. Also read, because they
+grant the same thing: `permissions.allow` entries like `Edit(<dir>/**)` or `Write(<dir>/**)` and
+`sandbox.filesystem.allowWrite`. Each folder is added to `sandbox.filesystem.denyWrite` and to
+`permissions.deny` as `Edit(//<dir>/**)` (that rule covers Write and MultiEdit), unless it contains the
+workspace or the profile's `files_outside_workspace` mode is `allow`. Reading stays possible: only writes
+are denied. Codex does not read Claude's settings, so nothing is generated for it.
+
+Write, Edit, MultiEdit and NotebookEdit outside the workspace are a hard block from the hook, with a
+reason that tells the agent to write inside the workspace: Claude refuses them anyway
+(`blockWritesOutsideWorkingDirectories`), so an approval could never take effect. Shell commands that
+write outside still ask, because the sandbox bounds them.
+
+## Skills, plugins and the rest of the repository-settings family
+
+`disableSkillShellExecution: true` is pinned. Live (Claude 2.1.354): a repository skill with
+`allowed-tools: Bash` and an inline !`command` ran that command as the skill loaded, with no
+PreToolUse hook and outside the working folder; with the pin it is refused ("shell command execution
+disabled by policy"). The pin also turns off inline shell in the owner's own skills during Switchyard
+sessions; `known_gaps` says so in plain words. Hooks written in skill and agent frontmatter, and in
+plugins, are the same family: they run commands without the sandbox, and are gated only by the
+project consent the workspace layer asks for before a repository's `.claude` configuration is used.
+
+Also pinned (single values): `defaultShell: bash`, `sandbox.network.allowLocalBinding: false`, and on
+macOS `allowAllUnixSockets: false`. Remaining after checking the official settings index (all "any
+file", so a repository can set them, and none can be pinned from `--settings` because they are lists,
+objects, or would break the owner's setup): `hooks`, `enabledPlugins`, `extraKnownMarketplaces`,
+`env`, `permissions.allow`, `permissions.additionalDirectories`, `sandbox.excludedCommands`,
+`sandbox.network.allowedDomains`, `sandbox.filesystem.allowRead/allowWrite`, `sandbox.ignoreViolations`,
+`sandbox.network.httpProxyPort/socksProxyPort`, `agent`, `worktree.symlinkDirectories`, and the helpers
+`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`. User-or-managed-only keys
+(`customHeadersHelper`, `processWrapper`, `pluginConfigs`, `sshHostCommands`, `sandbox.ripgrep`, `autoMode`)
+are not read from a repository file.
+
+**No new skills while a session runs.** Claude loads new and changed skills, agents and commands
+from a running session, and hooks in their frontmatter run outside the sandbox, while consent is
+only asked at the start. So the agent may not write below `.claude/skills`, `.claude/agents` or
+`.claude/commands` at any depth: the policy check blocks it (owner approval does not lift it), and
+`Edit(**/.claude/...)` deny rules cover the file tools and, on macOS, the Bash sandbox. Live
+(Claude 2.1.354, macOS): a script and the Write tool were both refused, in the workspace root and in
+a subfolder. **Linux: not verified.** Its sandbox may not honour patterns, so a script there might
+still create a `.claude` folder in a subfolder; the workspace root is denied by path.
+
+A skill folder with `.claude-plugin` is a plugin with its own hooks and servers. It counts as
+unreviewable: run without the project's settings, or discard.

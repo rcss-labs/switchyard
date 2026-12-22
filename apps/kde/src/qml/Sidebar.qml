@@ -1,0 +1,183 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+Rectangle {
+    id: sidebar
+    property string section: "inbox"
+    signal inboxRequested()
+    signal skillsRequested()
+    signal settingsRequested(string name)
+    signal newAgentRequested()
+    function focusSearch() { search.forceActiveFocus() }
+
+    color: Kirigami.Theme.alternateBackgroundColor
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+
+    readonly property var groupOrder: ["Waiting on me", "Running", "Review", "Done"]
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: Kirigami.Units.smallSpacing
+        spacing: Kirigami.Units.smallSpacing
+
+        PrimaryButton {
+            Layout.fillWidth: true
+            text: "New agent"
+            icon.name: "list-add"
+            onClicked: sidebar.newAgentRequested()
+            Accessible.description: "Start an agent with no ticket behind it (Ctrl+N)"
+        }
+        Kirigami.SearchField {
+            id: search
+            Layout.fillWidth: true
+            placeholderText: "Search agents"
+            Component.onCompleted: text = app.agentSearch
+            onTextChanged: app.setAgentSearch(text)
+        }
+
+        QQC2.ItemDelegate {
+            id: inboxRow
+            font: Kirigami.Theme.defaultFont
+            Layout.fillWidth: true
+            highlighted: sidebar.section === "inbox" && app.selectedAgentId === ""
+            onClicked: sidebar.inboxRequested()
+            contentItem: RowLayout {
+                Kirigami.Icon { source: "mail-folder-inbox"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                QQC2.Label { text: "Inbox"; Layout.fillWidth: true; font.bold: app.inboxUnseen > 0 }
+                Badge { visible: app.inboxUnseen > 0; text: app.inboxUnseen }
+            }
+        }
+
+        Kirigami.Heading {
+            level: 5
+            text: "AI agents"
+            opacity: 0.7
+            Layout.leftMargin: Kirigami.Units.smallSpacing
+            Layout.topMargin: Kirigami.Units.smallSpacing
+        }
+
+        ListView {
+            id: list
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            model: app.agents
+            currentIndex: -1
+            reuseItems: false
+            section.property: "group"
+            section.delegate: RowLayout {
+                width: ListView.view ? ListView.view.width : 0
+                height: Kirigami.Units.gridUnit * 1.6
+                QQC2.Label {
+                    Layout.leftMargin: Kirigami.Units.smallSpacing
+                    text: section + " (" + (app.groupCounts[section] || 0) + ")"
+                    font: { const f = Kirigami.Theme.smallFont; f.bold = true; return f }
+                    color: section === "Waiting on me" ? (Kirigami.Theme.backgroundColor.hslLightness < 0.5 ? Brand.signalOrange : Brand.orangeText)
+                         : section === "Failed" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+                }
+            }
+            delegate: QQC2.ItemDelegate {
+                id: row
+                font: Kirigami.Theme.defaultFont
+                required property string agentId
+                required property string name
+                required property string agent
+                required property string host
+                required property string branch
+                required property string state
+                required property string stateLabel
+                required property string waitingReason
+                width: ListView.view.width
+                highlighted: app.selectedAgentId === agentId
+                onClicked: app.selectAgent(agentId)
+                Accessible.name: name + ", " + stateLabel
+                contentItem: RowLayout {
+                    spacing: Kirigami.Units.smallSpacing
+                    Rectangle {
+                        implicitWidth: Kirigami.Units.gridUnit * 0.6
+                        implicitHeight: implicitWidth
+                        radius: width / 2
+                        color: row.state === "waiting_on_me" ? Brand.signalOrange
+                             : row.state === "failed" ? Kirigami.Theme.negativeTextColor
+                             : row.state === "running" || row.state === "planning" || row.state === "preparing" ? Kirigami.Theme.positiveTextColor
+                             : row.state === "review" ? Brand.infoBlue : Kirigami.Theme.disabledTextColor
+                    }
+                    ColumnLayout {
+                        spacing: 0
+                        Layout.fillWidth: true
+                        QQC2.Label { text: row.name; elide: Text.ElideRight; Layout.fillWidth: true; font.bold: row.state === "waiting_on_me" }
+                        QQC2.Label {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            opacity: 0.7
+                            font: Kirigami.Theme.smallFont
+                            text: (row.agent === "codex" ? "Codex" : "Claude")
+                                + (row.host !== "local" ? " @ " + row.host : "")
+                                + (row.state === "failed" ? " - failed" : row.state === "preparing" ? " - preparing" : row.state === "planning" ? " - planning" : "")
+                                + (row.waitingReason === "plan_ready" ? " - plan ready" : row.waitingReason === "approval" ? " - approval" : row.waitingReason === "question" ? " - question" : row.waitingReason === "credentials_unavailable" ? " - credentials" : "")
+                        }
+                    }
+                }
+            }
+            Kirigami.PlaceholderMessage {
+                anchors.centerIn: parent
+                width: parent.width - Kirigami.Units.largeSpacing * 2
+                visible: list.count === 0
+                text: app.agentCount === 0 ? "No agents yet" : "No matching agents"
+                explanation: app.agentCount === 0 ? "Choose New agent, or send an inbox item to an agent." : "Nothing matches the search."
+            }
+        }
+
+        Kirigami.Separator { Layout.fillWidth: true }
+        QQC2.ItemDelegate {
+            objectName: "skillsRow"
+            font: Kirigami.Theme.defaultFont
+            Layout.fillWidth: true
+            highlighted: sidebar.section === "skills" && app.selectedAgentId === ""
+            onClicked: sidebar.skillsRequested()
+            contentItem: RowLayout {
+                Kirigami.Icon { source: "plugins"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                QQC2.Label { text: "Skills & Plugins"; Layout.fillWidth: true; elide: Text.ElideRight }
+            }
+        }
+        QQC2.ItemDelegate {
+            font: Kirigami.Theme.defaultFont
+            Layout.fillWidth: true
+            onClicked: sidebar.settingsRequested("hosts")
+            contentItem: RowLayout {
+                Kirigami.Icon { source: "network-server"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                QQC2.Label { text: "Hosts"; Layout.fillWidth: true }
+                QQC2.Label { text: app.hostCount; opacity: 0.7 }
+            }
+        }
+        QQC2.ItemDelegate {
+            font: Kirigami.Theme.defaultFont
+            Layout.fillWidth: true
+            highlighted: sidebar.section === "settings" && app.selectedAgentId === ""
+            onClicked: sidebar.settingsRequested("")
+            contentItem: RowLayout {
+                Kirigami.Icon { source: "configure"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                QQC2.Label { text: "Settings"; Layout.fillWidth: true }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.smallSpacing
+            Rectangle {
+                implicitWidth: Kirigami.Units.gridUnit * 0.6; implicitHeight: implicitWidth; radius: width / 2
+                color: app.connectionState === "connected" ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.negativeTextColor
+            }
+            QQC2.Label {
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                font: Kirigami.Theme.smallFont
+                opacity: 0.7
+                text: app.connectionState === "connected" ? "Core " + app.coreVersion : app.connectionState === "connecting" ? "Connecting to Core..." : "Core not connected"
+            }
+        }
+    }
+}

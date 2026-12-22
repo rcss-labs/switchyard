@@ -1,0 +1,122 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+/// Inbox: sources, filters, items, "Send to agent" (design 12.4 screen 1).
+Item {
+    id: page
+    signal sendToAgent(var item)
+    signal openSettings(string name)
+    property string sourceFilter: app.inboxFilter.source || ""
+    property bool unseenOnly: app.inboxFilter.unseenOnly === true
+    property bool showDismissed: app.inboxFilter.showDismissed === true
+    property var refreshErrors: []
+    property bool refreshing: false
+    property string actionError: ""
+    readonly property bool noSources: !app.settings.enabled_sources || app.settings.enabled_sources.length === 0
+
+    function applyFilters() { app.setInboxFilter(sourceFilter, unseenOnly, showDismissed) }
+    onSourceFilterChanged: applyFilters()
+    onUnseenOnlyChanged: applyFilters()
+    onShowDismissedChanged: applyFilters()
+
+    function refresh() {
+        refreshing = true
+        app.call("inbox.refresh", {}, function(ok, r, m) {
+            refreshing = false
+            if (!ok) { actionError = m; return }
+            actionError = ""
+            refreshErrors = r.errors || []
+        })
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.largeSpacing
+            spacing: Kirigami.Units.largeSpacing
+            Kirigami.Heading { level: 2; text: "Inbox" }
+            Repeater {
+                model: [{ id: "", label: "All" }, { id: "jira", label: "Jira" }, { id: "github", label: "GitHub" }, { id: "slack", label: "Slack" }]
+                QQC2.ToolButton {
+                    required property var modelData
+                    text: modelData.label
+                    checkable: true
+                    checked: page.sourceFilter === modelData.id
+                    autoExclusive: true
+                    onClicked: page.sourceFilter = modelData.id
+                }
+            }
+            QQC2.CheckBox { text: "Unseen only"; checked: page.unseenOnly; onToggled: page.unseenOnly = checked }
+            QQC2.CheckBox { text: "Show dismissed"; checked: page.showDismissed; onToggled: page.showDismissed = checked }
+            Item { Layout.fillWidth: true }
+            Kirigami.SearchField { Layout.preferredWidth: Kirigami.Units.gridUnit * 14; placeholderText: "Search inbox"; onTextChanged: app.inbox.searchText = text }
+            QQC2.Button {
+                text: page.refreshing ? "Refreshing..." : "Refresh"
+                icon.name: "view-refresh"
+                enabled: !page.refreshing
+                onClicked: page.refresh()
+            }
+        }
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: app.loadErrors.inbox !== undefined
+            type: Kirigami.MessageType.Error
+            text: "Could not load the inbox: " + app.loadErrors.inbox
+            actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshInbox() }
+        }
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: page.actionError !== ""
+            type: Kirigami.MessageType.Error
+            text: page.actionError
+            showCloseButton: true
+            onVisibleChanged: if (!visible) page.actionError = ""
+        }
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: page.refreshErrors.length > 0
+            type: Kirigami.MessageType.Warning
+            text: "Some sources failed to refresh:\n" + page.refreshErrors.join("\n")
+            showCloseButton: true
+        }
+        Kirigami.Separator { Layout.fillWidth: true }
+
+        ListView {
+            id: list
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            model: app.inbox
+            spacing: Kirigami.Units.smallSpacing
+            topMargin: Kirigami.Units.largeSpacing
+            bottomMargin: Kirigami.Units.largeSpacing
+            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+            delegate: InboxCard {
+                width: ListView.view.width - Kirigami.Units.largeSpacing * 2
+                x: Kirigami.Units.largeSpacing
+                onSend: (item) => page.sendToAgent(item)
+                onFailed: (message) => page.actionError = message
+            }
+
+            Kirigami.PlaceholderMessage {
+                anchors.centerIn: parent
+                width: parent.width - Kirigami.Units.gridUnit * 6
+                visible: list.count === 0 && app.loadErrors.inbox === undefined
+                icon.name: page.noSources ? "configure" : "mail-folder-inbox"
+                text: page.noSources ? "No sources enabled"
+                    : (app.inbox.searchText !== "" || page.sourceFilter !== "" || page.unseenOnly) ? "Nothing matches these filters"
+                    : "The inbox is empty"
+                explanation: page.noSources ? "Enable Jira, GitHub or Slack in Settings to see assigned tickets, review requests and mentions here."
+                    : "New Jira tickets, GitHub review requests and Slack mentions show up here. Nothing starts until you send an item to an agent."
+                helpfulAction: page.noSources ? sourcesAction : refreshAction
+                Kirigami.Action { id: sourcesAction; text: "Open Sources settings"; icon.name: "configure"; onTriggered: page.openSettings("sources") }
+                Kirigami.Action { id: refreshAction; text: "Refresh now"; icon.name: "view-refresh"; onTriggered: page.refresh() }
+            }
+        }
+    }
+}

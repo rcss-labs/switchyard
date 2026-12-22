@@ -1,0 +1,50 @@
+//! The business-logic seam. The server and dispatcher own transport, framing, admin checks and
+//! host scoping; an [`Api`] implementation answers typed calls.
+
+use crate::call::Call;
+use async_trait::async_trait;
+use serde_json::Value;
+use switchyard_proto::{error_code, RpcError};
+
+/// Who is calling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    /// A client on Core's own socket (GUI, `yard`, an agent on this machine).
+    Local,
+    /// The Runner link of one remote host. Only hook and credential calls for that host's
+    /// sessions are allowed.
+    Host(String),
+    /// One local agent's own socket: hook and credential calls for that session only.
+    Session(String),
+}
+
+#[async_trait]
+pub trait Api: Send + Sync + 'static {
+    /// `system.ping`, `events.subscribe` and `admin.unlock` never reach this method.
+    async fn call(&self, scope: &Scope, call: Call) -> Result<Value, RpcError>;
+
+    /// Host the session runs on, or `None` if the session does not exist. Used to confine a
+    /// remote caller to its own host's sessions.
+    async fn session_host(&self, session_id: &str) -> Option<String>;
+
+    /// Called once after the server stops accepting connections.
+    async fn shutdown(&self) {}
+}
+
+/// Answers every call with an INTERNAL "not integrated" error. Used by the binary until
+/// the policies, store, workspace, secrets and intake crates are wired in (phase two).
+pub struct NotIntegrated;
+
+#[async_trait]
+impl Api for NotIntegrated {
+    async fn call(&self, _scope: &Scope, call: Call) -> Result<Value, RpcError> {
+        Err(RpcError {
+            code: error_code::INTERNAL,
+            message: format!("not integrated: {}", call.method()),
+        })
+    }
+
+    async fn session_host(&self, _session_id: &str) -> Option<String> {
+        None
+    }
+}

@@ -1,0 +1,186 @@
+# Switchyard Core API
+
+JSON-RPC 2.0 over a Unix socket, one JSON object per line. The Rust types in `crates/proto` are authoritative; the Swift and Qt clients mirror them. Fields and enum values are snake_case, times are RFC 3339 UTC, optional fields may be null or absent.
+
+Socket: `$SWITCHYARD_SOCKET` if set, else `~/Library/Application Support/Switchyard/core.sock` (macOS) or `$XDG_RUNTIME_DIR/switchyard.sock` (Linux). Mode 0600; the daemon rejects peers with a different UID.
+
+Request ids are unsigned integers. Requests on one connection may be answered out of order. After `events.subscribe`, the connection also receives `{"jsonrpc":"2.0","method":"event","params":<Event>}`, where Event is `{"type":"session_changed","data":{...}}`. After a reconnect, clients re-list; missed events are not replayed.
+
+"Admin" methods need an `admin_token` param from `admin.unlock`, otherwise they fail with -32002. The client performs Touch ID / KWallet unlock first. This guards against accidental changes and agents using the socket; it is not a boundary against arbitrary code running as the same user.
+
+| Method | Params | Result |
+|---|---|---|
+| `system.ping` | none | `{version}` |
+| `events.subscribe` | none | `{}` |
+| `admin.unlock` | none | `{admin_token, expires_at}` (5 minutes) |
+| `sessions.list` | none | `Session[]` |
+| `sessions.get` | `{id}` | `Session` |
+| `sessions.create` | `CreateSession` | `Session` (state `preparing`, returned at once; Core prepares in the background and ends in `running`/`planning`, or `failed` with `failure_reason`) |
+| `policies.known_gaps` | `{agent, host?}` | `string[]`: what the sandbox of a new agent on that host does not cover (remote hosts count as Linux) |
+| `sessions.attach_command` | `{id}` | `{argv: string[]}`; `argv[0]` is an absolute path (tmux beside Core, else on PATH; `ssh` for remote hosts) |
+| `sessions.approve_plan` | `{id}` | `Session` (-32005 unless `waiting_on_me`/`plan_ready`) |
+| `sessions.request_plan_changes` | `{id, note}` | `Session` |
+| `sessions.retry` | `{id, start_over?, trust_project_hooks?, isolate_project?}` | `Session` (see "Agents keep their state" and "Repository hooks") |
+| `sessions.finish` | `{id, steps?: FinishSteps}` | `{session, warnings: string[]}` |
+| `sessions.graduate` | `{id, destination?}` | `Session` |
+| `sessions.discard` | `{id}` | `{}`. Scratch sessions; or any session whose agent never started (`needs_project_consent`, or failed while preparing): only the worktree and branch Core created are removed (refused if the worktree has changes), never a folder the owner supplied. A worktree or folder session whose agent ran needs `sessions.finish` (conflict error says so). |
+| `sessions.link_source` | `{id, source_item_id}` | `Session` |
+| `sessions.set_overrides` | `{id, overrides}` | `Session` |
+| `sessions.brief`, `sessions.plan` | `{id}` | `{markdown: string or null}` |
+| `sessions.diff` | `{id}` | `{base, patch}` |
+| `sessions.rules` | `{id}` | `RuleFile[]`, global to folder |
+| `approvals.list` | `{session_id?, pending_only?}` | `Approval[]` |
+| `approvals.decide` | `DecideApproval` | `Approval` (-32005 if already decided) |
+| `hook.check` | `HookCheck` | `HookVerdict` |
+| `hook.event` | `HookEvent` | `{}` |
+| `creds.aws` | `{session_id, binding}` | AWS `credential_process` JSON |
+| `creds.git` | `{session_id, operation, input}` | `{output}` |
+| `inbox.list` | `{include_dismissed?}` | `SourceItem[]` |
+| `inbox.refresh` | none | `{errors: string[]}` |
+| `inbox.mark_seen`, `inbox.dismiss` | `{id}` | `SourceItem` |
+| `policies.list` | none | `PolicyProfile[]` |
+| `policies.save` (admin) | `{profile}` | `PolicyProfile` |
+| `policies.delete` (admin) | `{name}` | `{}` |
+| `settings.get` | none | `Settings` |
+| `settings.save` (admin) | `{settings}` | `Settings` |
+| `credentials.list` | none | `CredentialBinding[]` |
+| `credentials.save` (admin) | `{binding}` | `CredentialBinding` |
+| `credentials.delete` (admin) | `{name}` | `{}` |
+| `hosts.list` | none | `Host[]` |
+| `hosts.add` (admin) | `{name, ssh_target}` | `Host` |
+| `hosts.remove` (admin) | `{name}` | `{}` |
+| `repos.list` | none | `RepoConfig[]` |
+| `repos.save` | `{repo}` | `RepoConfig` |
+| `extensions.list` | `{agent?, repo_path?, session_id?}` | `Extension[]`; with `session_id`, what that agent sees |
+| `extensions.get` | `{id}` | `ExtensionDetail` |
+| `extensions.set_enabled` (admin) | `{id, enabled}` | `Extension` |
+| `extensions.available` | `{agent?, query?}` | `AvailablePlugin[]` |
+| `extensions.install` (admin) | `{agent, name, marketplace}` | `Extension` |
+| `extensions.update` (admin) | `{id}` | `Extension` |
+| `extensions.remove` (admin) | `{id}` | `{}` |
+| `marketplaces.list` | none | `Marketplace[]` |
+| `marketplaces.add` (admin) | `{agent, source}` | `Marketplace` |
+| `marketplaces.remove` (admin) | `{agent, name}` | `{}` |
+| `notes.list` | `{session_id}` | `Note[]` |
+| `notes.export` | `{session_id}` | `{path}` |
+| `usage.summary` | `{day?: "YYYY-MM-DD"}` | `{total: TokenUsage, by_session: {id: TokenUsage}, unpriced_models: string[]}` |
+| `connectors.list` | none | `{name, is_set}[]` for `jira`, `github`, `slack`, `onepassword`; never values |
+| `connectors.set_token` (admin) | `{name, token}` | `{}`; stored in the platform secret store, never echoed or logged |
+| `updates.status` | none | `UpdateStatus` |
+| `updates.check` | none | `UpdateStatus`, after looking for a new release now |
+| `updates.install` | `{version}` | `UpdateStatus`, at once; the rest arrives as `update_changed` events (see "Updates") |
+
+New in this revision, all additive: `Session.failure_reason` (string or null, set when `state` is `failed`); `TokenUsage.unpriced_models` (models seen in the transcripts with no price; their cost counts as 0, so the total is a lower bound); `connectors.*`. Clients must ignore unknown fields and default these when absent.
+
+"Send to agent" is `sessions.create` with a `source_item_id`.
+
+## Updates
+
+Core finds, downloads and installs new versions; clients only show `UpdateStatus` and offer "Update now".
+
+`UpdateStatus`: `current_version` (of the running Core), `phase` (`idle`, `checking`, `downloading`, `installing`), `available` (null, or `{version, notes, url, published_at, size}`; `notes` is untrusted Markdown), `progress` (percent while downloading), `error` (why the last check or install did not work; plain words), `blocker` (why this copy cannot update itself; show it instead of "Update now", with the `url` as a link), `last_checked`. Unknown phases count as `idle`. A Core without the methods answers "method not found": show nothing.
+
+- **Checking.** With the setting `check_for_updates` (default true) Core looks shortly after it starts and every six hours. A version found for the first time also produces a `notice` of kind `update_available`. A failed background check is silent; `updates.check` reports it in `error`.
+- **"Update now"** calls `updates.install` with the version on screen. -32005 when that is no longer the version on offer, or an install is already running. Phases: `downloading`, then `installing` while the system asks for the owner's password. If the owner cancels or it fails, the phase returns to `idle` with `available` still set and `error` saying why.
+- **Restart.** The installer replaces Core, so the connection drops. Agents keep running. After reconnecting, a client compares its own version with `current_version`: if Core is newer, the client's files were replaced too and it must be started again. A client in which the owner pressed "Update now" restarts itself; any other shows "Switchyard was updated to X" with a "Restart Switchyard" button. An unchanged `current_version` after reconnecting means it was not installed.
+- **"Later"** hides the message until the client is started again or a newer version appears; Settings still shows it.
+
+## Agent caller restrictions
+
+Each local session has its own socket, mode 0600 in a private directory outside Core's data directory (`$SWITCHYARD_AGENT_SOCKET_DIR`, else `$XDG_RUNTIME_DIR/switchyard-agents` on Linux, `$TMPDIR/switchyard-agents` on macOS). Its path is `SWITCHYARD_SOCKET` in the agent's environment. It serves only `hook.check`, `hook.event`, `creds.aws` and `creds.git`, and only for that session: any other method is -32003, any other `session_id` is -32001. It is closed when the session ends or Core stops and recreated at the same path when Core recovers the session. Remote sessions get a socket of their own too: the Runner opens one per session on its host (`runner.exec` ops `open_agent_socket`/`close_agent_socket`), and it refuses any other method or `session_id`, like the local one. Setting `sandbox_agents` (admin, default true) makes the agent CLI run in its OS sandbox (Claude `sandbox` settings, Codex permission profile) that allows only that socket, hides Core's data, the main socket, the tmux directory and credential locations, and refuses unknown network hosts (`strictAllowlist`; see "Approving a network host").
+
+Agents run as the same user, so they can reach the socket. Hook policy treats `yard` administration commands and direct socket access from an agent as `block`.
+
+## Answering an approval
+
+1. The `PreToolUse` hook calls `hook.check`. For `ask`, Core records a pending Approval, emits `approval_requested` and returns `mode: ask`; the hook tells the CLI to show its own prompt.
+2. **Answered through Core** (the app or `yard approve`, whatever `answered_from` says): Core answers the prompt with tmux `send-keys`, but only when all of these hold. The approval is the session's newest pending one (an older one is only recorded, because its prompt is gone). `capture-pane` shows an approval prompt, polled for up to 45 seconds (another PreToolUse hook of the owner can delay the dialog) so an answer given before the CLI has drawn it still works. Borders (any line starting with a run of box characters, including the one that carries the session name), dashed rules and footer hints are ignored when recognising the dialog. The command, path or URL of the approval is on screen as its own line, or as a prefix visibly cut off with an ellipsis; a shorter command that is merely contained in a longer one on screen does not match. If it never appears or stays different, the call fails with -32005, nothing is sent and the approval stays pending so it can be retried. A deny with a note sends the "No" key, then types the note.
+3. **Answered in the terminal:** the following `PostToolUse` event resolves the approval as allowed. A `Stop` or `UserPromptSubmit` event with it still pending resolves it as denied.
+4. If Core is unreachable the hook answers `deny`. It never fails open.
+
+Decisions and grants:
+
+- `once` allows this one call. `session` allows it for the rest of the session: an exact grant for each part the owner was shown, and nothing else of the same kind. One outside file approved for the session does not open the others. `always` (admin) sets the capability's rule to `allow` in the stored profile; it is refused (-32602) for `local_commands` and for non-approvable capabilities. Both take effect on the next `hook.check`, which reads the profile and approvals fresh. An `ask` floor (for example "command name not statically known") is lifted only by an exact-detail grant; a `block` floor is never lifted.
+- Codex hooks cannot ask. `yard hook check --agent codex` turns `ask` into a deny telling the agent to wait and retry, prints nothing for `allow`, and exits 2 on every error. Core still records the approval, types nothing into the terminal while it is pending, and ignores `Stop`/`UserPromptSubmit` for pending approvals (the agent stopped to wait). On `once` Core arms exactly one retry of that call; on any allow decision it types "retry the same call", on deny it types the reason. The armed retry is kept in memory only (so after a Core restart the retry asks again), is bound to the session, capability and exact detail, expires after 10 minutes, and is consumed under a lock so two parallel retries cannot both pass.
+
+## Plan first
+
+When a session starts with plan-first (the request, else the setting for sourced or blank sessions) it is `planning`. Claude's own plan mode is not used, because its exit prompt has several "Yes" options that cannot be answered reliably. Instead the prompt tells the agent to investigate read-only and reply with the full plan as its final message. While `planning`, Core's `hook.check` blocks every Claude tool except `Read`, `Glob`, `Grep`, `LS`, `NotebookRead`, `TodoWrite`, `WebSearch` and `WebFetch`. When the agent stops (`Stop` event, whose payload has `last_assistant_message` or a `transcript_path`; otherwise the terminal tail) Core stores the plan as a `plan` Note and the session becomes `waiting_on_me`/`plan_ready`. `sessions.approve_plan` types an approval line and resumes (`running`); `sessions.request_plan_changes` types `Revise the plan: <note>` (newlines become spaces) and returns to `planning`. Codex has a real gate: while the plan is unapproved its generated profile extends the built-in `:read-only` (nothing in the workspace or the repository's git data can be written), also after a reboot or resume. `sessions.approve_plan` writes the normal profile, restarts Codex with its conversation (`resume`) and then types the approval.
+
+## Credentials
+
+Per-session files are written outside the worktree, in Core's data directory (`<data>/sessions/<id>/.switchyard/`, or `~/.local/share/switchyard/sessions/<id>/.switchyard/` on a remote host): the Claude settings (passed with `--settings`), the Codex profile (`CODEX_HOME` points there, with a link to the user's `auth.json`) and `aws-config`. The agent environment has `SWITCHYARD_SOCKET`, `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE=/dev/null`, `AWS_PROFILE`, `AWS_EC2_METADATA_DISABLED`, `GIT_TERMINAL_PROMPT=0` and a git credential helper for `git:<host>` bindings. tmux starts from a scrubbed environment, so `AWS_*` and personal tokens in Core's environment never reach the agent. Only bindings with `visibility: env_visible` are injected as variables.
+
+`creds.aws` and `creds.git` fail unless the session is live (-32004 otherwise), the binding is in the session's policy `credential_bindings` (-32003 otherwise) and `use_credential_helpers` is `allow` after the session's overrides (-32003). A binding named `git:<host>` grants the git helper for that host (username `x-access-token`). An expired AWS SSO login is -32004, the session becomes `waiting_on_me`/`credentials_unavailable` and a `sso_login_needed` notice is emitted.
+
+## Environment and tools
+
+| Variable | Meaning |
+|---|---|
+| `SWITCHYARD_SOCKET` | Core socket |
+| `SWITCHYARD_DATA_DIR` | Core data directory (database, per-session files) |
+| `SWITCHYARD_TMUX_SERVER` | tmux server name (`-L`), default `switchyard` |
+| `SWITCHYARD_CLAUDE`, `SWITCHYARD_CODEX` | agent executables (for tests) |
+| `SWITCHYARD_RUNNER_DIR` | on a remote host, the Runner's socket directory; on the Mac or Linux client running `yard host add`, where to look first for `switchyard-runner-linux-{amd64,arm64}` (then `../Resources/runner/` beside `yard`, then `/usr/lib/switchyard/runner/`) |
+| `SWITCHYARD_SSH`, `SWITCHYARD_SCP` | override the ssh and scp programs `yard host add` runs |
+
+Core and `yard` look for `tmux`, `yard` and `ssh` next to their own executable first (`Switchyard.app/Contents/Helpers`, `/usr/lib/switchyard`), then in the absolute entries of `PATH`.
+
+`yard host add <name> <user@host>` checks the host over ssh (`BatchMode=yes`, `StrictHostKeyChecking=yes`, never relaxed), requires Linux with `tmux` and `git`, copies the matching Runner to `~/.local/bin/switchyard-runner`, links `~/.local/bin/yard` to it (the Runner binary is multi-call: invoked as `yard` it is the CLI, so remote agents call hooks through it), installs and starts the systemd user unit `switchyard-runner.service`, and only then registers the host with Core. `--no-install` only registers. `yard connector set <name>` reads a token from a no-echo prompt (or one line of stdin when piped), unlocks and calls `connectors.set_token`; `yard connector list` shows which are set.
+
+## Skills and plugins
+
+Core uses each CLI's own plugin commands, so changes also apply outside Switchyard. Running agents pick them up after a restart. Hooks and MCP servers in a plugin run outside the agent's sandbox with the owner's access, so clients show `runs_code` before an install or enable is confirmed.
+
+`AvailablePlugin.runs_code` is the same warning before install: `null` means it can't be told (only a catalog entry exists, and a plugin can contain undeclared hooks), `[]` means the plugin's files are present locally and were checked and nothing runs code, otherwise the parts found or declared (`hooks`, `mcp_servers`, `lsp_servers`, `executables`, `apps`). Clients treat `null` as unknown, not as safe.
+
+## Agents keep their state
+
+Agents run in tmux, so closing a client never affects them. When tmux itself is gone (reboot, crash, logout), Core resumes each unfinished agent in the same workspace, with the same policy and the same conversation. A resumed agent waits for input; it does not continue on its own. Pending approvals from before the interruption are closed as denied, because the prompt no longer exists. An agent becomes `failed` only if it can't be resumed, and `sessions.retry` tries again.
+
+Resume never silently starts over. The conversation is the CLI's own (`Session.conversation_id`: Claude's session id; Codex's id is captured from its first hook payload). If looking for it fails (for example the host is unreachable) the session keeps its state, Core tries again and a notice says why. If the agent has produced hook events (`Session.agent_started`) but its conversation is gone, or a plan is waiting for approval and the conversation is gone, the session becomes `failed` with a reason and the owner chooses: `sessions.retry {id, start_over: true}` runs the original prompt again in a fresh agent. A fresh agent starts by itself only when the agent never produced anything.
+
+## Repository hooks and sandbox gaps
+
+Claude Code loads a repository's own hooks from `.claude/settings.json` and `.claude/settings.local.json`; they run outside the policy and the sandbox. Repository MCP servers do not load (Core passes `--strict-mcp-config`), so they are not listed.
+
+New `Session` fields (all additive, omitted when empty or false):
+
+| Field | Meaning |
+| --- | --- |
+| `known_gaps: string[]` | What the sandbox of this agent on this platform does not cover, in the owner's words. Before a session exists: `policies.known_gaps {agent, host?}`. |
+| `outside_policy: string[]` | Repository hooks that run outside the policy, such as `repository hook Stop (.claude/settings.json)`. |
+| `uses_lfs: bool` | The repository uses Git LFS: files arrive as pointer files, because no filter runs. |
+| `needs_project_consent: bool` | The session failed only because the repository's hooks are not accepted (or changed since). `outside_policy` lists them. |
+| `conversation_id: string` | The agent CLI's conversation, used to resume. |
+| `agent_started: bool` | The agent has produced a hook event. |
+
+`sessions.create` accepts `trust_project_hooks` (accept the hooks as they are now) and `isolate_project` (Claude loads no project settings, CLAUDE.md or skills, so hooks cannot run). Without either, a repository with hooks ends `failed` with `needs_project_consent`. `sessions.retry` accepts the same two fields; the answer is stored for later resumes and the session's workspace is reused. Consent covers exactly the hook definitions that were shown: on every later launch or resume Core compares them, and asks again (`needs_project_consent`) if an agent or anyone changed them.
+
+Clients save their own view state: selected agent, tab per agent, filters, sidebar and window size.
+
+## Codex network approvals
+
+Codex's own network proxy refuses a host that is not in the profile it was started with, whatever the hook said. When a Codex network approval is decided, Core adds exactly the approved host to that session's profile and restarts Codex with its conversation (`resume`), then tells it to retry. `once`: the host closes again (second restart) when the turn ends and the approved call is no longer armed; `session`: it stays until the session ends; `always`: it joins the policy's `network_allowlist` (the rule itself stays `ask`). A Codex call that asks to leave the sandbox (`sandbox_permissions: "require_escalated"`) is blocked outright with its own wording; it is never approvable. Claude: its sandbox allowlist is not changed by an approval; with the policy not blocking the capability, Claude's own sandbox asks about an unknown host itself (not verified live).
+
+## Folder trust
+
+Both agents ask "trust this folder?" in every folder they have not met. A session only reaches that point after the owner chose the folder and, for a repository with project config, accepted it (`needs_project_consent`). Claude: Core answers the dialog with "Yes, I trust this folder" only when the screen is exactly that dialog and names exactly the session's folder; `~/.claude.json` is never edited. Codex: Core writes `[projects."<folder>"] trust_level = "trusted"` into the generated profile at every launch (Codex saves its own answer in that file, which Core rewrites on resume). For Codex the consent also covers `.codex/config.toml`, `.codex/hooks.json` and `.codex/rules/*`, because trusting the folder lets them run. Nothing is ever typed into a screen that shows a trust dialog (a typed line once made Codex quit).
+
+## Approving a network host
+
+The hook is not the agent's network proxy. Claude's sandbox proxy and Codex's proxy both refuse a host that is not in the settings/profile the agent was started with, however the hook answered. So approving a `network_outside_allowlist` approval (any decision but deny) records the decision, adds exactly the approved host(s) to the session's own settings/profile, restarts the agent with its conversation (`--resume`/`resume`), waits for its input box, and types "The approval was granted. Retry the same call now." The dialog that was pending dies with the old terminal and is never answered on screen. The owner sees a `warning` on the approval: it opens the host for everything the agent runs in that period, scripts included.
+
+- `once`: the host closes again (second restart) after the turn ends (`Stop`) when the approved call is no longer armed (used up or expired). The restart never cuts a hook off: Core waits until the Stop hook has returned and the agent is idle at an empty input box (decided from a styled capture: dim text is a placeholder, not the owner's). If the owner has unsent text in the box for `close_idle_limit` (60 s) the host is closed anyway and the text is typed back into the box. If a new turn starts first (`UserPromptSubmit`) while a spent host is open, calls to that host are refused from then on and, once the hook has returned, the agent restarts with the host closed and the submitted prompt typed again. During the turn in which the host was approved any command can reach it, including ones the hook cannot see; commands the hook sees still go through policy. Claude sessions run with `promptSuggestionEnabled: false` so the box is empty or the owner's.
+- `session`: the host stays until the session ends.
+- `always`: the host joins the policy's `network_allowlist`; the rule itself stays `ask`.
+- Claude's sandbox always sets `strictAllowlist`, so unknown hosts are refused outright and Claude's own non-modal "Allow <host> in the sandbox?" box (whose answer would bypass Switchyard's record) is not offered, also for hosts a script contacts.
+- A Codex call that asks to leave the sandbox (`sandbox_permissions: "require_escalated"`) is blocked with its own message and is never approvable.
+
+## Plan gate, project consent, hosts and AWS (security findings)
+
+- **Plan gate.** `Session.plan_first` and `Session.plan_approved` (both omitted when false). `plan_approved` is set only by `sessions.approve_plan`. A plan-first session without it is gated in every state: the hook refuses everything but read-only tools, Codex runs with its `:read-only` profile (also after a host approval, a retry, a resume, a reboot), an answered approval returns it to `planning`, and `sessions.retry` (with or without `start_over`) keeps the plan prompt. Sessions stored before these fields existed count as not approved while they are `planning` or have a plan waiting.
+- **Project consent.** `outside_policy` lists the entries as the scan gives them (hooks, then risky settings such as `statusLine = {...}`, values in full). `Session.unreviewable_files` (omitted when empty) lists files that cannot be shown (symlink, too large, not parseable, too many rules) with the reason: the session is refused, `needs_project_consent` is true, trust is never accepted (`sessions.retry` with `trust_project_hooks` answers -32005 conflict) and only `isolate_project` (Claude: `--setting-sources user` plus `--strict-mcp-config`, so project and local settings, CLAUDE.md, skills and `.mcp.json` are ignored) or discarding is offered. Codex has no isolation switch.
+- **Hosts.** The host an approval opens is data from the policy decision (`Approval.host`, `GatedPart.host`), never parsed from the command text. Only Bash-style tools carry one: a WebFetch approval opens nothing, is answered on screen, and its `warning` says only this fetch is allowed. "Allow for this session" of a network call covers exactly that call (host and tool). A `once` host closes: after the turn (see above), at the grant's expiry (`once_retry_ttl`, a timer) even if the agent never retried, and on any resume that is not the deliberate restart of an approval (reboot, crash, retry), and a live agent found at Core start. When Core cannot answer a dialog (`DetailMismatch`, `NoPrompt`) the error tells the owner to answer in the terminal.
+- **AWS.** At launch and resume the profile's `aws_regions` are united with the `aws_region` of the `aws_role` bindings it uses; only then are `sts`, `iam` and `*.<region>.amazonaws.com` opened. A git or keychain binding opens no AWS host.
+- **Folders the owner opened.** At every launch and resume Core reads `~/.claude/settings.json`, `~/.claude/settings.local.json` and, unless the session is isolated, the project's `.claude/settings.json` and `settings.local.json` on the session's host (through the Runner for a remote host; a symlink is never followed) and passes the folders they open for writing (`permissions.additionalDirectories`, `permissions.allow` entries `Edit(<dir>/**)`, `Write(<dir>/**)`, `sandbox.filesystem.allowWrite`; `~`, `//abs` and relative forms expanded as Claude does) to the sandbox as write-protected. A file that cannot be read or parsed does not stop the agent; it appears in the session's `known_gaps`.

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Installed to /Library/LaunchAgents by Switchyard.pkg: runs Core as the logged-in user. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.rcsslabs.switchyard.core</string>
+    <!-- launchd can't expand the home directory in StandardErrorPath, hence the shell. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>logs="$HOME/Library/Logs/Switchyard"; mkdir -p "$logs" &amp;&amp; exec /Applications/Switchyard.app/Contents/Helpers/switchyard-core &gt;&gt;"$logs/core.log" 2&gt;&amp;1</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/Applications/Switchyard.app/Contents/Helpers:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <!-- Agents' tmux servers must survive a Core restart or upgrade. -->
+    <key>AbandonProcessGroup</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>

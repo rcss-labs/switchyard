@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Switchyard
+GenericName=AI agent workspace
+Comment=Run and supervise AI coding agents in one place
+Exec=switchyard
+Icon=com.rcsslabs.switchyard
+Terminal=false
+Categories=Development;
+Keywords=agents;claude;codex;terminal;ai;
+StartupNotify=true
+StartupWMClass=switchyard

@@ -1,0 +1,77 @@
+//! Serves sample data on a socket so the app can be run and screenshotted without a real Core.
+//! usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty]
+
+use app_core::testing::{sample_data, FakeCore, FakeData};
+use std::path::PathBuf;
+use switchyard_proto::{AvailableUpdate, UpdatePhase};
+
+/// A release on offer, for the update screens.
+fn offered() -> AvailableUpdate {
+    AvailableUpdate {
+        version: "0.2.0".into(),
+        notes: "## What's new\n- Updates install from inside the app\n- **Faster** inbox refresh\n- Fixes a crash when a host goes away\n\nSee [the changelog](https://github.com/rcss-labs/switchyard/blob/main/CHANGELOG.md).".into(),
+        url: "https://github.com/rcss-labs/switchyard/releases/tag/v0.2.0".into(),
+        published_at: Some(chrono::Utc::now()),
+        size: 48_000_000,
+    }
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--fail METHOD] [--no-updates] [--update | --update-downloading | --update-failed | --update-blocked]");
+        std::process::exit(2);
+    };
+    let flags: Vec<String> = args.collect();
+    let mut data = if flags.iter().any(|f| f == "--empty") {
+        let mut empty = FakeData::default();
+        empty.connectors = Some(vec![]);
+        empty
+    } else {
+        sample_data()
+    };
+    if flags.iter().any(|f| f == "--no-connectors") {
+        data.connectors = None;
+    }
+    if let Some(pos) = flags.iter().position(|f| f == "--unpriced") {
+        if let Some(model) = flags.get(pos + 1) {
+            data.unpriced_models = Some(vec![model.clone()]);
+        }
+    }
+    if flags.iter().any(|f| f == "--no-extensions") {
+        data.extensions_supported = false;
+    }
+    if let Some(pos) = flags.iter().position(|f| f == "--fail") {
+        if let Some(method) = flags.get(pos + 1) {
+            data.failing_methods.push(method.clone());
+        }
+    }
+    if flags.iter().any(|f| f == "--no-updates") {
+        data.update.supported = false;
+    }
+    let status = &mut data.update.status;
+    if flags.iter().any(|f| f == "--update") {
+        status.available = Some(offered());
+    }
+    if flags.iter().any(|f| f == "--update-downloading") {
+        status.available = Some(offered());
+        status.phase = UpdatePhase::Downloading;
+        status.progress = Some(42);
+    }
+    if flags.iter().any(|f| f == "--update-failed") {
+        status.available = Some(offered());
+        status.error = Some("The password prompt was cancelled.".into());
+    }
+    if flags.iter().any(|f| f == "--update-blocked") {
+        status.available = Some(offered());
+        status.blocker = Some(
+            "This copy of Switchyard was not installed from a package, so it cannot update itself."
+                .into(),
+        );
+    }
+    let core = FakeCore::start(&PathBuf::from(&path), data);
+    eprintln!("fake core listening on {}", core.path().display());
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+    }
+}

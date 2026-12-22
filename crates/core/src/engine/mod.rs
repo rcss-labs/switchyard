@@ -1,0 +1,520 @@
+//! The orchestration engine: implements the [`Api`] over the store, workspace operations,
+//! secrets broker and intake. Split by concern; this file holds shared state and helpers.
+
+mod admin;
+mod approvals;
+mod creds;
+mod ext;
+pub(crate) mod extradirs;
+mod gitrec;
+mod hooks;
+mod inbox;
+mod monitor;
+mod nethosts;
+mod sessions;
+pub mod updates;
+mod usage;
+
+use crate::api::{Api, Scope};
+use crate::bus::EventBus;
+use crate::call::Call;
+use crate::config::CoreConfig;
+use crate::remote::{HostCaller, HostLinks};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use switchyard_intake::usage::PriceTable;
+use switchyard_intake::HttpClient;
+use switchyard_proto::SessionState;
+use switchyard_proto::{error_code, Event, PolicyProfile, RpcError, Session, Settings};
+use switchyard_runner::ops::{Backend, LocalBackend, RemoteBackend, Workspace};
+use switchyard_secrets::Broker;
+use switchyard_store::{Store, StoreError};
+use switchyard_workspace::tmux::Tmux;
+use tokio::sync::watch;
+
+pub type ApiResult = Result<Value, RpcError>;
+
+pub(crate) fn rpc(code: i64, message: impl Into<String>) -> RpcError {
+    RpcError {
+        code,
+        message: message.into(),
+    }
+}
+pub(crate) fn internal(e: impl std::fmt::Display) -> RpcError {
+    rpc(error_code::INTERNAL, e.to_string())
+}
+pub(crate) fn invalid(m: impl Into<String>) -> RpcError {
+    rpc(error_code::INVALID_PARAMS, m)
+}
+pub(crate) fn conflict(m: impl Into<String>) -> RpcError {
+    rpc(error_code::CONFLICT, m)
+}
+pub(crate) fn not_found(what: &str) -> RpcError {
+    rpc(error_code::NOT_FOUND, format!("{what} not found"))
+}
+pub(crate) fn to_value<T: Serialize>(v: &T) -> ApiResult {
+    serde_json::to_value(v).map_err(internal)
+}
+
+pub(crate) fn store_err(e: StoreError) -> RpcError {
+    match e {
+        StoreError::NotFound(what) => rpc(error_code::NOT_FOUND, format!("{what} not found")),
+        StoreError::Conflict(m) => conflict(m),
+        other => internal(other),
+    }
+}
+
+/// The agent has ended (or the owner is reviewing its result), so its hooks have no use for Core.
+fn is_over(state: SessionState) -> bool {
+    matches!(
+        state,
+        SessionState::Done | SessionState::Failed | SessionState::Review
+    )
+}
+
+/// An approved-once Codex call waiting for its single retry.
+pub(crate) struct Armed {
+    pub session_id: String,
+    pub capability: switchyard_proto::Capability,
+    pub detail: String,
+    pub host: Option<String>,
+    pub expires: std::time::Instant,
+}
+
+pub struct Engine {
+    pub(crate) cfg: CoreConfig,
+    pub(crate) store: Arc<Store>,
+    pub(crate) bus: EventBus,
+    pub(crate) broker: Arc<Broker>,
+    pub(crate) http: Arc<dyn HttpClient>,
+    pub(crate) extensions: Arc<switchyard_extensions::Extensions>,
+    pub(crate) prices: PriceTable,
+    pub(crate) links: OnceLock<Arc<HostLinks>>,
+    /// Last hook event name per session, for state inference.
+    pub(crate) last_events: Mutex<HashMap<String, String>>,
+    /// What the agent's own prompt shows for a pending approval (the raw command, path or URL),
+    /// which differs from the classifier's `detail`. Lost on restart; the detail is the fallback.
+    pub(crate) screen_text: Mutex<HashMap<String, String>>,
+    pub(crate) armed: Mutex<Vec<Armed>>,
+    /// Sessions being resumed right now, and recent resume times (to stop a crash loop).
+    pub(crate) resuming: Mutex<std::collections::HashSet<String>>,
+    /// Sessions whose spent once-hosts are being closed right now.
+    pub(crate) closing: Mutex<std::collections::HashSet<String>>,
+    /// Sessions that restart on purpose with their once-hosts (an approval or the closing of a
+    /// spent host): any other resume drops them.
+    pub(crate) keeping_once: Mutex<std::collections::HashSet<String>>,
+    /// Sessions whose agent is being replaced to close a spent once-host: a prompt that arrives
+    /// now went to the old agent.
+    pub(crate) replacing: Mutex<std::collections::HashSet<String>>,
+    /// Sessions with a watcher that closes their once-hosts when the approved call expires.
+    pub(crate) watching: Mutex<std::collections::HashSet<String>>,
+    /// Hosts a session may not call because a spent once-host is being closed before its turn.
+    pub(crate) refusing: Mutex<std::collections::HashMap<String, Vec<String>>>,
+    pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
+    pub(crate) resume_notes: Mutex<HashMap<String, String>>,
+    pub(crate) scrollback_saved: Mutex<HashMap<String, std::time::Instant>>,
+    pub(crate) dispatcher: OnceLock<Arc<crate::dispatch::Dispatcher>>,
+    /// Per-session agent sockets of local sessions.
+    pub(crate) agent_sockets: Mutex<HashMap<String, crate::server::AgentSocket>>,
+    /// Serialises read-modify-write of session rows.
+    pub(crate) session_lock: Mutex<()>,
+    pub(crate) stop: watch::Sender<bool>,
+    pub(crate) updates: updates::UpdateState,
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    me: std::sync::Weak<Engine>,
+}
+
+impl Engine {
+    pub fn new(
+        cfg: CoreConfig,
+        store: Arc<Store>,
+        broker: Arc<Broker>,
+        http: Arc<dyn HttpClient>,
+        bus: EventBus,
+    ) -> Arc<Engine> {
+        let extensions = Arc::new(switchyard_extensions::Extensions::new(
+            Arc::new(switchyard_extensions::SystemRunner),
+            cfg.home.clone(),
+        ));
+        Arc::new_cyclic(|me| Engine {
+            me: me.clone(),
+            cfg,
+            store,
+            bus,
+            broker,
+            extensions,
+            http,
+            prices: PriceTable::builtin(),
+            links: OnceLock::new(),
+            last_events: Mutex::new(HashMap::new()),
+            armed: Mutex::new(Vec::new()),
+            resuming: Mutex::new(Default::default()),
+            closing: Mutex::new(Default::default()),
+            keeping_once: Mutex::new(Default::default()),
+            replacing: Mutex::new(Default::default()),
+            watching: Mutex::new(Default::default()),
+            refusing: Mutex::new(Default::default()),
+            resume_log: Mutex::new(HashMap::new()),
+            resume_notes: Mutex::new(HashMap::new()),
+            scrollback_saved: Mutex::new(HashMap::new()),
+            dispatcher: OnceLock::new(),
+            agent_sockets: Mutex::new(HashMap::new()),
+            screen_text: Mutex::new(HashMap::new()),
+            session_lock: Mutex::new(()),
+            stop: watch::channel(false).0,
+            updates: Default::default(),
+            tasks: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Connects the host links (built from the server's dispatcher) to the engine.
+    pub fn set_links(&self, links: Arc<HostLinks>) {
+        let _ = self.links.set(links);
+    }
+
+    /// The server's dispatcher, which per-session agent sockets serve through.
+    pub fn set_dispatcher(&self, dispatcher: Arc<crate::dispatch::Dispatcher>) {
+        let _ = self.dispatcher.set(dispatcher);
+    }
+
+    /// Deterministic path, so a recovered session's socket reappears where its agent expects it.
+    pub(crate) fn agent_socket_path(&self, session_id: &str) -> PathBuf {
+        let short: String = session_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(16)
+            .collect();
+        self.cfg.agent_socket_dir.join(format!("{short}.sock"))
+    }
+
+    /// Starts (or keeps) the session's own socket and returns its path.
+    pub(crate) fn open_agent_socket(&self, session_id: &str) -> Result<PathBuf, String> {
+        use std::os::unix::fs::DirBuilderExt;
+        let path = self.agent_socket_path(session_id);
+        let mut sockets = self.agent_sockets.lock().unwrap();
+        if sockets.contains_key(session_id) {
+            return Ok(path);
+        }
+        let dispatcher = self
+            .dispatcher
+            .get()
+            .ok_or("the server is not running")?
+            .clone();
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.cfg.agent_socket_dir)
+            .map_err(|e| format!("cannot create the agent socket directory: {e}"))?;
+        let uid = switchyard_runner::secure_socket::current_uid();
+        let socket = crate::server::bind_agent_socket(&path, session_id, dispatcher, uid)
+            .map_err(|e| format!("cannot open the agent socket: {e}"))?;
+        sockets.insert(session_id.to_string(), socket);
+        Ok(path)
+    }
+
+    pub(crate) fn close_agent_socket(&self, session_id: &str) {
+        self.agent_sockets.lock().unwrap().remove(session_id);
+    }
+
+    pub(crate) fn arc(&self) -> Arc<Engine> {
+        self.me.upgrade().expect("engine is alive while serving")
+    }
+
+    pub fn links(&self) -> Option<&Arc<HostLinks>> {
+        self.links.get()
+    }
+
+    /// Seeds defaults on first start, registers stored hosts, recovers sessions and starts the
+    /// background loops. Call once, after `set_links`.
+    pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
+        self.seed().map_err(store_err)?;
+        if let Some(links) = self.links.get() {
+            for host in self.store.list_hosts().map_err(store_err)? {
+                if let Err(e) = links.add(&host.name, &host.ssh_target) {
+                    tracing::warn!(host = %host.name, "not reconnecting host: {e}");
+                }
+            }
+        }
+        self.recover().await;
+        let mut tasks = self.tasks.lock().unwrap();
+        tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
+        tasks.push(tokio::spawn(usage::usage_loop(self.clone())));
+        tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
+        tasks.push(tokio::spawn(updates::update_loop(self.clone())));
+        Ok(())
+    }
+
+    fn seed(&self) -> Result<(), StoreError> {
+        if self.store.get_policy_profile("balanced")?.is_none() {
+            self.store
+                .upsert_policy_profile(&crate::policy::balanced_profile())?;
+        }
+        if self.store.get_settings()?.is_none() {
+            self.store.put_settings(&Settings::default())?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+
+    pub(crate) fn settings(&self) -> Settings {
+        self.store.get_settings().ok().flatten().unwrap_or_default()
+    }
+
+    pub(crate) fn profile(&self, name: &str) -> Result<PolicyProfile, RpcError> {
+        self.store
+            .get_policy_profile(name)
+            .map_err(store_err)?
+            .ok_or_else(|| invalid(format!("unknown policy profile {name}")))
+    }
+
+    pub(crate) fn session(&self, id: &str) -> Result<Session, RpcError> {
+        self.store
+            .get_session(id)
+            .map_err(store_err)?
+            .ok_or_else(|| not_found("session"))
+    }
+
+    /// Closes the session's agent socket, here or on its host.
+    pub(crate) fn close_session_socket(&self, session: &Session) {
+        self.close_agent_socket(&session.id);
+        if session.host != switchyard_proto::LOCAL_HOST {
+            if let (Ok(ws), Ok(runtime)) = (
+                self.workspace(&session.host),
+                tokio::runtime::Handle::try_current(),
+            ) {
+                let id = session.id.clone();
+                runtime.spawn(async move {
+                    let _ = ws.close_agent_socket(&id).await;
+                });
+            }
+        }
+    }
+
+    pub(crate) fn emit_session(&self, session: &Session) {
+        self.bus.publish(&Event::SessionChanged(session.clone()));
+    }
+
+    /// Read-modify-write of a session row, then publish. `change` returns false for "no change".
+    pub(crate) fn update_session(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Session) -> bool,
+    ) -> Result<Session, RpcError> {
+        let _guard = self.session_lock.lock().unwrap();
+        let mut session = self.session(id)?;
+        let was_over = is_over(session.state);
+        if change(&mut session) {
+            self.store.upsert_session(&session).map_err(store_err)?;
+            // Only when it ends. A retry updates the session while it still says failed, after its
+            // new socket was opened; closing on every such update cut the new agent off.
+            if is_over(session.state) && !was_over {
+                self.close_session_socket(&session);
+            }
+            self.emit_session(&session);
+        }
+        Ok(session)
+    }
+
+    pub(crate) fn save_new_session(&self, session: &Session) -> Result<(), RpcError> {
+        let _guard = self.session_lock.lock().unwrap();
+        self.store.upsert_session(session).map_err(store_err)?;
+        self.emit_session(session);
+        Ok(())
+    }
+
+    /// The private tmux server: its socket lives in a 0700 directory of Core's own.
+    pub(crate) fn local_tmux(&self, binary: &std::path::Path) -> Result<Tmux, RpcError> {
+        use std::os::unix::fs::DirBuilderExt;
+        if let Some(dir) = self.cfg.tmux_socket.parent() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(internal)?;
+        }
+        Ok(Tmux::new(self.cfg.tmux_server.clone())
+            .with_binary(binary.to_string_lossy())
+            .with_socket(self.cfg.tmux_socket.clone()))
+    }
+
+    /// Workspace operations for the host a session runs on.
+    pub(crate) fn workspace(&self, host: &str) -> Result<Workspace, RpcError> {
+        if host == switchyard_proto::LOCAL_HOST {
+            let tmux_binary = self
+                .cfg
+                .tmux_binary
+                .clone()
+                .ok_or_else(|| internal("tmux was not found beside Core or on PATH"))?;
+            let tmux = self.local_tmux(&tmux_binary)?;
+            let backend = LocalBackend::new(tmux, self.cfg.home.clone())
+                .with_agent_socket(self.cfg.socket_path.clone())
+                .with_yard(self.cfg.yard_binary.clone());
+            return Ok(Workspace(Arc::new(backend) as Arc<dyn Backend>));
+        }
+        let links = self
+            .links
+            .get()
+            .ok_or_else(|| internal("remote hosts are not available"))?;
+        let caller = HostCaller::new(links.clone(), host);
+        Ok(Workspace(Arc::new(RemoteBackend(Arc::new(caller)))))
+    }
+
+    /// Stops background work. Running agents are left alone: they outlive Core by design.
+    pub fn stop_background(&self) {
+        self.agent_sockets.lock().unwrap().clear();
+        self.stop.send_replace(true);
+        for task in self.tasks.lock().unwrap().drain(..) {
+            task.abort();
+        }
+    }
+}
+
+#[async_trait]
+impl Api for Engine {
+    async fn call(&self, scope: &Scope, call: Call) -> ApiResult {
+        // Remote links only ever reach hook and credential methods (enforced by the dispatcher).
+        match call {
+            Call::SessionsList => self.sessions_list(),
+            Call::SessionsGet(p) => to_value(&self.session(&p.id)?),
+            Call::SessionsCreate(req) => self.sessions_create(req).await,
+            Call::SessionsAttachCommand(p) => self.sessions_attach_command(&p.id),
+            Call::SessionsApprovePlan(p) => self.sessions_approve_plan(&p.id).await,
+            Call::SessionsRequestPlanChanges(p) => {
+                self.sessions_request_plan_changes(&p.id, &p.note).await
+            }
+            Call::SessionsRetry(p) => self.sessions_retry(p).await,
+            Call::PoliciesKnownGaps(p) => {
+                let platform = match p.host.as_deref() {
+                    None | Some(switchyard_proto::LOCAL_HOST) => {
+                        switchyard_policies::SandboxPlatform::host()
+                    }
+                    // Remote hosts run the Linux Runner.
+                    Some(_) => switchyard_policies::SandboxPlatform::Linux,
+                };
+                to_value(&switchyard_policies::known_gaps(p.agent, platform))
+            }
+            Call::SessionsFinish(p) => self.sessions_finish(&p.id, p.steps).await,
+            Call::SessionsGraduate(p) => self.sessions_graduate(&p.id, p.destination).await,
+            Call::SessionsDiscard(p) => self.sessions_discard(&p.id).await,
+            Call::SessionsLinkSource(p) => self.sessions_link_source(&p.id, &p.source_item_id),
+            Call::SessionsSetOverrides(p) => self.sessions_set_overrides(&p.id, p.overrides),
+            Call::SessionsBrief(p) => self.session_markdown(&p.id, "brief.md").await,
+            Call::SessionsPlan(p) => self.sessions_plan(&p.id).await,
+            Call::SessionsDiff(p) => self.sessions_diff(&p.id).await,
+            Call::SessionsRules(p) => self.sessions_rules(&p.id).await,
+            Call::ApprovalsList(p) => self.approvals_list(p),
+            Call::ApprovalsDecide(d) => self.approvals_decide(d).await,
+            Call::HookCheck(check) => self.hook_check(check).await,
+            Call::HookEvent(event) => self.hook_event(event).await,
+            Call::CredsAws(p) => self.creds_aws(scope, p).await,
+            Call::CredsGit(p) => self.creds_git(p).await,
+            Call::InboxList(p) => self.inbox_list(p.include_dismissed.unwrap_or(false)),
+            Call::InboxRefresh => self.inbox_refresh().await,
+            Call::InboxMarkSeen(p) => self.inbox_flags(&p.id, Some(true), None),
+            Call::InboxDismiss(p) => self.inbox_flags(&p.id, None, Some(true)),
+            Call::PoliciesList => to_value(&self.store.list_policy_profiles().map_err(store_err)?),
+            Call::PoliciesSave(p) => self.policies_save(p.profile),
+            Call::PoliciesDelete(p) => self.policies_delete(&p.name),
+            Call::SettingsGet => to_value(&self.settings()),
+            Call::SettingsSave(p) => self.settings_save(p.settings),
+            Call::CredentialsList => to_value(&self.store.list_credentials().map_err(store_err)?),
+            Call::CredentialsSave(p) => self.credentials_save(p.binding),
+            Call::CredentialsDelete(p) => self.credentials_delete(&p.name),
+            Call::HostsList => self.hosts_list(),
+            Call::HostsAdd(p) => self.hosts_add(&p.name, &p.ssh_target, p.link_key.as_deref()),
+            Call::HostsRemove(p) => self.hosts_remove(&p.name),
+            Call::ReposList => to_value(&self.store.list_repos().map_err(store_err)?),
+            Call::ReposSave(p) => self.repos_save(p.repo),
+            Call::NotesList(p) => {
+                to_value(&self.store.list_notes(&p.session_id).map_err(store_err)?)
+            }
+            Call::NotesExport(p) => self.notes_export(&p.session_id),
+            Call::UsageSummary(p) => self.usage_summary(p.day.as_deref()),
+            Call::ConnectorsList => self.connectors_list().await,
+            Call::ConnectorsSetToken(p) => self.connectors_set_token(p).await,
+            Call::ExtensionsList(p) => self.extensions_list(p).await,
+            Call::ExtensionsGet(p) => self.extensions_call(move |x| x.get(&p.id)).await,
+            Call::ExtensionsSetEnabled(p) => {
+                self.extensions_change(move |x| x.set_enabled(&p.id, p.enabled))
+                    .await
+            }
+            Call::ExtensionsAvailable(p) => {
+                self.extensions_call(move |x| x.available(p.agent, p.query.as_deref()))
+                    .await
+            }
+            Call::ExtensionsInstall(p) => {
+                self.extensions_change(move |x| x.install(p.agent, &p.name, &p.marketplace))
+                    .await
+            }
+            Call::ExtensionsUpdate(p) => self.extensions_change(move |x| x.update(&p.id)).await,
+            Call::ExtensionsRemove(p) => self.extensions_change(move |x| x.remove(&p.id)).await,
+            Call::MarketplacesList => self.extensions_call(|x| x.marketplaces()).await,
+            Call::MarketplacesAdd(p) => {
+                self.extensions_change(move |x| x.add_marketplace(p.agent, &p.source))
+                    .await
+            }
+            Call::MarketplacesRemove(p) => {
+                self.extensions_change(move |x| x.remove_marketplace(p.agent, &p.name))
+                    .await
+            }
+            Call::UpdatesStatus => to_value(&self.update_status()),
+            Call::UpdatesCheck => {
+                self.check_for_update(false).await;
+                to_value(&self.update_status())
+            }
+            Call::UpdatesInstall(p) => self.arc().install_update(&p.version),
+            Call::SystemPing | Call::EventsSubscribe | Call::AdminUnlock => {
+                Err(internal("handled by the dispatcher"))
+            }
+        }
+    }
+
+    async fn session_host(&self, session_id: &str) -> Option<String> {
+        self.store
+            .get_session(session_id)
+            .ok()
+            .flatten()
+            .map(|s| s.host)
+    }
+
+    async fn shutdown(&self) {
+        self.stop_background();
+    }
+}
+
+pub(crate) fn empty() -> ApiResult {
+    Ok(json!({}))
+}
+
+#[derive(Debug)]
+pub(crate) struct BlockingError(String);
+
+impl std::fmt::Display for BlockingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Runs blocking work (keychain, processes, files) off the async threads, with a time limit. The
+/// blocking thread is not interrupted, but nothing waits for it any longer.
+pub(crate) async fn blocking<T, F>(limit: std::time::Duration, f: F) -> Result<T, BlockingError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    match tokio::time::timeout(limit, tokio::task::spawn_blocking(f)).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(e)) => Err(BlockingError(e.to_string())),
+        Err(_) => Err(BlockingError(
+            "the secret store did not answer in time".into(),
+        )),
+    }
+}

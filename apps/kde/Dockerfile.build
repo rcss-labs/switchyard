@@ -1,0 +1,43 @@
+# Build and test environment for the Switchyard KDE app (apps/kde).
+# Pinned to the Ubuntu 26.04 LTS base that Kubuntu 26.04 is built from: Qt 6.10, KDE Frameworks 6.24,
+# Kirigami 6.24 and the Konsole KPart 25.12 (Qt 6 build) all come from that release's archive.
+#
+#   docker build -f apps/kde/Dockerfile.build -t switchyard-kde-build --target toolchain .
+#   docker run --rm -v "$PWD":/src -w /src/apps/kde switchyard-kde-build ./scripts/container-test.sh
+#   docker build -f apps/kde/Dockerfile.build --target verify .     # one-shot: build + all tests
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS toolchain
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      build-essential cmake ninja-build pkg-config extra-cmake-modules ca-certificates \
+      qt6-base-dev qt6-declarative-dev qt6-tools-dev \
+      qt6-svg-dev libqt6svg6 qt6-svg-plugins qt6-wayland \
+      libkirigami-dev qml6-module-org-kde-kirigami \
+      libkf6coreaddons-dev libkf6i18n-dev libkf6notifications-dev libkf6statusnotifieritem-dev \
+      libkf6wallet-dev libkf6parts-dev libkf6iconthemes-dev libkf6configwidgets-dev libkf6colorscheme-dev \
+      konsole-kpart konsole \
+      qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+      qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtqml-workerscript \
+      qml6-module-qttest qml6-module-qtquick-dialogs qml6-module-org-kde-breeze \
+      libkf6qqc2desktopstyle-data qml6-module-org-kde-desktop \
+      breeze breeze-icon-theme fonts-noto-core fonts-hack \
+      xvfb xauth dbus dbus-x11 tmux imagemagick desktop-file-utils appstream \
+ && rm -rf /var/lib/apt/lists/*
+
+# git is only for scripts/e2e-core.sh, which runs the app against the real Core (it initialises scratch folders with git).
+# A separate layer, so the large layer above stays cached.
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+
+# The app is a normal desktop client: never run it, or the tests, as root.
+RUN useradd --create-home --shell /bin/bash builder
+USER builder
+ENV QT_QPA_PLATFORM=offscreen
+WORKDIR /src
+# Cheap liveness probe so orchestrators can tell the toolchain image is usable.
+HEALTHCHECK --interval=60s --timeout=5s CMD cmake --version >/dev/null || exit 1
+
+FROM toolchain AS verify
+COPY --chown=builder:builder . /src
+WORKDIR /src/apps/kde
+RUN ./scripts/container-test.sh

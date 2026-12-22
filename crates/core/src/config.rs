@@ -1,0 +1,120 @@
+//! Core's runtime configuration: where things live and which tools to run.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct CoreConfig {
+    pub home: PathBuf,
+    /// Database, per-session state and request files.
+    pub data_dir: PathBuf,
+    pub socket_path: PathBuf,
+    /// tmux `-L` server name.
+    pub tmux_server: String,
+    /// The private tmux server's socket, in a 0700 directory every agent sandbox hides.
+    pub tmux_socket: PathBuf,
+    /// Absolute path of tmux, or `None` when it cannot be found.
+    pub tmux_binary: Option<PathBuf>,
+    pub yard_binary: PathBuf,
+    pub ssh_binary: PathBuf,
+    /// Overrides for the agent executables (tests and unusual installs).
+    pub claude_executable: Option<String>,
+    pub codex_executable: Option<String>,
+    pub user: String,
+    /// Private directory (0700, outside `data_dir`) holding the per-session agent sockets.
+    pub agent_socket_dir: PathBuf,
+    /// How long `approvals.decide` waits for the agent's prompt to be drawn.
+    /// How long a keychain, 1Password or credential-helper call may take.
+    pub secret_timeout: std::time::Duration,
+    pub prompt_wait: Duration,
+    /// How long a spent once-host waits for the agent to be idle at an empty input box before it
+    /// is closed anyway (the owner's unsent text is put back after the restart).
+    pub close_idle_limit: Duration,
+    /// How long an approved-once Codex call may wait for its single retry.
+    pub once_retry_ttl: Duration,
+    pub monitor_interval: Duration,
+    pub usage_interval: Duration,
+    pub updates: crate::engine::updates::UpdateConfig,
+}
+
+impl CoreConfig {
+    /// Everything from the environment: `SWITCHYARD_SOCKET`, `SWITCHYARD_DATA_DIR`,
+    /// `SWITCHYARD_TMUX_SERVER`, `SWITCHYARD_CLAUDE`, `SWITCHYARD_CODEX`, then `$HOME`.
+    pub fn from_env() -> Result<Self, String> {
+        let home: PathBuf = std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .ok_or("HOME is not set")?
+            .into();
+        let socket_path = crate::paths::socket_path()
+            .ok_or("cannot work out the socket path; set SWITCHYARD_SOCKET")?;
+        let data_dir = match std::env::var_os("SWITCHYARD_DATA_DIR").filter(|d| !d.is_empty()) {
+            Some(d) => PathBuf::from(d),
+            None if cfg!(target_os = "macos") => {
+                home.join("Library/Application Support/Switchyard")
+            }
+            None => std::env::var_os("XDG_DATA_HOME")
+                .filter(|d| !d.is_empty())
+                .map(|d| PathBuf::from(d).join("switchyard"))
+                .unwrap_or_else(|| home.join(".local/share/switchyard")),
+        };
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .unwrap_or_else(|_| "user".into());
+        let locate = switchyard_runner::tools::locate;
+        let tmux_socket = data_dir.join("tmux").join("server.sock");
+        Ok(Self {
+            home,
+            data_dir,
+            socket_path,
+            tmux_server: std::env::var("SWITCHYARD_TMUX_SERVER")
+                .unwrap_or_else(|_| "switchyard".into()),
+            tmux_socket,
+            tmux_binary: locate("tmux"),
+            yard_binary: locate("yard").unwrap_or_else(|| PathBuf::from("yard")),
+            ssh_binary: locate("ssh").unwrap_or_else(|| PathBuf::from("/usr/bin/ssh")),
+            claude_executable: std::env::var("SWITCHYARD_CLAUDE")
+                .ok()
+                .filter(|v| !v.is_empty()),
+            codex_executable: std::env::var("SWITCHYARD_CODEX")
+                .ok()
+                .filter(|v| !v.is_empty()),
+            user,
+            agent_socket_dir: agent_socket_dir(),
+            secret_timeout: std::time::Duration::from_secs(20),
+            // Another PreToolUse hook of the owner can delay the dialog by 15 s or more.
+            prompt_wait: Duration::from_secs(45),
+            close_idle_limit: Duration::from_secs(60),
+            once_retry_ttl: Duration::from_secs(600),
+            monitor_interval: Duration::from_secs(2),
+            usage_interval: Duration::from_secs(60),
+            updates: crate::engine::updates::UpdateConfig::for_this_system(),
+        })
+    }
+
+    pub fn db_path(&self) -> PathBuf {
+        self.data_dir.join("switchyard.db")
+    }
+
+    pub fn requests_dir(&self) -> PathBuf {
+        self.data_dir.join("requests")
+    }
+}
+
+/// `$SWITCHYARD_AGENT_SOCKET_DIR`, else a per-user private runtime directory: `$XDG_RUNTIME_DIR`
+/// on Linux, `$TMPDIR` (per-user on macOS), else `/tmp` with the uid in the name. Kept short
+/// because unix socket paths are limited to about 104 bytes.
+fn agent_socket_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("SWITCHYARD_AGENT_SOCKET_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
+    let uid = switchyard_runner::secure_socket::current_uid();
+    let base = ["XDG_RUNTIME_DIR", "TMPDIR"]
+        .iter()
+        .filter_map(|v| std::env::var_os(v).filter(|d| !d.is_empty()))
+        .map(PathBuf::from)
+        .find(|p| p.is_absolute());
+    match base {
+        Some(b) => b.join("switchyard-agents"),
+        None => PathBuf::from(format!("/tmp/switchyard-agents-{uid}")),
+    }
+}

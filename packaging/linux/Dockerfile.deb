@@ -1,0 +1,78 @@
+# Builds the .deb for one desktop and proves that it installs on clean systems.
+# Use packaging/linux/build-deb-container.sh; the build context is the repo root.
+ARG TOOLCHAIN=switchyard-gnome-toolchain
+ARG UBUNTU_24=ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+ARG UBUNTU_26=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+ARG DEBIAN_13=debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+
+# Debian 12 has an older glibc than every supported release, so these run on all of them.
+FROM rust:1.94.1-bookworm@sha256:6ae102bdbf528294bc79ad6e1fae682f6f7c2a6e6621506ba959f9685b308a55 AS rust
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+COPY packaging/build-runner.sh packaging/
+# Only for test builds that update from another place; releases keep the built-in values.
+ARG SWITCHYARD_UPDATE_URL
+ARG SWITCHYARD_UPDATE_PUBLIC_KEY
+RUN cargo build --release --locked -p switchyard-core -p yard -p switchyard-update
+RUN packaging/build-runner.sh /runner
+
+FROM ${TOOLCHAIN} AS app
+USER root
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends dpkg-dev desktop-file-utils binutils
+COPY . /src
+COPY --from=rust /src/target/release/switchyard-core /src/target/release/yard /src/target/release/switchyard-update-helper /bins/
+COPY --from=rust /runner /runner
+WORKDIR /src
+ARG VERSION=
+
+# Packing runs on the build machine: Ubuntu 26.04's tar fails under amd64 emulation
+# ("Function not implemented"), and a .deb is the same whoever packs it.
+FROM app AS stage-kde
+RUN cmake -S apps/kde -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF \
+ && cmake --build /build && DESTDIR=/app cmake --install /build \
+ && desktop-file-validate /app/usr/share/applications/*.desktop
+RUN packaging/linux/build-deb.sh --desktop kde --bin-dir /bins --runner-dir /runner --app-root /app --out-dir /stage --stage-only ${VERSION:+--version "$VERSION"}
+
+FROM --platform=$BUILDPLATFORM ${DEBIAN_13} AS deb-kde
+COPY --from=stage-kde /stage/root /root-kde
+RUN mkdir /out && dpkg-deb --root-owner-group --build /root-kde /out/
+
+FROM app AS stage-gnome
+RUN cargo build --release --locked --manifest-path apps/gnome/Cargo.toml && apps/gnome/install.sh /app \
+ && desktop-file-validate /app/usr/share/applications/*.desktop
+RUN packaging/linux/build-deb.sh --desktop gnome --bin-dir /bins --runner-dir /runner --app-root /app --out-dir /stage --stage-only ${VERSION:+--version "$VERSION"}
+
+FROM --platform=$BUILDPLATFORM ${DEBIAN_13} AS deb-gnome
+COPY --from=stage-gnome /stage/root /root-gnome
+RUN mkdir /out && dpkg-deb --root-owner-group --build /root-gnome /out/
+
+FROM ${UBUNTU_26} AS test-kde-ubuntu26
+COPY --from=deb-kde /out /out
+COPY packaging/linux/test-deb.sh /
+RUN SWITCHYARD_DEB_TEST=container /test-deb.sh /out/*.deb
+
+FROM ${UBUNTU_24} AS test-gnome-ubuntu24
+COPY --from=deb-gnome /out /out
+COPY packaging/linux/test-deb.sh /
+RUN SWITCHYARD_DEB_TEST=container /test-deb.sh /out/*.deb
+
+FROM ${UBUNTU_26} AS test-gnome-ubuntu26
+COPY --from=deb-gnome /out /out
+COPY packaging/linux/test-deb.sh /
+RUN SWITCHYARD_DEB_TEST=container /test-deb.sh /out/*.deb
+
+FROM ${DEBIAN_13} AS test-gnome-debian13
+COPY --from=deb-gnome /out /out
+COPY packaging/linux/test-deb.sh /
+RUN SWITCHYARD_DEB_TEST=container /test-deb.sh /out/*.deb
+
+# Copying from the test stages means no .deb comes out unless every test passed.
+FROM scratch AS artifact-kde
+COPY --from=test-kde-ubuntu26 /out/ /
+
+FROM scratch AS artifact-gnome
+COPY --from=test-gnome-ubuntu24 /out/ /
+COPY --from=test-gnome-ubuntu26 /out/ /
+COPY --from=test-gnome-debian13 /out/ /

@@ -1,0 +1,226 @@
+//! Configuration methods: policies, settings, credentials, hosts, repos, notes, connectors.
+
+use super::*;
+use crate::call::SetTokenParams;
+use switchyard_intake::obsidian;
+use switchyard_proto::{
+    ConnectorStatus, CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig, SessionState,
+    SourceKind,
+};
+use switchyard_secrets::Secret;
+
+const CONNECTORS: [&str; 4] = ["jira", "github", "slack", "onepassword"];
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+}
+
+fn source_kind(name: &str) -> Option<SourceKind> {
+    match name {
+        "jira" => Some(SourceKind::Jira),
+        "github" => Some(SourceKind::Github),
+        "slack" => Some(SourceKind::Slack),
+        _ => None,
+    }
+}
+
+impl Engine {
+    pub(crate) fn policies_save(&self, profile: PolicyProfile) -> ApiResult {
+        if !valid_name(&profile.name) {
+            return Err(invalid("profile name must be letters, digits and - _ . :"));
+        }
+        self.store
+            .upsert_policy_profile(&profile)
+            .map_err(store_err)?;
+        to_value(&profile)
+    }
+
+    pub(crate) fn policies_delete(&self, name: &str) -> ApiResult {
+        if name == "balanced" {
+            return Err(conflict("the balanced profile cannot be deleted"));
+        }
+        let in_use = self
+            .store
+            .list_sessions()
+            .map_err(store_err)?
+            .iter()
+            .any(|s| {
+                s.policy == name && !matches!(s.state, SessionState::Done | SessionState::Failed)
+            });
+        if in_use {
+            return Err(conflict("a running session uses this profile"));
+        }
+        self.store.delete_policy_profile(name).map_err(store_err)?;
+        empty()
+    }
+
+    pub(crate) fn settings_save(&self, settings: switchyard_proto::Settings) -> ApiResult {
+        if settings.poll_interval_seconds < 30 {
+            return Err(invalid("poll_interval_seconds must be at least 30"));
+        }
+        self.profile(&settings.default_policy)?;
+        self.store.put_settings(&settings).map_err(store_err)?;
+        to_value(&settings)
+    }
+
+    pub(crate) fn credentials_save(&self, binding: CredentialBinding) -> ApiResult {
+        if !valid_name(&binding.name) || binding.reference.trim().is_empty() {
+            return Err(invalid("a binding needs a valid name and a reference"));
+        }
+        if binding.kind == CredentialKind::AwsRole
+            && (binding.aws_source_profile.is_none() || binding.aws_region.is_none())
+        {
+            return Err(invalid(
+                "an AWS role binding needs aws_source_profile and aws_region",
+            ));
+        }
+        // The reference names a secret (ARN, op:// path, keychain item); the value never passes through here.
+        self.store.upsert_credential(&binding).map_err(store_err)?;
+        to_value(&binding)
+    }
+
+    pub(crate) fn credentials_delete(&self, name: &str) -> ApiResult {
+        self.store.delete_credential(name).map_err(store_err)?;
+        empty()
+    }
+
+    pub(crate) fn hosts_list(&self) -> ApiResult {
+        match self.links() {
+            Some(links) => to_value(&links.hosts()),
+            None => to_value(&self.store.list_hosts().map_err(store_err)?),
+        }
+    }
+
+    pub(crate) fn hosts_add(
+        &self,
+        name: &str,
+        ssh_target: &str,
+        link_key: Option<&str>,
+    ) -> ApiResult {
+        if self.store.get_host(name).map_err(store_err)?.is_some() {
+            return Err(conflict("a host with this name exists"));
+        }
+        let links = self
+            .links()
+            .ok_or_else(|| internal("remote hosts are not available"))?;
+        if let Some(key) = link_key {
+            if !switchyard_proto::linkkey::is_valid_key(key) {
+                return Err(invalid("link_key must be 64 hex digits"));
+            }
+            links.store_key(name, key).map_err(internal)?;
+        }
+        links
+            .add(name, ssh_target)
+            .map_err(|e| invalid(e.to_string()))?;
+        let host = Host {
+            name: name.into(),
+            ssh_target: ssh_target.into(),
+            daemon_version: None,
+            status: HostStatus::Connecting,
+        };
+        self.store.upsert_host(&host).map_err(store_err)?;
+        to_value(&host)
+    }
+
+    pub(crate) fn hosts_remove(&self, name: &str) -> ApiResult {
+        let busy = self
+            .store
+            .list_sessions()
+            .map_err(store_err)?
+            .iter()
+            .any(|s| {
+                s.host == name
+                    && matches!(
+                        s.state,
+                        SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
+                    )
+            });
+        if busy {
+            return Err(conflict("sessions are still running on this host"));
+        }
+        self.store
+            .get_host(name)
+            .map_err(store_err)?
+            .ok_or_else(|| not_found("host"))?;
+        if let Some(links) = self.links() {
+            links.remove(name);
+        }
+        self.store.delete_host(name).map_err(store_err)?;
+        empty()
+    }
+
+    pub(crate) fn repos_save(&self, repo: RepoConfig) -> ApiResult {
+        if repo.path.trim().is_empty() {
+            return Err(invalid("repo path is required"));
+        }
+        self.profile(&repo.default_policy)?;
+        self.store.upsert_repo(&repo).map_err(store_err)?;
+        to_value(&repo)
+    }
+
+    pub(crate) fn notes_export(&self, session_id: &str) -> ApiResult {
+        let session = self.session(session_id)?;
+        let notes = self.store.list_notes(session_id).map_err(store_err)?;
+        let source = session
+            .source_item_id
+            .as_deref()
+            .and_then(|s| self.store.get_source_item(s).ok().flatten());
+        let dir = self.settings().obsidian_export_dir;
+        let path = obsidian::export(
+            std::path::Path::new(&dir),
+            &session,
+            &notes,
+            source.as_ref(),
+        )
+        .map_err(|e| invalid(e.to_string()))?;
+        for mut n in notes {
+            n.exported = true;
+            let _ = self.store.upsert_note(&n);
+        }
+        Ok(json!({"path": path.to_string_lossy()}))
+    }
+
+    pub(crate) async fn connectors_list(&self) -> ApiResult {
+        let broker = self.broker.clone();
+        let list = super::blocking(self.cfg.secret_timeout, move || {
+            CONNECTORS
+                .iter()
+                .map(|name| {
+                    let is_set = match source_kind(name) {
+                        Some(kind) => broker.connector_token(kind),
+                        None => broker.op_service_account_token(),
+                    }
+                    .ok()
+                    .flatten()
+                    .is_some();
+                    ConnectorStatus {
+                        name: (*name).into(),
+                        is_set,
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(internal)?;
+        to_value(&list)
+    }
+
+    pub(crate) async fn connectors_set_token(&self, p: SetTokenParams) -> ApiResult {
+        let broker = self.broker.clone();
+        let name = p.name.clone();
+        let secret = Secret::new(p.token);
+        let result = super::blocking(self.cfg.secret_timeout, move || match source_kind(&name) {
+            Some(kind) => broker.set_connector_token(kind, secret),
+            None => broker.set_op_service_account_token(secret),
+        })
+        .await
+        .map_err(internal)?;
+        // SecretsError text never contains the token.
+        result.map_err(|e| rpc(error_code::CREDENTIALS_UNAVAILABLE, e.to_string()))?;
+        empty()
+    }
+}

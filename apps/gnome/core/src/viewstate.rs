@@ -1,0 +1,207 @@
+//! What the app remembers between runs (docs/api.md, "Agents keep their state"): the selected agent or
+//! page, the tab of each agent, filters, and the window and sidebar size. Nothing here is an agent's
+//! state: agents live in tmux and Core, so closing the app only detaches the terminals.
+
+use crate::state::AppState;
+use crate::viewmodel::sidebar_groups;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SavedSelection {
+    #[default]
+    Inbox,
+    Agent {
+        id: String,
+    },
+    Settings {
+        page: String,
+    },
+    Extensions,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ViewState {
+    pub selection: Option<SavedSelection>,
+    /// Tab last used per agent id.
+    pub tabs: BTreeMap<String, String>,
+    pub inbox_source: Option<String>,
+    pub inbox_unseen_only: bool,
+    pub inbox_show_dismissed: bool,
+    pub extension_agent: Option<String>,
+    pub extension_kind: Option<String>,
+    pub extension_scope: Option<String>,
+    pub extension_text: String,
+    pub window_width: Option<i32>,
+    pub window_height: Option<i32>,
+    pub window_maximized: bool,
+    pub sidebar_width: Option<i32>,
+    /// The Core version this app already restarted itself for after an update, so it never does so
+    /// twice for the same version.
+    pub relaunched_for: Option<String>,
+}
+
+pub fn default_path() -> PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("switchyard").join("gnome-view.json")
+}
+
+impl ViewState {
+    /// A missing or damaged file is not an error: the app just starts with defaults.
+    pub fn load(path: &Path) -> ViewState {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let temp = path.with_extension("json.tmp");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temp)?;
+        file.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(temp, path)
+    }
+
+    pub fn tab_for(&self, agent_id: &str) -> Option<&str> {
+        self.tabs.get(agent_id).map(String::as_str)
+    }
+
+    /// Forget agents that no longer exist, so the file does not grow forever.
+    pub fn prune_tabs(&mut self, state: &AppState) {
+        self.tabs.retain(|id, _| state.agents.contains_key(id));
+    }
+}
+
+/// The first agent to show: one waiting on me, else the first of the sidebar.
+pub fn first_agent(state: &AppState) -> Option<String> {
+    sidebar_groups(state, "")
+        .into_iter()
+        .next()
+        .and_then(|(_, agents)| agents.first().map(|a| a.id.clone()))
+}
+
+/// Where to land after the agents are known. A saved agent that is gone falls back to the first waiting one.
+pub fn resolve_selection(saved: Option<&SavedSelection>, state: &AppState) -> SavedSelection {
+    let fallback = || match first_agent(state) {
+        Some(id) => SavedSelection::Agent { id },
+        None => SavedSelection::Inbox,
+    };
+    match saved {
+        None => fallback(),
+        Some(SavedSelection::Agent { id }) if !state.agents.contains_key(id) => fallback(),
+        Some(other) => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::sample_data;
+    use switchyard_proto::SessionState;
+
+    fn loaded() -> AppState {
+        let mut state = AppState::default();
+        state.set_agents(sample_data().sessions);
+        state
+    }
+
+    #[test]
+    fn round_trips_through_a_file_that_only_the_owner_can_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/view.json");
+        let mut view = ViewState {
+            selection: Some(SavedSelection::Agent {
+                id: "ag-docdb".into(),
+            }),
+            window_width: Some(1200),
+            sidebar_width: Some(300),
+            inbox_unseen_only: true,
+            ..Default::default()
+        };
+        view.tabs.insert("ag-docdb".into(), "diff".into());
+        view.save(&path).unwrap();
+        assert_eq!(ViewState::load(&path), view);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn a_missing_or_damaged_file_gives_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            ViewState::load(&dir.path().join("none.json")),
+            ViewState::default()
+        );
+        let bad = dir.path().join("bad.json");
+        std::fs::write(&bad, "{not json").unwrap();
+        assert_eq!(ViewState::load(&bad), ViewState::default());
+        std::fs::write(&bad, r#"{"window_width": 900, "future_field": true}"#).unwrap();
+        assert_eq!(ViewState::load(&bad).window_width, Some(900));
+    }
+
+    #[test]
+    fn the_saved_agent_is_restored_when_it_still_exists() {
+        let state = loaded();
+        let saved = SavedSelection::Agent {
+            id: "ag-certs".into(),
+        };
+        assert_eq!(resolve_selection(Some(&saved), &state), saved);
+        let page = SavedSelection::Settings {
+            page: "hosts".into(),
+        };
+        assert_eq!(resolve_selection(Some(&page), &state), page);
+    }
+
+    #[test]
+    fn a_vanished_agent_falls_back_to_the_first_one_waiting() {
+        let state = loaded();
+        let resolved =
+            resolve_selection(Some(&SavedSelection::Agent { id: "gone".into() }), &state);
+        let SavedSelection::Agent { id } = resolved else {
+            panic!("expected an agent")
+        };
+        assert_eq!(state.agents[&id].state, SessionState::WaitingOnMe);
+    }
+
+    #[test]
+    fn nothing_saved_and_no_agents_lands_on_the_inbox() {
+        assert_eq!(
+            resolve_selection(None, &AppState::default()),
+            SavedSelection::Inbox
+        );
+        assert!(matches!(
+            resolve_selection(None, &loaded()),
+            SavedSelection::Agent { .. }
+        ));
+    }
+
+    #[test]
+    fn tabs_of_removed_agents_are_pruned() {
+        let mut view = ViewState::default();
+        view.tabs.insert("ag-docdb".into(), "info".into());
+        view.tabs.insert("gone".into(), "diff".into());
+        view.prune_tabs(&loaded());
+        assert_eq!(view.tabs.len(), 1);
+    }
+}

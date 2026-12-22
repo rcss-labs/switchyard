@@ -36,7 +36,7 @@ Agents already write the code well. What is missing is the layer around them: in
 - Agents get only the credentials their policy allows, short-lived and scoped, never my personal admin creds.
 - Guardrails are configurable in the app, with a balanced default and per-agent overrides. Nothing is hardcoded.
 - Every agent follows the global and per-repo/folder `CLAUDE.md` and `AGENTS.md` files.
-- Native app on macOS (Mac look and feel) and on Kubuntu (KDE look and feel), with embedded interactive terminals.
+- Native app on macOS (Mac look and feel), on Kubuntu (KDE look and feel) and on standard Ubuntu and Debian (GNOME look and feel), with embedded interactive terminals.
 - Agents can run locally and on remote hosts.
 - Built for me first, designed so the DevOps team can use it later.
 
@@ -61,7 +61,14 @@ Agents already write the code well. What is missing is the layer around them: in
 | Area | Decision | By |
 |---|---|---|
 | GUI | Native look per platform: SwiftUI on macOS, Qt 6 / QML + Kirigami on Kubuntu (KDE) | owner |
-| Core | Shared Rust daemon; both GUIs are clients | owner |
+| GNOME app | Standard Ubuntu and Debian get their own native app, next to the KDE one | owner |
+| GNOME toolkit | GTK 4 + libadwaita + VTE in Rust, sharing the daemon's API types | **(call)** |
+| Installers | macOS `.pkg`, Linux `.deb` | owner |
+| Linux packages | Two self-contained packages, `switchyard-gnome` and `switchyard-kde`; one is installed at a time | **(call)** |
+| Skills and plugins | View and manage them from Switchyard | owner |
+| Agents keep state | Closing and reopening the app, or rebooting, restores every open agent | owner |
+| Resume behaviour | A resumed agent keeps its conversation and waits for input | **(call)** |
+| Core | Shared Rust daemon; all GUIs are clients | owner |
 | Terminals | Embedded and interactive inside the app | owner |
 | Pains to solve | Parallel agents, task setup, credentials & guardrails, intake | owner |
 | Audience | Me first, then the DevOps team | owner |
@@ -153,6 +160,8 @@ Every agent runs inside a tmux session on a private tmux server (`tmux -L switch
 The embedded terminal shows the agent's own terminal UI exactly as it runs: Claude Code's or Codex's own prompt box, tool-call output and permission prompts. Switchyard draws nothing inside the terminal and adds no input field of its own. A gated action can be answered in two places: in the agent's own permission prompt in the terminal, or in the app's approval banner, notification or menu bar / tray. Both go through the daemon, which records the decision.
 
 The daemon reads pane state (`tmux capture-pane`, pane activity) and the agents' own hook events to work out whether an agent is running, idle or waiting on input.
+
+**Reopening.** Closing the app leaves every agent running. After a reboot or crash, Core resumes unfinished agents with the CLI's own resume feature (`claude --resume`, `codex resume`) in the same workspace and under the same policy. The app reopens on the agent and tab that were last open.
 
 ### 4.3 IPC (call)
 
@@ -353,6 +362,7 @@ Both apps have the same structure and differ only in platform conventions.
     - Running
     - Review
     - Done
+  - Skills & Plugins
   - Hosts
   - Settings
 - **Toolbar**: search, **New agent**.
@@ -384,7 +394,16 @@ Both apps have the same structure and differ only in platform conventions.
 - KWallet unlock for admin settings.
 - Konsole KPart running `yard attach`.
 
-### 12.4 Screens
+### 12.4 GNOME specifics (call)
+
+- libadwaita `AdwNavigationSplitView` with sidebar and header bar, following the GNOME HIG and the system light / dark setting.
+- VTE terminal running `yard attach`.
+- `GNotification` with action buttons for approvals.
+- Tray icon through StatusNotifierItem where the desktop shows one (Ubuntu does by default; Debian's GNOME needs an extension). Without a tray, the sidebar count and notifications carry the waiting count.
+- polkit prompt for admin settings; Secret Service (GNOME Keyring) for tokens.
+- Supports Ubuntu 24.04+ and Debian 13+.
+
+### 12.5 Screens
 
 1. Inbox — sources, filters, items, "Send to agent".
 2. Send-to-agent sheet (from the inbox) — repo, branch, agent, policy, host, brief preview.
@@ -392,6 +411,14 @@ Both apps have the same structure and differ only in platform conventions.
 3. Agent — header row, banner when needed, tabs as above; terminal fills the rest.
 4. Approval — one-row banner in the agent, the agent's own prompt in the terminal, a native notification, and the menu bar / tray popover.
 5. Settings — General, Sources, Agents, Policies (admin), Credentials (admin), Hosts, Finish defaults, Obsidian export.
+
+### 12.6 Skills & Plugins
+
+- One list of skills and plugins for Claude Code and Codex, filtered by CLI, kind, scope and text.
+- Detail: description, version, source, path, files, rendered SKILL.md or README, and which plugin a skill belongs to.
+- Turn on or off, install from a marketplace, update, remove; add and remove marketplaces. Changes need admin unlock.
+- Anything that runs code outside the sandbox (hooks, MCP servers) is flagged before install or enable.
+- Each agent's Info tab lists the skills and plugins it sees.
 
 ## 13. Notifications
 
@@ -435,7 +462,8 @@ Both apps have the same structure and differ only in platform conventions.
 | Keychain / KWallet | `security-framework` crate on macOS; Secret Service / KWallet D-Bus on Linux |
 | macOS app | Swift 6, SwiftUI, SwiftTerm, UserNotifications, LocalAuthentication |
 | KDE app | Qt 6, QML, Kirigami, KF6 (KNotifications, KStatusNotifierItem, KWallet, KParts/Konsole) |
-| Packaging | macOS: signed + notarized .app (+ Homebrew cask); Kubuntu: .deb (+ Flatpak later) |
+| GNOME app | Rust, gtk4-rs, libadwaita, VTE |
+| Packaging | macOS: signed + notarized .pkg (+ Homebrew cask); Ubuntu, Debian and Kubuntu: .deb (+ Flatpak later) |
 
 ## 18. v1 scope (proposal)
 
@@ -455,6 +483,9 @@ Both apps have the same structure and differ only in platform conventions.
 - Jira, GitHub, Slack inbox; Send to agent; brief generation; finish actions.
 
 **M6 — KDE app**
+- Parity with Mac.
+
+**M6b — GNOME app**
 - Parity with Mac.
 
 **M7 — Remote hosts**
@@ -478,7 +509,7 @@ Both apps have the same structure and differ only in platform conventions.
 
 - "Existing folder" agents edit files in place with no worktree; easy to lose track of changes. Mitigated by the warning in the sheet and the Diff tab (when the folder is a git repo).
 
-- Native UIs on two toolkits double the UI work; mitigated by keeping all logic in the daemon and having agents write the UI code.
+- Native UIs on three toolkits multiply the UI work; mitigated by keeping all logic in the daemon and having agents write the UI code.
 - Claude Code and Codex change fast; hook and config formats may move. Keep the adapters thin.
 - Konsole KPart embedding and terminal state detection need early spikes.
 - Slack and Jira API limits for polling.

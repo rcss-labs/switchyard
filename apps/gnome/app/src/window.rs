@@ -1,0 +1,640 @@
+//! The main window: sidebar, content pages and the loop that applies Core changes to the UI.
+
+use crate::agent::AgentView;
+use crate::ctx::*;
+use crate::dialogs;
+use crate::disconnected::DisconnectedView;
+use crate::extensions::ExtensionsView;
+use crate::inbox::InboxView;
+use crate::settings::SettingsView;
+use crate::sidebar::{Selection, Sidebar};
+use crate::terminal::Terminals;
+use crate::tray::{TrayApproval, TrayCommand, TrayHandle};
+use crate::updates::UpdateBanner;
+use crate::util::*;
+use adw::prelude::*;
+use app_core::controller::{Change, Controller};
+use app_core::state::{AppState, Connection};
+use app_core::viewmodel::*;
+use app_core::viewstate::{self, SavedSelection, ViewState};
+use gtk::glib;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Instant;
+use switchyard_proto::ApprovalDecision;
+
+pub struct MainWindow {
+    pub window: adw::ApplicationWindow,
+    app: adw::Application,
+    ctx: Rc<Ctx>,
+    sidebar: Rc<Sidebar>,
+    split: adw::NavigationSplitView,
+    content_page: adw::NavigationPage,
+    stack: gtk::Stack,
+    title_stack: gtk::Stack,
+    window_title: adw::WindowTitle,
+    actions_slot: gtk::Box,
+    inbox: Rc<InboxView>,
+    extensions: Rc<ExtensionsView>,
+    sidebar_page: adw::NavigationPage,
+    agent: Rc<AgentView>,
+    settings: Rc<SettingsView>,
+    disconnected: Rc<DisconnectedView>,
+    selection: RefCell<Selection>,
+    tray: RefCell<Option<TrayHandle>>,
+    notice_counter: Cell<u64>,
+    update_banner: Rc<UpdateBanner>,
+    /// The app is already starting itself again: do not do it twice.
+    relaunching: Cell<bool>,
+    /// The fallback from "restarting" to the normal disconnected page is already scheduled.
+    restart_fallback_armed: Cell<bool>,
+    hold: RefCell<Option<gtk::gio::ApplicationHoldGuard>>,
+}
+
+impl MainWindow {
+    pub fn new(app: &adw::Application, controller: Controller) -> Rc<MainWindow> {
+        let (command_tx, command_rx) = async_channel::unbounded::<UiCommand>();
+        let toasts = adw::ToastOverlay::new();
+        let view_path = viewstate::default_path();
+        let saved = ViewState::load(&view_path);
+        let ctx = Rc::new(Ctx::new(
+            controller.clone(),
+            command_tx,
+            toasts.clone(),
+            saved.clone(),
+            view_path,
+        ));
+        controller.set_relaunched_for(saved.relaunched_for.clone());
+
+        let window = adw::ApplicationWindow::builder()
+            .application(app)
+            .title("Switchyard")
+            .default_width(saved.window_width.unwrap_or(1360).max(360))
+            .default_height(saved.window_height.unwrap_or(860).max(400))
+            .maximized(saved.window_maximized)
+            .build();
+        window.set_size_request(360, 400);
+
+        // Sidebar
+        let sidebar = Sidebar::new(ctx.clone());
+        let sidebar_header = adw::HeaderBar::new();
+        sidebar_header.set_show_title(false);
+        let new_agent = gtk::Button::new();
+        let new_content = adw::ButtonContent::new();
+        new_content.set_icon_name("list-add-symbolic");
+        new_content.set_label("New agent");
+        new_agent.set_child(Some(&new_content));
+        new_agent.add_css_class("suggested-action");
+        new_agent.set_action_name(Some("app.new-agent"));
+        new_agent.set_tooltip_text(Some(
+            "Start an agent with no ticket behind it (Ctrl+Shift+N)",
+        ));
+        sidebar_header.pack_start(&new_agent);
+        let primary_menu = gtk::MenuButton::new();
+        primary_menu.set_icon_name("open-menu-symbolic");
+        primary_menu.set_primary(true);
+        primary_menu.set_tooltip_text(Some("Main menu"));
+        let menu = gtk::gio::Menu::new();
+        menu.append(Some("Settings"), Some("app.settings"));
+        menu.append(Some("About Switchyard"), Some("app.about"));
+        menu.append(Some("Quit"), Some("app.quit"));
+        primary_menu.set_menu_model(Some(&menu));
+        sidebar_header.pack_end(&primary_menu);
+        let sidebar_view = adw::ToolbarView::new();
+        sidebar_view.add_top_bar(&sidebar_header);
+        sidebar_view.set_content(Some(&sidebar.root));
+        let sidebar_page = adw::NavigationPage::new(&sidebar_view, "Switchyard");
+
+        // Content
+        let terminals = Terminals::new(ctx.clone());
+        let inbox = InboxView::new(ctx.clone());
+        let extensions = ExtensionsView::new(ctx.clone());
+        let agent = AgentView::new(ctx.clone(), terminals);
+        let settings = SettingsView::new(ctx.clone());
+        let disconnected = DisconnectedView::new(controller.socket_path());
+
+        let stack = gtk::Stack::new();
+        stack.add_named(&disconnected.root, Some("disconnected"));
+        stack.add_named(
+            &spinner_page("Connecting to Switchyard Core"),
+            Some("loading"),
+        );
+        let restarting = spinner_page("Switchyard is restarting...");
+        restarting.set_description(Some(
+            "An update is being installed. Your agents keep running and this window reconnects on its own.",
+        ));
+        stack.add_named(&restarting, Some("restarting"));
+        stack.add_named(&inbox.root, Some("inbox"));
+        stack.add_named(&agent.root, Some("agent"));
+        stack.add_named(&settings.root, Some("settings"));
+        stack.add_named(&extensions.root, Some("extensions"));
+
+        let window_title = adw::WindowTitle::new("Inbox", "");
+        let title_stack = gtk::Stack::new();
+        title_stack.add_named(&window_title, Some("plain"));
+        title_stack.add_named(&agent.header, Some("agent"));
+        let content_header = adw::HeaderBar::new();
+        content_header.set_title_widget(Some(&title_stack));
+        let actions_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        actions_slot.append(&agent.actions);
+        content_header.pack_end(&actions_slot);
+        let content_view = adw::ToolbarView::new();
+        content_view.add_top_bar(&content_header);
+        content_view.set_content(Some(&stack));
+        let content_page = adw::NavigationPage::new(&content_view, "Inbox");
+
+        let split = adw::NavigationSplitView::new();
+        split.set_sidebar(Some(&sidebar_page));
+        split.set_content(Some(&content_page));
+        split.set_min_sidebar_width(250.0);
+        split.set_max_sidebar_width(340.0);
+        let default_width = saved.window_width.unwrap_or(1360).max(360) as f64;
+        let fraction = saved
+            .sidebar_width
+            .map(|w| (w as f64 / default_width).clamp(0.15, 0.4))
+            .unwrap_or(0.2);
+        split.set_sidebar_width_fraction(fraction);
+        let update_banner = UpdateBanner::new(ctx.clone());
+        split.set_vexpand(true);
+        let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        outer.append(&update_banner.root);
+        outer.append(&split);
+        toasts.set_child(Some(&outer));
+        window.set_content(Some(&toasts));
+
+        let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            700.0,
+            adw::LengthUnit::Sp,
+        ));
+        breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
+        window.add_breakpoint(breakpoint);
+
+        let win = Rc::new(MainWindow {
+            window,
+            app: app.clone(),
+            ctx: ctx.clone(),
+            sidebar,
+            split,
+            content_page,
+            stack,
+            title_stack,
+            window_title,
+            actions_slot,
+            inbox,
+            extensions,
+            sidebar_page,
+            agent,
+            settings,
+            disconnected,
+            selection: RefCell::new(Selection::Inbox),
+            tray: RefCell::new(None),
+            notice_counter: Cell::new(0),
+            update_banner,
+            relaunching: Cell::new(false),
+            restart_fallback_armed: Cell::new(false),
+            hold: RefCell::new(None),
+        });
+
+        // Remember the window and sidebar size. Closing the window only detaches the terminals: the agents run
+        // in tmux under Core and are never touched from here.
+        let weak = Rc::downgrade(&win);
+        win.window.connect_close_request(move |window| {
+            if let Some(win) = weak.upgrade() {
+                win.remember_window(window);
+            }
+            gtk::glib::Propagation::Proceed
+        });
+
+        // Commands from widgets.
+        let weak = Rc::downgrade(&win);
+        glib::spawn_future_local(async move {
+            while let Ok(command) = command_rx.recv().await {
+                match weak.upgrade() {
+                    Some(win) => win.handle(command),
+                    None => break,
+                }
+            }
+        });
+
+        // Changes from Core.
+        let (change_tx, change_rx) = async_channel::unbounded::<Change>();
+        controller.set_listener(Arc::new(move |change| {
+            let _ = change_tx.try_send(change);
+        }));
+        let weak = Rc::downgrade(&win);
+        glib::spawn_future_local(async move {
+            while let Ok(change) = change_rx.recv().await {
+                let Some(win) = weak.upgrade() else { break };
+                match change {
+                    Change::State => win.refresh(),
+                    Change::Notice(notice) => win.on_notice(&notice),
+                }
+            }
+        });
+
+        // Relative times ("5 min ago") move on without any event.
+        let weak = Rc::downgrade(&win);
+        glib::timeout_add_seconds_local(30, move || match weak.upgrade() {
+            Some(win) => {
+                win.refresh();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+
+        win.refresh();
+        win
+    }
+
+    pub fn present(&self) {
+        self.window.present();
+    }
+
+    fn selected(&self) -> Selection {
+        self.selection.borrow().clone()
+    }
+
+    fn handle(self: &Rc<Self>, command: UiCommand) {
+        match command {
+            UiCommand::OpenInbox => self.select(Selection::Inbox, None),
+            UiCommand::OpenAgent(id, tab) => {
+                self.window.present();
+                self.select(Selection::Agent(id), tab)
+            }
+            UiCommand::OpenSettings(page) => {
+                self.select(Selection::Settings(page), None);
+                self.settings.show_page(page);
+            }
+            UiCommand::OpenExtensions => self.select(Selection::Extensions, None),
+            UiCommand::NewAgent => dialogs::new_agent(&self.ctx, &self.window),
+            UiCommand::SendToAgent(item) => dialogs::send_to_agent(&self.ctx, &self.window, &item),
+            UiCommand::FocusSearch => {
+                self.split.set_show_content(false);
+                self.sidebar.search.grab_focus();
+            }
+            UiCommand::Refresh => self.refresh(),
+            UiCommand::RestartApp => self.restart_app(None),
+        }
+    }
+
+    fn remember_window(&self, window: &adw::ApplicationWindow) {
+        let mut view = self.ctx.view.borrow_mut();
+        view.window_maximized = window.is_maximized();
+        if !window.is_maximized() {
+            view.window_width = Some(window.width());
+            view.window_height = Some(window.height());
+        }
+        let width = self.sidebar_page.width();
+        if width > 0 {
+            view.sidebar_width = Some(width);
+        }
+        drop(view);
+        self.ctx.save_view();
+    }
+
+    fn remember_selection(&self, selection: &Selection) {
+        let saved = match selection {
+            Selection::Inbox => SavedSelection::Inbox,
+            Selection::Agent(id) => SavedSelection::Agent { id: id.clone() },
+            Selection::Extensions => SavedSelection::Extensions,
+            Selection::Settings(page) => SavedSelection::Settings {
+                page: page.name().to_string(),
+            },
+        };
+        self.ctx.view.borrow_mut().selection = Some(saved);
+        self.ctx.save_view();
+    }
+
+    pub fn select(self: &Rc<Self>, selection: Selection, tab: Option<Tab>) {
+        *self.selection.borrow_mut() = selection.clone();
+        self.remember_selection(&selection);
+        self.sidebar.set_selection(&selection);
+        if let Selection::Agent(id) = &selection {
+            let state = self.ctx.controller.snapshot();
+            self.agent.select(id, tab, &state);
+        }
+        self.split.set_show_content(true);
+        self.refresh();
+    }
+
+    /// Where to land after the agents are known: where the person was, or the first agent waiting on me.
+    fn initial_selection(&self, state: &AppState) -> Selection {
+        let saved = self.ctx.view.borrow().selection.clone();
+        match viewstate::resolve_selection(saved.as_ref(), state) {
+            SavedSelection::Inbox => Selection::Inbox,
+            SavedSelection::Agent { id } => Selection::Agent(id),
+            SavedSelection::Extensions => Selection::Extensions,
+            SavedSelection::Settings { page } => {
+                Selection::Settings(SettingsPage::from_name(&page).unwrap_or(SettingsPage::General))
+            }
+        }
+    }
+
+    pub fn start_selection(self: &Rc<Self>, screen: Option<&str>) {
+        let weak = Rc::downgrade(self);
+        let screen = screen.map(str::to_string);
+        // Wait for the first load so the default can look at the agents.
+        glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
+            let Some(win) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let state = win.ctx.controller.snapshot();
+            if !state.loaded_once && state.is_connected() {
+                return glib::ControlFlow::Continue;
+            }
+            match screen.as_deref() {
+                Some(spec) => win.apply_screen(spec),
+                None if state.is_connected() => {
+                    let selection = win.initial_selection(&state);
+                    win.ctx.view.borrow_mut().prune_tabs(&state);
+                    if let Selection::Settings(page) = &selection {
+                        win.settings.show_page(*page);
+                    }
+                    win.select(selection, None);
+                }
+                None => {}
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// `--screen` for documentation and screenshots: inbox, agent:ID[:TAB], settings[:PAGE], new-agent, send:ITEM.
+    fn apply_screen(self: &Rc<Self>, spec: &str) {
+        let mut parts = spec.split(':');
+        match parts.next() {
+            Some("inbox") => self.select(Selection::Inbox, None),
+            Some("agent") => {
+                let id = parts.next().unwrap_or_default().to_string();
+                let tab = parts.next().and_then(Tab::from_name);
+                self.select(Selection::Agent(id), tab);
+                if parts.next() == Some("bottom") {
+                    let agent = self.agent.clone();
+                    gtk::glib::timeout_add_local_once(
+                        std::time::Duration::from_secs(3),
+                        move || agent.scroll_info_to_end(),
+                    );
+                }
+            }
+            Some("extensions") => {
+                self.select(Selection::Extensions, None);
+                // The id itself contains colons, so it is everything after "extensions:".
+                if let Some(id) = spec.strip_prefix("extensions:") {
+                    self.extensions.select(id);
+                }
+            }
+            Some("consent") => {
+                let id = parts.next().unwrap_or_default().to_string();
+                self.select(Selection::Agent(id.clone()), None);
+                if let Some(session) = self.ctx.controller.snapshot().agents.get(&id) {
+                    crate::dialogs::project_consent(&self.ctx, &self.window, session);
+                }
+            }
+            Some("update-notes") => {
+                self.select(Selection::Inbox, None);
+                let window = self.window.clone();
+                let ctx = self.ctx.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+                    let update = ctx.controller.snapshot().update;
+                    if let Some(offer) = update.and_then(|u| u.available) {
+                        crate::updates::show_notes(
+                            &window,
+                            &offer.version,
+                            &offer.notes,
+                            &offer.url,
+                        );
+                    }
+                });
+            }
+            Some("install") => {
+                self.select(Selection::Extensions, None);
+                crate::extensions::install_dialog(&self.ctx, &self.extensions.root);
+            }
+            Some("settings") => {
+                let page = parts
+                    .next()
+                    .and_then(SettingsPage::from_name)
+                    .unwrap_or(SettingsPage::General);
+                self.handle(UiCommand::OpenSettings(page));
+            }
+            Some("new-agent") => {
+                self.select(Selection::Inbox, None);
+                self.handle(UiCommand::NewAgent);
+            }
+            Some("send") => {
+                self.select(Selection::Inbox, None);
+                self.handle(UiCommand::SendToAgent(
+                    parts.next().unwrap_or_default().to_string(),
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    pub fn refresh(self: &Rc<Self>) {
+        let state = self.ctx.controller.snapshot();
+        self.disconnected.refresh(&state);
+        self.sidebar.refresh(&state);
+        self.update_tray(&state);
+        self.update_banner.refresh(&state);
+
+        // Core was replaced by the update the owner started here: start the app again, once.
+        if let Some(version) = state.relaunch_target() {
+            if !self.relaunching.get() {
+                self.restart_app(Some(version));
+                return;
+            }
+        }
+
+        match &state.connection {
+            Connection::Disconnected { .. } if state.core_restarting(Instant::now()) => {
+                self.arm_restart_fallback();
+                self.show_page("restarting", "Switchyard", "");
+                return;
+            }
+            Connection::Disconnected { .. } => {
+                self.show_page("disconnected", "Switchyard", "");
+                return;
+            }
+            Connection::Connecting if !state.loaded_once => {
+                self.show_page("loading", "Switchyard", "");
+                return;
+            }
+            _ => {}
+        }
+
+        let mut selection = self.selected();
+        if let Selection::Agent(id) = &selection {
+            if !state.agents.contains_key(id) && state.loaded_once {
+                selection = Selection::Inbox;
+                *self.selection.borrow_mut() = selection.clone();
+                self.sidebar.set_selection(&selection);
+            }
+        }
+        match selection {
+            Selection::Inbox => {
+                self.inbox.refresh(&state);
+                self.show_page(
+                    "inbox",
+                    "Inbox",
+                    &format!("{} unseen", state.inbox_unseen()),
+                );
+            }
+            Selection::Extensions => {
+                self.extensions.refresh(&state);
+                self.show_page(
+                    "extensions",
+                    "Skills & Plugins",
+                    &format!("{} installed", state.extensions.len()),
+                );
+            }
+            Selection::Settings(page) => {
+                self.settings.refresh(&state);
+                self.show_page("settings", "Settings", page.label());
+            }
+            Selection::Agent(id) => {
+                if state.agents.contains_key(&id) {
+                    self.agent.refresh(&state);
+                    self.show_page("agent", "", "");
+                } else {
+                    self.show_page("loading", "Switchyard", "");
+                }
+            }
+        }
+    }
+
+    fn show_page(&self, page: &str, title: &str, subtitle: &str) {
+        self.stack.set_visible_child_name(page);
+        if page == "agent" {
+            self.title_stack.set_visible_child_name("agent");
+            self.actions_slot.set_visible(true);
+            self.content_page.set_title("Agent");
+        } else {
+            self.title_stack.set_visible_child_name("plain");
+            self.window_title.set_title(title);
+            self.window_title.set_subtitle(subtitle);
+            self.actions_slot.set_visible(false);
+            self.content_page.set_title(if title.is_empty() {
+                "Switchyard"
+            } else {
+                title
+            });
+        }
+    }
+
+    // ----- notifications and tray -----
+
+    fn on_notice(self: &Rc<Self>, notice: &app_core::state::Notice) {
+        // The person is already looking at that agent: the banner says it.
+        let looking = self.window.is_active()
+            && matches!((&self.selected(), &notice.session_id), (Selection::Agent(a), Some(b)) if a == b);
+        if looking {
+            return;
+        }
+        self.notice_counter.set(self.notice_counter.get() + 1);
+        crate::notify::show(&self.app, notice, self.notice_counter.get());
+    }
+
+    pub fn attach_tray(self: &Rc<Self>, handle: TrayHandle) {
+        *self.tray.borrow_mut() = Some(handle);
+        self.window.set_hide_on_close(true);
+        *self.hold.borrow_mut() = Some(self.app.hold());
+        self.refresh();
+    }
+
+    fn update_tray(&self, state: &AppState) {
+        if let Some(tray) = self.tray.borrow().as_ref() {
+            let approvals = state
+                .pending_approvals()
+                .filter_map(|a| {
+                    let agent = state.agents.get(&a.session_id)?;
+                    Some(TrayApproval {
+                        approval_id: a.id.clone(),
+                        session_id: a.session_id.clone(),
+                        text: format!("{}: {}", agent.name, capability_label(a.capability)),
+                        needs_reading: a.warning.is_some(),
+                    })
+                })
+                .collect();
+            tray.update(state.waiting_count(), approvals, state.update_menu_entry());
+        }
+    }
+
+    pub fn handle_tray(self: &Rc<Self>, command: TrayCommand) {
+        match command {
+            TrayCommand::ShowWindow => self.window.present(),
+            TrayCommand::OpenAgent(id) => {
+                self.handle(UiCommand::OpenAgent(id, Some(Tab::Approvals)))
+            }
+            TrayCommand::Decide(id, decision) => self.decide_from_outside(&id, decision),
+            TrayCommand::ShowUpdate => {
+                self.ctx.controller.show_update_again();
+                self.window.present();
+            }
+            TrayCommand::RestartApp => self.restart_app(None),
+            TrayCommand::Quit => self.app.quit(),
+        }
+    }
+
+    /// An answer from a notification or the tray, where the owner may not have read the whole request.
+    /// Allowing something that carries a warning opens the app on that agent's approvals instead.
+    pub fn decide_from_outside(self: &Rc<Self>, approval_id: &str, decision: ApprovalDecision) {
+        let state = self.ctx.controller.snapshot();
+        if decision != ApprovalDecision::Deny && !state.answerable_without_reading(approval_id) {
+            if let Some(approval) = state.approvals.iter().find(|a| a.id == approval_id) {
+                self.handle(UiCommand::OpenAgent(
+                    approval.session_id.clone(),
+                    Some(Tab::Approvals),
+                ));
+                self.window.present();
+            }
+            return;
+        }
+        dialogs::decide(&self.ctx, approval_id, decision, None);
+    }
+
+    /// After about 90 seconds without Core the page stops saying "restarting" and says what is wrong.
+    fn arm_restart_fallback(self: &Rc<Self>) {
+        if self.restart_fallback_armed.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let seconds = app_core::updates::RESTART_GRACE.as_secs() as u32 + 1;
+        glib::timeout_add_seconds_local_once(seconds, move || {
+            if let Some(win) = weak.upgrade() {
+                win.restart_fallback_armed.set(false);
+                win.refresh();
+            }
+        });
+    }
+
+    /// Starts the installed app again and quits this one. `version` is the Core version the app is
+    /// restarting for on its own; it is remembered so the same version never restarts it twice.
+    fn restart_app(self: &Rc<Self>, version: Option<String>) {
+        if self.relaunching.replace(true) {
+            return;
+        }
+        let on_its_own = version.is_some();
+        // Tabs and view state are written to disk before the new process reads them.
+        self.remember_window(&self.window);
+        if let Some(version) = version {
+            self.ctx.view.borrow_mut().relaunched_for = Some(version);
+        }
+        self.ctx.save_view();
+        match crate::updates::start_again_after_exit() {
+            Ok(()) => self.app.quit(),
+            Err(message) => {
+                // An automatic restart that failed is not tried again on every refresh.
+                self.relaunching.set(on_its_own);
+                self.ctx
+                    .toast(&format!("Could not restart Switchyard: {message}"));
+            }
+        }
+    }
+
+    pub fn command(&self, command: UiCommand) {
+        self.ctx.command(command);
+    }
+}
+
+use std::sync::Arc;

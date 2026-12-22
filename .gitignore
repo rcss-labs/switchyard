@@ -1,2 +1,9 @@
 .DS_Store
 publish.sh
+/target
+.build/
+/build/
+.switchyard/
+
+# Personal notes for Claude Code
+CLAUDE.local.md

@@ -1,0 +1,263 @@
+import SwiftUI
+import SwitchyardKit
+
+struct RootView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(AppModel.self) private var model
+    @State private var idealSidebar: Double?
+
+    var body: some View {
+        @Bindable var store = store
+        NavigationSplitView {
+            SidebarView()
+                .navigationSplitViewColumnWidth(min: 210, ideal: min(max(idealSidebar ?? store.sidebarWidth ?? 240, 210), 320), max: 320)
+                .background(GeometryReader { geo in
+                    Color.clear.onChange(of: geo.size.width) { _, w in
+                        if w > 100 { store.sidebarWidth = Double(w) }
+                    }
+                })
+                .onAppear { if idealSidebar == nil { idealSidebar = store.sidebarWidth ?? 240 } }
+        } detail: {
+            DetailView()
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(spacing: 0) {
+                        if store.updatePresentation.kind == .restarting {
+                            RestartingBanner()
+                        } else if store.hasLoaded, case .disconnected(let reason) = store.connection {
+                            DisconnectedBanner(reason: reason)
+                        }
+                        UpdateBanner()
+                    }
+                }
+        }
+        .searchable(text: $store.searchText, placement: .toolbar, prompt: "Search agents and inbox")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { store.showNewAgent = true } label: { Label("New agent", systemImage: "plus") }
+                    .buttonStyle(SignalButtonStyle(compact: true))
+                    .disabled(store.connection != .connected)
+                    .help("Start an agent with no ticket (Command-N)")
+            }
+        }
+        .background(WindowFrameAutosave())
+        .sheet(isPresented: $store.showNewAgent) { NewAgentSheet() }
+        .overlay(alignment: .bottomTrailing) { ToastView() }
+        .onChange(of: store.sessions.map(\.id)) { _, ids in model.terminals.prune(keeping: Set(ids)) }
+    }
+}
+
+struct ToastView: View {
+    @Environment(AppStore.self) private var store
+    var body: some View {
+        if let toast = store.toast {
+            HStack(spacing: 8) {
+                Image(systemName: toast.isError ? "exclamationmark.octagon.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(toast.isError ? .red : .green)
+                Text(toast.message).textSelection(.enabled).lineLimit(4)
+                Button { store.toast = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+            }
+            .padding(10)
+            .frame(maxWidth: 460)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .shadow(radius: 6, y: 2)
+            .padding(14)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .id(toast.id)
+        }
+    }
+}
+
+struct DetailView: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        if !store.hasLoaded, case .disconnected(let reason) = store.connection {
+            CoreUnavailableView(reason: reason)
+        } else if !store.hasLoaded {
+            VStack(spacing: 10) { ProgressView(); Text("Connecting to Switchyard Core").foregroundStyle(.secondary) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            switch store.route {
+            case .inbox: InboxView()
+            case .agent(let id):
+                if let session = store.session(id) { AgentView(session: session) }
+                else { EmptyState(title: "Agent not found", symbol: "questionmark.folder", message: "It may have been discarded.") }
+            case .extensions: ExtensionsView()
+            case .hosts: HostsView()
+            case .settings: SettingsView()
+            }
+        }
+    }
+}
+
+/// Shown when Core has never been reachable in this run.
+struct CoreUnavailableView: View {
+    @Environment(AppStore.self) private var store
+    let reason: String
+    @State private var starting = false
+    @State private var startError: String?
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "bolt.horizontal.circle").font(.system(size: 44)).foregroundStyle(Brand.orangeText)
+            Text("Switchyard Core is not running").font(.title2.weight(.semibold))
+            Text("The app shows live agents from Core, a background service that normally starts when you log in.")
+                .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
+            VStack(spacing: 2) {
+                Text(store.socketPath).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                Text(reason).font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button { Task { await start() } } label: {
+                    HStack(spacing: 6) { if starting { ProgressView().controlSize(.small) }; Text("Start Switchyard Core") }
+                }
+                .buttonStyle(SignalButtonStyle())
+                .disabled(starting)
+                Button("Try again") { store.retryConnection() }
+            }
+            if let startError {
+                Text(startError).font(.callout).foregroundStyle(.red).textSelection(.enabled).frame(maxWidth: 520)
+            }
+            Text("The app keeps trying to connect and will load as soon as Core is up.").font(.caption).foregroundStyle(.tertiary)
+        }
+        .padding(30)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func start() async {
+        starting = true
+        startError = await CoreLauncher.kickstart()
+        starting = false
+        store.retryConnection()
+    }
+}
+
+/// Shown above everything when the connection drops after a successful load.
+struct DisconnectedBanner: View {
+    @Environment(AppStore.self) private var store
+    let reason: String
+    @State private var starting = false
+    @State private var startError: String?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "bolt.slash.fill").foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Disconnected from Switchyard Core. Showing the last known state; actions are paused.").font(.callout.weight(.medium))
+                Text(startError ?? reason).font(.caption).foregroundStyle(startError == nil ? Color.secondary : Color.red).lineLimit(2).textSelection(.enabled)
+            }
+            Spacer()
+            Button("Start Switchyard Core") {
+                Task { starting = true; startError = await CoreLauncher.kickstart(); starting = false; store.retryConnection() }
+            }.disabled(starting)
+            Button("Retry") { store.retryConnection() }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(.red.opacity(0.12))
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+struct SidebarView: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        @Bindable var store = store
+        List(selection: Binding(get: { store.route }, set: { if let r = $0 { store.route = r } })) {
+            Label("Inbox", systemImage: "tray.full")
+                .badge(store.unseenCount)
+                .tag(Route.inbox)
+
+            Section("AI Agents") {
+                if store.sessions.isEmpty {
+                    Text(store.hasLoaded ? "No agents yet. Start one with New agent or from the Inbox." : "Waiting for Core")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                ForEach(AgentGroup.allCases) { group in
+                    let agents = store.agents(in: group)
+                    if !agents.isEmpty {
+                        GroupHeader(group: group, count: agents.count)
+                        ForEach(agents) { AgentRow(session: $0).tag(Route.agent($0.id)) }
+                    }
+                }
+                if !store.sessions.isEmpty && AgentGroup.allCases.allSatisfy({ store.agents(in: $0).isEmpty }) {
+                    Text("No agents match the search.").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+
+            Section {
+                Label("Skills & Plugins", systemImage: "puzzlepiece.extension").tag(Route.extensions)
+                Label("Hosts", systemImage: "server.rack").tag(Route.hosts)
+                Label("Settings", systemImage: "gearshape").tag(Route.settings)
+            }
+        }
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack {
+                Circle().fill(connectionColor).frame(width: 7, height: 7)
+                Text(connectionText).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if store.usageToday.total.estimatedCostUsd > 0 || !store.usageToday.unpricedModels.isEmpty {
+                    Text(store.usageToday.total.estimatedCostUsd > 0 ? "\(formatCost(store.usageToday.total.estimatedCostUsd)) today" : "cost unknown")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                        .help(costText(store.usageToday))
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+        }
+    }
+
+    private var connectionColor: Color {
+        switch store.connection { case .connected: return .green; case .connecting: return .yellow; case .disconnected: return .red }
+    }
+    private var connectionText: String {
+        switch store.connection { case .connected: return "Core connected"; case .connecting: return "Connecting"; case .disconnected: return "Core offline" }
+    }
+}
+
+private struct GroupHeader: View {
+    let group: AgentGroup
+    let count: Int
+    var body: some View {
+        HStack {
+            Text(group.title.uppercased()).font(.caption2.weight(.semibold))
+                .foregroundStyle(group == .waitingOnMe ? Brand.orangeText : .secondary)
+            Spacer()
+            CountBadge(count: count, highlighted: group == .waitingOnMe)
+        }
+        .padding(.top, 4)
+        .selectionDisabled()
+    }
+}
+
+private struct AgentRow: View {
+    @Environment(AppStore.self) private var store
+    let session: Session
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 6) {
+                Text(store.title(for: session)).lineLimit(1)
+                if session.workspaceKind == .scratch { Image(systemName: "pencil.and.scribble").font(.caption2).foregroundStyle(.secondary) }
+            }
+            HStack(spacing: 4) {
+                Text(store.key(for: session)).font(.caption2.monospaced())
+                Text("·")
+                Text(session.state == .waitingOnMe ? (session.waitingReason?.label ?? session.state.label) : session.state.label)
+            }
+            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .padding(.vertical, 1)
+    }
+}
+
+/// Remembers the window position and size between launches (AppKit's own frame autosave).
+struct WindowFrameAutosave: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { Anchor() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+    private final class Anchor: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.setFrameAutosaveName("SwitchyardMainWindow")
+        }
+    }
+}

@@ -1,0 +1,51 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/proto",
+    "crates/policies",
+    "crates/store",
+    "crates/workspace",
+    "crates/secrets",
+    "crates/intake",
+    "crates/extensions",
+    "crates/core",
+    "crates/yard",
+    "crates/runner",
+    "crates/update",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/rcss-labs/switchyard"
+
+# Shared dependency versions. Crates opt in with `foo.workspace = true`.
+# Agents: add crate-specific deps in the crate's own Cargo.toml, not here.
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tempfile = "3"
+switchyard-proto = { path = "crates/proto" }
+switchyard-policies = { path = "crates/policies" }
+switchyard-store = { path = "crates/store" }
+switchyard-workspace = { path = "crates/workspace" }
+switchyard-secrets = { path = "crates/secrets" }
+switchyard-intake = { path = "crates/intake" }
+switchyard-extensions = { path = "crates/extensions" }
+switchyard-update = { path = "crates/update" }
+
+# Stripping corrupts proc-macro dylibs on macOS 27 when MACOSX_DEPLOYMENT_TARGET
+# is older ("mis-aligned LINKEDIT string pool"), which breaks the pkg build.
+[profile.release]
+strip = "none"
+
+[profile.release.build-override]
+strip = "none"

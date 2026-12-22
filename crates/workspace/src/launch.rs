@@ -1,0 +1,215 @@
+//! Argv and environment for starting `claude` and `codex` in a tmux pane.
+//!
+//! Flags were checked against `claude --help` (2.1.353) and `codex --help`
+//! (0.163.0). The result feeds [`crate::tmux::NewSession`]; nothing here runs a
+//! process or builds a shell string.
+
+use crate::{Result, WorkspaceError};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use switchyard_proto::AgentKind;
+
+#[derive(Debug, Clone)]
+pub struct LaunchSpec {
+    pub agent: AgentKind,
+    pub cwd: PathBuf,
+    /// Switchyard session id. For Claude it must be a UUID and becomes `--session-id`.
+    pub session_id: String,
+    /// Display name (Claude `-n`).
+    pub name: String,
+    pub model: Option<String>,
+    /// Claude only: start in plan mode (`--permission-mode plan`). For Codex the
+    /// caller phrases plan-first in the prompt, as Codex has no such flag.
+    pub plan_first: bool,
+    pub first_prompt: Option<String>,
+    /// Claude only: settings file produced by the policies crate (`--settings`).
+    pub claude_settings_path: Option<PathBuf>,
+    /// Codex only: `CodexLaunch.args` from the policies crate (`-s`, `-a`, `-c ...`).
+    pub codex_args: Vec<String>,
+    /// Claude only: arguments from `claude_launch_args` (permission mode, MCP strictness, ...).
+    pub extra_args: Vec<String>,
+    /// Extra environment, e.g. `AWS_CONFIG_FILE` or env-visible bindings. May hold secrets.
+    pub env: BTreeMap<String, String>,
+    /// Resume this conversation instead of starting one (`claude --resume`, `codex resume`).
+    pub resume: Option<String>,
+    /// Override the executable (defaults to `claude` / `codex` on PATH).
+    pub executable: Option<String>,
+}
+
+impl LaunchSpec {
+    pub fn new(agent: AgentKind, cwd: impl Into<PathBuf>, session_id: impl Into<String>) -> Self {
+        Self {
+            agent,
+            cwd: cwd.into(),
+            session_id: session_id.into(),
+            name: "Untitled agent".into(),
+            model: None,
+            plan_first: false,
+            first_prompt: None,
+            claude_settings_path: None,
+            extra_args: Vec::new(),
+            codex_args: Vec::new(),
+            env: BTreeMap::new(),
+            resume: None,
+            executable: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub argv: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub cwd: PathBuf,
+}
+
+pub fn build(spec: &LaunchSpec) -> Result<Launch> {
+    let mut env = spec.env.clone();
+    env.insert("SWITCHYARD_SESSION_ID".into(), spec.session_id.clone());
+
+    let prompt = spec
+        .first_prompt
+        .as_deref()
+        .filter(|p| !p.trim().is_empty());
+    let mut argv = Vec::new();
+    match spec.agent {
+        AgentKind::Claude => {
+            uuid::Uuid::parse_str(&spec.session_id).map_err(|_| WorkspaceError::Invalid {
+                what: "session id",
+                reason: "Claude's --session-id needs a UUID".into(),
+            })?;
+            argv.push(spec.executable.clone().unwrap_or_else(|| "claude".into()));
+            match &spec.resume {
+                Some(id) => argv.extend(["--resume".into(), id.clone()]),
+                None => argv.extend(["--session-id".into(), spec.session_id.clone()]),
+            }
+            argv.extend(["-n".into(), spec.name.clone()]);
+            if let Some(path) = &spec.claude_settings_path {
+                argv.extend(["--settings".into(), path.to_string_lossy().into_owned()]);
+            }
+            if let Some(model) = &spec.model {
+                argv.extend(["--model".into(), model.clone()]);
+            }
+            argv.extend(spec.extra_args.iter().cloned());
+            if spec.plan_first {
+                argv.extend(["--permission-mode".into(), "plan".into()]);
+            }
+        }
+        AgentKind::Codex => {
+            argv.push(spec.executable.clone().unwrap_or_else(|| "codex".into()));
+            argv.extend(["-C".into(), spec.cwd.to_string_lossy().into_owned()]);
+            if let Some(model) = &spec.model {
+                argv.extend(["-m".into(), model.clone()]);
+            }
+            argv.extend(spec.codex_args.iter().cloned());
+            if let Some(id) = &spec.resume {
+                argv.extend(["resume".into(), id.clone()]);
+            }
+        }
+    }
+    if let Some(prompt) = prompt {
+        // `--` so a prompt starting with '-' is never parsed as a flag.
+        argv.push("--".into());
+        argv.push(prompt.to_string());
+    }
+    Ok(Launch {
+        argv,
+        env,
+        cwd: spec.cwd.clone(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UUID: &str = "6f1c0a52-5d9e-4c1b-9a53-0d4f7e2b8c11";
+
+    #[test]
+    fn resuming_swaps_the_session_flag_and_codex_gets_a_resume_subcommand() {
+        let mut spec = LaunchSpec::new(AgentKind::Claude, "/w", UUID);
+        spec.resume = Some(UUID.into());
+        let argv = build(&spec).unwrap().argv;
+        assert!(argv.windows(2).any(|w| w == ["--resume", UUID]), "{argv:?}");
+        assert!(!argv.contains(&"--session-id".to_string()));
+
+        let mut codex = LaunchSpec::new(AgentKind::Codex, "/w", "any");
+        codex.codex_args = vec!["-p".into(), "prof".into()];
+        codex.resume = Some("conv-1".into());
+        let argv = build(&codex).unwrap().argv;
+        assert_eq!(&argv[argv.len() - 2..], ["resume", "conv-1"], "{argv:?}");
+    }
+
+    #[test]
+    fn claude_launch_uses_session_id_name_settings_and_plan_mode() {
+        let mut spec = LaunchSpec::new(AgentKind::Claude, "/w", UUID);
+        spec.name = "DO-1 fix".into();
+        spec.claude_settings_path = Some("/w/.switchyard/claude-settings.json".into());
+        spec.plan_first = true;
+        spec.first_prompt = Some("--dangerous look at the brief".into());
+        let launch = build(&spec).unwrap();
+        assert_eq!(
+            launch.argv,
+            [
+                "claude",
+                "--session-id",
+                UUID,
+                "-n",
+                "DO-1 fix",
+                "--settings",
+                "/w/.switchyard/claude-settings.json",
+                "--permission-mode",
+                "plan",
+                "--",
+                "--dangerous look at the brief"
+            ]
+        );
+        assert_eq!(launch.env["SWITCHYARD_SESSION_ID"], UUID);
+        assert_eq!(launch.cwd, PathBuf::from("/w"));
+    }
+
+    #[test]
+    fn claude_requires_a_uuid_session_id() {
+        assert!(build(&LaunchSpec::new(AgentKind::Claude, "/w", "not-a-uuid")).is_err());
+    }
+
+    #[test]
+    fn codex_launch_sets_cwd_and_appends_policy_args_before_the_prompt() {
+        let mut spec = LaunchSpec::new(AgentKind::Codex, "/w", "any-id");
+        spec.model = Some("gpt-x".into());
+        spec.codex_args = vec![
+            "-s".into(),
+            "workspace-write".into(),
+            "-a".into(),
+            "on-request".into(),
+        ];
+        spec.first_prompt = Some("hello".into());
+        spec.env
+            .insert("AWS_CONFIG_FILE".into(), "/w/.switchyard/aws".into());
+        let launch = build(&spec).unwrap();
+        assert_eq!(
+            launch.argv,
+            [
+                "codex",
+                "-C",
+                "/w",
+                "-m",
+                "gpt-x",
+                "-s",
+                "workspace-write",
+                "-a",
+                "on-request",
+                "--",
+                "hello"
+            ]
+        );
+        assert_eq!(launch.env["AWS_CONFIG_FILE"], "/w/.switchyard/aws");
+    }
+
+    #[test]
+    fn an_empty_prompt_starts_at_a_blank_terminal() {
+        let mut spec = LaunchSpec::new(AgentKind::Codex, "/w", "id");
+        spec.first_prompt = Some("   ".into());
+        assert!(!build(&spec).unwrap().argv.contains(&"--".to_string()));
+    }
+}

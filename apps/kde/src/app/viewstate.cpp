@@ -1,0 +1,57 @@
+#include "viewstate.h"
+
+#include <QDir>
+#include <QStandardPaths>
+
+ViewState::ViewState(const QString &filePath) : m_settings(filePath, QSettings::IniFormat) {}
+
+QString ViewState::defaultPath()
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+    QDir().mkpath(dir);
+    return dir + QStringLiteral("/view-state.ini");
+}
+
+QString ViewState::section() const { return m_settings.value("view/section", "inbox").toString(); }
+void ViewState::setSection(const QString &s) { m_settings.setValue("view/section", s); }
+QString ViewState::settingsSection() const { return m_settings.value("view/settingsSection", "general").toString(); }
+void ViewState::setSettingsSection(const QString &s) { m_settings.setValue("view/settingsSection", s); }
+QString ViewState::selectedAgent() const { return m_settings.value("view/selectedAgent").toString(); }
+void ViewState::setSelectedAgent(const QString &id) { m_settings.setValue("view/selectedAgent", id); }
+
+QString ViewState::tabFor(const QString &agentId) const { return m_settings.value("tabs/" + agentId, "terminal").toString(); }
+void ViewState::setTab(const QString &agentId, const QString &tab) { m_settings.setValue("tabs/" + agentId, tab); }
+void ViewState::forgetAgent(const QString &agentId) { m_settings.remove("tabs/" + agentId); }
+
+QVariantMap ViewState::inboxFilter() const
+{
+    return {{"source", m_settings.value("inbox/source").toString()},
+            {"unseenOnly", m_settings.value("inbox/unseenOnly", false).toBool()},
+            {"showDismissed", m_settings.value("inbox/showDismissed", false).toBool()}};
+}
+void ViewState::setInboxFilter(const QString &source, bool unseenOnly, bool showDismissed)
+{
+    m_settings.setValue("inbox/source", source);
+    m_settings.setValue("inbox/unseenOnly", unseenOnly);
+    m_settings.setValue("inbox/showDismissed", showDismissed);
+}
+QString ViewState::agentSearch() const { return m_settings.value("sidebar/search").toString(); }
+void ViewState::setAgentSearch(const QString &text) { m_settings.setValue("sidebar/search", text); }
+
+QVariantMap ViewState::skillFilters() const
+{
+    QVariantMap out;
+    for (const char *key : {"cli", "kind", "scope", "text"}) out.insert(key, m_settings.value(QStringLiteral("skills/") + key).toString());
+    return out;
+}
+void ViewState::setSkillFilters(const QVariantMap &filters)
+{
+    for (auto it = filters.cbegin(); it != filters.cend(); ++it) m_settings.setValue("skills/" + it.key(), it.value().toString());
+}
+
+int ViewState::sidebarWidth() const { return m_settings.value("window/sidebarWidth", 0).toInt(); }
+void ViewState::setSidebarWidth(int width) { m_settings.setValue("window/sidebarWidth", width); }
+QByteArray ViewState::windowGeometry() const { return m_settings.value("window/geometry").toByteArray(); }
+void ViewState::setWindowGeometry(const QByteArray &g) { m_settings.setValue("window/geometry", g); }
+QString ViewState::relaunchedFor() const { return m_settings.value("update/relaunchedFor").toString(); }
+void ViewState::setRelaunchedFor(const QString &version) { m_settings.setValue("update/relaunchedFor", version); m_settings.sync(); }

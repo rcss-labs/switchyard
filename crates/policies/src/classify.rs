@@ -1,0 +1,134 @@
+//! Maps a tool call to the capabilities it needs.
+
+use std::path::PathBuf;
+
+use serde_json::Value;
+use switchyard_proto::model::{Capability, PolicyProfile};
+use switchyard_proto::rpc::HookCheck;
+
+use crate::engine::Engine;
+
+/// Everything the classifier needs to know about the session.
+#[derive(Debug, Clone)]
+pub struct Context {
+    pub workspace_root: PathBuf,
+    /// The branch this session owns, if it has one.
+    pub own_branch: Option<String>,
+    pub profile: PolicyProfile,
+    /// Extra directories treated as inside the workspace (for example a per-session TMPDIR).
+    pub extra_writable_roots: Vec<PathBuf>,
+    /// The origin URL Core recorded when it created the workspace. When set, a push is trusted
+    /// only if the repository's `origin` still has this URL (an agent can rewrite the config).
+    pub origin_url: Option<String>,
+}
+
+impl Context {
+    pub fn new(
+        workspace_root: PathBuf,
+        own_branch: Option<String>,
+        profile: PolicyProfile,
+    ) -> Self {
+        Context {
+            workspace_root,
+            own_branch,
+            profile,
+            extra_writable_roots: Vec::new(),
+            origin_url: None,
+        }
+    }
+}
+
+/// A floor on the verdict that no rule or override can lower.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Floor {
+    /// Only what the profile says.
+    None,
+    /// At least `ask`; only a grant for exactly this detail lifts it.
+    Ask,
+    /// Always `block`, whatever the profile, overrides or grants say.
+    Block,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Classified {
+    pub capability: Capability,
+    pub detail: String,
+    pub floor: Floor,
+    /// The one host this item would open, when it is a network request to a plain host name.
+    /// Carried as data; approvals open exactly this and never parse it out of `detail`.
+    pub host: Option<String>,
+}
+
+pub fn classify(check: &HookCheck, ctx: &Context) -> Vec<Classified> {
+    let mut engine = Engine::new(ctx, check.cwd.as_deref());
+    let input = &check.tool_input;
+    let tool = check.tool_name.as_str();
+    match tool {
+        "Bash" | "Monitor" | "exec_command" | "shell" | "shell_command" | "local_shell"
+        | "container.exec" | "unified_exec" => engine.shell_tool(input),
+        "PowerShell" => engine.ask(
+            Capability::LocalCommands,
+            "PowerShell commands are not analysed",
+        ),
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "str_replace_editor" => {
+            let key = if tool == "NotebookEdit" {
+                "notebook_path"
+            } else {
+                "file_path"
+            };
+            match str_field(input, &[key, "path", "file_path"]) {
+                Some(p) => engine.file_access(&p, true, true),
+                None => engine.ask(
+                    Capability::LocalCommands,
+                    &format!("{tool} without a file path"),
+                ),
+            }
+        }
+        "Read" | "LS" | "view_image" => match str_field(input, &["file_path", "path"]) {
+            Some(p) => engine.file_access(&p, false, true),
+            None if tool == "LS" => engine.file_access(".", false, true),
+            None => engine.ask(Capability::LocalCommands, &format!("{tool} without a path")),
+        },
+        "Glob" | "Grep" => engine.search_tool(tool, input),
+        "apply_patch" => engine.apply_patch(input),
+        "WebFetch" => engine.web_fetch(input),
+        "WebSearch" | "web_search" => engine.allow(Capability::LocalCommands, "web search"),
+        "write_stdin" => engine.ask(Capability::LocalCommands, "input to a running process"),
+        "request_permissions" => {
+            engine.ask(Capability::LocalCommands, "permission escalation request")
+        }
+        "TodoWrite"
+        | "TaskCreate"
+        | "TaskUpdate"
+        | "TaskList"
+        | "TaskGet"
+        | "TaskOutput"
+        | "TaskStop"
+        | "ExitPlanMode"
+        | "EnterPlanMode"
+        | "AskUserQuestion"
+        | "ToolSearch"
+        | "BashOutput"
+        | "KillShell"
+        | "KillBash"
+        | "update_plan"
+        | "Agent"
+        | "Task"
+        | "Skill"
+        | "ListMcpResourcesTool"
+        | "ReadMcpResourceTool" => engine.allow(Capability::LocalCommands, tool),
+        t if t.starts_with("mcp__") => engine.mcp_tool(t, input),
+        other => engine.ask(Capability::LocalCommands, &format!("unknown tool {other}")),
+    }
+    engine.finish()
+}
+
+fn str_field(input: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|k| input.get(*k).and_then(Value::as_str))
+        .map(str::to_string)
+}
+
+pub(crate) fn field_str(input: &Value, keys: &[&str]) -> Option<String> {
+    str_field(input, keys)
+}

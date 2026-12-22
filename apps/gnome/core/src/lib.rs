@@ -1,0 +1,21 @@
+//! GTK-free half of the Switchyard GNOME app: the socket client, the state, the view models and
+//! the form rules. Everything here is tested against a fake Core, without a display.
+
+pub mod api_types;
+pub mod client;
+pub mod controller;
+pub mod error;
+pub mod extensions;
+pub mod forms;
+pub mod markdown;
+pub mod secret;
+pub mod state;
+/// Fake Core and sample data. Only for tests and screenshots; the shipped binary builds without it.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+pub mod updates;
+pub mod viewmodel;
+pub mod viewstate;
+
+pub use error::{RpcError, RpcResult};
+pub use secret::Secret;

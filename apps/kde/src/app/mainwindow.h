@@ -1,0 +1,65 @@
+#pragma once
+
+#include <KStatusNotifierItem>
+#include <QMainWindow>
+#include <QQuickWidget>
+#include <QTimer>
+#include <functional>
+
+#include "adminauth.h"
+#include "appcontroller.h"
+#include "terminalbridge.h"
+#include "terminalhost.h"
+
+class KNotification;
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+public:
+    explicit MainWindow(AppController *controller, AdminAuthenticator *authenticator = nullptr, QWidget *parent = nullptr);
+    ~MainWindow() override;
+    /// Writes window geometry to the saved view. Closing or quitting only detaches terminals; agents live in tmux.
+    void saveGeometryNow();
+    QQuickWidget *quickWidget() const { return m_quick; }
+    TerminalHost *terminalHost() const { return m_host; }
+    TerminalBridge *terminalBridge() const { return m_bridge; }
+    KStatusNotifierItem *tray() const { return m_tray; }
+    /// Number of notifications shown so far (for tests).
+    /// False for an approval with a warning: the buttons of a notification would approve what the text cannot explain.
+    bool canAnswerFromNotification(const QString &approvalId) const;
+    int shownNotifications() const { return m_shownNotifications; }
+    void showAgent(const QString &id, const QString &tab);
+    /// Brings the window back from the tray and in front: what activating a notification or the tray entry does.
+    void showMainWindow();
+    /// Starts `exe` as a separate process; false when that failed. Replaced in tests.
+    using Launcher = std::function<bool(const QString &exe, const QStringList &arguments)>;
+    void setLauncher(Launcher launcher) { m_launcher = std::move(launcher); }
+    /// Saves the view, starts the installed executable again and quits. Does not quit when the start fails.
+    void relaunch(const QString &version);
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void moveEvent(QMoveEvent *event) override;
+
+private:
+    void placeTerminal();
+    void updateTray();
+    void showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &approvalId);
+    void rebuildTrayMenu();
+
+    AppController *m_controller;
+    QWidget *m_central;
+    QQuickWidget *m_quick;
+    TerminalHost *m_host;
+    TerminalBridge *m_bridge;
+    KStatusNotifierItem *m_tray;
+    QMenu *m_trayMenu;
+    QRect m_slotRect;
+    bool m_slotVisible = false;
+    int m_shownNotifications = 0;
+    bool m_quitting = false;
+    Launcher m_launcher;
+    QStringList m_arguments; // the command line this run started with, passed on to the new one
+    QTimer m_geometryTimer;
+};

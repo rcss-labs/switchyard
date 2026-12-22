@@ -1,0 +1,121 @@
+# Wire types, socket client and models. Depends on Qt Core/Network/Gui only, so it is testable without KDE.
+add_library(switchyard_client STATIC
+    client/wire.cpp client/markdown.cpp client/markdown.h
+    client/wire.h
+    client/coreclient.cpp
+    client/coreclient.h
+    models/listmodels.cpp
+    models/listmodels.h
+)
+target_include_directories(switchyard_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(switchyard_client PUBLIC Qt6::Core Qt6::Network Qt6::Gui)
+set_target_properties(switchyard_client PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(BUILD_TESTING)
+    # In-process fake of Switchyard Core for tests, screenshots and the `switchyard-fake-core` tool.
+    add_library(switchyard_testing STATIC testing/fakeserver.cpp testing/fakeserver.h testing/fakedaemon.cpp testing/fakedaemon.h)
+    target_link_libraries(switchyard_testing PUBLIC switchyard_client)
+    add_executable(switchyard-fake-core testing/fakecore_main.cpp)
+    target_link_libraries(switchyard-fake-core PRIVATE switchyard_testing Qt6::Core)
+endif()
+
+# Qt Widgets + KDE Frameworks layer: terminals, tray, notifications, wallet.
+add_library(switchyard_kde STATIC
+    app/terminalhost.cpp app/terminalhost.h
+    app/viewstate.cpp app/viewstate.h
+    app/appcontroller.cpp app/appcontroller.h
+    app/adminauth.cpp app/adminauth.h
+    app/terminalbridge.cpp app/terminalbridge.h
+    app/terminalslot.cpp app/terminalslot.h
+    app/mainwindow.cpp app/mainwindow.h
+)
+target_link_libraries(switchyard_kde PUBLIC switchyard_client Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickWidgets KF6::Parts KF6::Wallet KF6::Notifications KF6::StatusNotifierItem KF6::CoreAddons)
+set_target_properties(switchyard_kde PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+
+# The QML UI as a static module (URI Switchyard), also loaded by the QML tests.
+set_source_files_properties(qml/Brand.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+# Files live in qml/ but the module is flat: alias each to its base name so qrc:/qt/qml/Switchyard/Main.qml works.
+file(GLOB SY_QML_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS qml/*.qml)
+foreach(f ${SY_QML_FILES})
+    get_filename_component(n ${f} NAME)
+    set_source_files_properties(${f} PROPERTIES QT_RESOURCE_ALIAS ${n})
+endforeach()
+qt_add_qml_module(switchyard_ui
+    STATIC
+    URI Switchyard
+    NO_CACHEGEN # AOT-compiled QML links Qt private symbols and pins the package to one exact Qt build
+    VERSION 1.0
+    RESOURCE_PREFIX /qt/qml
+    QML_FILES
+        qml/AgentBanner.qml
+        qml/Badge.qml
+        qml/KnownGaps.qml
+        qml/ProjectConsentDialog.qml
+        qml/TextBlock.qml
+        qml/MarkdownView.qml
+        qml/ExtensionDetail.qml
+        qml/ExtensionConfirmDialog.qml
+        qml/MarketplacesDialog.qml
+        qml/InstallPluginDialog.qml
+        qml/SkillsPage.qml
+        qml/AgentHeader.qml
+        qml/AgentPage.qml
+        qml/AgentSheet.qml
+        qml/AgentsPane.qml
+        qml/ApprovalsTab.qml
+        qml/Brand.qml
+        qml/BriefTab.qml
+        qml/Chip.qml
+        qml/ConnectorTokenRow.qml
+        qml/CredentialsPane.qml
+        qml/DenyDialog.qml
+        qml/DialogButtons.qml
+        qml/DiffTab.qml
+        qml/DiscardDialog.qml
+        qml/DisconnectedPane.qml
+        qml/FinishDialog.qml
+        qml/FinishPane.qml
+        qml/GeneralPane.qml
+        qml/GraduateDialog.qml
+        qml/HostsPane.qml
+        qml/InboxCard.qml
+        qml/InboxPage.qml
+        qml/InfoTab.qml
+        qml/LinkTicketDialog.qml
+        qml/Main.qml
+        qml/MainView.qml
+        qml/MarkdownPane.qml
+        qml/ObsidianPane.qml
+        qml/PlanTab.qml
+        qml/PoliciesPane.qml
+        qml/PrimaryButton.qml
+        qml/RemoteText.qml
+        qml/RequestChangesDialog.qml
+        qml/RulesTab.qml
+        qml/SettingsPage.qml
+        qml/SettingsPane.qml
+        qml/Sidebar.qml
+        qml/SourcesPane.qml
+        qml/StateChip.qml
+        qml/SyDialog.qml
+        qml/TerminalTab.qml
+        qml/UpdateBanner.qml
+)
+target_link_libraries(switchyard_ui PUBLIC Qt6::Quick Qt6::QuickControls2)
+
+# icon resource for the window when the theme has none
+set(SY_ICON ${CMAKE_CURRENT_SOURCE_DIR}/../../../branding/switchyard-icon.svg)
+set_source_files_properties(${SY_ICON} PROPERTIES QT_RESOURCE_ALIAS switchyard.svg)
+qt_add_resources(switchyard_kde icons PREFIX /icons FILES ${SY_ICON})
+
+add_executable(switchyard app/main.cpp)
+target_compile_definitions(switchyard PRIVATE SWITCHYARD_VERSION="${PROJECT_VERSION}")
+target_link_libraries(switchyard PRIVATE switchyard_kde switchyard_ui switchyard_uiplugin Qt6::QuickWidgets Qt6::QuickControls2 KF6::CoreAddons)
+
+# ---- install (consumed by packaging/linux) ------------------------------------------------------
+install(TARGETS switchyard RUNTIME DESTINATION ${KDE_INSTALL_BINDIR})
+install(FILES ../data/com.rcsslabs.switchyard.desktop DESTINATION ${KDE_INSTALL_APPDIR})
+install(FILES ../../../branding/switchyard-icon.svg DESTINATION ${KDE_INSTALL_ICONDIR}/hicolor/scalable/apps RENAME com.rcsslabs.switchyard.svg)
+install(FILES ../data/switchyard.notifyrc DESTINATION ${KDE_INSTALL_KNOTIFYRCDIR})
+install(FILES ../data/com.rcsslabs.switchyard.metainfo.xml DESTINATION ${KDE_INSTALL_METAINFODIR})

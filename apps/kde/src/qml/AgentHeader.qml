@@ -1,0 +1,77 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+/// Header row: title, source, agent, host, policy, state, and the agent's actions.
+RowLayout {
+    id: header
+    property var agent: ({})
+    signal linkRequested()
+    signal showTab(string name)
+    spacing: Kirigami.Units.smallSpacing
+    Layout.margins: Kirigami.Units.smallSpacing
+    implicitHeight: Kirigami.Units.gridUnit * 2.4
+
+    Item { implicitWidth: Kirigami.Units.smallSpacing }
+    Kirigami.Heading {
+        level: 3
+        text: header.agent.name || ""
+        elide: Text.ElideRight
+        Layout.maximumWidth: Kirigami.Units.gridUnit * 28
+    }
+    QQC2.Label {
+        visible: !!header.agent.sourceUrl
+        text: "<a href=\"" + header.agent.sourceUrl + "\">" + (header.agent.sourceExternalId || "source") + "</a>"
+        textFormat: Text.StyledText
+        onLinkActivated: (link) => Qt.openUrlExternally(link)
+    }
+    QQC2.Label { visible: !header.agent.sourceItemId; text: "Manual"; opacity: 0.7 }
+    QQC2.ToolButton {
+        visible: !header.agent.sourceItemId
+        text: "Link to ticket..."
+        icon.name: "insert-link"
+        onClicked: header.linkRequested()
+    }
+    Chip { text: header.agent.agent === "codex" ? "Codex" : "Claude Code"; iconName: "utilities-terminal" }
+    Chip { text: header.agent.host || "local"; iconName: "network-server" }
+    Chip { text: header.agent.policy || ""; iconName: "security-medium"; visible: !!header.agent.policy }
+    StateChip { state: header.agent.state || ""; label: header.agent.stateLabel || "" }
+    Item { Layout.fillWidth: true }
+
+    QQC2.ToolButton {
+        visible: !!header.agent.prUrl
+        text: "Open PR"
+        icon.name: "vcs-merge-request"
+        onClicked: Qt.openUrlExternally(header.agent.prUrl)
+    }
+    QQC2.ToolButton {
+        visible: header.agent.state === "failed" && header.agent.needsProjectConsent !== true && !header.agent.failureReason
+        text: "Retry"
+        icon.name: "view-refresh"
+        onClicked: app.call("sessions.retry", { id: header.agent.id })
+    }
+    QQC2.ToolButton {
+        visible: header.agent.isScratch === true && header.agent.state !== "done"
+        text: "Graduate to repo..."
+        icon.name: "folder-new"
+        onClicked: graduate.open()
+    }
+    QQC2.ToolButton {
+        visible: header.agent.isScratch === true
+        text: "Finish & discard"
+        icon.name: "edit-delete"
+        onClicked: discard.open()
+    }
+    QQC2.ToolButton {
+        visible: header.agent.isScratch === false && header.agent.state !== "done"
+        text: "Finish..."
+        icon.name: "dialog-ok-apply"
+        onClicked: finish.open()
+    }
+    Item { implicitWidth: Kirigami.Units.smallSpacing }
+
+    GraduateDialog { id: graduate; agent: header.agent }
+    DiscardDialog { id: discard; agent: header.agent }
+    FinishDialog { id: finish; agent: header.agent }
+}

@@ -1,0 +1,26 @@
+#!/bin/bash
+# Links yard into PATH and starts Core for the logged-in user.
+set -euo pipefail
+
+readonly LABEL=com.rcsslabs.switchyard.core
+readonly PLIST="/Library/LaunchAgents/$LABEL.plist"
+readonly YARD=/Applications/Switchyard.app/Contents/Helpers/yard
+readonly LINK=/usr/local/bin/yard
+
+# The Ruby documentation tool is also called yard: never replace someone else's.
+mkdir -p /usr/local/bin
+if [[ "$(readlink "$LINK" || true)" == "$YARD" ]]; then
+    :
+elif [[ -e $LINK || -L $LINK ]]; then
+    echo "$LINK already exists and is not ours; run $YARD directly or link it under another name"
+else
+    ln -s "$YARD" "$LINK"
+fi
+
+console_user="$(stat -f %Su /dev/console)"
+if [[ $console_user == root || $console_user == loginwindow ]]; then exit 0; fi
+uid="$(id -u "$console_user")"
+launchctl enable "gui/$uid/$LABEL"
+# Not fatal: Core also starts at the next login.
+launchctl bootstrap "gui/$uid" "$PLIST" || echo "Core will start at the next login"
+exit 0

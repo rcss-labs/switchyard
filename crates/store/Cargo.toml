@@ -1,0 +1,17 @@
+[package]
+name = "switchyard-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+switchyard-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile.workspace = true

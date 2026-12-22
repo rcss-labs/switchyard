@@ -1,0 +1,47 @@
+# Builds Switchyard.app (release, ad-hoc signed) from the SwiftPM package.
+#   make app                 build/Switchyard.app
+#   make app VERSION=1.2.3   sets CFBundleShortVersionString and CFBundleVersion
+#   make run-fake            builds, then runs the app against the fake Core
+#   make test | clean | help
+# The pkg step copies yard, switchyard-core and tmux into Contents/Helpers and re-signs.
+# The app finds yard in Contents/Helpers first, then on PATH, and runs without Helpers.
+
+VERSION   ?= $(shell sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' ../../Cargo.toml)
+BUNDLE_ID := com.rcsslabs.switchyard
+MIN_OS    := $(shell sed -n 's/.*\.macOS(\.v\([0-9]*\)).*/\1.0/p' Package.swift)
+BUILD     := build
+APP       := $(BUILD)/Switchyard.app
+BRANDING  := ../../branding
+
+.PHONY: app test run-fake clean help
+
+help:
+	@sed -n '2,6p' Makefile | sed 's/^# \{0,1\}//'
+
+app: $(BUILD)/Switchyard.icns
+	swift build -c release --product Switchyard
+	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
+	cp "$$(swift build -c release --show-bin-path)/Switchyard" "$(APP)/Contents/MacOS/Switchyard"
+	cp "$(BUILD)/Switchyard.icns" "$(APP)/Contents/Resources/Switchyard.icns"
+	sed -e 's/@VERSION@/$(VERSION)/g' -e 's/@BUNDLE_ID@/$(BUNDLE_ID)/g' -e 's/@MIN_OS@/$(MIN_OS)/g' \
+	    Resources/Info.plist.in > "$(APP)/Contents/Info.plist"
+	plutil -lint "$(APP)/Contents/Info.plist"
+	codesign --force --deep --sign - "$(APP)"
+	codesign --verify --deep --strict "$(APP)"
+	@echo "Built $(APP) (version $(VERSION), bundle id $(BUNDLE_ID))"
+
+$(BUILD)/Switchyard.icns: $(BRANDING)/switchyard-icon.svg scripts/make-icon.swift
+	mkdir -p $(BUILD)
+	swift scripts/make-icon.swift $(BRANDING)/switchyard-icon.svg $(BUILD)/Switchyard.iconset
+	iconutil -c icns $(BUILD)/Switchyard.iconset -o $@
+
+test:
+	swift test
+
+run-fake: app
+	swift build --product FakeCore
+	scripts/run-fake.sh "$(APP)"
+
+# Removes SwiftPM build products. The build/ directory (the assembled app) can be deleted by hand.
+clean:
+	swift package clean
