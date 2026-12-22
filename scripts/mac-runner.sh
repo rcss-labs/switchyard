@@ -106,6 +106,8 @@ eval "$(/opt/homebrew/bin/brew shellenv)"
 repo=$1 rust=$2
 brew install --quiet openssl@3 jq
 sudo mkdir -p /usr/local/bin
+# Tells packaging/release/test-update.sh that it may install packages here.
+sudo touch /etc/switchyard-throwaway-vm
 
 # The newest runner, because an older one first updates itself in every new virtual machine.
 release="$(curl -fsS https://api.github.com/repos/actions/runner/releases/latest)"
