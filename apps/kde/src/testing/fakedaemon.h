@@ -127,6 +127,9 @@ public:
     /// Change a session and push `session_changed`.
     void setState(const QString &id, sy::SessionState state, std::optional<sy::WaitingReason> reason = std::nullopt);
     void addApproval(const sy::Approval &approval); // pushes approval_requested, moves the agent to waiting
+    /// A sample request to write outside the workspace. `kind`: "plain" (a clean repository), "dirty", "home" (the home folder, with
+    /// the sentence about it), "agents" (other agents have it open) or "whole" (only the whole folder can be allowed).
+    static sy::Approval folderApproval(const QString &kind, const QString &id, const QString &sessionId);
     void pushSession(const sy::Session &session);
 
 private:

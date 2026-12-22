@@ -526,6 +526,10 @@ pub struct ApprovalFolder {
     /// a reason to refuse.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_agents: Vec<String>,
+    /// The tool that asked cannot be allowed one file: the answers are to open the folder
+    /// (`session` with `open_folder`) or to deny.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_whole_folder: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

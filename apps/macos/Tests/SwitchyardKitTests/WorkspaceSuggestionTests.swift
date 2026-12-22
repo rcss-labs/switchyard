@@ -267,36 +267,105 @@ private let longText = "Please add a CloudWatch alarm for NAT gateway port exhau
     private func approval(folder: ApprovalFolder?) -> Approval {
         Approval(id: "a", sessionId: "s", capability: .filesOutsideWorkspace, detail: "Write /w/x/a.txt", folder: folder)
     }
+    private func folder(path: String = "/w/x", name: String = "x", shown: String? = nil, access: String? = nil, about: String? = nil,
+                        dirty: Bool = false, others: [String] = [], whole: Bool = false) -> ApprovalFolder {
+        ApprovalFolder(path: path, name: name, isRepo: true, dirty: dirty, shownPath: shown, access: access, about: about, otherAgents: others, onlyWholeFolder: whole)
+    }
 
     @Test func withoutAFolderTheCardIsWhatItWasBefore() {
         let c = ApprovalChoices(approval(folder: nil))
         #expect(c.onceTitle == "Allow once" && c.sessionTitle == "Allow for this agent")
-        #expect(c.folderTitle == nil && c.opens == nil && c.dirtyNote == nil)
+        #expect(c.folderTitle == nil && c.pathLine == nil && c.dirtyNote == nil && c.accessText == nil && c.aboutText == nil && c.otherAgentsNote == nil)
+        #expect(c.allowsOnce && c.allowsAlways)
         #expect(c.sessionChoice == ApprovalChoices.Choice(decision: .session, openFolder: false))
         #expect(c.onceChoice == ApprovalChoices.Choice(decision: .once, openFolder: false))
     }
 
     @Test func withAFolderTheMainButtonOpensItAndOnceMeansOnlyThisFile() {
-        let c = ApprovalChoices(approval(folder: ApprovalFolder(path: "/w/x", name: "x", isRepo: true, dirty: false)))
+        let c = ApprovalChoices(approval(folder: folder()))
         #expect(c.folderTitle == "Allow x for this session")
         #expect(c.onceTitle == "Only this file")
         #expect(c.folderChoice == ApprovalChoices.Choice(decision: .session, openFolder: true))
         #expect(c.onceChoice == ApprovalChoices.Choice(decision: .once, openFolder: false))
-        #expect(c.opens == "Opens /w/x for the rest of this session.")
-        #expect(c.dirtyNote == nil)
+        #expect(c.allowsOnce && c.allowsAlways)
+        #expect(c.dirtyNote == nil && c.otherAgentsNote == nil && c.aboutText == nil)
+    }
+
+    @Test func theShownPathIsShownAndTheRealOneNeverWhenTheyDiffer() {
+        let same = ApprovalChoices(approval(folder: folder(path: "/w/x")))
+        #expect(same.pathLine == "/w/x")
+        let differs = ApprovalChoices(approval(folder: folder(path: "/w/\u{202e}x", shown: #"/w/\u{202e}x"#)))
+        #expect(differs.pathLine == #"/w/\u{202e}x"#)
+        #expect(differs.pathLine != "/w/\u{202e}x")
+    }
+
+    @Test func accessIsAlwaysShownAsCoreWroteIt() {
+        let text = "The agent gets full access to this folder and everything in it for this session."
+        #expect(ApprovalChoices(approval(folder: folder(access: text))).accessText == text)
+        #expect(ApprovalChoices(approval(folder: folder(access: nil))).accessText == nil)
+    }
+
+    @Test func aboutAppearsOnlyForASpecialFolder() {
+        #expect(ApprovalChoices(approval(folder: folder(about: "This is your home folder."))).aboutText == "This is your home folder.")
+        #expect(ApprovalChoices(approval(folder: folder(about: ""))).aboutText == nil)
     }
 
     @Test func aDirtyFolderSaysSo() {
-        let c = ApprovalChoices(approval(folder: ApprovalFolder(path: "/w/x", name: "x", isRepo: true, dirty: true)))
-        #expect(c.dirtyNote == "It has uncommitted changes")
+        #expect(ApprovalChoices(approval(folder: folder(dirty: true))).dirtyNote == "It has uncommitted changes")
+    }
+
+    @Test func otherAgentsAreOneLine() {
+        #expect(ApprovalChoices(approval(folder: folder(others: ["Fix lint"]))).otherAgentsNote == "Another agent has it open: Fix lint")
+        #expect(ApprovalChoices(approval(folder: folder(others: ["A", "B"]))).otherAgentsNote == "Other agents have it open: A, B")
+        #expect(ApprovalChoices(approval(folder: folder(others: ["A", "B", "C", "D", "E"]))).otherAgentsNote == "Other agents have it open: A, B, C and 2 more")
+    }
+
+    @Test func onlyTheWholeFolderOrDenyWhenTheToolCannotAllowOneFile() {
+        let c = ApprovalChoices(approval(folder: folder(whole: true)))
+        #expect(c.folderTitle == "Allow x for this session")
+        #expect(!c.allowsOnce && !c.allowsAlways)
+        #expect(c.folderChoice == ApprovalChoices.Choice(decision: .session, openFolder: true))
     }
 
     @Test func aLongNameIsShortenedInTheButtonButTheFullPathIsStated() {
         let name = String(repeating: "very-long-repository-name-", count: 5)
-        let c = ApprovalChoices(approval(folder: ApprovalFolder(path: "/w/\(name)", name: name, isRepo: false, dirty: false)))
+        let c = ApprovalChoices(approval(folder: folder(path: "/w/\(name)", name: name)))
         let title = try! #require(c.folderTitle)
         #expect(title.count < 60 && title.hasPrefix("Allow very-long") && title.hasSuffix("for this session"))
-        #expect(c.opens == "Opens /w/\(name) for the rest of this session.")
+        #expect(c.pathLine == "/w/\(name)")
+    }
+
+    @Test func otherAgentsOnASessionAreOnePlainLine() {
+        #expect(OtherAgentsNote.sessionLine([]) == nil)
+        #expect(OtherAgentsNote.sessionLine(["Fix lint"]) == "Another agent works in this folder too: Fix lint")
+        #expect(OtherAgentsNote.sessionLine(["A", "B"]) == "Other agents work in this folder too: A, B")
+    }
+}
+
+@Suite struct ApprovalFolderDecodingTests {
+    private func decode(_ json: String) throws -> ApprovalFolder { try CoreJSON.decoder.decode(ApprovalFolder.self, from: Data(json.utf8)) }
+
+    @Test func theNewFieldsAreRead() throws {
+        let f = try decode(#"{"path":"/h","shown_path":"/h","name":"h","access":"Full access.","about":"Home.","is_repo":false,"dirty":false,"other_agents":["A"],"only_whole_folder":true}"#)
+        #expect(f.shownPath == "/h" && f.access == "Full access." && f.about == "Home." && f.otherAgents == ["A"] && f.onlyWholeFolder)
+    }
+
+    @Test func anOlderCoreLeavesThemOut() throws {
+        let f = try decode(#"{"path":"/h","name":"h"}"#)
+        #expect(f.shownPath == nil && f.access == nil && f.about == nil && f.otherAgents.isEmpty && !f.onlyWholeFolder)
+        #expect(ApprovalChoices(Approval(id: "a", sessionId: "s", capability: .filesOutsideWorkspace, detail: "d", folder: f)).pathLine == "/h")
+    }
+
+    @Test func wrongTypesAreIgnored() throws {
+        let f = try decode(#"{"path":"/h","name":"h","access":7,"about":[],"other_agents":"x","only_whole_folder":"yes"}"#)
+        #expect(f.access == nil && f.about == nil && f.otherAgents.isEmpty && !f.onlyWholeFolder)
+    }
+
+    @Test func aSessionReadsTheOtherAgents() throws {
+        let base = #""id":"s","name":"n","agent":"claude","workspace_kind":"scratch","path":"/p","host":"local","tmux_target":"t","policy":"balanced","state":"running","created_at":"2026-01-01T00:00:00Z""#
+        let with = try CoreJSON.decoder.decode(Session.self, from: Data("{\(base),\"other_agents\":[\"A\",\"B\"]}".utf8))
+        #expect(with.otherAgents == ["A", "B"])
+        #expect(try CoreJSON.decoder.decode(Session.self, from: Data("{\(base)}".utf8)).otherAgents.isEmpty)
     }
 }
 
@@ -345,9 +414,42 @@ private let longText = "Please add a CloudWatch alarm for NAT gateway port exhau
 
     @Test func aNotificationStillMeansOnlyThisFile() async throws {
         let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
-        let a = try #require(store.approvals.first { $0.isPending && $0.folder != nil })
+        let a = try #require(store.approvals.first { $0.isPending && $0.folder != nil && $0.folder?.onlyWholeFolder != true })
         #expect(await store.answerFromNotification(sessionId: a.sessionId, decision: .once))
         #expect(server.state.sessions.first { $0.id == a.sessionId }?.extraFolders.contains(a.folder!.path) == false)
+    }
+
+    @Test func aNotificationNeverAllowsOneFileWhenOnlyTheWholeFolderCanBeAllowed() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let a = try #require(store.approvals.first { $0.isPending && $0.folder?.onlyWholeFolder == true })
+        #expect(await store.answerFromNotification(sessionId: a.sessionId, decision: .once) == false)
+        #expect(store.approvals.first { $0.id == a.id }?.isPending == true)
+        #expect(store.route == .agent(a.sessionId) && store.tab == .approvals)
+        #expect(await store.answerFromNotification(sessionId: a.sessionId, decision: .deny))
+    }
+
+    @Test func theNoticeOfAWholeFolderApprovalOffersNoOneFileButton() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath(), state: .sample(gatedCases: true))
+        try server.start(); defer { server.stop() }
+        let notifier = RecordingNotifier()
+        let store = makeStore(server: server, notifier: notifier)
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+        let whole = try #require(store.approvals.first { $0.isPending && $0.folder?.onlyWholeFolder == true })
+        let ordinary = try #require(store.approvals.first { $0.isPending && $0.folder != nil && $0.folder?.onlyWholeFolder != true })
+        store.apply(.notice(kind: .approvalNeeded, title: "t", body: "b", sessionId: whole.sessionId))
+        store.apply(.notice(kind: .approvalNeeded, title: "t", body: "b", sessionId: ordinary.sessionId))
+        #expect(notifier.allowsOnce == [false, true])
+    }
+
+    @Test func theSampleHasAHomeFolderOtherAgentsAndAWholeFolderOnlyApproval() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let folders = store.approvals.filter(\.isPending).compactMap(\.folder)
+        #expect(folders.contains { $0.about != nil && $0.shownPath != nil })
+        #expect(folders.contains { !$0.otherAgents.isEmpty })
+        #expect(folders.contains { $0.onlyWholeFolder })
+        #expect(folders.allSatisfy { $0.access?.isEmpty == false })
+        #expect(store.sessions.contains { !$0.otherAgents.isEmpty })
     }
 
     @Test func theSettingIsKeptWhenSettingsAreSaved() async throws {

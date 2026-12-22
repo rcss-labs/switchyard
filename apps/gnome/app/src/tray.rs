@@ -24,7 +24,8 @@ pub struct TrayApproval {
     pub approval_id: String,
     pub session_id: String,
     pub text: String,
-    /// The approval carries a warning, so it is read in the app and cannot be allowed from here.
+    /// The approval carries a warning, or can only be allowed for a whole folder: it is read and
+    /// answered in the app, and "Allow once" is not offered here.
     pub needs_reading: bool,
 }
 

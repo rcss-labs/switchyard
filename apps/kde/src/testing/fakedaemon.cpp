@@ -69,6 +69,24 @@ void FakeDaemon::wantTerminal(const QString &sessionId)
     m_server.pushEvent({{"type", "terminal_wanted"}, {"data", QJsonObject{{"session_id", sessionId}}}});
 }
 
+Approval FakeDaemon::folderApproval(const QString &kind, const QString &id, const QString &sessionId)
+{
+    Approval a;
+    a.id = id; a.sessionId = sessionId; a.capability = Capability::FilesOutsideWorkspace; a.requestedAt = QDateTime::currentDateTimeUtc();
+    const QString access = QStringLiteral("The agent gets full access to this folder and everything in it for this session, git hooks and settings included.");
+    if (kind == QLatin1String("home")) {
+        a.detail = "/home/sam/notes.txt";
+        a.folder = ApprovalFolder{"/home/sam", "sam", false, false, "/home/sam", access,
+                                  "This is your home folder: it holds your documents, your logins and the start files of your programs.", {}, false};
+    } else {
+        a.detail = "/home/sam/IdeaProjects/ci-tools/Jenkinsfile";
+        a.folder = ApprovalFolder{"/home/sam/IdeaProjects/ci-tools", "ci-tools", true, kind == QLatin1String("dirty"), "/home/sam/IdeaProjects/ci-tools", access, {}, {}, false};
+        if (kind == QLatin1String("agents")) a.folder->otherAgents = {"Rotate certificates", "Review retry logic"};
+        if (kind == QLatin1String("whole")) a.folder->onlyWholeFolder = true;
+    }
+    return a;
+}
+
 void FakeDaemon::addApproval(const Approval &approval)
 {
     approvals.insert(approval.id, approval);

@@ -97,8 +97,8 @@ fn session(
         last_event_at: None,
         extra_folders: vec![],
         extra_folder_git: Default::default(),
-        folders_in_agent: vec![],
         other_agents: vec![],
+        folders_in_agent: vec![],
         created_at: Utc::now() - Duration::minutes(age_minutes),
         ended_at: None,
         usage: TokenUsage {
@@ -766,17 +766,77 @@ pub fn add_folder_approval(data: &mut FakeData, long: bool, dirty: bool) {
             path: path.into(),
             name: name.into(),
             shown_path: path.into(),
-            access: format!(
-                "If you open it, the agent gets full access to {path} and everything in it for \
-                 this session."
-            ),
+            access: ACCESS.into(),
             about: None,
             is_repo: true,
             dirty,
             other_agents: vec![],
+            only_whole_folder: false,
         }),
     });
     if let Some(s) = data.sessions.iter_mut().find(|s| s.id == "ag-docdb") {
         s.extra_folders = vec!["/home/dev/IdeaProjects/platform-docs".into(), path.into()];
+    }
+}
+
+/// What Core says about opening any folder (the full text names git data outside the folder, too).
+const ACCESS: &str = "The agent gets full access to this folder and everything in it for this session, git hooks and settings included.";
+
+/// A folder that only opens whole: the tool that asked cannot be allowed one file.
+pub fn whole_folder_only() -> ApprovalFolder {
+    ApprovalFolder {
+        path: "/home/dev/IdeaProjects/infra-modules".into(),
+        name: "infra-modules".into(),
+        shown_path: "/home/dev/IdeaProjects/infra-modules".into(),
+        access: ACCESS.into(),
+        about: None,
+        is_repo: true,
+        dirty: false,
+        other_agents: vec![],
+        only_whole_folder: true,
+    }
+}
+
+/// The three other kinds of folder an approval can carry, for the screenshots and the tests: the
+/// home folder (special, with a sentence about it), a folder other agents have open, and a folder
+/// that opens only whole.
+pub fn add_special_folder_approval(data: &mut FakeData, kind: &str) {
+    add_folder_approval(data, false, false);
+    let Some(approval) = data.approvals.iter_mut().find(|a| a.id == "appr-folder") else {
+        return;
+    };
+    let Some(folder) = approval.folder.as_mut() else {
+        return;
+    };
+    match kind {
+        "home" => {
+            folder.path = "/home/dev".into();
+            folder.shown_path = "/home/dev".into();
+            folder.name = "dev".into();
+            folder.is_repo = false;
+            folder.about = Some(
+                "This is your home folder: it holds your documents, your logins and the start files of your programs."
+                    .into(),
+            );
+            approval.detail = "Write /home/dev/notes.txt".into();
+        }
+        "agents" => {
+            folder.other_agents = vec![
+                "DO-4702 Rotate agent certificates".into(),
+                "Review retry logic".into(),
+            ];
+            if let Some(s) = data.sessions.iter_mut().find(|s| s.id == "ag-flaky") {
+                s.other_agents = vec!["DO-4702 Rotate agent certificates".into()];
+            }
+        }
+        "whole" => {
+            *folder = ApprovalFolder {
+                path: folder.path.clone(),
+                shown_path: folder.shown_path.clone(),
+                name: folder.name.clone(),
+                ..whole_folder_only()
+            }
+        }
+        _ => {}
     }
 }

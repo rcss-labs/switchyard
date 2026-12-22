@@ -436,8 +436,8 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return !env.controller.selectedAgent().value("firstApprovalFolder").toMap().isEmpty(); }));
         const auto folder = env.controller.selectedAgent().value("firstApprovalFolder").toMap();
         QCOMPARE(folder.value("name").toString(), QString("ci-tools"));
-        QVERIFY(folder.value("opens").toString().contains("/home/sam/IdeaProjects/ci-tools"));  // the full path
-        QVERIFY(folder.value("opens").toString().contains("It has uncommitted changes"));
+        QVERIFY(folder.value("text").toString().contains("/home/sam/IdeaProjects/ci-tools"));  // the full path
+        QVERIFY(folder.value("text").toString().contains("It has uncommitted changes"));
         QVERIFY(env.controller.approvalFolder("ap20").value("dirty").toBool());
         env.controller.decideApproval("ap20", "session", "", {}, true);
         QTRY_VERIFY(env.daemon.approvals.value("ap20").decision.has_value());
@@ -446,13 +446,56 @@ private slots:
         QTRY_COMPARE(env.controller.agentModel()->find("s3")->extraFolders, QStringList({"/home/sam/IdeaProjects/ci-tools"}));
     }
 
+    void theFolderTextIsTheShownPathTheAccessWhatItIsWhatIsUncommittedAndWhoElseHasIt()
+    {
+        Approval a = folderApproval("ap30", "s3", true);
+        a.folder->path = "/real/\u202ehome";
+        a.folder->shownPath = "/real/\\u{202e}home";
+        a.folder->access = "The agent gets full access to this folder for this session.";
+        a.folder->about = "This is your home folder.";
+        a.folder->otherAgents = {"Fix lint"};
+        const auto folder = sy::approvalFolderMap(a);
+        QCOMPARE(folder.value("lines").toStringList(),
+                 QStringList({"/real/\\u{202e}home", "The agent gets full access to this folder for this session.", "This is your home folder.",
+                              "It has uncommitted changes", "Another agent has it open: Fix lint"}));
+        QVERIFY(!folder.value("text").toString().contains(QChar(0x202e))); // the real path is never shown when it differs
+        QCOMPARE(folder.value("allowsOnce").toBool(), true);
+        a.folder->onlyWholeFolder = true;
+        QCOMPARE(sy::approvalFolderMap(a).value("allowsOnce").toBool(), false);
+        // Without the newer fields (an older Core) there is just the path.
+        QCOMPARE(sy::approvalFolderMap(folderApproval("ap31", "s3")).value("lines").toStringList(), QStringList({"/home/sam/IdeaProjects/ci-tools"}));
+    }
+
+    void otherAgentsAreOnePlainLineAndALongListIsCut()
+    {
+        QCOMPARE(sy::otherAgentsLine({}, false), QString());
+        QCOMPARE(sy::otherAgentsLine({"A"}, false), QString("Another agent has it open: A"));
+        QCOMPARE(sy::otherAgentsLine({"A", "B"}, false), QString("Other agents have it open: A, B"));
+        QCOMPARE(sy::otherAgentsLine({"A", "B", "C", "D", "E"}, false), QString("Other agents have it open: A, B, C and 2 more"));
+        QCOMPARE(sy::otherAgentsLine({"A"}, true), QString("Another agent works in this folder too: A"));
+        QCOMPARE(sy::otherAgentsLine({"A", "B"}, true), QString("Other agents work in this folder too: A, B"));
+    }
+
+    void anAgentSaysWhenOthersWorkInItsFolderAndNothingIsBlocked()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto s = env.daemon.sessions.value("s3");
+        s.otherAgents = {"Rotate certificates"};
+        env.daemon.pushSession(s);
+        env.controller.selectAgent("s3");
+        QTRY_COMPARE(env.controller.selectedAgent().value("otherAgentsNote").toString(), QString("Another agent works in this folder too: Rotate certificates"));
+        env.controller.selectAgent("s1");
+        QTRY_COMPARE(env.controller.selectedAgent().value("otherAgentsNote").toString(), QString());
+    }
+
     void aCleanFolderDoesNotClaimUncommittedChanges()
     {
         Env env;
         QVERIFY(env.connected());
         env.daemon.addApproval(folderApproval("ap21", "s3", false));
         QTRY_VERIFY(!env.controller.approvalFolder("ap21").isEmpty());
-        QVERIFY(!env.controller.approvalFolder("ap21").value("opens").toString().contains("uncommitted"));
+        QVERIFY(!env.controller.approvalFolder("ap21").value("text").toString().contains("uncommitted"));
     }
 
     void onlyThisFileSendsOnceAndOpensNothing()

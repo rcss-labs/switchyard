@@ -11,6 +11,12 @@ struct AgentView: View {
     var body: some View {
         VStack(spacing: 0) {
             HeaderRow(session: session)
+            if let line = OtherAgentsNote.sessionLine(session.otherAgents) {
+                // Nothing is blocked: a quiet line, for as long as the agent is here.
+                Text(verbatim: line).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
+                    .accessibilityLabel(line)
+            }
             if !showsConsent { BannerRow(session: session) }
             TabRow(session: session)
             Divider()
@@ -116,10 +122,10 @@ private struct BannerRow: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ApprovalFolderNote(choices: choices, compact: true)
                     HStack(spacing: 8) {
-                        if let dirty = choices.dirtyNote { ApprovalDirtyNote(text: dirty).lineLimit(1) }
                         Spacer(minLength: 0)
                         Button(title) { Task { await store.decide(approvalId: approval.id, choice: choice) } }.buttonStyle(SignalButtonStyle(compact: true)).lineLimit(1)
-                        Button(choices.onceTitle) { Task { await store.decide(approvalId: approval.id, choice: choices.onceChoice) } }
+                            .accessibilityLabel(choices.folderAccessibilityLabel ?? title)
+                        if choices.allowsOnce { Button(choices.onceTitle) { Task { await store.decide(approvalId: approval.id, choice: choices.onceChoice) } } }
                         Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }
                     }.controlSize(.small)
                 }

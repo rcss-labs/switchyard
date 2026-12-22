@@ -141,6 +141,7 @@ struct Session {
     std::optional<Interruption> interruption;
     QString lastMessage;              // the last message of the agent's latest turn
     QDateTime lastEventAt;
+    QStringList otherAgents;          // other running agents that already had this agent's folder; information only
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -171,6 +172,11 @@ struct ApprovalPart {
 struct ApprovalFolder {
     QString path, name;
     bool isRepo = false, dirty = false;
+    QString shownPath;        // `path` as it is shown: invisible characters written out. Never show `path` when it differs.
+    QString access;           // what opening it means, as Core words it
+    QString about;            // what a special folder is (the home folder, logins, ...); empty for an ordinary one
+    QStringList otherAgents;  // running agents that work there or have it open; information only
+    bool onlyWholeFolder = false; // the tool that asked cannot be allowed one file: offer the folder or deny
 };
 
 struct Approval {
