@@ -90,6 +90,48 @@ pub(crate) fn on_disk(path: &Path) -> PathBuf {
     }
 }
 
+/// What a sandboxed command may do with a place. A later one is wider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Access {
+    Deny,
+    Read,
+    Write,
+}
+
+/// The places of a sandbox that mounts something over each of them (Linux): by their real path,
+/// each once with the narrowest access asked for it, and none inside a closed one, unless it is
+/// to be written. A mount on a link, a second one on the same file and one inside a closed folder
+/// all fail, and then no command starts. A link is closed by closing what it leads to.
+///
+/// `real` follows the links of the computer the sandbox runs on (there: [`resolve`]).
+pub fn mountable_places(
+    places: Vec<(PathBuf, Access)>,
+    real: impl Fn(&Path) -> PathBuf,
+) -> Vec<(PathBuf, Access)> {
+    let mut out: Vec<(PathBuf, Access)> = Vec::new();
+    for (place, access) in places {
+        let place = real(&place);
+        match out.iter_mut().find(|(known, _)| *known == place) {
+            Some((_, known)) => *known = access.min(*known),
+            None => out.push((place, access)),
+        }
+    }
+    // What a place lies in, as far as it decides: a folder that is closed or to be written.
+    let around: Vec<(PathBuf, Access)> = out
+        .iter()
+        .filter(|(_, access)| *access != Access::Read)
+        .cloned()
+        .collect();
+    out.retain(|(place, access)| {
+        let nearest = around
+            .iter()
+            .filter(|(outer, _)| outer != place && place.starts_with(outer))
+            .max_by_key(|(outer, _)| outer.components().count());
+        *access == Access::Write || !matches!(nearest, Some((_, Access::Deny)))
+    });
+    out
+}
+
 /// Resolves `raw` against `cwd` (after `~` expansion).
 pub fn resolve_against(raw: &str, cwd: &Path) -> Option<PathBuf> {
     let expanded = expand_tilde(raw)?;
@@ -444,5 +486,44 @@ mod link_guard_tests {
         assert!(guarded(&base.join("alias/claude/new-agent.md")));
         assert!(!guarded(&base.join("alias/README.md")));
         assert!(!guarded(&work.join("notes.md")));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mountable_places_are_real_and_listed_once() {
+        use Access::*;
+        // the links of some other computer
+        let real = |p: &Path| match p.to_str().unwrap() {
+            "/bin/op" => PathBuf::from("/usr/bin/op"),
+            "/home/u/.ssh" | "/home/u/.aws" => PathBuf::from("/home/u/dot/keys"),
+            "/home/u/.netrc" => PathBuf::from("/home/u/dot/keys/netrc"),
+            _ => p.to_path_buf(),
+        };
+        let places = [
+            ("/usr/bin/op", Deny),
+            ("/bin/op", Deny),
+            ("/home/u/dot/keys", Read),
+            ("/home/u/.ssh", Deny),
+            ("/home/u/.aws", Deny),
+            ("/home/u/.netrc", Deny),
+            ("/home/u/dot/other", Read),
+            ("/closed", Deny),
+            ("/closed/open", Write),
+            ("/closed/open/closed", Deny),
+        ];
+        let got = mountable_places(places.map(|(p, a)| (p.into(), a)).to_vec(), real);
+        let want = [
+            ("/usr/bin/op", Deny),
+            ("/home/u/dot/keys", Deny),
+            ("/home/u/dot/other", Read),
+            ("/closed", Deny),
+            ("/closed/open", Write),
+            ("/closed/open/closed", Deny),
+        ];
+        assert_eq!(got, want.map(|(p, a)| (PathBuf::from(p), a)));
     }
 }

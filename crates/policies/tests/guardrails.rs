@@ -1431,6 +1431,14 @@ fn sandboxes_hide_tmux_servers_on_both_platforms() {
         )
         .config_toml;
         for hidden in ["/tmp/tmux-1000", "/var/tmp/tm/tmux-1000"] {
+            // by its real path for Linux: on a Mac, where this test may run, /tmp is a link
+            let (_, base) = hidden.split_once("/tmp/").unwrap();
+            let folder = hidden.strip_suffix(base).unwrap();
+            let hidden = match platform {
+                SandboxPlatform::MacOs => PathBuf::from(hidden),
+                SandboxPlatform::Linux => std::fs::canonicalize(folder).unwrap().join(base),
+            };
+            let hidden = hidden.display();
             assert!(
                 toml.contains(&format!("\"{hidden}\" = \"deny\"")),
                 "{platform:?} codex: {hidden}\n{toml}"
@@ -1637,6 +1645,59 @@ fn codex_config_trusts_exactly_the_session_folder() {
         "{toml}"
     );
     assert_eq!(toml.matches("trust_level").count(), 1, "{toml}");
+}
+
+/// On Linux Codex mounts something over every place of the profile. A mount on a link, or a second
+/// one on the same file (`/bin/x` beside `/usr/bin/x`, `/var/run` beside `/run`), fails, and then
+/// no command starts.
+#[test]
+fn codex_on_linux_mounts_each_place_once_and_never_on_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let home = root.join("home");
+    let kept = root.join("dotfiles");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(kept.join("ssh")).unwrap();
+    std::fs::write(kept.join("netrc"), "made up").unwrap();
+    std::os::unix::fs::symlink(kept.join("ssh"), home.join(".ssh")).unwrap();
+    std::os::unix::fs::symlink("../dotfiles/ssh", home.join(".aws")).unwrap();
+    std::os::unix::fs::symlink(kept.join("netrc"), home.join(".netrc")).unwrap();
+    std::os::unix::fs::symlink(root.join("not-there"), home.join(".kube")).unwrap();
+    let toml = codex_config(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        &home,
+        &sandbox_paths(SandboxPlatform::Linux),
+    )
+    .config_toml;
+    let table = toml
+        .split("[permissions.switchyard.filesystem]\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n[").next())
+        .unwrap();
+    let places: Vec<(&Path, &str)> = table
+        .lines()
+        .filter_map(|line| line.trim().split_once("\" = \""))
+        .map(|(place, access)| (Path::new(&place[1..]), access.trim_end_matches('"')))
+        .collect();
+    assert!(places.len() > 20, "{table}");
+    let mut seen = std::collections::HashSet::new();
+    for (place, _) in &places {
+        assert!(seen.insert(*place), "{} twice", place.display());
+        for part in place.ancestors() {
+            assert!(!part.is_symlink(), "{} is behind a link", place.display());
+        }
+    }
+    for real in ["dotfiles/ssh", "dotfiles/netrc", "not-there"] {
+        let real = root.join(real);
+        assert!(
+            places.contains(&(real.as_path(), "deny")),
+            "{} is not closed\n{table}",
+            real.display()
+        );
+    }
 }
 
 #[test]
