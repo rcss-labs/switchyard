@@ -287,6 +287,8 @@ struct SidebarView: View {
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
+            // In a short window the list scrolls below this line and must not show through it.
+            .background(.bar)
         }
     }
 

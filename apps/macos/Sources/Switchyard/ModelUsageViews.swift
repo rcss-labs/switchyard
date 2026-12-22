@@ -3,10 +3,10 @@ import SwiftUI
 import SwitchyardKit
 
 /// One colour per model, the same in the chart, the table and the details. A model keeps the colour of its family when it can
-/// (Opus orange, Sonnet blue, Haiku teal, GPT purple); a second model of one family, and any other model, takes a spare one.
+/// (Opus orange, GPT blue, Sonnet teal, Haiku purple); a second model of one family, and any other model, takes a spare one.
 struct ModelPalette {
     private static func rgb(_ r: Int, _ g: Int, _ b: Int) -> Color { Color(red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255) }
-    private static let families: [(String, Color)] = [("opus", rgb(0xD9, 0x65, 0)), ("sonnet", rgb(0x2F, 0x7F, 0xE0)), ("haiku", rgb(0x1F, 0x9D, 0x8B)), ("gpt", rgb(0xA8, 0x69, 0xD6))]
+    private static let families: [(String, Color)] = [("opus", rgb(0xD9, 0x65, 0)), ("gpt", rgb(0x2F, 0x7F, 0xE0)), ("sonnet", rgb(0x1F, 0x9D, 0x8B)), ("haiku", rgb(0xA8, 0x69, 0xD6))]
     private static let spare: [Color] = [rgb(0xC2, 0x47, 0x7F), rgb(0x6B, 0x7A, 0x1F)]
     private let colors: [String: Color]
 
