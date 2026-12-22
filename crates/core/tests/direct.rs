@@ -2152,3 +2152,52 @@ async fn the_owner_can_continue_an_agent_whose_old_one_may_still_run() {
     assert!(now["failure_reason"].is_null(), "{now}");
     assert_eq!(now["tmux_target"], "");
 }
+
+/// Going back to this version after a later one: what it cannot read stays in the database, and
+/// everything else works.
+#[tokio::test]
+async fn core_starts_with_documents_of_a_later_version_and_leaves_them() {
+    let mut rig = rig().await;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let s = rig.scratch(json!({"first_prompt": "x"})).await;
+        ids.push(id_of(&s));
+    }
+    rig.stop_core().await;
+    {
+        let store = rig.store();
+        for sql in [
+            format!(
+                "UPDATE sessions SET data = json_set(data, '$.waiting_reason', 'from_the_future')
+                 WHERE id = '{}' RETURNING 'done'",
+                ids[0]
+            ),
+            "UPDATE settings SET data = json_set(data, '$.poll_interval_seconds', 'sometimes') RETURNING 'done'".into(),
+            "UPDATE policy_profiles SET data = json_set(data, '$.capabilities', 'all of them')
+             WHERE name = 'balanced' RETURNING 'done'".into(),
+        ] {
+            assert_eq!(store.raw_text(&sql).unwrap(), "done");
+        }
+    }
+    rig.start_core().await;
+    let listed = rig.ok("sessions.list", json!({})).await;
+    let listed: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, [ids[1].as_str()]);
+    rig.stop_core().await;
+    let store = rig.store();
+    for (table, value) in [
+        ("sessions", "from_the_future"),
+        ("settings", "sometimes"),
+        ("policy_profiles", "all of them"),
+    ] {
+        let kept = store
+            .raw_text(&format!("SELECT group_concat(data) FROM {table}"))
+            .unwrap();
+        assert!(kept.contains(value), "{table}");
+    }
+}

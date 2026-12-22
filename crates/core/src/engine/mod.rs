@@ -75,6 +75,7 @@ pub(crate) fn store_err(e: StoreError) -> RpcError {
     match e {
         StoreError::NotFound(what) => rpc(error_code::NOT_FOUND, format!("{what} not found")),
         StoreError::Conflict(m) => conflict(m),
+        e @ StoreError::NotUnderstood(_) => conflict(e.to_string()),
         other => internal(other),
     }
 }
@@ -309,11 +310,18 @@ impl Engine {
     }
 
     fn seed(&self) -> Result<(), StoreError> {
-        if self.store.get_policy_profile("balanced")?.is_none() {
+        // One of a later version is there and stays; it is not replaced by the default.
+        fn missing<T>(got: Result<Option<T>, StoreError>) -> Result<bool, StoreError> {
+            match got {
+                Err(StoreError::NotUnderstood(_)) => Ok(false),
+                other => Ok(other?.is_none()),
+            }
+        }
+        if missing(self.store.get_policy_profile("balanced"))? {
             self.store
                 .upsert_policy_profile(&crate::policy::balanced_profile())?;
         }
-        if self.store.get_settings()?.is_none() {
+        if missing(self.store.get_settings())? {
             self.store.put_settings(&Settings::default())?;
         }
         Ok(())

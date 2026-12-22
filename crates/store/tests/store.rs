@@ -1010,3 +1010,148 @@ fn the_period_decides_which_times_count() {
         .unwrap();
     assert_eq!(got.sessions[0].worked_seconds, Some(2 * 3600));
 }
+
+// ---- documents of a later version ----
+
+/// Changes a stored document behind the store's back, as a later version would write it.
+fn rewrite(
+    path: &std::path::Path,
+    table: &str,
+    key: &str,
+    change: impl Fn(&mut serde_json::Value),
+) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let column = match table {
+        "sessions" | "settings" | "approvals" | "notes" | "source_items" => "id",
+        "repos" => "path",
+        _ => "name",
+    };
+    let text: String = conn
+        .query_row(
+            &format!("SELECT data FROM {table} WHERE {column} = ?1"),
+            [key],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    change(&mut doc);
+    conn.execute(
+        &format!("UPDATE {table} SET data = ?2 WHERE {column} = ?1"),
+        [key, &doc.to_string()],
+    )
+    .unwrap();
+}
+
+fn host() -> Host {
+    Host {
+        name: "box".into(),
+        ssh_target: "me@box".into(),
+        daemon_version: None,
+        status: HostStatus::Connected,
+    }
+}
+
+fn stored(store: &Store, table: &str) -> String {
+    store
+        .raw_text(&format!("SELECT group_concat(data) FROM {table}"))
+        .unwrap()
+}
+
+#[test]
+fn a_session_with_a_value_of_a_later_version_is_skipped_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.db");
+    {
+        let store = Store::open(&path).unwrap();
+        store
+            .upsert_session(&session("new", SessionState::WaitingOnMe))
+            .unwrap();
+        store
+            .upsert_session(&session("old", SessionState::Running))
+            .unwrap();
+    }
+    rewrite(&path, "sessions", "new", |d| {
+        d["waiting_reason"] = "from_the_future".into()
+    });
+    let store = Store::open(&path).expect("one document does not stop Core");
+    let before = stored(&store, "sessions");
+    let ids: Vec<String> = store
+        .list_sessions()
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(ids, ["old"]);
+    // Asked for by its id it is not "not found", and nothing replaces or removes it.
+    for refused in [
+        store.get_session("new").map(|_| ()),
+        store.upsert_session(&session("new", SessionState::Done)),
+        store.delete_session("new"),
+    ] {
+        assert!(
+            matches!(refused, Err(StoreError::NotUnderstood(_))),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(stored(&store, "sessions"), before);
+}
+
+#[test]
+fn settings_and_profiles_of_a_later_version_are_never_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.db");
+    {
+        let store = Store::open(&path).unwrap();
+        store.put_settings(&Settings::default()).unwrap();
+        store.upsert_host(&host()).unwrap();
+    }
+    rewrite(&path, "settings", "1", |d| {
+        d["poll_interval_seconds"] = "sometimes".into()
+    });
+    rewrite(&path, "hosts", "box", |d| d["status"] = "asleep".into());
+    let store = Store::open(&path).unwrap();
+    assert!(store.list_hosts().unwrap().is_empty());
+    for refused in [
+        store.get_settings().map(|_| ()),
+        store.put_settings(&Settings::default()),
+        store.get_host("box").map(|_| ()),
+        store.upsert_host(&host()),
+    ] {
+        assert!(
+            matches!(refused, Err(StoreError::NotUnderstood(_))),
+            "{refused:?}"
+        );
+    }
+    assert!(stored(&store, "settings").contains("sometimes"));
+    assert!(stored(&store, "hosts").contains("asleep"));
+}
+
+#[test]
+fn fields_of_a_later_version_survive_a_change_by_this_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.db");
+    let mut s = session("a", SessionState::WaitingOnMe);
+    s.waiting_reason = Some(WaitingReason::Question);
+    s.interruption = Some(Interruption {
+        cause: InterruptionCause::AppQuit,
+        was_working: true,
+        at: ts(),
+    });
+    Store::open(&path).unwrap().upsert_session(&s).unwrap();
+    rewrite(&path, "sessions", "a", |d| {
+        d["mood"] = serde_json::json!({"level": 3});
+        d["interruption"]["place"] = "kitchen".into();
+    });
+    let store = Store::open(&path).unwrap();
+    let mut read = store.get_session("a").unwrap().unwrap();
+    read.name = "renamed".into();
+    read.waiting_reason = None;
+    store.upsert_session(&read).unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&stored(&store, "sessions")).unwrap();
+    assert_eq!(doc["mood"]["level"], 3);
+    assert_eq!(doc["interruption"]["place"], "kitchen");
+    assert_eq!(doc["name"], "renamed");
+    // What this version knows and has cleared stays cleared.
+    assert!(doc.get("waiting_reason").is_none_or(|v| v.is_null()));
+    assert_eq!(store.get_session("a").unwrap().unwrap(), read);
+}
