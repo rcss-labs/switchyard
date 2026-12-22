@@ -1167,6 +1167,7 @@ impl Engine {
         // Resumes the conversation. Only the owner may give it up and run the prompt again.
         if let Err(e) = self.resume_session(id, start_over).await {
             let reason = e.reason().to_string();
+            self.close_session_socket(&session);
             if matches!(e, ResumeFailure::Fail(_)) {
                 self.fail_session(id, &reason);
             }

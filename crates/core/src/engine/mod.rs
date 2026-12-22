@@ -68,6 +68,14 @@ pub(crate) fn store_err(e: StoreError) -> RpcError {
     }
 }
 
+/// The agent has ended (or the owner is reviewing its result), so its hooks have no use for Core.
+fn is_over(state: SessionState) -> bool {
+    matches!(
+        state,
+        SessionState::Done | SessionState::Failed | SessionState::Review
+    )
+}
+
 /// An approved-once Codex call waiting for its single retry.
 pub(crate) struct Armed {
     pub session_id: String,
@@ -266,24 +274,23 @@ impl Engine {
             .ok_or_else(|| not_found("session"))
     }
 
-    pub(crate) fn emit_session(&self, session: &Session) {
-        if matches!(
-            session.state,
-            SessionState::Done | SessionState::Failed | SessionState::Review
-        ) {
-            self.close_agent_socket(&session.id);
-            if session.host != switchyard_proto::LOCAL_HOST {
-                if let (Ok(ws), Ok(runtime)) = (
-                    self.workspace(&session.host),
-                    tokio::runtime::Handle::try_current(),
-                ) {
-                    let id = session.id.clone();
-                    runtime.spawn(async move {
-                        let _ = ws.close_agent_socket(&id).await;
-                    });
-                }
+    /// Closes the session's agent socket, here or on its host.
+    pub(crate) fn close_session_socket(&self, session: &Session) {
+        self.close_agent_socket(&session.id);
+        if session.host != switchyard_proto::LOCAL_HOST {
+            if let (Ok(ws), Ok(runtime)) = (
+                self.workspace(&session.host),
+                tokio::runtime::Handle::try_current(),
+            ) {
+                let id = session.id.clone();
+                runtime.spawn(async move {
+                    let _ = ws.close_agent_socket(&id).await;
+                });
             }
         }
+    }
+
+    pub(crate) fn emit_session(&self, session: &Session) {
         self.bus.publish(&Event::SessionChanged(session.clone()));
     }
 
@@ -295,8 +302,14 @@ impl Engine {
     ) -> Result<Session, RpcError> {
         let _guard = self.session_lock.lock().unwrap();
         let mut session = self.session(id)?;
+        let was_over = is_over(session.state);
         if change(&mut session) {
             self.store.upsert_session(&session).map_err(store_err)?;
+            // Only when it ends. A retry updates the session while it still says failed, after its
+            // new socket was opened; closing on every such update cut the new agent off.
+            if is_over(session.state) && !was_over {
+                self.close_session_socket(&session);
+            }
             self.emit_session(&session);
         }
         Ok(session)

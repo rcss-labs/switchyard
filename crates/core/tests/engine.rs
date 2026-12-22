@@ -2007,6 +2007,15 @@ async fn consent_to_repository_hooks_is_asked_for_and_ends_when_the_hooks_change
         rig.screen_has(&Rig::tmux_name(&running), "agent ready")
             .await
     );
+    // Its hooks can reach Core: without its socket every tool call of the agent is refused.
+    let socket = Rig::file(&running, "env.log")
+        .lines()
+        .find_map(|l| l.strip_prefix("SWITCHYARD_SOCKET=").map(str::to_string))
+        .expect("SWITCHYARD_SOCKET");
+    assert!(
+        std::os::unix::net::UnixStream::connect(&socket).is_ok(),
+        "the retried agent's socket is closed: {socket}"
+    );
 
     // An agent edits the hooks; the next launch needs consent again, for what they say now.
     let settings = Path::new(running["path"].as_str().unwrap()).join(".claude/settings.json");
