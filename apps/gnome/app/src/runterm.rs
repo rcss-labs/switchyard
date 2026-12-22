@@ -272,6 +272,88 @@ echo THE-LAST-LINE
         // 6. The real `yard run` in a real VTE that is not on screen, against the fake Core, with a
         //    small script as the CLI. Quitting (`runs.stop_all`) ends it, and Core hears `stopped`.
         real_yard_run_is_stopped_by_quit();
+
+        // 7. The right-click menu of a terminal offers Copy and Paste.
+        the_terminal_menu_offers_copy_and_paste();
+
+        // 8. A terminal whose program ended keeps its screen and says so below it.
+        a_terminal_that_ended_says_so_below_its_last_screen();
+    }
+
+    fn the_terminal_menu_offers_copy_and_paste() {
+        let terminal = vte::Terminal::new();
+        let popover = crate::terminal::context_menu(&terminal);
+        let model = popover.menu_model().expect("a menu");
+        let labels: Vec<String> = (0..model.n_items())
+            .filter_map(|i| {
+                model
+                    .item_attribute_value(i, "label", None)
+                    .and_then(|v| v.get::<String>())
+            })
+            .collect();
+        assert_eq!(labels, ["Copy", "Paste"]);
+        assert_eq!(popover.parent().as_ref(), Some(terminal.upcast_ref()));
+    }
+
+    fn rig_with_agent(
+        dir: &std::path::Path,
+        edit: impl FnOnce(&mut app_core::testing::FakeData),
+    ) -> (
+        app_core::testing::FakeCore,
+        app_core::controller::Controller,
+        Rc<crate::ctx::Ctx>,
+        String,
+    ) {
+        use app_core::client::ClientConfig;
+        use app_core::controller::Controller;
+        use app_core::testing::{sample_data, FakeCore};
+        let socket = dir.join("core.sock");
+        let mut data = sample_data();
+        data.direct_terminal = true;
+        edit(&mut data);
+        let id = data.sessions[0].id.clone();
+        let core = FakeCore::start(&socket, data);
+        let controller = Controller::new(ClientConfig::new(&socket));
+        controller.start();
+        pump_until("the app to know the agent", || {
+            controller.snapshot().direct_terminal()
+                && controller.snapshot().agents.contains_key(&id)
+                && controller.snapshot().loaded_once
+        });
+        let (commands, _keep) = async_channel::unbounded();
+        let ctx = Rc::new(crate::ctx::Ctx::new(
+            controller.clone(),
+            commands,
+            adw::ToastOverlay::new(),
+            Default::default(),
+            dir.join("view.json"),
+        ));
+        std::mem::forget(_keep);
+        (core, controller, ctx, id)
+    }
+
+    fn a_terminal_that_ended_says_so_below_its_last_screen() {
+        use switchyard_proto::*;
+        let dir = tempfile::tempdir().unwrap();
+        let (_core, controller, ctx, id) = rig_with_agent(dir.path(), |data| {
+            data.sessions[0].state = SessionState::WaitingOnMe;
+            data.sessions[0].waiting_reason = None;
+            data.sessions[0].terminal = TerminalStatus::None;
+        });
+        let terminals = crate::terminal::Terminals::new(ctx);
+        let session = controller.snapshot().agents[&id].clone();
+        controller.set_on_screen(Some(id.clone()));
+        terminals.show(&session, false);
+        terminals.run_for_test(&id, vec!["true".into()]);
+        pump_until("the program to end and the bar to say so", || {
+            terminals.ended_bar_text(&id).is_some()
+        });
+        assert_eq!(
+            terminals.ended_bar_text(&id).as_deref(),
+            Some("This agent's terminal has ended.")
+        );
+        assert!(terminals.shows_terminal(&id), "the last screen stays");
+        controller.stop();
     }
 
     fn selecting_a_sleeping_agent_shows_start_and_start_opens_its_terminal() {

@@ -602,7 +602,11 @@ mod tests {
             }
         );
         assert_eq!(view.action(), Some((PageAction::Start, "Start")));
-        for over in [SessionState::Done, SessionState::Failed, SessionState::Review] {
+        for over in [
+            SessionState::Done,
+            SessionState::Failed,
+            SessionState::Review,
+        ] {
             let done = agent("d", over, TerminalStatus::None);
             let view = terminal_view(&state, &done, Some(Local::Ended), Duration::ZERO);
             assert_eq!(view.action(), None, "{over:?}");

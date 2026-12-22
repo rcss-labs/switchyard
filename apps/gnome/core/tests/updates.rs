@@ -430,7 +430,11 @@ fn an_app_that_is_being_replaced_does_not_register_as_a_terminal_host_with_the_n
     });
     // The new Core has been connected for a while by now.
     std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(registrations(&r), 1, "registered with the Core that replaces it");
+    assert_eq!(
+        registrations(&r),
+        1,
+        "registered with the Core that replaces it"
+    );
 }
 
 /// An install that did not happen leaves this app in place, so it hosts terminals again.

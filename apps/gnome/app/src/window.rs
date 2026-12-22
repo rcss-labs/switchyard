@@ -99,7 +99,7 @@ impl MainWindow {
         let new_agent = gtk::Button::new();
         let new_content = adw::ButtonContent::new();
         new_content.set_icon_name("list-add-symbolic");
-        new_content.set_label("New agent");
+        new_content.set_label("New Agent");
         new_agent.set_child(Some(&new_content));
         new_agent.add_css_class("suggested-action");
         new_agent.set_action_name(Some("app.new-agent"));
@@ -169,7 +169,7 @@ impl MainWindow {
         let new_agent_compact = gtk::Button::new();
         let compact_content = adw::ButtonContent::new();
         compact_content.set_icon_name("list-add-symbolic");
-        compact_content.set_label("New agent");
+        compact_content.set_label("New Agent");
         new_agent_compact.set_child(Some(&compact_content));
         new_agent_compact.add_css_class("suggested-action");
         new_agent_compact.set_action_name(Some("app.new-agent"));
