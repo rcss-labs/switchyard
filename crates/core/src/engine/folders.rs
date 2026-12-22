@@ -9,21 +9,11 @@ use super::*;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use switchyard_policies::{
-    about_folder, folder_candidates, is_own_place, leads_to, outside_git_record, visible,
+    about_folder, folder_candidates, is_own_place, outside_git_record, visible,
 };
 use switchyard_proto::{ApprovalFolder, CreateSession, LOCAL_HOST};
+use switchyard_runner::host::{UsableFolders, OWN_PLACE};
 use switchyard_workspace::safegit::{is_strictly_inside, same_file};
-
-/// The opened folders of a session as they are now, and a line for each thing the owner should
-/// know about them.
-#[derive(Debug, Default, Clone)]
-pub(crate) struct UsableFolders {
-    pub folders: Vec<PathBuf>,
-    pub gaps: Vec<String>,
-}
-
-const OWN_PLACE: &str = "it belongs to Switchyard itself: an agent that can write there could \
-                         approve folders without you";
 
 /// The agent of this session may be running.
 fn runs_an_agent(session: &Session) -> bool {
@@ -131,57 +121,14 @@ impl Engine {
         Ok(out)
     }
 
-    /// The session's opened folders as they are now. Cheap when there are none.
+    /// The session's opened folders as they are now, on its own computer. Cheap when there are
+    /// none; none when that cannot be asked.
     pub(crate) async fn usable_folders(&self, session: &Session) -> UsableFolders {
-        if session.extra_folders.is_empty() || session.host != LOCAL_HOST {
-            return UsableFolders::default();
+        let stored = super::sessions::stored_folders(session);
+        match self.workspace(&session.host) {
+            Ok(ws) if !stored.is_empty() => ws.usable_folders(stored).await.unwrap_or_default(),
+            _ => UsableFolders::default(),
         }
-        let own = self.own_places();
-        let stored = session.extra_folders.clone();
-        let recorded = session.extra_folder_git.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut out = UsableFolders::default();
-            for stored in stored {
-                let path = Path::new(&stored);
-                let verdict = match std::fs::canonicalize(path) {
-                    Err(_) => Err("it no longer exists".to_string()),
-                    Ok(real) if !leads_to(path, &real) => {
-                        Err(format!("it now leads to {}", real.display()))
-                    }
-                    Ok(real) if !real.is_dir() => Err("it is no longer a folder".to_string()),
-                    Ok(real) if is_own_place(&real, &own) => Err(OWN_PLACE.to_string()),
-                    Ok(real) => Ok(real),
-                };
-                let real = match verdict {
-                    Ok(real) => real,
-                    Err(why) => {
-                        out.gaps.push(format!(
-                            "The folder {stored} was opened for this session but is closed now: \
-                             {why}."
-                        ));
-                        continue;
-                    }
-                };
-                out.gaps.push(format!(
-                    "The agent has full access to {}. It can also change git hooks and settings \
-                     there, which your own git then runs.",
-                    visible(&stored)
-                ));
-                let pointer = path.join(".git").is_file();
-                let git = outside_git_record(&real);
-                if pointer && (git.is_empty() || recorded.get(&stored) != Some(&git)) {
-                    out.gaps.push(format!(
-                        "The .git file of {stored} leads to a repository outside the folder that \
-                         does not name this folder, or not the one it had when you opened it. \
-                         That repository is closed to the agent, so commits there fail."
-                    ));
-                }
-                out.folders.push(real);
-            }
-            out
-        })
-        .await
-        .unwrap_or_default()
     }
 
     /// The folder an approval for writing `path` could open, or `None` when there is none.

@@ -54,6 +54,21 @@ JSON-RPC methods on the link:
 | `runner.ping` | Application keepalive every 15 s, 10 s timeout. |
 | `runner.exec {op, args}` | Run a workspace operation. The names are the variants of `Op` in `crates/runner/src/ops.rs`: worktrees, scratch folders, diff, the small files under `.switchyard/`, rules, the check of the CLIs. |
 
+### What is looked at on the host
+
+The sandbox files of an agent and the paths of its tool calls depend on the computer it runs on: its system, home folder, links, sockets and folders. Core therefore asks the Runner for them and never uses what its own disk or system says (`crates/runner/src/host.rs`; for its own computer Core runs the same code in-process).
+
+| `runner.exec` op | Answer |
+|---|---|
+| `sandbox_files {request}` | Claude's settings or the Codex profile, made there, the opened folders that are in it, and the known gaps of that system |
+| `classify_call {call}` | What one tool call needs (capability, detail, host, path), with links and `~` followed there |
+| `usable_folders {folders}` | Opened folders, looked at again |
+
+- **Core decides.** Rules, overrides, grants, approvals and the verdict stay in Core. The Runner gets the rules of the session with each call and stores nothing.
+- **One question per tool call.** `hook.check` comes up the link, Core asks `classify_call` once, and answers: two round trips instead of one, so each checked tool call costs one more round trip of the ssh connection (30 ms on a link with 30 ms). The text a file tool writes is left out of the question.
+- **No answer means no.** When the link is down, the Runner fails or does not know the operation, the call is blocked with the reason, and a launch fails with it. A Runner that does not know an operation is reported as needing an update.
+- **An agent cannot answer for the Runner.** The answers travel only on the link (`control.sock`, which needs the link key and is hidden from the sandbox); the agents' sockets serve none of this, and the Runner's folder and `~/.local/share/switchyard` are closed to agents.
+
 ## Connection management
 
 Core runs one supervisor per host (`crates/runner/src/link.rs`): connect, `runner.hello`, then keepalive; on failure reconnect with exponential backoff (1 s up to 60 s, reset after a link that lived 30 s). Status changes are published as `host_changed` events (`connecting`, `connected`, `disconnected`).

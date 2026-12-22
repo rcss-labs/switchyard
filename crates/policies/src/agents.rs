@@ -793,7 +793,7 @@ pub fn claude_settings(
 }
 
 /// How to start `codex` for one session.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CodexLaunch {
     /// Extra argv for `codex` (profile, working root, hook trust, features).
     pub args: Vec<String>,
