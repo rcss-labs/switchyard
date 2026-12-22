@@ -14,6 +14,7 @@ mod polkit;
 mod programs;
 mod settings;
 mod sidebar;
+mod suggest_ui;
 mod terminal;
 mod terminal_look;
 mod theme;

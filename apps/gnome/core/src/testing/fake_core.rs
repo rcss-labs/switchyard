@@ -101,6 +101,15 @@ pub enum Insight<T> {
     Fixed(T),
 }
 
+/// How the fake answers `workspace.suggest`.
+#[derive(Debug, Clone)]
+pub enum FakeSuggest {
+    /// Method not found (-32601), like a Core that predates it.
+    Unsupported,
+    /// This answer, after `FakeData::suggest_delay`.
+    Answer(WorkspaceSuggestion),
+}
+
 /// Everything the fake serves. Tests edit it through `FakeCore::data`.
 pub struct FakeData {
     pub sessions: Vec<Session>,
@@ -141,6 +150,9 @@ pub struct FakeData {
     /// `extensions.warnings`; None answers method-not-found.
     pub extension_warnings: Option<Vec<String>>,
     pub update: FakeUpdate,
+    pub suggest: FakeSuggest,
+    /// How long `workspace.suggest` takes to answer; other calls are not held up.
+    pub suggest_delay: Duration,
     pub usage_by_session: BTreeMap<String, TokenUsage>,
     pub admin_token: String,
     /// False makes `sessions.remove` answer method-not-found, like an older Core.
@@ -196,6 +208,8 @@ impl Default for FakeData {
             tool_files: vec![],
             extension_warnings: Some(vec![]),
             update: FakeUpdate::default(),
+            suggest: FakeSuggest::Unsupported,
+            suggest_delay: Duration::ZERO,
             usage_by_session: BTreeMap::new(),
             admin_token: "fake-admin-token".into(),
             remove_supported: true,
@@ -419,6 +433,32 @@ fn serve_connection(
             let _ = writeln!(writer, "{}", serde_json::to_string(&reply).unwrap());
             continue;
         };
+        let delay = {
+            let guard = data.lock().unwrap();
+            (request.method == method::WORKSPACE_SUGGEST).then_some(guard.suggest_delay)
+        };
+        if let Some(delay) = delay.filter(|d| !d.is_zero()) {
+            // Answered later from its own thread, so the other calls of this connection go on.
+            let (data, id, params) = (data.clone(), request.id, request.params.clone());
+            if let Ok(mut late) = writer.try_clone() {
+                std::thread::spawn(move || {
+                    std::thread::sleep(delay);
+                    let (outcome, _) = {
+                        let mut guard = data.lock().unwrap();
+                        guard
+                            .requests
+                            .push((method::WORKSPACE_SUGGEST.into(), params.clone()));
+                        handle(&mut guard, method::WORKSPACE_SUGGEST, &params)
+                    };
+                    let reply = match outcome {
+                        Ok(value) => Response::ok(id, value),
+                        Err((code, message)) => Response::err(Some(id), code, message),
+                    };
+                    let _ = writeln!(late, "{}", serde_json::to_string(&reply).unwrap());
+                });
+                continue;
+            }
+        }
         let (outcome, events) = {
             let mut guard = data.lock().unwrap();
             guard
@@ -646,6 +686,20 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             "admin_token": data.admin_token,
             "expires_at": chrono::Utc::now() + chrono::Duration::minutes(5),
         })),
+        WORKSPACE_SUGGEST => match &data.suggest {
+            FakeSuggest::Unsupported => {
+                Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
+            }
+            FakeSuggest::Answer(answer) => {
+                if params.get("source_item_id").is_none() && params.get("text").is_none() {
+                    return Err((
+                        error_code::INVALID_PARAMS,
+                        "give source_item_id or text".into(),
+                    ));
+                }
+                ok(json!(answer))
+            }
+        },
         SESSIONS_LIST => ok(json!(data.sessions)),
         "policies.known_gaps" if !data.known_gaps_supported => {
             Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
@@ -745,6 +799,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 known_gaps: vec![],
                 outside_policy: vec![],
                 uses_lfs: false,
+                extra_folders: request.extra_folders,
                 created_at: chrono::Utc::now(),
                 ended_at: None,
                 usage: TokenUsage::default(),
@@ -931,12 +986,28 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             if approval.decision.is_some() {
                 return Err((error_code::CONFLICT, "approval already decided".into()));
             }
+            let opened = match (&approval.folder, decide.open_folder) {
+                (_, false) => None,
+                (Some(folder), true) if decide.decision == ApprovalDecision::Session => {
+                    Some(folder.path.clone())
+                }
+                _ => {
+                    return Err((
+                        error_code::INVALID_PARAMS,
+                        "open_folder needs a session decision and an approval with a folder".into(),
+                    ))
+                }
+            };
             approval.decision = Some(decide.decision);
             approval.answered_from = Some(decide.answered_from);
             approval.note = decide.note;
             approval.decided_at = Some(chrono::Utc::now());
             let approval = approval.clone();
             let session_id = approval.session_id.clone();
+            if let (Some(path), Ok(s)) = (opened, session_mut(data, &session_id)) {
+                s.extra_folders.push(path);
+                events.push(Event::SessionChanged(s.clone()));
+            }
             events.push(Event::ApprovalDecided(approval.clone()));
             let still_pending = data
                 .approvals

@@ -331,6 +331,8 @@ pub enum Banner {
         also: Vec<GatedPart>,
         /// What approving really opens, as Core words it. Shown in full beside the buttons.
         warning: Option<String>,
+        /// The folder allowing this for the session would open.
+        folder: Option<ApprovalFolder>,
     },
     PlanReady,
     /// The repository has settings that run outside the policy (hooks, MCP servers, risky settings);
@@ -346,6 +348,108 @@ pub enum Banner {
     Review {
         pr_url: String,
     },
+}
+
+/// One button of an approval. `main` is the one that looks like the main action.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApprovalButton {
+    pub label: String,
+    pub decision: ApprovalDecision,
+    /// Sent as `open_folder`: only with `Session` and an approval that has a folder.
+    pub open_folder: bool,
+    pub main: bool,
+    pub tip: Option<&'static str>,
+}
+
+/// The buttons of the banner. Deny is separate: it asks for a note first.
+pub fn approval_buttons(folder: Option<&ApprovalFolder>) -> Vec<ApprovalButton> {
+    let button = |label: &str, decision, main, tip| ApprovalButton {
+        label: label.to_string(),
+        decision,
+        open_folder: false,
+        main,
+        tip,
+    };
+    match folder {
+        Some(folder) => approval_tab_buttons(Some(folder)),
+        None => vec![
+            button("Allow once", ApprovalDecision::Once, true, None),
+            button(
+                "Allow for this agent",
+                ApprovalDecision::Session,
+                false,
+                None,
+            ),
+            button(
+                "Always",
+                ApprovalDecision::Always,
+                false,
+                Some("Adds an allow rule to the policy. Asks you to confirm it is you."),
+            ),
+        ],
+    }
+}
+
+/// The buttons where there is less room (the Approvals tab): the same meaning, fewer of them.
+pub fn approval_tab_buttons(folder: Option<&ApprovalFolder>) -> Vec<ApprovalButton> {
+    match folder {
+        None => vec![ApprovalButton {
+            label: "Allow once".into(),
+            decision: ApprovalDecision::Once,
+            open_folder: false,
+            main: true,
+            tip: None,
+        }],
+        Some(folder) => vec![
+            ApprovalButton {
+                label: format!("Allow {} for this session", folder_name(folder)),
+                decision: ApprovalDecision::Session,
+                open_folder: true,
+                main: true,
+                tip: Some("Opens the folder for the rest of this session. The agent restarts with its conversation."),
+            },
+            ApprovalButton {
+                label: "Only this file".into(),
+                decision: ApprovalDecision::Once,
+                open_folder: false,
+                main: false,
+                tip: None,
+            },
+        ],
+    }
+}
+
+/// The folder's name from outside as one plain line; without one, the last part of its path.
+fn folder_name(folder: &ApprovalFolder) -> String {
+    let name = crate::suggest::plain_line(&folder.name);
+    if !name.is_empty() {
+        return name;
+    }
+    let last = folder
+        .path
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    let last = crate::suggest::plain_line(last);
+    if last.is_empty() {
+        "this folder".into()
+    } else {
+        last
+    }
+}
+
+/// What allowing the folder opens, and whether it has unsaved work. Empty without a folder.
+pub fn approval_folder_lines(folder: Option<&ApprovalFolder>) -> Vec<String> {
+    let Some(folder) = folder else { return vec![] };
+    let mut lines = vec![format!(
+        "Opens {} for the rest of this session.",
+        crate::suggest::one_line(&folder.path)
+    )];
+    if folder.dirty {
+        lines.push("It has uncommitted changes.".into());
+    }
+    lines
 }
 
 /// One line per gated part of the same command. Allow covers the whole command, so each is listed.
@@ -407,6 +511,7 @@ pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
             more: pending.count(),
             also: first.also.clone(),
             warning: first.warning.clone(),
+            folder: first.folder.clone(),
         });
     }
     match session.waiting_reason {
@@ -869,6 +974,119 @@ mod tests {
         };
         match banner_for(&session, &state).unwrap() {
             Banner::Approval { warning, .. } => assert_eq!(warning, approval.warning),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn folder(name: &str, dirty: bool) -> ApprovalFolder {
+        ApprovalFolder {
+            path: format!("/home/dev/code/{name}"),
+            name: name.into(),
+            is_repo: true,
+            dirty,
+        }
+    }
+
+    fn captions(buttons: &[ApprovalButton]) -> Vec<(&str, ApprovalDecision, bool)> {
+        buttons
+            .iter()
+            .map(|b| (b.label.as_str(), b.decision, b.open_folder))
+            .collect()
+    }
+
+    #[test]
+    fn an_approval_without_a_folder_keeps_its_buttons() {
+        assert_eq!(
+            captions(&approval_buttons(None)),
+            vec![
+                ("Allow once", ApprovalDecision::Once, false),
+                ("Allow for this agent", ApprovalDecision::Session, false),
+                ("Always", ApprovalDecision::Always, false),
+            ]
+        );
+        assert_eq!(
+            captions(&approval_tab_buttons(None)),
+            vec![("Allow once", ApprovalDecision::Once, false)]
+        );
+        assert!(approval_folder_lines(None).is_empty());
+    }
+
+    #[test]
+    fn an_approval_with_a_folder_offers_the_folder_first_and_only_this_file_second() {
+        let infra = folder("infra", false);
+        let expected = vec![
+            (
+                "Allow infra for this session",
+                ApprovalDecision::Session,
+                true,
+            ),
+            ("Only this file", ApprovalDecision::Once, false),
+        ];
+        assert_eq!(captions(&approval_buttons(Some(&infra))), expected);
+        assert_eq!(captions(&approval_tab_buttons(Some(&infra))), expected);
+        assert!(
+            approval_buttons(Some(&infra))[0].main,
+            "the folder is the main button"
+        );
+    }
+
+    #[test]
+    fn the_folder_line_says_the_full_path_and_whether_it_has_uncommitted_changes() {
+        assert_eq!(
+            approval_folder_lines(Some(&folder("infra", false))),
+            vec!["Opens /home/dev/code/infra for the rest of this session."]
+        );
+        assert_eq!(
+            approval_folder_lines(Some(&folder("infra", true))),
+            vec![
+                "Opens /home/dev/code/infra for the rest of this session.",
+                "It has uncommitted changes."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_from_outside_is_one_plain_line_and_an_empty_one_falls_back_to_the_folder() {
+        let mut odd = folder("infra", false);
+        odd.name = "<b>in\nfra</b>".into();
+        assert_eq!(
+            approval_buttons(Some(&odd))[0].label,
+            "Allow <b>in fra</b> for this session"
+        );
+        odd.name = "  ".into();
+        assert_eq!(
+            approval_buttons(Some(&odd))[0].label,
+            "Allow infra for this session"
+        );
+        odd.path = "/".into();
+        assert_eq!(
+            approval_buttons(Some(&odd))[0].label,
+            "Allow this folder for this session"
+        );
+    }
+
+    #[test]
+    fn the_approval_banner_carries_the_folder() {
+        let mut data = sample_data();
+        let mut approval = data
+            .approvals
+            .iter()
+            .find(|a| a.id == "appr-1")
+            .unwrap()
+            .clone();
+        approval.folder = Some(folder("infra", true));
+        let session = data
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == approval.session_id)
+            .unwrap()
+            .clone();
+        let state = AppState {
+            approvals: vec![approval.clone()],
+            ..AppState::default()
+        };
+        match banner_for(&session, &state).unwrap() {
+            Banner::Approval { folder, .. } => assert_eq!(folder, approval.folder),
             other => panic!("{other:?}"),
         }
     }

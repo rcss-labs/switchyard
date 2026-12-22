@@ -91,6 +91,7 @@ fn session(
         known_gaps: vec![],
         outside_policy: vec![],
         uses_lfs: false,
+        extra_folders: vec![],
         created_at: Utc::now() - Duration::minutes(age_minutes),
         ended_at: None,
         usage: TokenUsage {
@@ -290,6 +291,7 @@ pub fn sample_data() -> FakeData {
             also: vec![],
             warning: None,
             host: None,
+            folder: None,
         },
         Approval {
             id: "appr-0".into(),
@@ -304,6 +306,7 @@ pub fn sample_data() -> FakeData {
             also: vec![],
             warning: None,
             host: None,
+            folder: None,
         },
     ];
 
@@ -319,6 +322,7 @@ pub fn sample_data() -> FakeData {
         decided_at: None,
         also: vec![],
         host: Some("updates.example.test".into()),
+        folder: None,
         warning: Some(
             "Approving opens updates.example.test to everything this agent runs, scripts included, until the agent ends. The agent restarts with its conversation."
                 .into(),
@@ -689,4 +693,74 @@ pub fn sample_data() -> FakeData {
         .map(|s| (s.id.clone(), s.usage.clone()))
         .collect();
     data
+}
+
+/// What the fake answers to `workspace.suggest`, for the states the screens show.
+pub fn sample_suggestion(kind: &str) -> Option<WorkspaceSuggestion> {
+    let repo = |name: &str| RepoCandidate {
+        path: format!("/home/dev/IdeaProjects/{name}"),
+        name: name.into(),
+    };
+    let base = WorkspaceSuggestion {
+        primary: Some(repo("infra")),
+        also: vec![repo("infra-modules"), repo("platform-docs")],
+        confidence: SuggestConfidence::High,
+        reason: "The ticket moves the dev Mongo cluster, which the infra repository defines."
+            .into(),
+        method: SuggestMethod::Agent,
+        problem: None,
+    };
+    match kind {
+        "found" | "looking" => Some(base),
+        "unsure" => Some(WorkspaceSuggestion {
+            confidence: SuggestConfidence::Low,
+            reason: "The text mentions a cluster but no repository.".into(),
+            ..base
+        }),
+        "problem" => Some(WorkspaceSuggestion {
+            primary: None,
+            also: vec![],
+            confidence: SuggestConfidence::None,
+            reason: String::new(),
+            method: SuggestMethod::None,
+            problem: Some("Claude Code did not answer in 25 seconds.".into()),
+        }),
+        _ => None,
+    }
+}
+
+/// An agent that asks to write outside its workspace, in a repository that could be opened for it.
+/// `long` gives it a name and a path that test the layout.
+pub fn add_folder_approval(data: &mut FakeData, long: bool, dirty: bool) {
+    let (name, path) = if long {
+        (
+            "platform-infrastructure-modules-for-the-shared-data-services",
+            "/home/dev/IdeaProjects/clients/example-company/platform-infrastructure-modules-for-the-shared-data-services",
+        )
+    } else {
+        ("infra-modules", "/home/dev/IdeaProjects/infra-modules")
+    };
+    data.approvals.push(Approval {
+        id: "appr-folder".into(),
+        session_id: "ag-flaky".into(),
+        capability: Capability::FilesOutsideWorkspace,
+        detail: format!("Write {path}/network/main.tf"),
+        requested_at: Utc::now() - Duration::minutes(1),
+        decision: None,
+        answered_from: None,
+        note: None,
+        decided_at: None,
+        also: vec![],
+        host: None,
+        warning: None,
+        folder: Some(ApprovalFolder {
+            path: path.into(),
+            name: name.into(),
+            is_repo: true,
+            dirty,
+        }),
+    });
+    if let Some(s) = data.sessions.iter_mut().find(|s| s.id == "ag-docdb") {
+        s.extra_folders = vec!["/home/dev/IdeaProjects/platform-docs".into(), path.into()];
+    }
 }
