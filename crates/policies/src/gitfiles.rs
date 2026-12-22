@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 const MAX_FILE: u64 = 1 << 20;
 
 /// The repository directories for a working directory.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitDirs {
     /// `HEAD` lives here (the worktree's own directory for a linked worktree).
     pub git_dir: PathBuf,
@@ -18,7 +18,7 @@ pub struct GitDirs {
     pub common_dir: PathBuf,
 }
 
-fn read_small(path: &Path) -> Option<String> {
+pub(crate) fn read_small(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if meta.len() > MAX_FILE {
         return None;

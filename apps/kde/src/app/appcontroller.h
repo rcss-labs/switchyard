@@ -47,6 +47,8 @@ class AppController : public QObject {
     Q_PROPERTY(QVariantList connectors READ connectors NOTIFY configChanged)
     Q_PROPERTY(bool connectorsSupported READ connectorsSupported NOTIFY configChanged)
     Q_PROPERTY(QVariantMap groupCounts READ groupCounts NOTIFY countsChanged)
+    // False when Core has no sessions.remove (an older Core): every "Remove from list" control is hidden.
+    Q_PROPERTY(bool removeSupported READ removeSupported NOTIFY configChanged)
     // Usage history, machine load, the AI tools' files (docs/api.md). Each loads when its screen is shown.
     Q_PROPERTY(sy::UsageController *usageHistory READ usageHistory CONSTANT)
     Q_PROPERTY(sy::MachineController *machine READ machine CONSTANT)
@@ -184,6 +186,7 @@ public:
     int hostCount() const { return m_hosts.rowCount(); }
     QVariantList connectors() const { return m_connectors; }
     bool connectorsSupported() const { return m_connectorsSupported; }
+    bool removeSupported() const { return m_removeSupported; }
     QVariantMap groupCounts() const;
     bool coreStarting() const { return m_coreStarting; }
     QString coreStartError() const { return m_coreStartError; }
@@ -194,6 +197,15 @@ public:
     // QML entry points. Callbacks are `function(ok, result, errorMessage)`.
     Q_INVOKABLE void call(const QString &method, const QVariantMap &params, const QJSValue &callback = {});
     Q_INVOKABLE void selectAgent(const QString &id);
+    /// True for a done or failed agent when Core can remove agents from the list.
+    Q_INVOKABLE bool canRemove(const QString &id) const;
+    /// The agents of the Done group as the sidebar shows them (the search applies), in the order shown.
+    Q_INVOKABLE QStringList finishedAgentIds() const;
+    /// {title, message, button} of the one question asked before removing: plain text, files stay, where the folder is.
+    Q_INVOKABLE QVariantMap removalPrompt(const QStringList &ids) const;
+    /// Takes finished agents off the list (sessions.remove). Their files are never deleted. The callback gets
+    /// `function(ok, removedIds, message)`; `message` also lists what Core kept and why. The next agent is selected.
+    Q_INVOKABLE void removeAgents(const QStringList &ids, const QJSValue &callback = {});
     Q_INVOKABLE void openAgent(const QString &id, const QString &tab);
     Q_INVOKABLE void showInbox();
     /// What approving this request really opens, or empty. Notifications use it: a warning cannot be shown there.
@@ -278,6 +290,8 @@ private:
     void applyResult(const QString &method, const QJsonObject &params, const QJsonValue &result);
     void withAdminToken(std::function<void(bool, const QString &)> done);
     void emitCounts();
+    void dropAgent(const QString &id);
+    void probeRemoveSupport();
     QVariantMap agentMap(const sy::Session &session) const;
     void setLoadError(const QString &area, const QString &message);
     static QVariantList approvalAlso(const sy::Approval &approval);
@@ -308,6 +322,8 @@ private:
     QVariantMap m_usage, m_loadErrors;
     QVariantList m_connectors;
     bool m_connectorsSupported = true;
+    bool m_removeSupported = true;
+    QSet<QString> m_removing; // being removed: never picked as the next agent to show
     QString m_selected, m_requestedTab;
     QHash<QString, QDateTime> m_restartExpectedUntil;
     void expectRestart(const sy::Approval &approval);

@@ -110,8 +110,19 @@ RowLayout {
         icon.name: "dialog-ok-apply"
         onClicked: finish.open()
     }
+    QQC2.ToolButton {
+        display: header.buttonDisplay
+        QQC2.ToolTip.visible: hovered && header.compact && text !== ""
+        QQC2.ToolTip.text: text
+        objectName: "removeFromListButton"
+        visible: !!header.agent.id && app.canRemove(header.agent.id)
+        text: "Remove from list"
+        icon.name: "list-remove"
+        onClicked: remove.ask([header.agent.id])
+    }
     Item { implicitWidth: Kirigami.Units.smallSpacing }
 
+    RemoveDialog { id: remove }
     GraduateDialog { id: graduate; agent: header.agent }
     DiscardDialog { id: discard; agent: header.agent }
     FinishDialog { id: finish; agent: header.agent }

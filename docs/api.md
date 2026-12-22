@@ -25,6 +25,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `sessions.finish` | `{id, steps?: FinishSteps}` | `{session, warnings: string[]}` |
 | `sessions.graduate` | `{id, destination?}` | `Session` |
 | `sessions.discard` | `{id}` | `{}`. Scratch sessions; or any session whose agent never started (`needs_project_consent`, or failed while preparing): only the worktree and branch Core created are removed (refused if the worktree has changes), never a folder the owner supplied. A worktree or folder session whose agent ran needs `sessions.finish` (conflict error says so). |
+| `sessions.remove` | `{ids: string[]}` (1 to 1000) | `{removed: string[], kept: {id, reason}[]}`. Local socket only, never an agent's. Takes sessions off the list for good (see "Removing sessions"). |
 | `sessions.link_source` | `{id, source_item_id}` | `Session` |
 | `sessions.set_overrides` | `{id, overrides}` | `Session` |
 | `sessions.brief`, `sessions.plan` | `{id}` | `{markdown: string or null}` |
@@ -320,3 +321,15 @@ Core sends two notifications (no `id`, no answer) on a run's own connection: `re
 ### Compatibility
 
 `sessions.attach_command` keeps its shape; with the capability it returns `[<yard>, "run", <id>]` (the argv of a terminal that hosts the agent). `Session.tmux_target` stays, empty and ignored, for one release. A client must ignore the new fields when it does not know them; a Core without the capability never sets them.
+
+## Removing sessions
+
+`sessions.finish` and `sessions.discard` end a session (`done`); the session stays on the list until the owner removes it with `sessions.remove`. The call answers for every id: `removed` are gone, `kept` stay with a `reason` in plain words (a client may show it as it is).
+
+- Only `done` or `failed` sessions are removed. Anything else, and an unknown id, is kept with a reason. Repeated ids count once.
+- Nothing of the owner's work is touched: no worktree, branch, folder or scratch folder is deleted or changed. A folder that still exists is not an error; the client says that it stays, and where (`path` of the session it already has). Deleting files remains the job of `sessions.finish` and `sessions.discard`.
+- Nothing that runs is stopped: a session whose agent process is still alive (for example a `failed` one) is kept, with the reason. On a remote host that cannot be asked, the session is kept too.
+- Core's own files of the session are deleted: its private directory (settings, scrollback, approvals, the agent's own Codex home), its agent socket and its stored request. Before that, the last of its usage is read.
+- The usage history stays complete: every figure of `usage.history` and `usage.summary` is the same before and after. Only `state` of the session in `UsageHistory.sessions` becomes null, as for a discarded one. Undecided approvals of the session are dropped; decided ones stay for the history.
+- An inbox item linked to the session is unlinked (`session_id` null), so it can be sent again; `inbox_changed` is sent.
+- Subscribers receive `{"type":"session_removed","data":{"id"}}` for each removed session. The session does not come back after a Core restart or a reconnect (clients re-list). A client that gets -32601 talks to an older Core: it hides the feature.

@@ -18,6 +18,10 @@ pub struct IdParams {
     pub id: String,
 }
 #[derive(Debug, Clone, Deserialize)]
+pub struct IdsParams {
+    pub ids: Vec<String>,
+}
+#[derive(Debug, Clone, Deserialize)]
 pub struct SessionIdParams {
     pub session_id: String,
 }
@@ -276,6 +280,7 @@ calls! {
         SessionsFinish(FinishParams) = "sessions.finish",
         SessionsGraduate(GraduateParams) = "sessions.graduate",
         SessionsDiscard(IdParams) = "sessions.discard",
+        SessionsRemove(IdsParams) = "sessions.remove",
         SessionsLinkSource(LinkSourceParams) = "sessions.link_source",
         SessionsSetOverrides(SetOverridesParams) = "sessions.set_overrides",
         SessionsBrief(IdParams) = "sessions.brief",
@@ -438,6 +443,12 @@ impl Call {
                 bad("session_id and run_id are required")
             }
             Call::SessionsRetry(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
+            Call::SessionsRemove(p) if p.ids.is_empty() || p.ids.len() > 1000 => {
+                bad("ids must hold 1 to 1000 session ids")
+            }
+            Call::SessionsRemove(p) if p.ids.iter().any(|id| !id_ok(id)) => {
+                bad("each id must be 1 to 256 characters")
+            }
             Call::HookCheck(h) if !id_ok(&h.session_id) || h.tool_name.is_empty() => {
                 bad("session_id and tool_name are required")
             }
@@ -573,6 +584,7 @@ mod tests {
             ("sessions.finish", id.clone()),
             ("sessions.graduate", id.clone()),
             ("sessions.discard", id.clone()),
+            ("sessions.remove", json!({"ids": ["s"]})),
             (
                 "sessions.link_source",
                 json!({"id": "s", "source_item_id": "i"}),

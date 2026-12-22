@@ -7,6 +7,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use switchyard_policies::{git_places, own_git_dirs, GitPlaces, SandboxPlatform};
 use switchyard_proto::WorkspaceKind;
 use switchyard_workspace::safegit::{Checkout, RemoteUrl};
 
@@ -95,6 +96,80 @@ impl GitRecord {
                 .ok_or("the repository had no origin remote")?,
         )
         .map_err(|e| e.to_string())
+    }
+}
+
+/// What the sandbox is told about a local session's repository, and what the owner should know.
+#[derive(Debug, Default)]
+pub(crate) struct SessionGit {
+    pub places: GitPlaces,
+    pub gaps: Vec<String>,
+}
+
+/// Judges the session's repository again at every launch. A repository outside the workspace is
+/// opened only when it names this checkout and is the one recorded when the session was made.
+pub(crate) fn session_git(
+    data_dir: &Path,
+    session: &Session,
+    platform: SandboxPlatform,
+) -> SessionGit {
+    let workspace = Path::new(&session.path);
+    let mut gaps = Vec::new();
+    let own = session.workspace_kind == WorkspaceKind::Scratch && session.graduated_to.is_none();
+    let hold = platform == SandboxPlatform::Linux;
+    let found = own_git_dirs(workspace);
+    let git = found.clone().filter(|dirs| {
+        dirs.git_dir == dirs.common_dir
+            || GitRecord::load(data_dir, &session.id).is_some_and(|record| {
+                record.checkout.git_dir == dirs.git_dir
+                    && record.checkout.common_dir == dirs.common_dir
+                    && record.checkout.verify().is_ok()
+            })
+    });
+    let settled = match &git {
+        Some(_) => Checkout::open_standalone(workspace)
+            .and_then(|checkout| checkout.settle_pointers(hold, own))
+            .map_err(|e| e.to_string()),
+        None => Ok(()),
+    };
+    let has_pointer = std::fs::symlink_metadata(workspace.join(".git")).is_ok();
+    match &git {
+        Some(_) => {
+            if let Err(why) = settled {
+                gaps.push(format!(
+                    "The files that tell git which settings to use here are not fully protected \
+                     ({why}). Check this folder's .git before you use git in it."
+                ));
+            }
+        }
+        None if has_pointer => gaps.push(
+            "This folder's .git does not lead to the repository recorded for this session, so \
+             that repository is closed to the agent and commits here fail."
+                .into(),
+        ),
+        _ => {}
+    }
+    SessionGit {
+        places: git_places(workspace, git.as_ref(), platform),
+        gaps,
+    }
+}
+
+/// An agent ended: the owner's repository gets back the layout it had, unless another agent still
+/// works in it.
+pub(crate) fn release_git(session: &Session, others: &[Session]) {
+    let path = Path::new(&session.path);
+    let in_use = others.iter().any(|other| {
+        other.id != session.id
+            && other.host == session.host
+            && !super::is_over(other.state)
+            && switchyard_workspace::safegit::same_file(Path::new(&other.path), path)
+    });
+    if session.workspace_kind == WorkspaceKind::Worktree || in_use {
+        return;
+    }
+    if let Err(e) = Checkout::open_main(path).and_then(|c| c.release_pointers()) {
+        tracing::debug!(session = %session.id, "git layout not released: {e}");
     }
 }
 

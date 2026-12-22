@@ -20,8 +20,8 @@ settings-reference).
 | `excludedCommands` | `[]` | Excluded commands run with no limits. Never list `gh`, `terraform`, `git`, `docker` or any other command that can run arbitrary code. |
 | `filesystem.denyRead` | credential paths, Core data dir, Core main socket, `.env` files, container sockets | Hidden from sandboxed commands. |
 | `filesystem.allowRead` | this session's agent socket | Re-opens it if it lives under the hidden data dir. |
-| `filesystem.allowWrite` | the shared `.git`'s `objects`, `refs`, `logs`, `worktrees` | A worktree commits into the main repository. |
-| `filesystem.denyWrite` | `.claude`, `.codex`, `.switchyard`, `~/.claude`, `~/.codex`, shared `.git`'s `hooks`, `config`, `config.worktree`, `modules`, and a worktree's `.git` file | Hooks and configuration run code outside the sandbox later. |
+| `filesystem.allowWrite` | the shared `.git`'s `objects`, `refs`, `logs`, and the worktree's own directory in `worktrees` | A worktree commits into the main repository. See "Git". |
+| `filesystem.denyWrite` | `.claude`, `.codex`, `.switchyard`, `~/.claude`, `~/.codex`, and the git places listed under "Git" | Hooks and configuration run code outside the sandbox later. |
 | `network.allowedDomains` | the profile allowlist plus `*.amazonaws.com` | Unknown hosts prompt by default. |
 | `network.strictAllowlist` | always true | Unknown hosts are refused, so Claude's own "Allow host in the sandbox?" box never offers a way around Switchyard's record. Approving a host in Switchyard opens exactly that host (restart with the conversation). |
 
@@ -88,10 +88,50 @@ Check with `/sandbox` in Claude Code, or `/status` ("Sandbox not running").
 
 The generated profile reaches the same bar with Codex's own filesystem table: credential paths,
 Core's data dir and main socket, and container sockets are `deny`. The agent socket is `write`
-and is listed after the data directory entry. The shared `.git`'s `objects`, `refs`, `logs` and
-`worktrees` are `write`; `hooks`, `config`, `config.worktree` and `modules` are `read`. Open point:
+and is listed after the data directory entry. The git places (see "Git") are `write` and `read`. Open point:
 if Codex lets a `deny` on a directory win over a `write` on a path inside it, keep the agent socket
 outside the data directory.
+
+## Git
+
+`git_places` (`crates/policies/src/gitplaces.rs`) is the one list of what a sandboxed command may
+write of a repository. Both generated configurations use it. Git finds its settings and hooks
+through small files that say where the repository is, so those files are read-only like the hooks
+and the configuration themselves.
+
+| Workspace | Writable in the repository | Read-only |
+| --- | --- | --- |
+| Its own worktree (or a linked worktree opened as a folder) | the shared `.git`'s `objects`, `refs`, `logs`; this worktree's own directory in `worktrees` | the `.git` file; the shared `hooks`, `config`, `config.worktree`, `modules`; `commondir`, `gitdir` and `config.worktree` in the worktree's own directory. Other worktrees are not writable. |
+| A repository (existing or scratch) | everything in `.git` that is not listed on the right | `hooks`, `config`, `config.worktree`, `modules`, `commondir`, `worktrees` |
+| A folder without a repository of its own, also a folder inside a repository | nothing | `.git`, which can be neither made nor changed |
+
+- A repository outside the workspace is opened only when its own `worktrees/<name>/gitdir` names the
+  workspace, and it is the repository recorded when the session was made. This is checked at every
+  launch and resume. If it does not hold, the repository stays closed and `known_gaps` says so.
+- **Linux:** both sandboxes protect an absent file by mounting something unreadable in its place,
+  and with that in the place of `commondir` no git command works. So before an agent starts, Core
+  puts a `commondir` that names the repository's own `.git` (`./`) and an empty `worktrees`
+  directory there, and an empty `config.worktree` when the repository uses
+  `extensions.worktreeConfig`. Git, libgit2, gitoxide, JGit and dulwich read such a repository as
+  before. One visible difference: `git rev-parse --git-common-dir` prints an absolute path.
+  `commondir` is removed when the last agent in the repository ends.
+- A `commondir` that leads elsewhere is replaced in a scratch repository. In the owner's repository
+  it is left alone, made read-only and named in `known_gaps`.
+- **Codex** keeps a repository's own `.git` read-only by itself; on Linux a commit from the sandbox
+  in a main checkout is therefore refused, while one in a linked worktree works. On Linux its
+  profile leaves out absent files inside that read-only `.git`: Codex cannot mount over them, and
+  then starts no command.
+- An agent cannot run `git worktree add`, or `git init` in a folder without a repository. Core makes
+  worktrees outside the sandbox.
+- Still writable: `info/attributes`, `objects/info/alternates` and `HEAD` in a repository's own
+  `.git`. They choose drivers, objects and a branch, but cannot define a program to run; that takes
+  the configuration, which is read-only. Submodule repositories inside a linked worktree's own
+  directory, and nested repositories in the workspace, keep their own hooks and configuration
+  writable.
+- Remote hosts: Core cannot read the layout there, so none of this is generated. Claude's sandbox
+  itself protects `.git/hooks`, `.git/config` and a worktree's `.git` file.
+- Tests: `crates/core/tests/git_sandbox.rs` runs real git in a macOS sandbox made from the generated
+  lists; with `--ignored` also in Claude's sandbox runtime and in `codex sandbox`.
 
 ## Known gaps
 
@@ -220,7 +260,10 @@ managed settings; lists and objects merge across files (official docs). The gene
 `defaultMode`, `disableBypassPermissionsMode`, `disableAutoMode`, `enableAllProjectMcpServers`,
 `sandbox.enabled/failIfUnavailable/allowUnsandboxedCommands/autoAllowBashIfSandboxed/
 enableWeakerNestedSandbox`, and `statusLine`, `fileSuggestion`, `otelHeadersHelper` set to a no-op
-command (they run a command from any file). This replaces the owner's own status line for the session.
+command (they run a command from any file). When the owner's own user settings have a `statusLine`,
+that value is pinned instead, read at every launch: it runs outside the sandbox, as in the owner's
+terminal, and a project's still cannot take its place. A command that looks for a program in the
+current folder first (`npx x`, `./x`) can be given one by the project there, also as in a terminal.
 
 Cannot be pinned (`UNPINNABLE_CLAUDE_KEYS`): `hooks` (a repository's hooks run too), `permissions.allow`
 and `additionalDirectories`, `sandbox.excludedCommands`, `sandbox.network.allowedDomains` and
