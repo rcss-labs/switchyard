@@ -464,10 +464,12 @@ impl Engine {
         // Folders the owner's own Claude settings open for writing are not the agent's to write:
         // read them again at every launch and resume (the owner's settings, and the project's own
         // once the owner consented to them).
+        let mut owner_status_line = None;
         let sandbox_paths = {
             let project = (!isolate).then_some(session.path.as_str());
             let (dirs, problems) = match (ws.home().await, ws.claude_settings(project).await) {
                 (Ok(home), Ok(files)) => {
+                    owner_status_line = super::statusline::owners(&files, Path::new(&home));
                     let found = super::extradirs::collect(&files, Path::new(&home));
                     (found.dirs, found.problems)
                 }
@@ -523,7 +525,7 @@ impl Engine {
                         profile.network_allowlist.push(h.host);
                     }
                 }
-                let settings = crate::policy::claude_settings(
+                let mut settings = crate::policy::claude_settings(
                     &yard,
                     &session.id,
                     &profile,
@@ -531,6 +533,11 @@ impl Engine {
                     &sandbox_paths,
                     sandbox,
                 );
+                // The pinned no-op keeps a project's status line from running. The owner's own runs
+                // here as it does in their terminal.
+                if let Some(line) = owner_status_line {
+                    settings["statusLine"] = line;
+                }
                 let path = format!("{private}/claude-settings.json");
                 let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
                 ws.write_file(&path, &text, 0o600).await.map_err(|e| e.0)?;
@@ -1836,13 +1843,13 @@ impl Engine {
 }
 
 /// Marks a session as being worked on, so the monitor does not try to resume it meanwhile.
-struct Busy<'a> {
+pub(crate) struct Busy<'a> {
     engine: &'a Engine,
     id: String,
 }
 
 impl Engine {
-    fn mark_busy(&self, id: &str) -> Result<Busy<'_>, RpcError> {
+    pub(crate) fn mark_busy(&self, id: &str) -> Result<Busy<'_>, RpcError> {
         if !self.resuming.lock().unwrap().insert(id.to_string()) {
             return Err(conflict("the session is busy; try again in a moment"));
         }

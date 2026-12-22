@@ -10,12 +10,11 @@ private let fakeYard: String = {
         .appendingPathComponent("fake/yard").path
 }()
 
-/// Hosts a terminal in an offscreen window the way the app does and checks that it is live,
-/// coloured and sized to its area.
+/// Hosts a terminal in an offscreen window the way the app does and checks that it is live and
+/// sized to its area.
 @MainActor @Suite(.serialized) struct TerminalTests {
-    @Test func attachedTerminalShowsOutputIsCarbonBlackAndFillsItsArea() async throws {
-        setenv("SWITCHYARD_YARD", fakeYard, 1)
-        let terminal = AgentTerminal(agentId: "s1")
+    @Test func attachedTerminalShowsOutputAndFillsItsArea() async throws {
+        let terminal = AgentTerminal(agentId: "s1", program: { .attach(to: "s1", yard: fakeYard) })
         defer { terminal.terminate() }
         let size = NSSize(width: 900, height: 500)
         let host = NSHostingView(rootView: TerminalHost(terminal: terminal, focus: false).frame(width: size.width, height: size.height))
@@ -26,25 +25,19 @@ private let fakeYard: String = {
         var text = ""
         for _ in 0..<100 {
             try await Task.sleep(for: .milliseconds(50))
-            terminal.view.selectAll()
-            text = terminal.view.getSelection() ?? ""
+            text = terminal.view.screenText
             if text.contains("Switchyard fake agent") { break }
         }
         #expect(text.contains("Switchyard fake agent"), "terminal buffer was: \(text.prefix(200))")
         #expect(terminal.failure == nil)
 
-        let bg = try #require(terminal.view.nativeBackgroundColor.usingColorSpace(.sRGB))
-        #expect(abs(bg.redComponent - 0x11 / 255.0) < 0.01 && abs(bg.greenComponent - 0x11 / 255.0) < 0.01)
-
         let container = try #require(terminal.view.superview)
         #expect(container.bounds.size == size)
         #expect(terminal.view.frame == container.bounds, "terminal frame \(terminal.view.frame) vs area \(container.bounds)")
-        #expect(terminal.view.layer?.backgroundColor != nil)
     }
 
     @Test func terminalPaneFillsTheSpaceBelowTheRowsAboveIt() async throws {
-        setenv("SWITCHYARD_YARD", fakeYard, 1)
-        let terminal = AgentTerminal(agentId: "s2")
+        let terminal = AgentTerminal(agentId: "s2", program: { .attach(to: "s2", yard: fakeYard) })
         defer { terminal.terminate() }
         let session = Session(id: "s2", name: "x", tmuxTarget: "t")
         let size = NSSize(width: 900, height: 500)
@@ -63,23 +56,6 @@ private let fakeYard: String = {
         #expect(abs(frame.width - 900) < 1, "terminal width \(frame.width)")
         #expect(abs(frame.height - 400) < 1, "terminal height \(frame.height), expected 400")
     }
-
-    @Test func rendersCarbonBlackPixels() async throws {
-        setenv("SWITCHYARD_YARD", fakeYard, 1)
-        let terminal = AgentTerminal(agentId: "s3")
-        defer { terminal.terminate() }
-        let host = NSHostingView(rootView: TerminalHost(terminal: terminal, focus: false).frame(width: 600, height: 300))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(800))
-        let view = terminal.view
-        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: rep)
-        // Bottom-right corner is empty terminal background.
-        let px = try #require(rep.colorAt(x: rep.pixelsWide - 5, y: rep.pixelsHigh - 5)?.usingColorSpace(.sRGB))
-        #expect(px.redComponent < 0.2, "corner pixel is \(px)")
-    }
 }
 
 /// Core creates an agent in `preparing` and only then starts its tmux session. A terminal opened in
@@ -90,19 +66,18 @@ private let fakeYard: String = {
         try "#!/bin/sh\nexit 1\n".write(toFile: failing, atomically: true, encoding: .utf8)
         chmod(failing, 0o755)
         defer { try? FileManager.default.removeItem(atPath: failing) }
-        setenv("SWITCHYARD_YARD", failing, 1)
-        let terminal = AgentTerminal(agentId: "s1")
+        var yard = failing
+        let terminal = AgentTerminal(agentId: "s1", program: { .attach(to: "s1", yard: yard) })
         defer { terminal.terminate() }
         for _ in 0..<100 where !terminal.exited { try await Task.sleep(for: .milliseconds(50)) }
         #expect(terminal.exited && terminal.exitCode == 1)
 
-        setenv("SWITCHYARD_YARD", fakeYard, 1)
+        yard = fakeYard
         terminal.relaunchIfDetached()
         var text = ""
         for _ in 0..<100 {
             try await Task.sleep(for: .milliseconds(50))
-            terminal.view.selectAll()
-            text = terminal.view.getSelection() ?? ""
+            text = terminal.view.screenText
             if text.contains("Switchyard fake agent") { break }
         }
         #expect(text.contains("Switchyard fake agent"))
@@ -110,8 +85,7 @@ private let fakeYard: String = {
     }
 
     @Test func aRunningTerminalIsLeftAlone() async throws {
-        setenv("SWITCHYARD_YARD", fakeYard, 1)
-        let terminal = AgentTerminal(agentId: "s1")
+        let terminal = AgentTerminal(agentId: "s1", program: { .attach(to: "s1", yard: fakeYard) })
         defer { terminal.terminate() }
         try await Task.sleep(for: .milliseconds(300))
         terminal.relaunchIfDetached()
@@ -138,9 +112,9 @@ private let fakeYard: String = {
         """.write(toFile: script, atomically: true, encoding: .utf8)
         chmod(script, 0o755)
 
-        let terminal = AgentTerminal(agentId: "s1", yardOverride: script)
+        let terminal = AgentTerminal(agentId: "s1", program: { .attach(to: "s1", yard: script) })
         defer { terminal.terminate() }
-        func buffer() -> String { terminal.view.selectAll(); return terminal.view.getSelection() ?? "" }
+        func buffer() -> String { terminal.view.screenText }
         for _ in 0..<60 where !buffer().contains("first agent") { try await Task.sleep(for: .milliseconds(50)) }
         #expect(buffer().contains("first agent"))
 
@@ -163,10 +137,21 @@ private let fakeYard: String = {
         let script = dir + "/yard"
         try "#!/bin/sh\necho once\nsleep 1\nexit 0\n".write(toFile: script, atomically: true, encoding: .utf8)
         chmod(script, 0o755)
-        let terminal = AgentTerminal(agentId: "s1", yardOverride: script)
+        let terminal = AgentTerminal(agentId: "s1", program: { .attach(to: "s1", yard: script) })
         defer { terminal.terminate() }
         for _ in 0..<100 where !terminal.exited { try await Task.sleep(for: .milliseconds(50)) }
         try await Task.sleep(for: .seconds(2))
         #expect(terminal.exited)
+    }
+}
+
+@MainActor struct AttachEnvironmentTests {
+    /// The Dock starts an app without a language. tmux then takes the terminal for one without UTF-8
+    /// and shows an underscore for every line, arrow and accent.
+    @Test func attachingSaysThatTheTerminalShowsUTF8() {
+        #expect(TerminalProgram.attach(to: "s1", yard: "yard", environment: [:]).environment["LANG"] == "en_US.UTF-8")
+        #expect(TerminalProgram.attach(to: "s1", yard: "yard", environment: ["LANG": "de_DE.UTF-8"]).environment["LANG"] == "de_DE.UTF-8")
+        let own = TerminalProgram.attach(to: "s1", yard: "yard", environment: ["LC_ALL": "fr_FR.UTF-8"]).environment
+        #expect(own["LANG"] == nil && own["LC_ALL"] == "fr_FR.UTF-8")
     }
 }

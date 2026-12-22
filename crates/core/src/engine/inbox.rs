@@ -84,7 +84,7 @@ impl Engine {
         to_value(&item)
     }
 
-    fn publish_unseen(&self) {
+    pub(crate) fn publish_unseen(&self) {
         let unseen = self
             .store
             .list_source_items()

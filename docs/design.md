@@ -143,7 +143,7 @@ flowchart LR
 
 | Name | What it is |
 |---|---|
-| **Switchyard** | The desktop app. macOS: SwiftUI + AppKit where needed, menu bar extra, terminals via SwiftTerm. Kubuntu: Qt 6, QML + Kirigami, tray via KStatusNotifierItem, terminals via the Konsole KPart (fallback: QTermWidget). A client of Switchyard Core; holds no state of its own. |
+| **Switchyard** | The desktop app. macOS: SwiftUI + AppKit where needed, menu bar extra, terminals via Ghostty's terminal library, looking like Terminal.app. Kubuntu: Qt 6, QML + Kirigami, tray via KStatusNotifierItem, terminals via the Konsole KPart (fallback: QTermWidget). A client of Switchyard Core; holds no state of its own. |
 | **Switchyard Core** (`switchyard-core`) | The Rust daemon on my machine. Runs as a launchd agent on macOS and a systemd user unit on Linux. Owns agents, tasks, worktrees and scratch folders, the secrets broker, intake pollers, notifications and the SQLite store. |
 | **Switchyard Runner** (`switchyard-runner`) | The remote execution component on a remote Debian/Ubuntu host. Runs tmux sessions, worktrees and scratch folders there and forwards credential-helper and hook calls back to Core over the SSH tunnel. Holds no secrets, no intake and no policy store **(call)**. |
 | **Switchyard Policies** | The guardrails and permissions layer inside Core: policy profiles, capability rules (allow / ask / block), admin vs per-agent settings, approvals, and the generators that turn a policy into Claude Code permissions + hook and Codex sandbox / approval config. |
@@ -384,7 +384,7 @@ Both apps have the same structure and differ only in platform conventions.
 - Menu bar extra with "Waiting on me" count; clicking shows pending approvals with Allow / Deny.
 - Notifications with action buttons via `UNUserNotificationCenter`.
 - Touch ID for admin settings.
-- SwiftTerm `LocalProcessTerminalView` running `yard attach`.
+- Ghostty's terminal library (drawn by the GPU) running `yard attach`. It takes font, size, colours and cursor from the default profile of Terminal.app, light or dark, and never reads a Ghostty configuration. It runs any program given as arguments, environment and folder, keeps reading while it is hidden, and ends the program with everything it started when it is closed. The library is built from a pinned Ghostty release by `apps/macos/scripts/build-ghostty.sh`.
 
 ### 12.3 KDE specifics
 
@@ -460,7 +460,7 @@ Both apps have the same structure and differ only in platform conventions.
 | AWS | aws-sdk-rust (SSO, STS) |
 | 1Password | `op` CLI with service account token, or 1Password SDK |
 | Keychain / KWallet | `security-framework` crate on macOS; Secret Service / KWallet D-Bus on Linux |
-| macOS app | Swift 6, SwiftUI, SwiftTerm, UserNotifications, LocalAuthentication |
+| macOS app | Swift 6, SwiftUI, libghostty, UserNotifications, LocalAuthentication |
 | KDE app | Qt 6, QML, Kirigami, KF6 (KNotifications, KStatusNotifierItem, KWallet, KParts/Konsole) |
 | GNOME app | Rust, gtk4-rs, libadwaita, VTE |
 | Packaging | macOS: signed + notarized .pkg (+ Homebrew cask); Ubuntu, Debian and Kubuntu: .deb (+ Flatpak later) |
@@ -537,9 +537,9 @@ Both apps have the same structure and differ only in platform conventions.
 
 Contrast rules: text on Signal Orange is Carbon Black, never white (white on `#F57400` is about 2.6:1). Orange *text* on light backgrounds uses a darker shade, `#A84F00`, for 4.5:1. Informational banners (plan ready) stay blue so they don't compete with approvals.
 
-**Logo.** A Y-shaped switch — a straight track with a branch line leaving it — with a Signal Orange flag at the branch. The wordmark is "Switchyard" in a heavy geometric sans, Carbon Black. The app icon is the mark in Off-white on a Graphite rounded square; the favicon is the same at small sizes.
+**Logo.** A Y-shaped switch — a straight track with a branch line leaving it — with a Signal Orange flag at the branch. The wordmark is "Switchyard" in a heavy geometric sans, black, or white on dark backgrounds. The app icon is the mark in Off-white on a Graphite rounded square with a thin rim; the favicon, for small sizes, has no rim and a larger mark.
 
-![Switchyard logo, app icon and favicon](../branding/switchyard-brand.png)
+![Switchyard logo](../branding/switchyard-logo.svg)
 
-Vector files: `branding/switchyard-mark.svg`, `branding/switchyard-icon.svg` (redrawn from the brand sheet).
+Files and which to use where: `branding/README.md`.
 

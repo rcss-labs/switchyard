@@ -5,10 +5,17 @@ import SwitchyardKit
 @MainActor @Observable
 final class AppModel {
     let store: AppStore
-    let terminals = TerminalRegistry()
+    let terminals: TerminalRegistry
     let notifier: SystemNotifier
 
+    init(store: AppStore, terminals: TerminalRegistry) {
+        self.store = store
+        self.terminals = terminals
+        notifier = SystemNotifier { _ in }
+    }
+
     init() {
+        terminals = TerminalRegistry()
         let box = StoreBox()
         let notifier = SystemNotifier { action in
             Task { @MainActor in box.store?.handle(action) }
@@ -63,7 +70,7 @@ enum ClientDefaults {
 }
 
 extension ThemePreference {
-    /// The whole app follows: windows, sheets and the menu bar popover. The terminal keeps its own dark colours.
+    /// The whole app follows: windows, sheets and the menu bar popover. The terminal takes Terminal.app's colours for it.
     @MainActor func apply() {
         NSApp.appearance = self == .system ? nil : NSAppearance(named: self == .dark ? .darkAqua : .aqua)
     }
@@ -117,12 +124,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
     }
-    /// Quitting only detaches: the attach clients end, the agents keep running in their own sessions.
-    var onTerminate: (@MainActor () -> Void)?
+    /// Closes the terminals before the app goes away, so that their programs can end properly.
+    var onTerminate: (@MainActor () async -> Void)?
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        MainActor.assumeIsolated { UnsavedEdits.mayQuit(verb: "Quit", gerund: "Quitting") ? .terminateNow : .terminateCancel }
+        MainActor.assumeIsolated {
+            guard UnsavedEdits.mayQuit(verb: "Quit", gerund: "Quitting") else { return .terminateCancel }
+            guard let onTerminate else { return .terminateNow }
+            Task { @MainActor in
+                await onTerminate()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
     }
-    func applicationWillTerminate(_ notification: Notification) { MainActor.assumeIsolated { onTerminate?() } }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
@@ -141,7 +155,7 @@ struct SwitchyardApp: App {
                 .onAppear {
                     ClientDefaults.theme.apply()
                     model.notifier.activate()
-                    delegate.onTerminate = { model.terminals.detachAll() }
+                    delegate.onTerminate = { await model.terminals.endAll() }
                     UnsavedEdits.fileName = { model.store.toolFiles.isDirty ? model.store.toolFiles.current?.file.title : nil }
                 }
                 .task { await Snapshotter.run(model: model) }
