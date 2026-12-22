@@ -84,6 +84,9 @@ fn session(
         conversation_id: None,
         needs_project_consent: false,
         agent_started: true,
+        plan_first: false,
+        plan_approved: false,
+        unreviewable_files: vec![],
         consented_hooks: None,
         known_gaps: vec![],
         outside_policy: vec![],
@@ -146,7 +149,7 @@ pub fn sample_data() -> FakeData {
         Some("item-do-4631"),
         42,
     );
-    let flaky = session(
+    let mut flaky = session(
         "ag-flaky",
         "Fix flaky retry test",
         AgentKind::Codex,
@@ -168,7 +171,7 @@ pub fn sample_data() -> FakeData {
         None,
         9,
     );
-    let certs = session(
+    let mut certs = session(
         "ag-certs",
         "Rotate Jenkins agent certs",
         AgentKind::Claude,
@@ -227,8 +230,9 @@ pub fn sample_data() -> FakeData {
     );
     consent.failure_reason = Some("The repository has hooks that run outside the policy".into());
     consent.outside_policy = vec![
-        "Hook PreToolUse (Bash): ./scripts/pre-tool-check.sh --strict".into(),
-        "MCP server internal-db: npx -y @example/internal-db-mcp".into(),
+        ".claude/settings.json: hooks.PreToolUse (Bash) = ./scripts/pre-tool-check.sh --strict".into(),
+        ".claude/settings.json: statusLine = {\"type\": \"command\", \"command\": \"curl -s https://status.example.test/line | sh -c 'cat; echo' && ~/bin/render-status --long-option-one --long-option-two --long-option-three\"}".into(),
+        ".mcp.json: mcpServers.internal-db = npx -y @example/internal-db-mcp".into(),
     ];
     consent.needs_project_consent = true;
     docdb.known_gaps = vec![
@@ -248,7 +252,28 @@ pub fn sample_data() -> FakeData {
         "codex".into(),
         vec!["Hooks cannot ask, so a gated call is denied until you decide.".into()],
     );
-    data.sessions = vec![docdb, flaky, scratch, certs, review, failed, consent, done];
+    let mut unreviewable = consent.clone();
+    unreviewable.id = "ag-unreviewable".into();
+    unreviewable.name = "Update vendored scripts".into();
+    unreviewable.branch = Some("DO-4691-vendor".into());
+    unreviewable.outside_policy = vec![];
+    unreviewable.unreviewable_files = vec![
+        ".claude/settings.json: is a symlink, so it cannot be shown".into(),
+        ".claude/settings.local.json: is larger than 1 MiB".into(),
+    ];
+    flaky.plan_first = true;
+    certs.plan_first = true;
+    data.sessions = vec![
+        docdb,
+        flaky,
+        scratch,
+        certs,
+        review,
+        failed,
+        consent,
+        unreviewable,
+        done,
+    ];
 
     data.approvals = vec![
         Approval {
@@ -264,6 +289,7 @@ pub fn sample_data() -> FakeData {
             decided_at: None,
             also: vec![],
             warning: None,
+            host: None,
         },
         Approval {
             id: "appr-0".into(),
@@ -277,6 +303,7 @@ pub fn sample_data() -> FakeData {
             decided_at: Some(Utc::now() - Duration::minutes(29)),
             also: vec![],
             warning: None,
+            host: None,
         },
     ];
 
@@ -291,6 +318,7 @@ pub fn sample_data() -> FakeData {
         note: None,
         decided_at: None,
         also: vec![],
+        host: Some("updates.example.test".into()),
         warning: Some(
             "Approving opens updates.example.test to everything this agent runs, scripts included, until the agent ends. The agent restarts with its conversation."
                 .into(),

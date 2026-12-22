@@ -65,6 +65,8 @@ for scheme in ${SCHEMES:-light dark}; do
     shot agent-failed "$scheme" "agent:ag-failed:terminal"
     shot agent-consent "$scheme" "agent:ag-consent:terminal"
     shot consent-dialog "$scheme" "consent:ag-consent"
+    shot consent-dialog-unreviewable "$scheme" "consent:ag-unreviewable"
+    shot agent-plan-gate "$scheme" "agent:ag-certs:plan"
     shot agent-scratch "$scheme" "agent:ag-scratch:terminal"
     shot extensions "$scheme" "extensions:plugin:github-tools"
     shot extensions-skill "$scheme" "extensions:skill:code-review:review"

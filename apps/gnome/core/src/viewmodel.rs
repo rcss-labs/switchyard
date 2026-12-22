@@ -253,9 +253,11 @@ pub enum Banner {
         warning: Option<String>,
     },
     PlanReady,
-    /// The repository has hooks or MCP servers that run outside the policy; the owner must choose.
+    /// The repository has settings that run outside the policy (hooks, MCP servers, risky settings);
+    /// the owner must choose. `unreviewable` lists files Core cannot show: then trust is not offered.
     NeedsConsent {
-        hooks: Vec<String>,
+        settings: Vec<String>,
+        unreviewable: Vec<String>,
     },
     Credentials,
     Question,
@@ -299,6 +301,22 @@ pub fn reattach_delay(
     (alive && quick_exits_in_a_row <= 8).then(|| std::time::Duration::from_millis(1200))
 }
 
+/// The plan's Approve button stays reachable while a plan-first agent has no approved plan, whatever
+/// else happened (an approval during planning returns the agent to planning, a retry keeps the gate).
+pub fn plan_approval_open(session: &Session) -> bool {
+    let waiting_for_plan = session.waiting_reason == Some(WaitingReason::PlanReady)
+        && session.state == SessionState::WaitingOnMe;
+    let gated = session.plan_first
+        && !session.plan_approved
+        && !matches!(session.state, SessionState::Preparing | SessionState::Done);
+    waiting_for_plan || gated
+}
+
+/// Consent can only be given when every file could be reviewed; Core refuses to trust otherwise.
+pub fn can_trust_project(session: &Session) -> bool {
+    session.unreviewable_files.is_empty()
+}
+
 pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
     let mut pending = state.pending_for(&session.id);
     if let Some(first) = pending.next() {
@@ -321,7 +339,8 @@ pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
     }
     if state.needs_consent(&session.id) {
         return Some(Banner::NeedsConsent {
-            hooks: session.outside_policy.clone(),
+            settings: session.outside_policy.clone(),
+            unreviewable: session.unreviewable_files.clone(),
         });
     }
     match session.state {
@@ -506,12 +525,58 @@ mod tests {
         s.needs_project_consent = true;
         state.agents.insert(s.id.clone(), s.clone());
         match banner_for(&s, &state) {
-            Some(Banner::NeedsConsent { hooks }) => assert_eq!(hooks.len(), 2),
+            Some(Banner::NeedsConsent {
+                settings,
+                unreviewable,
+            }) => {
+                assert_eq!(settings.len(), 2);
+                assert!(unreviewable.is_empty());
+            }
             other => panic!("{other:?}"),
         }
         s.needs_project_consent = false;
         state.agents.insert(s.id.clone(), s.clone());
         assert_eq!(banner_for(&s, &state), Some(Banner::Failed));
+    }
+
+    #[test]
+    fn unreviewable_files_forbid_trusting_the_project() {
+        let mut s = sample_data()
+            .sessions
+            .into_iter()
+            .find(|s| s.id == "ag-consent")
+            .unwrap();
+        assert!(can_trust_project(&s));
+        s.unreviewable_files = vec![".claude/settings.json: is a symlink".into()];
+        assert!(!can_trust_project(&s));
+    }
+
+    #[test]
+    fn the_plan_can_be_approved_in_every_live_state_until_it_is() {
+        let mut s = sample_data()
+            .sessions
+            .into_iter()
+            .find(|s| s.id == "ag-docdb")
+            .unwrap();
+        s.plan_first = false;
+        s.waiting_reason = None;
+        s.state = SessionState::Running;
+        assert!(!plan_approval_open(&s));
+        s.plan_first = true;
+        for state in [
+            SessionState::Planning,
+            SessionState::Running,
+            SessionState::WaitingOnMe,
+            SessionState::Failed,
+        ] {
+            s.state = state;
+            assert!(plan_approval_open(&s), "{state:?}");
+        }
+        s.state = SessionState::Preparing;
+        assert!(!plan_approval_open(&s));
+        s.state = SessionState::Planning;
+        s.plan_approved = true;
+        assert!(!plan_approval_open(&s));
     }
 
     #[test]
