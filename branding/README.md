@@ -2,9 +2,11 @@
 
 | File | What it is |
 |---|---|
-| `switchyard-brand.png` | Brand sheet: logo with wordmark, app icon, favicon sizes (source artwork) |
-| `switchyard-mark.svg` | The mark alone, Carbon Black with the Signal Orange flag (vector redraw of the brand sheet) |
-| `switchyard-icon.svg` | App icon: Off-white mark on a Graphite rounded square (vector redraw) |
+| `switchyard-logo.svg` | Logo with wordmark, for light backgrounds |
+| `switchyard-logo-dark.svg` | The same with white ink, for dark backgrounds |
+| `switchyard-icon.svg` | App icon on macOS and Linux |
+| `switchyard-favicon.svg` | The icon without its rim and with a larger mark, for 32 pixels and below |
+| `switchyard-mark.svg` | The mark alone; the macOS menu bar shows it in one color |
 
 ## Palette
 
@@ -15,6 +17,6 @@
 | Off-white | `#FAF9F6` |
 | Carbon Black | `#111111` |
 
-Text on Signal Orange is Carbon Black (white on `#F57400` fails contrast). Orange text on light backgrounds uses `#A84F00`.
+The logo, app icon and favicon are the master files. The dark logo and the mark are taken from the logo: change them together.
 
-The SVGs are hand-redrawn approximations of the brand sheet; replace them with the master vector files when available.
+Text on Signal Orange is Carbon Black (white on `#F57400` fails contrast). Orange text on light backgrounds uses `#A84F00`.

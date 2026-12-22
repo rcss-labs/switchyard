@@ -364,17 +364,108 @@ fn creating_an_agent_adds_it_before_the_event_arrives() {
 }
 
 #[test]
-fn discarding_removes_the_agent_and_its_approvals() {
+fn a_discarded_agent_stays_on_the_list_as_done_until_it_is_removed() {
     let r = rig(sample_data());
     start_and_load(&r);
     blocking::<Value>(|d| {
         r.controller
-            .request(method::SESSIONS_DISCARD, json!({"id": "ag-docdb"}), d)
+            .request(method::SESSIONS_DISCARD, json!({"id": "ag-scratch"}), d)
     })
     .unwrap();
     let s = r.controller.snapshot();
-    assert!(!s.agents.contains_key("ag-docdb"));
-    assert!(s.approvals.iter().all(|a| a.session_id != "ag-docdb"));
+    assert_eq!(s.agents["ag-scratch"].state, SessionState::Done);
+}
+
+fn remove(r: &common::Rig, ids: &[&str]) -> RemoveSessionsResult {
+    let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+    blocking(|d| r.controller.remove_agents(ids, d)).expect("removed")
+}
+
+#[test]
+fn removing_finished_agents_takes_them_and_their_approvals_off_the_list_and_core_forgets_them() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    r.core
+        .data()
+        .approvals
+        .push(decided_approval("appr-done", "ag-done"));
+    let result = remove(&r, &["ag-done", "ag-failed"]);
+    assert_eq!(result.removed, ["ag-done", "ag-failed"]);
+    assert!(result.kept.is_empty());
+    let s = r.controller.snapshot();
+    assert!(!s.agents.contains_key("ag-done") && !s.agents.contains_key("ag-failed"));
+    assert!(s.approvals.iter().all(|a| a.session_id != "ag-done"));
+    assert!(r.core.data().sessions.iter().all(|x| x.id != "ag-done"));
+    // a re-list (after a reconnect) does not bring them back
+    r.core.kick_clients();
+    wait_for_state(&r.controller, "re-listed", |s| {
+        s.is_connected() && s.loaded_once && !s.agents.is_empty()
+    });
+    assert!(!r.controller.snapshot().agents.contains_key("ag-done"));
+}
+
+fn decided_approval(id: &str, session: &str) -> Approval {
+    let mut a = sample_data().approvals.remove(1);
+    a.id = id.into();
+    a.session_id = session.into();
+    a
+}
+
+#[test]
+fn removing_keeps_what_core_keeps_and_says_why() {
+    let mut data = sample_data();
+    data.live_agents = vec!["ag-failed".into()];
+    let r = rig(data);
+    start_and_load(&r);
+    let result = remove(&r, &["ag-failed", "ag-docdb", "nope", "ag-done"]);
+    assert_eq!(result.removed, ["ag-done"]);
+    let kept: Vec<&str> = result.kept.iter().map(|k| k.id.as_str()).collect();
+    assert_eq!(kept, ["ag-failed", "ag-docdb", "nope"]);
+    assert!(result.kept[0].reason.contains("still running"));
+    let s = r.controller.snapshot();
+    assert!(s.agents.contains_key("ag-failed") && s.agents.contains_key("ag-docdb"));
+}
+
+#[test]
+fn an_inbox_item_of_a_removed_agent_is_free_again_after_the_inbox_is_reloaded() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    assert_eq!(
+        r.controller
+            .snapshot()
+            .inbox
+            .iter()
+            .find(|i| i.id == "item-do-4590")
+            .and_then(|i| i.session_id.clone()),
+        Some("ag-done".into())
+    );
+    remove(&r, &["ag-done"]);
+    wait_for_state(&r.controller, "inbox item freed", |s| {
+        s.inbox
+            .iter()
+            .any(|i| i.id == "item-do-4590" && i.session_id.is_none())
+    });
+}
+
+#[test]
+fn an_older_core_hides_removing_and_a_current_one_shows_it() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    wait_for_state(&r.controller, "probed", |s| s.remove_supported.is_some());
+    assert_eq!(r.controller.snapshot().remove_supported, Some(true));
+    assert_eq!(r.core.data().sessions.len(), sample_data().sessions.len());
+
+    let mut data = sample_data();
+    data.remove_supported = false;
+    let old = rig(data);
+    start_and_load(&old);
+    wait_for_state(&old.controller, "probed", |s| s.remove_supported.is_some());
+    assert_eq!(old.controller.snapshot().remove_supported, Some(false));
+    let done = old.controller.snapshot().agents["ag-done"].clone();
+    assert!(!app_core::viewmodel::can_remove(
+        &old.controller.snapshot(),
+        &done
+    ));
 }
 
 #[test]
@@ -414,8 +505,14 @@ fn closing_the_app_only_reads_and_never_ends_an_agent() {
             || m == "usage.summary"
             || m == "extensions.warnings"
             || m == "updates.status"
-            || m == "agents.programs"),
+            || m == "agents.programs"
+            // asking Core whether it knows the method, with no agent named: it changes nothing
+            || m == "sessions.remove"),
         "{called:?}"
+    );
+    assert_eq!(
+        r.core.last_params("sessions.remove").unwrap()["ids"],
+        json!([])
     );
     // Agents are still there for the next run.
     assert_eq!(r.core.data().sessions.len(), sample_data().sessions.len());

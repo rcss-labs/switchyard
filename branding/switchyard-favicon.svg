@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img">
+<title>Switchyard</title>
+<rect width="32" height="32" rx="7" fill="#202020"/>
+<path fill="#fff" d="M8 6H12V16L19 9H24L14 19Q12 21 12 23V27H8Z"/>
+<path fill="#F57400" d="M20 8L23 5H28L25 8Z"/>
+</svg>

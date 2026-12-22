@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+pub mod direct;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -99,6 +100,7 @@ pub const PATIENCE: Duration = Duration::from_secs(40);
 pub struct Client {
     reader: BufReader<tokio::net::unix::OwnedReadHalf>,
     writer: tokio::net::unix::OwnedWriteHalf,
+    partial: Vec<u8>,
 }
 
 impl Client {
@@ -107,6 +109,7 @@ impl Client {
         Client {
             reader: BufReader::new(r),
             writer: w,
+            partial: Vec::new(),
         }
     }
     pub async fn send_raw(&mut self, line: &str) {
@@ -130,6 +133,14 @@ impl Client {
             .expect("timed out waiting for a line")
             .unwrap_or(0);
         (n > 0).then(|| serde_json::from_str(&line).unwrap())
+    }
+    /// Waits for the next line however long it takes; safe to cancel.
+    pub async fn recv_forever(&mut self) -> Option<Value> {
+        let n = self.reader.read_until(b'\n', &mut self.partial).await;
+        match n {
+            Ok(0) | Err(_) => None,
+            Ok(_) => serde_json::from_slice(&std::mem::take(&mut self.partial)).ok(),
+        }
     }
     pub async fn call(&mut self, id: u64, method: &str, params: Value) -> Value {
         self.send(id, method, params).await;

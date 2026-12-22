@@ -234,6 +234,86 @@ pub fn sidebar_groups<'a>(state: &'a AppState, search: &str) -> Vec<(Group, Vec<
         .collect()
 }
 
+/// Done or failed, and a Core that can take it off the list.
+pub fn can_remove(state: &AppState, session: &Session) -> bool {
+    state.remove_supported != Some(false)
+        && matches!(session.state, SessionState::Done | SessionState::Failed)
+}
+
+/// The agents of the Done group as the sidebar shows them now (the search narrows it).
+pub fn finished_agent_ids(state: &AppState, search: &str) -> Vec<String> {
+    sidebar_groups(state, search)
+        .into_iter()
+        .filter(|(group, _)| *group == Group::Done)
+        .flat_map(|(_, agents)| agents.into_iter().map(|s| s.id.clone()))
+        .collect()
+}
+
+/// Which agent to show after `removed` went off the list while `selected` was open: the next one
+/// below in the sidebar, else the one above. None when nothing is left.
+pub fn next_after_removal(state: &AppState, selected: &str, removed: &[String]) -> Option<String> {
+    let order: Vec<&str> = sidebar_groups(state, "")
+        .into_iter()
+        .flat_map(|(_, agents)| agents.into_iter().map(|s| s.id.as_str()))
+        .collect();
+    let index = order.iter().position(|id| *id == selected)?;
+    let kept = |id: &str| !removed.iter().any(|r| r == id);
+    order[index + 1..]
+        .iter()
+        .find(|id| kept(id))
+        .or_else(|| order[..index].iter().rev().find(|id| kept(id)))
+        .map(|id| id.to_string())
+}
+
+/// The words of the one confirmation. Names are plain text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovalPrompt {
+    pub title: String,
+    pub message: String,
+    pub button: String,
+}
+
+/// `folder_exists` says whether the folder of a local session is still on this computer.
+pub fn removal_prompt(
+    sessions: &[&Session],
+    folder_exists: &dyn Fn(&Session) -> bool,
+) -> RemovalPrompt {
+    let folders: Vec<&Session> = sessions
+        .iter()
+        .copied()
+        .filter(|s| !s.path.is_empty() && (s.host != LOCAL_HOST || folder_exists(s)))
+        .collect();
+    if let [only] = sessions {
+        let mut message = "Its files are not deleted.".to_string();
+        if let Some(folder) = folders.first() {
+            if folder.host == LOCAL_HOST {
+                message.push_str(&format!(" The folder stays at {}.", folder.path));
+            } else {
+                message.push_str(&format!(
+                    " The folder stays on {} at {}.",
+                    folder.host, folder.path
+                ));
+            }
+        }
+        return RemovalPrompt {
+            title: format!("Remove \"{}\" from the list?", only.name),
+            message,
+            button: "Remove from list".into(),
+        };
+    }
+    let mut message = "Their files are not deleted.".to_string();
+    match folders.as_slice() {
+        [] => {}
+        [one] => message.push_str(&format!(" The folder stays at {}.", one.path)),
+        many => message.push_str(&format!(" The {} folders stay where they are.", many.len())),
+    }
+    RemovalPrompt {
+        title: format!("Remove {} finished agents from the list?", sessions.len()),
+        message,
+        button: format!("Remove {} from list", sessions.len()),
+    }
+}
+
 pub fn group_count(state: &AppState, group: Group) -> usize {
     state
         .agents
@@ -1318,5 +1398,109 @@ mod tests {
         ] {
             assert!(!has_web_scheme(no), "{no}");
         }
+    }
+
+    // ----- removing finished agents -----
+
+    fn state_with(extra_done: bool) -> AppState {
+        let mut state = AppState::default();
+        let mut sessions = sample_data().sessions;
+        if extra_done {
+            let mut another = sessions.iter().find(|s| s.id == "ag-done").unwrap().clone();
+            another.id = "ag-done-2".into();
+            another.name = "Scratch sketch".into();
+            another.created_at -= Duration::minutes(10);
+            sessions.push(another);
+        }
+        state.set_agents(sessions);
+        state
+    }
+
+    #[test]
+    fn only_done_and_failed_agents_can_be_removed_and_only_by_a_core_that_can() {
+        let mut state = state_with(false);
+        for (id, expected) in [
+            ("ag-done", true),
+            ("ag-failed", true),
+            ("ag-docdb", false),
+            ("ag-scratch", false),
+            ("ag-review", false),
+        ] {
+            assert_eq!(can_remove(&state, &state.agents[id]), expected, "{id}");
+        }
+        state.remove_supported = Some(false);
+        assert!(!can_remove(&state, &state.agents["ag-done"]));
+    }
+
+    #[test]
+    fn remove_all_finished_means_the_done_group_as_the_sidebar_shows_it() {
+        let state = state_with(true);
+        assert_eq!(finished_agent_ids(&state, ""), ["ag-done", "ag-done-2"]);
+        assert_eq!(finished_agent_ids(&state, "sketch"), ["ag-done-2"]);
+    }
+
+    #[test]
+    fn the_next_agent_is_the_one_below_else_the_one_above_else_none() {
+        let state = state_with(true);
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Done is the last group: its first agent is followed by the second
+        assert_eq!(
+            next_after_removal(&state, "ag-done", &ids(&["ag-done"])),
+            Some("ag-done-2".to_string())
+        );
+        // the last one of all: the one above
+        assert_eq!(
+            next_after_removal(&state, "ag-done-2", &ids(&["ag-done-2"])),
+            Some("ag-done".to_string())
+        );
+        // everything below goes too: the last agent of the group above
+        let last_failed = sidebar_groups(&state, "")
+            .into_iter()
+            .find(|(g, _)| *g == Group::Failed)
+            .and_then(|(_, agents)| agents.last().map(|s| s.id.clone()));
+        assert!(last_failed.is_some());
+        assert_eq!(
+            next_after_removal(&state, "ag-done", &ids(&["ag-done", "ag-done-2"])),
+            last_failed
+        );
+        let mut alone = AppState::default();
+        alone.set_agents(vec![state.agents["ag-done"].clone()]);
+        assert_eq!(
+            next_after_removal(&alone, "ag-done", &ids(&["ag-done"])),
+            None
+        );
+    }
+
+    #[test]
+    fn the_question_names_the_agent_and_says_files_stay_with_the_folder() {
+        let state = state_with(false);
+        let done = &state.agents["ag-done"];
+        let here = |_: &Session| true;
+        let prompt = removal_prompt(&[done], &here);
+        assert_eq!(
+            prompt.title,
+            format!("Remove \"{}\" from the list?", done.name)
+        );
+        assert!(prompt.message.contains("not deleted"));
+        assert!(prompt.message.contains(&done.path), "{}", prompt.message);
+        let gone = removal_prompt(&[done], &|_: &Session| false);
+        assert!(gone.message.contains("not deleted") && !gone.message.contains(&done.path));
+    }
+
+    #[test]
+    fn the_question_for_several_names_the_number_and_a_name_stays_plain() {
+        let state = state_with(true);
+        let two = [&state.agents["ag-done"], &state.agents["ag-done-2"]];
+        let prompt = removal_prompt(&two, &|_: &Session| true);
+        assert!(
+            prompt.title.contains("2 finished agents"),
+            "{}",
+            prompt.title
+        );
+        assert!(prompt.message.contains("2 folders"), "{}", prompt.message);
+        let mut odd = state.agents["ag-done"].clone();
+        odd.name = "<b>bold</b> & **x**".into();
+        let prompt = removal_prompt(&[&odd], &|_: &Session| false);
+        assert!(prompt.title.contains("<b>bold</b> & **x**"));
     }
 }

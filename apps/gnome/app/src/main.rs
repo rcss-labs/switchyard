@@ -17,6 +17,7 @@ mod runterm;
 mod settings;
 mod sidebar;
 mod terminal;
+mod terminal_look;
 mod theme;
 mod tray;
 mod updates;

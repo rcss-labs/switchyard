@@ -52,7 +52,7 @@ Covers M1 to M7 of [design.md](design.md). [api.md](api.md) and `crates/proto` a
 - Check the current Slack docs for saved items and reaction scopes; record the answer in `docs/slack.md`.
 
 ### T6 `apps/macos`
-- SwiftPM app, Swift 6, macOS 15+, SwiftTerm. `SwitchyardKit` (models, client with reconnect, observable store) is separate from the UI and tested against a fake socket server.
+- SwiftPM app, Swift 6, macOS 15+, Ghostty's terminal library. `SwitchyardKit` (models, client with reconnect, observable store) is separate from the UI and tested against a fake socket server.
 - All of design 12.1, 12.2 and 12.5, plus 13. The terminal runs `yard attach <id>`. Script to assemble `Switchyard.app`.
 
 ### T7 `apps/kde`

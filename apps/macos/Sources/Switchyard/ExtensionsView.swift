@@ -175,15 +175,20 @@ struct ExtensionDetailView: View {
                 .padding(16)
             }
         }
-        .confirmationDialog(enableTitle, isPresented: $confirmEnable, titleVisibility: .visible) {
-            Button(item.enabled ? "Turn off" : "Turn on", role: item.enabled ? nil : .destructive) { Task { await toggle() } }
-        } message: { Text(enableMessage) }
-        .confirmationDialog("Update \(item.name)?", isPresented: $confirmUpdate, titleVisibility: .visible) {
-            Button("Update") { Task { busy = true; _ = await store.updateExtension(item); busy = false } }
-        } message: { Text((item.codeWarning ?? "") + " A new version can change what runs. Needs Touch ID.") }
-        .confirmationDialog("Remove \(item.name)?", isPresented: $confirmRemove, titleVisibility: .visible) {
-            Button("Remove", role: .destructive) { Task { busy = true; _ = await store.removeExtension(item); busy = false } }
-        } message: { Text("This also removes it for the \(item.agent.label) CLI outside Switchyard. Needs Touch ID.") }
+        .confirmation(isPresented: $confirmEnable, title: enableTitle, message: enableMessage) {
+            [ConfirmationButton(title: item.enabled ? "Turn off" : "Turn on", role: item.enabled ? .normal : .destructive) { Task { await toggle() } },
+             ConfirmationButton(title: "Cancel", role: .cancel) {}]
+        }
+        .confirmation(isPresented: $confirmUpdate, title: "Update \(item.name)?", message: (item.codeWarning ?? "") + " A new version can change what runs. Needs Touch ID.") {
+            let item = item
+            return [ConfirmationButton(title: "Update") { Task { busy = true; _ = await store.updateExtension(item); busy = false } },
+                    ConfirmationButton(title: "Cancel", role: .cancel) {}]
+        }
+        .confirmation(isPresented: $confirmRemove, title: "Remove \(item.name)?", message: "This also removes it for the \(item.agent.label) CLI outside Switchyard. Needs Touch ID.") {
+            let item = item
+            return [ConfirmationButton(title: "Remove", role: .destructive) { Task { busy = true; _ = await store.removeExtension(item); busy = false } },
+                    ConfirmationButton(title: "Cancel", role: .cancel) {}]
+        }
     }
 
     private var actions: some View {
@@ -285,12 +290,14 @@ struct InstallPluginSheet: View {
             }
         }
         .padding(20).frame(width: 640)
-        .confirmationDialog("Install \(chosen?.name ?? "plugin")?", isPresented: $store.confirmInstall, titleVisibility: .visible) {
-            Button("Install") {
-                guard let chosen else { return }
-                Task { installing = true; if await store.installPlugin(chosen) { store.installCandidateId = nil; dismiss() }; installing = false }
-            }
-        } message: { Text((chosen?.installWarning.map { $0 + " " } ?? "") + "Needs Touch ID.") }
+        .confirmation(isPresented: $store.confirmInstall, title: "Install \(chosen?.name ?? "plugin")?", message: (chosen?.installWarning.map { $0 + " " } ?? "") + "Needs Touch ID.") {
+            let chosen = chosen
+            return [ConfirmationButton(title: "Install") {
+                        guard let chosen else { return }
+                        Task { installing = true; if await store.installPlugin(chosen) { store.installCandidateId = nil; dismiss() }; installing = false }
+                    },
+                    ConfirmationButton(title: "Cancel", role: .cancel) {}]
+        }
     }
 }
 

@@ -277,7 +277,7 @@ impl Probe for MacProbe {
     }
 }
 
-fn process_info(pid: i32) -> Option<ProcInfo> {
+pub(super) fn process_info(pid: i32) -> Option<ProcInfo> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let want = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
     // SAFETY: `info` is `want` bytes.
@@ -533,7 +533,9 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let tree = loop {
             let tree = probe.tree(&[shell.id()]);
-            if tree.len() >= 3 || std::time::Instant::now() > deadline {
+            // A child has the shell's name until it has become `sleep`.
+            let sleeps = tree.iter().filter(|p| p.name == "sleep").count();
+            if sleeps >= 2 || std::time::Instant::now() > deadline {
                 break tree;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));

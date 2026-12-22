@@ -138,6 +138,7 @@ pub mod method {
     pub const SESSIONS_FINISH: &str = "sessions.finish";
     pub const SESSIONS_GRADUATE: &str = "sessions.graduate";
     pub const SESSIONS_DISCARD: &str = "sessions.discard";
+    pub const SESSIONS_REMOVE: &str = "sessions.remove";
     pub const SESSIONS_LINK_SOURCE: &str = "sessions.link_source";
     pub const SESSIONS_SET_OVERRIDES: &str = "sessions.set_overrides";
     pub const SESSIONS_BRIEF: &str = "sessions.brief";
@@ -396,6 +397,10 @@ pub struct CreateSession {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstallUpdate {
     pub version: String,
+    /// The owner agreed that running agents are stopped for it. Only looked at by a Core with the
+    /// capability `direct_terminal`.
+    #[serde(default)]
+    pub stop_agents: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

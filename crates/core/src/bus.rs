@@ -39,11 +39,23 @@ impl EventBus {
         self.subs.lock().unwrap().len()
     }
 
-    pub fn publish(&self, event: &Event) {
+    fn encode(event: &Event) -> Line {
         let params = serde_json::to_value(event).unwrap_or(serde_json::Value::Null);
-        let line: Line = serde_json::json!({"jsonrpc": "2.0", "method": "event", "params": params})
+        serde_json::json!({"jsonrpc": "2.0", "method": "event", "params": params})
             .to_string()
-            .into();
+            .into()
+    }
+
+    /// Sends an event to one subscriber. False when that connection has not subscribed or cannot
+    /// take it now.
+    pub fn publish_to(&self, conn_id: u64, event: &Event) -> bool {
+        let subs = self.subs.lock().unwrap();
+        subs.get(&conn_id)
+            .is_some_and(|sub| sub.tx.try_send(Self::encode(event)).is_ok())
+    }
+
+    pub fn publish(&self, event: &Event) {
+        let line = Self::encode(event);
         self.subs
             .lock()
             .unwrap()

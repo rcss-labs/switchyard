@@ -1,7 +1,11 @@
 // Spike result as a test: the Konsole KPart really embeds in a QWidget app, runs a program, and keeps it
 // running while another agent's terminal is shown.
 #include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QImage>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QtTest>
 
 #include "app/terminalhost.h"
@@ -81,7 +85,51 @@ private slots:
         QVERIFY(!host.hasTerminal("a"));
         QVERIFY(host.isProcessAlive("b"));
     }
+
+    // The terminal is Konsole's own, not ours: the owner's default profile decides colours and the scroll bar,
+    // and the host adds no frame, margin or colour of its own around it.
+    void showsTheOwnersDefaultKonsoleProfileWithNothingOfOursAroundIt()
+    {
+        TerminalHost host;
+        host.resize(600, 400);
+        host.show();
+        QCOMPARE(host.ensureTerminal("a", {"sleep", "30"}), QString());
+        QVERIFY(QTest::qWaitFor([&] { return host.processId("a") > 0; }, 5000));
+        QTest::qWait(600); // the first paint
+        const QImage shot = host.grab().toImage().convertToFormat(QImage::Format_RGB32);
+        const QRgb owners = qRgb(12, 34, 56); // the background of the colour scheme in the owner's profile
+        QCOMPARE(shot.pixel(shot.width() / 2, shot.height() / 2), owners);
+        QCOMPARE(shot.pixel(0, 0), owners);                                  // no frame, no margin of ours
+        QCOMPARE(shot.pixel(shot.width() - 1, shot.height() / 2), owners);   // the profile hides the scroll bar
+        QCOMPARE(shot.pixel(shot.width() - 1, shot.height() - 1), owners);
+        QCOMPARE(shot.pixel(0, shot.height() - 1), owners);
+    }
 };
 
-QTEST_MAIN(TstTerminal)
+// The owner's Konsole settings must exist before anything reads them, so they are made before the application.
+int main(int argc, char **argv)
+{
+    QTemporaryDir home;
+    if (!home.isValid()) return 1;
+    const auto write = [&](const QString &relative, const QByteArray &text) {
+        const QString path = home.filePath(relative);
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly)) return false;
+        file.write(text);
+        return true;
+    };
+    const bool ok =
+        write("config/konsolerc", "[Desktop Entry]\nDefaultProfile=Owner.profile\n")
+        && write("data/konsole/Owner.profile",
+                 "[Appearance]\nColorScheme=Owner\nFont=Hack,14,-1,5,50,0,0,0,0,0\n\n[General]\nName=Owner\nParent=FALLBACK/\n\n[Scrolling]\nScrollBarPosition=2\n")
+        && write("data/konsole/Owner.colorscheme",
+                 "[Background]\nColor=12,34,56\n\n[Foreground]\nColor=250,250,250\n\n[General]\nDescription=Owner\nOpacity=1\n");
+    if (!ok) return 1;
+    qputenv("XDG_CONFIG_HOME", home.filePath("config").toUtf8());
+    qputenv("XDG_DATA_HOME", home.filePath("data").toUtf8());
+    QApplication app(argc, argv);
+    TstTerminal test;
+    return QTest::qExec(&test, argc, argv);
+}
 #include "tst_terminal.moc"

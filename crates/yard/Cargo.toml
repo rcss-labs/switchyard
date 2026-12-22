@@ -20,5 +20,15 @@ anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 
+# the last ones are for tests/with_core.rs, which runs the real Core
 [dev-dependencies]
 tempfile.workspace = true
+async-trait = "0.1"
+tokio.workspace = true
+chrono.workspace = true
+switchyard-core = { path = "../core" }
+switchyard-runner = { path = "../runner" }
+switchyard-intake.workspace = true
+switchyard-policies.workspace = true
+switchyard-secrets.workspace = true
+switchyard-store.workspace = true

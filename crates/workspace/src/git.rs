@@ -694,6 +694,8 @@ pub fn graduate(
     move_dir(&source, &destination)?;
 
     let checkout = Checkout::open_main(&destination)?;
+    checkout.settle_pointers(false, true)?;
+    checkout.release_pointers()?;
     let view = View::for_checkout(&checkout, false)?;
     let long = std::time::Duration::from_secs(600);
     view.output_with(&["add", "-A"], &[], 1024 * 1024, long, false)?;
@@ -1024,11 +1026,13 @@ mod tests {
         run(&dir, &["add", "."]);
         run(&dir, &["commit", "-q", "-m", "early work"]);
         fs::write(dir.join("later.txt"), "uncommitted\n").unwrap();
+        fs::write(dir.join(".git/commondir"), "./\n").unwrap();
 
         let groot = tmp.path().join("projects");
         let dest = graduate(&root, &dir, &groot, "My Cool Tool").unwrap();
         assert_eq!(dest.file_name().unwrap(), "my-cool-tool");
         assert!(!dir.exists());
+        assert!(!dest.join(".git/commondir").exists(), "a normal repository");
         let log = run(&dest, &["log", "--format=%s"]);
         assert!(
             log.contains("early work") && log.starts_with("chore: import"),
