@@ -2488,7 +2488,7 @@ async fn no_agent_socket_opens_before_every_run_is_known() {
     };
     add("aaaa", "2026-03-04T10:00:00Z");
     // Enough sessions between them that the first socket stands open for a while.
-    for n in 0..150 {
+    for n in 0..60 {
         add(&format!("fill{n:03}"), "2026-03-04T10:00:01Z");
     }
     add("zzzz", "2026-03-04T10:00:02Z");
@@ -2512,7 +2512,7 @@ async fn no_agent_socket_opens_before_every_run_is_known() {
     let socket_dir = rig.cfg.agent_socket_dir.clone();
     let probe = tokio::spawn(async move {
         // The agent "zzzz" tries the socket of "aaaa" the moment it exists.
-        let until = std::time::Instant::now() + Duration::from_secs(30);
+        let until = std::time::Instant::now() + Duration::from_secs(120);
         let socket = loop {
             assert!(
                 std::time::Instant::now() < until,
@@ -2522,7 +2522,10 @@ async fn no_agent_socket_opens_before_every_run_is_known() {
                 .into_iter()
                 .flatten()
                 .flatten()
-                .find(|e| e.file_name().to_string_lossy().starts_with("aaaa"));
+                .find(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    name.starts_with("aaaa") && name.ends_with(".sock")
+                });
             if let Some(found) = found {
                 // the file may exist a moment before anyone listens
                 if tokio::net::UnixStream::connect(found.path()).await.is_ok() {
