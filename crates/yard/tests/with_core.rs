@@ -366,3 +366,45 @@ async fn an_agent_that_is_stopped_on_its_host_comes_back_in_the_same_terminal() 
     assert_ne!(now["state"], "failed", "{now}");
     assert!(y.text().contains("Reconnecting"), "{}", y.text());
 }
+
+/// A dead ssh says nothing about the agent on the host, whatever killed it.
+#[tokio::test]
+async fn an_agent_whose_ssh_was_killed_comes_back_after_the_old_one_is_gone() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, env!("CARGO_BIN_EXE_yard")));
+        // Here ssh is a process of its own, which can die while `yard run --host` goes on.
+        let script = std::fs::read_to_string(&c.ssh_binary).unwrap();
+        assert!(script.contains("exec env -i"));
+        std::fs::write(&c.ssh_binary, script.replace("exec env -i", "env -i")).unwrap();
+    })
+    .await;
+    rig.add_host("box").await;
+    for signal in [libc::SIGKILL, libc::SIGTERM, libc::SIGHUP] {
+        let s = rig
+            .scratch(json!({"host": "box", "first_prompt": "x"}))
+            .await;
+        let id = id_of(&s);
+        let mut y = yard(&rig, &["run", &id], None);
+        until("the CLI is up there", || starts(&s) == 1).await;
+        rig.wait_terminal(&id, "elsewhere").await;
+        let old: i32 = file(&s, "pids.log").trim().parse().unwrap();
+        // SAFETY: a signal to a process below the terminal this test started.
+        unsafe { libc::kill(cli_pid(&rig, &id), signal) };
+        until("the CLI is up there again", || {
+            let again = starts(&s) == 2;
+            assert!(!(again && alive(old)), "two agents on one conversation");
+            again
+        })
+        .await;
+        let now = rig
+            .wait_for(&id, "running again", |s| {
+                s["terminal"] == "elsewhere" && s.get("interruption").is_none()
+            })
+            .await;
+        assert_ne!(now["state"], "failed", "{signal}: {now}");
+        assert!(y.text().contains("Reconnecting"), "{}", y.text());
+    }
+}

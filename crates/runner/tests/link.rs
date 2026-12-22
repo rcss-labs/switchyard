@@ -1780,6 +1780,15 @@ async fn agent_on_host(f: &Fixture, kit: &HostKit, link: &LinkHandle, cli: Strin
     term
 }
 
+fn cli_pid(f: &Fixture) -> i32 {
+    seen(f, "runs.started")[0]["pid"].as_i64().unwrap() as i32
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
 /// What ssh passes on to the `yard run` at the other end.
 async fn exit_code(term: &mut HostTerminal) -> Option<i32> {
     for _ in 0..400 {
@@ -1908,4 +1917,63 @@ async fn after_a_runner_restart_an_agent_is_stopped_when_core_stays_away() {
     let since = std::time::Instant::now();
     assert_eq!(exit_code(&mut term).await, Some(255));
     assert!(since.elapsed() > Duration::from_secs(3), "not at once");
+    assert!(!alive(cli_pid(&runner.f)), "the CLI itself is gone");
+}
+
+#[tokio::test]
+async fn after_an_update_an_agent_is_stopped_when_core_is_too_old_for_the_runner() {
+    let mut runner = Restartable::start(RunTimings {
+        link_loss_stop: Duration::from_secs(4),
+        ..patient()
+    });
+    let kit = HostKit::new();
+    let link = linked(&runner.f, CORE_A).await;
+    let cli = kit.cli("fake-codex", "exec sleep 60");
+    let mut term = agent_on_host(&runner.f, &kit, &link, cli).await;
+    drop(link);
+    runner.crash().await;
+    runner.start_again();
+    // That Core tries again and again and is refused each time: nobody can tell the agent's hooks
+    // anything, so it must not go on for good.
+    let mut ended = None;
+    for _ in 0..60 {
+        let core = try_raw_core(runner.f.dir.path(), CORE_A, 1).await;
+        assert!(core.is_err());
+        ended = term.child.try_wait().unwrap();
+        if ended.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(ended.and_then(|s| s.code()), Some(255), "{}", term.text());
+    assert!(!alive(cli_pid(&runner.f)));
+}
+
+/// Only on Linux: there the Runner knows what a dead `yard run --host` left behind by its mark.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_agent_of_a_killed_yard_run_is_gone_before_its_successor_is_handed_out() {
+    let f = start_runner_with(|c| {
+        c.timings = patient();
+        let agents = c.control_socket.parent().unwrap().join("agents");
+        c.sweeper = Arc::new(switchyard_runner::runs::MarkerSweeper::new(agents));
+    });
+    let kit = HostKit::new();
+    let link = linked(&f, CORE_A).await;
+    let mut launch = launch_json("r1", 1, "x");
+    launch["argv"] = json!([kit.cli("fake-codex", "exec sleep 60")]);
+    launch["env"]["SWITCHYARD_SESSION_ID"] = json!("s1");
+    launch["env"]["SWITCHYARD_SOCKET"] = json!(f.dir.path().join("agents/s1.sock"));
+    offer_with(&link, "s1", launch, 1).await.unwrap();
+    let mut term = kit.host_terminal(f.dir.path(), "s1");
+    wait_for("the start report", || !seen(&f, "runs.started").is_empty()).await;
+    let old = cli_pid(&f);
+    assert!(alive(old));
+    term.child.kill().unwrap();
+    term.child.wait().unwrap();
+    assert!(alive(old), "nothing ended it with its parent");
+    offer(&link, "s1", "r2", 2).await.unwrap();
+    let mut next = FakeRun::connect(f.dir.path()).await;
+    assert_eq!(next.claim("s1").await.unwrap()["run_id"], "r2");
+    assert!(!alive(old));
 }
