@@ -13,6 +13,7 @@ SettingsPane {
         const p = policy.find(app.settings.default_policy || "balanced"); policy.currentIndex = p >= 0 ? p : 0
         planSourced.checked = app.settings.plan_first_sourced !== false
         planBlank.checked = app.settings.plan_first_blank === true
+        remoteControl.checked = app.settings.remote_control !== false
         scratch.text = app.settings.scratch_root || ""
         graduate.text = app.settings.graduate_root || ""
         checkUpdates.checked = app.settings.check_for_updates !== false
@@ -27,11 +28,13 @@ SettingsPane {
     onVisibleChanged: if (visible) app.refreshPrograms()
     Component.onCompleted: { load(); loadPrograms(); if (visible) app.refreshPrograms() }
     Connections { target: app; function onSettingsChanged() { pane.loadPrograms(); pane.load() } function onConfigChanged() { pane.load() } }
-    onSaveRequested: saveSettings({
+    // A Core without the setting is not given one: saving keeps every field Core sent, and adds this one only when there is a row for it.
+    onSaveRequested: saveSettings(Object.assign({
         poll_interval_seconds: poll.value, default_agent: agent.currentIndex === 1 ? "codex" : "claude",
         default_policy: policy.currentText, plan_first_sourced: planSourced.checked, plan_first_blank: planBlank.checked,
         scratch_root: scratch.text, graduate_root: graduate.text, check_for_updates: checkUpdates.checked, suggest_workspace: suggestWorkspace.checked,
-        claude_path: claudeProgram.text.trim(), codex_path: codexProgram.text.trim() })
+        claude_path: claudeProgram.text.trim(), codex_path: codexProgram.text.trim() },
+        remoteControl.visible ? { remote_control: remoteControl.checked } : {}))
 
     // Two columns when there is room, one when there is not.
     GridLayout {
@@ -90,6 +93,13 @@ SettingsPane {
         QQC2.ComboBox { id: policy; Kirigami.FormData.label: "Default policy:"; model: app.policyNames }
         QQC2.CheckBox { id: planSourced; Kirigami.FormData.label: "Plan first:"; text: "For agents started from a ticket, PR or thread" }
         QQC2.CheckBox { id: planBlank; text: "For blank agents with a first prompt" }
+        QQC2.CheckBox {
+            id: remoteControl
+            objectName: "remoteControlSetting"
+            visible: app.settings.remote_control !== undefined // an older Core does not have the setting
+            text: "Remote control for new Claude Code agents"
+            Accessible.description: "Follow and steer the agent from claude.ai or the Claude app. While it is on, Anthropic also stores the conversation."
+        }
         QQC2.CheckBox {
             id: suggestWorkspace
             objectName: "suggestWorkspaceBox"

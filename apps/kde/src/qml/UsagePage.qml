@@ -38,6 +38,13 @@ Kirigami.Page {
             }
             Item { Layout.fillWidth: true }
             QQC2.TabBar {
+                objectName: "splitTabs"
+                background: null
+                currentIndex: page.usage.splitByModel ? 0 : 1
+                QQC2.TabButton { text: "By model"; width: implicitWidth; onClicked: page.usage.splitByModel = true }
+                QQC2.TabButton { text: "By tool"; width: implicitWidth; onClicked: page.usage.splitByModel = false }
+            }
+            QQC2.TabBar {
                 background: null
                 currentIndex: page.tokens ? 1 : 0
                 QQC2.TabButton { text: "Cost"; width: implicitWidth; onClicked: page.usage.metric = "cost" }
@@ -47,6 +54,7 @@ Kirigami.Page {
     }
 
     QQC2.ScrollView {
+        objectName: "pageScroll"
         id: scroll
         anchors.fill: parent
         contentWidth: availableWidth
@@ -86,7 +94,7 @@ Kirigami.Page {
                 GridLayout {
                     visible: page.usage.state === "ready"
                     Layout.fillWidth: true
-                    columns: page.width >= Kirigami.Units.gridUnit * 40 ? 4 : 2
+                    columns: page.width >= Kirigami.Units.gridUnit * 56 ? 5 : page.width >= Kirigami.Units.gridUnit * 34 ? 3 : 2
                     columnSpacing: Kirigami.Units.largeSpacing
                     rowSpacing: Kirigami.Units.largeSpacing
                     Repeater {
@@ -122,26 +130,31 @@ Kirigami.Page {
                         Panel {
                             title: page.tokens ? "Tokens per day" : "Cost per day"
                             Layout.fillWidth: true
-                            trailing: [
+                            // The total of the period, or of the day under the pointer, one figure for each colour.
+                            Flow {
+                                objectName: "chartLegend"
+                                visible: page.usage.chartMessage === ""
+                                Layout.fillWidth: true
+                                spacing: Kirigami.Units.largeSpacing
                                 QQC2.Label {
                                     textFormat: Text.PlainText
                                     text: chart.hovered >= 0 ? page.usage.chart[chart.hovered].label : "Total"
                                     opacity: 0.7
-                                },
+                                }
                                 Repeater {
                                     model: page.usage.legend
                                     RowLayout {
                                         required property var modelData
                                         spacing: Kirigami.Units.smallSpacing
-                                        Rectangle { width: Kirigami.Units.smallSpacing * 2; height: width; radius: 2; color: modelData.agent === "codex" ? chart.codexColor : modelData.agent === "other" ? chart.otherColor : chart.claudeColor }
+                                        Rectangle { width: Kirigami.Units.smallSpacing * 2; height: width; radius: 2; color: chart.colorOf(modelData.color) }
                                         QQC2.Label {
                                             textFormat: Text.PlainText
-                                            text: modelData.label + " " + (chart.hovered >= 0 ? page.usage.dayInfo(chart.hovered)[modelData.agent] : modelData.text)
+                                            text: modelData.label + " " + (chart.hovered >= 0 ? page.usage.dayInfo(chart.hovered)[modelData.key] : modelData.text)
                                             font.features: { "tnum": 1 }
                                         }
                                     }
                                 }
-                            ]
+                            }
                             QQC2.Label {
                                 textFormat: Text.PlainText
                                 objectName: "chartMessage"
@@ -162,6 +175,32 @@ Kirigami.Page {
                                 days: page.usage.chart
                                 ticks: page.usage.chartTicks
                                 summary: page.usage.summary
+                            }
+                        }
+                        Panel {
+                            title: "Models"
+                            objectName: "modelsPanel"
+                            visible: page.usage.showModels
+                            Layout.fillWidth: true
+                            DataTable {
+                                objectName: "modelsTable"
+                                Layout.fillWidth: true
+                                model: page.usage.modelRows
+                                selectable: true
+                                sortable: false
+                                selectedId: page.usage.selectedModel
+                                onRowClicked: (id) => page.usage.selectedModel = id
+                                columns: [
+                                    { weight: 3.4, min: Kirigami.Units.gridUnit * 6.5 },
+                                    { weight: 2, min: Kirigami.Units.gridUnit * 4, hideUnder: Kirigami.Units.gridUnit * 30 },
+                                    { weight: 1.3, min: Kirigami.Units.gridUnit * 3.6 },
+                                    { weight: 1, min: Kirigami.Units.gridUnit * 2.8 },
+                                    { weight: 1.3, min: Kirigami.Units.gridUnit * 4, hideUnder: Kirigami.Units.gridUnit * 37 },
+                                    { weight: 1.4, min: Kirigami.Units.gridUnit * 4.2, hideUnder: Kirigami.Units.gridUnit * 32 },
+                                    { weight: 1.2, min: Kirigami.Units.gridUnit * 3.8, hideUnder: Kirigami.Units.gridUnit * 39 },
+                                    { weight: 1.1, min: Kirigami.Units.gridUnit * 3.6, hideUnder: Kirigami.Units.gridUnit * 40 },
+                                    { weight: 1, min: Kirigami.Units.gridUnit * 3, hideUnder: Kirigami.Units.gridUnit * 34 }
+                                ]
                             }
                         }
                         Panel {
@@ -192,6 +231,7 @@ Kirigami.Page {
                         Layout.preferredWidth: 1
                         Layout.maximumWidth: page.wide ? Kirigami.Units.gridUnit * 30 : -1
                         spacing: Kirigami.Units.largeSpacing
+                        ModelDetail { objectName: "modelDetail"; visible: page.usage.showModels && page.usage.modelDetail.name !== undefined; Layout.fillWidth: true; usage: page.usage }
                         Panel {
                             title: "Who took the most"
                             Layout.fillWidth: true
@@ -241,6 +281,8 @@ Kirigami.Page {
                             title: "What was done"
                             Layout.fillWidth: true
                             Repeater { model: page.usage.facts; FactRow { required property var modelData; name: modelData.name; value: modelData.value } }
+                            Kirigami.Separator { Layout.fillWidth: true; visible: page.usage.costFacts.length > 0 }
+                            Repeater { model: page.usage.costFacts; FactRow { required property var modelData; name: modelData.name; value: modelData.value } }
                         }
                     }
                 }

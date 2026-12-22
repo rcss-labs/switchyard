@@ -13,6 +13,8 @@ ColumnLayout {
     property string selectedId: ""
     property bool selectable: false
     property bool sortable: true
+    /// False under another table that has the same columns and already shows their titles.
+    property bool showHeader: true
     property real rowHeight: Kirigami.Units.gridUnit * 1.9
     property Component graphDelegate: null
     signal rowClicked(string rowId)
@@ -30,6 +32,7 @@ ColumnLayout {
 
     QQC2.HorizontalHeaderView {
         id: header
+        visible: table.showHeader
         Layout.fillWidth: true
         syncView: view
         clip: true
@@ -61,7 +64,7 @@ ColumnLayout {
             Accessible.name: cell.model.display + (sorted ? (table.model.sortDescending ? ", sorted largest first" : ", sorted smallest first") : "")
         }
     }
-    Kirigami.Separator { Layout.fillWidth: true }
+    Kirigami.Separator { Layout.fillWidth: true; visible: table.showHeader }
     TableView {
         id: view
         Layout.fillWidth: true
@@ -78,6 +81,7 @@ ColumnLayout {
             required property string text
             required property var samples
             required property bool accent
+            required property string mark
             required property string rowId
             implicitHeight: table.rowHeight
             clip: true
@@ -90,18 +94,29 @@ ColumnLayout {
             }
             Component {
                 id: label
-                QQC2.Label {
-                    textFormat: Text.PlainText
-                    text: cellItem.text
-                    verticalAlignment: Text.AlignVCenter
-                    elide: Text.ElideRight
-                    color: cellItem.accent ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
-                    opacity: cellItem.text === "Not available" ? 0.6 : 1
+                RowLayout {
+                    spacing: Kirigami.Units.smallSpacing
+                    Swatch { visible: cellItem.mark !== ""; mark: cellItem.mark; round: cellItem.column !== 0; Layout.alignment: Qt.AlignVCenter } // a square marks a name, a dot a state
+                    QQC2.Label {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: cellItem.text
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                        color: cellItem.accent ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
+                        opacity: cellItem.text === "Not available" ? 0.6 : 1
+                    }
                 }
             }
             Component {
                 id: graph
-                MiniGraph { samples: cellItem.samples; anchors.verticalCenter: parent ? parent.verticalCenter : undefined; height: parent ? parent.height - Kirigami.Units.smallSpacing * 2 : 0 }
+                MiniGraph {
+                    samples: cellItem.samples
+                    lineColor: cellItem.mark !== "" ? tint.resolved : Brand.signalOrange
+                    anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                    height: parent ? parent.height - Kirigami.Units.smallSpacing * 2 : 0
+                    Swatch { id: tint; visible: false; mark: cellItem.mark }
+                }
             }
             MouseArea { anchors.fill: parent; enabled: table.selectable; onClicked: table.rowClicked(cellItem.rowId) }
         }

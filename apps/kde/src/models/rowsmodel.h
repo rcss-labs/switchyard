@@ -14,13 +14,14 @@ class RowsModel : public QAbstractTableModel {
     Q_PROPERTY(int graphColumn READ graphColumn CONSTANT)
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
 public:
-    enum Role { TextRole = Qt::UserRole + 1, SortKeyRole, SamplesRole, AccentRole, IdRole };
+    enum Role { TextRole = Qt::UserRole + 1, SortKeyRole, SamplesRole, AccentRole, IdRole, MarkRole };
     struct Row {
         QString id;
         QStringList texts;
         QVariantList sortKeys;   // number or string per column
         QVariantList samples;    // for graphColumn: numbers, null for a gap
         QList<bool> accents;     // true draws the text in the "needs attention" colour
+        QStringList marks;       // per column: a colour ("#RRGGBB" or positive, info, negative, neutral) for a dot before the text, or empty
     };
 
     explicit RowsModel(QObject *parent = nullptr);

@@ -426,6 +426,7 @@ Settings Settings::fromJson(const QJsonObject &o)
     text("obsidian_export_dir", s.obsidianExportDir);
     s.checkForUpdates = flag(o, "check_for_updates", s.checkForUpdates);
     s.suggestWorkspace = flag(o, "suggest_workspace", s.suggestWorkspace);
+    if (o.value("remote_control").isBool()) s.remoteControl = o.value("remote_control").toBool();
     s.received = o;
     return s;
 }
@@ -442,6 +443,7 @@ QJsonObject Settings::toJson() const
             {"obsidian_export_dir", obsidianExportDir}, {"check_for_updates", checkForUpdates},
             {"suggest_workspace", suggestWorkspace}};
     for (auto it = known.begin(); it != known.end(); ++it) out.insert(it.key(), it.value());
+    if (remoteControl) out.insert("remote_control", *remoteControl);
     return out;
 }
 
@@ -579,6 +581,7 @@ QJsonObject CreateSessionRequest::toJson() const
     putIf(o, "first_prompt", firstPrompt);
     if (!extraFolders.isEmpty()) o.insert("extra_folders", QJsonArray::fromStringList(extraFolders));
     if (planFirst) o.insert("plan_first", *planFirst);
+    if (remoteControl) o.insert("remote_control", *remoteControl);
     if (!overrides.isEmpty()) o.insert("overrides", overridesToJson(overrides));
     return o;
 }
@@ -693,6 +696,60 @@ QJsonObject MachinePoint::toJson() const
     return {{"at", jsonOfTime(at)}, {"total", total.toJson()}, {"sessions", s}};
 }
 
+namespace {
+
+MachineContainer containerFromJson(const QJsonObject &o)
+{
+    MachineContainer c;
+    c.id = o.value("id").toString();
+    c.name = o.value("name").toString();
+    c.image = o.value("image").toString();
+    c.project = o.value("project").toString();
+    c.service = o.value("service").toString();
+    c.sessionId = o.value("session_id").toString();
+    c.relation = enumField(o, "relation", ContainerRelation::None);
+    c.health = enumField(o, "health", ContainerHealth::None);
+    c.load = Load::fromJson(o.value("load").toObject());
+    c.memoryLimitBytes = optU64(o, "memory_limit_bytes");
+    for (const auto &v : o.value("cpu_history").toArray()) c.cpuHistory << (v.isDouble() ? std::optional<double>(v.toDouble()) : std::nullopt);
+    c.ports = strings(o, "ports");
+    c.folder = o.value("folder").toString();
+    c.mounts = strings(o, "mounts");
+    c.volumes = strings(o, "volumes");
+    c.startedAt = parseTime(o.value("started_at"));
+    c.restarts = quint32(u64(o, "restarts"));
+    return c;
+}
+
+DockerStatus dockerFromJson(const QJsonObject &o)
+{
+    DockerStatus d;
+    d.state = enumField(o, "state", DockerState::NotRunning); // a state this version does not know counts as not running
+    d.name = o.value("name").toString();
+    d.version = o.value("version").toString();
+    d.imagesBytes = optU64(o, "images_bytes");
+    d.volumesBytes = optU64(o, "volumes_bytes");
+    for (const auto &v : o.value("containers").toArray()) d.containers << containerFromJson(v.toObject());
+    return d;
+}
+
+QJsonObject dockerToJson(const DockerStatus &d)
+{
+    QJsonArray list;
+    for (const auto &c : d.containers) {
+        QJsonArray history;
+        for (const auto &v : c.cpuHistory) history.append(jsonOf(v));
+        list.append(QJsonObject{{"id", c.id}, {"name", c.name}, {"image", c.image}, {"project", jsonOfText(c.project)}, {"service", jsonOfText(c.service)},
+                                {"session_id", jsonOfText(c.sessionId)}, {"relation", toWire(c.relation)}, {"health", toWire(c.health)}, {"load", c.load.toJson()},
+                                {"memory_limit_bytes", jsonOf(c.memoryLimitBytes)}, {"cpu_history", history}, {"ports", QJsonArray::fromStringList(c.ports)},
+                                {"folder", jsonOfText(c.folder)}, {"mounts", QJsonArray::fromStringList(c.mounts)}, {"volumes", QJsonArray::fromStringList(c.volumes)},
+                                {"started_at", jsonOfTime(c.startedAt)}, {"restarts", double(c.restarts)}});
+    }
+    return {{"state", toWire(d.state)}, {"name", jsonOfText(d.name)}, {"version", jsonOfText(d.version)}, {"images_bytes", jsonOf(d.imagesBytes)},
+            {"volumes_bytes", jsonOf(d.volumesBytes)}, {"containers", list}};
+}
+} // namespace
+
 MachineStatus MachineStatus::fromJson(const QJsonObject &o)
 {
     MachineStatus m;
@@ -713,6 +770,7 @@ MachineStatus MachineStatus::fromJson(const QJsonObject &o)
         s.folderBytes = optU64(so, "folder_bytes");
         m.sessions << s;
     }
+    if (o.value("docker").isObject()) m.docker = dockerFromJson(o.value("docker").toObject());
     if (o.value("today").isObject()) {
         const auto d = o.value("today").toObject();
         MachineDay day;
@@ -737,6 +795,7 @@ QJsonObject MachineStatus::toJson() const
     }
     QJsonObject o{{"cores", double(cores)}, {"memory_total_bytes", double(memoryTotalBytes)}, {"disk_free_bytes", jsonOf(diskFreeBytes)},
                   {"interval_seconds", double(intervalSeconds)}, {"history", h}, {"sessions", s}, {"today", QJsonValue(QJsonValue::Null)}};
+    if (docker) o.insert("docker", dockerToJson(*docker));
     if (today)
         o.insert("today", QJsonObject{{"since", jsonOfTime(today->since)}, {"busiest_at", jsonOfTime(today->busiestAt)},
                                       {"busiest_cpu_percent", today->busiestCpuPercent}, {"peak_memory_bytes", double(today->peakMemoryBytes)},

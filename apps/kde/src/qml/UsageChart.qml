@@ -13,6 +13,8 @@ Item {
     readonly property color claudeColor: Brand.signalOrange
     readonly property color codexColor: Kirigami.Theme.highlightColor
     readonly property color otherColor: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.35)
+    /// A segment's colour: "#RRGGBB" for a model, claude, codex or other for a tool.
+    function colorOf(key) { return key.charAt(0) === "#" ? key : key === "codex" ? codexColor : key === "other" ? otherColor : claudeColor }
     readonly property real axisWidth: Kirigami.Units.gridUnit * 3.4
     readonly property real labelHeight: Kirigami.Units.gridUnit * 1.4
     implicitHeight: Kirigami.Units.gridUnit * 14
@@ -56,26 +58,17 @@ Item {
                     width: bars.slot
                     height: bars.height
                     opacity: chart.hovered < 0 || chart.hovered === index ? 1 : 0.45
-                    Rectangle {
-                        id: claude
-                        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom }
-                        width: Math.max(1, bars.slot * 0.72)
-                        height: Math.round(bar.modelData.claudeFraction * plot.height)
-                        color: chart.claudeColor
-                    }
-                    Rectangle {
-                        id: codex
-                        anchors { horizontalCenter: parent.horizontalCenter; bottom: claude.top }
-                        width: claude.width
-                        height: Math.round(bar.modelData.codexFraction * plot.height)
-                        color: chart.codexColor
-                    }
-                    // Sessions that are no longer listed: their tool is not known.
-                    Rectangle {
-                        anchors { horizontalCenter: parent.horizontalCenter; bottom: codex.top }
-                        width: claude.width
-                        height: Math.round(bar.modelData.otherFraction * plot.height)
-                        color: chart.otherColor
+                    // One segment per model (or per tool), stacked from the bottom.
+                    Repeater {
+                        model: bar.modelData.segments
+                        Rectangle {
+                            required property var modelData
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: Math.max(1, bars.slot * 0.72)
+                            height: Math.max(1, Math.round(modelData.height * plot.height))
+                            y: plot.height - Math.round((modelData.bottom + modelData.height) * plot.height)
+                            color: chart.colorOf(modelData.color)
+                        }
                     }
                     // Labels under some of the days, far enough apart to read.
                     QQC2.Label {

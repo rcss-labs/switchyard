@@ -8,6 +8,8 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <functional>
+#include <memory>
+#include <vector>
 
 #include "client/coreclient.h"
 #include "models/insight.h"
@@ -37,6 +39,12 @@ class UsageController : public QObject {
     Q_PROPERTY(QString groupsMessage READ groupsMessage NOTIFY reportChanged) // why nobody is ranked, or empty
     Q_PROPERTY(QString summary READ summary NOTIFY reportChanged)       // the chart in words, for screen readers
     Q_PROPERTY(sy::RowsModel *rows READ rows CONSTANT)
+    Q_PROPERTY(bool splitByModel READ splitByModel WRITE setSplitByModel NOTIFY viewChanged)  // the chart: by model or by tool
+    Q_PROPERTY(bool showModels READ showModels NOTIFY reportChanged)   // by model, and some entry names a model
+    Q_PROPERTY(sy::RowsModel *modelRows READ modelRows CONSTANT)       // the Models table
+    Q_PROPERTY(QString selectedModel READ selectedModel WRITE setSelectedModel NOTIFY reportChanged)
+    Q_PROPERTY(QVariantMap modelDetail READ modelDetail NOTIFY reportChanged)
+    Q_PROPERTY(QVariantList costFacts READ costFacts NOTIFY reportChanged) // cost per pull request, per hour worked, ...
 public:
     explicit UsageController(RpcFunction rpc, QObject *parent = nullptr);
     int days() const { return m_days; }
@@ -58,8 +66,16 @@ public:
     QString groupsMessage() const { return m_groupsMessage; }
     QString summary() const { return m_summary; }
     RowsModel *rows() { return &m_rows; }
+    bool splitByModel() const { return m_splitByModel; }
+    void setSplitByModel(bool on);
+    bool showModels() const { return m_splitByModel && !m_models.models.isEmpty(); }
+    RowsModel *modelRows() { return &m_modelRows; }
+    QString selectedModel() const { return m_selectedModel; }
+    void setSelectedModel(const QString &name);
+    QVariantMap modelDetail() const { return m_modelDetail; }
+    QVariantList costFacts() const { return m_costFacts; }
     Q_INVOKABLE void refresh();
-    /// Figures of one day for the hover read-out: {label, claude, codex, total} as text.
+    /// Figures of one day for the hover read-out: {label, claude, codex, other, total}, and "m:<model>" for each model, as text.
     Q_INVOKABLE QVariantMap dayInfo(int index) const;
 
 signals:
@@ -70,6 +86,7 @@ signals:
 
 private:
     void rebuild();
+    void rebuildModels();
     QString valueText(std::optional<double> v) const { return m_metric == UsageMetric::Cost ? formatCost(v) : formatCount(v); }
     /// A figure with what is known of it: "Not available" when nothing is, "at least ..." when part is (cost only).
     QString sumText(const Sum &sum, bool metricKnown) const
@@ -85,6 +102,18 @@ private:
     QString m_state = QStringLiteral("loading"), m_error, m_summary;
     std::optional<UsageHistory> m_history;
     UsageReport m_report;
+    // The time just before the one shown, for the comparison only: asked for separately, so that no other figure
+    // (worked and waited time count only inside what Core was asked for) depends on it.
+    std::optional<UsageHistory> m_earlierHistory;
+    QList<UsageEntry> m_earlier;
+    int m_historyGeneration = -1;
+    void applyEarlier();
+    bool m_splitByModel = true;
+    ModelReport m_models;
+    QString m_selectedModel;
+    QVariantMap m_modelDetail;
+    QVariantList m_costFacts;
+    RowsModel m_modelRows;
     QVariantList m_figures, m_chart, m_ticks, m_legend, m_groups, m_facts;
     QStringList m_notes;
     QString m_chartMessage, m_groupsMessage;
@@ -108,6 +137,18 @@ class MachineController : public QObject {
     Q_PROPERTY(QVariantList today READ today NOTIFY statusChanged)
     Q_PROPERTY(bool hasToday READ hasToday NOTIFY statusChanged)
     Q_PROPERTY(sy::RowsModel *sessions READ sessions CONSTANT)
+    // Docker (absent from an older Core). Nothing is shown unless Docker is running or there is something to say about it.
+    Q_PROPERTY(QString dockerState READ dockerState NOTIFY statusChanged) // none, running, not_running, no_access
+    Q_PROPERTY(QString containersMessage READ containersMessage NOTIFY statusChanged)
+    Q_PROPERTY(QString containerFilter READ containerFilter WRITE setContainerFilter NOTIFY statusChanged) // all, agents, others
+    Q_PROPERTY(QString containerSummary READ containerSummary NOTIFY statusChanged)
+    Q_PROPERTY(QVariantList containerGroups READ containerGroups NOTIFY statusChanged) // [{title, summary, sessionId}]
+    Q_PROPERTY(sy::RowsModel *containerHeader READ containerHeader CONSTANT) // no rows: the column titles of the groups
+    Q_PROPERTY(QVariantList dockerFacts READ dockerFacts NOTIFY statusChanged)
+    Q_PROPERTY(QString dockerEngine READ dockerEngine NOTIFY statusChanged)
+    Q_PROPERTY(QVariantList agentContainers READ agentContainers NOTIFY statusChanged) // of the chosen agent
+    Q_PROPERTY(QString selectedContainerId READ selectedContainerId NOTIFY selectedContainerChanged)
+    Q_PROPERTY(QVariantMap containerDetail READ containerDetail NOTIFY statusChanged)
 public:
     explicit MachineController(RpcFunction rpc, AgentLookup lookup, QObject *parent = nullptr);
     QString period() const { return m_period; }
@@ -130,6 +171,22 @@ public:
     QVariantList today() const { return m_today; }
     bool hasToday() const { return !m_today.isEmpty(); }
     RowsModel *sessions() { return &m_sessions; }
+    QString dockerState() const { return m_dockerState; }
+    QString containersMessage() const { return m_containersMessage; }
+    QString containerFilter() const;
+    void setContainerFilter(const QString &filter);
+    QString containerSummary() const { return m_containerSummary; }
+    QVariantList containerGroups() const { return m_containerGroups; }
+    RowsModel *containerHeader() { return &m_containerHeader; }
+    /// The rows of group `index` of `containerGroups`; the models are reused from one answer to the next.
+    Q_INVOKABLE sy::RowsModel *containerGroupModel(int index);
+    QVariantList dockerFacts() const { return m_dockerFacts; }
+    QString dockerEngine() const { return m_dockerEngine; }
+    QVariantList agentContainers() const { return m_agentContainers; }
+    QString selectedContainerId() const { return m_selectedContainer; }
+    QVariantMap containerDetail() const { return m_containerDetail; }
+    /// Chooses a running container (and its agent). A container that is not running cannot be chosen.
+    Q_INVOKABLE void selectContainer(const QString &id);
     Q_INVOKABLE void refresh();
     /// The values under the pointer at `fraction` (0 to 1) across graph `graph`: {index, time, items:[{key, label, text}]}.
     Q_INVOKABLE QVariantMap hover(int graph, double fraction) const;
@@ -140,9 +197,11 @@ signals:
     void activeChanged();
     void statusChanged();
     void selectedChanged();
+    void selectedContainerChanged();
 
 private:
     void rebuild();
+    void rebuildContainers(const MachineStatus &status, const QDateTime &now);
     void poll();
     RpcFunction m_rpc;
     AgentLookup m_lookup;
@@ -154,6 +213,13 @@ private:
     QVariantList m_graphs, m_gauges, m_processes, m_today;
     QList<MachineGraph> m_graphData;
     RowsModel m_sessions;
+    QString m_dockerState = QStringLiteral("none"), m_containersMessage, m_containerSummary, m_dockerEngine, m_selectedContainer;
+    ContainerFilter m_filter = ContainerFilter::All;
+    QVariantList m_containerGroups, m_dockerFacts, m_agentContainers;
+    QVariantMap m_containerDetail;
+    RowsModel m_containerHeader;
+    std::vector<RowsModel *> m_groupModels; // children of this controller
+    QList<MachineContainer> m_containers;
 };
 
 /// The global files of Claude Code and Codex: the list, the open file's text, and what has not been saved.

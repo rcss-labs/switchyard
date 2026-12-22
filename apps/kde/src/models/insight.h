@@ -22,8 +22,13 @@ QString formatHours(std::optional<quint64> seconds);  // "16.0 h", "45 min", or 
 QString formatBytes(std::optional<quint64> bytes);    // "24.5 GB", or "Not available"
 QString formatRate(std::optional<double> bytesPerSecond); // "21.0 MB/s"
 QString formatPercent(std::optional<double> percent);     // "47%"
-/// "claude-opus-5-5" becomes "Opus 5.5"; unknown shapes are shown as they are; empty is "Not available".
+/// "claude-opus-5-5" becomes "Opus 5.5", "gpt-5-codex" "GPT-5 Codex"; a date in the id is dropped, so dated versions of one
+/// model are one model. Anything else is shown as it is; empty is "Not available". The same rules as the Mac app.
 QString modelLabel(const QString &modelId);
+/// "42%" for 0.42, rounded as the Mac app does; "Not available" without a figure.
+QString percentText(std::optional<double> fraction);
+/// "39% more than before", "50% less than before", "same as before"; empty when there is nothing to compare with.
+QString comparisonText(std::optional<double> now, std::optional<double> before, int days);
 QString agentLabel(AgentKind agent);
 
 // ---- usage --------------------------------------------------------------------------------------------
@@ -94,7 +99,65 @@ bool costIsUnknown(const TokenUsage &usage);
 /// What an agent without a name (or one that is not in the list) is called.
 QString deletedAgentLabel();
 
+// ---- usage per model ----------------------------------------------------------------------------------
+// Computed from the entries Core records per day, agent and model, with the same rules as ModelUsage.swift of the Mac app,
+// so every app shows the same numbers.
+
+struct ModelAgentShare {
+    QString id, name;
+    double cost = 0;
+    quint64 tokens = 0;
+};
+struct ModelDay {
+    QDate day;
+    double cost = 0;
+    quint64 tokens = 0;
+};
+struct ModelUsage {
+    QString name; // dated versions of one model are one
+    std::optional<AgentKind> tool; // set when one tool used it
+    std::optional<double> cost;    // none when no price is known for it: never 0
+    quint64 input = 0, output = 0, cacheRead = 0, cacheWrite = 0;
+    QList<ModelAgentShare> agents; // the dearest first
+    QList<ModelDay> days;          // every day of the period
+    std::optional<double> previousCost; // the same length of time just before; none when nothing was recorded there
+    quint64 allTokens() const { return input + output + cacheRead + cacheWrite; }
+    std::optional<double> costPerAgent() const { return cost && !agents.isEmpty() ? std::optional<double>(*cost / agents.size()) : std::nullopt; }
+};
+struct ModelReport {
+    QList<ModelUsage> models; // the dearest first, the ones without a price last
+    std::optional<double> previousCost;
+    double totalCost = 0;
+    quint64 totalTokens = 0;
+    const ModelUsage *model(const QString &name) const;
+    /// Of everything the models read, how much came from the cache.
+    std::optional<double> cacheShare() const;
+};
+/// `history` is the period shown; `earlier` are the entries of the same length of time just before it (empty when there are
+/// none, or when that time is not fully known). Entries without a model are not a model and are left out.
+ModelReport buildModelReport(const UsageHistory &history, const QList<UsageEntry> &earlier);
+/// One colour per model, the same everywhere and whatever else is listed: "#RRGGBB", legible on Breeze Light and Dark.
+QString modelColor(const QString &modelName);
+
 // ---- machine ------------------------------------------------------------------------------------------
+enum class ContainerFilter { All, Agents, Others };
+struct ContainerGroup {
+    QString sessionId; // empty: not from an agent
+    QList<MachineContainer> items; // the busiest first
+};
+/// The containers under the agent each belongs to, in the order the agents were first seen; the ones that belong to no agent
+/// are the last group.
+QList<ContainerGroup> groupContainers(const QList<MachineContainer> &containers, ContainerFilter filter);
+/// "3 containers · 8% · 1.0 GB"
+QString containerSummary(const QList<MachineContainer> &items);
+/// "42 min", "6 h", "4 days"
+QString upFor(const QDateTime &started, const QDateTime &now);
+/// A share of the whole computer; under 1 with a decimal, so "0.4%" is not "0%".
+QString formatLoadPercent(std::optional<double> percent);
+/// Why Switchyard says a container belongs to an agent. `repository` is the name of the repository the agent works in.
+QString containerWhy(ContainerRelation relation, const QString &repository);
+QString healthLabel(ContainerHealth health);
+
 enum class Resource { Cpu, Memory, Disk, Network };
 QString resourceTitle(Resource r);
 std::optional<double> resourceValue(const Load &load, Resource r); // memory in bytes

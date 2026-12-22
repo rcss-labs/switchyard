@@ -478,6 +478,74 @@ private slots:
         QVERIFY(isAdminMethod("tool_files.save"));
         for (const char *m : {"tool_files.list", "tool_files.read", "usage.history", "machine.status", "extensions.warnings"}) QVERIFY2(!isAdminMethod(m), m);
     }
+
+    void anOlderCoreHasNoDockerAndAnUnknownStateCountsAsNotRunning()
+    {
+        QVERIFY(!MachineStatus::fromJson(obj(R"({"cores":1})")).docker);
+        const auto m = MachineStatus::fromJson(obj(R"({"docker":{"state":"paused_by_a_newer_core"}})"));
+        QVERIFY(m.docker);
+        QCOMPARE(m.docker->state, DockerState::NotRunning);
+        QVERIFY(m.docker->containers.isEmpty());
+        const auto stateOf = [](const QString &wire) { return MachineStatus::fromJson(QJsonObject{{"docker", QJsonObject{{"state", wire}}}}).docker->state; };
+        QCOMPARE(stateOf("running"), DockerState::Running);
+        QCOMPARE(stateOf("not_installed"), DockerState::NotInstalled);
+        QCOMPARE(stateOf("not_running"), DockerState::NotRunning);
+        QCOMPARE(stateOf("no_access"), DockerState::NoAccess);
+    }
+
+    void aContainerIsReadAsTheContractSaysAndRoundTrips()
+    {
+        const auto m = MachineStatus::fromJson(obj(R"({"docker":{"state":"running","name":"Docker Desktop","version":"29.3.1",
+          "images_bytes":24600000000,"volumes_bytes":null,"containers":[
+          {"id":"a81d55e0c9f2","name":"retry-api-1","image":"retry-api:dev","project":"retry","service":"api","session_id":"s1",
+           "relation":"own_folder","health":"unhealthy","load":{"cpu_percent":3.0,"memory_bytes":408000000,"disk_bytes_per_second":200000.0,"network_bytes_per_second":400000.0},
+           "memory_limit_bytes":1073741824,"cpu_history":[2.5,null,3.0],"ports":["8081 -> 8080"],"folder":"/w/retry","mounts":["/x -> /app"],"volumes":["v"],
+           "started_at":"2026-12-22T10:00:00Z","restarts":3},
+          {"id":"b","name":"odd","image":"i","relation":"from_the_future","health":"from_the_future"}]}})"));
+        const auto &d = *m.docker;
+        QCOMPARE(d.name, QString("Docker Desktop"));
+        QCOMPARE(*d.imagesBytes, quint64(24600000000));
+        QVERIFY(!d.volumesBytes);
+        QCOMPARE(d.containers.size(), 2);
+        const auto &c = d.containers[0];
+        QCOMPARE(c.relation, ContainerRelation::OwnFolder);
+        QCOMPARE(c.health, ContainerHealth::Unhealthy);
+        QCOMPARE(c.sessionId, QString("s1"));
+        QCOMPARE(*c.load.cpuPercent, 3.0);
+        QCOMPARE(*c.memoryLimitBytes, quint64(1073741824));
+        QCOMPARE(c.cpuHistory.size(), 3);
+        QVERIFY(!c.cpuHistory[1]);
+        QCOMPARE(c.restarts, 3u);
+        QVERIFY(c.startedAt.isValid());
+        QVERIFY(!d.containers[1].memoryLimitBytes);
+        QCOMPARE(d.containers[1].relation, ContainerRelation::None); // an unknown value is none, never a guess
+        QCOMPARE(d.containers[1].health, ContainerHealth::None);
+        const auto again = MachineStatus::fromJson(m.toJson());
+        QCOMPARE(again.docker->containers[0].ports, c.ports);
+        QCOMPARE(again.docker->containers[0].cpuHistory.size(), 3);
+        QCOMPARE(again.docker->containers[0].relation, ContainerRelation::OwnFolder);
+    }
+
+    void remoteControlIsAbsentFromAnOlderCoreAndKeptWhenSaved()
+    {
+        auto old = Settings::fromJson(obj(R"({"poll_interval_seconds":60})"));
+        QVERIFY(!old.remoteControl);
+        QVERIFY(!old.toJson().contains("remote_control")); // not invented for a Core that does not have it
+        auto s = Settings::fromJson(obj(R"({"remote_control":false,"claude_path":"/x"})"));
+        QCOMPARE(*s.remoteControl, false);
+        QCOMPARE(s.toJson().value("remote_control").toBool(true), false);
+        s.remoteControl = true;
+        QCOMPARE(s.toJson().value("remote_control").toBool(false), true);
+        QCOMPARE(s.toJson().value("claude_path").toString(), QString("/x"));
+    }
+
+    void createSessionSendsRemoteControlOnlyWhenAsked()
+    {
+        CreateSessionRequest r;
+        QVERIFY(!r.toJson().contains("remote_control"));
+        r.remoteControl = false;
+        QCOMPARE(r.toJson().value("remote_control").toBool(true), false);
+    }
 };
 
 QTEST_APPLESS_MAIN(TstWire)

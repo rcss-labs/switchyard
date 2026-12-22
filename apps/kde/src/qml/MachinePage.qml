@@ -18,6 +18,17 @@ Kirigami.Page {
         return fit > 2 && page.height > mainWidth * 0.6 ? 2 : fit
     }
     readonly property int graphRows: Math.ceil(4 / graphColumns)
+    // Container, state, image, the line of its last hour, now, memory, ports, up for: the least important go first.
+    readonly property var containerColumns: [
+        { weight: 3, min: Kirigami.Units.gridUnit * 7 },
+        { weight: 1.7, min: Kirigami.Units.gridUnit * 4.6 },
+        { weight: 3, min: Kirigami.Units.gridUnit * 6, hideUnder: Kirigami.Units.gridUnit * 38 },
+        { weight: 2, min: Kirigami.Units.gridUnit * 4, hideUnder: Kirigami.Units.gridUnit * 30 },
+        { weight: 1, min: Kirigami.Units.gridUnit * 2.8 },
+        { weight: 1.3, min: Kirigami.Units.gridUnit * 3.6 },
+        { weight: 1.2, min: Kirigami.Units.gridUnit * 3.4, hideUnder: Kirigami.Units.gridUnit * 44 },
+        { weight: 1.1, min: Kirigami.Units.gridUnit * 3, hideUnder: Kirigami.Units.gridUnit * 34 }
+    ]
     Kirigami.Theme.colorSet: Kirigami.Theme.View
     Kirigami.Theme.inherit: false
     Accessible.name: "Machine"
@@ -44,6 +55,7 @@ Kirigami.Page {
     }
 
     QQC2.ScrollView {
+        objectName: "pageScroll"
         id: scroll
         anchors.fill: parent
         contentWidth: availableWidth
@@ -120,7 +132,17 @@ Kirigami.Page {
                                 sortable: false
                                 selectedId: page.machine.selectedId
                                 onRowClicked: (id) => page.machine.selectedId = id
-                                columns: [
+                                // With Docker running there is a column for the containers before the folder size.
+                                columns: page.machine.dockerState === "running" ? [
+                                    { weight: 3, min: Kirigami.Units.gridUnit * 8 },
+                                    { weight: 1.4, min: Kirigami.Units.gridUnit * 5.5, hideUnder: Kirigami.Units.gridUnit * 30 },
+                                    { weight: 3, min: Kirigami.Units.gridUnit * 6 },
+                                    { weight: 1, min: Kirigami.Units.gridUnit * 3 },
+                                    { weight: 1.2, min: Kirigami.Units.gridUnit * 4, hideUnder: Kirigami.Units.gridUnit * 34 },
+                                    { weight: 1.4, min: Kirigami.Units.gridUnit * 4.6, hideUnder: Kirigami.Units.gridUnit * 44 },
+                                    { weight: 1.2, min: Kirigami.Units.gridUnit * 5.2, hideUnder: Kirigami.Units.gridUnit * 36 },
+                                    { weight: 1.3, min: Kirigami.Units.gridUnit * 4.4, hideUnder: Kirigami.Units.gridUnit * 48 }
+                                ] : [
                                     { weight: 3, min: Kirigami.Units.gridUnit * 8 },
                                     { weight: 1.4, min: Kirigami.Units.gridUnit * 5.5, hideUnder: Kirigami.Units.gridUnit * 30 },
                                     { weight: 3, min: Kirigami.Units.gridUnit * 6 },
@@ -137,6 +159,74 @@ Kirigami.Page {
                             }
                             QQC2.Label { objectName: "notMeasuredNote"; visible: text !== ""; text: app.notMeasuredNote; opacity: 0.7; font: Kirigami.Theme.smallFont }
                         }
+                        Panel {
+                            objectName: "containersPanel"
+                            visible: page.machine.dockerState !== "none"
+                            title: "Containers"
+                            Layout.fillWidth: true
+                            trailing: [
+                                QQC2.Label { textFormat: Text.PlainText; visible: page.machine.dockerState === "running" && page.machine.containerGroups.length > 0; text: page.machine.containerSummary; opacity: 0.7 },
+                                QQC2.TabBar {
+                                    objectName: "containerFilter"
+                                    visible: page.machine.dockerState === "running"
+                                    background: null
+                                    currentIndex: ["all", "agents", "others"].indexOf(page.machine.containerFilter)
+                                    QQC2.TabButton { text: "All"; width: implicitWidth; onClicked: page.machine.containerFilter = "all" }
+                                    QQC2.TabButton { text: "From agents"; width: implicitWidth; onClicked: page.machine.containerFilter = "agents" }
+                                    QQC2.TabButton { text: "Others"; width: implicitWidth; onClicked: page.machine.containerFilter = "others" }
+                                }
+                            ]
+                            // Docker's own words are shown as text, never as markup.
+                            QQC2.Label {
+                                objectName: "containersMessage"
+                                textFormat: Text.PlainText
+                                visible: text !== ""
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                opacity: 0.8
+                                text: page.machine.containersMessage
+                            }
+                            DataTable {
+                                id: containerTitles
+                                objectName: "containerTitles"
+                                visible: page.machine.dockerState === "running" && page.machine.containerGroups.length > 0
+                                Layout.fillWidth: true
+                                model: page.machine.containerHeader
+                                sortable: false
+                                columns: page.containerColumns
+                            }
+                            Repeater {
+                                // As many groups as there are, each in place when an answer comes: the pointer is not lost at every poll.
+                                model: page.machine.dockerState === "running" ? page.machine.containerGroups.length : 0
+                                ColumnLayout {
+                                    id: group
+                                    required property int index
+                                    readonly property var info: page.machine.containerGroups[index] || ({})
+                                    Layout.fillWidth: true
+                                    spacing: 0
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Layout.topMargin: Kirigami.Units.largeSpacing
+                                        Layout.bottomMargin: Kirigami.Units.smallSpacing
+                                        spacing: Kirigami.Units.smallSpacing
+                                        Kirigami.Icon { source: group.info.sessionId ? "utilities-terminal" : "package"; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Kirigami.Units.iconSizes.small; color: group.info.sessionId ? Brand.orangeText : Kirigami.Theme.disabledTextColor }
+                                        QQC2.Label { textFormat: Text.PlainText; text: group.info.title || ""; font.bold: true; elide: Text.ElideRight; Layout.maximumWidth: Kirigami.Units.gridUnit * 22 }
+                                        QQC2.Label { textFormat: Text.PlainText; text: group.info.summary || ""; opacity: 0.7; font: Kirigami.Theme.smallFont; Layout.fillWidth: true; elide: Text.ElideRight }
+                                    }
+                                    DataTable {
+                                        objectName: "containerTable" + group.index
+                                        Layout.fillWidth: true
+                                        showHeader: false
+                                        model: page.machine.containerGroupModel(group.index)
+                                        selectable: true
+                                        sortable: false
+                                        selectedId: page.machine.selectedContainerId
+                                        onRowClicked: (id) => page.machine.selectContainer(id)
+                                        columns: page.containerColumns
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     ColumnLayout {
@@ -144,8 +234,14 @@ Kirigami.Page {
                         Layout.alignment: Qt.AlignTop
                         Layout.preferredWidth: 1
                         spacing: Kirigami.Units.largeSpacing
+                        ContainerDetail {
+                            objectName: "containerDetail"
+                            visible: page.machine.selectedContainerId !== ""
+                            Layout.fillWidth: true
+                            machine: page.machine
+                        }
                         Panel {
-                            visible: page.machine.selectedId !== ""
+                            visible: page.machine.selectedId !== "" && page.machine.selectedContainerId === ""
                             title: page.machine.selectedName
                             Layout.fillWidth: true
                             trailing: QQC2.Button {
@@ -176,7 +272,33 @@ Kirigami.Page {
                             }
                         }
                         Panel {
-                            visible: page.machine.selectedId !== ""
+                            objectName: "itsContainers"
+                            visible: page.machine.selectedContainerId === "" && page.machine.agentContainers.length > 0
+                            title: "Its containers"
+                            Layout.fillWidth: true
+                            Repeater {
+                                model: page.machine.agentContainers
+                                QQC2.ItemDelegate {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    padding: 0
+                                    topPadding: Kirigami.Units.smallSpacing
+                                    bottomPadding: Kirigami.Units.smallSpacing
+                                    onClicked: page.machine.selectContainer(modelData.id)
+                                    Accessible.name: modelData.name + ", " + modelData.text
+                                    Accessible.description: "Shows this container"
+                                    contentItem: RowLayout {
+                                        spacing: Kirigami.Units.smallSpacing
+                                        Swatch { mark: modelData.mark; round: true }
+                                        QQC2.Label { textFormat: Text.PlainText; text: modelData.name; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        QQC2.Label { textFormat: Text.PlainText; text: modelData.text; opacity: 0.7; font.features: { "tnum": 1 } }
+                                        Kirigami.Icon { source: "go-next-symbolic"; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Kirigami.Units.iconSizes.small; opacity: 0.6 }
+                                    }
+                                }
+                            }
+                        }
+                        Panel {
+                            visible: page.machine.selectedId !== "" && page.machine.selectedContainerId === ""
                             title: "Its processes"
                             Layout.fillWidth: true
                             trailing: QQC2.Label { textFormat: Text.PlainText; text: page.machine.processSummary; opacity: 0.7 }
@@ -188,6 +310,14 @@ Kirigami.Page {
                             Layout.fillWidth: true
                             Repeater { model: page.machine.today; FactRow { required property var modelData; name: modelData.name; value: modelData.value } }
                             QQC2.Label { visible: !page.machine.hasToday; text: "Collecting data. Today's figures appear after Core has sampled for a while."; opacity: 0.7; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                        }
+                        Panel {
+                            objectName: "dockerPanel"
+                            visible: page.machine.dockerState === "running"
+                            title: "Docker"
+                            Layout.fillWidth: true
+                            trailing: QQC2.Label { textFormat: Text.PlainText; text: page.machine.dockerEngine; opacity: 0.7 }
+                            Repeater { model: page.machine.dockerFacts; FactRow { required property var modelData; name: modelData.name; value: modelData.value } }
                         }
                     }
                 }
