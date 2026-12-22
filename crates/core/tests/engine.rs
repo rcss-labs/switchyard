@@ -3466,6 +3466,29 @@ async fn a_missing_agent_program_is_named_in_the_failure() {
 }
 
 #[tokio::test]
+async fn extension_warnings_say_what_the_last_listing_could_not_read() {
+    let mut rig = rig().await;
+    restart_with(&mut rig, |cfg| {
+        cfg.claude_executable = Some("/nonexistent/claude".into());
+        cfg.codex_executable = Some("/nonexistent/codex".into());
+    })
+    .await;
+    let before = rig.ok(7, "extensions.warnings", Value::Null).await;
+    assert_eq!(before, json!([]));
+
+    rig.ok(8, "extensions.list", json!({})).await;
+    let warnings = rig.ok(9, "extensions.warnings", Value::Null).await;
+    let warnings = warnings.as_array().unwrap();
+    assert!(
+        warnings.iter().any(|w| w
+            .as_str()
+            .unwrap()
+            .contains("Claude Code could not be asked")),
+        "{warnings:?}"
+    );
+}
+
+#[tokio::test]
 async fn the_owners_path_for_an_agent_wins_and_a_wrong_one_is_refused() {
     let mut rig = rig().await;
     restart_with(&mut rig, |cfg| cfg.claude_executable = None).await;

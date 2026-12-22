@@ -101,6 +101,8 @@ pub struct SkillEntry {
     pub description: String,
     pub version: Option<String>,
     pub runs_code: Vec<String>,
+    /// Found below a container folder (such as `synced`), which something else manages.
+    pub nested: bool,
 }
 
 fn cap_chars(text: &str) -> String {
@@ -118,6 +120,7 @@ pub fn read_skill(entry: &Path, dir_name: &str) -> Option<SkillEntry> {
         description: String::new(),
         version: None,
         runs_code: vec![],
+        nested: false,
     };
     match fs::metadata(entry) {
         Err(_) => {
@@ -161,7 +164,41 @@ pub fn read_skill(entry: &Path, dir_name: &str) -> Option<SkillEntry> {
     Some(skill)
 }
 
+/// How far below a container folder skills are looked for: `container/org/skill`.
+const CONTAINER_DEPTH: usize = 2;
+const MAX_NESTED: usize = 500;
+
+/// Skill folders below a folder that is not a skill itself. Symlinks are never followed.
+fn nested_skills(dir: &Path, depth: usize, out: &mut Vec<SkillEntry>) {
+    let Ok(read) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut names: Vec<String> = read
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| is_valid_name(n))
+        .collect();
+    names.sort();
+    for name in names {
+        if out.len() >= MAX_NESTED {
+            return;
+        }
+        let path = dir.join(&name);
+        if fs::symlink_metadata(path.join("SKILL.md")).is_ok() {
+            if let Some(mut skill) = read_skill(&path, &name) {
+                skill.nested = true;
+                out.push(skill);
+            }
+        } else if depth < CONTAINER_DEPTH {
+            nested_skills(&path, depth + 1, out);
+        }
+    }
+}
+
 /// All skills directly under a skills folder; dot-folders and unusable names are skipped.
+/// A folder without a `SKILL.md` that holds skills below it is a container: those skills are
+/// listed instead of the folder. An empty one stays listed, as broken.
 pub fn scan_skills_dir(root: &Path) -> Vec<SkillEntry> {
     let Ok(read) = fs::read_dir(root) else {
         return vec![];
@@ -172,10 +209,21 @@ pub fn scan_skills_dir(root: &Path) -> Vec<SkillEntry> {
         .filter(|n| is_valid_name(n))
         .collect();
     names.sort();
-    names
-        .into_iter()
-        .filter_map(|n| read_skill(&root.join(&n), &n))
-        .collect()
+    let mut out = vec![];
+    for name in names {
+        let path = root.join(&name);
+        let is_real_dir = fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
+        if is_real_dir && fs::symlink_metadata(path.join("SKILL.md")).is_err() {
+            let mut inside = vec![];
+            nested_skills(&path, 1, &mut inside);
+            if !inside.is_empty() {
+                out.extend(inside);
+                continue;
+            }
+        }
+        out.extend(read_skill(&path, &name));
+    }
+    out
 }
 
 /// Files below `root`, relative with '/' separators. Symlinks are skipped entirely.
@@ -319,4 +367,43 @@ pub fn skills_switched_off(settings_dirs: &[PathBuf]) -> BTreeSet<String> {
         }
     }
     off
+}
+
+/// Folders that hold a plugin's skills: `skills/` and what the manifests' `skills` key names
+/// (a path or a list of paths, relative to the plugin). Paths that leave the plugin are skipped.
+pub fn plugin_skill_roots(dir: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![dir.join("skills")];
+    for manifest in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"] {
+        let Some(m) = json_file(dir, manifest) else {
+            continue;
+        };
+        let named: Vec<&str> = match m.get("skills") {
+            Some(serde_json::Value::String(s)) => vec![s.as_str()],
+            Some(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect(),
+            _ => vec![],
+        };
+        for rel in named {
+            let rel = rel.trim_start_matches("./").trim_end_matches('/');
+            let plain = Path::new(rel)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+            if rel.is_empty() || !plain || contained(dir, rel).is_none() {
+                continue;
+            }
+            let root = dir.join(rel);
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    roots
+}
+
+/// Version from a plugin manifest.
+pub fn plugin_version(dir: &Path) -> Option<String> {
+    [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"]
+        .iter()
+        .filter_map(|m| json_file(dir, m))
+        .find_map(|m| m.get("version").and_then(|v| v.as_str()).map(cap_chars))
+        .filter(|v| !v.is_empty() && v != "unknown")
 }

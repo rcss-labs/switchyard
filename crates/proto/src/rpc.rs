@@ -163,6 +163,7 @@ pub mod method {
     pub const REPOS_LIST: &str = "repos.list";
     pub const REPOS_SAVE: &str = "repos.save";
     pub const EXTENSIONS_LIST: &str = "extensions.list";
+    pub const EXTENSIONS_WARNINGS: &str = "extensions.warnings";
     pub const EXTENSIONS_GET: &str = "extensions.get";
     pub const EXTENSIONS_SET_ENABLED: &str = "extensions.set_enabled";
     pub const EXTENSIONS_AVAILABLE: &str = "extensions.available";

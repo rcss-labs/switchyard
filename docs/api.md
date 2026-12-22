@@ -43,6 +43,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `policies.delete` (admin) | `{name}` | `{}` |
 | `settings.get` | none | `Settings` |
 | `settings.save` (admin) | `{settings}` | `Settings` |
+| `extensions.warnings` | none | `string[]`: what the most recent `extensions.list`, `extensions.available` or `marketplaces.list` could not read, in plain words (see "Skills and plugins") |
 | `agents.programs` | none | `AgentProgram[]`, Claude Code then Codex; this computer only (see "Finding the agent programs") |
 | `credentials.list` | none | `CredentialBinding[]` |
 | `credentials.save` (admin) | `{binding}` | `CredentialBinding` |
@@ -142,6 +143,10 @@ The settings `claude_path` and `codex_path` (strings, default empty: automatic) 
 Core uses each CLI's own plugin commands, so changes also apply outside Switchyard. Running agents pick them up after a restart. Hooks and MCP servers in a plugin run outside the agent's sandbox with the owner's access, so clients show `runs_code` before an install or enable is confirmed.
 
 `AvailablePlugin.runs_code` is the same warning before install: `null` means it can't be told (only a catalog entry exists, and a plugin can contain undeclared hooks), `[]` means the plugin's files are present locally and were checked and nothing runs code, otherwise the parts found or declared (`hooks`, `mcp_servers`, `lsp_servers`, `executables`, `apps`). Clients treat `null` as unknown, not as safe.
+
+Both CLIs are asked at the same time, for `extensions.available` and `marketplaces.list` as well. If `codex plugin list` fails or does not answer within about 5 seconds, Core reads Codex's installed plugins from its settings and plugin folders instead (name, marketplace, version if known, enabled, skills, `runs_code`), and does not ask the CLI again for ten minutes; a change through Core (install, remove, update, marketplace) makes it ask again. For `extensions.available` and `marketplaces.list` a Codex that does not answer (or is remembered as not answering) only adds a warning; Claude Code's part is returned. A skills folder that holds no `SKILL.md` but has skills up to two levels below it (such as `~/.claude/skills/synced`, managed by Claude desktop) is listed through those skills, which cannot be removed or changed here. Skills of a plugin are read from `skills/` and from the folders its manifest names in `skills`.
+
+`extensions.list` still returns only the array. `extensions.warnings` (no params, not admin) returns `string[]`: the plain-language warnings of the most recent `extensions.list`, `extensions.available` or `marketplaces.list`, empty when everything was read, for example `"Codex did not answer, so its plugins were read from its settings. Something may be out of date."` or `"Claude Code could not be asked, so its plugins are missing (...)."`. Clients show them next to the list.
 
 ## Agents keep their state
 
