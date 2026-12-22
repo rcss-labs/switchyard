@@ -13,14 +13,15 @@ readonly ZIG_SHA256_X86_64=4f9a1c5269aa17ebda5e6d3c2b89d6cbf36f7d2b22a0306e9ab98
 
 usage() {
     cat <<'USAGE'
-Usage: build-ghostty.sh [--jobs N] [--work DIR] [output-directory]
+Usage: build-ghostty.sh [--if-changed] [--jobs N] [--work DIR] [output-directory]
 
 Writes GhosttyKit.xcframework (Apple silicon and Intel) and ghostty-LICENSE to the output
 directory (default: apps/macos/.ghostty). Needs Xcode, and some minutes the first time.
 
-  --jobs N    Compile with N jobs (default: one per processor)
-  --work DIR  Keep Zig, the source and the build cache here, to build again faster
-              (default: a temporary directory, removed afterwards)
+  --if-changed  Do nothing when the output was made by this script and these patches
+  --jobs N      Compile with N jobs (default: one per processor)
+  --work DIR    Keep Zig, the source and the build cache here, to build again faster
+                (default: a temporary directory, removed afterwards)
 
 Exit codes: 0 success, 1 build failure, 2 usage error, 3 checksum or commit mismatch
 USAGE
@@ -30,9 +31,11 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 jobs="$(sysctl -n hw.ncpu)"
 work_dir=""
 output_dir=""
+if_changed=false
 while (($# > 0)); do
     case "$1" in
         --help | -h) usage; exit 0 ;;
+        --if-changed) if_changed=true; shift ;;
         --jobs) jobs="${2:?--jobs needs a number}"; shift 2 ;;
         --work) work_dir="${2:?--work needs a directory}"; shift 2 ;;
         -*) usage >&2; exit 2 ;;
@@ -44,6 +47,15 @@ if [[ ! $jobs =~ ^[1-9][0-9]*$ ]]; then usage >&2; exit 2; fi
 output_dir="${output_dir:-$script_dir/../.ghostty}"
 mkdir -p "$output_dir"
 output_dir="$(cd "$output_dir" && pwd)"
+
+# Says what the library was made from. Not by age: a library from a cache is older than its checkout.
+stamp="$output_dir/built-from"
+made_from="$(cat "$script_dir/build-ghostty.sh" "$script_dir"/ghostty/*.patch | shasum -a 256 | cut -d ' ' -f 1)"
+if $if_changed && [[ -d $output_dir/GhosttyKit.xcframework && $(cat "$stamp" 2>/dev/null || true) == "$made_from" ]]; then
+    exit 0
+fi
+rm -f "$stamp"
+
 if [[ -z $work_dir ]]; then
     work_dir="$(mktemp -d)"
     trap 'rm -rf "$work_dir"' EXIT
@@ -58,15 +70,17 @@ case "$(uname -m)" in
 esac
 zig_name="zig-$zig_arch-macos-$ZIG_VERSION"
 zig="$work_dir/$zig_name/zig"
-if [[ ! -x $zig ]]; then
+if [[ ! -f $work_dir/$zig_name.tar.xz ]]; then
     curl --fail --silent --show-error --location --proto '=https' --output "$work_dir/$zig_name.tar.xz" \
         "https://ziglang.org/download/$ZIG_VERSION/$zig_name.tar.xz"
-    if ! printf '%s  %s\n' "$zig_sha256" "$work_dir/$zig_name.tar.xz" | shasum -a 256 --check --status; then
-        echo "build-ghostty.sh: checksum mismatch for Zig" >&2
-        exit 3
-    fi
-    tar -xJf "$work_dir/$zig_name.tar.xz" -C "$work_dir"
 fi
+if ! printf '%s  %s\n' "$zig_sha256" "$work_dir/$zig_name.tar.xz" | shasum -a 256 --check --status; then
+    echo "build-ghostty.sh: checksum mismatch for Zig: $work_dir/$zig_name.tar.xz" >&2
+    exit 3
+fi
+# Unpacked anew each time, so that what runs is what was checked.
+rm -rf "${work_dir:?}/$zig_name"
+tar -xJf "$work_dir/$zig_name.tar.xz" -C "$work_dir"
 
 source_dir="$work_dir/ghostty-$GHOSTTY_VERSION"
 if [[ ! -d $source_dir ]]; then
@@ -121,4 +135,5 @@ fi
         done < <(tar -tzf "$package" | grep -iE '^[^/]+/(licen[sc]e|copying|copyright|ofl|authors)([-._](md|txt|mit|apache|bsd)[^/]*|[-_][^/.]*)?$' || true)
     done
 } > "$output_dir/ghostty-LICENSE"
+printf '%s\n' "$made_from" > "$stamp"
 du -sh "$output_dir/GhosttyKit.xcframework"
