@@ -75,16 +75,30 @@ pub struct Group {
     pub containers: Vec<MachineContainer>,
 }
 
-/// "3 containers · 8% · 1.0 GB"
+/// The processor and memory of containers together; None when no container has a reading, which is not zero.
+fn totals<'a>(
+    containers: impl Iterator<Item = &'a MachineContainer> + Clone,
+) -> (Option<f64>, Option<u64>) {
+    let cpu: Vec<f64> = containers
+        .clone()
+        .filter_map(|c| c.load.cpu_percent)
+        .collect();
+    let memory: Vec<u64> = containers.filter_map(|c| c.load.memory_bytes).collect();
+    (
+        (!cpu.is_empty()).then(|| cpu.iter().sum()),
+        (!memory.is_empty()).then(|| memory.iter().sum()),
+    )
+}
+
+/// "3 containers · 8% · 1.0 GB"; a dash for what no container could be measured for.
 pub fn summary(containers: &[&MachineContainer]) -> String {
-    let cpu: f64 = containers.iter().filter_map(|c| c.load.cpu_percent).sum();
-    let memory: u64 = containers.iter().filter_map(|c| c.load.memory_bytes).sum();
+    let (cpu, memory) = totals(containers.iter().copied());
     format!(
         "{} container{} · {} · {}",
         containers.len(),
         if containers.len() == 1 { "" } else { "s" },
-        percent(Some(cpu)),
-        format_bytes(memory as f64)
+        cpu.map_or("–".to_string(), |v| percent(Some(v))),
+        memory.map_or("–".to_string(), |b| format_bytes(b as f64))
     )
 }
 
@@ -388,16 +402,7 @@ pub fn docker_facts(docker: &DockerStatus) -> Vec<(&'static str, String)> {
         .iter()
         .filter(|c| c.session_id.is_some())
         .count();
-    let cpu: f64 = docker
-        .containers
-        .iter()
-        .filter_map(|c| c.load.cpu_percent)
-        .sum();
-    let memory: u64 = docker
-        .containers
-        .iter()
-        .filter_map(|c| c.load.memory_bytes)
-        .sum();
+    let (cpu, memory) = totals(docker.containers.iter());
     let size =
         |bytes: Option<u64>| bytes.map_or_else(|| NOT_AVAILABLE.into(), |b| format_bytes(b as f64));
     vec![
@@ -405,8 +410,11 @@ pub fn docker_facts(docker: &DockerStatus) -> Vec<(&'static str, String)> {
             "Running",
             format!("{} ({from_agents} from agents)", all.len()),
         ),
-        ("Processor", percent(Some(cpu))),
-        ("Memory", format_bytes(memory as f64)),
+        ("Processor", percent(cpu)),
+        (
+            "Memory",
+            memory.map_or_else(|| NOT_AVAILABLE.into(), |b| format_bytes(b as f64)),
+        ),
         ("Images on disk", size(docker.images_bytes)),
         ("Volumes on disk", size(docker.volumes_bytes)),
     ]
@@ -419,6 +427,23 @@ mod tests {
 
     fn docker() -> DockerStatus {
         sample_docker(360)
+    }
+
+    #[test]
+    fn containers_without_any_reading_show_no_figure_instead_of_zero() {
+        let mut d = docker();
+        for c in &mut d.containers {
+            c.load = Default::default();
+        }
+        let all: Vec<&MachineContainer> = d.containers.iter().collect();
+        assert_eq!(summary(&all), "8 containers · – · –");
+        let facts = docker_facts(&d);
+        assert_eq!(facts[1], ("Processor", NOT_AVAILABLE.to_string()));
+        assert_eq!(facts[2], ("Memory", NOT_AVAILABLE.to_string()));
+        // One reading is enough to total what there is.
+        d.containers[0].load.cpu_percent = Some(2.0);
+        let all: Vec<&MachineContainer> = d.containers.iter().collect();
+        assert!(summary(&all).contains("2%"));
     }
 
     fn state(state: DockerState) -> DockerStatus {

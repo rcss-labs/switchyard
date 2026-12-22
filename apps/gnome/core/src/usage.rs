@@ -396,20 +396,27 @@ impl UsageReport {
         let Some(cost) = self.totals.cost_usd else {
             return vec![];
         };
+        // Part of the cost has no price: every figure made from it is at least that much.
+        let at_least = if self.unpriced_models.is_empty() {
+            ""
+        } else {
+            "at least "
+        };
+        let money = |value: f64| format!("{at_least}{}", format_cost(value));
         let mut facts = vec![(
             "Average per day",
-            format_cost(cost / self.days.len().max(1) as f64),
+            money(cost / self.days.len().max(1) as f64),
         )];
         if self.facts.pull_requests > 0 {
             facts.push((
                 "Cost per pull request",
-                format_cost(cost / self.facts.pull_requests as f64),
+                money(cost / self.facts.pull_requests as f64),
             ));
         }
         if let Some(seconds) = self.worked_seconds.filter(|s| *s > 0) {
             facts.push((
                 "Cost per hour worked",
-                format_cost(cost / (seconds as f64 / 3600.0)),
+                money(cost / (seconds as f64 / 3600.0)),
             ));
         }
         // The first of equal days, like the Mac app.
