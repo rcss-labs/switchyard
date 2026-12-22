@@ -76,7 +76,7 @@ Approval FakeDaemon::folderApproval(const QString &kind, const QString &id, cons
     const QString access = QStringLiteral("The agent gets full access to this folder and everything in it for this session, git hooks and settings included.");
     if (kind == QLatin1String("home")) {
         a.detail = "/home/sam/notes.txt";
-        a.folder = ApprovalFolder{"/home/sam", "sam", false, false, "/home/sam", access,
+        a.folder = ApprovalFolder{"/home/sam", "home folder", false, false, "/home/sam", access,
                                   "This is your home folder: it holds your documents, your logins and the start files of your programs.", {}, false};
     } else {
         a.detail = "/home/sam/IdeaProjects/ci-tools/Jenkinsfile";

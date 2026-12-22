@@ -812,7 +812,7 @@ pub fn add_special_folder_approval(data: &mut FakeData, kind: &str) {
         "home" => {
             folder.path = "/home/dev".into();
             folder.shown_path = "/home/dev".into();
-            folder.name = "dev".into();
+            folder.name = "home folder".into();
             folder.is_repo = false;
             folder.about = Some(
                 "This is your home folder: it holds your documents, your logins and the start files of your programs."

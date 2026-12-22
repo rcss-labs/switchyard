@@ -163,7 +163,7 @@ An agent works in its workspace and may need another folder. When the owner open
 | --- | --- | --- | --- |
 | `path` | string | never | Nothing; it is the exact real path that is opened, links followed. Show `shown_path`. |
 | `shown_path` | string | in approvals made by an older version (then show `path`) | The path. Characters that are invisible or change the reading direction are written out, such as `\u{202e}`. The approval's `detail` is written the same way. |
-| `name` | string | never | The last part of the path, written out like `shown_path`; for the button "Allow <name> for this session". |
+| `name` | string | never | The last part of the path, written out like `shown_path`; "home folder" for the owner's home and "whole computer" for `/`; for the button "Allow <name> for this session". |
 | `access` | string | in approvals made by an older version | Always, as it is: the agent gets full access to this folder and everything in it for this session, git hooks and settings included. It also names git data outside the folder that opens with it, and says when Switchyard's own data lies in the folder and stays closed. |
 | `about` | string | the folder is an ordinary one | As it is: one sentence saying what a special folder is (the whole computer, the home folder, logins or keys, files of Claude Code or Codex, what starts at login, start files of the terminal, programs found by name, a system folder). Information, not a limit. |
 | `is_repo` | bool | never | Whether it is a git repository. |

@@ -507,7 +507,7 @@ pub struct ApprovalFolder {
     /// The real path, links followed: exactly what is opened.
     pub path: String,
     /// The last part of the path, for display: hidden and direction-changing characters are
-    /// written out.
+    /// written out. "home folder" for the owner's home, "whole computer" for `/`.
     pub name: String,
     /// `path` for display, written out like `name`.
     #[serde(default)]

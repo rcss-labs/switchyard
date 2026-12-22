@@ -104,7 +104,7 @@ extension FakeCoreState {
                                             shownPath: "/Users/me/IdeaProjects/terraform-modules-shared-networking-and-security", access: folderAccess,
                                             otherAgents: ["DO-4702 Rotate Jenkins agent certificates", "Review retry logic"])),
             Approval(id: "a5", sessionId: "s13", capability: .filesOutsideWorkspace, detail: "Write /Users/me/notes/inbox.md", requestedAt: ago(1),
-                     folder: ApprovalFolder(path: "/Users/me", name: "me", isRepo: false, dirty: false, shownPath: "/Users/me", access: folderAccess,
+                     folder: ApprovalFolder(path: "/Users/me", name: "home folder", isRepo: false, dirty: false, shownPath: "/Users/me", access: folderAccess,
                                             about: "This is your home folder: it holds your documents, your logins and the start files of your programs.")),
             Approval(id: "a6", sessionId: "s14", capability: .filesOutsideWorkspace, detail: "Edit /Users/me/IdeaProjects/ci-tools/Jenkinsfile", requestedAt: ago(1),
                      folder: ApprovalFolder(path: "/Users/me/IdeaProjects/ci-tools", name: "ci-tools", isRepo: true, dirty: false,

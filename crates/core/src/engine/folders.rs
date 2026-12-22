@@ -236,10 +236,14 @@ impl Engine {
         if holds_own {
             access.push_str(" Switchyard's own data and sockets in it stay closed.");
         }
-        let name = folder
-            .file_name()
-            .map(|n| visible(&n.to_string_lossy()))
-            .unwrap_or_else(|| shown_path.clone());
+        // For the button "Allow <name> for this session": the home folder's own name is the
+        // owner's, and `/` has none.
+        let home = std::fs::canonicalize(&self.cfg.home).unwrap_or_else(|_| self.cfg.home.clone());
+        let name = match folder.file_name() {
+            None => "whole computer".into(),
+            Some(_) if folder == home => "home folder".into(),
+            Some(name) => visible(&name.to_string_lossy()),
+        };
         Some(ApprovalFolder {
             path: folder.to_string_lossy().into_owned(),
             name,
