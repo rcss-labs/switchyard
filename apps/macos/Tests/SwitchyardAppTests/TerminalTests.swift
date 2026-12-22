@@ -144,3 +144,14 @@ private let fakeYard: String = {
         #expect(terminal.exited)
     }
 }
+
+@MainActor struct AttachEnvironmentTests {
+    /// The Dock starts an app without a language. tmux then takes the terminal for one without UTF-8
+    /// and shows an underscore for every line, arrow and accent.
+    @Test func attachingSaysThatTheTerminalShowsUTF8() {
+        #expect(TerminalProgram.attach(to: "s1", yard: "yard", environment: [:]).environment["LANG"] == "en_US.UTF-8")
+        #expect(TerminalProgram.attach(to: "s1", yard: "yard", environment: ["LANG": "de_DE.UTF-8"]).environment["LANG"] == "de_DE.UTF-8")
+        let own = TerminalProgram.attach(to: "s1", yard: "yard", environment: ["LC_ALL": "fr_FR.UTF-8"]).environment
+        #expect(own["LANG"] == nil && own["LC_ALL"] == "fr_FR.UTF-8")
+    }
+}
