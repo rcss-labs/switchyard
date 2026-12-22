@@ -1,0 +1,82 @@
+#include "links.h"
+
+#include <QDesktopServices>
+#include <QDir>
+#include <QFileInfo>
+#include <QProcess>
+#include <QStandardPaths>
+
+namespace sy {
+
+QString linkToOpen(const QString &url, const QString &jiraBaseUrl)
+{
+    if (url.isEmpty() || url != url.trimmed()) return {};
+    for (const QChar c : url) if (c.isSpace() || c.category() == QChar::Other_Control) return {};
+    const QUrl parsed(url, QUrl::StrictMode);
+    if (!parsed.isValid() || parsed.host().isEmpty() || !parsed.userInfo().isEmpty()) return {};
+    const QString scheme = parsed.scheme().toLower();
+    if (scheme == QLatin1String("https")) return url;
+    if (scheme != QLatin1String("http")) return {};
+    // A Jira the owner set up over plain http is the one place http is accepted, for that host and port only.
+    const QUrl jira(jiraBaseUrl, QUrl::StrictMode);
+    const bool sameService = jira.isValid() && jira.scheme().toLower() == QLatin1String("http")
+        && jira.host().compare(parsed.host(), Qt::CaseInsensitive) == 0 && jira.port(80) == parsed.port(80);
+    return sameService ? url : QString();
+}
+
+QString sourceLinkLabel(SourceKind kind)
+{
+    switch (kind) {
+    case SourceKind::Jira: return QStringLiteral("Open in Jira");
+    case SourceKind::Github: return QStringLiteral("Open in GitHub");
+    case SourceKind::Slack: return QStringLiteral("Open in Slack");
+    }
+    return QStringLiteral("Open link");
+}
+
+FolderAction folderAction(const QString &host, const QString &path, bool folderExists, bool vsCodeInstalled)
+{
+    FolderAction a;
+    a.label = vsCodeInstalled ? QStringLiteral("Open in VS Code") : QStringLiteral("Open folder");
+    if (!host.isEmpty() && host != QLatin1String("local"))
+        a.reason = QStringLiteral("This agent runs on %1. Its folder is not on this computer.").arg(host);
+    else if (path.isEmpty() || !QDir::isAbsolutePath(path))
+        a.reason = QStringLiteral("This agent has no folder yet.");
+    else if (!folderExists)
+        a.reason = QStringLiteral("The folder does not exist yet, or was removed.");
+    a.enabled = a.reason.isEmpty();
+    return a;
+}
+
+QStringList vsCodeSearchDirs()
+{
+    QStringList dirs = QString::fromLocal8Bit(qgetenv("PATH")).split(QDir::listSeparator(), Qt::SkipEmptyParts);
+    const QString home = QDir::homePath();
+    for (const QString &extra : {QStringLiteral("/snap/bin"), QStringLiteral("/var/lib/flatpak/exports/bin"), home + "/.local/share/flatpak/exports/bin"})
+        if (!dirs.contains(extra)) dirs << extra;
+    return dirs;
+}
+
+QString findVsCode(const QStringList &dirs)
+{
+    // "com.visualstudio.code" is the launcher flatpak exports; it takes a folder like `code` does.
+    for (const char *name : {"code", "code-insiders", "com.visualstudio.code"}) {
+        const QString found = QStandardPaths::findExecutable(QLatin1String(name), dirs);
+        if (!found.isEmpty()) return found;
+    }
+    return {};
+}
+
+namespace {
+class SystemOpener : public LinkOpener {
+public:
+    bool openUrl(const QUrl &url) override { return QDesktopServices::openUrl(url); }
+    bool start(const QString &program, const QStringList &arguments) override { return QProcess::startDetached(program, arguments); }
+    QString vsCode() const override { return findVsCode(vsCodeSearchDirs()); }
+    bool folderExists(const QString &path) const override { return QFileInfo(path).isDir(); }
+};
+}
+
+std::unique_ptr<LinkOpener> systemLinkOpener() { return std::make_unique<SystemOpener>(); }
+
+} // namespace sy

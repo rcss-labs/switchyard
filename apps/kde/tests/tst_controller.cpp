@@ -5,6 +5,7 @@
 
 #include "app/appcontroller.h"
 #include "app/viewstate.h"
+#include "client/links.h"
 #include "testing/fakedaemon.h"
 
 using namespace sy;
@@ -44,6 +45,18 @@ static RpcResult call(AppController &c, const QString &method, const QJsonObject
     QTest::qWaitFor([&] { return got.has_value(); }, 3000);
     return got.value_or(RpcResult{});
 }
+
+// Records what would be opened instead of opening it.
+struct FakeOpener : LinkOpener {
+    QList<QUrl> urls;
+    QList<QPair<QString, QStringList>> started;
+    QString code;
+    QStringList folders;
+    bool openUrl(const QUrl &url) override { urls << url; return true; }
+    bool start(const QString &program, const QStringList &arguments) override { started << qMakePair(program, arguments); return true; }
+    QString vsCode() const override { return code; }
+    bool folderExists(const QString &path) const override { return folders.contains(path); }
+};
 
 class TstController : public QObject {
     Q_OBJECT
@@ -826,6 +839,107 @@ private slots:
         QCOMPARE(r.errorCode, int(error_code::InvalidParams));
         QVERIFY(r.errorMessage.contains("full path"));
         QCOMPARE(env.controller.settings().value("codex_path").toString(), QString());
+    }
+
+    void anInboxLinkIsNamedBySourceAndOnlyWebAddressesOpen()
+    {
+        Env env;
+        FakeOpener opener;
+        env.controller.setLinkOpener(&opener);
+        QVERIFY(env.connected());
+        QCOMPARE(env.controller.linkLabel("jira", "https://example.atlassian.net/browse/DO-1"), QString("Open in Jira"));
+        QCOMPARE(env.controller.linkLabel("github", "https://github.com/o/r/pull/1"), QString("Open in GitHub"));
+        QCOMPARE(env.controller.linkLabel("slack", "https://w.slack.com/archives/C1/p1"), QString("Open in Slack"));
+        QCOMPARE(env.controller.linkLabel("slack", ""), QString()); // Core had no permalink: no link, and no guess
+        QCOMPARE(env.controller.linkLabel("slack", "slack://channel?id=C1"), QString());
+        QVERIFY(!env.controller.openWebLink("file:///etc/passwd"));
+        QVERIFY(!env.controller.openWebLink("javascript:alert(1)"));
+        QVERIFY(opener.urls.isEmpty());
+        QVERIFY(env.controller.openWebLink("https://github.com/o/r/pull/1"));
+        QCOMPARE(opener.urls, QList<QUrl>({QUrl("https://github.com/o/r/pull/1")}));
+    }
+
+    void httpOpensOnlyForTheConfiguredHttpJira()
+    {
+        Env env;
+        env.daemon.settings.jiraBaseUrl = "http://jira.internal";
+        FakeOpener opener;
+        env.controller.setLinkOpener(&opener);
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.settings().value("jira_base_url").toString() == "http://jira.internal"; }));
+        QCOMPARE(env.controller.linkLabel("jira", "http://jira.internal/browse/DO-1"), QString("Open in Jira"));
+        QCOMPARE(env.controller.linkLabel("github", "http://jira.internal/x"), QString("Open in GitHub")); // the host decides, as Core built it
+        QCOMPARE(env.controller.linkLabel("jira", "http://other.example/browse/DO-1"), QString());
+    }
+
+    void anAgentOffersItsSourceLinkAndTheFolderButton()
+    {
+        Env env;
+        QTemporaryDir work;
+        env.daemon.sessions["s1"].path = work.path();
+        env.daemon.sessions["s1"].host = "local";
+        env.daemon.sessions["s1"].prUrl = "https://github.com/o/r/pull/9";
+        FakeOpener opener;
+        opener.folders = {work.path()};
+        env.controller.setLinkOpener(&opener);
+        QVERIFY(env.connected());
+        env.controller.selectAgent("s1");
+        auto a = env.controller.selectedAgent();
+        QCOMPARE(a.value("sourceLinkLabel").toString(), QString("Open in Jira"));
+        QCOMPARE(a.value("prLinkAllowed").toBool(), true);
+        QCOMPARE(a.value("folderLabel").toString(), QString("Open folder"));
+        QCOMPARE(a.value("folderEnabled").toBool(), true);
+
+        QVERIFY(env.controller.openFolder("s1"));
+        QCOMPARE(opener.urls, QList<QUrl>({QUrl::fromLocalFile(work.path())})); // no VS Code: the file manager
+        QVERIFY(opener.started.isEmpty());
+
+        opener.urls.clear();
+        opener.code = "/usr/bin/code";
+        a = env.controller.selectedAgent();
+        QCOMPARE(a.value("folderLabel").toString(), QString("Open in VS Code"));
+        QVERIFY(env.controller.openFolder("s1"));
+        QCOMPARE(opener.started.size(), 1);
+        QCOMPARE(opener.started.first().first, QString("/usr/bin/code"));
+        QCOMPARE(opener.started.first().second, QStringList({work.path()})); // an argument list, the path as one argument
+        QVERIFY(opener.urls.isEmpty());
+    }
+
+    void theFolderButtonIsOffForARemoteAgentAndForAFolderThatIsGone()
+    {
+        Env env;
+        env.daemon.sessions["s1"].host = "debian-box";
+        env.daemon.sessions["s1"].path = "/home/pavel/work/s1";
+        env.daemon.sessions["s2"].host = "local";
+        env.daemon.sessions["s2"].path = "/home/pavel/work/s2";
+        FakeOpener opener;
+        opener.code = "/usr/bin/code";
+        opener.folders = {"/home/pavel/work/s1"}; // even if the same path happens to exist here
+        env.controller.setLinkOpener(&opener);
+        QVERIFY(env.connected());
+        env.controller.selectAgent("s1");
+        auto a = env.controller.selectedAgent();
+        QCOMPARE(a.value("folderEnabled").toBool(), false);
+        QVERIFY(a.value("folderReason").toString().contains("debian-box"));
+        QVERIFY(!env.controller.openFolder("s1"));
+        env.controller.selectAgent("s2");
+        a = env.controller.selectedAgent();
+        QCOMPARE(a.value("folderEnabled").toBool(), false);
+        QVERIFY(!a.value("folderReason").toString().isEmpty());
+        QVERIFY(!env.controller.openFolder("s2"));
+        QVERIFY(opener.started.isEmpty() && opener.urls.isEmpty());
+    }
+
+    void aSourceLinkThatIsNotAWebAddressIsNotOffered()
+    {
+        Env env;
+        env.daemon.inbox["i1"].url = "file:///etc/passwd";
+        env.daemon.sessions["s1"].prUrl = "javascript:alert(1)";
+        QVERIFY(env.connected());
+        env.controller.selectAgent("s1");
+        const auto a = env.controller.selectedAgent();
+        QCOMPARE(a.value("sourceLinkLabel").toString(), QString());
+        QCOMPARE(a.value("prLinkAllowed").toBool(), false);
     }
 
     void theExecutablePathIgnoresTheDeletedMarkerLinuxAddsAfterAnUpdate()

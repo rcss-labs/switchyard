@@ -16,6 +16,7 @@
 #include "app/appcontroller.h"
 #include "app/mainwindow.h"
 #include "app/terminalslot.h"
+#include "client/links.h"
 #include "testing/fakedaemon.h"
 
 using namespace sy;
@@ -41,6 +42,17 @@ static void captureQmlWarnings(QtMsgType type, const QMessageLogContext &ctx, co
 class FakeAuthenticator : public AdminAuthenticator {
 public:
     void authenticate(Done done) override { done(true, {}); }
+};
+
+struct FakeOpener : LinkOpener {
+    QList<QUrl> urls;
+    QList<QPair<QString, QStringList>> started;
+    QString code;
+    QStringList folders;
+    bool openUrl(const QUrl &url) override { urls << url; return true; }
+    bool start(const QString &program, const QStringList &arguments) override { started << qMakePair(program, arguments); return true; }
+    QString vsCode() const override { return code; }
+    bool folderExists(const QString &path) const override { return folders.contains(path); }
 };
 
 struct Harness {
@@ -1084,6 +1096,76 @@ private slots:
         s.newAgent();
         s.shot("64-fresh-new-agent");
         s.closeSheets();
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void everyInboxItemShowsItsTextAndALinkNamedBySource()
+    {
+        Harness s;
+        FakeOpener opener;
+        s.controller.setLinkOpener(&opener);
+        QVERIFY(s.waitConnected());
+        s.settle(500);
+        QList<QQuickItem *> links;
+        QVERIFY(QTest::qWaitFor([&] {
+            links.clear();
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->objectName() == "inboxOpenLink" && item->isVisible()) links << item;
+            return links.size() == 3; }, 4000));
+        QStringList labels;
+        for (auto *l : links) labels << textOf(l);
+        labels.sort();
+        QCOMPARE(labels, QStringList({"Open in GitHub", "Open in Jira", "Open in Slack"}));
+        bool bodyShown = false;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->isVisible() && textOf(item).startsWith("Dev Mongo runs on a single EC2")) bodyShown = true;
+        QVERIFY(bodyShown); // the text, not only the heading, and without pressing Details
+        s.shot("70-inbox-links-and-text");
+        for (auto *l : links) if (textOf(l) == "Open in GitHub") QMetaObject::invokeMethod(l, "clicked");
+        QCOMPARE(opener.urls, QList<QUrl>({QUrl("https://github.com/example/infra/pull/812")}));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anItemWithoutALinkSaysSo()
+    {
+        Harness s;
+        s.daemon.inbox["i3"].url.clear(); // a Slack message whose permalink Core could not get
+        QVERIFY(s.waitConnected());
+        s.settle(500);
+        bool says = false;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->objectName() == "inboxNoLink" && item->isVisible() && textOf(item) == "No link from Slack") says = true;
+        QVERIFY(says);
+    }
+
+    void anAgentShowsItsLinksAndOpensItsFolder()
+    {
+        Harness s;
+        QTemporaryDir work;
+        s.daemon.sessions["s1"].path = work.path();
+        s.daemon.sessions["s1"].prUrl = "https://github.com/example/infra/pull/9";
+        FakeOpener opener;
+        opener.folders = {work.path()};
+        opener.code = "/usr/bin/code";
+        s.controller.setLinkOpener(&opener);
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s1", "terminal");
+        s.settle(600);
+        auto *folder = s.itemNamed("openFolderButton");
+        QVERIFY(folder && folder->isVisible());
+        QCOMPARE(textOf(folder), QString("Open in VS Code"));
+        QVERIFY(folder->property("enabled").toBool());
+        QCOMPARE(textOf(s.itemNamed("headerSourceLink")), QString("Open in Jira"));
+        QVERIFY(s.itemNamed("headerPrLink")->isVisible());
+        s.shot("71-agent-links-and-folder");
+        QMetaObject::invokeMethod(folder, "clicked");
+        QCOMPARE(opener.started.size(), 1);
+        QCOMPARE(opener.started.first().second, QStringList({work.path()}));
+        // A remote agent: the button is there but off, with the reason.
+        s.daemon.sessions["s3"].host = "debian-box";
+        s.controller.openAgent("s3", "terminal");
+        s.settle(600);
+        QVERIFY(!s.itemNamed("openFolderButton")->property("enabled").toBool());
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 

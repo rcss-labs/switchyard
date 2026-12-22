@@ -48,6 +48,7 @@ Rectangle {
         QQC2.Label {
             Layout.fillWidth: true
             text: card.title
+            textFormat: Text.PlainText // from outside: never markup
             font.bold: !card.seen
             wrapMode: Text.Wrap
             MouseArea { anchors.fill: parent; onClicked: { card.expanded = !card.expanded; card.markSeen() } }
@@ -60,9 +61,12 @@ Rectangle {
             text: "Changed since you last looked: " + card.changes.join(", ")
         }
         QQC2.Label {
-            visible: card.expanded
+            visible: card.body !== ""
             Layout.fillWidth: true
             wrapMode: Text.Wrap
+            maximumLineCount: card.expanded ? 1000 : 3
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
             text: card.body
             opacity: 0.85
         }
@@ -81,7 +85,20 @@ Rectangle {
                 onClicked: app.openAgent(card.sessionId, "terminal")
             }
             QQC2.Label { visible: card.sessionId !== ""; text: "An agent is already working on this"; opacity: 0.7 }
-            QQC2.ToolButton { text: "Open link"; icon.name: "internet-services"; onClicked: { card.markSeen(); Qt.openUrlExternally(card.url) } }
+            QQC2.ToolButton {
+                objectName: "inboxOpenLink"
+                readonly property string label: app.linkLabel(card.source, card.url)
+                visible: label !== ""
+                text: label
+                icon.name: "internet-services"
+                onClicked: { card.markSeen(); app.openWebLink(card.url) }
+            }
+            QQC2.Label {
+                objectName: "inboxNoLink"
+                visible: app.linkLabel(card.source, card.url) === ""
+                text: "No link from " + (card.source === "jira" ? "Jira" : card.source === "github" ? "GitHub" : "Slack")
+                opacity: 0.6
+            }
             QQC2.ToolButton { visible: !card.seen; text: "Mark seen"; icon.name: "mail-mark-read"; onClicked: card.markSeen() }
             QQC2.ToolButton {
                 visible: !card.dismissed

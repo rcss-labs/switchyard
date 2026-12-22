@@ -130,12 +130,6 @@ Item {
                     Layout.maximumWidth: Kirigami.Units.gridUnit * 24
                 }
             }
-            QQC2.Label {
-                visible: page.agent.sourceUrl !== undefined && page.agent.sourceUrl !== ""
-                text: "<a href=\"" + page.agent.sourceUrl + "\">" + (page.agent.sourceExternalId || "Source") + "</a>"
-                textFormat: Text.StyledText
-                onLinkActivated: (link) => Qt.openUrlExternally(link)
-            }
         }
         Kirigami.Separator { Layout.fillWidth: true }
 

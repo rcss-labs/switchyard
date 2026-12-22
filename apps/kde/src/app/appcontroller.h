@@ -12,6 +12,7 @@
 
 #include "adminauth.h"
 #include "client/coreclient.h"
+#include "client/links.h"
 #include "models/listmodels.h"
 
 class AppController : public QObject {
@@ -74,6 +75,8 @@ public:
     ~AppController() override;
 
     void setAuthenticator(AdminAuthenticator *authenticator);
+    /// Not owned. Replaces the system calls that open links and folders (tests).
+    void setLinkOpener(sy::LinkOpener *opener) { m_opener = opener ? opener : m_systemOpener.get(); }
     sy::CoreClient *client() { return &m_client; }
     /// Command used by startCore(); defaults to `systemctl --user start switchyard-core.service`.
     void setCoreStartCommand(const QStringList &argv) { m_coreStartCommand = argv; }
@@ -178,6 +181,12 @@ public:
     Q_INVOKABLE void restartSwitchyard();
     Q_INVOKABLE void refreshExtensions();
     Q_INVOKABLE void refreshPrograms();
+    /// "Open in Jira" and so on for a link that came from outside, or "" when it must not be offered (see sy::linkToOpen).
+    Q_INVOKABLE QString linkLabel(const QString &sourceKind, const QString &url) const;
+    /// Opens a web address from outside (ticket, pull request, message) if it is allowed. False when it is not.
+    Q_INVOKABLE bool openWebLink(const QString &url);
+    /// Opens the agent's folder in VS Code, else the file manager, if the button is enabled for it.
+    Q_INVOKABLE bool openFolder(const QString &agentId);
     Q_INVOKABLE QString tabFor(const QString &agentId) const;
     Q_INVOKABLE void setTab(const QString &agentId, const QString &tab);
     /// Opens http, https and mailto links only. Anything else from third-party text is refused.
@@ -233,6 +242,10 @@ private:
     static QVariantList approvalAlso(const sy::Approval &approval);
     static QJsonObject objectFromVariant(const QVariantMap &map);
 
+    QString jiraBase() const { return m_settings.jiraBaseUrl; }
+    sy::FolderAction folderActionFor(const sy::Session &session) const;
+    std::unique_ptr<sy::LinkOpener> m_systemOpener;
+    sy::LinkOpener *m_opener = nullptr;
     sy::CoreClient m_client;
     sy::AgentModel m_agents;
     sy::InboxModel m_inbox;
