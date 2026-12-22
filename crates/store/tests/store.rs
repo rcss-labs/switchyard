@@ -508,7 +508,7 @@ fn entry_summary(
     to: u32,
     now: chrono::DateTime<Utc>,
 ) -> Vec<(String, u32, Option<String>, u64)> {
-    history(&store, day(from), day(to), now)
+    history(store, day(from), day(to), now)
         .entries
         .iter()
         .map(|e| {
