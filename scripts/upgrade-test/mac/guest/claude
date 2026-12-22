@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
-# Stand-in for claude: the stand-in of the installed generation (mode file), keeping the transcript
-# (usage) as it is, so that the usage figures survive the stand-in's own rewrite of it.
+# Stand-in for claude: what Core asks with --help, else the stand-in of scripts/fake-agent.sh. It
+# notes how it was started (the owner's check of --remote-control) and keeps the transcript (usage)
+# as it is, so that the usage figures survive the stand-in's own rewrite of it.
+if [[ "${1:-}" == --help ]]; then
+    echo "Usage: claude [options]"
+    echo "  --remote-control [name]  Start with Remote Control"
+    exit 0
+fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-mode="$(cat "$here/mode")"
 conv=""; prev=""
 for a in "$@"; do case "$prev" in --session-id|--resume) conv="$a";; esac; prev="$a"; done
+printf '%s %s\n' "$(date +%T)" "$*" >> "$HOME/claude-starts.log"
 t=""
 if [[ -n "$conv" ]]; then t="$(ls "$HOME"/.claude/projects/*/"$conv".jsonl 2>/dev/null | head -1 || true)"; fi
 if [[ -n "$t" ]]; then cp "$t" "$t.keep"; ( sleep 2; cp "$t.keep" "$t" ) & fi
-exec "$here/fake-$mode.sh" "$@"
+exec "$here/fake-agent.sh" "$@"
