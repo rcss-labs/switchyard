@@ -749,9 +749,8 @@ async fn an_agent_that_points_its_folder_at_another_repository_does_not_get_that
 /// Claude asks about some files even where the owner opened the folder. Whether a call writes only
 /// there is what the agent's computer says.
 #[tokio::test]
-#[ignore = "opening folders on another computer is switched off until 0.1.3"]
 async fn claudes_own_prompt_on_a_host_is_answered_at_once_only_for_folders_opened_there() {
-    let (mut rig, host) = remote().await;
+    let (mut rig, mut host) = remote().await;
     repo_there(&host, "second");
     repo_there(&host, "third");
     let ask = json!({"host": "box", "first_prompt": "x", "extra_folders": ["~/second"]});
@@ -778,6 +777,26 @@ async fn claudes_own_prompt_on_a_host_is_answered_at_once_only_for_folders_opene
         let told = ok(&mut agent, "hook.permission", call).await;
         assert_eq!(told["answer"], answer, "{command}: {told}");
     }
+
+    let command = there("second/.vscode/late.json");
+    let check = json!({"session_id": id, "tool_name": "Bash", "cwd": path,
+        "tool_input": {"command": command}});
+    let mut call = check.clone();
+    call["wait_seconds"] = json!(1);
+
+    // The folder is looked at again when Claude asks: it leads elsewhere by then.
+    let allowed = ok(&mut agent, "hook.check", check.clone()).await;
+    assert_eq!(allowed["mode"], "allow", "{allowed}");
+    std::fs::rename(home.join("second"), home.join("moved")).unwrap();
+    std::os::unix::fs::symlink(home.join("third"), home.join("second")).unwrap();
+    let told = ok(&mut agent, "hook.permission", call).await;
+    assert_eq!(told["answer"], "undecided", "{told}");
+
+    // A computer that cannot be asked gives no yes.
+    host.stop_runner().await;
+    rig.wait_host("box", "connecting").await;
+    let blocked = rig.ok("hook.check", check).await;
+    assert_eq!(blocked["mode"], "block", "{blocked}");
 }
 
 #[tokio::test]

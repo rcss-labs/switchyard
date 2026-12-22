@@ -141,18 +141,6 @@ impl Engine {
             }
         };
         let items = &classified.items;
-        // Nothing the owner could answer would let it through, whatever the policy says.
-        if !super::folders::may_open_folders(&session.host)
-            && items.iter().any(|i| i.outside_write.is_some())
-        {
-            return block(
-                Capability::FilesOutsideWorkspace,
-                format!(
-                    "{}. Write inside the workspace instead.",
-                    super::folders::NOT_ON_HOSTS
-                ),
-            );
-        }
         let evaluate = |grants: &[switchyard_policies::Grant]| {
             crate::policy::evaluate(&check, items, &profile, &session.overrides, grants)
         };
