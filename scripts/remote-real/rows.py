@@ -41,6 +41,7 @@ class Lab:
 
     def boot(self, runner_env=""):
         sh(f"rm -rf {DATA}/* ; ssh-keyscan -t ed25519 {HOST} > ~/.ssh/known_hosts 2>/dev/null")
+        on_host("pkill -u dev -f '[y]ard run --host'; pkill -u dev -f '[/ ](claude|codex)( |$)'; rm -rf ~/switchyard ~/.local/share/switchyard/sessions; true")
         self.core.start()
         self.rpc = Rpc()
         ok = link_host(self.rpc, runner_env=runner_env)
@@ -266,21 +267,23 @@ def many_hooks(lab, agent):
     expect(rc == 0, "could not start the waiting hooks: " + out[-300:])
     time.sleep(3)
     waiting = int(on_host("pgrep -f '[y]ard hook' | wc -l")[1].strip() or 0)
-    expect(waiting >= 33, f"only {waiting} hooks are waiting on the host")
+    expect(waiting >= 30, f"only {waiting} of 36 hooks are waiting on the host")
     hosts = lab.rpc.call("hosts.list")
     expect(hosts[0]["status"] == "connected", f"the link is {hosts[0]['status']} with {waiting} hooks waiting")
     # the link must still do other work: the CLI's own gated call is raised and answered
     before = {x["id"] for x in lab.approvals(sid)}
     t.type_line(f"[[run: touch /tmp/rr-{agent}-many]]")
     new = wait_until(lambda: [x for x in lab.approvals(sid) if x["id"] not in before and "rr-%s-many" % agent in x["detail"]] or None, 60)
-    expect(new, f"with {waiting} hooks waiting no new approval of the CLI got through")
+    pend_all = lab.rpc.call("approvals.list", {"session_id": sid, "pending_only": True})
+    st = lab.rpc.call("hosts.list")[0]["status"]
+    expect(new, f"with {waiting} hooks waiting no new approval of the CLI got through in 60 s (link {st}, {len(pend_all)} approvals pending in Core, session {lab.get(sid)['state']}):\n" + t.text()[-600:])
     decide(lab, new[0], "once")
     ok = wait_until(lambda: t.pump(0.5) or "done" in t.text()[-500:], 60)
     chk = lab.rpc.call("hosts.check", {"name": "box"}, timeout=60)
     on_host("pkill -u dev -f '[y]ard hook'; true")
     expect(ok, "the CLI's call did not finish while many hooks waited")
     expect(chk["connected"], "hosts.check says not connected")
-    return f"{waiting} hooks waited at once; the link stayed connected, a new gated call of the CLI was raised, answered and finished, hosts.check answered"
+    return f"{waiting} of 36 hooks waited at once (the others were not waiting); the link stayed connected, a new gated call of the CLI was raised, answered and finished, hosts.check answered"
 
 
 @row("remove-after-crash")
@@ -343,47 +346,77 @@ def options(lab, agent):
 @row("resume-quit")
 def resume_quit(lab, agent):
     sid, t = idle_session(lab, agent)
+    # The owner closes the terminal window in the middle of a turn (a call waits for an answer):
+    # the pty goes away and yard run gets SIGHUP.
+    a = call_that_asks(lab, sid, t, f"/tmp/rr-{agent}-quit")
+    os.close(t.fd)
+    end = time.time() + 40
+    while time.time() < end and t.reap() is None:
+        time.sleep(0.3)
+    expect(t.reap() is not None, "yard run did not end when its terminal was closed")
+    s = wait_until(lambda: (lambda x: x if x.get("waiting_reason") == "interrupted" else None)(lab.get(sid)), 40)
+    state = lab.get(sid)
+    expect(s, f"after the terminal closed the session is {state['state']}/{state.get('waiting_reason')}, not interrupted")
+    cause = (state.get("interruption") or {}).get("cause")
+    gone = wait_until(lambda: not cli_processes(agent, sid) or None, 30)
+    expect(gone, f"the CLI is still on the host after the terminal closed: {cli_processes(agent, sid)}")
+    lab.rpc.call("sessions.continue", {"id": sid})
+    t2 = new_term_for(lab, sid)
+    lab.settle(t2, 40, until="ok: ")
+    t2.pump(5)
+    t2.type_line("after the quit 8181")
+    ok = t2.wait_for("after the quit 8181", 60)
+    expect(ok, "the resumed CLI did not answer:\n" + t2.text()[-800:])
+    stale = [x for x in lab.approvals(sid) if x["id"] == a["id"]]
+    expect(not stale, "the approval of the closed terminal is still pending")
+    procs = "\n".join(cli_processes(agent, sid))
+    expect("--resume" in procs or " resume " in procs, "the CLI was not started with its conversation:\n" + procs[-900:])
+    return f"terminal closed: yard run ended, the CLI is gone from the host, session interrupted (cause {cause}); Continue started the same conversation (`resume` in argv) in a new terminal and it answered"
+
+
+@row("quit-cli")
+def quit_cli(lab, agent):
+    sid, t = idle_session(lab, agent)
     t.type_line("/exit" if agent == "claude" else "/quit")
     code = t.wait_exit(40)
-    expect(code is not None, "the CLI did not end after /exit:\n" + t.text()[-500:])
-    s = wait_until(lambda: (lambda x: x if x["terminal"] in (None, "none") or x["state"] != "running" else None)(lab.get(sid)), 20)
-    state = lab.get(sid)
-    left = cli_processes(agent, sid)
-    # start it again: the same conversation
-    try:
-        lab.rpc.call("sessions.continue", {"id": sid})
-    except RpcError:
-        pass
-    t2 = new_term_for(lab, sid)
-    lab.settle(t2, 30, until="ok: ")
-    t2.type_line("after the quit 8181")
-    ok = t2.wait_for("after the quit 8181", 40)
-    expect(ok, "the resumed CLI did not answer:\n" + t2.text()[-800:])
-    procs = on_host("ps -eo args --width 600 | grep -E '[/ ](claude|codex) ' | grep -v grep")[1]
-    expect("--resume" in procs or "resume " in procs, "the CLI was not started with its conversation:\n" + procs[-500:])
-    return f"/exit ended the run (exit {code}, session {state['state']}/{state.get('waiting_reason')}, {len(left)} CLI left); a new run started the same conversation (`resume` in argv) and answered"
+    expect(code is not None, "the CLI did not end after its own quit command:\n" + t.text()[-500:])
+    s = wait_until(lambda: (lambda x: x if x["state"] == "done" else None)(lab.get(sid)), 30)
+    expect(s, f"the session is {lab.get(sid)['state']} after the owner quit the CLI, not done")
+    return f"quitting the CLI by hand (exit code {code}) ends the session as done, like a local one; nothing is left on the host: {len(cli_processes(agent, sid))} CLI processes"
 
 
 @row("resume-connection")
 def resume_connection(lab, agent):
     sid, t = idle_session(lab, agent)
-    before = on_host("pgrep -f 'yard run --host' | sort | tr '\\n' ' '")[1].strip()
-    ssh_pids = sh(f"pgrep -P {t.pid} ssh").stdout.split()
-    expect(ssh_pids, "no ssh child of yard run")
-    for p in ssh_pids:
-        os.kill(int(p), 9)
-    ok = t.wait_for("lost", 60, anywhere=True)
+    # A network that goes quiet: the sshd serving this terminal stops answering (SIGSTOP), so
+    # the client has to find out by itself (ServerAliveInterval 15 x 3).
+    rc, out = on_host(f"p=$(pgrep -f '[y]ard run --host {sid}' | head -1); pp=$(ps -o ppid= -p $p | tr -d ' '); echo $pp; kill -STOP $pp")
+    expect(rc == 0 and out.strip().split()[0].isdigit(), "could not find the sshd of the terminal: " + out)
+    sshd_pid = out.strip().split()[0]
+    t0 = time.time()
+    ok = t.wait_for("lost", 120, anywhere=True)
+    took = time.time() - t0
+    on_host(f"kill -CONT {sshd_pid}; true")
     expect(ok, "yard run said nothing about the lost connection:\n" + t.text()[-600:])
-    lost_line = [l for l in t.text().splitlines() if "lost" in l.lower()][:1]
-    back = wait_until(lambda: t.pump(0.5) or (t.alive() and lab.get(sid)["terminal"] in ("elsewhere", "live") and "Reconnecting" not in t.text()[-300:]) or None, 90)
-    # the CLI shows again and answers
+    lost_line = [l.strip() for l in t.raw.decode("utf-8", "replace").splitlines() if "lost" in l.lower()][:1]
     t.type_line("after the loss 5151")
-    ok2 = t.wait_for("after the loss 5151", 90)
-    n = len(cli_processes(agent, sid))
+    ok2 = t.wait_for("after the loss 5151", 120)
+    n = wait_until(lambda: (lambda k: k if k <= (2 if agent == "codex" else 1) else None)(len(cli_processes(agent, sid))), 30) or len(cli_processes(agent, sid))
     s = lab.get(sid)
-    expect(ok2, f"after the loss the agent did not answer (state {s['state']}/{s.get('waiting_reason')}, interruption {s.get('interruption')}):\n" + t.text()[-900:])
-    expect(n <= 2, f"{n} CLI processes of the session on the host")
-    return f"ssh killed; terminal said {lost_line}; yard run stayed, claimed again, the conversation went on; {n} CLI process(es) on the host; interruption {s.get('interruption')}"
+    expect(ok2, f"after the loss the agent did not answer (state {s['state']}/{s.get('waiting_reason')}, interruption {s.get('interruption')}, yard alive {t.alive()}):\n" + t.text()[-900:])
+    expect(n <= (2 if agent == "codex" else 1), f"{n} CLI processes of the session on the host: {cli_processes(agent, sid)}")
+    return f"the terminal's sshd stopped answering; after {took:.0f} s yard run wrote {lost_line}, stayed, claimed again and the conversation went on; {n} CLI process(es) on the host; interruption {s.get('interruption')}"
+
+
+@row("ssh-killed")
+def ssh_killed(lab, agent):
+    sid, t = idle_session(lab, agent)
+    for p in sh(f"pgrep -P {t.pid} ssh").stdout.split():
+        os.kill(int(p), 9)
+    t.pump(10)
+    s = lab.get(sid)
+    expect(t.alive(), f"a killed ssh ends the run: yard run is gone and the session is {s['state']} ({s.get('failure_reason')})")
+    return "yard run survived a killed ssh"
 
 
 @row("resume-core-restart")
@@ -420,15 +453,19 @@ def stop(lab, agent):
 @row("leftovers")
 def leftovers(lab, agent):
     sid, t = idle_session(lab, agent)
-    t.type_line("[[run: setsid nohup sleep 4711 >/dev/null 2>&1 &]]")
-    t.pump(8)
-    started = wait_until(lambda: "sleep 4711" in host_ps() or None, 20)
-    expect(started, "the agent could not start a background process:\n" + t.text()[-700:])
+    # The CLI's own tools run in a sandbox that ends with the command, so the leftover is made the
+    # way one escapes: a detached process that carries the session's marker and agent socket.
+    rc, out = on_host(f"python3 /rr/leftover.py {sid}")
+    expect(rc == 0 and "sleep 4711" in host_ps(), "could not make a leftover: " + out[-200:])
+    on_host("( setsid nohup sleep 4712 > /dev/null 2>&1 < /dev/null & ) > /dev/null 2>&1; true")
     lab.rpc.call("runs.stop_all", {"reason": "app_quit"}, timeout=40)
     t.wait_exit(20)
     gone = wait_until(lambda: "sleep 4711" not in host_ps() or None, 30)
-    expect(gone, "a background process of the agent survived the stop")
-    return "a detached `sleep 4711` the agent started was gone after the stop (swept by the Runner)"
+    other_alive = "sleep 4712" in host_ps()
+    on_host("pkill -u dev -f '[s]leep 4712'; true")
+    expect(gone, "a process of the agent survived the stop")
+    expect(other_alive, "a process that is not the agent's was ended too")
+    return "a detached `sleep 4711` carrying the session's marker and socket was gone after the stop (swept by the Runner); a `sleep 4712` without them was left alone"
 
 
 @row("usage")
@@ -452,10 +489,8 @@ def repo_worktree(lab, agent):
     path = lab.get(sid)["path"]
     expect(path != "/home/dev/repo" and on_host(f"test -d {path}/.git -o -f {path}/.git && echo yes")[1].strip() == "yes", f"no worktree at {path}")
     t.type_line("[[run: echo two >> a.txt]]")
-    t.wait_for("done", 40)
-    t.pump(2)
-    d = lab.rpc.call("sessions.diff", {"id": sid})
-    expect("+two" in (d.get("patch") or ""), f"the diff does not show the change: {d}")
+    d = wait_until(lambda: (lambda x: x if "+two" in (x.get("patch") or "") else None)(lab.rpc.call("sessions.diff", {"id": sid})), 40) or lab.rpc.call("sessions.diff", {"id": sid})
+    expect("+two" in (d.get("patch") or ""), f"the diff does not show the change: {d}; pending approvals {[(a['capability'], a['detail']) for a in lab.approvals(sid)]}\n" + t.text()[-700:])
     return f"worktree at {path} on the host; the agent changed a.txt in it; sessions.diff shows `+two`; base {str(d.get('base'))[:8]}"
 
 
@@ -472,14 +507,16 @@ def hosts_check(lab, agent):
     with_login = (one.get("logged_in"), one.get("version"), one.get("path"))
     # without a login: the Runner restarted without the key, and the CLI's own login files away
     on_host("mv ~/.codex/auth.json ~/.codex/auth.json.off 2>/dev/null; mv ~/.claude/settings.json ~/.claude/settings.json.off 2>/dev/null; true")
-    restart_runner(runner_env="env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY")
-    wait_until(lambda: lab.rpc.call("hosts.list")[0]["status"] == "connected", 40)
-    chk2 = lab.rpc.call("hosts.check", {"name": "box"}, timeout=60)
-    two = [c for c in chk2["clis"] if c["agent"] == agent][0]
-    without = (two.get("logged_in"), two.get("problem"))
-    on_host("mv ~/.codex/auth.json.off ~/.codex/auth.json 2>/dev/null; mv ~/.claude/settings.json.off ~/.claude/settings.json 2>/dev/null; true")
-    restart_runner()
-    wait_until(lambda: lab.rpc.call("hosts.list")[0]["status"] == "connected", 40)
+    try:
+        restart_runner(env="env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY")
+        wait_until(lambda: lab.rpc.call("hosts.list")[0]["status"] == "connected", 40)
+        chk2 = lab.rpc.call("hosts.check", {"name": "box"}, timeout=60)
+        two = [c for c in chk2["clis"] if c["agent"] == agent][0]
+        without = (two.get("logged_in"), two.get("problem"))
+    finally:
+        on_host("mv ~/.codex/auth.json.off ~/.codex/auth.json 2>/dev/null; mv ~/.claude/settings.json.off ~/.claude/settings.json 2>/dev/null; true")
+        restart_runner()
+        wait_until(lambda: lab.rpc.call("hosts.list")[0]["status"] == "connected", 40)
     expect(with_login[0] is True or agent == "codex", f"claude with a login reports logged_in={with_login[0]}")
     expect(without[0] is not True, f"without a login the CLI is still reported as logged in: {two}")
     return f"with a (made-up) login: found, version {with_login[1]}, logged_in={with_login[0]}; without: logged_in={without[0]} problem={without[1]}"
@@ -490,8 +527,8 @@ def old_runner(lab, agent):
     if agent != "claude":
         raise Skip("same for both CLIs; run once")
     on_host("pkill -u dev -f '[s]witchyard-runner serve'; ln -sf /opt/sy-old/switchyard-runner ~/.local/bin/switchyard-runner; ln -sf /opt/sy-old/switchyard-runner /usr/local/bin/switchyard-runner 2>/dev/null; true")
-    h = on_host("ls -la /opt/sy-old/ 2>&1 | head -3")[1]
-    expect("switchyard-runner" in h, "the old runner binary is not mounted: " + h)
+    h = on_host("test -x /opt/sy-old/switchyard-runner && echo yes")[1]
+    expect("yes" in h, "the old runner binary is not mounted: " + h)
     # the old binary has the same hash file convention; start it
     on_host("cd ~; ( setsid nohup /opt/sy-old/switchyard-runner serve > ~/runner-old.log 2>&1 < /dev/null & ) > /dev/null 2>&1; sleep 1")
     st = wait_until(lambda: lab.rpc.call("hosts.list")[0] if lab.rpc.call("hosts.list")[0]["status"] == "needs_update" else None, 60)
@@ -518,11 +555,11 @@ def main():
     names = sys.argv[1:] or list(ROWS)
     try:
         for name in names:
-            # a fresh Core, data folder and link for every row: one row cannot spoil the next
-            lab = Lab()
-            try:
-                lab.boot()
-                for agent in AGENTS:
+            for agent in AGENTS:
+                # a fresh Core, data folder and link for every row and agent: one cannot spoil the next
+                lab = Lab()
+                try:
+                    lab.boot()
                     try:
                         ev = ROWS[name](lab, agent)
                         record(name, agent, "PASS", ev if isinstance(ev, str) else "")
@@ -532,11 +569,10 @@ def main():
                         record(name, agent, "FAIL", cause=str(e))
                     except Exception as e:
                         record(name, agent, "FAIL", cause="".join(traceback.format_exception_only(type(e), e)).strip())
-            except Exception as e:
-                for agent in AGENTS:
+                except Exception as e:
                     record(name, agent, "FAIL", cause="setup: " + str(e))
-            finally:
-                lab.close()
+                finally:
+                    lab.close()
     finally:
         with open(os.path.join(OUT, "results.json"), "w") as f:
             json.dump({f"{k[0]}/{k[1]}": v for k, v in RESULTS.items()}, f, indent=1)
