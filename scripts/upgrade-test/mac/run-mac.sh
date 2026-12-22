@@ -65,7 +65,8 @@ if (($(running_others) > 1)); then echo "run-mac.sh: two other machines run; CI 
 vm() { tart exec "$name" bash -c "$1"; }
 # Over ssh the commands are children of sshd, which the image allows to click and to take pictures.
 vmgui() { ssh -i "$tmp/key" -o IdentitiesOnly=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o LogLevel=ERROR "admin@$(tart ip "$name")" "$1"; }
-send() { tar cf - -C "$1" . | tart exec -i "$name" bash -c "mkdir -p '$2' && tar xf - -C '$2'"; }
+# Files go over ssh: tart exec drops a long input ("Transport became inactive").
+send() { tar cf - -C "$1" . | vmgui "mkdir -p '$2' && tar xf - -C '$2'"; }
 shot() { vmgui "screencapture -x /tmp/shot.png; cat /tmp/shot.png" >"$out/$1.png"; }
 texts() { vmgui "osascript ~/up/ui-texts.scpt 2>&1"; }
 core_version() { vm 'python3 ~/up/rpc.py system.ping 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin)[\"version\"])"' 2>/dev/null || true; }
@@ -107,10 +108,10 @@ vmgui true
 send "$here/guest" /Users/admin/up
 # The stand-in of 0.1.1 has no "work" line (it came later): the same line as in the stand-in of today.
 git -C "$here" show v0.1.1:scripts/fake-agent.sh | python3 "$here/guest/patch-old-fake.py" |
-    tart exec -i "$name" bash -c 'cat > ~/up/fake-old.sh'
-tart exec -i "$name" bash -c 'cat > ~/up/fake-new.sh' <"$here/../../fake-agent.sh"
-tart exec -i "$name" bash -c 'cat > ~/pkgs/old.pkg' <"$old"
-tart exec -i "$name" bash -c 'cat > ~/pkgs/new.pkg' <"$new"
+    vmgui 'cat > ~/up/fake-old.sh'
+vmgui 'cat > ~/up/fake-new.sh' <"$here/../../fake-agent.sh"
+vmgui 'cat > ~/pkgs/old.pkg' <"$old"
+vmgui 'cat > ~/pkgs/new.pkg' <"$new"
 vm 'chmod +x ~/up/*; echo old > ~/up/mode'
 
 note "install 0.1.1, start the app, seed"
@@ -130,8 +131,8 @@ vm 'cd ~ && bash ~/up/seed-old.sh' | tail -2
 sleep 5
 vm 'cd ~ && bash ~/up/snap.sh ~/before'
 before_core="$(vm 'pgrep -x switchyard-core')"
-owner_tmux_pid="$(vm 'pgrep -f "owner-bin/tmux new-session"')"
-old_agent_pids="$(vm 'pgrep -f "fake-old.sh|up/codex" | tr "\n" " "')"
+owner_tmux_pid="$(vm 'pgrep -f "owner-bin/tmux [n]ew-session"')"
+old_agent_pids="$(vm 'pgrep -f "[f]ake-old.sh|up/[c]odex" | tr "\n" " "')"
 shot before-old-app
 check "before: Core 0.1.1, four agents in the bundled tmux of Switchyard, one finished, owner's tmux there" \
     '[[ $(vm "grep -c \"tmux= sy-\" ~/before/sessions.txt") == 5 && $(vm "grep -c \"^finished-claude done\" ~/before/sessions.txt") == 1 && $(wc -w <<<"$old_agent_pids") == 4 && -n $owner_tmux_pid ]]'
@@ -220,7 +221,7 @@ check "the same package installed 10 times over a running Core: Core answers fro
 
 # --- 0.1.1 to the new version through the helper of 0.1.1, with agents -------------------------------
 reset_machine() {
-    vm 'launchctl bootout gui/$(id -u)/com.rcsslabs.switchyard.core 2>/dev/null; pkill -x Switchyard; pkill -f "yard run"; pkill -f fake-; pkill -f up/codex; ~/up/owner-bin/tmux kill-server 2>/dev/null; sleep 3
+    vm 'launchctl bootout gui/$(id -u)/com.rcsslabs.switchyard.core 2>/dev/null; pkill -x Switchyard; pkill -f "[y]ard run"; pkill -f "[f]ake-"; pkill -f "up/[c]odex"; ~/up/owner-bin/tmux kill-server 2>/dev/null; sleep 3
         d="$HOME/Library/Application Support"; if [ -e "$d/Switchyard" ]; then /bin/mv "$d/Switchyard" "$d/Switchyard.kept-$(date +%s)"; fi; /bin/rm -rf ~/.claude/projects ~/sy-scratch; true'
 }
 if [[ -n $helper011 ]]; then
