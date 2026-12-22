@@ -44,6 +44,10 @@ private struct SettingsDraft<Content: View>: View {
         VStack(spacing: 0) {
             ScrollView { content($draft).padding(16).frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity) }
             Divider()
+            if let error = store.settingsError {
+                Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6).background(.red.opacity(0.1))
+            }
             HStack {
                 Label("Changes need Touch ID.", systemImage: "touchid").font(.caption).foregroundStyle(.secondary)
                 Spacer()
@@ -56,7 +60,7 @@ private struct SettingsDraft<Content: View>: View {
             }
             .padding(10)
         }
-        .onAppear { if !loaded { draft = store.settings; loaded = true } }
+        .onAppear { store.settingsError = nil; if !loaded { draft = store.settings; loaded = true } }
         .onChange(of: store.settings) { old, new in if draft == old { draft = new } }
     }
 }
@@ -196,6 +200,10 @@ private struct AgentsPane: View {
                     Toggle("Plan first for agents from tickets", isOn: draft.planFirstSourced)
                     Toggle("Plan first for blank agents", isOn: draft.planFirstBlank)
                 }
+                Section("Programs") {
+                    ProgramRow(agent: .claude, path: draft.claudePath)
+                    ProgramRow(agent: .codex, path: draft.codexPath)
+                }
                 Section("Repositories") {
                     if store.repos.isEmpty { Text("No repositories yet.").foregroundStyle(.secondary) }
                     ForEach(store.repos) { repo in
@@ -220,6 +228,45 @@ private struct AgentsPane: View {
             .formStyle(.grouped)
         }
         .sheet(item: $editing) { RepoEditor(repo: $0) }
+        .task { await store.loadPrograms() }
+    }
+}
+
+/// Which `claude` or `codex` is used on this computer, and a way to choose another. Empty means automatic.
+private struct ProgramRow: View {
+    @Environment(AppStore.self) private var store
+    let agent: AgentKind
+    @Binding var path: String
+
+    private var program: AgentProgram? { store.programs.first { $0.agent == agent } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(agent.label).fontWeight(.medium)
+            HStack {
+                TextField(agent.label, text: $path, prompt: Text("Found automatically")).labelsHidden()
+                    .textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
+                Button("Choose…") { if let p = pickProgram(message: "Choose the \(agent.label) program") { path = p } }
+                Button("Automatic") { path = "" }.disabled(path.isEmpty)
+            }
+            status
+        }
+    }
+
+    @ViewBuilder private var status: some View {
+        if store.programsSupported == false {
+            EmptyView()
+        } else if let program {
+            if let problem = program.problem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            } else if let found = program.path {
+                Text("\(program.source == .setting ? "Using" : "Found"): \(found)").foregroundStyle(.secondary).textSelection(.enabled)
+            } else {
+                Label("Not found. Install it or choose it here.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+        } else if store.programsLoading {
+            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Looking…").foregroundStyle(.secondary) }
+        }
     }
 }
 

@@ -91,6 +91,13 @@ public final class AppStore {
     public private(set) var updateStatus: UpdateStatus?
     /// nil until asked; false when Core answers method-not-found (an older Core): no update UI at all.
     public private(set) var updatesSupported: Bool?
+    /// Which `claude` and `codex` Core uses (Claude Code first). Empty until loaded or when Core cannot say.
+    public private(set) var programs: [AgentProgram] = []
+    /// Nil until asked; false when Core does not know `agents.programs`.
+    public private(set) var programsSupported: Bool?
+    public private(set) var programsLoading = false
+    /// Why the last settings save was refused; cleared by the next successful save.
+    public var settingsError: String?
     /// The version "Later" was pressed for. Lasts until the app is started again.
     public private(set) var dismissedUpdateVersion: String?
     /// Set when the connection dropped while installing: the app reads as "restarting" until Core is back.
@@ -664,9 +671,33 @@ public final class AppStore {
         if ok != nil { policies.removeAll { $0.name == name } }
     }
     public func saveSettings(_ new: CoreSettings) async -> Bool {
-        let saved = await run { try await withAdmin(reason: "Change Switchyard settings") { try await client.saveSettings(new, adminToken: $0) } }
-        if let saved { settings = saved }
+        var refusal: String?
+        let saved = await run {
+            do { return try await withAdmin(reason: "Change Switchyard settings") { try await client.saveSettings(new, adminToken: $0) } }
+            catch CoreError.cancelledByUser { throw CoreError.cancelledByUser }
+            catch { refusal = error.localizedDescription; throw error }
+        }
+        if let saved {
+            settings = saved
+            settingsError = nil
+            Task { await loadPrograms() }   // the answer can take seconds; the save is already done
+        } else if let refusal {
+            settingsError = refusal
+        }
         return saved != nil
+    }
+
+    public func loadPrograms() async {
+        programsLoading = true
+        defer { programsLoading = false }
+        do {
+            programs = try await client.agentPrograms()
+            programsSupported = true
+        } catch let e as CoreError where e.isMethodNotFound {
+            programs = []; programsSupported = false
+        } catch {
+            programs = []   // not worth a message: the status line is only a help
+        }
     }
     public func saveCredential(_ b: CredentialBinding) async -> Bool {
         let saved = await run { try await withAdmin(reason: "Change credential binding \(b.name)") { try await client.saveCredential(b, adminToken: $0) } }

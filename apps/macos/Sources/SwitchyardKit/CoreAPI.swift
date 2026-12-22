@@ -187,6 +187,9 @@ extension CoreClient {
         try await call("settings.save", params: ["settings": try JSONValue(encoding: settings), "admin_token": .string(adminToken)])
     }
 
+    /// A Core without the method answers "method not found": callers hide the status line.
+    public func agentPrograms() async throws -> [AgentProgram] { try await call("agents.programs") }
+
     // MARK: Updates. A Core without these methods answers "method not found": callers hide the update UI.
 
     public func updateStatus() async throws -> UpdateStatus { try await call("updates.status") }

@@ -20,6 +20,39 @@ public final class FakeCoreState: @unchecked Sendable {
     public var connectorsEnabled = true
     public var extensionsEnabled = true
     public var knownGapsEnabled = true
+
+    // MARK: Agent programs (docs/api.md, "Finding the agent programs")
+
+    public var programsEnabled = true
+    /// What the owner's shell finds. Remove an entry to picture the "missing" case.
+    public var installedPrograms: [AgentKind: String] = [.claude: "/Users/me/.local/bin/claude", .codex: "/opt/homebrew/bin/codex"]
+    /// Paths that are executable files; `settings.save` refuses any other new path.
+    public var executableFiles: Set<String> = ["/Users/me/.local/bin/claude", "/opt/homebrew/bin/codex", "/usr/local/bin/claude", "/usr/local/bin/codex"]
+
+    private func expanded(_ path: String) -> String { path.hasPrefix("~/") ? "/Users/me/" + path.dropFirst(2) : path }
+
+    private func checkProgramPath(_ agent: AgentKind, _ path: String, was old: String) throws {
+        guard !path.isEmpty, path != old else { return }
+        let full = expanded(path)
+        guard full.hasPrefix("/") else { throw RPCFailure(-32602, "\(agent.rawValue)_path: \(path) is not a full path. Use a path that starts with / or ~/.") }
+        guard executableFiles.contains(full) else { throw RPCFailure(-32602, "\(agent.rawValue)_path: \(path) is not an executable file.") }
+    }
+
+    func programs() -> [AgentProgram] {
+        lock.withLock {
+            AgentKind.allCases.map { agent in
+                let set = agent == .claude ? settings.claudePath : settings.codexPath
+                if !set.isEmpty {
+                    let full = expanded(set)
+                    return AgentProgram(agent: agent, source: .setting, path: full,
+                                        problem: executableFiles.contains(full) ? nil : "\(full) is not an executable file any more.")
+                }
+                if let found = installedPrograms[agent] { return AgentProgram(agent: agent, source: .found, path: found) }
+                return AgentProgram(agent: agent, source: .missing, path: nil,
+                                    problem: "\(agent.rawValue) was not found. Install it, or choose it in Settings.")
+            }
+        }
+    }
     public private(set) var lastRetryParams: [String: JSONValue] = [:]
 
     // MARK: Updates (docs/api.md, "Updates"), scripted
@@ -267,8 +300,14 @@ public final class FakeCoreState: @unchecked Sendable {
         case "settings.save":
             try requireAdmin()
             let s = try dec("settings", CoreSettings.self)
+            let old = lock.withLock { settings }
+            try checkProgramPath(.claude, s.claudePath, was: old.claudePath)
+            try checkProgramPath(.codex, s.codexPath, was: old.codexPath)
             lock.withLock { settings = s }
             return try enc(s)
+        case "agents.programs":
+            guard programsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
+            return try enc(programs())
         case "credentials.list": return try enc(lock.withLock { credentials })
         case "credentials.save":
             try requireAdmin()

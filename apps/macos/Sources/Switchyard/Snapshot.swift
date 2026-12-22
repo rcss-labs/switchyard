@@ -79,7 +79,8 @@ enum Snapshotter {
                 Step(name: "settings-sources") { pane("Sources") },
                 Step(name: "settings-policies") { pane("Policies") },
                 Step(name: "settings-credentials") { pane("Credentials") },
-                Step(name: "settings-agents") { pane("Agents") },
+                Step(name: "settings-agents") { pane("Agents"); store.route = .settings },
+                Step(name: "failed-agent-program-missing") { store.open(agent: "s11") },
                 // Empty and fresh-install states. Run the tour with FakeCore --empty for the no-sources, no-agents case.
                 Step(name: "empty-agent-missing") { store.open(agent: "no-such-agent") },
                 Step(name: "empty-inbox-no-match") { store.searchText = "zzzz"; store.route = .inbox },
