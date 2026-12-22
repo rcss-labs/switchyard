@@ -57,7 +57,7 @@ public final class MachineModel {
     private let client: CoreClient
     private var status: MachineStatus?
     private var info: [String: MachineSessionInfo] = [:]
-    private var poller: Task<Void, Never>?
+    private(set) var poller: Task<Void, Never>?
     private var requestCount = 0
 
     public init(client: CoreClient) { self.client = client }
@@ -140,7 +140,8 @@ public final class ToolFilesModel {
     public init(client: CoreClient) { self.client = client }
 
     public var isDirty: Bool { current.map { text != $0.content } ?? false }
-    public var canEdit: Bool { current.map { $0.file.problem == nil } ?? false }
+    /// False while another file is being read: what is typed then would be replaced by the file that arrives.
+    public var canEdit: Bool { !isOpening && (current.map { $0.file.problem == nil } ?? false) }
 
     public func load() async {
         if files.isEmpty { phase = .loading }
