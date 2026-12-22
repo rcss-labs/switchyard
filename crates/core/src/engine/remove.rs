@@ -1,0 +1,149 @@
+//! `sessions.remove`: takes finished sessions off the list for good. It never deletes the owner's
+//! work (worktree, branch, folder, scratch folder: that is what finish and discard are for) and
+//! never stops anything that runs.
+
+use super::*;
+use switchyard_proto::{KeptSession, RemoveSessionsResult, LOCAL_HOST};
+
+/// Files Core keeps for a session on a remote host, inside its private directory.
+const REMOTE_PRIVATE_FILES: &[&str] = &[
+    "scrollback.txt",
+    "claude-settings.json",
+    "aws-config",
+    "net-hosts.json",
+];
+
+impl Engine {
+    pub(crate) async fn sessions_remove(&self, ids: Vec<String>) -> ApiResult {
+        let mut result = RemoveSessionsResult::default();
+        let mut seen = std::collections::HashSet::new();
+        for id in ids {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            match self.remove_one(&id).await {
+                Ok(()) => result.removed.push(id),
+                Err(reason) => result.kept.push(KeptSession { id, reason }),
+            }
+        }
+        to_value(&result)
+    }
+
+    async fn remove_one(&self, id: &str) -> Result<(), String> {
+        let not_over = |state: SessionState| match state {
+            SessionState::Done | SessionState::Failed => Ok(()),
+            SessionState::Preparing => Err("it is still being prepared".to_string()),
+            _ => Err("it has not finished yet: finish or discard it first".to_string()),
+        };
+        let read = || {
+            self.store
+                .get_session(id)
+                .map_err(|e| format!("it could not be read: {e}"))?
+                .ok_or_else(|| "there is no such agent (it may already be removed)".to_string())
+        };
+        not_over(read()?.state)?;
+        // From here the monitor leaves the session alone, and the state is read again.
+        let _busy = self
+            .mark_busy(id)
+            .map_err(|_| "it is busy right now; try again in a moment".to_string())?;
+        let session = read()?;
+        not_over(session.state)?;
+        let ws = self.workspace(&session.host).map_err(|e| e.message)?;
+        match ws.tmux_status(&session.tmux_target).await {
+            Ok(Some(pane)) if !pane.dead => {
+                return Err("its agent process is still running; nothing was stopped".into());
+            }
+            // A finished process waiting to be collected: only its leftover window goes.
+            Ok(Some(_)) => {
+                let _ = ws.tmux_kill(&session.tmux_target).await;
+            }
+            Ok(None) => {}
+            Err(e) if session.host != LOCAL_HOST => {
+                return Err(format!(
+                    "it could not be checked whether its agent still runs: {}",
+                    e.0
+                ));
+            }
+            Err(_) => {}
+        }
+
+        // The last of its usage is recorded before the logs Core reads it from are deleted.
+        if session.host == LOCAL_HOST {
+            let engine = self.arc();
+            let mine = session.clone();
+            let _ = tokio::task::spawn_blocking(move || engine.ingest_session_usage(&mine)).await;
+        }
+
+        {
+            let _guard = self.session_lock.lock().unwrap();
+            self.store
+                .delete_session(id)
+                .map_err(|e| format!("it could not be removed: {e}"))?;
+        }
+        // The usage history keeps what it needs (the store's delete_session sees to that); a
+        // question nobody can answer any more goes with the session.
+        if let Ok(pending) = self.store.list_pending_approvals() {
+            for approval in pending.into_iter().filter(|a| a.session_id == id) {
+                let _ = self.store.delete_approval(&approval.id);
+            }
+        }
+        let freed = self.free_inbox_item(&session);
+        self.bus
+            .publish(&Event::SessionRemoved { id: id.to_string() });
+        if freed {
+            self.publish_unseen();
+        }
+        self.forget_session(&session, &ws).await;
+        Ok(())
+    }
+
+    /// The item the session was working on can be sent again.
+    fn free_inbox_item(&self, session: &Session) -> bool {
+        let Some(item_id) = &session.source_item_id else {
+            return false;
+        };
+        match self.store.get_source_item(item_id) {
+            Ok(Some(item)) if item.session_id.as_deref() == Some(session.id.as_str()) => {
+                self.store.set_source_item_session(item_id, None).is_ok()
+            }
+            _ => false,
+        }
+    }
+
+    /// Core's own files and memory of the session. Only what Core made for it: never its
+    /// workspace.
+    async fn forget_session(&self, session: &Session, ws: &Workspace) {
+        let id = session.id.as_str();
+        self.close_session_socket(session);
+        self.scrollback_saved.lock().unwrap().remove(id);
+        self.last_events.lock().unwrap().remove(id);
+        self.screen_text.lock().unwrap().remove(id);
+        self.resume_log.lock().unwrap().remove(id);
+        self.resume_notes.lock().unwrap().remove(id);
+        self.refusing.lock().unwrap().remove(id);
+        for set in [
+            &self.keeping_once,
+            &self.closing,
+            &self.watching,
+            &self.replacing,
+        ] {
+            set.lock().unwrap().remove(id);
+        }
+        self.armed.lock().unwrap().retain(|a| a.session_id != id);
+
+        if session.host != LOCAL_HOST {
+            if let Ok(dir) = self.private_dir(session, ws).await {
+                for name in REMOTE_PRIVATE_FILES {
+                    let _ = ws.remove_file(&format!("{dir}/{name}")).await;
+                }
+            }
+            return;
+        }
+        let _ = std::fs::remove_file(self.agent_socket_path(id));
+        let _ = std::fs::remove_file(self.cfg.requests_dir().join(format!("{id}.json")));
+        // Ids Core made are plain; anything that could leave the folder is not touched.
+        if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            let _ = std::fs::remove_dir_all(self.cfg.data_dir.join("sessions").join(id));
+        }
+    }
+}

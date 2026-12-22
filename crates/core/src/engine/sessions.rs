@@ -1820,13 +1820,13 @@ impl Engine {
 }
 
 /// Marks a session as being worked on, so the monitor does not try to resume it meanwhile.
-struct Busy<'a> {
+pub(crate) struct Busy<'a> {
     engine: &'a Engine,
     id: String,
 }
 
 impl Engine {
-    fn mark_busy(&self, id: &str) -> Result<Busy<'_>, RpcError> {
+    pub(crate) fn mark_busy(&self, id: &str) -> Result<Busy<'_>, RpcError> {
         if !self.resuming.lock().unwrap().insert(id.to_string()) {
             return Err(conflict("the session is busy; try again in a moment"));
         }

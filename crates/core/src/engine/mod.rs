@@ -13,6 +13,7 @@ mod machine;
 mod monitor;
 mod nethosts;
 mod programs;
+mod remove;
 mod sessions;
 mod tool_files;
 pub mod updates;
@@ -416,6 +417,7 @@ impl Api for Engine {
             Call::SessionsFinish(p) => self.sessions_finish(&p.id, p.steps).await,
             Call::SessionsGraduate(p) => self.sessions_graduate(&p.id, p.destination).await,
             Call::SessionsDiscard(p) => self.sessions_discard(&p.id).await,
+            Call::SessionsRemove(p) => self.sessions_remove(p.ids).await,
             Call::SessionsLinkSource(p) => self.sessions_link_source(&p.id, &p.source_item_id),
             Call::SessionsSetOverrides(p) => self.sessions_set_overrides(&p.id, p.overrides),
             Call::SessionsBrief(p) => self.session_markdown(&p.id, "brief.md").await,
