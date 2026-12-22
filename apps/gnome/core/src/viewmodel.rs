@@ -56,6 +56,7 @@ pub fn host_status_label(status: HostStatus) -> &'static str {
         HostStatus::Connected => "Connected",
         HostStatus::Connecting => "Connecting",
         HostStatus::Disconnected => "Disconnected",
+        HostStatus::NeedsUpdate => "Update Switchyard on this computer",
     }
 }
 

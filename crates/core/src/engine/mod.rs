@@ -116,6 +116,10 @@ pub struct Engine {
     pub(crate) armed: Mutex<Vec<Armed>>,
     /// Sessions being resumed right now, and recent resume times (to stop a crash loop).
     pub(crate) resuming: Mutex<std::collections::HashSet<String>>,
+    /// Sessions whose agent is being started (one entry for each start).
+    pub(crate) starting: Mutex<Vec<String>>,
+    /// Held while the layout of a repository is made or given back.
+    pub(crate) git_layout: Mutex<()>,
     /// Sessions whose spent once-hosts are being closed right now.
     pub(crate) closing: Mutex<std::collections::HashSet<String>>,
     /// Sessions that restart on purpose with their once-hosts (an approval or the closing of a
@@ -130,6 +134,12 @@ pub struct Engine {
     pub(crate) refusing: Mutex<std::collections::HashMap<String, Vec<String>>>,
     pub(crate) runs: runs::RunTable,
     pub(crate) asked: Mutex<asked::AskedCalls>,
+    /// Set once Core knows again what it knew before its start.
+    recovered: tokio::sync::watch::Sender<bool>,
+    /// Six characters that stand for this Core's data folder.
+    folder_tag: String,
+    /// What `hosts.check` last found on each host.
+    host_clis: Mutex<HashMap<String, Vec<switchyard_proto::CliCheck>>>,
     pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
     pub(crate) resume_notes: Mutex<HashMap<String, String>>,
     pub(crate) scrollback_saved: Mutex<HashMap<String, std::time::Instant>>,
@@ -163,6 +173,7 @@ impl Engine {
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
+            folder_tag: folder_tag(&cfg.data_dir),
             cfg,
             store,
             bus,
@@ -175,6 +186,8 @@ impl Engine {
             direct_watch: Mutex::new(Default::default()),
             armed: Mutex::new(Vec::new()),
             resuming: Mutex::new(Default::default()),
+            starting: Mutex::default(),
+            git_layout: Mutex::default(),
             closing: Mutex::new(Default::default()),
             keeping_once: Mutex::new(Default::default()),
             replacing: Mutex::new(Default::default()),
@@ -182,6 +195,8 @@ impl Engine {
             refusing: Mutex::new(Default::default()),
             runs: runs::RunTable::new(),
             asked: Mutex::new(Default::default()),
+            recovered: tokio::sync::watch::channel(false).0,
+            host_clis: Mutex::new(HashMap::new()),
             resume_log: Mutex::new(HashMap::new()),
             resume_notes: Mutex::new(HashMap::new()),
             scrollback_saved: Mutex::new(HashMap::new()),
@@ -211,9 +226,28 @@ impl Engine {
         let short: String = session_id
             .chars()
             .filter(|c| c.is_ascii_alphanumeric())
-            .take(16)
+            .take(if self.direct() { 10 } else { 16 })
             .collect();
+        if self.direct() {
+            // A process that has this path in its environment belongs to this Core, not to
+            // another one of the same user that knows the same session (from a copied data
+            // folder). In tmux the name stays: running agents keep it over an update.
+            return self
+                .cfg
+                .agent_socket_dir
+                .join(format!("{short}{}.sock", self.folder_tag));
+        }
         self.cfg.agent_socket_dir.join(format!("{short}.sock"))
+    }
+
+    /// What a host says about its runs right after a Core start waits until Core knows them again.
+    async fn wait_recovered(&self) {
+        let mut recovered = self.recovered.subscribe();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            recovered.wait_for(|done| *done),
+        )
+        .await;
     }
 
     /// Starts (or keeps) the session's own socket and returns its path.
@@ -265,6 +299,8 @@ impl Engine {
             }
         }
         self.recover().await;
+        self.release_left_git().await;
+        self.recovered.send_replace(true);
         let mut tasks = self.tasks.lock().unwrap();
         if self.direct() {
             tasks.push(tokio::spawn(runs::runs_loop(self.clone())));
@@ -314,7 +350,7 @@ impl Engine {
     pub(crate) fn close_session_socket(&self, session: &Session) {
         self.close_agent_socket(&session.id);
         if session.host == switchyard_proto::LOCAL_HOST && !session.path.is_empty() {
-            gitrec::release_git(session, &self.store.list_sessions().unwrap_or_default());
+            self.release_git_of(session);
         } else if session.host != switchyard_proto::LOCAL_HOST {
             if let (Ok(ws), Ok(runtime)) = (
                 self.workspace(&session.host),
@@ -444,16 +480,28 @@ impl Api for Engine {
             }
             Call::SessionsContinue(p) if self.direct() => self.sessions_continue(&p.id).await,
             // From a Runner's link: the dispatcher checked that the session is on that host.
-            Call::RunsExited(p) if self.direct() => self.runs_exited(p),
+            Call::RunsExited(p) if self.direct() => {
+                self.wait_recovered().await;
+                self.runs_exited(p)
+            }
             Call::RunsStarted(p) if self.direct() => match scope {
-                Scope::Host(host) => self.runs_started(None, p, Some(host.as_str())).await,
+                Scope::Host(host) => {
+                    self.wait_recovered().await;
+                    self.runs_started(None, p, Some(host.as_str())).await
+                }
                 _ => Err(invalid("this call needs a connection")),
             },
+            Call::RunsAdopt(p) if self.direct() => {
+                self.wait_recovered().await;
+                self.runs_adopt_on_host(p)
+            }
+            Call::HostsCheck(p) if self.direct() => self.hosts_check(&p.name).await,
             Call::SessionsContinue(_)
             | Call::RunsClaim(_)
             | Call::RunsStarted(_)
             | Call::RunsExited(_)
             | Call::RunsAdopt(_)
+            | Call::HostsCheck(_)
             | Call::RunsStopAll(_)
             | Call::TerminalsRegister(_) => Err(unknown_method(&call)),
             Call::SessionsRetry(p) => self.sessions_retry(p).await,
@@ -568,6 +616,14 @@ impl Api for Engine {
     async fn shutdown(&self) {
         self.stop_background();
     }
+}
+
+fn folder_tag(data_dir: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let real = crate::paths::real(data_dir);
+    let mut hash = switchyard_proto::linkkey::sha256_hex(real.as_os_str().as_bytes());
+    hash.truncate(6);
+    hash
 }
 
 fn unknown_method(call: &Call) -> RpcError {

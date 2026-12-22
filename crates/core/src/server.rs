@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use switchyard_proto::{error_code, Response};
+use switchyard_runner::peer::waits_for_owner;
 use switchyard_runner::secure_socket::{
     bind_secure, current_uid, peer_uid_matches, BindError, SocketGuard,
 };
@@ -180,6 +181,9 @@ async fn serve_connection(
         }
     });
 
+    // Hooks that wait for the owner end with their connection: an answer must not be used up for
+    // a hook that is gone.
+    let waiting = Arc::new(std::sync::Mutex::new(Vec::new()));
     let conn = Arc::new(Conn {
         id,
         out: out_tx.clone(),
@@ -191,6 +195,7 @@ async fn serve_connection(
         let out = out_tx.clone();
         let conn = conn.clone();
         let dispatcher = dispatcher.clone();
+        let waiting = waiting.clone();
         async move {
             let mut reader = BufReader::new(read_half);
             let permits = Arc::new(Semaphore::new(MAX_IN_FLIGHT_PER_CONNECTION));
@@ -211,11 +216,15 @@ async fn serve_connection(
                                 };
                                 let (out, conn, dispatcher, scope) =
                                     (out.clone(), conn.clone(), dispatcher.clone(), scope.clone());
-                                tokio::spawn(async move {
+                                let waits = waits_for_owner(&req.method);
+                                let task = tokio::spawn(async move {
                                     let resp = dispatcher.handle(&scope, Some(&conn), req).await;
                                     let _ = out.send(encode(&resp)).await;
                                     drop(permit);
                                 });
+                                if waits {
+                                    waiting.lock().unwrap().push(task.abort_handle());
+                                }
                             }
                         }
                     }
@@ -237,6 +246,9 @@ async fn serve_connection(
     };
     dispatcher.bus().unsubscribe(id);
     conn.gone.store(true, Ordering::SeqCst);
+    for hook in waiting.lock().unwrap().drain(..) {
+        hook.abort();
+    }
     if owners_socket {
         dispatcher.api().disconnected(&conn, core_is_stopping);
     }

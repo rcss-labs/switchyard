@@ -631,6 +631,12 @@ impl Engine {
         watch.spoke.remove(session_id);
     }
 
+    pub(crate) fn forget_watch(&self, session_id: &str) {
+        let mut watch = self.direct_watch.lock().unwrap();
+        watch.since.remove(session_id);
+        watch.spoke.remove(session_id);
+    }
+
     pub(crate) fn note_has_spoken(&self, session_id: &str) {
         let mut watch = self.direct_watch.lock().unwrap();
         watch.spoke.insert(session_id.to_string());

@@ -100,6 +100,17 @@ done
 rm -rf "$output_dir/GhosttyKit.xcframework"
 ditto "$source_dir/macos/GhosttyKit.xcframework" "$output_dir/GhosttyKit.xcframework"
 
+# Older Swift tools take a static library only when its name starts with "lib".
+framework="$output_dir/GhosttyKit.xcframework"
+library="$(plutil -extract AvailableLibraries.0.LibraryPath raw "$framework/Info.plist")"
+if [[ $library != lib* ]]; then
+    platform="$(plutil -extract AvailableLibraries.0.LibraryIdentifier raw "$framework/Info.plist")"
+    mv "$framework/$platform/$library" "$framework/$platform/libghostty.a"
+    for key in LibraryPath BinaryPath; do
+        plutil -replace "AvailableLibraries.0.$key" -string libghostty.a "$framework/Info.plist"
+    done
+fi
+
 # The licences of Ghostty and of every package its build used.
 {
     cat "$source_dir/LICENSE"

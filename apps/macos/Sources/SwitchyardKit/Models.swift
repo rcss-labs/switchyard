@@ -120,7 +120,19 @@ public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
 public enum CredentialVisibility: String, Codable, Sendable, CaseIterable, Hashable {
     case helperOnly = "helper_only", envVisible = "env_visible"
 }
-public enum HostStatus: String, Codable, Sendable, CaseIterable, Hashable { case connected, connecting, disconnected }
+public enum HostStatus: String, Codable, Sendable, CaseIterable, Hashable {
+    /// `needsUpdate`: the Runner on that computer is too old for this Core.
+    case connected, connecting, disconnected, needsUpdate = "needs_update"
+
+    public var label: String {
+        switch self {
+        case .connected: "Connected"
+        case .connecting: "Connecting"
+        case .disconnected: "Disconnected"
+        case .needsUpdate: "Update Switchyard on this computer"
+        }
+    }
+}
 public enum NoteKind: String, Codable, Sendable, CaseIterable, Hashable { case plan, decision, summary }
 public enum RuleScope: String, Codable, Sendable, CaseIterable, Hashable { case global, repo, folder }
 public enum NoticeKind: String, Codable, Sendable, CaseIterable, Hashable {

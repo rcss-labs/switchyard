@@ -131,18 +131,45 @@ impl CoreConfig {
 /// `$SWITCHYARD_AGENT_SOCKET_DIR`, else a per-user private runtime directory: `$XDG_RUNTIME_DIR`
 /// on Linux, `$TMPDIR` (per-user on macOS), else `/tmp` with the uid in the name. Kept short
 /// because unix socket paths are limited to about 104 bytes.
+/// `sun_path` holds 104 bytes on macOS and 108 on Linux, the closing NUL included.
+const SOCKET_PATH_MAX: usize = 103;
+/// `/`, 16 characters and `.sock` (`Engine::agent_socket_path`).
+const SOCKET_NAME_LEN: usize = 22;
+
 fn agent_socket_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("SWITCHYARD_AGENT_SOCKET_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(d);
     }
     let uid = switchyard_runner::secure_socket::current_uid();
-    let base = ["XDG_RUNTIME_DIR", "TMPDIR"]
+    default_agent_socket_dir(|v| std::env::var_os(v), uid)
+}
+
+fn default_agent_socket_dir(env: impl Fn(&str) -> Option<std::ffi::OsString>, uid: u32) -> PathBuf {
+    ["XDG_RUNTIME_DIR", "TMPDIR"]
         .iter()
-        .filter_map(|v| std::env::var_os(v).filter(|d| !d.is_empty()))
-        .map(PathBuf::from)
-        .find(|p| p.is_absolute());
-    match base {
-        Some(b) => b.join("switchyard-agents"),
-        None => PathBuf::from(format!("/tmp/switchyard-agents-{uid}")),
+        .filter_map(|v| env(v).filter(|d| !d.is_empty()))
+        .map(|d| PathBuf::from(d).join("switchyard-agents"))
+        .find(|p| p.is_absolute() && p.as_os_str().len() + SOCKET_NAME_LEN <= SOCKET_PATH_MAX)
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/switchyard-agents-{uid}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_sockets_fit_into_a_socket_address() {
+        let long = format!("/var/folders/{}/T", "x".repeat(80));
+        for (tmp, dir) in [
+            (
+                "/var/folders/ab/abcdefghijklmnopqrstuvwxyz0123/T/",
+                "/var/folders/ab/abcdefghijklmnopqrstuvwxyz0123/T/switchyard-agents",
+            ),
+            (long.as_str(), "/tmp/switchyard-agents-501"),
+        ] {
+            let found = default_agent_socket_dir(|v| (v == "TMPDIR").then(|| tmp.into()), 501);
+            assert_eq!(found, PathBuf::from(dir));
+            assert!(found.as_os_str().len() + SOCKET_NAME_LEN <= SOCKET_PATH_MAX);
+        }
     }
 }

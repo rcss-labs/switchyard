@@ -1,6 +1,6 @@
 # Remote hosts: how Core drives a Runner
 
-Status: decided for v1, implemented as transport in `crates/runner` (`ssh`, `peer`, `link`, `server`, `bridge`) and `crates/core/src/remote.rs`. Workspace operations on the Runner (`runner.exec`) are wired in phase two.
+Status: decided for v1. Link protocol 2 (this document, "Launches and runs") replaces tmux with direct runs; protocol 1 (tmux) is still served for a Core that asks for it, until the tmux code is removed. Implemented as transport in `crates/runner` (`ssh`, `peer`, `link`, `server`, `bridge`) and `crates/core/src/remote.rs`. Workspace operations on the Runner (`runner.exec`) are wired in phase two.
 
 ## Decision
 
@@ -50,7 +50,7 @@ JSON-RPC methods on the link:
 
 | Method | Purpose |
 |---|---|
-| `runner.hello {protocol}` | Handshake. Result `{runner_version, protocol}`; protocol must be 1. |
+| `runner.hello {protocol, core_id?}` | Handshake, and the first call: nothing else is served before it. The Runner answers with the protocol it will speak: the one asked for, at most 2. `core_id` (16 to 128 letters, digits, `-`, `_`) is required for protocol 2: it names the Core. Result `{runner_version, protocol}`. |
 | `runner.ping` | Application keepalive every 15 s, 10 s timeout. |
 | `runner.exec {op, args}` | Run a workspace operation. Phase two maps `op` to `crates/workspace`: `create_worktree`, `remove_worktree`, `create_scratch`, `discard_scratch`, `diff`, `tmux_new_session`, `tmux_kill`, `tmux_capture`, `tmux_send_keys`, `tmux_status`, `read_rules`. |
 
@@ -70,8 +70,33 @@ Core runs one supervisor per host (`crates/runner/src/link.rs`): connect, `runne
 
 ## Attaching
 
-`sessions.attach_command` for a remote session returns an `ssh -t <target> -- tmux -L switchyard attach -t <name>` argv built by Core with the same host key rules; `yard attach` execs it. This does not use the Runner link, so attaching works even when the link is down.
+(Protocol 1.) `sessions.attach_command` for a remote session returns an `ssh -t <target> -- tmux -L switchyard attach -t <name>` argv built by Core with the same host key rules; `yard attach` execs it. This does not use the Runner link, so attaching works even when the link is down.
 
 ## Testing without ssh
 
 `crates/runner/tests/link.rs` runs the real daemon, real sockets and the real `bridge` subcommand behind a fake `ssh` script that checks the argv and runs the remote command locally. `crates/core/tests/remote.rs` covers host scoping end to end. Nothing in the test suite opens a network connection.
+
+
+## Launches and runs (link protocol 2)
+
+Design: `docs/direct-terminal.md`, sections 2 and 7. The Runner starts no CLI and runs no tmux. It holds launches for the `yard run --host` that ssh starts, and relays what that process reports.
+
+| Method | Direction | Purpose |
+|---|---|---|
+| `offer_launch {session_id, generation, launch}` | Core to Runner (protocol 2 only) | Offers the launch (`kind: local`, absolute or findable `argv[0]`). Answered `{expires_in_ms}`. |
+| `runs.claim {session_id}` | `yard run --host` to `run.sock` | Takes the offer once; the answer is the `Launch`. |
+| `runs.started`, `runs.exited`, `runs.adopt` | `yard run --host` to `run.sock`, relayed to Core | The Runner checks them against the run that connection holds and passes them up the link. |
+| `stop {}` | Runner to `yard run --host` | A notification on its connection: run the stop sequence, then report `runs.exited`. |
+| `runner.exec {op: "check_clis"}` | Core to Runner | Claude Code, then Codex: `[{agent, found, path?, version?, logged_in?, problem?}]`. Core adds `host` and `connected` and answers `hosts.check`. |
+
+**Rules.**
+
+- **One offer, once, 30 s.** Held in memory only, dropped when claimed, expired, replaced, or the link or the Core changes. The same offer repeated is answered again without extending the time. An older generation, or another launch with an already used generation, is refused (-32005). A newer generation replaces an unclaimed offer. Errors never repeat the launch: it holds secrets.
+- **Claiming.** `run.sock` (0600, in the Runner directory) serves only the four `runs.*` methods; the agent sockets answer -32003 to them. A claim is refused (-32003) when the caller, or a process above it, is the CLI of a live run or shares its process group, or (Linux) carries `SWITCHYARD_SESSION_ID`, or when the caller cannot be read. A claim is refused (-32005) when Core is not connected.
+- **A new launch stops the old run first.** At claim time the session's old run is sent `stop` and waited for (its stop plan plus 3 s), then its leftovers are swept, then the launch is handed out. If the old run does not end in that time the claim is refused (-32005) and the offer stays. A run whose `yard run` connection vanished is not waited for: it is swept.
+- **Reports are scoped.** A connection can report only the run it holds: another run id or session id is -32001, and so is a run the Runner does not know. `runs.exited` is relayed only after the leftovers are swept, and when the Runner itself told the run to stop because of the link, with `cause: connection`.
+- **Link lost for 60 s.** Every run is sent `stop`. A link that comes back later does not undo it; runs that are not stopping are announced again with `runs.adopt` and a run Core refuses is stopped. Reports that could not be sent wait (at most 256) and are sent when the link is back.
+- **Two Cores.** One Core holds a host at a time. Another `core_id` is refused with -32005 ("another Core is connected to this host") while the first has been heard within 45 s. When it takes over a silent one, the old Core's offers are dropped and its runs are stopped: runs are never inherited and never reported to the other Core. The same `core_id` reconnecting replaces its own old link at once. A protocol 1 Core has no `core_id` and keeps the old rule: newest wins.
+- **Older Core, newer Runner.** A Core that asks for protocol 1 gets protocol 1: the tmux operations (`runner.exec` ops starting with `tmux_`) and nothing of the above. On protocol 2 the tmux operations answer -32601.
+- **Newer Core, older Runner.** The Runner answers protocol 1; the link reports `needs_update` and sends nothing to it.
+- **Leftover sweep.** When a run ends, when the link (re)connects, and at start (15 s after the first connection, or after 60 s with no Core), processes that carry the session's marker and belong to no live run are ended. The sweep is `switchyard_proto::sweep`; it is refused for anything that is not a session id.

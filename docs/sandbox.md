@@ -114,7 +114,14 @@ and the configuration themselves.
   directory there, and an empty `config.worktree` when the repository uses
   `extensions.worktreeConfig`. Git, libgit2, gitoxide, JGit and dulwich read such a repository as
   before. One visible difference: `git rev-parse --git-common-dir` prints an absolute path.
-  `commondir` is removed when the last agent in the repository ends.
+  `commondir` is removed when the last agent in the repository ends. If Core stopped before it could
+  do that, it does so at its next start: only a file with exactly the content Core writes, only in a
+  recorded main checkout, and only when no agent process runs there. If that cannot be told, the
+  file stays.
+- `worktrees` and `config.worktree` stay, also when they are empty. Core does not record that it made
+  them, so it cannot prove that they are not the owner's. Git ignores an empty one of either, and
+  the owner's own git may start to use them at any moment. Git itself removes an empty `worktrees`
+  when it removes the last worktree.
 - A `commondir` that leads elsewhere is replaced in a scratch repository. In the owner's repository
   it is left alone, made read-only and named in `known_gaps`.
 - **Codex** keeps a repository's own `.git` read-only by itself; on Linux a commit from the sandbox
@@ -261,9 +268,11 @@ managed settings; lists and objects merge across files (official docs). The gene
 `sandbox.enabled/failIfUnavailable/allowUnsandboxedCommands/autoAllowBashIfSandboxed/
 enableWeakerNestedSandbox`, and `statusLine`, `fileSuggestion`, `otelHeadersHelper` set to a no-op
 command (they run a command from any file). When the owner's own user settings have a `statusLine`,
-that value is pinned instead, read at every launch: it runs outside the sandbox, as in the owner's
-terminal, and a project's still cannot take its place. A command that looks for a program in the
-current folder first (`npx x`, `./x`) can be given one by the project there, also as in a terminal.
+that value is pinned instead, read at every launch.
+
+The owner's own status line runs outside the sandbox, as in their terminal, and in the agent's current
+folder. When agents work on untrusted code, it should not run git or programs from the current folder.
+A project cannot supply or change the `statusLine` command.
 
 Cannot be pinned (`UNPINNABLE_CLAUDE_KEYS`): `hooks` (a repository's hooks run too), `permissions.allow`
 and `additionalDirectories`, `sandbox.excludedCommands`, `sandbox.network.allowedDomains` and

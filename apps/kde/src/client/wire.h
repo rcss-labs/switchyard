@@ -41,7 +41,7 @@ enum class ApprovalDecision { Once, Session, Always, Deny };
 enum class AnsweredFrom { App, Terminal };
 enum class CredentialKind { AwsRole, OnePassword, Keychain, Kwallet, Env, SecretService };
 enum class CredentialVisibility { HelperOnly, EnvVisible };
-enum class HostStatus { Connected, Connecting, Disconnected };
+enum class HostStatus { Connected, Connecting, Disconnected, NeedsUpdate };
 enum class NoteKind { Plan, Decision, Summary };
 enum class RuleScope { Global, Repo, Folder };
 enum class NoticeKind { PlanReady, ApprovalNeeded, AgentFinished, AgentFailed, CredentialsExpiring, SsoLoginNeeded, UpdateAvailable };
@@ -61,7 +61,7 @@ SY_WIRE_ENUM(ApprovalDecision, "once", "session", "always", "deny")
 SY_WIRE_ENUM(AnsweredFrom, "app", "terminal")
 SY_WIRE_ENUM(CredentialKind, "aws_role", "one_password", "keychain", "kwallet", "env", "secret_service")
 SY_WIRE_ENUM(CredentialVisibility, "helper_only", "env_visible")
-SY_WIRE_ENUM(HostStatus, "connected", "connecting", "disconnected")
+SY_WIRE_ENUM(HostStatus, "connected", "connecting", "disconnected", "needs_update")
 SY_WIRE_ENUM(NoteKind, "plan", "decision", "summary")
 SY_WIRE_ENUM(RuleScope, "global", "repo", "folder")
 SY_WIRE_ENUM(NoticeKind, "plan_ready", "approval_needed", "agent_finished", "agent_failed", "credentials_expiring",
