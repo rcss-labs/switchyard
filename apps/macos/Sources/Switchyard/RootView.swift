@@ -179,6 +179,8 @@ struct CoreUnavailableView: View {
         }
         .padding(30)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // An update can leave the job missing: the app starts it by itself, once per run.
+        .task { await CoreAutoStart.run(store: store, after: 0) { await start() } }
     }
 
     private func start() async {
@@ -186,6 +188,21 @@ struct CoreUnavailableView: View {
         startError = await CoreLauncher.kickstart()
         starting = false
         store.retryConnection()
+    }
+}
+
+/// Once per run, for both screens that say that Core is away (see CoreStartPolicy).
+@MainActor private enum CoreAutoStart {
+    static var tried = false
+
+    static func run(store: AppStore, after seconds: Int, start: () async -> Void) async {
+        if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
+        guard !Task.isCancelled,
+              CoreStartPolicy.mayStartInstalledCore(environment: ProcessInfo.processInfo.environment),
+              CoreStartPolicy.startsByItself(alreadyTried: tried, updateInstalling: store.updateStatus?.phase == .installing)
+        else { return }
+        tried = true
+        await start()
     }
 }
 
@@ -212,6 +229,8 @@ struct DisconnectedBanner: View {
         .padding(.horizontal, 12).padding(.vertical, 6)
         .background(.red.opacity(0.12))
         .overlay(alignment: .bottom) { Divider() }
+        // An update that could not register the job again leaves the app open and disconnected.
+        .task { await CoreAutoStart.run(store: store, after: CoreStartPolicy.startAfterSeconds) { starting = true; startError = await CoreLauncher.kickstart(); starting = false; store.retryConnection() } }
     }
 }
 

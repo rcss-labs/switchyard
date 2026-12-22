@@ -102,13 +102,28 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
 enum CoreLauncher {
     static let label = "com.rcsslabs.switchyard.core"
 
-    /// Returns nil on success, otherwise the error text from launchctl.
+    static let plist = "/Library/LaunchAgents/\(label).plist"
+
+    /// Returns nil on success, otherwise the error text from launchctl. An update that could not
+    /// register the job again (the old one was still going away) leaves it missing: it is registered
+    /// first, which also starts it.
     static func kickstart() async -> String? {
+        guard CoreStartPolicy.mayStartInstalledCore(environment: ProcessInfo.processInfo.environment) else {
+            return "This app uses a Core of its own (SWITCHYARD_SOCKET); the installed one is not started."
+        }
+        if await run(["print", "gui/\(getuid())/\(label)"]) != nil,
+           FileManager.default.fileExists(atPath: plist) {
+            return await run(["bootstrap", "gui/\(getuid())", plist])
+        }
+        return await run(["kickstart", "gui/\(getuid())/\(label)"])
+    }
+
+    private static func run(_ arguments: [String]) async -> String? {
         await withCheckedContinuation { cont in
             DispatchQueue.global().async {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-                p.arguments = ["kickstart", "gui/\(getuid())/\(label)"]
+                p.arguments = arguments
                 let pipe = Pipe()
                 p.standardError = pipe
                 p.standardOutput = pipe
