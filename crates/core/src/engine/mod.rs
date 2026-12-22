@@ -300,6 +300,7 @@ impl Engine {
         self.suggest.clear_leftovers();
         if let Some(links) = self.links.get() {
             for host in self.store.list_hosts().map_err(store_err)? {
+                links.set_programs(&host);
                 if let Err(e) = links.add(&host.name, &host.ssh_target) {
                     tracing::warn!(host = %host.name, "not reconnecting host: {e}");
                 }
@@ -557,7 +558,7 @@ impl Api for Engine {
             Call::CredentialsSave(p) => self.credentials_save(p.binding),
             Call::CredentialsDelete(p) => self.credentials_delete(&p.name),
             Call::HostsList => self.hosts_list(),
-            Call::HostsAdd(p) => self.hosts_add(&p.name, &p.ssh_target, p.link_key.as_deref()),
+            Call::HostsAdd(p) => self.hosts_add(p).await,
             Call::HostsRemove(p) => self.hosts_remove(&p.name, p.drop_agents).await,
             Call::ReposList => to_value(&self.store.list_repos().map_err(store_err)?),
             Call::ReposSave(p) => self.repos_save(p.repo),

@@ -43,6 +43,23 @@ import FakeCoreKit
         #expect(try await client.listHosts().map(\.name) == ["a"])
     }
 
+    @Test func theProgramsOfAHostAreSavedAndAnOlderCoreHasNone() async throws {
+        let old = try CoreJSON.decoder.decode(AgentHost.self, from: Data(#"{"name":"h","ssh_target":"u@h","status":"connected"}"#.utf8))
+        #expect(old.claudePath == nil)
+
+        let path = tempSocketPath()
+        let server = FakeCoreServer(socketPath: path)
+        try server.start(); defer { server.stop() }
+        let client = CoreClient(socketPath: path, policy: fastPolicy)
+        await client.start(); defer { Task { await client.stop() } }
+        _ = await client.states.first { $0 == .connected }
+        var host = try await client.addHost(name: "far", sshTarget: "u@far", adminToken: FakeCoreState.adminToken)
+        host.claudePath = "~/mine/claude"
+        _ = try await client.saveHostPrograms(host, adminToken: FakeCoreState.adminToken)
+        let listed = try await client.listHosts().filter { $0.name == "far" }
+        #expect(listed.map(\.claudePath) == ["~/mine/claude"] && listed.map(\.codexPath) == [""])
+    }
+
     @Test func connectorsListAndSetTokenRoundTrip() async throws {
         let path = tempSocketPath()
         let server = FakeCoreServer(socketPath: path)

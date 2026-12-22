@@ -170,11 +170,15 @@ pub fn help_names_flag(
     }))
 }
 
-/// Claude Code, then Codex.
-pub fn check_clis(programs: &ProgramFinder, limit: Duration) -> Vec<CliCheck> {
+/// Claude Code, then Codex; `chosen` in the same order.
+pub fn check_clis(
+    chosen: [Option<&Path>; 2],
+    programs: &ProgramFinder,
+    limit: Duration,
+) -> Vec<CliCheck> {
     vec![
-        check_cli(AgentKind::Claude, None, programs, limit),
-        check_cli(AgentKind::Codex, None, programs, limit),
+        check_cli(AgentKind::Claude, chosen[0], programs, limit),
+        check_cli(AgentKind::Codex, chosen[1], programs, limit),
     ]
 }
 
@@ -236,7 +240,7 @@ mod tests {
             "codex",
             r#"case "$1" in --version) echo "codex-cli 0.163.0";; login) echo "Logged in using ChatGPT"; exit 0;; esac"#,
         );
-        let out = check_clis(&finder(d.path()), Duration::from_secs(5));
+        let out = check_clis([None, None], &finder(d.path()), Duration::from_secs(5));
         assert_eq!(out[0].agent, AgentKind::Claude);
         assert_eq!(out[0].version.as_deref(), Some("2.1.355"));
         assert_eq!(out[0].logged_in, Some(true));
@@ -250,7 +254,7 @@ mod tests {
     fn a_missing_cli_is_reported_with_a_plain_problem() {
         let d = tempfile::tempdir().unwrap();
         tool(d.path(), "claude", r#"echo "2.0.0 (Claude Code)""#);
-        let out = check_clis(&finder(d.path()), Duration::from_secs(5));
+        let out = check_clis([None, None], &finder(d.path()), Duration::from_secs(5));
         assert!(!out[1].found);
         assert!(out[1].problem.as_deref().unwrap().contains("codex"));
         assert_eq!(out[1].logged_in, None);
@@ -269,7 +273,7 @@ mod tests {
             "codex",
             r#"case "$1" in --version) echo "codex-cli 0.163.0";; login) echo "something else"; exit 3;; esac"#,
         );
-        let out = check_clis(&finder(d.path()), Duration::from_secs(5));
+        let out = check_clis([None, None], &finder(d.path()), Duration::from_secs(5));
         assert_eq!(out[0].logged_in, Some(false));
         assert!(out[0].problem.as_deref().unwrap().contains("not logged in"));
         assert_eq!(out[1].logged_in, None, "not guessed as 'no'");
@@ -281,7 +285,7 @@ mod tests {
             "codex",
             r#"case "$1" in --version) echo "codex-cli 0.163.0";; login) echo "Not logged in" >&2; exit 1;; esac"#,
         );
-        let out = check_clis(&finder(d.path()), Duration::from_secs(5));
+        let out = check_clis([None, None], &finder(d.path()), Duration::from_secs(5));
         assert_eq!(out[1].logged_in, Some(false));
         assert!(out[1].problem.as_deref().unwrap().contains("not logged in"));
     }
@@ -291,7 +295,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         tool(d.path(), "claude", "sleep 30");
         let started = Instant::now();
-        let out = check_clis(&finder(d.path()), Duration::from_millis(300));
+        let out = check_clis([None, None], &finder(d.path()), Duration::from_millis(300));
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(out[0].found && out[0].version.is_none());
         assert!(out[0].problem.is_some());

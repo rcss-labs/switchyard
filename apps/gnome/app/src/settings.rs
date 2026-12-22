@@ -956,6 +956,14 @@ impl SettingsView {
                 HostStatus::Disconnected | HostStatus::NeedsUpdate => "state-failed",
             };
             row.add_suffix(&chip(host_status_label(host.status), css));
+            // An older Core does not send the paths and could not save them.
+            if host.name != LOCAL_HOST && host.claude_path.is_some() {
+                let programs = gtk::Button::with_label("Programs...");
+                programs.set_valign(gtk::Align::Center);
+                let (ctx, root, host) = (self.ctx.clone(), self.root.clone(), host.clone());
+                programs.connect_clicked(move |_| host_programs_dialog(&ctx, &root, &host));
+                row.add_suffix(&programs);
+            }
             if host.name != LOCAL_HOST {
                 let remove = icon_button("user-trash-symbolic", "Remove this host");
                 let (ctx, name) = (self.ctx.clone(), host.name.clone());
@@ -1291,6 +1299,45 @@ fn host_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
                 }
             },
         );
+    });
+    dialog.dialog.present(Some(parent));
+}
+
+/// Which `claude` and `codex` start on another computer. Core asks that computer before it saves.
+fn host_programs_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, host: &Host) {
+    let content = pref_page_box();
+    let g = group(
+        "",
+        "Full paths on that computer. Leave a path empty to find it automatically. Used from the \
+         next start of an agent.",
+    );
+    let claude = entry_row("Claude Code", host.claude_path.as_deref().unwrap_or(""));
+    let codex = entry_row("Codex", host.codex_path.as_deref().unwrap_or(""));
+    g.add(&claude);
+    g.add(&codex);
+    content.append(&g);
+    let title = format!("Programs on {}", host.name);
+    let dialog = form_dialog(&title, "Save", &content, 460, 360);
+    let (dlg, error) = (dialog.dialog.clone(), dialog.error.clone());
+    let (ctx, host) = (ctx.clone(), host.clone());
+    dialog.primary.connect_clicked(move |button| {
+        let Some(params) = host_programs(&host, &claude.text(), &codex.text()) else {
+            return;
+        };
+        button.set_sensitive(false);
+        let (dlg, error, button) = (dlg.clone(), error.clone(), button.clone());
+        ctx.call_admin::<Host>(method::HOSTS_ADD, params, move |r| {
+            button.set_sensitive(true);
+            match r {
+                Ok(_) => {
+                    dlg.close();
+                }
+                Err(e) => {
+                    error.set_text(&e.user_message());
+                    error.set_visible(true);
+                }
+            }
+        });
     });
     dialog.dialog.present(Some(parent));
 }

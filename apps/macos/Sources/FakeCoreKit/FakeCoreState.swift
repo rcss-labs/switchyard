@@ -416,8 +416,12 @@ public final class FakeCoreState: @unchecked Sendable {
         case "hosts.list": return try enc(lock.withLock { hosts })
         case "hosts.add":
             try requireAdmin()
-            let h = AgentHost(name: try str("name"), sshTarget: try str("ssh_target"), daemonVersion: nil, status: .connecting)
-            lock.withLock { hosts.append(h) }
+            let name = try str("name")
+            var h = try lock.withLock { hosts.first { $0.name == name } }
+                ?? AgentHost(name: name, sshTarget: try str("ssh_target"), daemonVersion: nil, status: .connecting, claudePath: "", codexPath: "")
+            if let path = try? str("claude_path") { h.claudePath = path }
+            if let path = try? str("codex_path") { h.codexPath = path }
+            lock.withLock { if let i = hosts.firstIndex(where: { $0.name == name }) { hosts[i] = h } else { hosts.append(h) } }
             emit?(.hostChanged(h))
             return try enc(h)
         case "hosts.remove":

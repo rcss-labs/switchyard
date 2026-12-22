@@ -115,6 +115,12 @@ pub struct HostsAddParams {
     /// The key Core presents to the host's Runner (64 hex digits), made by `yard host add`.
     #[serde(default)]
     pub link_key: Option<String>,
+    /// The `claude` and `codex` to use there; empty: found automatically. Absent (an older app):
+    /// what is stored stays.
+    #[serde(default)]
+    pub claude_path: Option<String>,
+    #[serde(default)]
+    pub codex_path: Option<String>,
 }
 
 impl std::fmt::Debug for HostsAddParams {
@@ -123,6 +129,8 @@ impl std::fmt::Debug for HostsAddParams {
             .field("name", &self.name)
             .field("ssh_target", &self.ssh_target)
             .field("link_key", &self.link_key.as_ref().map(|_| "<redacted>"))
+            .field("claude_path", &self.claude_path)
+            .field("codex_path", &self.codex_path)
             .finish()
     }
 }
@@ -534,6 +542,10 @@ impl Call {
                 }
                 if h.name == switchyard_proto::LOCAL_HOST {
                     return bad("'local' is reserved");
+                }
+                let mut paths = h.claude_path.iter().chain(&h.codex_path);
+                if paths.any(|p| p.len() > 4096 || p.chars().any(char::is_control)) {
+                    return bad("a program path is one line of at most 4096 characters");
                 }
                 switchyard_runner::ssh::validate_target(&h.ssh_target)
                     .map_err(|e| err(error_code::INVALID_PARAMS, e.to_string()))

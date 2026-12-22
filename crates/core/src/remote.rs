@@ -31,6 +31,8 @@ pub struct HostLinks {
     /// Where each host's link key lives (`<name>.key`).
     key_dir: Option<std::path::PathBuf>,
     links: Mutex<HashMap<String, Entry>>,
+    /// The program paths of each host as they are stored, for the host records that are sent out.
+    programs: Arc<Mutex<HashMap<String, [String; 2]>>>,
     core_id: String,
 }
 
@@ -67,7 +69,14 @@ pub fn stored_core_id(data_dir: &std::path::Path) -> String {
     id
 }
 
-fn host_record(name: &str, ssh_target: &str, status: &LinkStatus) -> Host {
+fn host_record(
+    name: &str,
+    ssh_target: &str,
+    status: &LinkStatus,
+    programs: &Mutex<HashMap<String, [String; 2]>>,
+) -> Host {
+    let stored = programs.lock().unwrap().get(name).cloned();
+    let [claude_path, codex_path] = stored.unwrap_or_default();
     let status_now = host_status(status);
     Host {
         name: name.to_string(),
@@ -76,6 +85,8 @@ fn host_record(name: &str, ssh_target: &str, status: &LinkStatus) -> Host {
         status: status_now,
         update_command: (status_now == HostStatus::NeedsUpdate)
             .then(|| Host::update_command_for(name, ssh_target)),
+        claude_path: Some(claude_path),
+        codex_path: Some(codex_path),
     }
 }
 
@@ -104,6 +115,7 @@ impl HostLinks {
             ssh,
             key_dir: None,
             links: Mutex::new(HashMap::new()),
+            programs: Arc::default(),
             core_id: process_core_id().to_string(),
         }
     }
@@ -175,9 +187,10 @@ impl HostLinks {
         });
         let bus = self.dispatcher.bus().clone();
         let (host_name, target) = (name.to_string(), ssh_target.to_string());
+        let programs = self.programs.clone();
         let on_status = Arc::new(move |status: LinkStatus| {
             bus.publish(&Event::HostChanged(host_record(
-                &host_name, &target, &status,
+                &host_name, &target, &status, &programs,
             )));
         });
         let handle = supervise_as(
@@ -197,9 +210,17 @@ impl HostLinks {
         Ok(())
     }
 
+    /// The program paths that go out with this host's record from now on.
+    pub fn set_programs(&self, host: &Host) {
+        let paths = [&host.claude_path, &host.codex_path].map(|p| p.clone().unwrap_or_default());
+        let mut programs = self.programs.lock().unwrap();
+        programs.insert(host.name.clone(), paths);
+    }
+
     /// Stops the link; only Core's control is dropped.
     pub fn remove(&self, name: &str) -> bool {
         self.forget_key(name);
+        self.programs.lock().unwrap().remove(name);
         self.links.lock().unwrap().remove(name).is_some()
     }
 
@@ -207,7 +228,7 @@ impl HostLinks {
         let links = self.links.lock().unwrap();
         let mut hosts: Vec<Host> = links
             .iter()
-            .map(|(name, e)| host_record(name, &e.ssh_target, &e.handle.status()))
+            .map(|(name, e)| host_record(name, &e.ssh_target, &e.handle.status(), &self.programs))
             .collect();
         hosts.sort_by(|a, b| a.name.cmp(&b.name));
         hosts

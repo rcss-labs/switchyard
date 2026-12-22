@@ -113,7 +113,8 @@ Design: `docs/direct-terminal.md`, sections 2 and 7. The Runner starts no CLI. I
 | `runs.claim {session_id}` | `yard run --host` to `run.sock` | Takes the offer once; the answer is the `Launch`. |
 | `runs.started`, `runs.exited`, `runs.adopt` | `yard run --host` to `run.sock`, relayed to Core | The Runner checks them against the run that connection holds and passes them up the link. |
 | `stop {}` | Runner to `yard run --host` | A notification on its connection: run the stop sequence, then report `runs.exited`. |
-| `runner.exec {op: "check_clis"}` | Core to Runner | Claude Code, then Codex: `[{agent, found, path?, version?, logged_in?, problem?}]`. Core adds `host` and `connected` and answers `hosts.check`. |
+| `runner.exec {op: "check_program", path}` | Core to Runner | The path the owner chose for `claude` or `codex` there, resolved (`{"Ok": path}`), or why it cannot run (`{"Err": reason}`). Asked when it is saved and before every start. |
+| `runner.exec {op: "check_clis", claude?, codex?}` | Core to Runner | With the chosen paths, when there are any. Claude Code, then Codex: `[{agent, found, path?, version?, logged_in?, problem?}]`. Core adds `host` and `connected` and answers `hosts.check`. |
 | `runner.exec {op: "help_names_flag", agent, executable?, flag}` | Core to Runner | Runs `<agent> --help` (3 s limit) and answers true or false, or null when that cannot be told. Core asks it before each Claude start, to leave `--remote-control` out for a Claude Code that does not know it. A Runner without the op counts as null. |
 
 **Rules.**

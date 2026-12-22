@@ -539,6 +539,8 @@ mod tests {
             daemon_version: None,
             status: HostStatus::Connecting,
             update_command: None,
+            claude_path: None,
+            codex_path: None,
         };
         state.apply_event(Event::HostChanged(host.clone()));
         host.status = HostStatus::Connected;

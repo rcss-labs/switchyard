@@ -437,11 +437,15 @@ impl Engine {
             AgentKind::Claude => self.cfg.claude_executable.clone(),
             AgentKind::Codex => self.cfg.codex_executable.clone(),
         };
-        // The setting is about this computer; a remote host finds its own.
-        if session.host == LOCAL_HOST {
-            if let Some(path) = self.chosen_program(session.agent)? {
-                spec.executable = Some(path);
-            }
+        // The settings are about this computer; every other one has its own choice.
+        let chosen = if session.host == LOCAL_HOST {
+            self.chosen_program(session.agent)?
+        } else {
+            self.chosen_program_on(&session.host, ws, session.agent)
+                .await?
+        };
+        if chosen.is_some() {
+            spec.executable = chosen;
         }
         // A Claude that does not know the flag would not start at all: leave it out then, and also
         // when that cannot be told. The choice stays stored, so a later start tries again.

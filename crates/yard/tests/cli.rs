@@ -905,6 +905,39 @@ fn host_add_no_install_only_registers() {
 }
 
 #[test]
+fn host_set_sends_only_the_named_programs_and_notices_a_core_that_ignores_them() {
+    for core_knows in [true, false] {
+        let core = fake_core(move |req| match req["method"].as_str().unwrap() {
+            "hosts.list" => Reply::Result(json!([{"name": "dev", "ssh_target": "me@dev"}])),
+            "admin.unlock" => Reply::Result(json!({"admin_token": "adm"})),
+            "hosts.add" => {
+                let mut host = json!({"name": "dev", "ssh_target": "me@dev"});
+                if core_knows {
+                    host["claude_path"] = req["params"]["claude_path"].clone();
+                }
+                Reply::Result(host)
+            }
+            _ => Reply::Error(-32603, "unexpected"),
+        });
+        let args = ["host", "set", "dev", "--claude", "~/bin/claude"];
+        let out = yard(&core.socket, &args, "", &[]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.success(), core_knows, "{said}");
+        assert_eq!(said.contains("older"), !core_knows, "{said}");
+        let sent = core.requests.lock().unwrap().last().unwrap()["params"].clone();
+        assert_eq!(
+            sent,
+            json!({"name": "dev", "ssh_target": "me@dev", "admin_token": "adm",
+                   "claude_path": "~/bin/claude"})
+        );
+        let unknown = yard(&core.socket, &["host", "set", "x", "--codex", ""], "", &[]);
+        assert!(!unknown.status.success());
+        let nothing = yard(&core.socket, &["host", "set", "dev"], "", &[]);
+        assert!(!nothing.status.success());
+    }
+}
+
+#[test]
 fn host_remove_drops_the_agents_only_when_asked_to() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();

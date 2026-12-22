@@ -179,6 +179,8 @@ fn other_entities_roundtrip() {
         daemon_version: None,
         status: HostStatus::Connected,
         update_command: None,
+        claude_path: None,
+        codex_path: None,
     };
     store.upsert_host(&host).unwrap();
     assert_eq!(store.list_hosts().unwrap(), vec![host.clone()]);
@@ -1056,6 +1058,8 @@ fn host() -> Host {
         daemon_version: None,
         status: HostStatus::Connected,
         update_command: None,
+        claude_path: None,
+        codex_path: None,
     }
 }
 

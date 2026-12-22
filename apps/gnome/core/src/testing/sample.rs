@@ -449,6 +449,8 @@ pub fn sample_data() -> FakeData {
         daemon_version: Some("0.1.0".into()),
         status: HostStatus::Connected,
         update_command: None,
+        claude_path: None,
+        codex_path: None,
     });
     data.hosts.push(Host {
         name: "gpu-lab".into(),
@@ -456,6 +458,8 @@ pub fn sample_data() -> FakeData {
         daemon_version: None,
         status: HostStatus::Disconnected,
         update_command: None,
+        claude_path: None,
+        codex_path: None,
     });
 
     data.settings = Settings {

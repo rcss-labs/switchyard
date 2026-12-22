@@ -328,6 +328,8 @@ std::optional<Host> Host::fromJson(const QJsonObject &o)
     h.sshTarget = str(o, "ssh_target");
     h.daemonVersion = str(o, "daemon_version");
     h.updateCommand = str(o, "update_command");
+    if (o.value("claude_path").isString()) h.claudePath = str(o, "claude_path");
+    if (o.value("codex_path").isString()) h.codexPath = str(o, "codex_path");
     h.status = enumField(o, "status", HostStatus::Disconnected);
     return h;
 }
@@ -336,6 +338,8 @@ QJsonObject Host::toJson() const
     QJsonObject o{{"name", name}, {"ssh_target", sshTarget}, {"status", toWire(status)}};
     putIf(o, "daemon_version", daemonVersion);
     putIf(o, "update_command", updateCommand);
+    if (claudePath) o.insert("claude_path", *claudePath);
+    if (codexPath) o.insert("codex_path", *codexPath);
     return o;
 }
 

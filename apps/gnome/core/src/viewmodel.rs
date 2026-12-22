@@ -925,6 +925,8 @@ mod tests {
             daemon_version: Some("0.1.1".into()),
             status: HostStatus::NeedsUpdate,
             update_command: Some("yard host add dev me@dev".into()),
+            claude_path: None,
+            codex_path: None,
         };
         assert_eq!(
             host_update_text(&host).as_deref(),

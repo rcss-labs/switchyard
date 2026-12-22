@@ -58,7 +58,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `credentials.save` (admin) | `{binding}` | `CredentialBinding` |
 | `credentials.delete` (admin) | `{name}` | `{}` |
 | `hosts.list` | none | `Host[]` |
-| `hosts.add` (admin) | `{name, ssh_target}` | `Host` |
+| `hosts.add` (admin) | `{name, ssh_target, claude_path?, codex_path?}` | `Host`; the same name and target again changes the stored host (see "Finding the agent programs") |
 | `hosts.remove` (admin) | `{name, drop_agents?: bool}` | `{}`; -32005 while an agent runs there. With `drop_agents: true` Core also forgets every agent of that host in any state (its own records only; nothing is touched on that computer), and only while the host is not connected: -32005 otherwise |
 | `hosts.check` | `{name}` | `HostCheck`: link state and, for each CLI on the host, found, version, logged in (see "Direct terminal") |
 | `repos.list` | none | `RepoConfig[]` |
@@ -212,6 +212,8 @@ Core is started by launchd or systemd with a short `PATH`, so it asks the owner'
 The settings `claude_path` and `codex_path` (strings, default empty: automatic) name a program on this computer and always win. `~/` is allowed. `settings.save` refuses a new value that is not a full path to an executable file (-32602, the message says why). If a set path stops working later, the agent becomes `failed` with a reason that names the setting; no other copy is started instead.
 
 `agents.programs` returns for each agent `{agent, source: "setting" | "found" | "missing", path: string | null, problem: string | null}`. `path` is the full path in use. With `source: "setting"` and a `problem`, the set path no longer works. The call can take a few seconds the first time.
+
+**Other computers.** `Host.claude_path` and `Host.codex_path` name the programs of one host; empty means found automatically there. They are set with `hosts.add` for a known host (`yard host set NAME --claude PATH --codex PATH`): a field that is left out stays as it is, so an older client that saves the host does not clear it. A new path is looked at by the Runner with the rules above (`~/` is the host's home): -32602 when it cannot run there, -32005 when the host is not connected or its Runner is too old to look. The path is looked at again and used at every start there, for `hosts.check` and for the question whether Claude Code knows `--remote-control`. If it stops working, the agent becomes `failed` with a reason that names it. An older Core sends neither field; clients then hide the choice.
 
 ## Usage history
 

@@ -187,6 +187,27 @@ fn ask_shell(
     path.filter(|p| !p.is_empty())
 }
 
+/// The full path of a program the owner typed for this computer, or why it cannot be used.
+pub fn check_typed(typed: &str, home: &Path) -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let typed = typed.trim();
+    let path = match typed.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(typed),
+    };
+    if !path.is_absolute() {
+        return Err(format!("{typed} is not a full path (start with / or ~/)"));
+    }
+    match std::fs::metadata(&path) {
+        Err(_) => Err(format!("{typed} does not exist")),
+        Ok(m) if !m.is_file() => Err(format!("{typed} is not a program")),
+        Ok(m) if m.permissions().mode() & 0o111 == 0 => {
+            Err(format!("{typed} is not allowed to run as a program"))
+        }
+        Ok(_) => Ok(path.to_string_lossy().into_owned()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
