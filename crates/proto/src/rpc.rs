@@ -176,6 +176,11 @@ pub mod method {
     pub const NOTES_LIST: &str = "notes.list";
     pub const NOTES_EXPORT: &str = "notes.export";
     pub const USAGE_SUMMARY: &str = "usage.summary";
+    pub const USAGE_HISTORY: &str = "usage.history";
+    pub const MACHINE_STATUS: &str = "machine.status";
+    pub const TOOL_FILES_LIST: &str = "tool_files.list";
+    pub const TOOL_FILES_READ: &str = "tool_files.read";
+    pub const TOOL_FILES_SAVE: &str = "tool_files.save";
     pub const CONNECTORS_LIST: &str = "connectors.list";
     pub const CONNECTORS_SET_TOKEN: &str = "connectors.set_token";
     pub const AGENTS_PROGRAMS: &str = "agents.programs";
