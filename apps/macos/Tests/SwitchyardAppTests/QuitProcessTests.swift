@@ -46,6 +46,20 @@ import SwitchyardKit
         #expect(app.agents.allSatisfy { !isRunning($0) })
     }
 
+    /// Logging out a few seconds after the owner said yes to a quit: the agents are already being stopped. The logout
+    /// must wait for that, once, and then go on; it must not stop them again, nor be refused.
+    @Test func aLogoutWhileAConfirmedQuitIsUnderWayJoinsIt() async throws {
+        let app = try RunningApp(scenario: "quit-confirmed", state: .running); defer { app.cleanUp() }
+        try await app.waitForAgents()
+        app.go()
+        #expect(await waitFor(.seconds(5)) { app.stops.count == 1 })
+        app.logOut()
+        #expect(await app.isGone(within: .seconds(12)))
+        #expect(app.stops.count == 1, "stopped \(app.stops.count) times: \(app.stops)")
+        #expect(app.core.state.stopAllReasons == ["app_quit"])
+        #expect(app.agents.allSatisfy { !isRunning($0) })
+    }
+
     @Test func anAppThatHangsWhileItQuitsEndsAnywayWithItsAgents() async throws {
         let app = try RunningApp(scenario: "quit-hangs"); defer { app.cleanUp() }
         try await app.waitForAgents()
@@ -111,11 +125,22 @@ private func isRunning(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
     }
     /// The process of every terminal the app ever started.
     var agents: [pid_t] { lines("agents").compactMap { pid_t($0) } }
+    /// Every time the agents started to be stopped.
+    var stops: [String] { lines("stops") }
     var newAppSaw: [String] { lines("new-app") }
 
     func waitForAgents() async throws { try #require(await waitFor(.seconds(30)) { agents.count == 2 }) }
 
     func go(again: Bool = false) { FileManager.default.createFile(atPath: "\(folder.path)/\(scenario)\(again ? "-again" : "").go", contents: nil) }
+
+    /// What macOS sends when the owner logs out: a quit that says why.
+    func logOut() {
+        let target = NSAppleEventDescriptor(processIdentifier: process.processIdentifier)
+        let event = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEQuitApplication), targetDescriptor: target,
+                                           returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+        event.setAttribute(NSAppleEventDescriptor(enumCode: OSType(kAEReallyLogOut)), forKeyword: AEKeyword(kAEQuitReason))
+        _ = AESendMessage(event.aeDesc, nil, AESendMode(kAENoReply), kAEDefaultTimeout)
+    }
 
     func finishTheWork() {
         for var s in core.state.sessions { s.state = .waitingOnMe; core.broadcast(.sessionChanged(s)) }

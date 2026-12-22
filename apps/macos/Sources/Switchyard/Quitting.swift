@@ -13,6 +13,8 @@ enum AppQuit {
         case ready
     }
     static var phase = Phase.running
+    /// Logout or shutdown came while a quit that the owner agreed to was stopping the agents: it is answered when that ends.
+    static var systemWaits = false
 
     /// Quits as Cmd+Q does. The run loop starts it, never the main queue: the answer "later" makes AppKit wait in
     /// a run loop of its own, and as long as a block or a task of the main queue is what waits there, no other one
@@ -20,6 +22,12 @@ enum AppQuit {
     static func request() {
         RunLoop.main.perform(inModes: [.default]) { MainActor.assumeIsolated { NSApp.terminate(nil) } }
         CFRunLoopWakeUp(CFRunLoopGetMain())
+    }
+
+    /// Everything is stopped: the logout that waited for it goes on, or else the app quits as asked.
+    static func finish() {
+        phase = .ready
+        if systemWaits { NSApp.reply(toApplicationShouldTerminate: true) } else { request() }
     }
 
     /// Longer than stopping the agents and closing the terminals may take (`AppDelegate.stopAgents`).
@@ -76,11 +84,11 @@ enum AppRelauncher {
             } catch {
                 AppQuit.phase = .running
                 model.store.restartDidNotHappen()
+                if AppQuit.systemWaits { AppQuit.finish() }
                 return
             }
-            AppQuit.phase = .ready
             AppQuit.endAtTheLatest()
-            AppQuit.request()
+            AppQuit.finish()
         }
     }
 }
@@ -109,7 +117,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Asks, once, as a sheet of the window (shown if it was closed): whether the owner agreed.
     var askToStop: (@MainActor () async -> Bool)?
 
+    /// For the scenarios of the tests, which change what the owner would be asked.
+    @MainActor static weak var current: AppDelegate?
+
     @MainActor func connect(to model: AppModel) {
+        AppDelegate.current = self
         mustAsk = { model.store.quitQuestion(reason: .quit) != nil }
         askToStop = { await model.store.askToStop(for: .quit) }
         // Agents first stop the way their CLI expects (Core waits at most 10 s), then the terminals close.
@@ -134,6 +146,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard AppQuit.phase != .leaving, UnsavedEdits.mayQuit(verb: "Quit", gerund: "Quitting") else { return .terminateCancel }
             }
             guard let stopAgents else { return .terminateNow }
+            // The agents are already being stopped. Stopping them a second time at once would race the first, and
+            // refusing would cancel the logout: it joins the quit and goes on when that is done.
+            if cause == .system, AppQuit.phase == .leaving {
+                AppQuit.systemWaits = true
+                return .terminateLater
+            }
             if cause == .owner, mustAsk?() == true, let askToStop {
                 // Not "later": AppKit would hold the whole app until the answer. The quit goes on by itself afterwards.
                 Task {
@@ -141,8 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     AppQuit.phase = .leaving
                     AppQuit.endAtTheLatest()
                     await stopAgents(cause)
-                    AppQuit.phase = .ready
-                    AppQuit.request()
+                    AppQuit.finish()
                 }
                 return .terminateCancel
             }
