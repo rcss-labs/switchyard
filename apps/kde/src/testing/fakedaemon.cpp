@@ -349,7 +349,45 @@ void FakeDaemon::install()
     }));
     s.setHandler("settings.get", [this](const QJsonObject &) { return FakeReply::ok(settings.toJson()); });
     s.setHandler("settings.save", [this](const QJsonObject &p) {
-        return requireAdmin(p, [this, p] { settings = Settings::fromJson(p.value("settings").toObject()); return FakeReply::ok(settings.toJson()); });
+        return requireAdmin(p, [this, p] {
+            const auto incoming = p.value("settings").toObject();
+            for (const char *key : {"claude_path", "codex_path"}) {
+                const QString path = incoming.value(key).toString();
+                if (path.isEmpty() || path == settings.toJson().value(key).toString()) continue; // only a new value is checked
+                if (!path.startsWith('/') && !path.startsWith("~/"))
+                    return FakeReply::error(error_code::InvalidParams, QString("%1 must be a full path to an executable file, such as /usr/local/bin/%2").arg(key, QString(key).section('_', 0, 0)));
+                if (brokenPrograms.contains(path))
+                    return FakeReply::error(error_code::InvalidParams, QString("%1 is not an executable file").arg(path));
+            }
+            settings = Settings::fromJson(incoming);
+            return FakeReply::ok(settings.toJson());
+        });
+    });
+    s.setHandler("agents.programs", [this](const QJsonObject &) {
+        if (!programsMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        QJsonArray out;
+        const QJsonObject current = settings.toJson();
+        for (const QString agent : {"claude", "codex"}) {
+            QString set = current.value(agent + "_path").toString();
+            if (set.startsWith("~/")) set = "/home/pavel/" + set.mid(2);
+            QJsonObject o{{"agent", agent}};
+            if (!set.isEmpty()) {
+                o["source"] = "setting";
+                const bool broken = brokenPrograms.contains(set);
+                o["path"] = broken ? QJsonValue() : QJsonValue(set);
+                o["problem"] = broken ? QJsonValue(QString("The path of %1 in Settings: %2 does not exist").arg(agent, set)) : QJsonValue();
+            } else if (missingPrograms.contains(agent)) {
+                o["source"] = "missing";
+                o["path"] = QJsonValue();
+                o["problem"] = QString("%1 was not found").arg(agent);
+            } else {
+                o["source"] = "found";
+                o["path"] = agent == "claude" ? "/home/pavel/.local/bin/claude" : "/usr/local/bin/codex";
+                o["problem"] = QJsonValue();
+            }
+            out.append(o);
+        }
+        return FakeReply::ok(out);
     });
     s.setHandler("credentials.list", [this](const QJsonObject &) { return FakeReply::ok(toArray(credentials)); });
     s.setHandler("credentials.save", [this](const QJsonObject &p) {

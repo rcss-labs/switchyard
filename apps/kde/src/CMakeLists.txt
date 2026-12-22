@@ -68,6 +68,7 @@ qt_add_qml_module(switchyard_ui
         qml/BriefTab.qml
         qml/Chip.qml
         qml/ConnectorTokenRow.qml
+        qml/ProgramRow.qml
         qml/CredentialsPane.qml
         qml/DenyDialog.qml
         qml/DialogButtons.qml

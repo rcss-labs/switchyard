@@ -758,6 +758,76 @@ private slots:
         QCOMPARE(env.daemon.settings.checkForUpdates, false);
     }
 
+    void aSaveFromThisAppKeepsTheSandboxChoice()
+    {
+        Env env;
+        env.daemon.settings.received.insert("sandbox_agents", false); // the owner turned it off elsewhere
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.settings().contains("sandbox_agents"); }));
+        QVariantMap s = env.controller.settings();
+        s["poll_interval_seconds"] = 300;
+        QVERIFY(call(env.controller, "settings.save", {{"settings", QJsonObject::fromVariantMap(s)}}).ok);
+        QCOMPARE(env.daemon.settings.pollIntervalSeconds, quint64(300));
+        QCOMPARE(env.daemon.settings.toJson().value("sandbox_agents"), QJsonValue(false));
+        QCOMPARE(env.controller.settings().value("sandbox_agents").toBool(), false);
+    }
+
+    void theAgentProgramsAreLoadedOnRequestAndAfterASave()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QCOMPARE(env.controller.programsState(), QString("idle"));
+        env.controller.refreshPrograms();
+        QCOMPARE(env.controller.programsState(), QString("loading"));
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.programsState() == "ready"; }));
+        auto programs = env.controller.programs();
+        QCOMPARE(programs.size(), 2);
+        QCOMPARE(programs.at(0).toMap().value("agent").toString(), QString("claude"));
+        QCOMPARE(programs.at(0).toMap().value("source").toString(), QString("found"));
+        QCOMPARE(programs.at(0).toMap().value("path").toString(), QString("/home/pavel/.local/bin/claude"));
+
+        QVariantMap s = env.controller.settings();
+        s["claude_path"] = "~/bin/claude";
+        QVERIFY(call(env.controller, "settings.save", {{"settings", QJsonObject::fromVariantMap(s)}}).ok);
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.programs().at(0).toMap().value("source").toString() == "setting"; }));
+        QCOMPARE(env.controller.programs().at(0).toMap().value("path").toString(), QString("/home/pavel/bin/claude"));
+    }
+
+    void aProgramThatCannotBeFoundIsReportedAsMissing()
+    {
+        Env env;
+        env.daemon.missingPrograms = {"codex"};
+        QVERIFY(env.connected());
+        env.controller.refreshPrograms();
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.programsState() == "ready"; }));
+        const auto codex = env.controller.programs().at(1).toMap();
+        QCOMPARE(codex.value("source").toString(), QString("missing"));
+        QVERIFY(codex.value("path").isNull() || codex.value("path").toString().isEmpty());
+    }
+
+    void aCoreWithoutAgentProgramsHidesOnlyTheStatus()
+    {
+        Env env;
+        env.daemon.programsMethod = false;
+        QVERIFY(env.connected());
+        env.controller.refreshPrograms();
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.programsState() == "unsupported"; }));
+        QVERIFY(env.controller.programs().isEmpty());
+    }
+
+    void aPathCoreRefusesComesBackAsTheMessageAndChangesNothing()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QVariantMap s = env.controller.settings();
+        s["codex_path"] = "codex";
+        const auto r = call(env.controller, "settings.save", {{"settings", QJsonObject::fromVariantMap(s)}});
+        QVERIFY(!r.ok);
+        QCOMPARE(r.errorCode, int(error_code::InvalidParams));
+        QVERIFY(r.errorMessage.contains("full path"));
+        QCOMPARE(env.controller.settings().value("codex_path").toString(), QString());
+    }
+
     void theExecutablePathIgnoresTheDeletedMarkerLinuxAddsAfterAnUpdate()
     {
         QCOMPARE(AppController::installedExecutablePath("/usr/bin/switchyard (deleted)"), QString("/usr/bin/switchyard"));

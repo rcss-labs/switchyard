@@ -230,6 +230,9 @@ struct Settings {
     FinishSteps finishDefaults;
     QString obsidianExportDir;
     bool checkForUpdates = true;
+    /// Everything Core sent, kept so a save returns the fields this app does not model (sandbox_agents, claude_path,
+    /// codex_path, ...). Core fills a missing field with its default, so dropping one would reset the owner's choice.
+    QJsonObject received;
     static Settings fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -295,6 +298,7 @@ inline constexpr auto InboxDismiss = "inbox.dismiss";
 inline constexpr auto PoliciesList = "policies.list";
 inline constexpr auto PoliciesSave = "policies.save";
 inline constexpr auto PoliciesDelete = "policies.delete";
+inline constexpr auto AgentsPrograms = "agents.programs";
 inline constexpr auto SettingsGet = "settings.get";
 inline constexpr auto SettingsSave = "settings.save";
 inline constexpr auto CredentialsList = "credentials.list";

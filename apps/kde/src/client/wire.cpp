@@ -384,18 +384,22 @@ Settings Settings::fromJson(const QJsonObject &o)
     s.finishDefaults = FinishSteps::fromJson(o.value("finish_defaults").toObject());
     text("obsidian_export_dir", s.obsidianExportDir);
     s.checkForUpdates = flag(o, "check_for_updates", s.checkForUpdates);
+    s.received = o;
     return s;
 }
 QJsonObject Settings::toJson() const
 {
     QJsonArray sources;
     for (auto k : enabledSources) sources.append(toWire(k));
-    return {{"poll_interval_seconds", double(pollIntervalSeconds)}, {"jira_base_url", jiraBaseUrl},
+    QJsonObject out = received;
+    const QJsonObject known{{"poll_interval_seconds", double(pollIntervalSeconds)}, {"jira_base_url", jiraBaseUrl},
             {"jira_email", jiraEmail}, {"jira_jql", jiraJql}, {"slack_trigger_emoji", slackTriggerEmoji},
             {"enabled_sources", sources}, {"default_agent", toWire(defaultAgent)}, {"default_policy", defaultPolicy},
             {"plan_first_sourced", planFirstSourced}, {"plan_first_blank", planFirstBlank},
             {"scratch_root", scratchRoot}, {"graduate_root", graduateRoot}, {"finish_defaults", finishDefaults.toJson()},
             {"obsidian_export_dir", obsidianExportDir}, {"check_for_updates", checkForUpdates}};
+    for (auto it = known.begin(); it != known.end(); ++it) out.insert(it.key(), it.value());
+    return out;
 }
 
 UpdateStatus UpdateStatus::fromJson(const QJsonObject &o)

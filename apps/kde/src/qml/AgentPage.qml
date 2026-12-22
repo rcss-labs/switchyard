@@ -8,6 +8,7 @@ Item {
     id: page
     property var agent: ({})
     signal linkRequested()
+    signal openSettings(string name)
     readonly property string tab: tabs.currentTab
     readonly property bool hasAgent: agent && agent.id !== undefined
 
@@ -72,6 +73,15 @@ Item {
                     icon.name: "edit-delete"
                     Layout.alignment: Qt.AlignTop
                     onClicked: failedDiscard.open()
+                }
+                QQC2.Button {
+                    objectName: "failureOpenSettings"
+                    // Core words these as "claude was not found..." or "The path of claude in Settings: ..."
+                    visible: /^(claude|codex) was not found/.test(page.agent.failureReason || "") || (page.agent.failureReason || "").indexOf("in Settings") >= 0
+                    text: "Open Settings"
+                    icon.name: "configure"
+                    Layout.alignment: Qt.AlignTop
+                    onClicked: page.openSettings("general")
                 }
                 QQC2.Button {
                     id: failureRetry
