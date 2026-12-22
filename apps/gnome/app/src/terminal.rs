@@ -144,6 +144,8 @@ impl Terminals {
         let stack = gtk::Stack::new();
         let status = adw::StatusPage::new();
         status.add_css_class("compact");
+        // Readable on the window's own background, not on the terminal's.
+        status.add_css_class("background");
         let retry = pill_button("Reattach", true);
         retry.set_halign(gtk::Align::Center);
         let spinner = gtk::Spinner::new();
@@ -569,6 +571,13 @@ impl Terminals {
                 "Stopped",
                 &text,
                 caption,
+            ),
+            TerminalView::Interrupted { text } => self.show_status(
+                page,
+                "media-playback-pause-symbolic",
+                "Stopped",
+                &text,
+                None,
             ),
             TerminalView::Ended { text } => {
                 self.show_status(page, "emblem-ok-symbolic", "Finished", &text, caption)

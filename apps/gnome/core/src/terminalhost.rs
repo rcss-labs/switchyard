@@ -7,7 +7,7 @@
 use crate::state::AppState;
 use std::collections::HashMap;
 use std::time::Duration;
-use switchyard_proto::{Session, SessionState, TerminalStatus};
+use switchyard_proto::{Session, SessionState, TerminalStatus, WaitingReason};
 
 /// `runs.stop_all` answers by itself after 10 seconds; the app does not wait longer than that.
 pub const STOP_ALL_LIMIT: Duration = Duration::from_secs(10);
@@ -104,6 +104,8 @@ pub enum TerminalView {
     Elsewhere { title: String, text: String },
     /// The run here ended and nothing is offered.
     Stopped { text: String },
+    /// Cut off in the middle of its work: the banner above has Continue, nothing here to press.
+    Interrupted { text: String },
     /// The agent is over; its last message is what is left.
     Ended { text: String },
 }
@@ -175,6 +177,11 @@ pub fn terminal_view(
         (Some(Local::Ended), TerminalStatus::None) => TerminalView::Stopped {
             text: "The agent stopped. Its conversation is kept.".into(),
         },
+        (_, TerminalStatus::None) if session.waiting_reason == Some(WaitingReason::Interrupted) => {
+            TerminalView::Interrupted {
+                text: "Press Continue above to let it go on.".into(),
+            }
+        }
         (None, TerminalStatus::None) => TerminalView::Asleep {
             text: "Not used for 3 days.".into(),
         },
@@ -474,6 +481,16 @@ mod tests {
             terminal_view(&state, &s, Some(Local::Ended), Duration::ZERO),
             TerminalView::Stopped { .. }
         ));
+    }
+
+    #[test]
+    fn an_interrupted_agent_is_not_called_asleep() {
+        let mut s = agent("i", SessionState::WaitingOnMe, TerminalStatus::None);
+        s.waiting_reason = Some(WaitingReason::Interrupted);
+        let state = direct_state(vec![s.clone()]);
+        let view = terminal_view(&state, &s, None, Duration::ZERO);
+        assert!(matches!(view, TerminalView::Interrupted { .. }), "{view:?}");
+        assert_eq!(view.action(), None);
     }
 
     #[test]

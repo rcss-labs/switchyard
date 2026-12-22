@@ -524,6 +524,12 @@ impl MainWindow {
                     }
                 });
             }
+            Some("quit") => {
+                let win = self.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                    win.quit_app()
+                });
+            }
             Some("install") => {
                 self.select(Selection::Extensions, None);
                 crate::extensions::install_dialog(&self.ctx, &self.extensions.root);

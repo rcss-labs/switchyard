@@ -30,6 +30,22 @@ fn main() {
     } else {
         sample_data()
     };
+    if flags.iter().any(|f| f == "--direct") {
+        // A Core with the direct terminal: one agent waits for its terminal, two are open in another
+        // window, one was interrupted.
+        data.direct_terminal = true;
+        for s in data.sessions.iter_mut() {
+            match s.id.as_str() {
+                "ag-scratch" => s.terminal = switchyard_proto::TerminalStatus::Wanted,
+                "ag-docdb" | "ag-certs" => s.terminal = switchyard_proto::TerminalStatus::Live,
+                "ag-flaky" => {
+                    s.state = switchyard_proto::SessionState::WaitingOnMe;
+                    s.waiting_reason = Some(switchyard_proto::WaitingReason::Interrupted);
+                }
+                _ => {}
+            }
+        }
+    }
     if flags.iter().any(|f| f == "--no-connectors") {
         data.connectors = None;
     }
