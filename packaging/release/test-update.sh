@@ -102,9 +102,8 @@ echo "the local release page answers after $SECONDS s"
 
 if $mac; then
     sudo installer -pkg "$work/old/Switchyard-$old.pkg" -target /
-    data="$HOME/Library/Application Support/Switchyard"
     helpers=/Applications/Switchyard.app/Contents/Helpers
-    socket="$data/core.sock" tmux="$helpers/tmux" helper="$helpers/switchyard-update-helper"
+    socket="$HOME/Library/Application Support/Switchyard/core.sock" helper="$helpers/switchyard-update-helper"
     launchctl print "gui/$(id -u)/com.rcsslabs.switchyard.core" >/dev/null
     package="$release/Switchyard-$new.pkg"
     update=(sudo "$helper" "$release/update.json" "$release/update.json.sig" "$package")
@@ -120,8 +119,7 @@ else
     sudo apt-get install -y -q "$work/old/switchyard-gnome_${old}_$(dpkg --print-architecture).deb"
     systemctl --user daemon-reload
     systemctl --user start switchyard-core.service
-    data="$HOME/.local/share/switchyard"
-    socket="$XDG_RUNTIME_DIR/switchyard.sock" tmux=/usr/bin/tmux helper=/usr/lib/switchyard/switchyard-update-helper
+    socket="$XDG_RUNTIME_DIR/switchyard.sock" helper=/usr/lib/switchyard/switchyard-update-helper
     package="$release/switchyard-gnome_${new}_$(dpkg --print-architecture).deb"
     update=()
 fi
@@ -133,6 +131,6 @@ if sudo "$helper" "$release/update.json" "$release/update.json.sig" "$work/chang
     echo "test-update.sh: the helper installed a changed package" >&2
     exit 1
 fi
-python3 packaging/release/test-update.py "$socket" "$tmux" "$data/tmux/server.sock" "$old" "$new" \
+python3 packaging/release/test-update.py "$socket" "$old" "$new" \
     ${update[@]+"${update[@]}"}
 echo "test-update.sh: passed"

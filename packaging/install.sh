@@ -162,7 +162,6 @@ install_macos() {
     render_plist "$SCRIPT_DIR/macos/$LAUNCHD_LABEL.plist" "$plist_dest"
 
     # Replace an already-loaded agent so reinstalling picks up the new files.
-    # AbandonProcessGroup keeps agent tmux sessions running across the restart.
     if launchctl print "gui/$uid/$LAUNCHD_LABEL" >/dev/null 2>&1; then
         do_run launchctl bootout "gui/$uid/$LAUNCHD_LABEL"
     fi
@@ -213,7 +212,6 @@ uninstall_linux() {
 report_kept_data() {
     printf '\nKept (not touched by uninstall): Switchyard data, settings, logs, worktrees and secrets.\n'
     printf 'On macOS that includes ~/Library/Application Support/Switchyard and ~/Library/Logs/Switchyard.\n'
-    printf 'Agent tmux sessions, if any, were left running.\n'
 }
 
 main() {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Builds Switchyard-<version>.pkg: the app with yard, Core and tmux inside, plus
+# Builds Switchyard-<version>.pkg: the app with yard and Core inside, plus
 # the login service that runs Core.
 
 set -euo pipefail
@@ -14,7 +14,7 @@ usage() {
     cat <<'USAGE'
 Usage: build-pkg.sh [--version X.Y.Z] [--output DIR] [--help]
 
-Builds the Rust binaries, tmux and the app, then DIR/Switchyard-<version>.pkg
+Builds the Rust binaries and the app, then DIR/Switchyard-<version>.pkg
 (default: <repo>/target/pkg). Installs nothing. The default version is the one in Cargo.toml.
 
 Environment:
@@ -77,19 +77,13 @@ for input in "$bin_source/yard" "$bin_source/switchyard-core" "$bin_source/switc
     fi
 done
 
-tmux_dir="$repo_root/target/macos-tmux"
-if [[ ! -x $tmux_dir/tmux || "$script_dir/build-tmux.sh" -nt $tmux_dir/tmux ]]; then
-    "$script_dir/build-tmux.sh" "$tmux_dir"
-fi
-
 root="$work_dir/root"
 app="$root/Applications/Switchyard.app"
 mkdir -p "$root/Applications" "$root/Library/LaunchAgents"
 ditto "$app_source" "$app"
-mkdir -p "$app/Contents/Helpers" "$app/Contents/Resources/Licenses"
+mkdir -p "$app/Contents/Helpers"
 install -m 0755 "$bin_source/yard" "$bin_source/switchyard-core" "$bin_source/switchyard-update-helper" \
-    "$tmux_dir/tmux" "$app/Contents/Helpers/"
-install -m 0644 "$tmux_dir/tmux-LICENSE" "$tmux_dir/libevent-LICENSE" "$app/Contents/Resources/Licenses/"
+    "$app/Contents/Helpers/"
 runner_dir="${SWITCHYARD_RUNNER_SOURCE:-}"
 if [[ -z $runner_dir ]]; then
     runner_dir="$repo_root/target/runner"
@@ -103,7 +97,7 @@ install -m 0644 "$script_dir/pkg/com.rcsslabs.switchyard.core.plist" "$root/Libr
 sign_args=(--force --sign "$app_identity")
 if [[ $app_identity != - ]]; then sign_args+=(--options runtime --timestamp); fi
 # Nested code first: signing the bundle seals what is inside it.
-for helper in tmux yard switchyard-core switchyard-update-helper; do
+for helper in yard switchyard-core switchyard-update-helper; do
     codesign "${sign_args[@]}" --identifier "com.rcsslabs.switchyard.$helper" "$app/Contents/Helpers/$helper"
 done
 codesign "${sign_args[@]}" "$app"

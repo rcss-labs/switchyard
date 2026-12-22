@@ -74,18 +74,6 @@ jobs:
       - name: Cache Cargo build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Keep the built tmux
-        id: tmux
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/macos-tmux
-          key: tmux-${{ runner.arch }}-${{ hashFiles('packaging/macos/build-tmux.sh') }}
-
-      # The checkout makes the build script look newer than the binary it made.
-      - name: Use the kept tmux
-        if: steps.tmux.outputs.cache-hit == 'true'
-        run: touch target/macos-tmux/tmux
-
       # The cache only finds what was kept with the same compression, and GitHub's Macs have zstd.
       - name: Install zstd
         run: command -v zstd || brew install --quiet zstd
@@ -107,14 +95,8 @@ jobs:
       - name: Build and test the Mac app
         run: apps/macos/scripts/test.sh
 
-      - name: Build tmux
-        if: steps.tmux.outputs.cache-hit != 'true'
-        run: packaging/macos/build-tmux.sh target/macos-tmux
-
       - name: Test Core and the command line tools
-        run: |
-          sudo install -m 0755 target/macos-tmux/tmux /usr/local/bin/tmux
-          cargo test --workspace
+        run: cargo test --workspace
 
       - name: Install, publish a newer version locally, update
         run: packaging/release/test-update.sh
