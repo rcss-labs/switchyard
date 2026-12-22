@@ -546,18 +546,31 @@ impl Engine {
             let usable = self.usable_folders(session, true).await;
             let recorded = session.extra_folder_git.clone();
             known_gaps.extend(usable.gaps);
-            let folders = tokio::task::spawn_blocking(move || {
-                usable
+            let platform = sandbox_paths.platform;
+            let (folders, folder_gaps) = tokio::task::spawn_blocking(move || {
+                let mut gaps = Vec::new();
+                let folders = usable
                     .folders
                     .into_iter()
                     .map(|f| {
-                        let recorded = recorded.get(&f.to_string_lossy().into_owned()).cloned();
+                        let mut recorded = recorded.get(&f.to_string_lossy().into_owned()).cloned();
+                        if let Err(why) = gitrec::settle_opened(&f, platform) {
+                            gaps.push(format!(
+                                "The git repository of the opened folder {} is closed to the \
+                                 agent: {why}.",
+                                f.display()
+                            ));
+                            // an empty record opens nothing of git for this folder
+                            recorded = Some(String::new());
+                        }
                         switchyard_policies::OpenedFolder::new(f, recorded.as_deref())
                     })
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (folders, gaps)
             })
             .await
             .unwrap_or_default();
+            known_gaps.extend(folder_gaps);
             in_agent = folders
                 .iter()
                 .map(|f| f.path.to_string_lossy().into_owned())

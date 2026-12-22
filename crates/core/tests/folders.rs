@@ -1050,3 +1050,21 @@ async fn a_folder_added_before_core_stopped_but_never_restarted_for_is_restarted
     }
     panic!("the agent was not started with the folder");
 }
+
+#[tokio::test]
+async fn the_commondir_an_opened_repository_needs_on_linux_goes_with_the_last_agent_that_has_it() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let marker = repo.join(".git/commondir");
+    // macOS needs none; Linux gets one at the launch and gives it back at the end
+    let expected = cfg!(target_os = "linux");
+    let first = rig.scratch(json!({"extra_folders": [repo]})).await;
+    let second = rig.scratch(json!({"extra_folders": [repo]})).await;
+    assert!(rig.screen_has(&first, "agent ready").await);
+    assert_eq!(marker.exists(), expected, "while two agents have it");
+    rig.ok("sessions.discard", json!({"id": first["id"]})).await;
+    assert_eq!(marker.exists(), expected, "one agent still has it");
+    rig.ok("sessions.discard", json!({"id": second["id"]}))
+        .await;
+    assert!(!marker.exists(), "the last agent is gone");
+}
