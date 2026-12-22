@@ -23,6 +23,8 @@ enum McpClearance {
 pub(crate) struct Engine<'a> {
     pub ctx: &'a Context,
     pub roots: Vec<PathBuf>,
+    /// The folders the owner opened for this session, resolved (a subset of `roots`).
+    pub opened: Vec<PathBuf>,
     /// Directories the next command may run in; a relative path must be inside for all of them.
     pub cwds: Vec<PathBuf>,
     pub cwd_unknown: bool,
@@ -126,6 +128,15 @@ impl<'a> Engine<'a> {
     pub fn new(ctx: &'a Context, cwd: Option<&str>) -> Self {
         let mut roots = vec![paths::resolve(&ctx.workspace_root)];
         roots.extend(ctx.extra_writable_roots.iter().map(|p| paths::resolve(p)));
+        // A folder that has become a link since it was opened would resolve to somewhere else
+        // entirely: it is not a root any more.
+        let opened: Vec<PathBuf> = ctx
+            .opened_folders
+            .iter()
+            .filter(|p| p.is_absolute() && paths::resolve(p) == **p)
+            .cloned()
+            .collect();
+        roots.extend(opened.iter().cloned());
         let cwd = match cwd {
             Some(c) if !c.is_empty() => paths::resolve(std::path::Path::new(c)),
             _ => roots[0].clone(),
@@ -133,6 +144,7 @@ impl<'a> Engine<'a> {
         Engine {
             ctx,
             roots,
+            opened,
             cwds: vec![cwd],
             cwd_unknown: false,
             head_unknown: false,
@@ -158,6 +170,7 @@ impl<'a> Engine<'a> {
             detail: detail.to_string(),
             floor,
             host: None,
+            outside_write: None,
         });
     }
 
@@ -168,6 +181,7 @@ impl<'a> Engine<'a> {
             detail: detail.to_string(),
             floor,
             host: plain_host(host),
+            outside_write: None,
         });
     }
     pub fn allow(&mut self, capability: Capability, detail: &str) {
@@ -193,7 +207,54 @@ impl<'a> Engine<'a> {
     // ---------- paths ----------
 
     fn within_roots(&self, p: &std::path::Path) -> bool {
-        paths::is_within(p, &self.roots)
+        paths::is_within(p, &self.roots) || self.in_opened_folder(p)
+    }
+
+    /// Inside a folder the owner opened, also when the path is spelled in another letter case
+    /// or Unicode form than the disk keeps for it.
+    fn in_opened_folder(&self, p: &std::path::Path) -> bool {
+        !self.opened.is_empty()
+            && (paths::is_within(p, &self.opened)
+                || paths::is_within(&paths::on_disk(p), &self.opened))
+    }
+
+    /// A command that runs in `dirs` (or, when nothing is given, wherever it runs now) may act
+    /// on an opened folder. Not knowing where it runs counts as yes.
+    pub fn runs_in_opened(&self, dirs: Option<&[PathBuf]>) -> bool {
+        if self.opened.is_empty() {
+            return false;
+        }
+        match dirs {
+            Some(dirs) => dirs.iter().any(|d| self.in_opened_folder(d)),
+            None => self.cwd_unknown || self.cwds.iter().any(|d| self.in_opened_folder(d)),
+        }
+    }
+
+    /// The command runs somewhere that is not the session's own checkout. Not knowing counts as
+    /// yes.
+    pub fn runs_outside_own_checkout(&self) -> bool {
+        self.cwd_unknown
+            || self
+                .cwds
+                .iter()
+                .any(|c| !paths::is_within(c, &self.roots[..1]))
+    }
+
+    /// Paths a path text may refer to, as the engine resolves them; `None` if unknowable.
+    pub fn paths_of(&self, text: &str) -> Option<Vec<PathBuf>> {
+        self.resolve_text(text)
+    }
+
+    /// The opened folder `p` is, or the top level of: the folder itself or a direct child of it.
+    pub fn is_opened_top(&self, p: &std::path::Path) -> bool {
+        self.opened
+            .iter()
+            .any(|o| p == o || p.parent().is_some_and(|parent| parent == o))
+    }
+
+    /// Asks every time: a decision for the session does not cover it.
+    pub fn ask_always(&mut self, capability: Capability, detail: &str) {
+        self.push(capability, detail, Floor::AskAlways);
     }
 
     /// Real paths a path text can refer to (one per possible cwd). `None` if unknowable.
@@ -281,6 +342,18 @@ impl<'a> Engine<'a> {
                 ));
                 return;
             }
+            // another repository's tool configuration is guarded like the workspace's own
+            // files: a Claude started there later would load it
+            if self.in_opened_folder(p)
+                && p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().to_lowercase() == ".mcp.json")
+            {
+                self.tamper(&format!(
+                    "MCP server configuration of a repository must not be modified by the agent: {}",
+                    short(shown)
+                ));
+                return;
+            }
             if paths::git_internals(p) {
                 self.ask(
                     Capability::FilesOutsideWorkspace,
@@ -295,6 +368,11 @@ impl<'a> Engine<'a> {
                 Capability::FilesOutsideWorkspace,
                 &format!("{verb} outside workspace: {}", p.display()),
             );
+            if write {
+                if let Some(item) = self.items.last_mut() {
+                    item.outside_write = Some(p.to_path_buf());
+                }
+            }
         }
     }
 

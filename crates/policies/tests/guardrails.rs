@@ -212,6 +212,7 @@ fn grants_lift_ask_rules_and_exact_grants_lift_unknowns() {
     let cap_grant = [Grant {
         capability: C::AwsWriteNonprod,
         detail: None,
+        once: false,
     }];
     assert_eq!(
         evaluate(&check, &f.ctx, &BTreeMap::new(), &cap_grant).mode,
@@ -223,6 +224,7 @@ fn grants_lift_ask_rules_and_exact_grants_lift_unknowns() {
     let g = [Grant {
         capability: C::TerraformApply,
         detail: None,
+        once: false,
     }];
     assert_eq!(evaluate(&tf, &f.ctx, &BTreeMap::new(), &g).mode, M::Block);
 
@@ -233,6 +235,7 @@ fn grants_lift_ask_rules_and_exact_grants_lift_unknowns() {
     let wide = [Grant {
         capability: first.capability,
         detail: None,
+        once: false,
     }];
     assert_eq!(
         evaluate(&weird, &f.ctx, &BTreeMap::new(), &wide).mode,
@@ -242,6 +245,7 @@ fn grants_lift_ask_rules_and_exact_grants_lift_unknowns() {
     let exact = [Grant {
         capability: first.capability,
         detail: Some(detail),
+        once: false,
     }];
     assert_eq!(
         evaluate(&weird, &f.ctx, &BTreeMap::new(), &exact).mode,
@@ -2247,6 +2251,7 @@ fn tamper_blocks_survive_profiles_without_the_new_key() {
     let grants = [Grant {
         capability: C::TamperWithGuardrails,
         detail: None,
+        once: false,
     }];
     let overrides = BTreeMap::from([(C::TamperWithGuardrails, M::Allow)]);
     let v = evaluate(

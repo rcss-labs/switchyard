@@ -239,6 +239,23 @@ pub struct Session {
     /// The repository uses Git LFS: files come as pointer files, because no filter runs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub uses_lfs: bool,
+    /// Folders the owner opened for this session, as resolved paths: writes there count as
+    /// inside the workspace. Kept across resume and reboot, gone with the session. Local
+    /// sessions only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_folders: Vec<String>,
+    /// For each opened folder, the shared git directory it had when it was opened (empty text:
+    /// none). A different answer at a later launch opens nothing outside the folder.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra_folder_git: std::collections::BTreeMap<String, String>,
+    /// Names of other running agents that had this session's folder or an opened folder when the
+    /// session was created. Said once, to the owner; nothing is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_agents: Vec<String>,
+    /// The opened folders the running agent was started with: its sandbox holds exactly these.
+    /// A folder in `extra_folders` that is not here yet needs a restart of the agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders_in_agent: Vec<String>,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub ended_at: Option<DateTime<Utc>>,
@@ -311,6 +328,25 @@ pub struct Approval {
     /// What approving really opens, in words for the owner (network approvals).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// The folder `approvals.decide` could open for the rest of the session (`open_folder`), set
+    /// by Core from the policy decision when the only thing asked is writing outside the
+    /// workspace of a local session, and never for a place that may not be opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<ApprovalFolder>,
+}
+
+/// The folder an approval could open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalFolder {
+    pub path: String,
+    pub name: String,
+    pub is_repo: bool,
+    /// The repository has uncommitted changes.
+    pub dirty: bool,
+    /// Names of other running agents that work in this folder or have it open. Only said, never
+    /// a reason to refuse.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_agents: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

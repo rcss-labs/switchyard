@@ -103,6 +103,9 @@ impl Engine {
         } else {
             Vec::new()
         };
+        // Folders the owner opened are looked at again at every check: one that became a link
+        // elsewhere is not written to.
+        let opened_folders = self.usable_folders(&session, false).await.folders;
         let evaluate = |grants: &[switchyard_policies::Grant]| {
             crate::policy::evaluate(
                 &check,
@@ -114,6 +117,7 @@ impl Engine {
                 crate::policy::Surroundings {
                     origin_url: origin_url.clone(),
                     protected_links: protected_links.clone(),
+                    opened_folders: opened_folders.clone(),
                 },
             )
         };
@@ -129,7 +133,7 @@ impl Engine {
                 armed
                     .iter()
                     .filter(|a| a.session_id == session.id)
-                    .map(|a| crate::policy::exact_grant(a.capability, &a.detail)),
+                    .map(|a| crate::policy::once_grant(a.capability, &a.detail)),
             );
             let eval = evaluate(&with_armed);
             if eval.verdict.mode == RuleMode::Allow
@@ -141,6 +145,7 @@ impl Engine {
                     workspace,
                     session.branch.clone(),
                     profile_for_retry.clone(),
+                    &opened_folders,
                 );
                 armed.retain(|a| {
                     !(a.session_id == session.id
@@ -161,6 +166,17 @@ impl Engine {
             let approval = match existing {
                 Some(a) => a.clone(),
                 None => {
+                    // The folder an approval could open comes from the policy decision, never
+                    // from the text of a command, and only when the outside write is all that
+                    // is asked.
+                    let may_open = profile_for_retry
+                        .rules
+                        .get(&Capability::FilesOutsideWorkspace)
+                        .is_some_and(|r| r.approvable);
+                    let folder = match (&eval.outside_write, may_open) {
+                        (Some(path), true) => self.folder_for_write(&session, path).await,
+                        _ => None,
+                    };
                     let approval = Approval {
                         id: uuid::Uuid::new_v4().to_string(),
                         session_id: session.id.clone(),
@@ -178,6 +194,7 @@ impl Engine {
                             eval.host.as_deref(),
                             &eval.detail,
                         ),
+                        folder,
                     };
                     self.store.upsert_approval(&approval).map_err(store_err)?;
                     self.screen_text

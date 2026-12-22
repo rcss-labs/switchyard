@@ -950,6 +950,9 @@ fn leaf(e: &mut Engine, argv: &[Word], name: &str, via: &Via) {
     }
 
     scan_arguments(e, name, args, via);
+    if name == "rm" {
+        rm_in_opened_folder(e, args, &detail);
+    }
 
     match name {
         "git" => git(e, args, &detail),
@@ -1586,6 +1589,75 @@ pub(crate) const GIT_KNOWN: &[&str] = &[
     "cherry",
 ];
 
+/// `rm -r` of an opened folder or of what lies directly in it removes a whole repository's work.
+fn rm_in_opened_folder(e: &mut Engine, args: &[Word], detail: &str) {
+    if e.opened.is_empty() {
+        return;
+    }
+    let recursive = args.iter().any(|w| {
+        let t = w.text.as_str();
+        t == "--recursive" || (t.starts_with('-') && !t.starts_with("--") && t.contains(['r', 'R']))
+    });
+    if !recursive {
+        return;
+    }
+    let mut after_options = false;
+    for w in args {
+        if !after_options && w.text == "--" {
+            after_options = true;
+            continue;
+        }
+        if !after_options && w.text.starts_with('-') {
+            continue;
+        }
+        let top = match e.paths_of(&w.text) {
+            Some(paths) => paths.iter().any(|p| e.is_opened_top(p)),
+            None => e.runs_in_opened(None),
+        };
+        // an unknown word (`$x`) may be anything; so may a glob's directory part
+        if top || (w.starts_unresolved() && e.runs_in_opened(None)) {
+            e.ask_always(
+                C::LocalCommands,
+                &format!("removes a whole opened folder or its top level: {detail}"),
+            );
+            return;
+        }
+    }
+}
+
+/// Git commands that throw away work or history, judged for the folder they run in.
+fn git_destroys_work(sub: &str, rest: &[Word]) -> bool {
+    let flag = |names: &[&str]| rest.iter().any(|w| names.contains(&w.text.as_str()));
+    let positional: Vec<&str> = rest
+        .iter()
+        .map(|w| w.text.as_str())
+        .filter(|t| !t.starts_with('-'))
+        .collect();
+    let first_word = positional.first().copied().unwrap_or("");
+    match sub {
+        "reset" => flag(&["--hard", "--merge"]),
+        "checkout" => {
+            flag(&["--", "-f", "--force", "-B"])
+                || positional.contains(&".")
+                || (!flag(&["-b", "-c", "-t", "--track", "--orphan"]) && positional.len() >= 2)
+        }
+        "switch" => flag(&["-f", "--force", "--discard-changes", "-C", "--force-create"]),
+        "restore" => !flag(&["--staged", "-S"]) || flag(&["--worktree", "-W"]),
+        "clean" => !flag(&["-n", "--dry-run"]),
+        "branch" => {
+            flag(&["-D", "-f", "--force"])
+                || (flag(&["-d", "--delete"]) && flag(&["-f", "--force"]))
+        }
+        "stash" => matches!(first_word, "drop" | "clear"),
+        "rebase" => !flag(&["--abort", "--quit"]),
+        "commit" => flag(&["--amend"]),
+        "update-ref" => flag(&["-d"]),
+        "reflog" => matches!(first_word, "expire" | "delete"),
+        "filter-branch" | "filter-repo" => true,
+        _ => false,
+    }
+}
+
 fn git(e: &mut Engine, args: &[Word], detail: &str) {
     // global options
     let mut i = 0;
@@ -1685,6 +1757,33 @@ fn git(e: &mut Engine, args: &[Word], detail: &str) {
             &format!("git subcommand not recognised (may be an alias): {detail}"),
         );
         return;
+    }
+    // in a folder the owner opened for the session, what destroys work asks every time
+    if git_destroys_work(sub, rest) {
+        let mut dirs: Option<Vec<std::path::PathBuf>> = git_cwd.clone().map(|d| vec![d]);
+        for dir in &repo_dirs {
+            let value = dir
+                .text
+                .split_once('=')
+                .map_or(dir.text.as_str(), |(f, v)| {
+                    if f.starts_with("--") {
+                        v
+                    } else {
+                        dir.text.as_str()
+                    }
+                });
+            match e.paths_of(value) {
+                Some(paths) => dirs.get_or_insert_with(Vec::new).extend(paths),
+                None => dirs = None,
+            }
+        }
+        if e.runs_in_opened(dirs.as_deref()) {
+            e.ask_always(
+                C::LocalCommands,
+                &format!("destroys work or history in an opened folder: {detail}"),
+            );
+            return;
+        }
     }
     if matches!(sub, "checkout" | "switch") {
         // remember where HEAD may now point so a later bare `git push` can still be judged
@@ -2375,6 +2474,14 @@ fn gh(e: &mut Engine, args: &[Word], detail: &str) {
         rest,
         &["-r", "--reviewer", "--add-reviewer", "--remove-reviewer"],
     );
+    // gh acts on the repository of the folder it runs in: away from the session's own checkout
+    // that is another repository, whose issues and pull requests the session never opened
+    if gh_writes(a, b, args) && e.runs_outside_own_checkout() {
+        e.ask(
+            C::LocalCommands,
+            &format!("gh writes to GitHub for a repository other than the session's own: {detail}"),
+        );
+    }
     match (a, b) {
         ("pr", "merge") | ("pr", "close") if b == "merge" => e.hard_block(
             C::PushProtectedOrMerge,
@@ -2452,6 +2559,34 @@ fn gh(e: &mut Engine, args: &[Word], detail: &str) {
             &format!("gh command not recognised as read-only: {detail}"),
         ),
     }
+}
+
+/// The gh command changes something on GitHub (or may): everything not known to only read.
+fn gh_writes(a: &str, b: &str, args: &[Word]) -> bool {
+    if matches!(a, "" | "status" | "browse" | "help" | "version" | "search") {
+        return false;
+    }
+    if a == "api" {
+        let method_changes = flag_value(args, &["-X", "--method"])
+            .is_some_and(|m| !m.text.eq_ignore_ascii_case("get"));
+        return method_changes
+            || has_flag(args, &["-f", "--raw-field", "-F", "--field", "--input"]);
+    }
+    if a == "auth" {
+        return false;
+    }
+    !matches!(
+        b,
+        "view"
+            | "list"
+            | "status"
+            | "diff"
+            | "checks"
+            | "checkout"
+            | "watch"
+            | "clone"
+            | "download"
+    )
 }
 
 fn gh_api(e: &mut Engine, args: &[Word], detail: &str) {
