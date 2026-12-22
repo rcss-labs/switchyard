@@ -360,7 +360,9 @@ impl AgentView {
     // ----- header -----
 
     fn refresh_header(self: &Rc<Self>, state: &AppState, session: &Session) {
-        let sig = signature(&(session, agent_key(session, state)));
+        let folder_exists =
+            !session.path.is_empty() && std::path::Path::new(&session.path).is_dir();
+        let sig = signature(&(session, agent_key(session, state), folder_exists));
         if sig == self.header_sig.get() {
             return;
         }
@@ -388,6 +390,18 @@ impl AgentView {
             .append(&chip(&state_text, state_css(session.state)));
 
         clear_box(&self.actions);
+        let opener = FolderOpener::detect();
+        let folder = std::path::PathBuf::from(&session.path);
+        let button = folder_button(session, folder_exists, opener.tool());
+        let open_folder = gtk::Button::with_label(button.label);
+        open_folder.set_sensitive(button.enabled);
+        open_folder.set_tooltip_text(Some(button.reason.as_deref().unwrap_or(&session.path)));
+        let root = self.root.clone();
+        open_folder.connect_clicked(move |_| {
+            let window = root.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+            opener.open(&folder, window.as_ref());
+        });
+        self.actions.append(&open_folder);
         let finished = matches!(session.state, SessionState::Done);
         if session.workspace_kind == WorkspaceKind::Scratch && !finished {
             let graduate = gtk::Button::with_label("Graduate to repo...");
@@ -411,26 +425,26 @@ impl AgentView {
         // The branch and workspace path live on the Info tab; this row keeps room for the ticket link.
         clear_box(&self.source);
         let source = source_label(session, state);
-        match source_url(session, state) {
-            Some(url) => {
-                let link = gtk::Button::with_label(&source);
-                link.add_css_class("flat");
-                link.add_css_class("caption");
-                link.set_tooltip_text(Some(&url));
-                link.connect_clicked(move |_| open_uri(&url));
-                self.source.append(&link);
-            }
-            None => {
-                let text = dim_label(&source);
-                text.add_css_class("caption");
-                self.source.append(&text);
-                let link = gtk::Button::with_label("Link to ticket...");
-                link.add_css_class("flat");
-                link.add_css_class("caption");
-                let (ctx, s, root) = (self.ctx.clone(), session.clone(), self.root.clone());
-                link.connect_clicked(move |_| dialogs::link_ticket(&ctx, &root, &s));
-                self.source.append(&link);
-            }
+        let links = agent_links(session, state);
+        let text = dim_label(&source);
+        text.add_css_class("caption");
+        self.source.append(&text);
+        for link in [&links.source, &links.pull_request].into_iter().flatten() {
+            let button = gtk::Button::with_label(&link.label);
+            button.add_css_class("flat");
+            button.add_css_class("caption");
+            button.set_tooltip_text(Some(&link.url));
+            let url = link.url.clone();
+            button.connect_clicked(move |_| open_uri(&url));
+            self.source.append(&button);
+        }
+        if session.source_item_id.is_none() {
+            let link = gtk::Button::with_label("Link to ticket...");
+            link.add_css_class("flat");
+            link.add_css_class("caption");
+            let (ctx, s, root) = (self.ctx.clone(), session.clone(), self.root.clone());
+            link.connect_clicked(move |_| dialogs::link_ticket(&ctx, &root, &s));
+            self.source.append(&link);
         }
     }
 

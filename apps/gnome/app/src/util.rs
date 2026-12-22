@@ -326,3 +326,64 @@ impl Default for KnownGapsNote {
         Self::new()
     }
 }
+
+/// How this computer opens a folder: Visual Studio Code when it is installed, else the file manager.
+pub enum FolderOpener {
+    /// A desktop entry of VS Code, started with the folder as its file.
+    Desktop(gtk::gio::DesktopAppInfo),
+    /// `code` on PATH, started with an argument list.
+    Command(std::path::PathBuf),
+    FileManager,
+}
+
+const VS_CODE_DESKTOP_IDS: [&str; 3] = [
+    "code.desktop",
+    "code_code.desktop",
+    "com.visualstudio.code.desktop",
+];
+
+impl FolderOpener {
+    pub fn detect() -> FolderOpener {
+        if let Some(info) = VS_CODE_DESKTOP_IDS
+            .iter()
+            .find_map(|id| gtk::gio::DesktopAppInfo::new(id))
+        {
+            return FolderOpener::Desktop(info);
+        }
+        match glib::find_program_in_path("code") {
+            Some(path) => FolderOpener::Command(path),
+            None => FolderOpener::FileManager,
+        }
+    }
+
+    pub fn tool(&self) -> app_core::viewmodel::FolderTool {
+        match self {
+            FolderOpener::FileManager => app_core::viewmodel::FolderTool::FileManager,
+            _ => app_core::viewmodel::FolderTool::VsCode,
+        }
+    }
+
+    pub fn open(&self, folder: &std::path::Path, window: Option<&gtk::Window>) {
+        let file = gtk::gio::File::for_path(folder);
+        match self {
+            FolderOpener::Desktop(info) => {
+                let _ = info.launch(&[file], gtk::gio::AppLaunchContext::NONE);
+            }
+            FolderOpener::Command(program) => {
+                let _ = std::process::Command::new(program)
+                    .arg(folder)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+            }
+            FolderOpener::FileManager => {
+                gtk::FileLauncher::new(Some(&file)).launch(
+                    window,
+                    gtk::gio::Cancellable::NONE,
+                    |_| {},
+                );
+            }
+        }
+    }
+}
