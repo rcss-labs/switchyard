@@ -25,8 +25,7 @@ import SwitchyardKit
         #expect(await app.isGone(within: .seconds(20)))
         #expect(await waitFor(.seconds(5)) { !app.newAppSaw.isEmpty })
         #expect(app.newAppSaw == ["agents still running: 0"], "started once, and only after the agents had stopped")
-        // The first is Update Now; the second makes sure of whatever started since, before the new app.
-        #expect(app.core.state.stopAllReasons == ["update", "update"])
+        #expect(app.core.state.stopAllReasons == ["update"])
         #expect(app.core.state.registeredClients.count == registered, "the old app asks the new Core for no agent")
         #expect(app.agents.count == 2, "no agent was started a second time")
         #expect(app.agents.allSatisfy { !isRunning($0) })

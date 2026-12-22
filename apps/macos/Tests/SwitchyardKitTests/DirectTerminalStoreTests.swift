@@ -168,7 +168,7 @@ import FakeCoreKit
         #expect(many.message.contains("Updating stops them.") && many.message.contains("A5 and 3 more") && !many.message.contains("A6,"))
     }
 
-    @Test func anUpdateAsksFirstThenStopsTheAgentsBeforeInstalling() async throws {
+    @Test func anUpdateAsksFirstAndLeavesTheAgentsToCore() async throws {
         let order = Box<[String]>([])
         let core = try server(capable: true) { method, _ in
             if method == "runs.stop_all" || method == "updates.install" { order.mutate { $0.append(method) } }
@@ -191,8 +191,7 @@ import FakeCoreKit
         #expect(await waitUntil { store.pendingStop != nil })
         store.pendingStop?.resolve(.button(1))
         await agreed.value
-        #expect(order.value.first == "runs.stop_all")
-        #expect(order.value.contains("updates.install"))
+        #expect(order.value == ["updates.install"])
     }
 
     @Test func anEventThatOnlyMovesTheLastActivityDoesNotInvalidateTheAgents() async throws {

@@ -641,25 +641,23 @@ public final class AppStore {
     /// "Update Now" and "Try Again": Core downloads and installs; progress arrives as `update_changed`.
     public func installUpdate() async {
         guard let version = updateStatus?.available?.version else { return }
-        // The agents stop and come back with their conversation, so the owner is asked once.
+        // The agents stop and come back with their conversation, so the owner is asked once. Core stops them when
+        // the download is there, and offers them again when the install fails.
         guard await askToStop(for: .update) else { return }
-        _ = await stopAllRuns(reason: .update)
         ownerStartedUpdate = true
         let eventsBefore = updateEvents
         do {
-            let answer = try await client.installUpdate(version: version)
+            let answer = try await client.installUpdate(version: version, stopAgents: directTerminal)
             // Events that arrived while the call was in flight are newer than its answer.
             if updateEvents == eventsBefore { updateStatus = answer }
-        } catch let e as CoreError where e.isConflict {
-            ownerStartedUpdate = false
-            showToast("That update is no longer on offer, or one is already running.", isError: true)
-            await reloadUpdates()
         } catch let e as CoreError where e.isMethodNotFound {
             ownerStartedUpdate = false
             updatesSupported = false; updateStatus = nil
         } catch {
             ownerStartedUpdate = false
-            showToast(error.localizedDescription, isError: true)
+            if case CoreError.rpc(_, let reason) = error { showToast("The update was not installed: \(reason)", isError: true) }
+            else { showToast(error.localizedDescription, isError: true) }
+            await reloadUpdates()
         }
     }
 

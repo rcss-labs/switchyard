@@ -34,6 +34,8 @@ public final class FakeCoreState: @unchecked Sendable {
     /// What `runs.stop_all` answered, and the clients that registered, for tests.
     public internal(set) var registeredClients: [String] = []
     public internal(set) var stopAllReasons: [String] = []
+    /// The `stop_agents` of every `updates.install`.
+    public internal(set) var installsStopAgents: [Bool] = []
 
     /// Turns the capability on and adds one agent in each state the terminal tab can be in.
     public func enableDirectTerminals() {
@@ -424,7 +426,7 @@ public final class FakeCoreState: @unchecked Sendable {
             return try enc(extensionWarnings)
         case "updates.status", "updates.check", "updates.install":
             guard updatesEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
-            if method == "updates.install" { return try enc(try installUpdate(version: try str("version"))) }
+            if method == "updates.install" { lock.withLock { installsStopAgents.append(params["stop_agents"] == .bool(true)) }; return try enc(try installUpdate(version: try str("version"))) }
             if method == "updates.check" { lock.withLock { _updateStatus.lastChecked = Date() } }
             return try enc(updateStatus)
         case "repos.list": return try enc(lock.withLock { repos })
