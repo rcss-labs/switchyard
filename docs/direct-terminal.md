@@ -47,7 +47,7 @@ Why not the alternatives:
 
 ### 2.1 `yard run`
 
-1. Connects to Core's main socket and calls `runs.claim {session_id, take_over}`. Core answers with a `Launch`: `{run_id, generation, kind: local, argv, env, cwd, stop: StopPlan}` or `{kind: ssh, argv}` for a remote session (section 7).
+1. Connects to Core's main socket and calls `runs.claim {session_id, take_over}`. Core answers with a `Launch`: `{run_id, generation, kind: local, argv, env, cwd, stop: StopPlan}` or `{kind: ssh, argv}` for a remote session (section 7). The claim may take up to 45 s (Core may stop another run or ask a host first); after 3 s the terminal says that it is still waiting. The other calls have 10 s.
 2. Saves the terminal modes, puts the child in its own process group, makes that group the terminal's foreground group, and execs the CLI with **exactly** the environment Core sent plus a fixed list of terminal variables taken from its own environment (`TERM`, `COLORTERM`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `TERMINFO`, `LANG`, `LC_*`, `VTE_VERSION`, `KONSOLE_VERSION`, `COLORFGBG`). Reason: the CLI must see the same terminal a shell in that widget would see, and nothing else from the app's environment (no `AWS_*`, no personal tokens).
 3. Reports `runs.started {run_id, pid, pgid, process_start_time}`. Keeps the connection open; Core can send `restart` and `stop` on it, `yard run` sends `runs.exited {run_id, exit_code|signal, cause}`.
 4. On `restart`: stops the CLI (section 5), restores the terminal modes, leaves the alternate screen, claims the next launch and starts it in the same terminal. The owner sees the CLI end and start again, as if they had typed it.

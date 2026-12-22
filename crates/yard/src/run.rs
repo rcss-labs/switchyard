@@ -27,6 +27,11 @@ const TICK: Duration = Duration::from_millis(25);
 /// The descendants of the CLI are recorded this often (macOS has no subreaper).
 const TRACK_EVERY: Duration = Duration::from_secs(2);
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// Before Core answers a claim it may stop another run, build the launch and hand it to a host.
+const CLAIM_TIMEOUT: Duration = Duration::from_secs(45);
+/// A claim that takes longer than this is explained in the terminal.
+const SAY_WAITING_AFTER: Duration = Duration::from_secs(3);
+const LOOK_WHILE_WAITING: Duration = Duration::from_millis(100);
 const MAX_LINE: u64 = 32 << 20;
 /// Longest wait for the next claim after an ssh connection ended.
 const CLAIM_RETRY_MAX: Duration = Duration::from_secs(10);
@@ -376,6 +381,17 @@ impl Link {
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, CallError> {
+        self.call_within(CALL_TIMEOUT, method, params, |_| true)
+    }
+
+    /// `keep_waiting` is asked again and again, with the time waited so far, until the answer is here.
+    fn call_within(
+        &mut self,
+        limit: Duration,
+        method: &str,
+        params: Value,
+        mut keep_waiting: impl FnMut(Duration) -> bool,
+    ) -> Result<Value, CallError> {
         let id = self.next_id;
         self.next_id += 1;
         let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
@@ -389,10 +405,10 @@ impl Link {
                 self.closed = true;
                 CallError::Unreachable(e.to_string())
             })?;
-        let end = Instant::now() + CALL_TIMEOUT;
+        let began = Instant::now();
         loop {
-            let left = end.saturating_duration_since(Instant::now());
-            match self.rx.recv_timeout(left) {
+            let left = limit.saturating_sub(began.elapsed());
+            match self.rx.recv_timeout(left.min(LOOK_WHILE_WAITING)) {
                 Ok(Inbound::Response(got, answer)) if got == id => {
                     return answer.map_err(CallError::Rpc);
                 }
@@ -402,7 +418,13 @@ impl Link {
                     self.closed = true;
                     return Err(CallError::Unreachable("connection closed".into()));
                 }
-                Err(RecvTimeoutError::Timeout) => return Err(CallError::Timeout),
+                Err(RecvTimeoutError::Timeout) if began.elapsed() >= limit => {
+                    return Err(CallError::Timeout);
+                }
+                Err(RecvTimeoutError::Timeout) if !keep_waiting(began.elapsed()) => {
+                    return Err(CallError::Stopped);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
             }
         }
     }
@@ -484,6 +506,14 @@ fn stop_requested() -> Option<ExitCause> {
     }
 }
 
+/// The exit code of a `yard run` that ended before it had an agent.
+fn stopped_while_waiting() -> i32 {
+    match stop_requested() {
+        Some(ExitCause::Stopped) => 128 + libc::SIGTERM,
+        _ => 128 + libc::SIGHUP,
+    }
+}
+
 fn now_micros() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -501,6 +531,7 @@ impl Runner {
         }
     }
 
+    /// `Stopped` when the terminal closed or we were told to end before Core answered.
     fn claim(&mut self, take_over: bool) -> Result<Launch, CallError> {
         if self.link.as_mut().is_none_or(|l| !l.pump()) && !self.reconnect() {
             return Err(CallError::Unreachable("Core is not running".into()));
@@ -510,7 +541,17 @@ impl Runner {
             params["client_id"] = json!(id);
         }
         let link = self.link.as_mut().expect("connected above");
-        let value = link.call(method::RUNS_CLAIM, params)?;
+        let mut said = false;
+        let value = link.call_within(CLAIM_TIMEOUT, method::RUNS_CLAIM, params, |waited| {
+            if stop_requested().is_some() || terminal_hung_up() {
+                return false;
+            }
+            if waited >= SAY_WAITING_AFTER && !said {
+                said = true;
+                say("Still waiting for Switchyard to start this agent.");
+            }
+            true
+        })?;
         parse_launch(value)
     }
 
@@ -521,6 +562,7 @@ impl Runner {
         loop {
             match self.claim(false) {
                 Ok(l) => return Ok(Some(l)),
+                Err(CallError::Stopped) => return Ok(None),
                 Err(CallError::Rpc(e)) if e.code == error_code::CONFLICT => {}
                 Err(CallError::Unreachable(_) | CallError::Timeout) => {}
                 Err(e) => return Err(e.into()),
@@ -745,13 +787,19 @@ pub fn run(
         link: None,
     };
     let mut take = take_over;
-    let mut launch = runner.claim(take).map_err(Failure::from)?;
+    let mut launch = match runner.claim(take) {
+        Err(CallError::Stopped) => return Ok(stopped_while_waiting()),
+        answer => answer.map_err(Failure::from)?,
+    };
     loop {
         take = false;
         let next = runner.run_one(&launch)?;
         launch = match next {
             Next::Done(code) => return Ok(code),
-            Next::Restart => runner.claim(take).map_err(Failure::from)?,
+            Next::Restart => match runner.claim(take) {
+                Err(CallError::Stopped) => return Ok(stopped_while_waiting()),
+                answer => answer.map_err(Failure::from)?,
+            },
             Next::WaitForHost => match runner.claim_waiting()? {
                 Some(l) => l,
                 None => return Ok(129),
