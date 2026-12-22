@@ -12,7 +12,8 @@ Usage:
   switchyard-runner --help
 
 Sockets live in $SWITCHYARD_RUNNER_DIR, else $XDG_RUNTIME_DIR/switchyard-runner.
-Agents on this host reach Core through agent.sock; set SWITCHYARD_SOCKET to it.";
+Agents on this host reach Core through agent.sock; set SWITCHYARD_SOCKET to it.
+`yard run --host` claims its launch on run.sock in the same directory.";
 
 fn main() {
     // Invoked through a symlink named `yard`: behave as the CLI (hooks and credential
@@ -86,6 +87,7 @@ async fn serve() -> i32 {
         config.upstream_timeout,
     );
     let programs = Arc::new(switchyard_runner::programs::ProgramFinder::from_env(&home));
+    config.programs = Some(programs.clone());
     let backend = LocalBackend::new(tmux, home)
         .with_programs(programs)
         .with_agent_socket(config.agent_socket.clone())

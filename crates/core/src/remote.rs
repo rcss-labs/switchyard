@@ -37,7 +37,10 @@ fn host_status(status: &LinkStatus) -> HostStatus {
     match status {
         LinkStatus::Connecting => HostStatus::Connecting,
         LinkStatus::Connected { .. } => HostStatus::Connected,
-        LinkStatus::Disconnected { .. } => HostStatus::Disconnected,
+        // Shown as not connected until the host's Runner is updated.
+        LinkStatus::Disconnected { .. } | LinkStatus::NeedsUpdate { .. } => {
+            HostStatus::Disconnected
+        }
     }
 }
 

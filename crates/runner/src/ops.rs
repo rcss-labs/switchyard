@@ -186,6 +186,8 @@ pub enum Op {
         repo: String,
         cwd: String,
     },
+    /// Claude Code and Codex on this host: found, version, logged in (`hosts.check`).
+    CheckClis,
     TmuxNew(TmuxNew),
     TmuxKill {
         name: String,
@@ -539,6 +541,15 @@ impl LocalBackend {
             Op::Rules { agent, repo, cwd } => {
                 json!(rules::discover(agent, &self.home, &p(&repo), &p(&cwd)))
             }
+            Op::CheckClis => {
+                let programs = self.programs.clone().unwrap_or_else(|| {
+                    Arc::new(crate::programs::ProgramFinder::from_env(&self.home))
+                });
+                json!(crate::check::check_clis(
+                    &programs,
+                    std::time::Duration::from_secs(8)
+                ))
+            }
             Op::TmuxNew(spec) => {
                 let mut new = NewSession::new(spec.name, spec.cwd, spec.argv);
                 new.env = spec.env;
@@ -841,6 +852,9 @@ impl Workspace {
     }
     pub async fn is_dir(&self, path: &str) -> OpResult<bool> {
         self.typed(Op::IsDir { path: path.into() }).await
+    }
+    pub async fn check_clis(&self) -> OpResult<Vec<switchyard_proto::CliCheck>> {
+        self.typed(Op::CheckClis).await
     }
     pub async fn rules(&self, agent: AgentKind, repo: &str, cwd: &str) -> OpResult<Vec<RuleFile>> {
         self.typed(Op::Rules {

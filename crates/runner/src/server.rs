@@ -2,9 +2,11 @@
 //! agent socket for `yard` on this host. It stores nothing; it executes operations for Core
 //! and relays a fixed set of calls from local agents up the current Core link.
 
-use crate::peer::{rpc_error, Handler, Peer};
+use crate::peer::{rpc_error, Handler, Peer, WeakPeer};
+use crate::programs::ProgramFinder;
+use crate::runs::{Hub, NoSweeper, RunTimings, Sweeper};
 use crate::secure_socket::{bind_secure, current_uid, peer_uid_matches, BindError, SocketGuard};
-use crate::{AGENT_METHODS, LINK_PROTOCOL};
+use crate::AGENT_METHODS;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -48,6 +50,15 @@ pub struct RunnerConfig {
     pub auth: LinkAuth,
     pub agent_socket: PathBuf,
     pub control_socket: PathBuf,
+    /// Where `yard run --host` claims its launch.
+    pub run_socket: PathBuf,
+    pub timings: RunTimings,
+    pub sweeper: Arc<dyn Sweeper>,
+    /// Looks up the agent programs a launch names.
+    pub programs: Option<Arc<ProgramFinder>>,
+    /// Refuse `run.sock` callers that carry `SWITCHYARD_SESSION_ID`. Off only in tests that
+    /// run inside an agent.
+    pub check_marker: bool,
     pub version: String,
     /// How long a relayed agent call may wait for Core.
     pub upstream_timeout: Duration,
@@ -60,6 +71,11 @@ impl RunnerConfig {
             auth: LinkAuth::Open,
             agent_socket: dir.join("agent.sock"),
             control_socket: dir.join("control.sock"),
+            run_socket: dir.join("run.sock"),
+            timings: RunTimings::default(),
+            sweeper: Arc::new(NoSweeper),
+            programs: None,
+            check_marker: true,
             version: env!("CARGO_PKG_VERSION").into(),
             upstream_timeout: Duration::from_secs(30),
             expected_uid: current_uid(),
@@ -84,18 +100,35 @@ pub fn default_dir() -> PathBuf {
 
 use crate::agents::{AgentSockets, Controller};
 
-struct ControlHandler {
+/// One control connection. Nothing is served before `runner.hello` has made it the Core of this
+/// host, and what is served depends on the protocol that hello negotiated.
+struct ControlConn {
+    hub: Arc<Hub>,
+    conn: u64,
+    me: WeakPeer,
     executor: Arc<dyn Executor>,
     version: String,
 }
 
+/// Protocol 2 has no tmux: the Runner never starts, reads or types into a terminal multiplexer.
+fn is_tmux_op(op: &str) -> bool {
+    op.starts_with("tmux_")
+}
+
 #[async_trait]
-impl Handler for ControlHandler {
+impl Handler for ControlConn {
     async fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        if method == "runner.hello" {
+            let protocol = self.hub.hello(self.conn, self.me.upgrade(), &params)?;
+            return Ok(json!({"runner_version": self.version, "protocol": protocol}));
+        }
+        let Some(protocol) = self.hub.controller_protocol(self.conn) else {
+            return Err(rpc_error(
+                error_code::POLICY_DENIED,
+                "say runner.hello first, and only the Core of this host may call",
+            ));
+        };
         match method {
-            "runner.hello" => {
-                Ok(json!({"runner_version": self.version, "protocol": LINK_PROTOCOL}))
-            }
             "runner.ping" => Ok(json!({})),
             "runner.exec" => {
                 let op = params
@@ -103,15 +136,109 @@ impl Handler for ControlHandler {
                     .and_then(Value::as_str)
                     .ok_or_else(|| rpc_error(error_code::INVALID_PARAMS, "op is required"))?
                     .to_owned();
+                if protocol >= 2 && is_tmux_op(&op) {
+                    return Err(rpc_error(
+                        error_code::METHOD_NOT_FOUND,
+                        format!("{op} is not served on link protocol 2"),
+                    ));
+                }
                 let args = params.get("args").cloned().unwrap_or(Value::Null);
                 self.executor.execute(&op, args).await
             }
+            "offer_launch" if protocol < 2 => Err(rpc_error(
+                error_code::METHOD_NOT_FOUND,
+                "offer_launch needs link protocol 2",
+            )),
+            "offer_launch" => self.hub.offer(self.conn, params).await,
             other => Err(rpc_error(
                 error_code::METHOD_NOT_FOUND,
                 format!("unknown method {other}"),
             )),
         }
     }
+}
+
+/// One connection on `run.sock`: a `yard run --host`.
+struct RunConn {
+    hub: Arc<Hub>,
+    conn: u64,
+    me: WeakPeer,
+    peer_pid: Option<u32>,
+}
+
+#[async_trait]
+impl Handler for RunConn {
+    async fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        use switchyard_proto::method;
+        match method {
+            method::RUNS_CLAIM => {
+                let launch = self
+                    .hub
+                    .claim(self.conn, self.me.clone(), self.peer_pid, params)
+                    .await?;
+                // The only place a launch leaves the Runner: the answer on this 0600 socket.
+                serde_json::to_value(launch)
+                    .map_err(|_| rpc_error(error_code::INTERNAL, "launch could not be encoded"))
+            }
+            method::RUNS_STARTED => self.hub.started(self.conn, params).await,
+            method::RUNS_EXITED => self.hub.exited(self.conn, params).await,
+            method::RUNS_ADOPT => {
+                self.hub
+                    .adopt(self.conn, self.me.clone(), self.peer_pid, params)
+                    .await
+            }
+            other => Err(rpc_error(
+                error_code::POLICY_DENIED,
+                format!("{other} is not served on run.sock"),
+            )),
+        }
+    }
+}
+
+/// What to do with a connection that has had its grace period.
+enum Keep {
+    /// Nothing was asked of it: close it.
+    Drop,
+    /// Hold it until it closes.
+    Hold,
+    /// Someone else holds it now (the control link); only watch.
+    Release,
+}
+
+/// Holds a new connection for `grace`, then keeps, releases or drops it, and tells `on_close`
+/// when it ended. A connection nobody holds is closed, which is how a replaced link goes away.
+fn supervise_conn(
+    peer: Peer,
+    grace: Duration,
+    keep: impl Fn() -> Keep + Send + 'static,
+    on_close: impl FnOnce() + Send + 'static,
+) {
+    let mut closed = peer.closed_watch();
+    tokio::spawn(async move {
+        async fn until_closed(rx: &mut watch::Receiver<bool>) {
+            loop {
+                if *rx.borrow() || rx.changed().await.is_err() {
+                    return;
+                }
+            }
+        }
+        tokio::select! {
+            _ = until_closed(&mut closed) => { on_close(); return; }
+            _ = tokio::time::sleep(grace) => {}
+        }
+        match keep() {
+            Keep::Drop => drop(peer),
+            Keep::Hold => {
+                until_closed(&mut closed).await;
+                drop(peer);
+            }
+            Keep::Release => {
+                drop(peer);
+                until_closed(&mut closed).await;
+            }
+        }
+        on_close();
+    });
 }
 
 struct AgentHandler {
@@ -142,7 +269,9 @@ impl Handler for AgentHandler {
 pub struct Runner {
     agent: UnixListener,
     control: UnixListener,
-    _guards: (SocketGuard, SocketGuard),
+    run: UnixListener,
+    hub: Arc<Hub>,
+    _guards: (SocketGuard, SocketGuard, SocketGuard),
     controller: Controller,
     _sockets: Arc<AgentSockets>,
     executor: Arc<dyn Executor>,
@@ -169,10 +298,20 @@ impl Runner {
     ) -> Result<Runner, BindError> {
         let (control, g1) = bind_secure(&config.control_socket)?;
         let (agent, g2) = bind_secure(&config.agent_socket)?;
+        let (run, g3) = bind_secure(&config.run_socket)?;
+        let hub = Hub::new(
+            sockets.controller(),
+            config.sweeper.clone(),
+            config.programs.clone(),
+            config.timings.clone(),
+            config.check_marker,
+        );
         Ok(Runner {
             agent,
             control,
-            _guards: (g1, g2),
+            run,
+            hub,
+            _guards: (g1, g2, g3),
             controller: sockets.controller(),
             _sockets: sockets,
             executor,
@@ -182,15 +321,16 @@ impl Runner {
 
     /// Serves until `shutdown` turns true.
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
-        let control_handler: Arc<dyn Handler> = Arc::new(ControlHandler {
-            executor: self.executor.clone(),
-            version: self.config.version.clone(),
-        });
         let agent_handler: Arc<dyn Handler> = Arc::new(AgentHandler {
             controller: self.controller.clone(),
             timeout: self.config.upstream_timeout,
         });
         let uid = self.config.expected_uid;
+        let hub = self.hub.clone();
+        hub.start();
+        // Not served until hello: a control connection that never says it is dropped.
+        let hello_grace = Duration::from_secs(10);
+        let run_grace = Duration::from_secs(30);
         loop {
             tokio::select! {
                 _ = shutdown.changed() => break,
@@ -199,12 +339,40 @@ impl Runner {
                     if !peer_uid_matches(&stream, uid) { continue }
                     let Some(stream) = authenticate(stream, &self.config.auth).await else { continue };
                     let (r, w) = stream.into_split();
-                    // The newest authenticated controller wins: after a network drop the old
-                    // connection can look alive for minutes, and Core must be able to reconnect at
-                    // once. Only a connection that proved it is Core gets this far, so no other
-                    // process of this user can displace a live link.
-                    let peer = Peer::start(r, w, control_handler.clone(), None);
-                    *self.controller.lock().unwrap() = Some(peer);
+                    let conn = hub.new_conn();
+                    let (executor, version, conn_hub) =
+                        (self.executor.clone(), self.config.version.clone(), hub.clone());
+                    // The newest Core with the same identity wins: after a network drop the old
+                    // connection can look alive for minutes, and Core must be able to reconnect
+                    // at once. A different Core is refused while this one is alive (see Hub).
+                    let peer = Peer::start_cyclic(r, w, move |me| {
+                        Arc::new(ControlConn { hub: conn_hub, conn, me, executor, version })
+                    }, None);
+                    let (keep_hub, close_hub) = (hub.clone(), hub.clone());
+                    supervise_conn(
+                        peer,
+                        hello_grace,
+                        move || if keep_hub.is_controller(conn) { Keep::Release } else { Keep::Drop },
+                        move || close_hub.connection_closed(conn),
+                    );
+                }
+                accepted = self.run.accept() => {
+                    let Ok((stream, _)) = accepted else { continue };
+                    if !peer_uid_matches(&stream, uid) { continue }
+                    let peer_pid = stream.peer_cred().ok().and_then(|c| c.pid()).map(|p| p as u32);
+                    let (r, w) = stream.into_split();
+                    let conn = hub.new_conn();
+                    let conn_hub = hub.clone();
+                    let peer = Peer::start_cyclic(r, w, move |me| {
+                        Arc::new(RunConn { hub: conn_hub, conn, me, peer_pid })
+                    }, None);
+                    let (keep_hub, close_hub) = (hub.clone(), hub.clone());
+                    supervise_conn(
+                        peer,
+                        run_grace,
+                        move || if keep_hub.holds_run(conn) { Keep::Hold } else { Keep::Drop },
+                        move || close_hub.connection_closed(conn),
+                    );
                 }
                 accepted = self.agent.accept() => {
                     let Ok((stream, _)) = accepted else { continue };
