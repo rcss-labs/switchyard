@@ -24,31 +24,24 @@ struct SuggestionNotes: View {
     }
 }
 
-/// "Also allow changes in": the suggested other repositories (unticked) and folders added by hand. The folder panel shows
-/// only this Mac, so a folder on another host is typed; Core looks at it there when the agent is created.
+/// "Also allow changes in": the suggested other repositories (unticked) and folders added by hand. Nothing of it is shown
+/// for another computer, where no folder can be opened yet.
 struct AlsoAllowFolders: View {
     let suggester: WorkspaceSuggester
     let main: String?
     let host: String
-    private var isLocal: Bool { host == localHostName }
 
     var body: some View {
-        if isLocal {
-            LabeledContent("Also allow changes in") {
-                Button("Add folder…") {
-                    if let p = pickFolder(message: "Choose another folder the agent may change") { suggester.addFolder(p) }
-                }.controlSize(.small)
-            }
-        } else {
-            HStack {
-                TextField("Also allow changes in", text: Binding(get: { suggester.typedFolder(on: host) }, set: { suggester.setTypedFolder($0, on: host) }),
-                          prompt: Text(verbatim: "Folder on \(host)"))
-                    .font(.system(.body, design: .monospaced))
-                Button("Add") { suggester.addTypedFolder(on: host) }.controlSize(.small)
-                    .disabled(suggester.typedFolder(on: host).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+        if WorkspaceSuggester.canNameFolders(on: host) { rows }
+    }
+
+    @ViewBuilder private var rows: some View {
+        LabeledContent("Also allow changes in") {
+            Button("Add folder…") {
+                if let p = pickFolder(message: "Choose another folder the agent may change") { suggester.addFolder(p) }
+            }.controlSize(.small)
         }
-        ForEach(isLocal ? suggester.alsoOptions(main: main) : [], id: \.path) { option in
+        ForEach(suggester.alsoOptions(main: main), id: \.path) { option in
             Toggle(isOn: Binding(get: { suggester.isTicked(option) }, set: { suggester.setTicked(option, $0) })) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: option.name)
