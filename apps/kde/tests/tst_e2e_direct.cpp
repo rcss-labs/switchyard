@@ -5,6 +5,7 @@
 // back with Continue, a crashed app does the same, and a killed Core is found again by the CLI that kept running.
 #include <QApplication>
 #include <QJSEngine>
+#include <QJsonDocument>
 #include <QProcess>
 #include <QQmlEngine>
 #include <QQuickStyle>
@@ -98,6 +99,28 @@ struct AppRun {
     }
 };
 
+// What Core itself answers to sessions.get right now (not the app's model), and what is still running on this machine.
+QString raw(AppRun &run, const QString &id)
+{
+    QString out;
+    bool done = false;
+    run.controller.callRpc("sessions.get", {{"id", id}}, [&](const RpcResult &r) {
+        const auto o = r.result.toObject();
+        out = QString::fromUtf8(QJsonDocument(QJsonObject{{"state", o.value("state")}, {"waiting_reason", o.value("waiting_reason")}, {"terminal", o.value("terminal")},
+                                                          {"interruption", o.value("interruption")}, {"last_event_at", o.value("last_event_at")}}).toJson(QJsonDocument::Compact));
+        done = true;
+    });
+    QTest::qWaitFor([&] { return done; }, 3000);
+    return out;
+}
+QString agentProcesses()
+{
+    QProcess ps;
+    ps.start("sh", {"-c", "ps -eo pid,ppid,stat,args | grep -E 'yard run|fake-agent' | grep -v grep | cut -c1-120"});
+    ps.waitForFinished(3000);
+    const QString out = QString::fromUtf8(ps.readAllStandardOutput()).trimmed();
+    return out.isEmpty() ? QString("none") : out;
+}
 QString describe(AppRun &run, const QString &id)
 {
     const auto s = run.session(id);
@@ -177,36 +200,41 @@ private slots:
             qInfo() << "right after Quit:" << describe(run, a) << "|" << describe(run, b);
             QTest::qWait(1500);
             qInfo() << "1.5 s after Quit:" << describe(run, a) << "|" << describe(run, b);
+            qInfo() << "Core says (a):" << raw(run, a);
+            qInfo() << "Core says (b):" << raw(run, b);
+            qInfo().noquote() << "agent processes after Quit:" << agentProcesses();
             QVERIFY2(run.waitFor([&] { return !run.window->terminalHost()->isProcessAlive(a) && !run.window->terminalHost()->isProcessAlive(b); }, 5000), "the agents were still running when the app exited");
         }
 
-        // ---- reopen: both are interrupted, Continue brings them back with their conversation
+        // ---- reopen: Core resumes both agents by itself (docs/direct-terminal.md section 6), with no prompt. The one that was
+        // cut off while working waits for Continue; the app made a terminal for each when Core asked.
         {
             AppRun run(ini, socket);
             QVERIFY(run.connected());
-            for (const QString &id : {a, b}) {
-                QVERIFY2(run.waitFor([&] { return run.session(id) && run.session(id)->waitingReason == WaitingReason::Interrupted; }, 20000),
-                         qPrintable("not interrupted after Quit: " + id + (id == a ? " (a) " : " (b) ") + describe(run, a) + " | " + describe(run, b)));
-                QCOMPARE(run.session(id)->interruption->cause, QString("app_quit"));
-            }
-            QCOMPARE(run.window->terminalHost()->agents().size(), 0); // nothing starts by itself
-            run.controller.continueAgent(b, {});
-            QVERIFY2(run.waitFor([&] { return run.window->terminalHost()->hasTerminal(b) && run.session(b)->terminal == TerminalStatus::Live; }),
-                     qPrintable("Continue did not bring the agent back: " + describe(run, b)));
+            for (const QString &id : {a, b})
+                QVERIFY2(run.waitFor([&] { return run.window->terminalHost()->hasTerminal(id) && run.session(id) && run.session(id)->terminal == TerminalStatus::Live; }),
+                         qPrintable("the agent did not come back after Quit: " + describe(run, id) + " Core: " + raw(run, id)));
+            QVERIFY2(run.waitFor([&] { return run.session(a)->waitingReason == WaitingReason::Interrupted; }, 15000), qPrintable("a: " + describe(run, a)));
+            qInfo() << "after reopen, the idle agent (b):" << describe(run, b);
+            qInfo().noquote() << "agent processes after reopen:" << agentProcesses();
+            run.controller.continueAgent(a, {});
+            QVERIFY2(run.waitFor([&] { return run.session(a)->state == SessionState::Running && run.session(a)->waitingReason != WaitingReason::Interrupted; }, 20000),
+                     qPrintable("Continue did not restart the agent: " + describe(run, a)));
+            QVERIFY2(run.waitFor([&] { return run.window->terminalHost()->isProcessAlive(a); }), "the terminal of a ended on Continue");
+            run.controller.openAgent(a, "terminal");
+            QVERIFY2(run.typeGatedCommand(a, "a2"), "typing after Continue did not reach the agent");
             run.controller.openAgent(b, "terminal");
-            QVERIFY2(run.typeGatedCommand(b, "b"), "typing after Continue did not reach the agent");
+            QVERIFY2(run.typeGatedCommand(b, "b"), "typing into the agent that came back idle did not reach it");
         } // the app is gone with no Quit: what a crash does to the terminals
 
-        // ---- after the crash: the agent is interrupted again (its terminal was closed), and Continue works
+        // ---- after the crash: both come back again, the Core killed and restarted, and the agent finds it
         {
             AppRun run(ini, socket);
             QVERIFY(run.connected());
-            QVERIFY2(run.waitFor([&] { return run.session(b) && run.session(b)->waitingReason == WaitingReason::Interrupted; }, 30000),
-                     qPrintable("after a crash: " + describe(run, b)));
-            qInfo() << "after the crash:" << describe(run, b);
-            run.controller.continueAgent(b, {});
-            QVERIFY2(run.waitFor([&] { return run.window->terminalHost()->hasTerminal(b) && run.session(b)->terminal == TerminalStatus::Live; }),
-                     qPrintable("Continue after a crash: " + describe(run, b)));
+            for (const QString &id : {a, b})
+                QVERIFY2(run.waitFor([&] { return run.window->terminalHost()->hasTerminal(id) && run.session(id) && run.session(id)->terminal == TerminalStatus::Live; }, 40000),
+                         qPrintable("the agent did not come back after a crash: " + describe(run, id) + " Core: " + raw(run, id)));
+            qInfo() << "after the crash:" << describe(run, a) << "|" << describe(run, b);
 
             // ---- Core killed: the agent goes on, and finds the restarted Core
             const int pid = run.window->terminalHost()->processId(b);

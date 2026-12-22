@@ -168,6 +168,14 @@ private slots:
         QVERIFY(!Session::fromJson(obj((base + R"(,"waiting_reason":"future_reason"})").constData()))->waitingReason); // plain "waiting"
     }
 
+    void aHostWhoseRunnerIsTooOldNeedsAnUpdateAndAnUnknownStatusIsDisconnected()
+    {
+        const auto old = Host::fromJson(obj(R"({"name":"box","ssh_target":"u@box","status":"needs_update","daemon_version":"0.1.0"})"));
+        QCOMPARE(old->status, HostStatus::NeedsUpdate);
+        QCOMPARE(old->toJson().value("status").toString(), QString("needs_update"));
+        QCOMPARE(Host::fromJson(obj(R"({"name":"box","ssh_target":"u@box","status":"from_the_future"})"))->status, HostStatus::Disconnected);
+    }
+
     void terminalWantedIsAnEventWithASessionId()
     {
         const auto e = Event::fromJson(obj(R"({"type":"terminal_wanted","data":{"session_id":"s9"}})"));

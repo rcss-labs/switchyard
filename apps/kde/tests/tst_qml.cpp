@@ -1456,6 +1456,22 @@ private slots:
         s.shot("75-banner-answer-in-terminal");
     }
 
+    void aHostWhoseRunnerIsTooOldSaysToUpdateSwitchyardThere()
+    {
+        Harness s(true, true, true);
+        QVERIFY(s.waitConnected());
+        s.daemon.hosts["debian-box"].status = HostStatus::NeedsUpdate;
+        s.controller.refreshAll();
+        s.openSettings("hosts");
+        QVERIFY(QTest::qWaitFor([&] {
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->property("text").toString() == "Update Switchyard on this computer") return item->isVisible();
+            return false;
+        }, 5000));
+        s.shot("76-host-needs-update");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void anOlderCoreNeverShowsContinueOrTheNewWaitingTexts()
     {
         Harness s;
