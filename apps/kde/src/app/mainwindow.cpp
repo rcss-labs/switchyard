@@ -210,11 +210,16 @@ void MainWindow::rebuildTrayMenu()
             const auto folder = sy::approvalFolderMap(approval);
             auto *allowFolder = sub->addAction(QStringLiteral("Allow %1 for this session").arg(folder.value("buttonName").toString().replace('&', QStringLiteral("&&"))),
                                                this, [this, id] { m_controller->decideApproval(id, QStringLiteral("session"), {}, {}, true); });
-            allowFolder->setToolTip(folder.value("opens").toString());
-            sub->addAction(QStringLiteral("Only this file"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("once"), {}); });
+            allowFolder->setToolTip(folder.value("text").toString());
+            // The tool that asked cannot be allowed one file: the whole folder or deny.
+            if (folder.value("allowsOnce").toBool())
+                sub->addAction(QStringLiteral("Only this file"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("once"), {}); });
             sub->addAction(QStringLiteral("Deny"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("deny"), {}); });
-            auto *opens = sub->addAction(folder.value("opens").toString().replace('&', QStringLiteral("&&")));
-            opens->setEnabled(false);
+            for (const auto &line : folder.value("lines").toStringList()) {
+                auto *info = sub->addAction(line.left(120).replace('&', QStringLiteral("&&")));
+                info->setToolTip(line);
+                info->setEnabled(false);
+            }
         } else {
             sub->addAction(QStringLiteral("Allow once"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("once"), {}); });
             sub->addAction(QStringLiteral("Deny"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("deny"), {}); });
@@ -240,6 +245,13 @@ bool MainWindow::canAnswerFromNotification(const QString &approvalId) const
     return !approvalId.isEmpty() && m_controller->approvalWarning(approvalId).isEmpty();
 }
 
+bool MainWindow::canAllowOnceFromNotification(const QString &approvalId) const
+{
+    if (!canAnswerFromNotification(approvalId)) return false;
+    const auto folder = m_controller->approvalFolder(approvalId);
+    return folder.isEmpty() || folder.value("allowsOnce").toBool();
+}
+
 void MainWindow::showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &approvalId)
 {
     ++m_shownNotifications;
@@ -252,6 +264,7 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
     // A notification has no room for a folder's path: its buttons keep their meaning (this file only, or deny), and
     // allowing the whole folder is done in the app, where its path is shown.
     const auto folder = approvalId.isEmpty() ? QVariantMap() : m_controller->approvalFolder(approvalId);
+    const bool allowOnceHere = canAllowOnceFromNotification(approvalId);
     n->setText(approvalId.isEmpty() ? body
                : !answerHere ? body + QStringLiteral("\nOpen Switchyard to read what approving opens.")
                : !folder.isEmpty() ? body + QStringLiteral("\nOpen Switchyard to allow the whole folder for this session.")
@@ -270,8 +283,10 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
         connect(open, &KNotificationAction::activated, this, [this] { showMainWindow(); });
     }
     if (approval && answerHere) {
-        auto *allow = n->addAction(QStringLiteral("Allow once"));
-        connect(allow, &KNotificationAction::activated, this, [this, approvalId] { m_controller->decideApproval(approvalId, QStringLiteral("once"), {}); });
+        if (allowOnceHere) {
+            auto *allow = n->addAction(QStringLiteral("Allow once"));
+            connect(allow, &KNotificationAction::activated, this, [this, approvalId] { m_controller->decideApproval(approvalId, QStringLiteral("once"), {}); });
+        }
         auto *deny = n->addAction(QStringLiteral("Deny"));
         connect(deny, &KNotificationAction::activated, this, [this, approvalId] { m_controller->decideApproval(approvalId, QStringLiteral("deny"), {}); });
     }

@@ -165,6 +165,7 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.planFirst = flag(o, "plan_first", false);
     s.planApproved = flag(o, "plan_approved", false);
     s.extraFolders = stringList(o, "extra_folders");
+    s.otherAgents = stringList(o, "other_agents");
     return s;
 }
 QJsonObject Session::toJson() const
@@ -191,6 +192,7 @@ QJsonObject Session::toJson() const
     if (planFirst) o.insert("plan_first", true);
     if (planApproved) o.insert("plan_approved", true);
     if (!extraFolders.isEmpty()) o.insert("extra_folders", QJsonArray::fromStringList(extraFolders));
+    if (!otherAgents.isEmpty()) o.insert("other_agents", QJsonArray::fromStringList(otherAgents));
     return o;
 }
 
@@ -244,7 +246,12 @@ std::optional<Approval> Approval::fromJson(const QJsonObject &o)
     a.note = str(o, "note");
     a.warning = str(o, "warning");
     const auto folder = o.value("folder").toObject(); // absent, null or without a path: there is no folder to open
-    if (!str(folder, "path").isEmpty()) a.folder = ApprovalFolder{str(folder, "path"), str(folder, "name"), flag(folder, "is_repo", false), flag(folder, "dirty", false)};
+    if (!str(folder, "path").isEmpty()) {
+        const QString shown = str(folder, "shown_path"); // an older Core has none: the path is shown
+        a.folder = ApprovalFolder{str(folder, "path"), str(folder, "name"), flag(folder, "is_repo", false), flag(folder, "dirty", false),
+                                  shown.isEmpty() ? str(folder, "path") : shown, str(folder, "access"), str(folder, "about"),
+                                  stringList(folder, "other_agents"), flag(folder, "only_whole_folder", false)};
+    }
     a.decidedAt = parseTime(o.value("decided_at"));
     return a;
 }
@@ -262,7 +269,15 @@ QJsonObject Approval::toJson() const
     putIf(o, "note", note);
     putTime(o, "decided_at", decidedAt);
     putIf(o, "warning", warning);
-    if (folder) o.insert("folder", QJsonObject{{"path", folder->path}, {"name", folder->name}, {"is_repo", folder->isRepo}, {"dirty", folder->dirty}});
+    if (folder) {
+        QJsonObject f{{"path", folder->path}, {"shown_path", folder->shownPath.isEmpty() ? folder->path : folder->shownPath}, {"name", folder->name},
+                      {"is_repo", folder->isRepo}, {"dirty", folder->dirty}};
+        putIf(f, "access", folder->access);
+        putIf(f, "about", folder->about);
+        if (!folder->otherAgents.isEmpty()) f.insert("other_agents", QJsonArray::fromStringList(folder->otherAgents));
+        if (folder->onlyWholeFolder) f.insert("only_whole_folder", true);
+        o.insert("folder", f);
+    }
     return o;
 }
 

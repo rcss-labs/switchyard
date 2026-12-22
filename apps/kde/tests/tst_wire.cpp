@@ -173,6 +173,34 @@ private slots:
         QVERIFY(!Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"aws_read","detail":"d","folder":{"name":"x"}})"))->folder); // no path: nothing to open
     }
 
+    void anApprovalFolderReadsWhatTheOwnerMustSee()
+    {
+        const auto a = Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"files_outside_workspace","detail":"d",
+            "folder":{"path":"/r/real","shown_path":"/r/shown","name":"n","access":"Full access.","about":"Your home folder.","is_repo":false,
+            "dirty":false,"other_agents":["A","B"],"only_whole_folder":true}})"));
+        QCOMPARE(a->folder->shownPath, QString("/r/shown"));
+        QCOMPARE(a->folder->access, QString("Full access."));
+        QCOMPARE(a->folder->about, QString("Your home folder."));
+        QCOMPARE(a->folder->otherAgents, QStringList({"A", "B"}));
+        QVERIFY(a->folder->onlyWholeFolder);
+        // An older Core says none of it, and the path is shown.
+        const auto old = Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"files_outside_workspace","detail":"d","folder":{"path":"/r/ci","name":"ci"}})"));
+        QCOMPARE(old->folder->shownPath, QString("/r/ci"));
+        QVERIFY(old->folder->access.isEmpty() && old->folder->about.isEmpty() && old->folder->otherAgents.isEmpty() && !old->folder->onlyWholeFolder);
+        // Wrong types are ignored, not an error.
+        const auto odd = Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"files_outside_workspace","detail":"d",
+            "folder":{"path":"/r/ci","name":"ci","access":7,"about":[],"other_agents":"x","only_whole_folder":"yes"}})"));
+        QVERIFY(odd->folder->access.isEmpty() && odd->folder->about.isEmpty() && odd->folder->otherAgents.isEmpty() && !odd->folder->onlyWholeFolder);
+    }
+
+    void aSessionReadsTheOtherAgentsThatHaveItsFolder()
+    {
+        const auto base = QByteArray(R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","tmux_target":"t",
+            "policy":"balanced","overrides":{},"state":"running","usage":{})");
+        QVERIFY(Session::fromJson(obj((base + "}").constData()))->otherAgents.isEmpty());
+        QCOMPARE(Session::fromJson(obj((base + R"(,"other_agents":["A","B"]})").constData()))->otherAgents, QStringList({"A", "B"}));
+    }
+
     void extraFoldersAreSentOnlyWhenThereAreSome()
     {
         CreateSessionRequest r;

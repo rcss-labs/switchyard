@@ -777,6 +777,77 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void whenOnlyTheWholeFolderCanBeAllowedNothingOffersOneFile()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.addApproval(FakeDaemon::folderApproval("whole", "apw", "s3"));
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "allowFolderButton"); }, 3000));
+        QVERIFY(!shown(s, "onlyThisFileButton"));
+        QVERIFY(s.itemNamed("approvalFolderNote")->property("text").toString().contains("full access to this folder"));
+        s.shot("70-approval-banner-whole-folder-only");
+        s.controller.openAgent("s3", "approvals");
+        s.settle(500);
+        QVERIFY(!shown(s, "cardOnlyThisFile"));
+        QVERIFY(shown(s, "cardAllowFolder"));
+        s.shot("71-approval-card-whole-folder-only");
+        // The tray menu: the folder and Deny. A notification has no "Allow once" for it, but may still deny.
+        QMenu *menu = nullptr;
+        for (auto *action : s.window->trayMenu()->actions())
+            if (action->menu() && action->text().contains("Jenkins agent image")) menu = action->menu();
+        QVERIFY(menu);
+        QCOMPARE(menu->actions().at(0)->text(), QString("Allow ci-tools for this session"));
+        QCOMPARE(menu->actions().at(1)->text(), QString("Deny"));
+        for (auto *action : menu->actions()) QVERIFY2(action->text() != "Only this file" && action->text() != "Allow once", qPrintable(action->text()));
+        QVERIFY(s.window->canAnswerFromNotification("apw"));
+        QVERIFY(!s.window->canAllowOnceFromNotification("apw"));
+        QVERIFY(s.window->canAllowOnceFromNotification("ap1"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aSpecialFolderSaysWhatItIsAndOtherAgentsAreOneLine()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.addApproval(FakeDaemon::folderApproval("home", "aph", "s3"));
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "allowFolderButton"); }, 3000));
+        const QString note = s.itemNamed("approvalFolderNote")->property("text").toString();
+        QVERIFY(note.contains("This is your home folder"));
+        QVERIFY(note.contains("full access to this folder"));
+        s.shot("72-approval-banner-home");
+        s.controller.openAgent("s3", "approvals");
+        s.settle(500);
+        s.shot("73-approval-card-home");
+        // Another request, for a folder that other agents have open: one line.
+        s.daemon.addApproval(FakeDaemon::folderApproval("agents", "apa", "s1"));
+        s.controller.openAgent("s1", "approvals");
+        s.settle(600);
+        s.shot("75-approval-card-other-agents");
+        s.controller.openAgent("s1", "terminal");
+        s.settle(400);
+        s.shot("76-approval-banner-other-agents");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anAgentWithOtherAgentsInItsFolderShowsOnePlainLine()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        auto session = s.daemon.sessions.value("s3");
+        session.otherAgents = {"Rotate certificates"};
+        s.daemon.pushSession(session);
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "otherAgentsNote"); }, 3000));
+        QCOMPARE(s.itemNamed("otherAgentsNote")->property("text").toString(), QString("Another agent works in this folder too: Rotate certificates"));
+        s.shot("74-agent-other-agents-in-folder");
+        s.controller.openAgent("s1", "terminal");
+        s.settle(400);
+        QVERIFY(!shown(s, "otherAgentsNote"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void longNamesStayInsideTheSheet()
     {
         Harness s;

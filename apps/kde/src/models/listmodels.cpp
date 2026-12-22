@@ -170,14 +170,35 @@ QVariantList alsoList(const Approval &a)
     return out;
 }
 
+QString otherAgentsLine(const QStringList &names, bool onSession)
+{
+    QStringList clean;
+    for (const auto &n : names) {
+        const QString one = n.simplified();
+        if (!one.isEmpty()) clean << one;
+    }
+    if (clean.isEmpty()) return {};
+    QString list = clean.mid(0, 3).join(QStringLiteral(", "));
+    if (clean.size() > 3) list += QStringLiteral(" and %1 more").arg(clean.size() - 3);
+    const bool one = clean.size() == 1;
+    const QString lead = onSession ? (one ? QStringLiteral("Another agent works in this folder too") : QStringLiteral("Other agents work in this folder too"))
+                                   : (one ? QStringLiteral("Another agent has it open") : QStringLiteral("Other agents have it open"));
+    return lead + QStringLiteral(": ") + list;
+}
+
 QVariantMap approvalFolderMap(const Approval &a)
 {
     if (!a.folder) return {};
     const auto &f = *a.folder;
-    // The name is shown on a button, so a long one is cut there; the full path is always in `opens`.
+    // The name is shown on a button, so a long one is cut there; the full path is always in `lines`.
     const QString shortName = f.name.size() > 14 ? f.name.left(13) + QChar(0x2026) : f.name;
-    return {{"path", f.path}, {"name", f.name}, {"buttonName", shortName}, {"isRepo", f.isRepo}, {"dirty", f.dirty},
-            {"opens", QStringLiteral("Opens ") + f.path + QStringLiteral(" for the rest of this session.") + (f.dirty ? QStringLiteral(" It has uncommitted changes.") : QString())}};
+    QStringList lines{(f.shownPath.isEmpty() ? f.path : f.shownPath).simplified()};
+    for (const auto &text : {f.access, f.about})
+        if (!text.simplified().isEmpty()) lines << text.simplified();
+    if (f.dirty) lines << QStringLiteral("It has uncommitted changes");
+    if (const auto others = otherAgentsLine(f.otherAgents, false); !others.isEmpty()) lines << others;
+    return {{"shownPath", lines.first()}, {"name", f.name}, {"buttonName", shortName}, {"isRepo", f.isRepo}, {"dirty", f.dirty},
+            {"onlyWholeFolder", f.onlyWholeFolder}, {"allowsOnce", !f.onlyWholeFolder}, {"lines", lines}, {"text", lines.join(QLatin1Char('\n'))}};
 }
 
 namespace ApprovalRole {

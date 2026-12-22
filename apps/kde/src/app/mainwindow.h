@@ -27,6 +27,8 @@ public:
     /// Number of notifications shown so far (for tests).
     /// False for an approval with a warning: the buttons of a notification would approve what the text cannot explain.
     bool canAnswerFromNotification(const QString &approvalId) const;
+    /// False when only the whole folder can be allowed: a notification then has no "Allow once".
+    bool canAllowOnceFromNotification(const QString &approvalId) const;
     /// The tray menu, for the tests.
     QMenu *trayMenu() const { return m_trayMenu; }
     int shownNotifications() const { return m_shownNotifications; }
