@@ -307,7 +307,7 @@ import SwitchyardKit
             for _ in 0..<400 where terminals.contains(where: { !$0.exited }) { try await Task.sleep(for: .milliseconds(50)) }
             let missing = terminals.indices.filter { !FileManager.default.fileExists(atPath: "\(dir)/ran-\(round)-\($0)") }
             #expect(missing.isEmpty, "round \(round)")
-            #expect(terminals.allSatisfy { $0.exitCode == 0 })
+            #expect(terminals.allSatisfy { $0.exitCode == 0 }, "\(terminals.map { $0.exitCode ?? -1 })")
             for terminal in terminals { await terminal.end() }
         }
     }

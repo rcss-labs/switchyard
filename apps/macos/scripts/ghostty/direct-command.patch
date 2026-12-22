@@ -1,8 +1,28 @@
 diff --git a/src/termio/Exec.zig b/src/termio/Exec.zig
-index df57e0f..dd17630 100644
+index df57e0f..74a468c 100644
 --- a/src/termio/Exec.zig
 +++ b/src/termio/Exec.zig
-@@ -1849,7 +1849,10 @@ fn execCommand(
+@@ -299,7 +299,18 @@ fn processExit(
+     _: *xev.Completion,
+     r: xev.Process.WaitError!u32,
+ ) xev.CallbackAction {
+-    const exit_code = r catch unreachable;
++    // Switchyard: a program can end before it is watched. The library then
++    // reports an error, and its status is still to be collected.
++    const exit_code = r catch ended: {
++        if (comptime builtin.target.os.tag == .windows) break :ended 1;
++        const process = td_.?.backend.exec.process orelse break :ended 1;
++        var status: c_int = 0;
++        while (true) {
++            const pid = posix.system.waitpid(process.pid, &status, 0);
++            if (posix.errno(pid) == .INTR) continue;
++            break :ended if (pid == process.pid) posix.W.EXITSTATUS(@bitCast(status)) else 1;
++        }
++    };
+     processExitCommon(td_.?, exit_code);
+     return .disarm;
+ }
+@@ -1849,7 +1860,10 @@ fn execCommand(
      // If we're on macOS, we have to use `login(1)` to get all of
      // the proper environment variables set, a login shell, and proper
      // hushlogin behavior.
@@ -14,7 +34,7 @@ index df57e0f..dd17630 100644
          const passwd = passwdpkg.get(alloc) catch |err| {
              log.warn("failed to read passwd, not using a login shell err={}", .{err});
              break :darwin;
-@@ -2019,7 +2022,8 @@ fn execCommand(
+@@ -2019,7 +2033,8 @@ fn execCommand(
                  try args.append(alloc, "-c");
              }
  
