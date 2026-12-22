@@ -109,6 +109,11 @@ impl Client {
         self.writer.write_all(line.as_bytes()).await.unwrap();
         self.writer.write_all(b"\n").await.unwrap();
     }
+    /// Writes bytes and a newline, ignoring a peer that closes while we are still writing.
+    pub async fn send_raw_lossy(&mut self, line: &str) {
+        let _ = self.writer.write_all(line.as_bytes()).await;
+        let _ = self.writer.write_all(b"\n").await;
+    }
     pub async fn send(&mut self, id: u64, method: &str, params: Value) {
         let line =
             json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();

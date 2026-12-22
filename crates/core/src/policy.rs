@@ -48,6 +48,14 @@ pub fn exact_grant(capability: Capability, detail: &str) -> p::Grant {
     }
 }
 
+/// What the policy needs to know about the computer, resolved by the caller.
+pub struct Surroundings {
+    /// The push URL Core recorded when it created the workspace.
+    pub origin_url: Option<String>,
+    /// Real targets of links in `~/.claude` and `~/.codex` (`protected_link_targets`).
+    pub protected_links: Vec<std::path::PathBuf>,
+}
+
 pub fn evaluate(
     check: &HookCheck,
     workspace: &Path,
@@ -55,10 +63,11 @@ pub fn evaluate(
     profile: PolicyProfile,
     overrides: &BTreeMap<Capability, RuleMode>,
     grants: &[p::Grant],
-    origin_url: Option<String>,
+    around: Surroundings,
 ) -> Evaluation {
     let mut ctx = p::Context::new(workspace.to_path_buf(), branch, profile);
-    ctx.origin_url = origin_url;
+    ctx.origin_url = around.origin_url;
+    ctx.protected_links = around.protected_links;
     let verdict = p::evaluate(check, &ctx, overrides, grants);
     // The verdict's reason names the item that decided it; its detail is what a grant must match.
     let items = p::classify(check, &ctx);

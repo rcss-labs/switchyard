@@ -1048,6 +1048,96 @@ async fn connector_tokens_are_stored_but_never_returned() {
 }
 
 #[tokio::test]
+async fn the_owners_tool_files_are_listed_read_and_saved_with_admin_only() {
+    let mut rig = rig().await;
+    let home = rig.root.join("home");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(home.join(".claude/CLAUDE.md"), "be kind\n").unwrap();
+
+    let listed = rig.ok(80, "tool_files.list", Value::Null).await;
+    let ids: Vec<_> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "claude/CLAUDE.md",
+            "claude/settings.json",
+            "codex/AGENTS.md",
+            "codex/config.toml"
+        ]
+    );
+    let read = rig
+        .ok(81, "tool_files.read", json!({"id": "claude/CLAUDE.md"}))
+        .await;
+    assert_eq!(read["content"], "be kind\n");
+    let revision = read["revision"].clone();
+    assert_eq!(
+        rig.err(
+            82,
+            "tool_files.read",
+            json!({"id": "claude/../../etc/passwd"})
+        )
+        .await,
+        error_code::NOT_FOUND
+    );
+
+    let save = |content: &str, revision: &Value, token: Option<&str>| {
+        let mut p = json!({"id": "claude/CLAUDE.md", "content": content, "revision": revision});
+        if let Some(t) = token {
+            p["admin_token"] = json!(t);
+        }
+        p
+    };
+    assert_eq!(
+        rig.err(83, "tool_files.save", save("x", &revision, None))
+            .await,
+        error_code::ADMIN_REQUIRED
+    );
+    let token = rig.unlock().await;
+    let saved = rig
+        .ok(
+            84,
+            "tool_files.save",
+            save("be kinder\n", &revision, Some(&token)),
+        )
+        .await;
+    assert_eq!(saved["content"], "be kinder\n");
+    assert_eq!(
+        std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap(),
+        "be kinder\n"
+    );
+    // the old revision is now stale
+    assert_eq!(
+        rig.err(
+            85,
+            "tool_files.save",
+            save("again", &revision, Some(&token))
+        )
+        .await,
+        error_code::CONFLICT
+    );
+    // the previous text is in Core's data directory, not in the home
+    let backups: Vec<_> = std::fs::read_dir(rig.cfg.data_dir.join("tool-files-backup"))
+        .unwrap()
+        .collect();
+    assert_eq!(backups.len(), 1);
+    // bad JSON is refused with the code of invalid params and changes nothing
+    let bad = rig
+        .err(
+            86,
+            "tool_files.save",
+            json!({"id": "claude/settings.json", "content": "{ nope", "revision": null, "admin_token": token}),
+        )
+        .await;
+    assert_eq!(bad, error_code::INVALID_PARAMS);
+    assert!(!home.join(".claude/settings.json").exists());
+}
+
+#[tokio::test]
 async fn scratch_sessions_can_be_discarded_and_graduated() {
     let mut rig = rig().await;
     let a = rig.scratch(json!({})).await;
@@ -1609,6 +1699,12 @@ async fn each_agent_gets_its_own_socket_that_serves_only_its_own_hooks_and_crede
         ("sessions.list", Value::Null),
         ("events.subscribe", Value::Null),
         ("credentials.save", json!({})),
+        ("tool_files.list", Value::Null),
+        ("tool_files.read", json!({"id": "claude/settings.json"})),
+        (
+            "tool_files.save",
+            json!({"id": "claude/settings.json", "content": "{}", "revision": null}),
+        ),
     ] {
         let r = agent.call(2, method, params).await;
         assert_eq!(
@@ -3737,6 +3833,79 @@ async fn folders_the_owners_claude_settings_open_are_protected_and_a_broken_file
     let denied = claude_deny_write(&s, &rig.cfg);
     assert!(denied.contains(&format!("{home}/later")), "{denied:?}");
     assert!(!denied.contains(&format!("{home}/notes")), "{denied:?}");
+}
+
+#[tokio::test]
+async fn a_dotfiles_link_target_is_protected_at_launch_and_at_every_hook_check() {
+    let mut rig = rig().await;
+    let home = rig.cfg.home.clone();
+    let repo = rig.root.join("dotfiles");
+    std::fs::create_dir_all(repo.join("claude")).unwrap();
+    std::fs::write(repo.join("claude/settings.json"), "{}").unwrap();
+    std::fs::write(repo.join("README.md"), "x").unwrap();
+    std::os::unix::fs::symlink(repo.join("claude"), home.join(".claude")).unwrap();
+    // a link that leads nowhere changes nothing and does not stop the launch
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::os::unix::fs::symlink(repo.join("gone.toml"), home.join(".codex/config.toml")).unwrap();
+    let real = std::fs::canonicalize(repo.join("claude")).unwrap();
+    let real_repo = std::fs::canonicalize(&repo).unwrap();
+
+    let s = rig.scratch(json!({})).await;
+    let denied = claude_deny_write(&s, &rig.cfg);
+    assert!(denied.contains(&real.display().to_string()), "{denied:?}");
+    assert!(
+        !denied.contains(&real_repo.display().to_string()),
+        "{denied:?}"
+    );
+
+    let id = s["id"].as_str().unwrap();
+    let verdict = rig
+        .hook(
+            id,
+            "Write",
+            json!({"file_path": real.join("settings.json"), "content": "{}"}),
+        )
+        .await;
+    assert_eq!(verdict["mode"], "block", "{verdict}");
+}
+
+#[tokio::test]
+async fn a_one_mebibyte_file_with_many_escapes_saves_over_the_owners_socket_but_not_an_agents() {
+    let mut rig = rig().await;
+    // every character is escaped in JSON: the request line is about 3 MiB
+    let text = "\"\\\n".repeat(1024 * 1024 / 3) + "a";
+    assert_eq!(text.len(), 1024 * 1024);
+    let token = rig.unlock().await;
+    let saved = rig
+        .client
+        .call(
+            90,
+            "tool_files.save",
+            json!({"id": "claude/CLAUDE.md", "content": text, "revision": null, "admin_token": token}),
+        )
+        .await;
+    assert!(
+        saved.get("error").is_none(),
+        "{}",
+        &saved.to_string()[..200]
+    );
+    assert_eq!(
+        saved["result"]["content"].as_str().unwrap().len(),
+        text.len()
+    );
+    let read = rig
+        .ok(91, "tool_files.read", json!({"id": "claude/CLAUDE.md"}))
+        .await;
+    assert_eq!(read["content"].as_str().unwrap(), text);
+
+    // an agent's own socket keeps the 1 MiB limit
+    let s = rig.scratch(json!({})).await;
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    let mut agent = Client::connect(Path::new(&socket_of(&s))).await;
+    agent.send_raw_lossy(&"x".repeat(1024 * 1024 + 4096)).await;
+    let refused = agent.recv().await.unwrap();
+    assert_eq!(refused["error"]["code"], error_code::PARSE, "{refused}");
+    assert!(agent.recv().await.is_none(), "connection must close");
 }
 
 /// Stops Core and starts it again with another configuration.

@@ -275,3 +275,81 @@ pub fn harmless_device(raw: &str) -> bool {
             | "/dev/random"
     )
 }
+
+/// Folders inside `~/.claude` and `~/.codex` that the guardrail rules name (hooks, skills, agents,
+/// commands, plugins; Codex's whole directory) and whose entries are scanned for links.
+const CLAUDE_GUARDED_FOLDERS: &[&str] = &["hooks", "skills", "agents", "commands", "plugins"];
+const CODEX_GUARDED_FOLDERS: &[&str] = &["skills", "prompts", "rules", "hooks"];
+const MAX_SCANNED_ENTRIES: usize = 2000;
+
+/// The real locations behind owner-made links in `~/.claude` and `~/.codex`: the directories
+/// themselves if they are links, their guarded sub-folders, and one level of entries inside those
+/// that are links. A sandbox and the file tools see real paths, so these are guarded like the
+/// lexical names. Links that lead nowhere are ignored. Only the targets are returned, never the
+/// repository around them. Touches the disk; the caller resolves and passes the result in.
+pub fn protected_link_targets(home: &Path) -> Vec<PathBuf> {
+    let mut found = std::collections::BTreeSet::new();
+    let Ok(real_home) = fs::canonicalize(home) else {
+        return Vec::new();
+    };
+    for (tool, folders) in [
+        (".claude", CLAUDE_GUARDED_FOLDERS),
+        (".codex", CODEX_GUARDED_FOLDERS),
+    ] {
+        let Ok(real) = fs::canonicalize(home.join(tool)) else {
+            continue;
+        };
+        if !real.is_dir() {
+            continue;
+        }
+        if real != real_home.join(tool) {
+            found.insert(real.clone());
+        }
+        add_linked_entries(&real, &mut found);
+        for folder in folders {
+            let inside = real.join(folder);
+            let Ok(real_folder) = fs::canonicalize(&inside) else {
+                continue;
+            };
+            if !real_folder.is_dir() {
+                continue;
+            }
+            if real_folder != inside {
+                found.insert(real_folder.clone());
+            }
+            add_linked_entries(&real_folder, &mut found);
+        }
+    }
+    found.into_iter().collect()
+}
+
+fn add_linked_entries(dir: &Path, found: &mut std::collections::BTreeSet<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok).take(MAX_SCANNED_ENTRIES) {
+        if entry.file_type().is_ok_and(|t| t.is_symlink()) {
+            if let Ok(target) = fs::canonicalize(entry.path()) {
+                found.insert(target);
+            }
+        }
+    }
+}
+
+/// Like [`guardrail_location`], and also the real targets of links the caller resolved with
+/// [`protected_link_targets`]. A target that holds the workspace is left out (the agent could not
+/// work at all); everything else under a target is guarded.
+pub fn guardrail_location_with_links(
+    path: &Path,
+    links: &[PathBuf],
+    workspace: &Path,
+) -> Option<&'static str> {
+    if let Some(why) = guardrail_location(path) {
+        return Some(why);
+    }
+    links
+        .iter()
+        .filter(|link| !workspace.starts_with(link))
+        .any(|link| path.starts_with(link))
+        .then_some("Claude Code or Codex configuration (reached through a link)")
+}

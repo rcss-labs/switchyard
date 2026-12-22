@@ -178,6 +178,9 @@ async fn core_refuses_other_methods_even_if_the_runner_did_not() {
         "hosts.add",
         "approvals.decide",
         "system.ping",
+        "tool_files.list",
+        "tool_files.read",
+        "tool_files.save",
     ] {
         let err = handler.handle(method, json!({})).await.unwrap_err();
         assert_eq!(err.code, error_code::POLICY_DENIED, "{method}");

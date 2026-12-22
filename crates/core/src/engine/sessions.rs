@@ -467,6 +467,25 @@ impl Engine {
             known_gaps.extend(problems);
             sandbox_paths.with_extra_dirs(dirs)
         };
+        // Links the owner made inside ~/.claude and ~/.codex (a dotfiles repository): the sandbox
+        // sees the real path, so the targets are protected too. Resolved at every launch and
+        // resume. No Runner operation resolves paths, so a remote host cannot be covered.
+        let sandbox_paths = if session.host == LOCAL_HOST {
+            let home = self.cfg.home.clone();
+            let links = tokio::task::spawn_blocking(move || {
+                switchyard_policies::protected_link_targets(&home)
+            })
+            .await
+            .unwrap_or_default();
+            sandbox_paths.with_protected_links(links)
+        } else {
+            known_gaps.push(
+                "Links inside ~/.claude or ~/.codex on this host are not followed, so a file they \
+                 point to is not protected from the agent."
+                    .into(),
+            );
+            sandbox_paths
+        };
         let _ = self.update_session(&session.id, |s| {
             let changed = s.known_gaps != known_gaps
                 || s.outside_policy != outside_policy

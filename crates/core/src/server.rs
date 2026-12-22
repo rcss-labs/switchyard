@@ -21,6 +21,10 @@ use tokio::task::JoinSet;
 
 const OUTBOUND_QUEUE: usize = 1024;
 const MAX_IN_FLIGHT_PER_CONNECTION: usize = 32;
+/// One line on the owner's own socket. A 1 MiB file saved with `tool_files.save` can become
+/// about 6 MiB of JSON once every character is escaped. Agent sockets and Runner links keep
+/// `MAX_LINE_BYTES` (1 MiB).
+pub const OWNER_MAX_LINE_BYTES: usize = 8 << 20;
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -38,7 +42,7 @@ impl ServerConfig {
         Self {
             socket_path,
             expected_uid: current_uid(),
-            max_line_bytes: MAX_LINE_BYTES,
+            max_line_bytes: OWNER_MAX_LINE_BYTES,
             max_connections: 256,
             admin_ttl: Duration::from_secs(300),
             version: env!("CARGO_PKG_VERSION").into(),

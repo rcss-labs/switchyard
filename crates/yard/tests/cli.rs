@@ -462,6 +462,16 @@ fn list_prints_a_table_and_json() {
 }
 
 #[test]
+fn a_response_of_several_mebibytes_is_read() {
+    // Core's owner socket answers lines up to 8 MiB (a 1 MiB file with escapes); yard reads more.
+    let mut session = session_json();
+    session["name"] = json!("n".repeat(7 << 20));
+    let core = fake_core(move |_| Reply::Result(json!([session.clone()])));
+    let out = yard(&core.socket, &["list", "--json"], "", &[]);
+    assert_eq!(stdout_json(&out)[0]["id"], "sy-1");
+}
+
+#[test]
 fn new_builds_the_create_request() {
     let core = fake_core(|_| Reply::Result(session_json()));
     let out = yard(
