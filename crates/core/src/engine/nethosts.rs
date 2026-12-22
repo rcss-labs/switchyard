@@ -268,7 +268,7 @@ impl Engine {
             engine.restart_run(&id, prompt).await;
         });
         Some(format!(
-            "{} was approved for one call and is closed now. The agent is started again with your              message.",
+            "{} was approved for one call and is closed now. The agent is started again with your message.",
             spent.join(", ")
         ))
     }
