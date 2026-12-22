@@ -192,9 +192,8 @@ public final class AppStore {
     public let terminalClientId: String
     /// Creates the terminal of an agent, shown or not, and starts `yard run` in it. Set by the app.
     public var startTerminal: (@MainActor (String) -> Void)?
-    /// Agents whose terminal is waiting for a free place to start, and those that wait for a click.
+    /// Agents whose terminal is waiting for a free place to start.
     public private(set) var queuedTerminals: Set<String> = []
-    public private(set) var asleepTerminals: Set<String> = []
     @ObservationIgnored private var starter = TerminalStartPlanner()
     @ObservationIgnored private var starterTimer: Task<Void, Never>?
 
@@ -228,13 +227,14 @@ public final class AppStore {
         let go = starter.next(now: Date(), session: { [self] id in session(id).map { var s = $0; s.lastEventAt = lastActivity(of: id); return s } }, onScreen: onScreenAgent)
         for id in go { startTerminal?(id) }
         if starter.queued != queuedTerminals { queuedTerminals = starter.queued }
-        if starter.sleeping != asleepTerminals { asleepTerminals = starter.sleeping }
     }
 
-    /// "Start" of an agent that was left asleep.
+    /// "Start" of an agent that was left asleep. Core offers nothing for it; `yard run` asks for its launch.
     public func wakeTerminal(_ id: String) {
-        guard !isRestarting else { return }
-        if starter.wake(id) { startTerminal?(id); pumpTerminalStarts() }
+        guard directTerminal, !isRestarting else { return }
+        starter.wake(id)
+        startTerminal?(id)
+        pumpTerminalStarts()
     }
 
     /// The terminal of this agent is gone (it ended, or the agent was removed): Core may offer it again.

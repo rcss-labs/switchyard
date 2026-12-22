@@ -43,7 +43,7 @@ public final class FakeCoreState: @unchecked Sendable {
             Session(id: "d2", name: "Open in another window", agent: .codex, workspaceKind: .scratch, path: "~/switchyard/scratch/d2", state: .running, createdAt: now.addingTimeInterval(-3600), terminal: .elsewhere, lastEventAt: now),
             Session(id: "d3", name: "Stopped in the middle", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/d3", state: .waitingOnMe, waitingReason: .interrupted, createdAt: now.addingTimeInterval(-7200),
                     interruption: Interruption(cause: .appQuit, wasWorking: true, at: now.addingTimeInterval(-600)), lastEventAt: now.addingTimeInterval(-600)),
-            Session(id: "d4", name: "Left alone for days", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/d4", state: .running, createdAt: now.addingTimeInterval(-9 * 86_400), terminal: .wanted, lastEventAt: now.addingTimeInterval(-5 * 86_400)),
+            Session(id: "d4", name: "Left alone for days", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/d4", state: .running, createdAt: now.addingTimeInterval(-9 * 86_400), terminal: .none, lastEventAt: now.addingTimeInterval(-5 * 86_400)),
         ]
         lock.withLock { directTerminalEnabled = true; sessions.append(contentsOf: extra) }
         extra.forEach { emit?(.sessionChanged($0)) }

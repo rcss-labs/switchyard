@@ -105,6 +105,8 @@ struct CoreState {
     claims: Mutex<VecDeque<Result<Value, (i64, String)>>>,
     conns: Mutex<Vec<(usize, UnixStream)>>,
     next_conn: AtomicUsize,
+    /// Core answers a request with this method only after so long.
+    slow: Mutex<Option<(&'static str, Duration)>>,
 }
 
 struct FakeCore {
@@ -155,6 +157,10 @@ impl FakeCore {
         self.state.claims.lock().unwrap().push_back(Ok(launch));
     }
 
+    fn answers_late(&self, method: &'static str, secs: u64) {
+        *self.state.slow.lock().unwrap() = Some((method, Duration::from_secs(secs)));
+    }
+
     /// Sends a notification on the newest connection.
     fn push(&self, method: &str) {
         let conns = self.state.conns.lock().unwrap();
@@ -200,6 +206,12 @@ fn serve(stream: UnixStream, state: Arc<CoreState>) {
             let req: Value = serde_json::from_str(&line).unwrap();
             line.clear();
             state.requests.lock().unwrap().push((id, req.clone()));
+            let slow = *state.slow.lock().unwrap();
+            if let Some((method, delay)) = slow {
+                if req["method"] == method {
+                    std::thread::sleep(delay);
+                }
+            }
             let reply = match req["method"].as_str().unwrap() {
                 "runs.claim" => match state.claims.lock().unwrap().pop_front() {
                     Some(Ok(l)) => json!({"jsonrpc": "2.0", "id": req["id"], "result": l}),
@@ -920,4 +932,70 @@ fn the_client_id_option_is_sent_with_the_claim_and_wins_over_the_environment() {
     let mut yard = spawn_yard(&rig.core.path, &args, &env);
     assert_eq!(yard.wait(20).code(), Some(0));
     assert_eq!(rig.core.requests("runs.claim")[0]["client_id"], "window-1");
+}
+
+/// Bringing an agent back can take Core longer than the other calls: a host is asked first.
+#[test]
+fn a_claim_that_takes_long_is_waited_for_and_the_terminal_says_so() {
+    let rig = Rig::new();
+    let cli = rig.cli("cli", "echo the agent is here");
+    rig.core
+        .queue(launch("r1", 1, vec![cli], json!({"PATH": "/usr/bin:/bin"})));
+    rig.core.answers_late("runs.claim", 12);
+    let mut yard = rig.run("s1");
+    wait_until("the terminal says that it waits", 8, || {
+        yard.pty.text().contains("Still waiting for Switchyard")
+    });
+    assert_eq!(yard.wait(20).code(), Some(0));
+    wait_until("the agent ran", 5, || {
+        yard.pty.text().contains("the agent is here")
+    });
+    assert_eq!(rig.core.requests("runs.claim").len(), 1);
+    assert_eq!(yard.pty.text().matches("Still waiting").count(), 1);
+}
+
+#[test]
+fn a_claim_that_is_answered_at_once_says_nothing_about_waiting() {
+    let rig = Rig::new();
+    let cli = rig.cli("cli", "sleep 5");
+    rig.core
+        .queue(launch("r1", 1, vec![cli], json!({"PATH": "/usr/bin:/bin"})));
+    let mut yard = rig.run("s1");
+    assert_eq!(yard.wait(20).code(), Some(0));
+    assert!(!yard.pty.text().contains("waiting"), "{}", yard.pty.text());
+}
+
+#[test]
+fn a_yard_that_waits_for_its_claim_ends_with_its_terminal() {
+    let rig = Rig::new();
+    rig.core.answers_late("runs.claim", 30);
+    let mut yard = rig.run("s1");
+    rig.core.wait_request("runs.claim", 1);
+    yard.pty.hangup();
+    assert_eq!(yard.wait(3).code(), Some(129));
+}
+
+#[test]
+fn a_yard_that_waits_for_its_claim_ends_when_told_to() {
+    let rig = Rig::new();
+    rig.core.answers_late("runs.claim", 30);
+    let mut yard = rig.run("s1");
+    rig.core.wait_request("runs.claim", 1);
+    // SAFETY: signalling the child of this test.
+    unsafe { libc::kill(yard.pid(), libc::SIGTERM) };
+    assert_eq!(yard.wait(3).code(), Some(143));
+}
+
+/// Only the claim may take long: a Core that is silent otherwise must not hold the agent's end.
+#[test]
+fn the_other_calls_keep_their_limit() {
+    let rig = Rig::new();
+    let cli = rig.cli("cli", "exit 0");
+    rig.core
+        .queue(launch("r1", 1, vec![cli], json!({"PATH": "/usr/bin:/bin"})));
+    rig.core.answers_late("runs.started", 40);
+    let began = Instant::now();
+    let mut yard = rig.run("s1");
+    yard.wait(30);
+    assert!(began.elapsed() < Duration::from_secs(28));
 }

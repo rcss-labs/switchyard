@@ -132,6 +132,12 @@ QJsonObject SourceItem::toJson() const
     return o;
 }
 
+bool unusedForDays(const Session &session, const QDateTime &now)
+{
+    const QDateTime used = session.lastEventAt.isValid() ? qMax(session.lastEventAt, session.createdAt) : session.createdAt;
+    return used.isValid() && used.msecsTo(now) > 3 * 24 * 3600 * 1000LL;
+}
+
 std::optional<Session> Session::fromJson(const QJsonObject &o)
 {
     if (str(o, "id").isEmpty()) return std::nullopt;

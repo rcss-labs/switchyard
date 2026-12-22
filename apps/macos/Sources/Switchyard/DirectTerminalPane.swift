@@ -10,11 +10,7 @@ struct DirectTerminalPane: View {
 
     var body: some View {
         let terminal = model.terminals.existing(session.id)
-        let state = DirectPaneState.of(session, terminalLive: terminal.map { !$0.exited && $0.failure == nil } ?? false,
-                                       terminalExited: terminal?.exited ?? false,
-                                       queued: store.queuedTerminals.contains(session.id), asleep: store.asleepTerminals.contains(session.id),
-                                       coreOffers: store.directTerminal || !store.hasLoaded)
-        switch state {
+        switch DirectPaneState.of(session, in: store, model: model) {
         case .terminal:
             if let terminal { TerminalPane(terminal: terminal, session: session) } else { Color.clear }
         case .elsewhere:
@@ -36,6 +32,16 @@ struct DirectTerminalPane: View {
 
     private func card(icon: String, text: String, button: String?, action: @escaping () -> Void) -> some View {
         PaneCard(icon: icon, text: text, button: button, action: action)
+    }
+}
+
+extension DirectPaneState {
+    /// What the terminal tab shows for `session` now.
+    @MainActor static func of(_ session: Session, in store: AppStore, model: AppModel) -> DirectPaneState {
+        let terminal = model.terminals.existing(session.id)
+        return .of(session, terminalLive: terminal.map { !$0.exited && $0.failure == nil } ?? false,
+                   terminalExited: terminal?.exited ?? false, terminalFailed: terminal?.failure != nil,
+                   queued: store.queuedTerminals.contains(session.id), coreOffers: store.directTerminal || !store.hasLoaded)
     }
 }
 
