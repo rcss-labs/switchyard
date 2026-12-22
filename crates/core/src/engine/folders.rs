@@ -229,30 +229,34 @@ impl Engine {
             .folder_limits(&session.id, PathBuf::from(&session.path), None)
             .await;
         let path = path.to_path_buf();
-        tokio::task::spawn_blocking(move || {
-            for (folder, is_repo) in folder_candidates(&path) {
-                if why_not_openable(&folder, &limits).is_some() {
-                    continue;
-                }
-                let dirty = is_repo
-                    && switchyard_workspace::git::is_dirty(&folder)
-                        // not knowing is not "clean"
-                        .unwrap_or(true);
-                let name = folder
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| folder.to_string_lossy().into_owned());
-                return Some(ApprovalFolder {
-                    path: folder.to_string_lossy().into_owned(),
-                    name,
-                    is_repo,
-                    dirty,
-                });
-            }
-            None
+        let (folder, is_repo) = tokio::task::spawn_blocking(move || {
+            folder_candidates(&path)
+                .into_iter()
+                .find(|(folder, _)| why_not_openable(folder, &limits).is_none())
         })
         .await
         .ok()
-        .flatten()
+        .flatten()?;
+        // The hook that asked is waiting for this answer: a huge repository must not make it
+        // time out. Not knowing is not "clean".
+        let dirty = is_repo && {
+            let repo = folder.clone();
+            let check = tokio::task::spawn_blocking(move || {
+                switchyard_workspace::git::is_dirty(&repo).unwrap_or(true)
+            });
+            tokio::time::timeout(std::time::Duration::from_secs(5), check)
+                .await
+                .map_or(true, |done| done.unwrap_or(true))
+        };
+        let name = folder
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| folder.to_string_lossy().into_owned());
+        Some(ApprovalFolder {
+            path: folder.to_string_lossy().into_owned(),
+            name,
+            is_repo,
+            dirty,
+        })
     }
 }
