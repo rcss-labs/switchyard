@@ -7,6 +7,8 @@ usage() { echo "usage: $0   (run from apps/gnome inside the build image)"; }
 case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 
 cd "$(dirname "$0")/.."
+# Nobody debugs these builds, and they are much faster without debug information.
+export CARGO_PROFILE_DEV_DEBUG=0
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

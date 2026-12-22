@@ -87,8 +87,9 @@ jobs:
           persist-credentials: false
 
       # The Dockerfile builds the KDE app and runs its tests; a failing test fails this step.
+      # Only the result counts: writing the image out took longer than a minute.
       - name: Build and test in container
-        run: docker build --file apps/kde/Dockerfile.build --target verify .
+        run: docker build --output type=cacheonly --file apps/kde/Dockerfile.build --target verify .
 
   gnome-container:
     name: GNOME app (container build and tests)
@@ -101,7 +102,7 @@ jobs:
           persist-credentials: false
 
       - name: Build and test in container
-        run: docker build --file apps/gnome/Dockerfile.build --target verify .
+        run: docker build --output type=cacheonly --file apps/gnome/Dockerfile.build --target verify .
 
   update:
     name: Update an installed copy (${{ matrix.os }})
