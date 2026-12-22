@@ -98,7 +98,7 @@ pub fn default_dir() -> PathBuf {
     home.join(".local/state/switchyard-runner")
 }
 
-use crate::agents::{AgentSockets, Controller};
+use crate::agents::{answer_limit, AgentSockets, Controller};
 
 /// One control connection. Nothing is served before `runner.hello` has made it the Core of this
 /// host, and what is served depends on the protocol that hello negotiated.
@@ -257,7 +257,10 @@ impl Handler for AgentHandler {
         }
         let peer = self.controller.lock().unwrap().clone();
         match peer {
-            Some(peer) if !peer.is_closed() => peer.call(method, params, self.timeout).await,
+            Some(peer) if !peer.is_closed() => {
+                let limit = answer_limit(method, &params, self.timeout);
+                peer.call(method, params, limit).await
+            }
             _ => Err(rpc_error(
                 error_code::INTERNAL,
                 "Core is unreachable from this host",

@@ -55,6 +55,14 @@ impl Handler for FakeCore {
             .push((method.into(), params.clone()));
         match method {
             "hook.check" => Ok(json!({"mode": "allow"})),
+            "creds.git" => {
+                tokio::time::sleep(Duration::from_millis(900)).await;
+                Ok(json!({}))
+            }
+            "hook.permission" => {
+                tokio::time::sleep(Duration::from_millis(900)).await;
+                Ok(json!({"answer": "allow"}))
+            }
             "runs.started" => Ok(json!({})),
             "runs.exited" => {
                 self.log.lock().unwrap().push(format!(
@@ -400,6 +408,96 @@ async fn each_session_has_its_own_agent_socket_and_cannot_speak_for_another() {
         "closed with the session"
     );
     assert!(UnixStream::connect(&two).await.is_ok());
+}
+
+#[tokio::test]
+async fn an_agent_may_wait_for_the_owner_longer_than_for_other_answers() {
+    use switchyard_runner::agents::AgentSockets;
+    let dir = tempfile::Builder::new()
+        .prefix("sr")
+        .tempdir_in("/tmp")
+        .unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = RunnerConfig::in_dir(dir.path());
+    config.upstream_timeout = Duration::from_millis(200);
+    let sockets = AgentSockets::new(
+        dir.path().to_path_buf(),
+        config.expected_uid,
+        config.upstream_timeout,
+    );
+    let shared = config.agent_socket.clone();
+    let runner = Runner::bind_with(config, Arc::new(EchoExecutor), sockets.clone()).unwrap();
+    let (_stop, rx) = watch::channel(false);
+    tokio::spawn(runner.run(rx));
+    let core = Arc::new(FakeCore {
+        seen: Mutex::new(vec![]),
+        adopt_answer: Mutex::new(None),
+        log: Arc::new(Mutex::new(vec![])),
+    });
+    let mut link = supervise(
+        Arc::new(UnixConnector {
+            path: dir.path().join("control.sock"),
+        }),
+        core,
+        timings(),
+        Arc::new(|_| {}),
+    );
+    connected(&mut link).await;
+    for socket in [sockets.open("s1").unwrap(), shared] {
+        let stream = UnixStream::connect(&socket).await.unwrap();
+        let (r, w) = stream.into_split();
+        let peer = Peer::start(r, w, Arc::new(switchyard_runner::peer::NoIncoming), None);
+        let answer = peer
+            .call(
+                "hook.permission",
+                json!({"session_id": "s1", "wait_seconds": 5}),
+                T,
+            )
+            .await;
+        assert_eq!(answer.unwrap(), json!({"answer": "allow"}), "{socket:?}");
+    }
+
+    // One agent that asks without end holds up only itself.
+    let busy = sockets.open("busy").unwrap();
+    let mut asked = tokio::task::JoinSet::new();
+    let mut peers = Vec::new();
+    for method in [
+        "creds.git",
+        "creds.git",
+        "hook.permission",
+        "hook.permission",
+    ] {
+        let (r, w) = UnixStream::connect(&busy).await.unwrap().into_split();
+        let peer = Peer::start(r, w, Arc::new(switchyard_runner::peer::NoIncoming), None);
+        for _ in 0..30 {
+            let peer = peer.clone();
+            let params = json!({"session_id": "busy", "wait_seconds": 5});
+            asked.spawn(async move { peer.call(method, params, T).await });
+        }
+        peers.push(peer);
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (r, w) = UnixStream::connect(sockets.path_for("s1"))
+        .await
+        .unwrap()
+        .into_split();
+    let other = Peer::start(r, w, Arc::new(switchyard_runner::peer::NoIncoming), None);
+    let quick = Duration::from_millis(400);
+    let answer = other
+        .call("hook.check", json!({"session_id": "s1"}), quick)
+        .await;
+    assert_eq!(answer.unwrap(), json!({"mode": "allow"}));
+    // What it cannot ask any more is refused in words for the owner.
+    let refused = peers[3]
+        .call("hook.permission", json!({"session_id": "busy"}), quick)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message.contains("Answer them in Switchyard"),
+        "{}",
+        refused.message
+    );
+    asked.shutdown().await;
 }
 
 #[tokio::test]

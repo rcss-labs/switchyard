@@ -492,6 +492,27 @@ async fn terminal_answer_settles_as_today_and_the_app_cannot_answer_again() {
 }
 
 #[tokio::test]
+async fn a_hook_that_went_away_does_not_use_up_the_answer() {
+    let mut rig = rig().await;
+    let id = rig.add("claude", "live");
+    let approval = rig.ask(&id, "frobnicate | sh").await;
+    let question = json!({"session_id": id, "tool_name": "Bash",
+        "tool_input": {"command": "frobnicate | sh"}, "wait_seconds": 30});
+    let mut waiting = rig.agent(&id).await;
+    waiting.send(3, "hook.permission", question.clone()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(waiting);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let r = decide(&rig, &approval, "once", None).await;
+    assert!(r.get("error").is_none(), "{r}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The agent asks for the same call again: the answer is still there, once.
+    let again = rig.permission(&id, question).await;
+    assert_eq!(again["answer"], "allow", "{again}");
+    rig.core.stop().await;
+}
+
+#[tokio::test]
 async fn a_hook_that_waits_is_denied_when_the_session_ends_under_it() {
     let mut rig = rig().await;
     let id = rig.add("codex", "live");
