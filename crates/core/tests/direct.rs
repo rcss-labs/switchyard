@@ -1344,6 +1344,24 @@ async fn an_agent_that_did_not_stop_in_time_is_not_taken_for_stopped_later() {
 }
 
 #[tokio::test]
+async fn an_agent_that_does_not_stop_is_not_finished() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    yard.ignore_core();
+    let (code, why) = rig
+        .err("sessions.finish", json!({"id": id, "steps": {}}))
+        .await;
+    assert_eq!(code, CONFLICT);
+    assert!(why.contains("still running"), "{why}");
+    let now = rig.session(&id).await;
+    assert_ne!(now["state"], "done", "{now}");
+    assert_eq!(now["terminal"], "elsewhere", "{now}");
+    assert!(now["ended_at"].is_null(), "{now}");
+}
+
+#[tokio::test]
 async fn finishing_stops_the_agent_first_and_one_that_does_not_stop_keeps_its_folder() {
     let mut rig = rig().await;
     let s = rig.scratch(json!({"first_prompt": "x"})).await;

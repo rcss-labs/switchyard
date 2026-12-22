@@ -813,8 +813,8 @@ impl Engine {
         let Ok(ws) = self.workspace(&session.host) else {
             return;
         };
-        if created.launched {
-            let _ = self.stop_agent(&session).await;
+        if created.launched && self.stop_agent(&session).await.is_err() {
+            return; // it still works in that folder
         }
         if let Some((repo, root, path)) = &created.worktree {
             let _ = ws.remove_worktree(repo, root, path, true).await;
@@ -1339,6 +1339,10 @@ impl Engine {
         let has_branch =
             session.workspace_kind == WorkspaceKind::Worktree && session.branch.is_some();
 
+        // Nothing brings the agent back while it is finished. It stops before anything leaves this
+        // computer: one that goes on is not finished, and a second try must not comment twice.
+        let _busy = self.wait_until_free(id).await?;
+        self.stop_agent(&session).await?;
         if steps.open_draft_pr {
             if !has_branch {
                 warnings.push("draft PR skipped: the session has no worktree branch".into());
@@ -1375,13 +1379,6 @@ impl Engine {
                 }
                 Err(e) => warnings.push(format!("export failed: {e}")),
             }
-        }
-        // Nothing brings the agent back while it is finished.
-        let _busy = self.wait_until_free(id).await?;
-        if steps.remove_worktree && has_branch {
-            self.stop_agent(&session).await?;
-        } else {
-            let _ = self.stop_agent(&session).await;
         }
         if steps.remove_worktree && has_branch {
             if let Some(repo) = &session.repo_path {
