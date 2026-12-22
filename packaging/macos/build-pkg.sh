@@ -15,7 +15,7 @@ usage() {
 Usage: build-pkg.sh [--version X.Y.Z] [--output DIR] [--help]
 
 Builds the Rust binaries, tmux and the app, then DIR/Switchyard-<version>.pkg
-(default: <repo>/target/pkg). Installs nothing.
+(default: <repo>/target/pkg). Installs nothing. The default version is the one in Cargo.toml.
 
 Environment:
   APP_SIGN_IDENTITY        "Developer ID Application: ..." (default: ad-hoc)
@@ -32,7 +32,7 @@ Exit codes: 0 success, 1 failure, 2 usage error, 3 missing build input
 USAGE
 }
 
-version=0.1.0
+version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$repo_root/Cargo.toml")"
 output_dir="$repo_root/target/pkg"
 while [[ $# -gt 0 ]]; do
     case "$1" in

@@ -6,7 +6,7 @@
 # The pkg step copies yard, switchyard-core and tmux into Contents/Helpers and re-signs.
 # The app finds yard in Contents/Helpers first, then on PATH, and runs without Helpers.
 
-VERSION   ?= 0.1.0
+VERSION   ?= $(shell sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' ../../Cargo.toml)
 BUNDLE_ID := com.rcsslabs.switchyard
 MIN_OS    := $(shell sed -n 's/.*\.macOS(\.v\([0-9]*\)).*/\1.0/p' Package.swift)
 BUILD     := build
