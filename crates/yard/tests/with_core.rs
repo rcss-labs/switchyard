@@ -104,6 +104,8 @@ impl Yard {
 impl Drop for Yard {
     fn drop(&mut self) {
         let _ = self.child.kill();
+        // On macOS a process does not end while its terminal still holds something unread.
+        self.master.take();
         let _ = self.child.wait();
     }
 }
@@ -332,4 +334,35 @@ async fn an_agent_on_another_computer_runs_in_the_terminal_here() {
         })
         .await;
     assert!(now.get("interruption").is_none(), "{now}");
+}
+
+/// The Runner (or the other computer) ends the agent while ssh is healthy.
+#[tokio::test]
+async fn an_agent_that_is_stopped_on_its_host_comes_back_in_the_same_terminal() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, env!("CARGO_BIN_EXE_yard")));
+    })
+    .await;
+    rig.add_host("box").await;
+    let s = rig
+        .scratch(json!({"host": "box", "first_prompt": "x"}))
+        .await;
+    let id = id_of(&s);
+    let mut y = yard(&rig, &["run", &id], None);
+    until("the CLI is up there", || starts(&s) == 1).await;
+    rig.wait_terminal(&id, "elsewhere").await;
+    // The fake ssh becomes `yard run --host`, so it is what this side knows as its CLI.
+    // SAFETY: a signal to a process below the terminal this test started.
+    unsafe { libc::kill(cli_pid(&rig, &id), libc::SIGTERM) };
+    until("the CLI is up there again", || starts(&s) == 2).await;
+    let now = rig
+        .wait_for(&id, "running again", |s| {
+            s["terminal"] == "elsewhere" && s.get("interruption").is_none()
+        })
+        .await;
+    assert_ne!(now["state"], "failed", "{now}");
+    assert!(y.text().contains("Reconnecting"), "{}", y.text());
 }

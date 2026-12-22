@@ -115,6 +115,14 @@ impl AgentSockets {
         Ok(path)
     }
 
+    /// Opens the session's socket unless it is open.
+    pub(crate) fn open_if_closed(&self, session_id: &str) -> std::io::Result<()> {
+        if self.open.lock().unwrap().contains_key(session_id) {
+            return Ok(());
+        }
+        self.open(session_id).map(|_| ())
+    }
+
     pub fn close(&self, session_id: &str) {
         self.open.lock().unwrap().remove(session_id);
     }

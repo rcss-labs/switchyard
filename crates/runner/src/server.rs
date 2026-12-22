@@ -288,7 +288,7 @@ impl Runner {
         let (agent, g2) = bind_secure(&config.agent_socket)?;
         let (run, g3) = bind_secure(&config.run_socket)?;
         let hub = Hub::new(
-            sockets.controller(),
+            sockets.clone(),
             config.sweeper.clone(),
             config.programs.clone(),
             config.timings.clone(),
