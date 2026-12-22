@@ -46,6 +46,7 @@ async fn rig() -> Rig {
     let cfg = CoreConfig {
         adopt_window: Duration::from_secs(5),
         offer_fresh: Duration::from_secs(30),
+        sweep: switchyard_core::config::sweep_session,
         home: root.join("home"),
         data_dir: root.join("data"),
         socket_path: run.join("core.sock"),
@@ -531,4 +532,78 @@ async fn without_a_run_the_mark_says_whose_hook_it_is() {
         let r = wrong.call(1, "hook.check", call.clone()).await;
         assert_eq!(r["error"]["code"], -32003, "{r}");
     }
+}
+
+/// The owner can answer a few milliseconds after the question was asked, before Claude's own
+/// question reaches the hook. That answer is still the answer, whatever it is.
+#[tokio::test]
+async fn an_answer_that_comes_before_the_hook_still_reaches_it() {
+    for (decision, want) in [("session", "allow"), ("deny", "deny")] {
+        let mut rig = rig().await;
+        let id = rig.add("claude", "live");
+        let approval = rig.ask(&id, "frobnicate | sh").await;
+        let r = decide(&rig, &approval, decision, None).await;
+        assert!(r.get("error").is_none(), "{r}");
+        let v = rig
+            .permission(
+                &id,
+                json!({"session_id": id, "tool_name": "Bash",
+                    "tool_input": {"command": "frobnicate | sh"}, "wait_seconds": 5}),
+            )
+            .await;
+        assert_eq!(v["answer"], want, "{decision}: {v}");
+        // used up: the same dialog is not answered twice from one decision
+        let again = rig
+            .permission(
+                &id,
+                json!({"session_id": id, "tool_name": "Bash",
+                    "tool_input": {"command": "frobnicate | sh"}, "wait_seconds": 1}),
+            )
+            .await;
+        assert_eq!(again["answer"], "undecided", "{decision}: {again}");
+        rig.core.stop().await;
+    }
+}
+
+/// Many calls wait at once: each hook gets the answer to its own call and nothing else.
+#[tokio::test]
+async fn thirty_six_waiting_hooks_each_get_their_own_answer() {
+    let mut rig = rig().await;
+    let id = rig.add("claude", "live");
+    let mut hooks = Vec::new();
+    for n in 0..36 {
+        let command = format!("frobnicate {n} | sh");
+        let approval = rig.ask(&id, &command).await;
+        let mut hook = rig.agent(&id).await;
+        hook.send(
+            n + 10,
+            "hook.permission",
+            json!({"session_id": id, "tool_name": "Bash",
+                "tool_input": {"command": command}, "wait_seconds": 30}),
+        )
+        .await;
+        hooks.push((n, approval, hook));
+    }
+    for (n, approval, _) in &hooks {
+        let decision = if n % 2 == 0 { "session" } else { "deny" };
+        let r = decide(&rig, approval, decision, Some("no")).await;
+        assert!(r.get("error").is_none(), "{n}: {r}");
+    }
+    for (n, _, hook) in &mut hooks {
+        let answer = loop {
+            let v = hook
+                .recv()
+                .await
+                .unwrap_or_else(|| panic!("hook {n} lost its connection"));
+            if v["id"] == *n + 10 {
+                break v["result"]["answer"].clone();
+            }
+        };
+        assert_eq!(
+            answer,
+            if *n % 2 == 0 { "allow" } else { "deny" },
+            "hook {n}"
+        );
+    }
+    rig.core.stop().await;
 }

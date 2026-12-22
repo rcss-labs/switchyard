@@ -150,6 +150,14 @@ pub fn sweep_session(
     Ok(sweep_filtered(live, TERM_GRACE, &|s| s == id, &scope))
 }
 
+/// Is there still a process of this session that a sweep would end? One that does not end at once
+/// after SIGKILL is stuck in the system: it runs none of its own code any more, but what it had
+/// begun (a write, say) may still happen.
+pub fn session_remains(id: &str, socket_scope: &Path) -> bool {
+    is_valid_session_id(id)
+        && resolve(socket_scope).is_some_and(|root| !scan(&|s| s == id, Some(&root)).is_empty())
+}
+
 /// Ends every marked process of this user that belongs to no live run.
 pub fn sweep_all(live: &HashSet<RunKey>, socket_scope: &Path) -> Result<Vec<Killed>, SweepError> {
     let scope = check_scope(socket_scope)?;

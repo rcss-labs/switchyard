@@ -354,25 +354,20 @@ calls! {
 /// new method is refused until someone has thought about it.
 pub const OPEN_TO_AGENTS: &[&str] = &[
     "agents.programs",
-    "approvals.list",
     "connectors.list",
-    "credentials.list",
     "events.subscribe",
     "extensions.available",
     "extensions.get",
     "extensions.list",
     "extensions.warnings",
     "hosts.list",
-    "inbox.list",
     "machine.status",
     "marketplaces.list",
-    "notes.list",
     "policies.known_gaps",
     "policies.list",
     "repos.list",
     "sessions.attach_command",
     "sessions.brief",
-    "sessions.diff",
     "sessions.get",
     "sessions.list",
     "sessions.plan",
@@ -381,9 +376,6 @@ pub const OPEN_TO_AGENTS: &[&str] = &[
     "system.ping",
     "tool_files.list",
     "tool_files.read",
-    "updates.status",
-    "usage.history",
-    "usage.summary",
 ];
 
 fn err(code: i64, message: impl Into<String>) -> RpcError {

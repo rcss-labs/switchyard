@@ -42,7 +42,13 @@ struct Asked {
     claimed: bool,
     /// "Allow once", not used yet.
     ticket: Option<Instant>,
+    /// When the owner answered, as long as no hook has taken that answer: Claude's own question
+    /// can reach its hook a few milliseconds after the owner has answered.
+    answered: Option<Instant>,
 }
+
+/// How long an answer given before any hook waited stays there for the hook that follows.
+const EARLY_ANSWER: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Default)]
 pub(crate) struct AskedCalls(HashMap<String, Asked>, Vec<OpenCall>);
@@ -93,6 +99,7 @@ impl Engine {
                 call,
                 claimed: false,
                 ticket: None,
+                answered: None,
             },
         );
     }
@@ -169,7 +176,10 @@ impl Engine {
                     })
                 };
                 // Also one that was answered before this hook came.
-                let answered = asked.0.iter().find(|(id, a)| fits(id) && usable(a));
+                let answered = asked
+                    .0
+                    .iter()
+                    .find(|(id, a)| fits(id) && (usable(a) || early(a)));
                 pending
                     .into_iter()
                     .map(|a| a.id)
@@ -178,7 +188,10 @@ impl Engine {
                     .ok_or(NoClaim::NotAsked)?
             }
         };
-        asked.0.get_mut(&id).expect("just found").claimed = true;
+        let taken = asked.0.get_mut(&id).expect("just found");
+        taken.claimed = true;
+        // The hook has this answer now; no other one gets it from here.
+        taken.answered = None;
         Ok(Claim {
             engine: self,
             approval_id: id,
@@ -194,8 +207,9 @@ impl Engine {
     ) -> Result<T, E> {
         let mut asked = self.asked.lock().unwrap();
         let done = decide()?;
-        if ticket {
-            if let Some(a) = asked.0.get_mut(approval_id) {
+        if let Some(a) = asked.0.get_mut(approval_id) {
+            a.answered = Some(Instant::now());
+            if ticket {
                 a.ticket = Some(Instant::now() + self.cfg.once_retry_ttl);
             }
         }
@@ -259,4 +273,9 @@ impl Engine {
 
 fn usable(a: &Asked) -> bool {
     a.ticket.is_some_and(|until| until > Instant::now())
+}
+
+/// Answered a moment ago and not taken by any hook yet.
+fn early(a: &Asked) -> bool {
+    a.answered.is_some_and(|at| at.elapsed() < EARLY_ANSWER)
 }

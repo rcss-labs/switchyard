@@ -104,6 +104,7 @@ pub fn config(root: &Path) -> CoreConfig {
     CoreConfig {
         adopt_window: Duration::from_secs(1),
         offer_fresh: Duration::from_secs(30),
+        sweep: switchyard_core::config::sweep_session,
         home: root.join("home"),
         data_dir: root.join("data"),
         socket_path: root.join("run/core.sock"),
@@ -675,6 +676,9 @@ impl switchyard_runner::runs::Sweeper for SessionSweeper {
     }
     fn sweep_all(&self, _: &std::collections::HashSet<String>) -> usize {
         0
+    }
+    fn remains(&self, id: &str) -> bool {
+        self.0.remains(id)
     }
 }
 

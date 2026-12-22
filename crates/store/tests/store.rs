@@ -1163,3 +1163,24 @@ fn fields_of_a_later_version_survive_a_change_by_this_one() {
     assert!(doc.get("waiting_reason").is_none_or(|v| v.is_null()));
     assert_eq!(store.get_session("a").unwrap().unwrap(), read);
 }
+
+/// What a later version added to a stored document is carried over by field name. A field that
+/// is read under an old name (`serde(alias)`) would then be written twice, and the document could
+/// not be read any more. A field gets a new name only together with a migration.
+#[test]
+fn no_stored_type_reads_a_field_under_another_name() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for dir in ["proto/src", "store/src"] {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(
+                    !text.contains("serde(alias") && !text.contains("alias = \""),
+                    "{} uses a serde alias",
+                    path.display()
+                );
+            }
+        }
+    }
+}
