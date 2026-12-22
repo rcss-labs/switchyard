@@ -125,6 +125,7 @@ public final class FakeCoreServer: @unchecked Sendable {
         let params = req["params"] ?? .null
         lock.withLock { _received.append(method) }
         if let d = delays[method] { try? await Task.sleep(for: d) }
+        if let d = state.extraDelay(method: method, params: params) { try? await Task.sleep(for: d) }
         let outcome: Result<JSONValue, RPCFailure>
         if method == "events.subscribe" {
             client.subscribed = true

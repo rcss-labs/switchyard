@@ -50,11 +50,14 @@ struct MenuBarView: View {
                     Text(store.session(approval.sessionId)?.name ?? approval.sessionId).font(.callout.weight(.semibold)).lineLimit(1)
                     Text("\(approval.capability.label): \(approval.detail)").font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     if let warning = approval.warning { ApprovalWarning(text: warning) }
+                    ApprovalFolderNote(choices: ApprovalChoices(approval))
                     if !approval.also.isEmpty {
                         Text("Also: " + approval.also.map { $0.capability.label }.joined(separator: ", ")).font(.caption).foregroundStyle(Brand.orangeText).lineLimit(2)
                     }
                     HStack {
-                        Button("Allow once") { Task { await store.decide(approvalId: approval.id, decision: .once) } }.buttonStyle(SignalButtonStyle(compact: true))
+                        // No room here for "Allow <name> for this session": that choice is on the card ("Open").
+                        let choices = ApprovalChoices(approval)
+                        Button(choices.onceTitle) { Task { await store.decide(approvalId: approval.id, choice: choices.onceChoice) } }.buttonStyle(SignalButtonStyle(compact: true))
                         Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }
                         Spacer()
                         Button("Open") { show(approval.sessionId, .approvals) }.buttonStyle(.link)

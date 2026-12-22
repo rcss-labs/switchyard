@@ -173,19 +173,24 @@ struct SendToAgentSheet: View {
     @State private var host = localHostName
     @State private var planFirst = true
     @State private var working = false
+    @State private var suggester: WorkspaceSuggester?
+    /// Repositories Core suggested that are not saved ones: the field must be able to show them.
+    @State private var suggestedRepos: [RepoCandidate] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Send to agent").font(.title3.weight(.semibold))
             Form {
-                Picker("Repo", selection: $repoPath) {
-                    if store.repos.isEmpty { Text("No repositories configured").tag("") }
-                    ForEach(store.repos) { Text(($0.path as NSString).lastPathComponent).tag($0.path) }
-                }
                 HStack {
-                    Spacer()
+                    Picker("Repo", selection: Binding(get: { repoPath }, set: { chose(repo: $0) })) {
+                        if store.repos.isEmpty && suggestedRepos.isEmpty { Text("No repositories configured").tag("") }
+                        ForEach(store.repos) { Text(($0.path as NSString).lastPathComponent).tag($0.path) }
+                        ForEach(unsavedSuggestions(suggestedRepos, saved: store.repos), id: \.path) { Text(verbatim: $0.name).tag($0.path) }
+                    }
                     Button("Add repository…") { addRepo() }.controlSize(.small)
                 }
+                if let suggester { SuggestionNotes(suggester: suggester) }
+                if let suggester, host == localHostName { AlsoAllowFolders(suggester: suggester, main: repoPath) }
                 TextField("Branch", text: $branch).font(.system(.body, design: .monospaced))
                 TextField("Base branch", text: $baseBranch).font(.system(.body, design: .monospaced))
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
@@ -204,7 +209,7 @@ struct SendToAgentSheet: View {
                         Text(item.url).font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
                 }
-                .frame(height: 110)
+                .frame(height: 72)
                 .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
             }
             HStack {
@@ -217,7 +222,8 @@ struct SendToAgentSheet: View {
             }
         }
         .padding(20).frame(width: 520)
-        .onAppear(perform: prefill)
+        .onAppear { prefill(); startSuggesting() }
+        .onDisappear { suggester?.close() }
         .onChange(of: repoPath) { _, new in
             if let r = store.repos.first(where: { $0.path == new }) { baseBranch = r.defaultBaseBranch; agent = r.defaultAgent; policy = r.defaultPolicy }
         }
@@ -231,18 +237,36 @@ struct SendToAgentSheet: View {
         if let r = store.repos.first { repoPath = r.path }
     }
 
+    private func startSuggesting() {
+        let made = store.makeSuggester { candidate in
+            if !suggestedRepos.contains(candidate) { suggestedRepos.append(candidate) }
+            repoPath = candidate.path
+        }
+        suggester = made
+        made.askForItem(item.id, agent: agent)
+    }
+
+    private func chose(repo: String) {
+        repoPath = repo
+        suggester?.ownerChose()
+    }
+
     private func addRepo() {
         guard let path = pickFolder(message: "Choose a git repository") else { return }
         let repo = RepoConfig(path: path, defaultBaseBranch: "main", defaultAgent: store.settings.defaultAgent,
                               defaultPolicy: store.settings.defaultPolicy, worktreeRoot: path + "-worktrees")
-        Task { if await store.saveRepo(repo) { repoPath = path } }
+        Task { if await store.saveRepo(repo) { chose(repo: path) } }
     }
 
     private func create() async {
         working = true
-        let request = CreateSession(name: "\(item.externalId) \(item.title)",
+        // What is on screen is what is sent: the suggestion is never waited for, and a late answer changes nothing.
+        let extras = suggester?.extraFolders(main: repoPath, remote: host != localHostName) ?? []
+        suggester?.close()
+        var request = CreateSession(name: "\(item.externalId) \(item.title)",
                                     workspace: .worktree(repoPath: repoPath, branch: branch, baseBranch: baseBranch.isEmpty ? nil : baseBranch),
                                     sourceItemId: item.id, agent: agent, policy: policy, host: host, planFirst: planFirst)
+        request.extraFolders = extras
         if await store.createAgent(request) != nil { dismiss() }
         working = false
     }
@@ -266,6 +290,17 @@ struct NewAgentSheet: View {
     @State private var prompt = ""
     @State private var planFirst = false
     @State private var working = false
+    @State private var suggester: WorkspaceSuggester?
+    @State private var suggestedRepos: [RepoCandidate] = []
+
+    /// The main workspace folder the agent starts in, when there is one.
+    private var mainPath: String? {
+        switch kind {
+        case .worktree: return repoPath.isEmpty ? nil : repoPath
+        case .folder: return folder.isEmpty ? nil : folder
+        case .scratch: return nil
+        }
+    }
 
     private var valid: Bool {
         switch kind {
@@ -286,25 +321,30 @@ struct NewAgentSheet: View {
             }
             Form {
                 TextField("Name", text: $name, prompt: Text("Untitled agent"))
-                Picker("Workspace", selection: $kind) { ForEach(Kind.allCases) { Text($0.rawValue).tag($0) } }
+                Picker("Workspace", selection: Binding(get: { kind }, set: { chose(kind: $0) })) { ForEach(Kind.allCases) { Text($0.rawValue).tag($0) } }
                 switch kind {
                 case .worktree:
-                    Picker("Repo", selection: $repoPath) {
-                        if store.repos.isEmpty { Text("No repositories configured").tag("") }
-                        ForEach(store.repos) { Text(($0.path as NSString).lastPathComponent).tag($0.path) }
+                    HStack {
+                        Picker("Repo", selection: Binding(get: { repoPath }, set: { chose(repo: $0) })) {
+                            if store.repos.isEmpty && suggestedRepos.isEmpty { Text("No repositories configured").tag("") }
+                            ForEach(store.repos) { Text(($0.path as NSString).lastPathComponent).tag($0.path) }
+                            ForEach(unsavedSuggestions(suggestedRepos, saved: store.repos), id: \.path) { Text(verbatim: $0.name).tag($0.path) }
+                        }
+                        Button("Add repository…") { addRepo() }.controlSize(.small)
                     }
-                    HStack { Spacer(); Button("Add repository…") { addRepo() }.controlSize(.small) }
+                    if let suggester { SuggestionNotes(suggester: suggester) }
                     TextField("Branch", text: $branch, prompt: Text("scratch/<date>-<n>")).font(.system(.body, design: .monospaced))
                 case .folder:
                     HStack {
-                        TextField("Folder", text: $folder).font(.system(.body, design: .monospaced))
-                        Button("Choose…") { if let p = pickFolder(message: "Choose the folder the agent works in") { folder = p } }
+                        TextField("Folder", text: Binding(get: { folder }, set: { chose(folder: $0) })).font(.system(.body, design: .monospaced))
+                        Button("Choose…") { if let p = pickFolder(message: "Choose the folder the agent works in") { chose(folder: p) } }
                     }
                     Label("Edits land directly in this folder. There is no worktree and no branch to throw away.", systemImage: "exclamationmark.triangle.fill")
                         .font(.callout).foregroundStyle(Brand.orangeText)
                 case .scratch:
                     Text("Creates \(store.settings.scratchRoot)/<id> with git init, so the Diff tab works.").font(.callout).foregroundStyle(.secondary)
                 }
+                if let suggester, host == localHostName { AlsoAllowFolders(suggester: suggester, main: mainPath) }
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
                 Picker("Policy", selection: $policy) { ForEach(store.policies) { Text($0.name).tag($0.name) } }
                 Picker("Host", selection: $host) { ForEach(store.hosts) { Text($0.name).tag($0.name) } }
@@ -327,14 +367,26 @@ struct NewAgentSheet: View {
             policy = store.policy(named: store.settings.defaultPolicy) != nil ? store.settings.defaultPolicy : (store.policies.first?.name ?? "balanced")
             planFirst = store.settings.planFirstBlank
             if let r = store.repos.first { repoPath = r.path }
+            suggester = store.makeSuggester { candidate in
+                // Not chosen by the owner, so it may set the workspace to a repository.
+                if !suggestedRepos.contains(candidate) { suggestedRepos.append(candidate) }
+                kind = .worktree
+                repoPath = candidate.path
+            }
         }
+        .onChange(of: prompt) { _, new in suggester?.textChanged(new, agent: agent) }
+        .onDisappear { suggester?.close() }
     }
+
+    private func chose(kind new: Kind) { kind = new; suggester?.ownerChose() }
+    private func chose(repo: String) { repoPath = repo; suggester?.ownerChose() }
+    private func chose(folder new: String) { folder = new; suggester?.ownerChose() }
 
     private func addRepo() {
         guard let path = pickFolder(message: "Choose a git repository") else { return }
         let repo = RepoConfig(path: path, defaultBaseBranch: "main", defaultAgent: store.settings.defaultAgent,
                               defaultPolicy: store.settings.defaultPolicy, worktreeRoot: path + "-worktrees")
-        Task { if await store.saveRepo(repo) { repoPath = path } }
+        Task { if await store.saveRepo(repo) { chose(repo: path) } }
     }
 
     private func create() async {
@@ -346,8 +398,12 @@ struct NewAgentSheet: View {
         case .scratch: workspace = .scratch
         }
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let request = CreateSession(name: name.isEmpty ? nil : name, workspace: workspace, agent: agent, policy: policy, host: host,
+        // What is on screen is what is sent: the suggestion is never waited for, and a late answer changes nothing.
+        let extras = suggester?.extraFolders(main: mainPath, remote: host != localHostName) ?? []
+        suggester?.close()
+        var request = CreateSession(name: name.isEmpty ? nil : name, workspace: workspace, agent: agent, policy: policy, host: host,
                                     firstPrompt: text.isEmpty ? nil : text, planFirst: text.isEmpty ? nil : planFirst)
+        request.extraFolders = extras
         if await store.createAgent(request) != nil { dismiss() }
         working = false
     }

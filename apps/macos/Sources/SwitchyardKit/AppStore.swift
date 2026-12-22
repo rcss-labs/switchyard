@@ -641,7 +641,8 @@ public final class AppStore {
 
     // MARK: Actions
 
-    public func decide(approvalId: String, decision: ApprovalDecision, note: String? = nil) async {
+    public func decide(approvalId: String, decision: ApprovalDecision, note: String? = nil, openFolder: Bool = false) async {
+        var answered: Approval?
         await run {
             let updated: Approval
             if decision == .always {
@@ -649,10 +650,40 @@ public final class AppStore {
                     try await client.decide(DecideApproval(id: approvalId, decision: decision, note: note, adminToken: token))
                 }
             } else {
-                updated = try await client.decide(DecideApproval(id: approvalId, decision: decision, note: note))
+                updated = try await client.decide(DecideApproval(id: approvalId, decision: decision, note: note, openFolder: openFolder))
             }
             upsert(updated)
+            answered = updated
         }
+        // Opening a folder restarts the agent with its conversation, so its terminal attaches again.
+        if openFolder, let answered { onAgentRestart?(answered.sessionId) }
+    }
+
+    public func decide(approvalId: String, choice: ApprovalChoices.Choice, note: String? = nil) async {
+        await decide(approvalId: approvalId, decision: choice.decision, note: note, openFolder: choice.openFolder)
+    }
+
+    /// nil until asked; false when Core does not know `workspace.suggest` (an older Core): no suggestion, no message.
+    public private(set) var suggestSupported: Bool?
+
+    /// Which repository the work needs, or nil when Core cannot say. Never an error message.
+    public func suggestWorkspace(sourceItemId: String?, text: String?, agent: AgentKind?) async -> WorkspaceSuggestion? {
+        guard suggestSupported != false else { return nil }
+        do {
+            let answer = try await client.suggestWorkspace(sourceItemId: sourceItemId, text: text, agent: agent)
+            suggestSupported = true
+            return answer
+        } catch let e as CoreError where e.isMethodNotFound {
+            suggestSupported = false
+            return nil
+        } catch {
+            return nil   // a suggestion is only a help; creating the agent does not depend on it
+        }
+    }
+
+    /// A suggester for one sheet. `fill` receives a repository the owner has not chosen themselves.
+    public func makeSuggester(fill: @escaping @MainActor (RepoCandidate) -> Void) -> WorkspaceSuggester {
+        WorkspaceSuggester(ask: { [weak self] item, text, agent in await self?.suggestWorkspace(sourceItemId: item, text: text, agent: agent) }, fill: fill)
     }
 
     @discardableResult

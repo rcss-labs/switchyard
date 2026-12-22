@@ -122,6 +122,14 @@ enum Snapshotter {
                 Step(name: "empty-rules") { store.open(agent: "s4", tab: .rules) },
                 Step(name: "empty-info") { store.open(agent: "s4", tab: .info) },
                 Step(name: "send-to-agent-sheet") { store.route = .inbox; store.sendItemId = "i6" },
+                // The suggestion in each state: found (two other repositories), not sure, still looking, a problem.
+                Step(name: "suggest-unsure") { store.sendItemId = "i7" },
+                Step(name: "suggest-looking") { store.sendItemId = "i8" },
+                Step(name: "suggest-nothing") { store.sendItemId = "i9" },
+                // An approval that carries a folder: the banner, then the card.
+                Step(name: "approval-folder-banner") { store.open(agent: "s12", tab: .terminal) },
+                Step(name: "approval-folder-card") { store.open(agent: "s12", tab: .approvals) },
+                Step(name: "approval-folder-info") { store.open(agent: "s12", tab: .info) },
                 Step(name: "new-agent-sheet") { store.route = .inbox; store.showNewAgent = true },
             ]
         } else {
