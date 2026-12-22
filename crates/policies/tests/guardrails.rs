@@ -1513,7 +1513,7 @@ fn claude_sandbox_unix_sockets_differ_by_platform() {
         mac["network"]["allowUnixSockets"],
         json!(["/private/tmp/sw/agent-s1.sock"])
     );
-    assert!(mac["network"].get("allowAllUnixSockets").is_none());
+    assert_eq!(mac["network"]["allowAllUnixSockets"], false);
     let linux = sandbox_of(SandboxPlatform::Linux, &balanced_profile());
     assert_eq!(linux["network"]["allowAllUnixSockets"], true);
     assert!(linux["network"].get("allowUnixSockets").is_none());
@@ -3115,6 +3115,11 @@ fn claude_settings_pin_every_scalar_a_repository_could_flip() {
         assert_eq!(s[key]["command"], "true", "{key}");
     }
     assert_eq!(s["otelHeadersHelper"], "true");
+    // live: a repository skill's inline !`cmd` ran as the skill loaded, with no hook call
+    assert_eq!(s["disableSkillShellExecution"], true);
+    assert_eq!(s["defaultShell"], "bash");
+    assert_eq!(s["sandbox"]["network"]["allowLocalBinding"], false);
+    assert_eq!(s["sandbox"]["network"]["allowAllUnixSockets"], false);
     // what cannot be pinned is listed for the owner
     for key in [
         "hooks",
@@ -3127,6 +3132,17 @@ fn claude_settings_pin_every_scalar_a_repository_could_flip() {
     }
     let gaps = known_gaps(AgentKind::Claude, SandboxPlatform::MacOs).join(" ");
     assert!(gaps.contains("project's own Claude settings"), "{gaps}");
+    // plain language: skills lose their inline shell commands while a session runs
+    assert!(gaps.contains("skills"), "{gaps}");
+    assert!(gaps.contains("ommands written inside skills"), "{gaps}");
+    for key in [
+        "gcpAuthRefresh",
+        "agent",
+        "sandbox.ignoreViolations",
+        "sandbox.network.httpProxyPort",
+    ] {
+        assert!(UNPINNABLE_CLAUDE_KEYS.contains(&key), "{key}");
+    }
 }
 
 #[test]
