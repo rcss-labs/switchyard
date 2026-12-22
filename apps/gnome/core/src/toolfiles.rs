@@ -4,9 +4,10 @@
 //! Edits are never lost silently: leaving a file with unsaved changes has to be answered first.
 //! The content of these files can hold secrets, so nothing here implements `Debug` for it.
 
+use crate::api_types::{ToolFile, ToolFileContent, ToolFileKind};
 use crate::error::RpcError;
 use crate::viewmodel::agent_kind_label;
-use switchyard_proto::*;
+use switchyard_proto::error_code;
 
 /// "Instructions", "Agents", "Commands" and "Settings files", in that order; empty groups are left out.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,6 +22,7 @@ pub fn kind_title(kind: ToolFileKind) -> &'static str {
         ToolFileKind::Agent => "Agents",
         ToolFileKind::Command => "Commands",
         ToolFileKind::Settings => "Settings files",
+        ToolFileKind::Other => "Other files",
     }
 }
 
@@ -30,12 +32,13 @@ pub fn group_files(files: &[ToolFile]) -> Vec<FileGroup> {
         ToolFileKind::Agent,
         ToolFileKind::Command,
         ToolFileKind::Settings,
+        ToolFileKind::Other,
     ]
     .into_iter()
     .filter_map(|kind| {
         let mut list: Vec<ToolFile> = files.iter().filter(|f| f.kind == kind).cloned().collect();
         list.sort_by(|a, b| {
-            (a.agent as u8, a.name.to_lowercase()).cmp(&(b.agent as u8, b.name.to_lowercase()))
+            (tool_order(a), a.name.to_lowercase()).cmp(&(tool_order(b), b.name.to_lowercase()))
         });
         (!list.is_empty()).then(|| FileGroup {
             title: kind_title(kind),
@@ -45,14 +48,22 @@ pub fn group_files(files: &[ToolFile]) -> Vec<FileGroup> {
     .collect()
 }
 
+fn tool_order(file: &ToolFile) -> u8 {
+    file.agent.map_or(2, |agent| agent as u8)
+}
+
 /// A line under the file's name saying what it is.
 pub fn describe_file(file: &ToolFile) -> String {
-    let tool = agent_kind_label(file.agent);
+    let Some(agent) = file.agent else {
+        return "A file of an AI tool this version does not know".into();
+    };
+    let tool = agent_kind_label(agent);
     match file.kind {
         ToolFileKind::Instructions => format!("Read at the start of every {tool} session"),
         ToolFileKind::Agent => format!("A {tool} subagent"),
         ToolFileKind::Command => format!("A {tool} slash command"),
         ToolFileKind::Settings => format!("Settings of {tool}"),
+        ToolFileKind::Other => format!("A file of {tool}"),
     }
 }
 
@@ -85,6 +96,45 @@ pub enum Leaving {
     Free,
     /// There are unsaved edits: ask before going on.
     AskAboutUnsavedEdits,
+    /// The edits are being saved: there is nothing to discard any more, so leaving waits for the answer.
+    WaitForSave,
+}
+
+/// What to do when the app is asked to quit (the window, the quit action, the tray, a restart after an update).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitStep {
+    Quit,
+    /// Ask about the unsaved edits first; quit when the answer lets the app go on.
+    Ask,
+    /// A save is running: say so and stay.
+    WaitForSave,
+}
+
+/// One place decides whether a quit may go on, so no way of quitting skips the question.
+#[derive(Debug, Default)]
+pub struct QuitGate {
+    answered: std::cell::Cell<bool>,
+}
+
+impl QuitGate {
+    pub fn request(&self, leaving: Leaving) -> QuitStep {
+        match leaving {
+            _ if self.answered.get() => QuitStep::Quit,
+            Leaving::Free => QuitStep::Quit,
+            Leaving::AskAboutUnsavedEdits => QuitStep::Ask,
+            Leaving::WaitForSave => QuitStep::WaitForSave,
+        }
+    }
+
+    /// The owner said what to do with the edits: the next request goes through.
+    pub fn answered(&self) {
+        self.answered.set(true);
+    }
+
+    /// The quit did not happen after all (a restart that could not start): ask again next time.
+    pub fn reset(&self) {
+        self.answered.set(false);
+    }
 }
 
 /// What to send to `tool_files.save`.
@@ -176,10 +226,10 @@ impl Editor {
     }
 
     pub fn leaving(&self) -> Leaving {
-        if self.is_dirty() {
-            Leaving::AskAboutUnsavedEdits
-        } else {
-            Leaving::Free
+        match (&self.phase, self.is_dirty()) {
+            (Phase::Saving, true) => Leaving::WaitForSave,
+            (_, true) => Leaving::AskAboutUnsavedEdits,
+            _ => Leaving::Free,
         }
     }
 
@@ -218,12 +268,18 @@ impl Editor {
 
     /// "Reload": the file on disk replaces everything, including the edits.
     pub fn reload(&mut self, content: ToolFileContent) {
-        self.loaded(content);
+        // An answer for another file (the owner switched files meanwhile) is not this editor's.
+        if content.file.id == self.file.id {
+            self.loaded(content);
+        }
     }
 
     /// "Keep editing" after a conflict: the edits stay and are measured against the file as it is now,
     /// so the next save knowingly replaces what changed on disk. Core keeps a backup of it.
     pub fn keep_editing(&mut self, content: ToolFileContent) {
+        if content.file.id != self.file.id {
+            return;
+        }
         self.file = content.file;
         self.baseline = content.content;
         self.revision = content.revision;
@@ -266,10 +322,10 @@ mod tests {
         let mut e = Editor::opening(
             files()
                 .into_iter()
-                .find(|f| f.id == "claude:instructions")
+                .find(|f| f.id == "claude/CLAUDE.md")
                 .unwrap(),
         );
-        e.loaded(content("claude:instructions", text, "rev-1"));
+        e.loaded(content("claude/CLAUDE.md", text, "rev-1"));
         e
     }
 
@@ -301,14 +357,14 @@ mod tests {
     #[test]
     fn a_missing_file_says_saving_creates_it_and_a_broken_one_says_why() {
         let all = files();
-        let agents = all.iter().find(|f| f.id == "codex:instructions").unwrap();
+        let agents = all.iter().find(|f| f.id == "codex/AGENTS.md").unwrap();
         assert!(status_line(agents).unwrap().contains("Saving creates it"));
         let legacy = all
             .iter()
-            .find(|f| f.id == "claude:command:legacy")
+            .find(|f| f.id == "claude/commands/legacy.md")
             .unwrap();
         assert!(status_line(legacy).unwrap().contains("not UTF-8"));
-        let fine = all.iter().find(|f| f.id == "claude:settings").unwrap();
+        let fine = all.iter().find(|f| f.id == "claude/settings.json").unwrap();
         assert_eq!(status_line(fine), None);
     }
 
@@ -316,7 +372,7 @@ mod tests {
     fn a_file_that_cannot_be_read_is_not_editable() {
         let legacy = files()
             .into_iter()
-            .find(|f| f.id == "claude:command:legacy")
+            .find(|f| f.id == "claude/commands/legacy.md")
             .unwrap();
         let mut e = Editor::opening(legacy);
         assert!(matches!(e.phase(), Phase::Unreadable(m) if m.contains("not UTF-8")));
@@ -339,11 +395,36 @@ mod tests {
     }
 
     #[test]
-    fn leaving_while_a_save_is_still_running_is_asked_about_too() {
+    fn leaving_while_a_save_is_still_running_waits_for_it_instead_of_offering_to_discard() {
         let mut e = open("a");
         e.edit("b".into());
         e.begin_save().unwrap();
-        assert_eq!(e.leaving(), Leaving::AskAboutUnsavedEdits);
+        assert_eq!(e.leaving(), Leaving::WaitForSave);
+    }
+
+    #[test]
+    fn every_way_of_quitting_asks_first_and_goes_on_once_answered() {
+        let gate = QuitGate::default();
+        assert_eq!(gate.request(Leaving::Free), QuitStep::Quit);
+        assert_eq!(gate.request(Leaving::AskAboutUnsavedEdits), QuitStep::Ask);
+        assert_eq!(gate.request(Leaving::WaitForSave), QuitStep::WaitForSave);
+        gate.answered();
+        assert_eq!(gate.request(Leaving::AskAboutUnsavedEdits), QuitStep::Quit);
+        gate.reset();
+        assert_eq!(gate.request(Leaving::AskAboutUnsavedEdits), QuitStep::Ask);
+    }
+
+    #[test]
+    fn an_answer_for_another_file_does_not_change_this_editor() {
+        let mut e = open("mine");
+        e.edit("mine, edited".into());
+        let other = content("codex/AGENTS.md", "other file", "rev-9");
+        e.reload(other.clone());
+        e.keep_editing(other);
+        assert_eq!(e.file().id, "claude/CLAUDE.md");
+        assert_eq!(e.text(), "mine, edited");
+        let request = e.begin_save().unwrap();
+        assert_eq!(request.revision.as_deref(), Some("rev-1"));
     }
 
     #[test]
@@ -351,7 +432,7 @@ mod tests {
         let mut e = open("a");
         e.edit("b".into());
         let request = e.begin_save().unwrap();
-        assert_eq!(request.id, "claude:instructions");
+        assert_eq!(request.id, "claude/CLAUDE.md");
         assert_eq!(request.content, "b");
         assert_eq!(request.revision.as_deref(), Some("rev-1"));
         assert_eq!(e.phase(), &Phase::Saving);
@@ -363,10 +444,7 @@ mod tests {
         let mut e = open("a");
         e.edit("b".into());
         let sent = e.begin_save().unwrap();
-        e.save_finished(
-            &sent.content,
-            Ok(content("claude:instructions", "b", "rev-2")),
-        );
+        e.save_finished(&sent.content, Ok(content("claude/CLAUDE.md", "b", "rev-2")));
         assert!(!e.is_dirty());
         assert_eq!(e.phase(), &Phase::Ready);
         e.edit("c".into());
@@ -380,10 +458,7 @@ mod tests {
         let sent = e.begin_save().unwrap();
         e.edit("b and more".into());
         assert_eq!(e.text(), "b", "editing is paused while the save runs");
-        e.save_finished(
-            &sent.content,
-            Ok(content("claude:instructions", "b", "rev-2")),
-        );
+        e.save_finished(&sent.content, Ok(content("claude/CLAUDE.md", "b", "rev-2")));
         e.edit("b and more".into());
         assert!(e.is_dirty());
     }
@@ -410,7 +485,7 @@ mod tests {
         e.edit("mine".into());
         let sent = e.begin_save().unwrap();
         e.save_finished(&sent.content, Err(conflict()));
-        e.reload(content("claude:instructions", "theirs", "rev-7"));
+        e.reload(content("claude/CLAUDE.md", "theirs", "rev-7"));
         assert_eq!(e.text(), "theirs");
         assert!(!e.is_dirty());
         assert_eq!(e.phase(), &Phase::Ready);
@@ -422,7 +497,7 @@ mod tests {
         e.edit("mine".into());
         let sent = e.begin_save().unwrap();
         e.save_finished(&sent.content, Err(conflict()));
-        e.keep_editing(content("claude:instructions", "theirs", "rev-7"));
+        e.keep_editing(content("claude/CLAUDE.md", "theirs", "rev-7"));
         assert_eq!(e.text(), "mine");
         assert!(e.can_save());
         let request = e.begin_save().unwrap();
@@ -482,7 +557,7 @@ mod tests {
     fn a_missing_file_can_be_created_by_saving_with_no_revision() {
         let missing = files()
             .into_iter()
-            .find(|f| f.id == "codex:instructions")
+            .find(|f| f.id == "codex/AGENTS.md")
             .unwrap();
         let mut e = Editor::opening(missing.clone());
         e.loaded(ToolFileContent {

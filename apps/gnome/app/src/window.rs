@@ -17,6 +17,7 @@ use crate::util::*;
 use adw::prelude::*;
 use app_core::controller::{Change, Controller};
 use app_core::state::{AppState, Connection};
+use app_core::toolfiles::{QuitGate, QuitStep};
 use app_core::viewmodel::*;
 use app_core::viewstate::{self, SavedSelection, ViewState};
 use gtk::glib;
@@ -53,8 +54,10 @@ pub struct MainWindow {
     /// The fallback from "restarting" to the normal disconnected page is already scheduled.
     restart_fallback_armed: Cell<bool>,
     hold: RefCell<Option<gtk::gio::ApplicationHoldGuard>>,
-    /// The owner answered the question about unsaved edits: the window may close now.
-    closing: Cell<bool>,
+    /// Every way of quitting passes it, so the question about unsaved edits is never skipped.
+    quit_gate: QuitGate,
+    /// The question about unsaved edits was already asked for the automatic restart after an update.
+    restart_asked: Cell<bool>,
 }
 
 impl MainWindow {
@@ -246,7 +249,8 @@ impl MainWindow {
             relaunching: Cell::new(false),
             restart_fallback_armed: Cell::new(false),
             hold: RefCell::new(None),
-            closing: Cell::new(false),
+            quit_gate: QuitGate::default(),
+            restart_asked: Cell::new(false),
         });
 
         // Remember the window and sidebar size. Closing the window only detaches the terminals: the agents run
@@ -256,12 +260,12 @@ impl MainWindow {
             if let Some(win) = weak.upgrade() {
                 win.remember_window(window);
                 // Edits of a global file are asked about, not dropped with the window.
-                if win.extensions.files.has_unsaved_edits() && !win.closing.get() {
+                if win.quit_gate.request(win.extensions.files.leaving()) != QuitStep::Quit {
                     let weak = Rc::downgrade(&win);
                     let window = window.clone();
                     win.extensions.files.confirm_leave(move || {
                         if let Some(win) = weak.upgrade() {
-                            win.closing.set(true);
+                            win.quit_gate.answered();
                         }
                         window.close();
                     });
@@ -681,7 +685,7 @@ impl MainWindow {
                 self.window.present();
             }
             TrayCommand::RestartApp => self.restart_app(None),
-            TrayCommand::Quit => self.app.quit(),
+            TrayCommand::Quit => self.quit_app(),
         }
     }
 
@@ -717,9 +721,48 @@ impl MainWindow {
         });
     }
 
+    /// Quits the app, after asking about unsaved edits of a global file. The quit action, Ctrl+Shift+Q,
+    /// the tray and the restart after an update all come through here or through the window's close.
+    pub fn quit_app(self: &Rc<Self>) {
+        self.when_quit_allowed(None, |win| win.app.quit());
+    }
+
+    /// Runs `then` at once when nothing would be lost, otherwise after the owner has answered the
+    /// question about the unsaved edits. `Keep Editing` and a save that fails run nothing.
+    fn when_quit_allowed(
+        self: &Rc<Self>,
+        on_ask: Option<&Cell<bool>>,
+        then: impl FnOnce(&Rc<Self>) + 'static,
+    ) {
+        if self.quit_gate.request(self.extensions.files.leaving()) == QuitStep::Quit {
+            then(self);
+            return;
+        }
+        if let Some(asked) = on_ask {
+            if asked.replace(true) {
+                return;
+            }
+        }
+        let win = self.clone();
+        self.window.present();
+        self.extensions.files.confirm_leave(move || {
+            win.quit_gate.answered();
+            then(&win);
+        });
+    }
+
     /// Starts the installed app again and quits this one. `version` is the Core version the app is
     /// restarting for on its own; it is remembered so the same version never restarts it twice.
     fn restart_app(self: &Rc<Self>, version: Option<String>) {
+        if self.relaunching.get() {
+            return;
+        }
+        // An automatic restart asks only once: after "Keep Editing" the owner restarts it from the banner.
+        let asked = version.is_some().then_some(&self.restart_asked);
+        self.when_quit_allowed(asked, move |win| win.restart_now(version));
+    }
+
+    fn restart_now(self: &Rc<Self>, version: Option<String>) {
         if self.relaunching.replace(true) {
             return;
         }
@@ -733,6 +776,7 @@ impl MainWindow {
         match crate::updates::start_again_after_exit() {
             Ok(()) => self.app.quit(),
             Err(message) => {
+                self.quit_gate.reset();
                 // An automatic restart that failed is not tried again on every refresh.
                 self.relaunching.set(on_its_own);
                 self.ctx
