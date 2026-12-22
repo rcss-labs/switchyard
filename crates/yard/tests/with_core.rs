@@ -408,3 +408,55 @@ async fn an_agent_whose_ssh_was_killed_comes_back_after_the_old_one_is_gone() {
         assert!(y.text().contains("Reconnecting"), "{}", y.text());
     }
 }
+
+/// The Runner drops an offer with the link it came over: it holds secrets. The terminal that was
+/// about to claim it has to get another one.
+#[tokio::test]
+async fn an_agent_starts_although_the_link_was_lost_between_its_offer_and_its_claim() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, env!("CARGO_BIN_EXE_yard")));
+        // The first `yard run --host` comes late; the link says which process it is.
+        let script = std::fs::read_to_string(&c.ssh_binary).unwrap();
+        let dir = root.display();
+        let late = format!(
+            "[ -f '{dir}/go' ] || {{ touch '{dir}/late'; \
+             while [ ! -f '{dir}/go' ]; do sleep 0.05; done; }}\n    exec env -i"
+        );
+        let script = script.replace("exec env -i", &late).replace(
+            "exec python3",
+            &format!("echo $$ > '{dir}/link'\nexec python3"),
+        );
+        std::fs::write(&c.ssh_binary, script).unwrap();
+    })
+    .await;
+    rig.add_host("box").await;
+    let s = rig
+        .scratch(json!({"host": "box", "first_prompt": "add it"}))
+        .await;
+    let id = id_of(&s);
+    let mut y = yard(&rig, &["run", &id], None);
+    let (late, link) = (rig.root.join("late"), rig.root.join("link"));
+    until("ssh is on its way", || late.exists()).await;
+    let old = std::fs::read_to_string(&link).unwrap();
+    // SAFETY: a signal to the fake ssh of the link, which this test's Core started.
+    unsafe { libc::kill(old.trim().parse().unwrap(), libc::SIGKILL) };
+    until("the link is back", || {
+        std::fs::read_to_string(&link).is_ok_and(|new| !new.trim().is_empty() && new != old)
+    })
+    .await;
+    rig.wait_host("box", "connected").await;
+    std::fs::write(rig.root.join("go"), "").unwrap();
+    until("the CLI is up there", || starts(&s) == 1).await;
+    let now = rig
+        .wait_for(&id, "running", |s| {
+            s["terminal"] == "elsewhere" && s.get("interruption").is_none()
+        })
+        .await;
+    assert_ne!(now["state"], "failed", "{now}: {}", y.text());
+    let args = file(&s, "argv.log");
+    assert!(args.contains("add it"), "its first message: {args}");
+    assert!(!args.contains("--resume"), "{args}");
+}
