@@ -273,7 +273,7 @@ pub struct Session {
     /// Why the session is `failed`; absent otherwise.
     #[serde(default)]
     pub failure_reason: Option<String>,
-    /// The agent CLI's own conversation id, used to resume it after tmux is lost. Claude: the
+    /// The agent CLI's own conversation id, used to resume it after its run ended. Claude: the
     /// session id; Codex: captured from its first hook payload.
     #[serde(default)]
     pub conversation_id: Option<String>,
