@@ -25,10 +25,24 @@ import SwitchyardKit
         #expect(await app.isGone(within: .seconds(20)))
         #expect(await waitFor(.seconds(5)) { !app.newAppSaw.isEmpty })
         #expect(app.newAppSaw == ["agents still running: 0"], "started once, and only after the agents had stopped")
-        // The first is Update Now; the second makes sure of whatever started since, before the new app.
-        #expect(app.core.state.stopAllReasons == ["update", "update"])
+        #expect(app.core.state.stopAllReasons == ["update"])
         #expect(app.core.state.registeredClients.count == registered, "the old app asks the new Core for no agent")
         #expect(app.agents.count == 2, "no agent was started a second time")
+        #expect(app.agents.allSatisfy { !isRunning($0) })
+    }
+
+    /// Without a window nobody can be asked about the working agents. The app must go on, not wait for ever.
+    @Test func aQuitThatCannotAskIsCancelledAndTheNextOneWorks() async throws {
+        let app = try RunningApp(scenario: "quit-twice", state: .running); defer { app.cleanUp() }
+        try await app.waitForAgents()
+        app.go()
+        #expect(!(await app.isGone(within: .seconds(2))))
+        #expect(app.windowsOnScreen == 0)
+        #expect(!(await app.isGone(within: .seconds(5))))
+        #expect(app.core.state.stopAllReasons.isEmpty && app.agents.allSatisfy { isRunning($0) })
+        app.finishTheWork()
+        app.go(again: true)
+        #expect(await app.isGone(within: .seconds(8)))
         #expect(app.agents.allSatisfy { !isRunning($0) })
     }
 
@@ -54,7 +68,7 @@ private func isRunning(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
     private let folder: URL, bundle: URL, scenario: String, suite: String
     private let process = Process()
 
-    init(scenario: String) throws {
+    init(scenario: String, state: SessionState = .waitingOnMe) throws {
         self.scenario = scenario
         folder = URL(fileURLWithPath: "/tmp/sy-quit-\(UUID().uuidString.prefix(8))")
         bundle = folder.appendingPathComponent("Quit Test.app")
@@ -73,7 +87,7 @@ private func isRunning(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
 
         let now = Date()
         let sample = FakeCoreState.sample()
-        let sessions = ["a", "b"].map { Session(id: $0, name: $0, agent: .claude, workspaceKind: .scratch, path: "/tmp", state: .waitingOnMe, createdAt: now, terminal: .wanted, lastEventAt: now) }
+        let sessions = ["a", "b"].map { Session(id: $0, name: $0, agent: .claude, workspaceKind: .scratch, path: "/tmp", state: state, createdAt: now, terminal: .wanted, lastEventAt: now) }
         core = FakeCoreServer(socketPath: folder.path + "/core.sock", state: FakeCoreState(
             sessions: sessions, approvals: [], inbox: [], policies: sample.policies, credentials: [], hosts: sample.hosts, repos: [], settings: sample.settings))
         core.state.directTerminalEnabled = true
@@ -101,7 +115,17 @@ private func isRunning(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
 
     func waitForAgents() async throws { try #require(await waitFor(.seconds(30)) { agents.count == 2 }) }
 
-    func go() { FileManager.default.createFile(atPath: "\(folder.path)/\(scenario).go", contents: nil) }
+    func go(again: Bool = false) { FileManager.default.createFile(atPath: "\(folder.path)/\(scenario)\(again ? "-again" : "").go", contents: nil) }
+
+    func finishTheWork() {
+        for var s in core.state.sessions { s.state = .waitingOnMe; core.broadcast(.sessionChanged(s)) }
+    }
+
+    /// The owner may be working at this Mac.
+    var windowsOnScreen: Int {
+        let all = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return all.filter { $0[kCGWindowOwnerPID as String] as? pid_t == process.processIdentifier }.count
+    }
 
     func isGone(within limit: Duration) async -> Bool { await waitFor(limit) { !process.isRunning } }
 

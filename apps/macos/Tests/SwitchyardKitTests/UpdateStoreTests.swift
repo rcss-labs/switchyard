@@ -24,6 +24,8 @@ private func makeUpdateStore(server: FakeCoreServer, appVersion: String? = "0.1.
         let server = FakeCoreServer(socketPath: tempSocketPath())
         server.state.updateStepDelay = .milliseconds(60)
         configure(server)
+        // Nobody works, so an update or a restart asks nothing, unless a test wants the question.
+        server.state.finishTheWork()
         try server.start()
         let store = makeUpdateStore(server: server, appVersion: appVersion, record: record, notifier: notifier, grace: grace)
         store.start()
@@ -134,6 +136,25 @@ private func makeUpdateStore(server: FakeCoreServer, appVersion: String? = "0.1.
         store.restartDidNotHappen()
         #expect(await waitUntil { server.state.registeredClients.count == registered + 1 })
         #expect(store.updatePresentation.kind == .updated, "the restart is offered again")
+    }
+
+    @Test func updateNowLeavesItToCoreToStopTheAgentsAfterTheDownload() async throws {
+        let (server, store) = try started { $0.state.enableDirectTerminals() }; defer { store.stop(); server.stop() }
+        #expect(await waitUntil { store.hasLoaded && store.directTerminal })
+        await store.installUpdate()
+        #expect(server.state.installsStopAgents == [true])
+        #expect(server.state.stopAllReasons.isEmpty)
+    }
+
+    @Test func aRefusedInstallSaysWhatCoreSaid() async throws {
+        let reason = "version 0.2.0 is not on offer any more; check for updates again"
+        let (server, store) = try started {
+            $0.override = { method, _ in method == "updates.install" ? .failure(RPCFailure(CoreError.conflictCode, reason)) : nil }
+        }; defer { store.stop(); server.stop() }
+        #expect(await waitUntil { store.updatePresentation.kind == .available })
+        await store.installUpdate()
+        #expect(store.toast?.message == "The update was not installed: \(reason)")
+        #expect(store.toast?.isError == true)
     }
 
     @Test func aRestartAsksOnceBeforeItStopsWorkingAgents() async throws {

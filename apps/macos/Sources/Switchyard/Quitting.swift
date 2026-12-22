@@ -7,8 +7,8 @@ import SwitchyardKit
 enum AppQuit {
     enum Phase {
         case running
-        /// The agents are being stopped and the new version started; the quit follows by itself.
-        case restarting
+        /// The agents are being stopped, and for an update the new version started; the quit follows by itself.
+        case leaving
         /// Everything was asked and stopped: the app goes without another question.
         case ready
     }
@@ -63,7 +63,7 @@ enum AppRelauncher {
         let url = Bundle.main.bundleURL
         guard AppQuit.phase == .running, url.pathExtension == "app",
               UnsavedEdits.mayQuit(verb: "Restart", gerund: "Restarting") else { model.store.restartDidNotHappen(); return }
-        AppQuit.phase = .restarting
+        AppQuit.phase = .leaving
         Task {
             await model.store.stopForRestart()
             await model.terminals.endAll()
@@ -106,7 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var stopAgents: (@MainActor (QuitCause) async -> Void)?
     /// Agents are working, so the owner is asked.
     var mustAsk: (@MainActor () -> Bool)?
-    /// Asks, once: whether the owner agreed.
+    /// Asks, once, as a sheet of the window (shown if it was closed): whether the owner agreed.
     var askToStop: (@MainActor () async -> Bool)?
 
     @MainActor func connect(to model: AppModel) {
@@ -127,16 +127,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let cause = QuitCause.current
             // Logout and shutdown cannot wait for an answer: nothing is asked, the agents are stopped correctly.
             if cause == .owner {
-                // The restart for an update quits by itself in a moment, when the new version has started.
-                guard AppQuit.phase != .restarting, UnsavedEdits.mayQuit(verb: "Quit", gerund: "Quitting") else { return .terminateCancel }
+                // A quit or restart that is under way ends the app by itself in a moment.
+                guard AppQuit.phase != .leaving, UnsavedEdits.mayQuit(verb: "Quit", gerund: "Quitting") else { return .terminateCancel }
             }
             guard let stopAgents else { return .terminateNow }
-            let asks = cause == .owner && mustAsk?() == true
-            if !asks { AppQuit.endAtTheLatest() }
-            Task { @MainActor in
-                // Asked once, as a sheet of the window (shown if it was closed); nothing is stopped unless the owner agrees.
-                if asks, let askToStop, !(await askToStop()) { sender.reply(toApplicationShouldTerminate: false); return }
-                AppQuit.endAtTheLatest()
+            if cause == .owner, mustAsk?() == true, let askToStop {
+                // Not "later": AppKit would hold the whole app until the answer. The quit goes on by itself afterwards.
+                Task {
+                    guard await askToStop(), AppQuit.phase == .running else { return }
+                    AppQuit.phase = .leaving
+                    AppQuit.endAtTheLatest()
+                    await stopAgents(cause)
+                    AppQuit.phase = .ready
+                    AppQuit.request()
+                }
+                return .terminateCancel
+            }
+            AppQuit.endAtTheLatest()
+            Task {
                 await stopAgents(cause)
                 sender.reply(toApplicationShouldTerminate: true)
             }

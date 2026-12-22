@@ -75,10 +75,14 @@ struct TerminalStartPlannerTests {
         #expect(!p.isQueued("a"))
     }
 
-    @Test func anAgentWhoseSessionIsGoneIsDropped() {
+    @Test func anOfferWaitsForAnAgentThatIsNotListedYetUntilItIsRemoved() {
         var p = TerminalStartPlanner()
+        p.want("new")
+        #expect(plan(&p, []).isEmpty)
+        #expect(plan(&p, [session("new")]) == ["new"])
         p.want("ghost")
         #expect(plan(&p, []).isEmpty)
+        p.ended("ghost")
         #expect(!p.isQueued("ghost"))
     }
 }

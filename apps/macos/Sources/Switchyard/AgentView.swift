@@ -17,7 +17,8 @@ struct AgentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
                     .accessibilityLabel(line)
             }
-            if !showsConsent { BannerRow(session: session) }
+            // Its text is read in full before the page below gets its share of a small window.
+            if !showsConsent { BannerRow(session: session).layoutPriority(1) }
             TabRow(session: session)
             Divider()
             Group {
@@ -176,8 +177,9 @@ private struct BannerRow: View {
                 Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Agent failed").fontWeight(.semibold)
-                    Text(session.failureReason ?? "Look at the terminal for the cause, then retry.").foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    let reason = Text(session.failureReason ?? "Look at the terminal for the cause, then retry.").foregroundStyle(.secondary)
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    ViewThatFits(in: .vertical) { reason; ScrollView { reason } }.frame(maxHeight: 160)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)

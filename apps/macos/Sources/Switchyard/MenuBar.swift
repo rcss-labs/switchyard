@@ -21,7 +21,8 @@ struct MenuBarLabel: View {
             if store.updatePresentation.kind == .available { Image(systemName: "arrow.up.circle.fill").accessibilityLabel("Update available") }
         }
         // Lets a notification click bring the window back even if it was closed.
-        .onAppear { store.onShowMainWindow = { NSApp.activate(); openWindow(id: "main") } }
+        // It appears even when it is not in the menu bar. A background run never shows a window.
+        .onAppear { if !BackgroundRun.isOn { store.onShowMainWindow = { NSApp.activate(); openWindow(id: "main") } } }
     }
 }
 

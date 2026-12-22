@@ -1,0 +1,104 @@
+import AppKit
+import SwiftUI
+import Testing
+import FakeCoreKit
+@testable import SwitchyardKit
+@testable import Switchyard
+
+/// A page that asks for more height than the window has pushes everything out under the toolbar. Measured in a view
+/// that is in no window, at the smallest size the window can have.
+@MainActor @Suite(.serialized) struct PageHeightTests {
+    private static let smallest = NSSize(width: 960, height: 600)
+
+    private func height(of model: AppModel) async throws -> CGFloat {
+        let root = RootView().environment(model.store).environment(model).frame(minWidth: Self.smallest.width, minHeight: Self.smallest.height)
+        let view = NSHostingView(rootView: root)
+        view.appearance = NSAppearance(named: .aqua)
+        view.sizingOptions = []
+        view.frame = NSRect(origin: .zero, size: Self.smallest)
+        // The split view asks its columns for their smallest height a moment after they appeared.
+        for _ in 0..<8 { try await Task.sleep(for: .milliseconds(50)); view.layoutSubtreeIfNeeded() }
+        return try #require(view.subviews.map(\.frame.height).max())
+    }
+
+    private func withModel(_ body: @MainActor (AppModel) async throws -> Void) async throws {
+        let server = FakeCoreServer(socketPath: "/tmp/sy-height-\(getpid()).sock", state: .sample(warnedApproval: true, gatedCases: true))
+        server.state.enableDirectTerminals()
+        try server.start(); defer { server.stop() }
+        let store = AppStore(client: CoreClient(socketPath: server.socketPath), authenticator: NoAuth(), notifier: NoNotifier())
+        let terminals = TerminalRegistry()
+        terminals.locateYard = { nil }
+        store.start(); defer { store.stop() }
+        for _ in 0..<100 where !store.hasLoaded { try await Task.sleep(for: .milliseconds(50)) }
+        try await body(AppModel(store: store, terminals: terminals))
+    }
+
+    @Test func everyStateOfTheTerminalTabFitsTheSmallestWindow() async throws {
+        try await withModel { model in
+            let store = model.store, now = Date()
+            @MainActor func check(_ expected: DirectPaneState, _ change: (inout Session) -> Void) async throws {
+                var s = try #require(store.session("d1"))
+                s.waitingReason = nil; s.state = .running; s.terminal = .none; s.createdAt = now; s.lastEventAt = now
+                change(&s)
+                store.apply(.sessionChanged(s)); store.open(agent: "d1", tab: .terminal)
+                #expect(DirectPaneState.of(s, in: store, model: model) == expected)
+                #expect(try await height(of: model) == Self.smallest.height, "\(expected)")
+            }
+            try await check(.interrupted) { $0.state = .waitingOnMe; $0.waitingReason = .interrupted }
+            try await check(.elsewhere) { $0.terminal = .elsewhere }
+            try await check(.asleep) { $0.createdAt = now.addingTimeInterval(-9 * 86_400); $0.lastEventAt = $0.createdAt }
+            try await check(.starting) { $0.terminal = .wanted }
+            try await check(.idle) { $0.state = .done }
+            store.coreIsTooOld = true
+            try await check(.coreTooOld) { _ in }
+            store.coreIsTooOld = false
+            model.terminals.start("d1") // there is no yard, so it says why it could not be opened
+            try await check(.terminal) { $0.terminal = .wanted }
+        }
+    }
+
+    @Test func theLongestTextsAboveTheTerminalFitTheSmallestWindow() async throws {
+        try await withModel { model in
+            let store = model.store
+            // The longest path macOS allows.
+            let path = "/Users/me/" + (0..<4).map { String(repeating: "folder-\($0)-", count: 28) }.joined(separator: "/")
+            var approval = try #require(store.approvals.first { $0.id == "a4" })
+            approval.folder = ApprovalFolder(path: path, name: String(repeating: "folder-3-", count: 28), isRepo: true, dirty: true)
+            approval.warning = store.approvals.first { $0.id == "a3" }?.warning
+            store.apply(.approvalRequested(approval))
+            for tab in [AgentTab.terminal, .approvals] {
+                store.open(agent: "s12", tab: tab)
+                #expect(try await height(of: model) == Self.smallest.height, "folder approval, \(tab)")
+            }
+            var failed = try #require(store.session("s7"))
+            failed.failureReason = String(repeating: "Could not make \(path). ", count: 5)
+            store.apply(.sessionChanged(failed)); store.open(agent: "s7", tab: .terminal)
+            #expect(try await height(of: model) == Self.smallest.height, "failure")
+        }
+    }
+
+    @Test func theNewAgentSheetFitsTheSmallestWindow() async throws {
+        try await withModel { model in
+            let sheet = NSHostingView(rootView: NewAgentSheet().environment(model.store).environment(model))
+            #expect(sheet.fittingSize.height <= Self.smallest.height)
+        }
+    }
+
+    @Test func aCardThatDoesNotFitScrollsToItsButton() async throws {
+        let text = String(repeating: "Every word of this can be read. ", count: 40)
+        let view = NSHostingView(rootView: PaneCard(icon: "hourglass", text: text, button: "Start", action: {}))
+        view.sizingOptions = []
+        // SwiftUI sizes the content of a scroll view only in a window. This one is never shown.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 150), styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        for _ in 0..<4 { try await Task.sleep(for: .milliseconds(50)); view.layoutSubtreeIfNeeded() }
+        func scrollView(in view: NSView) -> NSScrollView? { view as? NSScrollView ?? view.subviews.lazy.compactMap(scrollView).first }
+        let page = try #require(scrollView(in: view)?.documentView)
+        let words = NSHostingView(rootView: Text(text).font(.headline).frame(width: 220)).fittingSize.height
+        #expect(page.frame.height > words)
+    }
+}
+
+private struct NoAuth: AdminAuthenticating { func authenticate(reason: String) async throws {} }
+private struct NoNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?) {} }

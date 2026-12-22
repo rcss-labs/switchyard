@@ -41,7 +41,7 @@ extension DirectPaneState {
         let terminal = model.terminals.existing(session.id)
         return .of(session, terminalLive: terminal.map { !$0.exited && $0.failure == nil } ?? false,
                    terminalExited: terminal?.exited ?? false, terminalFailed: terminal?.failure != nil,
-                   queued: store.queuedTerminals.contains(session.id), coreOffers: store.directTerminal || !store.hasLoaded)
+                   queued: store.queuedTerminals.contains(session.id), coreOffers: !store.coreIsTooOld)
     }
 }
 
@@ -57,8 +57,10 @@ private struct StartingCard: View {
     }
 }
 
-/// Wraps at any width; nothing is cut off at the smallest window.
-private struct PaneCard: View {
+/// Wraps at any width, in the middle of the pane; text that does not fit scrolls. The scroll view also keeps the
+/// height of the text to itself: a page asks for what its text needs in the narrowest column, and would push the
+/// window's content out under the toolbar.
+struct PaneCard: View {
     let icon: String?
     let text: String
     let button: String?
@@ -66,17 +68,21 @@ private struct PaneCard: View {
     var spinner = false
 
     var body: some View {
-        VStack(spacing: 12) {
-            if spinner { ProgressView().controlSize(.regular) }
-            if let icon { Image(systemName: icon).font(.largeTitle).foregroundStyle(Brand.signalOrange) }
-            Text(text).font(.headline).foregroundStyle(Brand.offWhite).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-            if let button { Button(button, action: action).buttonStyle(SignalButtonStyle()) }
+        GeometryReader { pane in
+            ScrollView {
+                VStack(spacing: 12) {
+                    if spinner { ProgressView().controlSize(.regular) }
+                    if let icon { Image(systemName: icon).font(.largeTitle).foregroundStyle(Brand.signalOrange) }
+                    Text(text).font(.headline).foregroundStyle(Brand.offWhite).multilineTextAlignment(.center)
+                    if let button { Button(button, action: action).buttonStyle(SignalButtonStyle()) }
+                }
+                .padding(24)
+                .frame(maxWidth: 420)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Brand.graphite))
+                .padding(16)
+                .frame(maxWidth: .infinity, minHeight: pane.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .padding(24)
-        .frame(maxWidth: 420)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Brand.graphite))
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.opacity(0.0001))
     }
 }

@@ -215,8 +215,9 @@ extension CoreClient {
 
     public func updateStatus() async throws -> UpdateStatus { try await call("updates.status") }
     public func checkForUpdates() async throws -> UpdateStatus { try await call("updates.check") }
-    public func installUpdate(version: String) async throws -> UpdateStatus {
-        try await call("updates.install", params: ["version": .string(version)])
+    /// `stopAgents`: the owner agreed that Core stops the agents, which it does after the download.
+    public func installUpdate(version: String, stopAgents: Bool) async throws -> UpdateStatus {
+        try await call("updates.install", params: stopAgents ? ["version": .string(version), "stop_agents": true] : ["version": .string(version)])
     }
 
     public func listCredentials() async throws -> [CredentialBinding] { try await lossyList("credentials.list") }

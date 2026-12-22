@@ -16,7 +16,7 @@ struct UpdateBanner: View {
                     Text(p.title).font(.callout.weight(.medium))
                     if let detail = p.detail {
                         Text(detail).font(.caption).foregroundStyle(p.kind == .failed ? Color.red : Color.secondary)
-                            .lineLimit(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            .lineLimit(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).help(detail)
                     }
                     if p.kind == .downloading {
                         if let percent = p.percent {

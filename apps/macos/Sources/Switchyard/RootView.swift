@@ -33,7 +33,8 @@ struct RootView: View {
         .overlay(alignment: .bottomTrailing) { ToastView() }
         .confirmation(isPresented: Binding(get: { store.toolFiles.confirmingLeave }, set: { _ in }),
                       title: "Save your changes to \(store.toolFiles.current?.file.title ?? "the file")?",
-                      message: "The file has edits that are not saved yet.") {
+                      message: "The file has edits that are not saved yet.",
+                      onClosed: { Task { await store.toolFiles.resolveLeave(.cancel) } }) {
             let files = store.toolFiles
             return [
                 ConfirmationButton(title: "Save") { Task { await files.resolveLeave(.save) } },

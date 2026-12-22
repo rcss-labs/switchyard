@@ -19,10 +19,15 @@ enum Scenario {
         let store = model.store
         func wait(_ condition: @MainActor () -> Bool) async { while !condition() { try? await Task.sleep(for: .milliseconds(100)) } }
         // `<name>.go` in the output folder says when: the test first looks at the running app.
-        func go() async { await wait { FileManager.default.fileExists(atPath: "\(dir)/\(name).go") } }
+        func go(_ which: String = "") async { await wait { FileManager.default.fileExists(atPath: "\(dir)/\(name)\(which).go") } }
         switch name {
         case "quit":
             await go()
+            AppQuit.request()
+        case "quit-twice":
+            await go()
+            AppQuit.request()
+            await go("-again")
             AppQuit.request()
         case "quit-hangs":
             await go()

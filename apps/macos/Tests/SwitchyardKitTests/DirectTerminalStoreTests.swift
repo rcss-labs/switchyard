@@ -116,7 +116,8 @@ import FakeCoreKit
         #expect(started == ["s3"])
     }
 
-    @Test func quittingNamesTheWorkingAgentsOnlyAndStopsThemAfterwards() async throws {
+    /// `runs.stop_all` stops every run, wherever its terminal is, and an agent that is about to start does not start.
+    @Test func quittingNamesEveryWorkingAgentAndStopsThemAfterwards() async throws {
         let stopped = Box(0)
         let core = try server(capable: true) { method, _ in
             if method == "runs.stop_all" { stopped.mutate { $0 += 1 }; return .success(["stopped": 2, "remaining": 0]) }
@@ -129,11 +130,62 @@ import FakeCoreKit
         var working = try #require(store.session("s3")); working.state = .running; working.terminal = .live
         var idle = try #require(store.session("s1")); idle.state = .waitingOnMe; idle.terminal = .live
         var elsewhere = try #require(store.session("s4")); elsewhere.state = .running; elsewhere.terminal = .elsewhere
-        for s in [working, idle, elsewhere] { store.apply(.sessionChanged(s)) }
+        let starting = Session(id: "new", name: "starting", state: .preparing, createdAt: Date())
+        for s in store.sessions { var s = s; s.state = .done; store.apply(.sessionChanged(s)) }
+        for s in [working, idle, elsewhere, starting] { store.apply(.sessionChanged(s)) }
         let question = try #require(store.quitQuestion(reason: .quit))
-        #expect(question.agents == [store.title(for: working)])
+        #expect(Set(question.agents) == Set([working, elsewhere, starting].map { store.title(for: $0) }))
+        #expect(question.agents.count == 3)
         #expect(await store.stopAllRuns(reason: .appQuit))
         #expect(stopped.value == 1)
+    }
+
+    @Test func aQuestionNobodyCanSeeOrThatIsTakenAwayIsACancel() async throws {
+        let core = try server(capable: true); defer { core.stop() }
+        let store = makeStore(server: core)
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && store.directTerminal })
+        var working = try #require(store.session("s3")); working.state = .running; working.terminal = .live
+        store.apply(.sessionChanged(working))
+        let answers = Box<[Bool]>([])
+        // No window ever shows it.
+        Task { let answer = await store.askToStop(for: .quit); answers.mutate { $0.append(answer) } }
+        #expect(await waitUntil(timeout: .seconds(9)) { answers.value == [false] })
+        #expect(store.pendingStop == nil)
+        // Its window closes.
+        Task { let answer = await store.askToStop(for: .quit); answers.mutate { $0.append(answer) } }
+        #expect(await waitUntil { store.pendingStop != nil })
+        store.pendingStop?.resolve(.closedByCode)
+        #expect(await waitUntil { answers.value == [false, false] })
+    }
+
+    @Test func aCoreThatFailsToAnswerOnceIsAskedAgainAndNotCalledTooOld() async throws {
+        let core = FakeCoreServer(socketPath: tempSocketPath()); core.state.enableDirectTerminals()
+        let asked = Box(0)
+        core.override = { method, _ in
+            guard method == "system.ping" else { return nil }
+            asked.mutate { $0 += 1 }
+            return asked.value == 1 ? .failure(RPCFailure(-32603, "busy")) : nil
+        }
+        try core.start(); defer { core.stop() }
+        let store = makeStore(server: core)
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+        #expect(await waitUntil(timeout: .seconds(8)) { store.directTerminal })
+        #expect(await waitUntil { core.state.registeredClients.count == 1 })
+    }
+
+    @Test func anOfferForAnAgentThatIsNotListedYetWaitsForIt() async throws {
+        let core = try server(capable: true); defer { core.stop() }
+        let store = makeStore(server: core)
+        var started: [String] = []
+        store.startTerminal = { started.append($0) }
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && store.directTerminal })
+        store.apply(.terminalWanted(sessionId: "new"))
+        try await Task.sleep(for: .milliseconds(1200))
+        store.apply(.sessionChanged(Session(id: "new", name: "new", state: .running, createdAt: Date(), terminal: .wanted, lastEventAt: Date())))
+        #expect(started.contains("new"))
     }
 
     @Test func stoppingNeverWaitsLongerThanItsLimit() async throws {
@@ -168,7 +220,7 @@ import FakeCoreKit
         #expect(many.message.contains("Updating stops them.") && many.message.contains("A5 and 3 more") && !many.message.contains("A6,"))
     }
 
-    @Test func anUpdateAsksFirstThenStopsTheAgentsBeforeInstalling() async throws {
+    @Test func anUpdateAsksFirstAndLeavesTheAgentsToCore() async throws {
         let order = Box<[String]>([])
         let core = try server(capable: true) { method, _ in
             if method == "runs.stop_all" || method == "updates.install" { order.mutate { $0.append(method) } }
@@ -191,8 +243,7 @@ import FakeCoreKit
         #expect(await waitUntil { store.pendingStop != nil })
         store.pendingStop?.resolve(.button(1))
         await agreed.value
-        #expect(order.value.first == "runs.stop_all")
-        #expect(order.value.contains("updates.install"))
+        #expect(order.value == ["updates.install"])
     }
 
     @Test func anEventThatOnlyMovesTheLastActivityDoesNotInvalidateTheAgents() async throws {

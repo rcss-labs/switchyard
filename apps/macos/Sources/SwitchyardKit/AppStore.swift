@@ -208,9 +208,20 @@ public final class AppStore {
     /// The agent the owner is looking at.
     public var onScreenAgent: String? { if case .agent(let id) = route { return id }; return nil }
 
+    /// Core answered that it does not run agents in terminals. Before its answer nothing is known.
+    public internal(set) var coreIsTooOld = false
+
     private func detectDirectTerminal() async {
-        let caps = (try? await client.capabilities()) ?? []
+        guard let caps = try? await client.capabilities() else {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                // After a lost connection the next one asks.
+                if self?.connection == .connected { await self?.detectDirectTerminal() }
+            }
+            return
+        }
         directTerminal = caps.contains(Capabilities.directTerminal)
+        coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
         starterTimer?.cancel()
@@ -251,10 +262,10 @@ public final class AppStore {
         pumpTerminalStarts()
     }
 
-    /// The agents that stop when the app quits: working, and run by a terminal of a client.
+    /// The agents whose work a quit or an update interrupts. Wherever its terminal is: Core stops every run.
     public var workingAgents: [Session] {
         guard directTerminal else { return [] }
-        return sessions.filter { [.running, .planning, .preparing].contains($0.state) && $0.terminal == .live }
+        return sessions.filter { [.running, .planning, .preparing].contains($0.state) }
     }
 
     /// What to ask before the app goes away; nil when nothing would be lost.
@@ -268,17 +279,26 @@ public final class AppStore {
     @ObservationIgnored private var stopAnswer: CheckedContinuation<Bool, Never>?
 
     /// Asks once when working agents would be stopped: true when nothing is lost or the owner pressed the confirming
-    /// button. Cancel, or a question taken away by code, is false. The window is shown so the question has a place.
+    /// button. Cancel is false, and so is a question that was taken away or that no window could show in 5 seconds.
     public func askToStop(for reason: QuitReason) async -> Bool {
         guard let question = quitQuestion(reason: reason) else { return true }
         stopAnswer?.resume(returning: false); stopAnswer = nil
         onShowMainWindow?()
         return await withCheckedContinuation { continuation in
             stopAnswer = continuation
-            pendingStop = ConfirmationQuestion(title: question.title, message: question.message, buttons: [
-                ConfirmationButton(title: "Cancel", role: .cancel) { [weak self] in self?.finishStopQuestion(false) },
-                ConfirmationButton(title: question.confirmTitle) { [weak self] in self?.finishStopQuestion(true) },
-            ])
+            var asked: ConfirmationQuestion?
+            // A question that a newer one replaced has had its answer.
+            let finish = { [weak self] (go: Bool) in
+                if let self, let asked, self.pendingStop === asked { self.finishStopQuestion(go) }
+                asked = nil
+            }
+            let new = ConfirmationQuestion(title: question.title, message: question.message, buttons: [
+                ConfirmationButton(title: "Cancel", role: .cancel) { finish(false) },
+                ConfirmationButton(title: question.confirmTitle) { finish(true) },
+            ], onClosed: { finish(false) })
+            asked = new
+            pendingStop = new
+            Task { try? await Task.sleep(for: .seconds(5)); if !new.isShown { new.resolve(.closedByCode) } }
         }
     }
 
@@ -649,25 +669,23 @@ public final class AppStore {
     /// "Update Now" and "Try Again": Core downloads and installs; progress arrives as `update_changed`.
     public func installUpdate() async {
         guard let version = updateStatus?.available?.version else { return }
-        // The agents stop and come back with their conversation, so the owner is asked once.
+        // The agents stop and come back with their conversation, so the owner is asked once. Core stops them when
+        // the download is there, and offers them again when the install fails.
         guard await askToStop(for: .update) else { return }
-        _ = await stopAllRuns(reason: .update)
         ownerStartedUpdate = true
         let eventsBefore = updateEvents
         do {
-            let answer = try await client.installUpdate(version: version)
+            let answer = try await client.installUpdate(version: version, stopAgents: directTerminal)
             // Events that arrived while the call was in flight are newer than its answer.
             if updateEvents == eventsBefore { updateStatus = answer }
-        } catch let e as CoreError where e.isConflict {
-            ownerStartedUpdate = false
-            showToast("That update is no longer on offer, or one is already running.", isError: true)
-            await reloadUpdates()
         } catch let e as CoreError where e.isMethodNotFound {
             ownerStartedUpdate = false
             updatesSupported = false; updateStatus = nil
         } catch {
             ownerStartedUpdate = false
-            showToast(error.localizedDescription, isError: true)
+            if case CoreError.rpc(_, let reason) = error { showToast("The update was not installed: \(reason)", isError: true) }
+            else { showToast(error.localizedDescription, isError: true) }
+            await reloadUpdates()
         }
     }
 
