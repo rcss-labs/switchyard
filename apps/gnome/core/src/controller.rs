@@ -4,8 +4,7 @@
 //! Callbacks and the listener run on the connection thread. The GTK app hops them onto the main loop.
 
 use crate::api_types::{
-    insight_method, AdminUnlock, FinishResult, ToolFile, ToolFileContent, UsageHistory,
-    CONNECTOR_NAMES,
+    AdminUnlock, FinishResult, ToolFile, ToolFileContent, UsageHistory, CONNECTOR_NAMES,
 };
 use crate::client::{Client, ClientConfig, ClientEvent};
 use crate::error::{RpcError, RpcResult};
@@ -280,7 +279,7 @@ impl Controller {
         self.update(|s| s.history_days = days);
         let this = self.clone();
         self.inner.client.call_typed(
-            insight_method::USAGE_HISTORY,
+            method::USAGE_HISTORY,
             json!({"days": days}),
             move |result: RpcResult<UsageHistory>| {
                 this.update(|s| {
@@ -297,7 +296,7 @@ impl Controller {
         self.update(|s| s.machine_period = period);
         let this = self.clone();
         self.inner.client.call_typed(
-            insight_method::MACHINE_STATUS,
+            method::MACHINE_STATUS,
             json!({"period": period}),
             move |result: RpcResult<MachineStatus>| {
                 this.update(|s| {
@@ -312,7 +311,7 @@ impl Controller {
     pub fn load_tool_files(&self) {
         let this = self.clone();
         self.inner.client.call_typed(
-            insight_method::TOOL_FILES_LIST,
+            method::TOOL_FILES_LIST,
             json!({}),
             move |result: RpcResult<Vec<ToolFile>>| {
                 this.update(|s| apply_remote(&mut s.tool_files, result))
@@ -327,7 +326,7 @@ impl Controller {
     ) {
         self.inner
             .client
-            .call_typed(insight_method::TOOL_FILES_READ, json!({"id": id}), done);
+            .call_typed(method::TOOL_FILES_READ, json!({"id": id}), done);
     }
 
     /// Saves a file of the AI tools. Needs the admin unlock; `revision` is the one that was read (None
@@ -341,7 +340,7 @@ impl Controller {
     ) {
         let this = self.clone();
         self.request_admin::<ToolFileContent>(
-            insight_method::TOOL_FILES_SAVE,
+            method::TOOL_FILES_SAVE,
             json!({"id": id, "content": content, "revision": revision}),
             move |result| {
                 if result.is_ok() {

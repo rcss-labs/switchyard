@@ -556,7 +556,6 @@ fn session_mut<'a>(data: &'a mut FakeData, id: &str) -> Result<&'a mut Session, 
 }
 
 fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Event>) -> Outcome {
-    use crate::api_types::insight_method::*;
     use method::*;
     let ok = |v: Value| -> Outcome { Ok(v) };
     match name {

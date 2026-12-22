@@ -4,15 +4,6 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use switchyard_proto::{AgentKind, Session, SessionState, UsageEntry};
 
-/// Methods of the usage, machine and tool-file screens (docs/api.md); `crates/proto` does not list them yet.
-pub mod insight_method {
-    pub const USAGE_HISTORY: &str = "usage.history";
-    pub const MACHINE_STATUS: &str = "machine.status";
-    pub const TOOL_FILES_LIST: &str = "tool_files.list";
-    pub const TOOL_FILES_READ: &str = "tool_files.read";
-    pub const TOOL_FILES_SAVE: &str = "tool_files.save";
-}
-
 /// Connectors whose tokens Core stores (`connectors.set_token`).
 pub const CONNECTOR_NAMES: &[&str] = &["jira", "github", "slack", "onepassword"];
 
