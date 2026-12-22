@@ -127,6 +127,26 @@ impl Sidebar {
                 s.activated(row.widget_name().as_str());
             }
         });
+        // The Delete key on the selected finished agent asks to remove it from the list.
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(&sidebar);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let Some(s) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let selected = match &*s.selection.borrow() {
+                Selection::Agent(id) => Some(id.clone()),
+                _ => None,
+            };
+            match (key, selected) {
+                (gtk::gdk::Key::Delete, Some(id)) => {
+                    s.ctx.command(UiCommand::RemoveAgents(vec![id]));
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        sidebar.list.add_controller(keys);
         let weak = Rc::downgrade(&sidebar);
         sidebar.footer.connect_row_activated(move |_, row| {
             if let Some(s) = weak.upgrade() {
@@ -214,6 +234,7 @@ impl Sidebar {
             &pending,
             &search,
             state.loaded_once,
+            state.remove_supported,
         ));
         if sig == self.last_signature.get() {
             return;
@@ -269,13 +290,50 @@ impl Sidebar {
             header_row.set_child(Some(&header));
             header_row.set_selectable(false);
             header_row.set_activatable(false);
+            if *group == Group::Done && state.remove_supported != Some(false) {
+                attach_menu(
+                    &self.ctx,
+                    &header_row,
+                    "Remove all finished",
+                    finished_agent_ids(state, &search),
+                );
+            }
             self.list.append(&header_row);
             for agent in agents {
-                self.list.append(&agent_row(state, agent));
+                let row = agent_row(state, agent);
+                if can_remove(state, agent) {
+                    attach_menu(&self.ctx, &row, "Remove from list", vec![agent.id.clone()]);
+                }
+                self.list.append(&row);
             }
         }
         self.apply_selection();
     }
+}
+
+/// A right click on the row offers one action, which asks before it does anything.
+fn attach_menu(ctx: &Rc<Ctx>, row: &gtk::ListBoxRow, text: &str, ids: Vec<String>) {
+    let popover = gtk::Popover::new();
+    popover.set_has_arrow(false);
+    popover.set_halign(gtk::Align::Start);
+    let button = gtk::Button::with_label(text);
+    button.add_css_class("flat");
+    popover.set_child(Some(&button));
+    popover.set_parent(row);
+    let (menu, ctx) = (popover.clone(), ctx.clone());
+    button.connect_clicked(move |_| {
+        menu.popdown();
+        ctx.command(UiCommand::RemoveAgents(ids.clone()));
+    });
+    let click = gtk::GestureClick::new();
+    click.set_button(gtk::gdk::BUTTON_SECONDARY);
+    let menu = popover.clone();
+    click.connect_pressed(move |_, _, x, y| {
+        menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        menu.popup();
+    });
+    row.add_controller(click);
+    row.connect_destroy(move |_| popover.unparent());
 }
 
 fn agent_row(state: &AppState, agent: &switchyard_proto::Session) -> gtk::ListBoxRow {
