@@ -43,8 +43,21 @@ pub trait Sweeper: Send + Sync + 'static {
     fn sweep_all(&self, live: &HashSet<String>) -> usize;
 }
 
-/// The real sweep: processes that carry a session's marker and belong to no live run.
-pub struct MarkerSweeper;
+/// The real sweep. It ends only what is provably this Runner's own: the marker AND a
+/// `SWITCHYARD_SOCKET` below the Runner's per-session socket directory. A Mac that is also a remote
+/// host, or a second Core of the same user, has agents with the same marker that are not ours.
+pub struct MarkerSweeper {
+    scope: PathBuf,
+}
+
+impl MarkerSweeper {
+    /// `agents_dir` is where `AgentSockets` puts the per-session sockets: `<runner dir>/agents`.
+    pub fn new(agents_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            scope: agents_dir.into(),
+        }
+    }
+}
 
 fn run_keys(live: &HashSet<String>) -> HashSet<switchyard_proto::sweep::RunKey> {
     live.iter()
@@ -57,12 +70,14 @@ fn run_keys(live: &HashSet<String>) -> HashSet<switchyard_proto::sweep::RunKey> 
 impl Sweeper for MarkerSweeper {
     fn sweep_session(&self, session_id: &str, live: &HashSet<String>) -> usize {
         // An id that is not a session id is refused by the sweep, and nothing is touched.
-        switchyard_proto::sweep::sweep_session(session_id, &run_keys(live))
+        switchyard_proto::sweep::sweep_session(session_id, &run_keys(live), &self.scope)
             .map(|killed| killed.len())
             .unwrap_or(0)
     }
     fn sweep_all(&self, live: &HashSet<String>) -> usize {
-        switchyard_proto::sweep::sweep(&run_keys(live)).len()
+        switchyard_proto::sweep::sweep_all(&run_keys(live), &self.scope)
+            .map(|killed| killed.len())
+            .unwrap_or(0)
     }
 }
 
@@ -1038,5 +1053,62 @@ fn exit_with(cause: ExitCause) -> RunExit {
         exit_code: None,
         signal: None,
         cause,
+    }
+}
+
+/// Only on Linux, where the environment of any process of ours can be read. It sweeps with a
+/// scope, so the only processes it can end are the ones started here.
+#[cfg(all(test, target_os = "linux"))]
+mod sweep_tests {
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+
+    struct Started(Child);
+    impl Drop for Started {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn start(session: &str, socket: Option<&std::path::Path>) -> Started {
+        let mut c = Command::new("/bin/sleep");
+        c.arg("300")
+            .env_remove("SWITCHYARD_SOCKET")
+            .env("SWITCHYARD_SESSION_ID", session)
+            .stdout(Stdio::null());
+        if let Some(socket) = socket {
+            c.env("SWITCHYARD_SOCKET", socket);
+        }
+        Started(c.spawn().unwrap())
+    }
+
+    fn gone(p: &mut Started) -> bool {
+        for _ in 0..100 {
+            if p.0.try_wait().unwrap().is_some() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    #[test]
+    fn the_runners_own_leftover_ends_and_a_marked_process_of_another_socket_survives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        for d in ["agents", "agents-other"] {
+            std::fs::create_dir(base.join(d)).unwrap();
+        }
+        let session = "0a1b2c3d-1111-4222-8333-444455556666";
+        let mut ours = start(session, Some(&base.join("agents/x.sock")));
+        let mut other_socket = start(session, Some(&base.join("agents-other/x.sock")));
+        let mut none = start(session, None);
+        std::thread::sleep(Duration::from_millis(200));
+        let sweeper = MarkerSweeper::new(base.join("agents"));
+        assert!(sweeper.sweep_session(session, &HashSet::new()) >= 1);
+        assert!(gone(&mut ours));
+        assert!(other_socket.0.try_wait().unwrap().is_none());
+        assert!(none.0.try_wait().unwrap().is_none());
     }
 }

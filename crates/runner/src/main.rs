@@ -88,7 +88,9 @@ async fn serve() -> i32 {
     );
     let programs = Arc::new(switchyard_runner::programs::ProgramFinder::from_env(&home));
     config.programs = Some(programs.clone());
-    config.sweeper = Arc::new(switchyard_runner::runs::MarkerSweeper);
+    config.sweeper = Arc::new(switchyard_runner::runs::MarkerSweeper::new(
+        default_dir().join("agents"),
+    ));
     let backend = LocalBackend::new(tmux, home)
         .with_programs(programs)
         .with_agent_socket(config.agent_socket.clone())
