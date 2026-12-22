@@ -6,6 +6,7 @@ mod approvals;
 mod creds;
 mod ext;
 pub(crate) mod extradirs;
+pub(crate) mod folders;
 mod gitrec;
 mod hooks;
 mod inbox;

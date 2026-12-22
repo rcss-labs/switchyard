@@ -192,6 +192,7 @@ mod tests {
             outside_policy: Vec::new(),
             unreviewable_files: Vec::new(),
             uses_lfs: false,
+            extra_folders: Vec::new(),
             created_at: Utc.with_ymd_and_hms(2026, 3, 4, 10, 0, 0).unwrap(),
             ended_at: None,
             usage: TokenUsage::default(),

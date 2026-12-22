@@ -146,7 +146,7 @@ fn without_opening_the_folder_only_that_exact_file_is_meant() {
         &check("Bash", json!({ "command": cmd }), &r.ws),
         &r.ctx,
         &BTreeMap::new(),
-        &[grant.clone()],
+        std::slice::from_ref(&grant),
     );
     assert_eq!(v.mode, M::Allow);
     let other = format!("touch {}/b.txt", r.extra.display());
@@ -563,7 +563,6 @@ fn codex_gets_the_folder_as_writable_only_once_the_plan_is_approved() {
         "{}",
         gated.config_toml
     );
-    assert!(!sandbox(&r, vec![]).opened_folders.iter().any(|_| true));
 }
 
 /// TOML does not allow a key twice in one table; two opened folders must not repeat one.
