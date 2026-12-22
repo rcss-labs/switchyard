@@ -18,6 +18,15 @@ struct TerminalProgram: Equatable {
         return TerminalProgram(arguments: [yard, "attach", agentId], environment: environment)
     }
 
+    /// `yard run`: this terminal runs the agent's CLI itself (docs/direct-terminal.md). `clientId` tells Core
+    /// which client holds the run.
+    static func run(session agentId: String, yard: String, clientId: String, takeOver: Bool = false) -> TerminalProgram {
+        var program = attach(to: agentId, yard: yard)
+        program.arguments = [yard, "run"] + (takeOver ? ["--take-over"] : []) + [agentId]
+        program.environment["SWITCHYARD_CLIENT_ID"] = clientId
+        return program
+    }
+
     /// One line for /bin/sh, which Ghostty starts. The shell becomes the program, so it has its process id.
     /// Only names of variables are in it, never values: other users can see the arguments of a process.
     var shellCommand: String {

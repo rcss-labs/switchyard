@@ -32,6 +32,12 @@ final class AppModel {
         store = AppStore(client: client, authenticator: TouchIDAuthenticator(), notifier: notifier, viewState: viewState,
                          appVersion: AppVersion.current, relaunchRecord: UserDefaultsRelaunchRecord(defaults: relaunchDefaults))
         box.store = store
+        // Direct terminals: Core offers a launch, this app creates the terminal (shown or not) and runs `yard run`.
+        terminals.clientId = store.terminalClientId
+        store.startTerminal = { [terminals] id in terminals.start(id) }
+        terminals.onEnded = { [store] id in store.terminalEnded(id) }
+        terminals.onLiveChange = { count in LiveRuns.set(count > 0) }
+        store.confirmQuit = { QuitDialog.ask($0) }
         store.relaunchHandler = { AppRelauncher.relaunch() }
         store.onAgentRestart = { [terminals] id in terminals.existing(id)?.expectRestart() }
         store.start()
@@ -119,19 +125,69 @@ enum AppRelauncher {
     }
 }
 
+/// While agents run in this app, macOS must not end it suddenly (no automatic or sudden termination), or their
+/// programs would be killed without the chance to stop properly.
+@MainActor
+enum LiveRuns {
+    private static var held = false
+    static func set(_ live: Bool) {
+        guard live != held else { return }
+        held = live
+        if live {
+            ProcessInfo.processInfo.disableSuddenTermination()
+            ProcessInfo.processInfo.disableAutomaticTermination("Agents are running")
+        } else {
+            ProcessInfo.processInfo.enableSuddenTermination()
+            ProcessInfo.processInfo.enableAutomaticTermination("Agents are running")
+        }
+    }
+}
+
+/// The one question before working agents are stopped (Cmd+Q, the menu bar, an update): Cancel or go on.
+@MainActor
+enum QuitDialog {
+    static func ask(_ question: QuitQuestion) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = question.title
+        alert.informativeText = question.message
+        let go = alert.addButton(withTitle: question.confirmTitle)
+        let cancel = alert.addButton(withTitle: "Cancel")
+        cancel.keyEquivalent = "\u{1b}"
+        _ = go
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+/// Why macOS asks the app to quit. Logout, restart and shutdown cannot wait for an answer.
+enum QuitCause {
+    case owner, system
+    @MainActor static var current: QuitCause {
+        guard let why = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.enumCodeValue else { return .owner }
+        let system: [OSType] = [OSType(kAEShutDown), OSType(kAERestart), OSType(kAEReallyLogOut)]
+        return system.contains(why) ? .system : .owner
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
     }
     /// Closes the terminals before the app goes away, so that their programs can end properly.
-    var onTerminate: (@MainActor () async -> Void)?
+    var onTerminate: (@MainActor (QuitCause) async -> Void)?
+    /// Asks, once, when agents are working: the question and whether the owner agreed.
+    var mayStopAgents: (@MainActor () -> Bool)?
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
-            guard UnsavedEdits.mayQuit(verb: "Quit", gerund: "Quitting") else { return .terminateCancel }
+            let cause = QuitCause.current
+            // Logout and shutdown cannot wait for an answer: nothing is asked, the agents are stopped correctly.
+            if cause == .owner {
+                guard UnsavedEdits.mayQuit(verb: "Quit", gerund: "Quitting") else { return .terminateCancel }
+                guard mayStopAgents?() ?? true else { return .terminateCancel }
+            }
             guard let onTerminate else { return .terminateNow }
             Task { @MainActor in
-                await onTerminate()
+                await onTerminate(cause)
                 sender.reply(toApplicationShouldTerminate: true)
             }
             return .terminateLater
@@ -155,7 +211,13 @@ struct SwitchyardApp: App {
                 .onAppear {
                     ClientDefaults.theme.apply()
                     model.notifier.activate()
-                    delegate.onTerminate = { await model.terminals.endAll() }
+                    delegate.mayStopAgents = { model.store.mayStopAgents(for: .quit) }
+                    // Agents first stop the way their CLI expects (Core waits at most 10 s), then the terminals close.
+                    // At logout and shutdown the whole wait is shorter than the 20 s the system gives.
+                    delegate.onTerminate = { cause in
+                        await model.store.stopAllRuns(reason: .appQuit, limit: cause == .system ? .seconds(8) : .seconds(10))
+                        await model.terminals.endAll(limit: cause == .system ? .seconds(2) : .seconds(5))
+                    }
                     UnsavedEdits.fileName = { model.store.toolFiles.isDirty ? model.store.toolFiles.current?.file.title : nil }
                 }
                 .task { await Snapshotter.run(model: model) }

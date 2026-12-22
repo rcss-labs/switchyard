@@ -10,6 +10,54 @@ public enum SessionState: String, Codable, Sendable, CaseIterable, Hashable {
 }
 public enum WaitingReason: String, Codable, Sendable, CaseIterable, Hashable {
     case planReady = "plan_ready", approval, question, credentialsUnavailable = "credentials_unavailable"
+    /// The CLI asks something Core cannot see (trust dialog, login): answered in the terminal.
+    case terminal
+    /// Stopped in the middle of its work; waits for Continue.
+    case interrupted
+    /// A reason from a newer Core. Shown as plain "waiting".
+    case unknown
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = WaitingReason(rawValue: raw) ?? .unknown
+    }
+}
+
+/// Who runs the agent's CLI (docs/api.md, "Direct terminal"). Global, not per client.
+public enum TerminalStatus: String, Codable, Sendable, CaseIterable, Hashable {
+    case none, wanted, live, elsewhere
+    /// A value from a newer Core; treated like `none`.
+    case unknown
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = TerminalStatus(rawValue: raw) ?? .unknown
+    }
+}
+
+public enum InterruptionCause: String, Codable, Sendable, CaseIterable, Hashable {
+    case appQuit = "app_quit", terminalClosed = "terminal_closed", connection
+    case coreLost = "core_lost", update, unknown
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = InterruptionCause(rawValue: raw) ?? .unknown
+    }
+}
+
+/// How an agent's last run ended without the agent being finished.
+public struct Interruption: Codable, Sendable, Equatable, Hashable {
+    public var cause: InterruptionCause
+    /// A step may be half done: the last turn event was not a stop.
+    public var wasWorking: Bool
+    public var at: Date
+    public init(cause: InterruptionCause, wasWorking: Bool, at: Date) { self.cause = cause; self.wasWorking = wasWorking; self.at = at }
+    enum CodingKeys: String, CodingKey { case cause, wasWorking = "was_working", at }
+}
+
+public enum Capabilities {
+    /// `system.ping` names it when Core offers launches and serves `runs.*` instead of tmux.
+    public static let directTerminal = "direct_terminal"
 }
 public enum RuleMode: String, Codable, Sendable, CaseIterable, Hashable { case allow, ask, block }
 public enum Capability: Codable, Sendable, Hashable, Comparable, CaseIterable, RawRepresentable {
@@ -267,6 +315,16 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     /// Started plan-first: nothing may be written until the owner approves the plan.
     public var planFirst = false
     public var planApproved = false
+    /// Who runs the agent's CLI. `none` from a Core that does not know the field.
+    public var terminal: TerminalStatus = .none
+    public var interruption: Interruption?
+    /// The last message of the agent's most recent turn, kept after it ended.
+    public var lastMessage: String?
+    /// When the last hook event arrived.
+    public var lastEventAt: Date?
+
+    /// The session without what changes with every event of the agent.
+    var ignoringActivity: Session { var s = self; s.lastEventAt = nil; s.lastMessage = nil; return s }
 
     /// Whether "Allow and start" may be offered; Core refuses it when files could not be reviewed.
     public var canTrustProjectSettings: Bool { unreviewableFiles.isEmpty }
@@ -281,7 +339,9 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
                 waitingReason: WaitingReason? = nil, prUrl: String? = nil, createdAt: Date = Date(),
                 endedAt: Date? = nil, usage: TokenUsage = .init(), failureReason: String? = nil, knownGaps: [String] = [],
                 outsidePolicy: [String] = [], usesLfs: Bool = false, needsProjectConsent: Bool = false,
-                unreviewableFiles: [String] = [], planFirst: Bool = false, planApproved: Bool = false) {
+                unreviewableFiles: [String] = [], planFirst: Bool = false, planApproved: Bool = false,
+                terminal: TerminalStatus = .none, interruption: Interruption? = nil, lastMessage: String? = nil, lastEventAt: Date? = nil) {
+        self.terminal = terminal; self.interruption = interruption; self.lastMessage = lastMessage; self.lastEventAt = lastEventAt
         self.unreviewableFiles = unreviewableFiles; self.planFirst = planFirst; self.planApproved = planApproved
         self.failureReason = failureReason; self.knownGaps = knownGaps; self.outsidePolicy = outsidePolicy
         self.usesLfs = usesLfs; self.needsProjectConsent = needsProjectConsent
@@ -300,6 +360,30 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case failureReason = "failure_reason", knownGaps = "known_gaps", outsidePolicy = "outside_policy"
         case usesLfs = "uses_lfs", needsProjectConsent = "needs_project_consent"
         case unreviewableFiles = "unreviewable_files", planFirst = "plan_first", planApproved = "plan_approved"
+        case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
+    }
+    public func encode(to e: Encoder) throws {
+        var c = e.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id); try c.encode(name, forKey: .name)
+        try c.encodeIfPresent(sourceItemId, forKey: .sourceItemId)
+        try c.encode(agent, forKey: .agent); try c.encode(host, forKey: .host)
+        try c.encode(workspaceKind, forKey: .workspaceKind); try c.encode(path, forKey: .path)
+        try c.encodeIfPresent(repoPath, forKey: .repoPath); try c.encodeIfPresent(branch, forKey: .branch)
+        try c.encodeIfPresent(baseBranch, forKey: .baseBranch); try c.encodeIfPresent(graduatedTo, forKey: .graduatedTo)
+        try c.encode(tmuxTarget, forKey: .tmuxTarget); try c.encode(policy, forKey: .policy)
+        try c.encode(overrides, forKey: .overrides); try c.encode(state, forKey: .state)
+        try c.encodeIfPresent(waitingReason, forKey: .waitingReason); try c.encodeIfPresent(prUrl, forKey: .prUrl)
+        try c.encode(createdAt, forKey: .createdAt); try c.encodeIfPresent(endedAt, forKey: .endedAt)
+        try c.encode(usage, forKey: .usage)
+        try c.encodeIfPresent(failureReason, forKey: .failureReason)
+        try c.encode(knownGaps, forKey: .knownGaps); try c.encode(outsidePolicy, forKey: .outsidePolicy)
+        try c.encode(usesLfs, forKey: .usesLfs); try c.encode(needsProjectConsent, forKey: .needsProjectConsent)
+        try c.encode(unreviewableFiles, forKey: .unreviewableFiles)
+        try c.encode(planFirst, forKey: .planFirst); try c.encode(planApproved, forKey: .planApproved)
+        if terminal != .none { try c.encode(terminal, forKey: .terminal) }
+        try c.encodeIfPresent(interruption, forKey: .interruption)
+        try c.encodeIfPresent(lastMessage, forKey: .lastMessage)
+        try c.encodeIfPresent(lastEventAt, forKey: .lastEventAt)
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -331,6 +415,10 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         unreviewableFiles = (try? c.decodeIfPresent([String].self, forKey: .unreviewableFiles)) ?? []
         planFirst = (try? c.decodeIfPresent(Bool.self, forKey: .planFirst)) ?? false
         planApproved = (try? c.decodeIfPresent(Bool.self, forKey: .planApproved)) ?? false
+        terminal = (try? c.decodeIfPresent(TerminalStatus.self, forKey: .terminal)) ?? .none
+        interruption = (try? c.decodeIfPresent(Interruption.self, forKey: .interruption)) ?? nil
+        lastMessage = (try? c.decodeIfPresent(String.self, forKey: .lastMessage)) ?? nil
+        lastEventAt = (try? c.decodeIfPresent(Date.self, forKey: .lastEventAt)) ?? nil
     }
 }
 
@@ -711,9 +799,12 @@ public enum Event: Codable, Sendable, Equatable {
     case notice(kind: NoticeKind, title: String, body: String, sessionId: String?)
     /// The updater found a release, made progress, or failed.
     case updateChanged(UpdateStatus)
+    /// Core offers a launch: create a terminal for this agent, shown or not, and run `yard run`.
+    case terminalWanted(sessionId: String)
 
     enum TypeKey: String, CodingKey { case type, data }
     struct RemovedData: Codable { var id: String }
+    struct NoticeSession: Codable { var sessionId: String; enum CodingKeys: String, CodingKey { case sessionId = "session_id" } }
     struct InboxData: Codable { var unseen: UInt32 }
     struct NoticeData: Codable {
         var kind: NoticeKind; var title: String; var body: String; var sessionId: String?
@@ -731,6 +822,7 @@ public enum Event: Codable, Sendable, Equatable {
         case "inbox_changed": self = .inboxChanged(unseen: try c.decode(InboxData.self, forKey: .data).unseen)
         case "host_changed": self = .hostChanged(try c.decode(AgentHost.self, forKey: .data))
         case "extensions_changed": self = .extensionsChanged
+        case "terminal_wanted": self = .terminalWanted(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
         case "update_changed": self = .updateChanged(try c.decode(UpdateStatus.self, forKey: .data))
         case "notice":
             let n = try c.decode(NoticeData.self, forKey: .data)
@@ -750,6 +842,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .inboxChanged(let n): try c.encode("inbox_changed", forKey: .type); try c.encode(InboxData(unseen: n), forKey: .data)
         case .hostChanged(let h): try c.encode("host_changed", forKey: .type); try c.encode(h, forKey: .data)
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .terminalWanted(let id): try c.encode("terminal_wanted", forKey: .type); try c.encode(NoticeSession(sessionId: id), forKey: .data)
         case .updateChanged(let u): try c.encode("update_changed", forKey: .type); try c.encode(u, forKey: .data)
         case .notice(let kind, let title, let body, let sid):
             try c.encode("notice", forKey: .type)

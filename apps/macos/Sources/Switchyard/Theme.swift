@@ -64,6 +64,9 @@ extension WaitingReason {
         case .approval: return "Approval needed"
         case .question: return "Has a question"
         case .credentialsUnavailable: return "Credentials unavailable"
+        case .terminal: return "Asking in the terminal"
+        case .interrupted: return "Stopped in the middle of its work"
+        case .unknown: return "Waiting on me"
         }
     }
 }

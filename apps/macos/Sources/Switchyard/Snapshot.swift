@@ -117,6 +117,16 @@ enum Snapshotter {
                 Step(name: "send-to-agent-sheet") { store.route = .inbox; store.sendItemId = "i6" },
                 Step(name: "new-agent-sheet") { store.route = .inbox; store.showNewAgent = true },
             ]
+            if store.directTerminal {
+                // Each state of the terminal tab, with a throwaway fake `yard run`.
+                steps += [
+                    Step(name: "direct-terminal-asks") { model.terminals.start("d1"); store.open(agent: "d1") },
+                    Step(name: "direct-elsewhere") { store.open(agent: "d2") },
+                    Step(name: "direct-interrupted") { store.open(agent: "d3") },
+                    Step(name: "direct-interrupted-banner") { store.open(agent: "d3", tab: .info) },
+                    Step(name: "direct-asleep") { store.open(agent: "d4") },
+                ]
+            }
         } else {
             steps = [Step(name: "disconnected") {}]
         }
@@ -132,7 +142,7 @@ enum Snapshotter {
             while store.machine.phase == .loading, Date().timeIntervalSince(began) < 30 { try? await Task.sleep(for: .milliseconds(100)) }
             if Date().timeIntervalSince(began) > 0.2 { FileHandle.standardError.write(Data("step \(step.name) waited \(Date().timeIntervalSince(began))s for data\n".utf8)) }
             capture(name: step.name, into: dir)
-            if case .agent(let id) = store.route, store.tab == .terminal {
+            if case .agent(let id) = store.route, store.tab == .terminal, !store.directTerminal {
                 let v = model.terminals.terminal(for: id).view
                 let line = "\(step.name): terminal frame \(v.frame) in superview bounds \(v.superview?.bounds ?? .zero), window \(v.window?.frame.size ?? .zero)\n"
                 if let h = FileHandle(forWritingAtPath: "\(dir)/terminal-frames.txt") ?? { FileManager.default.createFile(atPath: "\(dir)/terminal-frames.txt", contents: nil); return FileHandle(forWritingAtPath: "\(dir)/terminal-frames.txt") }() {

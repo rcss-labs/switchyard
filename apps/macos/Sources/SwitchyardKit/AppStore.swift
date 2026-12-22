@@ -77,6 +77,13 @@ public struct Toast: Identifiable, Equatable, Sendable {
     public var isError: Bool
 }
 
+/// Lets whoever answers first win a race.
+final class OnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var taken = false
+    func take() -> Bool { lock.withLock { defer { taken = true }; return !taken } }
+}
+
 /// Everything the UI shows, kept in sync with Core: initial load after every (re)connect,
 /// then pushed events.
 @MainActor @Observable
@@ -135,7 +142,7 @@ public final class AppStore {
                            restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
     }
 
-    public var route: Route = .inbox { didSet { persist() } }
+    public var route: Route = .inbox { didSet { persist(); routeChanged() } }
     /// Tab remembered per agent.
     public private(set) var tabs: [String: AgentTab] = [:]
     public var tab: AgentTab {
@@ -170,6 +177,100 @@ public final class AppStore {
     /// Inbox item whose Send-to-agent sheet is open.
     public var sendItemId: String?
 
+    // MARK: Direct terminals (docs/direct-terminal.md)
+
+    /// Core offers launches and this app hosts the terminals (`yard run`); false for an older Core,
+    /// which keeps agents in tmux.
+    public internal(set) var directTerminal = false
+    /// Names this app to Core in `terminals.register`, and in the environment of its terminals.
+    public let terminalClientId: String
+    /// Creates the terminal of an agent, shown or not, and starts `yard run` in it. Set by the app.
+    public var startTerminal: (@MainActor (String) -> Void)?
+    /// Agents whose terminal is waiting for a free place to start, and those that wait for a click.
+    public private(set) var queuedTerminals: Set<String> = []
+    public private(set) var asleepTerminals: Set<String> = []
+    @ObservationIgnored private var starter = TerminalStartPlanner()
+    @ObservationIgnored private var starterTimer: Task<Void, Never>?
+
+    /// The agent the owner is looking at.
+    public var onScreenAgent: String? { if case .agent(let id) = route { return id }; return nil }
+
+    private func detectDirectTerminal() async {
+        let caps = (try? await client.capabilities()) ?? []
+        directTerminal = caps.contains(Capabilities.directTerminal)
+        guard directTerminal else { return }
+        try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
+        starterTimer?.cancel()
+        starterTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !self.starter.isIdle else { continue }
+                self.pumpTerminalStarts()
+            }
+        }
+    }
+
+    private func routeChanged() {
+        guard directTerminal, !restoring else { return }
+        let shown = onScreenAgent
+        Task { try? await client.registerTerminal(clientId: terminalClientId, onScreen: shown) }
+        pumpTerminalStarts()
+    }
+
+    private func pumpTerminalStarts() {
+        guard directTerminal else { return }
+        let go = starter.next(now: Date(), session: { [self] id in session(id).map { var s = $0; s.lastEventAt = lastActivity(of: id); return s } }, onScreen: onScreenAgent)
+        for id in go { startTerminal?(id) }
+        if starter.queued != queuedTerminals { queuedTerminals = starter.queued }
+        if starter.sleeping != asleepTerminals { asleepTerminals = starter.sleeping }
+    }
+
+    /// "Start" of an agent that was left asleep.
+    public func wakeTerminal(_ id: String) {
+        if starter.wake(id) { startTerminal?(id); pumpTerminalStarts() }
+    }
+
+    /// The terminal of this agent is gone (it ended, or the agent was removed): Core may offer it again.
+    public func terminalEnded(_ id: String) {
+        starter.ended(id)
+        pumpTerminalStarts()
+    }
+
+    /// The agents that stop when the app quits: working, and run by a terminal of a client.
+    public var workingAgents: [Session] {
+        guard directTerminal else { return [] }
+        return sessions.filter { [.running, .planning, .preparing].contains($0.state) && $0.terminal == .live }
+    }
+
+    /// What to ask before the app goes away; nil when nothing would be lost.
+    public func quitQuestion(reason: QuitReason) -> QuitQuestion? {
+        let working = workingAgents
+        return working.isEmpty ? nil : QuitQuestion(reason: reason, agents: working.map { title(for: $0) })
+    }
+
+    /// Asks the app (once) when the working agents would be stopped. True when nothing is lost or the owner agreed.
+    public var confirmQuit: (@MainActor (QuitQuestion) -> Bool)?
+    public func mayStopAgents(for reason: QuitReason) -> Bool {
+        guard let question = quitQuestion(reason: reason) else { return true }
+        return confirmQuit?(question) ?? true
+    }
+
+    /// Stops every agent run correctly and waits at most `limit`. False when Core did not finish in time.
+    @discardableResult
+    public func stopAllRuns(reason: StopReason, limit: Duration = .seconds(10)) async -> Bool {
+        guard directTerminal else { return true }
+        let client = self.client
+        // The call may outlive the limit (a request is not cancelled by waiting less), so whoever answers first wins.
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let once = OnceFlag()
+            Task { let done = ((try? await client.stopAllRuns(reason: reason))?.remaining ?? 1) == 0; if once.take() { continuation.resume(returning: done) } }
+            Task { try? await Task.sleep(for: limit); if once.take() { continuation.resume(returning: false) } }
+        }
+    }
+
+    /// "Continue" of an agent that was stopped in the middle of its work.
+    public func continueSession(_ id: String) async { apply(await run { try await client.continueSession(id) }) }
+
     public let client: CoreClient
     private let authenticator: any AdminAuthenticating
     private let notifier: any Notifying
@@ -182,7 +283,9 @@ public final class AppStore {
     private var routeNeedsCheck = false
 
     public init(client: CoreClient, authenticator: any AdminAuthenticating, notifier: any Notifying, viewState: (any ViewStateStoring)? = nil,
-                appVersion: String? = nil, relaunchRecord: (any UpdateRelaunchRecording)? = nil, restartGrace: Duration = .seconds(90)) {
+                appVersion: String? = nil, relaunchRecord: (any UpdateRelaunchRecording)? = nil, restartGrace: Duration = .seconds(90),
+                terminalClientId: String = UUID().uuidString) {
+        self.terminalClientId = terminalClientId
         self.appVersion = appVersion
         self.relaunchRecord = relaunchRecord
         self.restartGrace = restartGrace
@@ -350,6 +453,7 @@ public final class AppStore {
         if let stv { settings = stv }
         await reloadConnectors()
         await reloadUpdates()
+        await detectDirectTerminal()
         hasLoaded = true
         reconcileRoute()
         // On its own: Core starts the claude and codex programs for these lists, which can take long.
@@ -493,6 +597,9 @@ public final class AppStore {
     /// "Update Now" and "Try Again": Core downloads and installs; progress arrives as `update_changed`.
     public func installUpdate() async {
         guard let version = updateStatus?.available?.version else { return }
+        // The agents stop and come back with their conversation, so the owner is asked once.
+        guard mayStopAgents(for: .update) else { return }
+        _ = await stopAllRuns(reason: .update)
         ownerStartedUpdate = true
         let eventsBefore = updateEvents
         do {
@@ -545,8 +652,15 @@ public final class AppStore {
 
     func apply(_ event: Event) {
         switch event {
-        case .sessionChanged(let s): upsert(s)
+        case .sessionChanged(let s):
+            upsert(s)
+            if directTerminal { starter.sawEvent(s, now: Date()); pumpTerminalStarts() }
+        case .terminalWanted(let id):
+            guard directTerminal else { return }
+            starter.want(id)
+            pumpTerminalStarts()
         case .sessionRemoved(let id):
+            if directTerminal { terminalEnded(id) }
             sessions.removeAll { $0.id == id }
             if route == .agent(id) { route = .inbox }
         case .approvalRequested(let a), .approvalDecided(let a): upsert(a)
@@ -562,8 +676,18 @@ public final class AppStore {
     }
 
     private func upsert(_ s: Session) {
-        if let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i] = s } else { sessions.append(s) }
+        if let i = sessions.firstIndex(where: { $0.id == s.id }) {
+            // Every hook event of a working agent moves its last activity. Nothing shown depends on it, and a
+            // change of `sessions` redraws the readers of every agent, so it goes to a side table.
+            activity[s.id] = (s.lastEventAt, s.lastMessage)
+            if sessions[i].ignoringActivity == s.ignoringActivity { return }
+            sessions[i] = s
+        } else { sessions.append(s); activity[s.id] = (s.lastEventAt, s.lastMessage) }
     }
+
+    /// When the agent last did anything, and what it said, without being observed (see `upsert`).
+    @ObservationIgnored private var activity: [String: (at: Date?, message: String?)] = [:]
+    public func lastActivity(of id: String) -> Date? { activity[id]?.at ?? session(id)?.lastEventAt }
     private func upsert(_ a: Approval) {
         var restartsAgent = false
         if let i = approvals.firstIndex(where: { $0.id == a.id }) {

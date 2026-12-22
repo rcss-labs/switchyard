@@ -1,0 +1,73 @@
+import SwiftUI
+import SwitchyardKit
+
+/// The terminal tab when terminals run in the app (docs/direct-terminal.md): the terminal when there is
+/// one, otherwise the reason there is none, with the one thing the owner can do about it.
+struct DirectTerminalPane: View {
+    @Environment(AppStore.self) private var store
+    @Environment(AppModel.self) private var model
+    let session: Session
+
+    var body: some View {
+        let terminal = model.terminals.existing(session.id)
+        let state = DirectPaneState.of(session, terminalLive: terminal.map { !$0.exited && $0.failure == nil } ?? false,
+                                       terminalExited: terminal?.exited ?? false,
+                                       queued: store.queuedTerminals.contains(session.id), asleep: store.asleepTerminals.contains(session.id))
+        switch state {
+        case .terminal:
+            if let terminal { TerminalPane(terminal: terminal, session: session, direct: true) } else { Color.clear }
+        case .elsewhere:
+            card(icon: "macwindow.on.rectangle", text: DirectWording.elsewhere, button: DirectWording.bringHere) { model.terminals.start(session.id, takeOver: true) }
+        case .interrupted:
+            card(icon: "pause.circle", text: DirectWording.interrupted, button: DirectWording.continueLabel) { Task { await store.continueSession(session.id) } }
+        case .asleep:
+            card(icon: "moon.zzz", text: DirectWording.asleep, button: DirectWording.start) { store.wakeTerminal(session.id) }
+        case .waiting:
+            card(icon: "hourglass", text: DirectWording.waiting, button: nil) {}
+        case .starting:
+            StartingCard()
+        case .idle:
+            card(icon: "terminal", text: "This agent has no terminal.", button: nil) {}
+        }
+    }
+
+    private func card(icon: String, text: String, button: String?, action: @escaping () -> Void) -> some View {
+        PaneCard(icon: icon, text: text, button: button, action: action)
+    }
+}
+
+/// "Starting…" with a spinner; when no launch comes within 10 seconds it says that others start first.
+private struct StartingCard: View {
+    @State private var slow = false
+    var body: some View {
+        Group {
+            if slow { PaneCard(icon: "hourglass", text: DirectWording.waiting, button: nil, action: {}) }
+            else { PaneCard(icon: nil, text: DirectWording.starting, button: nil, action: {}, spinner: true) }
+        }
+        .task { try? await Task.sleep(for: .seconds(10)); slow = true }
+    }
+}
+
+/// Wraps at any width; nothing is cut off at the smallest window.
+private struct PaneCard: View {
+    let icon: String?
+    let text: String
+    let button: String?
+    let action: () -> Void
+    var spinner = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if spinner { ProgressView().controlSize(.regular) }
+            if let icon { Image(systemName: icon).font(.largeTitle).foregroundStyle(Brand.signalOrange) }
+            Text(text).font(.headline).foregroundStyle(Brand.offWhite).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            if let button { Button(button, action: action).buttonStyle(SignalButtonStyle()) }
+        }
+        .padding(24)
+        .frame(maxWidth: 420)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Brand.graphite))
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.opacity(0.0001))
+    }
+}

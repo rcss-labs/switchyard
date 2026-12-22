@@ -144,3 +144,70 @@ private let fakeYard: String = {
         #expect(terminal.exited)
     }
 }
+
+/// Direct terminals (docs/direct-terminal.md): the app starts `yard run` for a launch Core offers,
+/// whether or not the terminal is on screen, and the window may be closed.
+@MainActor @Suite(.serialized) struct DirectTerminalTests {
+    @Test func aNeverShownTerminalRunsAndItsOutputIsReadWithoutDrawing() async throws {
+        let log = NSTemporaryDirectory() + "sy-run-log-\(getpid())"
+        defer { try? FileManager.default.removeItem(atPath: log) }
+        var program = TerminalProgram.run(session: "s1", yard: fakeYard, clientId: "client-1")
+        program.environment["SWITCHYARD_FAKE_YARD_LOG"] = log
+        let terminal = AgentTerminal(agentId: "s1", program: { program }, direct: true)
+        defer { terminal.terminate() }
+        // Never put in a window.
+        #expect(terminal.view.window == nil)
+        var text = ""
+        for _ in 0..<100 {
+            try await Task.sleep(for: .milliseconds(50))
+            text = terminal.view.screenText
+            if text.contains("Switchyard fake agent") { break }
+        }
+        #expect(text.contains("Switchyard fake agent"), "buffer was: \(text.prefix(200))")
+        #expect(!terminal.view.isDrawing, "a terminal that is not shown costs no drawing")
+        #expect(!terminal.exited)
+        let record = try String(contentsOfFile: log, encoding: .utf8)
+        #expect(record.hasPrefix("run s1 ") && record.contains("client client-1"))
+    }
+
+    @Test func bringingItHereAsksYardToTakeOver() async throws {
+        let log = NSTemporaryDirectory() + "sy-run-log2-\(getpid())"
+        defer { try? FileManager.default.removeItem(atPath: log) }
+        var program = TerminalProgram.run(session: "s2", yard: fakeYard, clientId: "c", takeOver: true)
+        #expect(program.arguments == [fakeYard, "run", "--take-over", "s2"])
+        program.environment["SWITCHYARD_FAKE_YARD_LOG"] = log
+        let terminal = AgentTerminal(agentId: "s2", program: { program }, direct: true)
+        defer { terminal.terminate() }
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: log) { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(try String(contentsOfFile: log, encoding: .utf8).hasPrefix("run --take-over s2 "))
+    }
+
+    @Test func aDirectTerminalThatEndedIsNotStartedAgainByItselfAndTellsTheApp() async throws {
+        let failing = NSTemporaryDirectory() + "sy-failing-run-\(getpid())"
+        try "#!/bin/sh\nexit 3\n".write(toFile: failing, atomically: true, encoding: .utf8)
+        chmod(failing, 0o755)
+        defer { try? FileManager.default.removeItem(atPath: failing) }
+        let terminal = AgentTerminal(agentId: "s3", program: { .run(session: "s3", yard: failing, clientId: "c") }, direct: true)
+        defer { terminal.terminate() }
+        var ended = 0
+        terminal.onEnded = { ended += 1 }
+        for _ in 0..<100 where !terminal.exited { try await Task.sleep(for: .milliseconds(50)) }
+        try await Task.sleep(for: .milliseconds(2500))
+        #expect(terminal.exited && terminal.exitCode == 3)
+        #expect(ended == 1, "no quick retry as with tmux")
+    }
+
+    @Test func theRegistryStartsOneTerminalPerOfferAndCountsTheLiveOnes() async throws {
+        let registry = TerminalRegistry()
+        registry.clientId = "c"
+        registry.locateYard = { fakeYard }
+        var counts: [Int] = []
+        registry.onLiveChange = { counts.append($0) }
+        registry.start("a")
+        registry.start("a")
+        #expect(registry.liveCount == 1, "a running terminal is left alone")
+        await registry.endAll(limit: .seconds(2))
+        #expect(registry.liveCount == 0)
+        #expect(counts == [1, 0])
+    }
+}
