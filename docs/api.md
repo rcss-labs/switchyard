@@ -136,7 +136,7 @@ Per-session files are written outside the worktree, in Core's data directory (`<
 |---|---|
 | `SWITCHYARD_SOCKET` | Core socket |
 | `SWITCHYARD_DATA_DIR` | Core data directory (database, per-session files) |
-| `SWITCHYARD_CLIENT_ID` | the `client_id` a client gave `terminals.register`; set by the client in the environment of the terminal it starts, read by `yard run`, never passed on to the agent |
+| `SWITCHYARD_CLIENT_ID` | the `client_id` a client gave `terminals.register`; set by the client in the environment of the terminal it starts, read by `yard run` (`--client-id` does the same and wins), never passed on to the agent |
 | `SWITCHYARD_TMUX_SERVER` | tmux server name (`-L`), default `switchyard` |
 | `SWITCHYARD_CLAUDE`, `SWITCHYARD_CODEX` | agent executables (for tests) |
 | `SWITCHYARD_RUNNER_DIR` | on a remote host, the Runner's socket directory; on the Mac or Linux client running `yard host add`, where to look first for `switchyard-runner-linux-{amd64,arm64}` (then `../Resources/runner/` beside `yard`, then `/usr/lib/switchyard/runner/`) |
