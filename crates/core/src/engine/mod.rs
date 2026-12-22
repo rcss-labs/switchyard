@@ -300,7 +300,9 @@ impl Engine {
     /// Closes the session's agent socket, here or on its host.
     pub(crate) fn close_session_socket(&self, session: &Session) {
         self.close_agent_socket(&session.id);
-        if session.host != switchyard_proto::LOCAL_HOST {
+        if session.host == switchyard_proto::LOCAL_HOST && !session.path.is_empty() {
+            gitrec::release_git(session, &self.store.list_sessions().unwrap_or_default());
+        } else if session.host != switchyard_proto::LOCAL_HOST {
             if let (Ok(ws), Ok(runtime)) = (
                 self.workspace(&session.host),
                 tokio::runtime::Handle::try_current(),

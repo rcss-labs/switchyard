@@ -458,15 +458,30 @@ impl Engine {
             std::path::PathBuf::from(&socket),
         );
         // a worktree commits into the main repository, which the sandbox must be told about
+        let mut git_gaps = Vec::new();
         let sandbox_paths = match session.host == LOCAL_HOST {
             true => {
-                let paths = match switchyard_policies::git_common_dir(workspace_path) {
-                    Some(dir) => sandbox_paths.with_git_common_dir(dir),
-                    None => sandbox_paths,
-                };
-                self.local_sandbox_paths(paths)
+                let (data_dir, snapshot, platform) = (
+                    self.cfg.data_dir.clone(),
+                    session.clone(),
+                    sandbox_paths.platform,
+                );
+                let git = tokio::task::spawn_blocking(move || {
+                    gitrec::session_git(&data_dir, &snapshot, platform)
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                git_gaps = git.gaps;
+                self.local_sandbox_paths(sandbox_paths.with_git_places(git.places))
             }
-            false => sandbox_paths,
+            false => {
+                git_gaps.push(
+                    "Git's settings are protected less on a remote host: a script the agent runs \
+                     there can change which settings git uses in the session's folder."
+                        .into(),
+                );
+                sandbox_paths
+            }
         };
         let isolate = self
             .load_request(&session.id)
@@ -482,6 +497,7 @@ impl Engine {
             Vec::new()
         };
         let mut known_gaps = switchyard_policies::known_gaps(session.agent, sandbox_paths.platform);
+        known_gaps.extend(git_gaps);
         // Folders the owner's own Claude settings open for writing are not the agent's to write:
         // read them again at every launch and resume (the owner's settings, and the project's own
         // once the owner consented to them).

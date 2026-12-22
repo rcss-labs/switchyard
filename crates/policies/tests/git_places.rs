@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use switchyard_policies::{git_places, own_git_dirs, SandboxPlatform};
+use switchyard_policies::{
+    balanced_profile, codex_config, git_places, own_git_dirs, SandboxPaths, SandboxPlatform,
+};
 
 const PLATFORMS: [SandboxPlatform; 2] = [SandboxPlatform::MacOs, SandboxPlatform::Linux];
 
@@ -195,4 +197,36 @@ fn a_link_in_the_place_of_a_needed_directory_is_not_opened() {
     let places = git_places(&wt, Some(&dirs), SandboxPlatform::MacOs);
     assert!(!places.writable.contains(&logs));
     assert!(places.writable.contains(&repo.join(".git/objects")));
+}
+
+#[test]
+fn codex_on_linux_lists_no_absent_file_that_it_could_not_mount() {
+    let r = Rig::new();
+    let repo = r.repo("repo");
+    let wt = r.worktree(&repo, "wt");
+    let read_only = |workspace: &Path, platform| -> Vec<String> {
+        let dirs = own_git_dirs(workspace).unwrap();
+        let paths = SandboxPaths::new("/d".into(), "/d/c.sock".into(), "/a.sock".into())
+            .with_platform(platform)
+            .with_git_places(git_places(workspace, Some(&dirs), platform));
+        let launch = codex_config("yard", "s", workspace, &balanced_profile(), &r.base, &paths);
+        launch
+            .config_toml
+            .lines()
+            .filter_map(|l| l.strip_suffix(" = \"read\""))
+            .map(|l| l.trim_matches('"').to_string())
+            .collect()
+    };
+    let place = |p: &str| repo.join(".git").join(p).display().to_string();
+    let linux = read_only(&repo, SandboxPlatform::Linux);
+    assert!(linux.contains(&place("config")), "{linux:?}");
+    assert!(!linux.contains(&place("config.worktree")), "{linux:?}");
+    let mac = read_only(&repo, SandboxPlatform::MacOs);
+    assert!(mac.contains(&place("config.worktree")), "{mac:?}");
+    // the worktree's own directory is writable, so an absent file there must be listed
+    let own = read_only(&wt, SandboxPlatform::Linux);
+    assert!(
+        own.contains(&place("worktrees/wt/config.worktree")),
+        "{own:?}"
+    );
 }
