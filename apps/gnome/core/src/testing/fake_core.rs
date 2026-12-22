@@ -206,6 +206,8 @@ impl Default for FakeData {
                 daemon_version: Some("0.1.0".into()),
                 status: HostStatus::Connected,
                 update_command: None,
+                claude_path: None,
+                codex_path: None,
             }],
             settings: Settings::default(),
             policies: vec![],
@@ -1294,13 +1296,26 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         HOSTS_LIST => ok(json!(data.hosts)),
         HOSTS_ADD => {
             admin_check(data, params)?;
-            let host = Host {
-                name: str_param(params, "name")?.into(),
-                ssh_target: str_param(params, "ssh_target")?.into(),
-                daemon_version: None,
-                status: HostStatus::Connecting,
-                update_command: None,
+            let name = str_param(params, "name")?;
+            let known = data.hosts.iter().position(|h| h.name == name);
+            let mut host = match known {
+                Some(at) => data.hosts.remove(at),
+                None => Host {
+                    name: name.into(),
+                    ssh_target: str_param(params, "ssh_target")?.into(),
+                    daemon_version: None,
+                    status: HostStatus::Connecting,
+                    update_command: None,
+                    claude_path: Some(String::new()),
+                    codex_path: Some(String::new()),
+                },
             };
+            if let Ok(path) = str_param(params, "claude_path") {
+                host.claude_path = Some(path.into());
+            }
+            if let Ok(path) = str_param(params, "codex_path") {
+                host.codex_path = Some(path.into());
+            }
             data.hosts.push(host.clone());
             events.push(Event::HostChanged(host.clone()));
             ok(json!(host))

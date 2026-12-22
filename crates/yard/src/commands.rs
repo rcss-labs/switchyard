@@ -212,6 +212,17 @@ pub enum HostCommand {
         #[arg(long)]
         no_install: bool,
     },
+    /// Choose the claude or codex that agents start with on a connected remote host (needs admin
+    /// unlock)
+    Set {
+        name: String,
+        /// Full path on that host, for example ~/tools/claude; "" finds it automatically
+        #[arg(long, value_name = "PATH", required_unless_present = "codex")]
+        claude: Option<String>,
+        /// The same for codex
+        #[arg(long, value_name = "PATH")]
+        codex: Option<String>,
+    },
     /// List remote hosts
     List {
         #[arg(long)]
@@ -681,6 +692,35 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
                 host.get("name").and_then(Value::as_str).unwrap_or(&name)
             )
             .map_err(io_failure)
+        }
+        HostCommand::Set {
+            name,
+            claude,
+            codex,
+        } => {
+            let known = ctx.call(method::HOSTS_LIST, Value::Null)?;
+            let target = known
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|h| h.get("name").and_then(Value::as_str) == Some(name.as_str()))
+                .and_then(|h| h.get("ssh_target").and_then(Value::as_str))
+                .ok_or_else(|| Failure::new(format!("there is no host {name}")))?;
+            let token = ctx.admin_token()?;
+            let mut params = json!({"name": name, "ssh_target": target, "admin_token": token});
+            for (key, path) in [("claude_path", claude), ("codex_path", codex)] {
+                if let Some(path) = path {
+                    params[key] = json!(path);
+                }
+            }
+            let host = ctx.call(method::HOSTS_ADD, params)?;
+            if host.get("claude_path").and_then(Value::as_str).is_none() {
+                return Err(Failure::new(
+                    "nothing was changed: the Switchyard that runs here is older than this yard \
+                     and cannot choose programs for a host. Update it first",
+                ));
+            }
+            writeln!(out, "{name}: used from the next start of an agent").map_err(io_failure)
         }
         HostCommand::List { json } => {
             let hosts = ctx.call(method::HOSTS_LIST, Value::Null)?;

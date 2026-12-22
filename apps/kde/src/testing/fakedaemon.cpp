@@ -541,10 +541,14 @@ void FakeDaemon::install()
     s.setHandler("hosts.list", [this](const QJsonObject &) { return FakeReply::ok(toArray(hosts)); });
     s.setHandler("hosts.add", [this](const QJsonObject &p) {
         return requireAdmin(p, [this, p] {
-            Host h;
-            h.name = p.value("name").toString();
-            h.sshTarget = p.value("ssh_target").toString();
-            h.status = HostStatus::Connecting;
+            Host h = hosts.value(p.value("name").toString());
+            if (h.name.isEmpty()) {
+                h.name = p.value("name").toString();
+                h.sshTarget = p.value("ssh_target").toString();
+                h.status = HostStatus::Connecting;
+            }
+            for (auto [key, path] : {std::pair{"claude_path", &h.claudePath}, {"codex_path", &h.codexPath}})
+                if (p.contains(key)) *path = p.value(key).toString();
             hosts.insert(h.name, h);
             return FakeReply::ok(h.toJson());
         });

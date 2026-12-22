@@ -437,11 +437,15 @@ impl Engine {
             AgentKind::Claude => self.cfg.claude_executable.clone(),
             AgentKind::Codex => self.cfg.codex_executable.clone(),
         };
-        // The setting is about this computer; a remote host finds its own.
-        if session.host == LOCAL_HOST {
-            if let Some(path) = self.chosen_program(session.agent)? {
-                spec.executable = Some(path);
-            }
+        // The settings are about this computer; every other one has its own choice.
+        let chosen = if session.host == LOCAL_HOST {
+            self.chosen_program(session.agent)?
+        } else {
+            self.chosen_program_on(&session.host, ws, session.agent)
+                .await?
+        };
+        if chosen.is_some() {
+            spec.executable = chosen;
         }
         // A Claude that does not know the flag would not start at all: leave it out then, and also
         // when that cannot be told. The choice stays stored, so a later start tries again.
@@ -1260,10 +1264,8 @@ impl Engine {
         if steps.open_draft_pr {
             if !has_branch {
                 warnings.push("draft PR skipped: the session has no worktree branch".into());
-            } else if session.host != LOCAL_HOST {
-                warnings.push("draft PR skipped: not supported for remote hosts".into());
             } else {
-                match self.open_draft_pr(&session, source.as_ref()).await {
+                match self.open_draft_pr(&session, &ws, source.as_ref()).await {
                     Ok(url) => pr_url = Some(url),
                     Err(e) => warnings.push(format!("draft PR failed: {e}")),
                 }
@@ -1321,47 +1323,61 @@ impl Engine {
         Ok(json!({"session": finished, "warnings": warnings}))
     }
 
+    /// Pushes the branch on the agent's computer and opens the pull request from this one. Both go
+    /// to the repository that was recorded when the session was made, never to one the agent
+    /// names later.
     async fn open_draft_pr(
         &self,
         session: &Session,
+        ws: &Workspace,
         source: Option<&SourceItem>,
     ) -> Result<String, String> {
         let branch = session.branch.clone().ok_or("no branch")?;
         let base = session.base_branch.clone().unwrap_or_else(|| "main".into());
-        let title = session.name.clone();
-        let body = source
-            .map(|s| format!("Source: {}", s.url))
-            .unwrap_or_default();
-        if session.host != LOCAL_HOST {
-            return Err("pull requests are opened for local sessions only".into());
+        // Another computer may have named the branch, and `owner:branch` would mean a fork to gh.
+        for name in [&branch, &base] {
+            switchyard_workspace::refs::check_ref_name(&format!("refs/heads/{name}"))
+                .map_err(|_| "the session has no usable branch name")?;
         }
-        let record = gitrec::GitRecord::load(&self.cfg.data_dir, &session.id)
-            .ok_or("no git layout was recorded for this session")?;
-        let url = record.remote()?;
-        let private = PathBuf::from(format!(
-            "{}/sessions/{}/.switchyard",
-            self.cfg.data_dir.display(),
-            session.id
-        ));
-        let repo = gitrec::github_repo(url.as_str())
-            .ok_or("the origin remote is not a GitHub repository")?;
-        tokio::task::spawn_blocking(move || {
+        let url = gitrec::origin_url(&self.cfg.data_dir, &session.id)
+            .ok_or("the repository had no origin remote")?;
+        let repo =
+            gitrec::github_repo(&url).ok_or("the origin remote is not a GitHub repository")?;
+        if session.host == LOCAL_HOST {
+            let record = gitrec::GitRecord::load(&self.cfg.data_dir, &session.id)
+                .ok_or("no git layout was recorded for this session")?;
+            let (remote, branch) = (record.remote()?, branch.clone());
             // Pushes to the recorded URL only, with hooks off and a clean git environment.
-            record
-                .checkout
-                .push(&url, &branch)
+            tokio::task::spawn_blocking(move || record.checkout.push(&remote, &branch))
+                .await
+                .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
+        } else {
+            // That computer pushes with the git access it has itself; nothing of the owner's here
+            // is sent to it.
+            ws.push_branch(&session.id, &url, &branch)
+                .await
+                .map_err(|e| format!("{} could not push: {}", session.host, one_line(&e.0)))?;
+        }
+        let pr = DraftPr {
             // gh runs from a directory the agent does not control and is told the repository, so
             // it never reads the agent's git configuration.
-            let runner = SystemCommandRunner;
-            let pr = DraftPr {
-                worktree: private,
-                title,
-                body,
-                base_branch: base,
-                head_branch: branch,
-            };
-            draft_pr_in_repo(&runner, &pr, &repo).map_err(|e| e.to_string())
+            worktree: self
+                .cfg
+                .data_dir
+                .join("sessions")
+                .join(&session.id)
+                .join(".switchyard"),
+            title: session.name.clone(),
+            body: source
+                .map(|s| format!("Source: {}", s.url))
+                .unwrap_or_default(),
+            base_branch: base,
+            head_branch: branch,
+        };
+        tokio::task::spawn_blocking(move || {
+            draft_pr_in_repo(&SystemCommandRunner, &pr, &format!("github.com/{repo}"))
+                .map_err(|e| e.to_string())
         })
         .await
         .map_err(|e| e.to_string())?
@@ -1434,6 +1450,15 @@ impl Engine {
             }
         }
     }
+}
+
+/// Text of another computer, for a line the owner reads.
+fn one_line(text: &str) -> String {
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.join(" ").chars().take(300).collect()
 }
 
 fn strictness(mode: RuleMode) -> u8 {

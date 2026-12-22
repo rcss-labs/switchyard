@@ -228,6 +228,12 @@ extension CoreClient {
         try await call("credentials.delete", params: ["name": .string(name), "admin_token": .string(adminToken)])
     }
 
+    /// `host` holds the chosen programs. Core asks that computer whether they can run there.
+    public func saveHostPrograms(_ host: AgentHost, adminToken: String) async throws -> AgentHost {
+        try await call("hosts.add", params: ["name": .string(host.name), "ssh_target": .string(host.sshTarget),
+                                             "claude_path": .string(host.claudePath ?? ""), "codex_path": .string(host.codexPath ?? ""),
+                                             "admin_token": .string(adminToken)])
+    }
     public func listHosts() async throws -> [AgentHost] { try await lossyList("hosts.list") }
     public func addHost(name: String, sshTarget: String, adminToken: String) async throws -> AgentHost {
         try await call("hosts.add", params: ["name": .string(name), "ssh_target": .string(sshTarget), "admin_token": .string(adminToken)])

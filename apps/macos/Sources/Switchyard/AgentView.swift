@@ -316,10 +316,7 @@ struct FinishSheet: View {
                 ForEach(warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").font(.callout) }
                 HStack { Spacer(); Button("Close") { dismiss() }.buttonStyle(SignalButtonStyle()).keyboardShortcut(.defaultAction) }
             } else {
-                let notYet = OtherComputers.notYet(session.host)
-                Toggle("Open a draft pull request", isOn: Binding(get: { steps.possible(on: session.host).openDraftPr }, set: { steps.openDraftPr = $0 }))
-                    .disabled(notYet != nil)
-                if let notYet { Text(verbatim: notYet).font(.caption).foregroundStyle(.secondary) }
+                Toggle("Open a draft pull request", isOn: $steps.openDraftPr)
                 Toggle("Comment on the source ticket with a summary", isOn: $steps.commentBack)
                     .disabled(session.sourceItemId == nil)
                 if session.sourceItemId == nil { Text("Link a ticket first to enable comment-back.").font(.caption).foregroundStyle(.secondary) }
@@ -331,7 +328,7 @@ struct FinishSheet: View {
                     Button {
                         Task {
                             working = true
-                            if let result = await store.finish(session.id, steps: steps.possible(on: session.host)) {
+                            if let result = await store.finish(session.id, steps: steps) {
                                 warnings = result.warnings
                                 if warnings.isEmpty { dismiss() } else { finished = true }
                             }

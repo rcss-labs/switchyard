@@ -209,6 +209,7 @@ pub(crate) fn github_repo(url: &str) -> Option<String> {
     let (owner, name) = (parts.next()?, parts.next()?);
     let ok = |s: &str| {
         !s.is_empty()
+            && !matches!(s, "." | "..")
             && s.chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
     };
@@ -231,5 +232,7 @@ mod tests {
         );
         assert_eq!(github_repo("https://example.com/acme/app"), None);
         assert_eq!(github_repo("https://github.com/acme/app/extra"), None);
+        assert_eq!(github_repo("https://github.com/acme/.."), None);
+        assert_eq!(github_repo("https://me:secret@github.com/acme/app"), None);
     }
 }

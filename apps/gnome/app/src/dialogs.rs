@@ -519,12 +519,11 @@ pub fn finish(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
         list.append(&row);
         row
     };
-    let not_yet = app_core::otherhosts::not_yet(&agent.host);
     let pr = make(
         "Open a draft pull request",
-        not_yet.as_deref().unwrap_or("Linked to the source item"),
+        "Linked to the source item",
         defaults.open_draft_pr,
-        not_yet.is_none(),
+        true,
     );
     let comment = make(
         "Comment back on the source",

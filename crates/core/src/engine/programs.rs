@@ -10,6 +10,17 @@ pub(super) fn name(agent: AgentKind) -> &'static str {
     }
 }
 
+fn unusable(agent: AgentKind, problem: Option<String>) -> switchyard_proto::CliCheck {
+    switchyard_proto::CliCheck {
+        agent,
+        found: false,
+        path: None,
+        version: None,
+        logged_in: None,
+        problem,
+    }
+}
+
 impl Engine {
     pub(crate) fn program_setting(&self, agent: AgentKind) -> String {
         let settings = self.settings();
@@ -21,23 +32,7 @@ impl Engine {
 
     /// The full path of a program the owner typed, or why it cannot be used.
     pub(crate) fn check_program(&self, typed: &str) -> Result<String, String> {
-        use std::os::unix::fs::PermissionsExt;
-        let typed = typed.trim();
-        let path = match typed.strip_prefix("~/") {
-            Some(rest) => self.cfg.home.join(rest),
-            None => std::path::PathBuf::from(typed),
-        };
-        if !path.is_absolute() {
-            return Err(format!("{typed} is not a full path (start with / or ~/)"));
-        }
-        match std::fs::metadata(&path) {
-            Err(_) => Err(format!("{typed} does not exist")),
-            Ok(m) if !m.is_file() => Err(format!("{typed} is not a program")),
-            Ok(m) if m.permissions().mode() & 0o111 == 0 => {
-                Err(format!("{typed} is not allowed to run as a program"))
-            }
-            Ok(_) => Ok(path.to_string_lossy().into_owned()),
-        }
+        switchyard_runner::programs::check_typed(typed, &self.cfg.home)
     }
 
     /// The owner's choice, if there is one. A choice that stopped working is an error: another
@@ -50,6 +45,54 @@ impl Engine {
         self.check_program(&setting)
             .map(Some)
             .map_err(|e| format!("The path of {} in Settings: {e}", name(agent)))
+    }
+
+    /// The owner's choice for another computer, as that computer resolves it now. As here, one
+    /// that stopped working is an error.
+    pub(crate) async fn chosen_program_on(
+        &self,
+        host: &str,
+        ws: &Workspace,
+        agent: AgentKind,
+    ) -> Result<Option<String>, String> {
+        let stored = self.store.get_host(host).map_err(|e| e.to_string())?;
+        let setting = stored.and_then(|h| match agent {
+            AgentKind::Claude => h.claude_path,
+            AgentKind::Codex => h.codex_path,
+        });
+        let Some(setting) = setting.filter(|s| !s.trim().is_empty()) else {
+            return Ok(None);
+        };
+        let path = format!("The path of {} on {host}", name(agent));
+        match ws.check_program(&setting).await {
+            Ok(Ok(found)) => Ok(Some(found)),
+            Ok(Err(why)) => Err(format!("{path}, set in Hosts: {why}")),
+            Err(e) => Err(format!("{path} could not be checked: {}", e.0)),
+        }
+    }
+
+    /// `hosts.check` of another computer, with the programs that agents start with there.
+    pub(crate) async fn check_clis_on(
+        &self,
+        host: &str,
+    ) -> Result<Vec<switchyard_proto::CliCheck>, String> {
+        let ws = self.workspace(host).map_err(|e| e.message)?;
+        let agents = [AgentKind::Claude, AgentKind::Codex];
+        let (mut chosen, mut problems) = ([None, None], [None, None]);
+        for (at, agent) in agents.into_iter().enumerate() {
+            match self.chosen_program_on(host, &ws, agent).await {
+                Ok(path) => chosen[at] = path,
+                Err(problem) => problems[at] = Some(problem),
+            }
+        }
+        let mut clis = ws.check_clis(chosen).await.map_err(|e| e.0)?;
+        for (agent, problem) in agents.into_iter().zip(problems) {
+            let entry = clis.iter_mut().find(|c| c.agent == agent);
+            if let (Some(entry), Some(problem)) = (entry, problem) {
+                *entry = unusable(agent, Some(problem));
+            }
+        }
+        Ok(clis)
     }
 
     /// Blocks while the owner's shell starts.
@@ -94,14 +137,7 @@ impl Engine {
                 &self.cfg.programs,
                 limit,
             ),
-            None => switchyard_proto::CliCheck {
-                agent,
-                found: false,
-                path: None,
-                version: None,
-                logged_in: None,
-                problem: used.problem,
-            },
+            None => unusable(agent, used.problem),
         }
     }
 

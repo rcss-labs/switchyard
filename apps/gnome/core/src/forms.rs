@@ -241,6 +241,15 @@ pub fn validate_host(name: &str, ssh_target: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What saves the programs of a host. None: this Core cannot choose them, so nothing is offered.
+pub fn host_programs(host: &Host, claude: &str, codex: &str) -> Option<serde_json::Value> {
+    host.claude_path.as_ref()?;
+    Some(serde_json::json!({
+        "name": host.name, "ssh_target": host.ssh_target,
+        "claude_path": claude.trim(), "codex_path": codex.trim(),
+    }))
+}
+
 pub fn validate_repo(repo: &RepoConfig) -> Result<(), String> {
     if repo.path.trim().is_empty() {
         return Err("Enter the repository path.".into());

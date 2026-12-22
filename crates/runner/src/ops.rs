@@ -128,6 +128,13 @@ pub enum Op {
     RecordGit {
         session: GitSession,
     },
+    /// Pushes the session's branch with this computer's own git access. `url` is the origin Core
+    /// wrote down when the session was made: another one than recorded here is refused.
+    PushBranch {
+        session_id: String,
+        url: String,
+        branch: String,
+    },
     /// What the sandbox may write of the session's repository; makes its layout safe for that.
     SessionGit {
         session: GitSession,
@@ -215,8 +222,18 @@ pub enum Op {
         folders: Vec<String>,
         agents: Vec<AgentFolders>,
     },
-    /// Claude Code and Codex on this host: found, version, logged in (`hosts.check`).
-    CheckClis,
+    /// Claude Code and Codex on this host: found, version, logged in (`hosts.check`). A path is
+    /// the owner's choice for this host, as `check_program` answered it.
+    CheckClis {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        claude: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        codex: Option<String>,
+    },
+    /// The full path of a program the owner typed for this host, or why it cannot be used.
+    CheckProgram {
+        path: String,
+    },
     /// Whether the agent's `--help` names `flag`; null when that cannot be told. `executable` is
     /// the owner's choice for this host, else the program is looked up.
     HelpNamesFlag {
@@ -492,6 +509,22 @@ impl LocalBackend {
                 let record = GitRecord::capture(&self.facts.data_dir, &session);
                 json!(record.and_then(|r| r.push_url))
             }
+            Op::PushBranch {
+                session_id,
+                url,
+                branch,
+            } => {
+                let record = GitRecord::load(&self.facts.data_dir, &session_id)
+                    .ok_or_else(|| OpError("no git layout was recorded for this session".into()))?;
+                let recorded = record.remote().map_err(OpError)?;
+                if recorded.as_str() != url {
+                    return Err(OpError(
+                        "the repository recorded here for this session is another one".into(),
+                    ));
+                }
+                record.checkout.push(&recorded, &branch)?;
+                json!({})
+            }
             Op::SessionGit { session } => json!(gitrec::session_git(
                 &self.facts.data_dir,
                 &session,
@@ -546,11 +579,16 @@ impl LocalBackend {
             Op::Rules { agent, repo, cwd } => {
                 json!(rules::discover(agent, &self.home, &p(&repo), &p(&cwd)))
             }
-            Op::CheckClis => {
+            Op::CheckProgram { path } => json!(crate::programs::check_typed(&path, &self.home)),
+            Op::CheckClis { claude, codex } => {
                 let programs = self.programs.clone().unwrap_or_else(|| {
                     Arc::new(crate::programs::ProgramFinder::from_env(&self.home))
                 });
                 json!(crate::check::check_clis(
+                    [
+                        claude.as_deref().map(Path::new),
+                        codex.as_deref().map(Path::new)
+                    ],
                     &programs,
                     std::time::Duration::from_secs(8)
                 ))
@@ -765,6 +803,14 @@ impl Workspace {
     pub async fn record_git(&self, session: GitSession) -> OpResult<Option<String>> {
         self.typed(Op::RecordGit { session }).await
     }
+    pub async fn push_branch(&self, session_id: &str, url: &str, branch: &str) -> OpResult<()> {
+        let done = self.typed::<Value>(Op::PushBranch {
+            session_id: session_id.into(),
+            url: url.into(),
+            branch: branch.into(),
+        });
+        done.await.map(|_| ())
+    }
     pub async fn session_git(&self, session: GitSession) -> OpResult<SessionGit> {
         self.typed(Op::SessionGit { session }).await
     }
@@ -846,8 +892,16 @@ impl Workspace {
     pub async fn is_dir(&self, path: &str) -> OpResult<bool> {
         self.typed(Op::IsDir { path: path.into() }).await
     }
-    pub async fn check_clis(&self) -> OpResult<Vec<switchyard_proto::CliCheck>> {
-        self.typed(Op::CheckClis).await
+    /// The owner's choices for Claude Code and Codex, when there are any.
+    pub async fn check_clis(
+        &self,
+        [claude, codex]: [Option<String>; 2],
+    ) -> OpResult<Vec<switchyard_proto::CliCheck>> {
+        self.typed(Op::CheckClis { claude, codex }).await
+    }
+    /// The inner error is a refusal, in words for the owner.
+    pub async fn check_program(&self, path: &str) -> OpResult<Result<String, String>> {
+        self.typed(Op::CheckProgram { path: path.into() }).await
     }
     /// `None`: not known (not found, no answer, an older Runner without this op).
     pub async fn help_names_flag(

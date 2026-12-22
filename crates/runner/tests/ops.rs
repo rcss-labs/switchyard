@@ -151,6 +151,11 @@ async fn recording_a_checkout_pins_its_origin_and_forgetting_the_session_removes
         f.ws.record_git(session).await.unwrap().as_deref(),
         Some("https://github.com/acme/app.git")
     );
+    // Only the origin that Core and this computer both recorded is pushed to.
+    let other =
+        f.ws.push_branch("o1", "https://github.com/evil/app.git", "main");
+    let refused = other.await.unwrap_err();
+    assert!(refused.0.contains("is another one"), "{refused}");
     f.ws.forget_session("o1").await.unwrap();
     f.ws.forget_session("o1").await.unwrap(); // gone is fine
     for id in ["", "..", "../o1", "a/b"] {

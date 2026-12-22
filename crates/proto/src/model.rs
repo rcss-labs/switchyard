@@ -568,6 +568,12 @@ pub struct Host {
     /// owner runs it on the computer Core runs on; clients only show it, as text to copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_command: Option<String>,
+    /// The `claude` and `codex` the owner chose there; empty: found automatically. A Core that
+    /// knows them always sends them; `None` comes from an older one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_path: Option<String>,
 }
 
 impl Host {

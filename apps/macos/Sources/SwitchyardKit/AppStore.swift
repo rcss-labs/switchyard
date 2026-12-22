@@ -981,6 +981,12 @@ public final class AppStore {
         if !hosts.contains(where: { $0.name == h.name }) { hosts.append(h) }
         return true
     }
+    public func saveHostPrograms(_ host: AgentHost) async -> Bool {
+        let h = await run { try await withAdmin(reason: "Change the programs of \(host.name)") { try await client.saveHostPrograms(host, adminToken: $0) } }
+        guard let h else { return false }
+        if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h }
+        return true
+    }
     public func removeHost(_ name: String) async {
         let ok: Void? = await run { try await withAdmin(reason: "Remove host \(name)") { try await client.removeHost(name, adminToken: $0) } }
         if ok != nil { hosts.removeAll { $0.name == name } }

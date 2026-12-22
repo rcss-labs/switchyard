@@ -2170,6 +2170,29 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void theProgramsOfAHostAreChosenOnlyWithACoreThatKnowsThem()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("hosts"); // the sample host comes without paths, as an older Core sends it
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("hostPrograms-debian-box") != nullptr; }, 4000));
+        QVERIFY(!s.itemNamed("hostPrograms-debian-box")->isVisible());
+        s.daemon.hosts["debian-box"].claudePath = "~/bin/claude";
+        s.daemon.hosts["debian-box"].codexPath = "";
+        s.controller.refreshAll();
+        QVERIFY(QTest::qWaitFor([&] { auto *b = s.itemNamed("hostPrograms-debian-box"); return b && b->isVisible(); }, 4000));
+        QMetaObject::invokeMethod(s.itemNamed("hostPrograms-debian-box"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { auto *f = s.itemNamed("hostClaudeField"); return f && f->isVisible(); }, 4000));
+        QCOMPARE(s.itemNamed("hostClaudeField")->property("text").toString(), QString("~/bin/claude"));
+        s.itemNamed("hostClaudeField")->setProperty("text", "");
+        s.itemNamed("hostCodexField")->setProperty("text", " ~/mine/codex ");
+        s.shot("77-host-programs");
+        QMetaObject::invokeMethod(s.itemNamed("hostProgramsButtonsAccept"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return s.daemon.hosts["debian-box"].codexPath == QString("~/mine/codex"); }, 4000));
+        QCOMPARE(*s.daemon.hosts["debian-box"].claudePath, QString());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void anOlderCoreNeverShowsContinueOrTheNewWaitingTexts()
     {
         Harness s(true, true, true); // an older Core

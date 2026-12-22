@@ -1,7 +1,7 @@
 //! Configuration methods: policies, settings, credentials, hosts, repos, notes, connectors.
 
 use super::*;
-use crate::call::SetTokenParams;
+use crate::call::{HostsAddParams, SetTokenParams};
 use switchyard_intake::obsidian;
 use switchyard_proto::{
     AgentKind, ConnectorStatus, CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig,
@@ -121,12 +121,43 @@ impl Engine {
         }
     }
 
-    pub(crate) fn hosts_add(
+    /// The program paths a host is saved with. A new one is looked at on that computer, so it has
+    /// to be connected; one that stays the same is not.
+    async fn host_programs(
         &self,
         name: &str,
-        ssh_target: &str,
-        link_key: Option<&str>,
-    ) -> ApiResult {
+        known: Option<&Host>,
+        p: &HostsAddParams,
+    ) -> Result<[String; 2], RpcError> {
+        let now = |stored: Option<&String>| stored.cloned().unwrap_or_default();
+        let mut paths = [
+            now(known.and_then(|h| h.claude_path.as_ref())),
+            now(known.and_then(|h| h.codex_path.as_ref())),
+        ];
+        for (path, typed) in paths.iter_mut().zip([&p.claude_path, &p.codex_path]) {
+            let Some(typed) = typed.as_deref().map(str::trim).filter(|t| t != path) else {
+                continue;
+            };
+            if !typed.is_empty() {
+                if known.is_none() || !self.host_connected(name) {
+                    return Err(conflict(format!(
+                        "{name} is not connected, so its programs cannot be checked. Choose them \
+                         when it is connected"
+                    )));
+                }
+                let answer = self.workspace(name)?.check_program(typed).await;
+                answer
+                    .map_err(|e| conflict(format!("{name} could not check the path: {}", e.0)))?
+                    .map_err(|why| invalid(format!("on {name}: {why}")))?;
+            }
+            *path = typed.to_string();
+        }
+        Ok(paths)
+    }
+
+    pub(crate) async fn hosts_add(&self, p: HostsAddParams) -> ApiResult {
+        let (name, ssh_target) = (p.name.as_str(), p.ssh_target.as_str());
+        let link_key = p.link_key.as_deref();
         let links = self
             .links()
             .ok_or_else(|| internal("remote hosts are not available"))?;
@@ -142,6 +173,14 @@ impl Engine {
                     known.ssh_target
                 )));
             }
+            let [claude_path, codex_path] = self.host_programs(name, Some(&known), &p).await?;
+            let host = Host {
+                claude_path: Some(claude_path),
+                codex_path: Some(codex_path),
+                ..known
+            };
+            self.store.upsert_host(&host).map_err(store_err)?;
+            links.set_programs(&host);
             // The same host again is an update: its Runner was just replaced, with a new key.
             // The link reads the key file at every connect, so it fits from the next one on.
             if let Some(key) = link_key {
@@ -153,8 +192,11 @@ impl Engine {
                     .map_err(|e| invalid(e.to_string()))?;
             }
             let current = links.hosts().into_iter().find(|h| h.name == name);
-            return to_value(&current.unwrap_or(known));
+            let current = current.unwrap_or(host);
+            self.bus.publish(&Event::HostChanged(current.clone()));
+            return to_value(&current);
         }
+        let [claude_path, codex_path] = self.host_programs(name, None, &p).await?;
         if let Some(key) = link_key {
             links.store_key(name, key).map_err(internal)?;
         }
@@ -167,6 +209,8 @@ impl Engine {
             daemon_version: None,
             status: HostStatus::Connecting,
             update_command: None,
+            claude_path: Some(claude_path),
+            codex_path: Some(codex_path),
         };
         self.store.upsert_host(&host).map_err(store_err)?;
         to_value(&host)
@@ -233,7 +277,7 @@ impl Engine {
                 return Err(not_found("host"));
             }
             match self.host_connected(name) {
-                true => self.workspace(name)?.check_clis().await.ok(),
+                true => self.check_clis_on(name).await.ok(),
                 false => None,
             }
         };

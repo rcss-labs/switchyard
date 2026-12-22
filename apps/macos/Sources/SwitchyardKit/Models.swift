@@ -626,12 +626,18 @@ public struct AgentHost: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var status: HostStatus
     /// Only for `needs_update`: what the owner runs on this Mac, as Core sends it.
     public var updateCommand: String?
+    /// The `claude` and `codex` the owner chose there; empty: found automatically. Nil: this Core cannot choose them.
+    public var claudePath: String?
+    public var codexPath: String?
     public var id: String { name }
-    public init(name: String, sshTarget: String, daemonVersion: String? = nil, status: HostStatus, updateCommand: String? = nil) {
+    public init(name: String, sshTarget: String, daemonVersion: String? = nil, status: HostStatus, updateCommand: String? = nil,
+                claudePath: String? = nil, codexPath: String? = nil) {
         self.name = name; self.sshTarget = sshTarget; self.daemonVersion = daemonVersion; self.status = status; self.updateCommand = updateCommand
+        self.claudePath = claudePath; self.codexPath = codexPath
     }
     enum CodingKeys: String, CodingKey {
         case name, sshTarget = "ssh_target", daemonVersion = "daemon_version", status, updateCommand = "update_command"
+        case claudePath = "claude_path", codexPath = "codex_path"
     }
 }
 

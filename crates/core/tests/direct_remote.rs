@@ -952,6 +952,115 @@ async fn a_name_that_belongs_to_another_target_is_refused_and_keeps_its_key() {
     assert_eq!(key_of(&rig), before, "the old host still works");
 }
 
+async fn set_program(rig: &mut Rig, fields: Value) -> Value {
+    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"].clone();
+    let mut params = json!({"name": "box", "ssh_target": "u@box", "admin_token": token});
+    for (key, value) in fields.as_object().unwrap() {
+        params[key] = value.clone();
+    }
+    rig.client.call(2, "hosts.add", params).await
+}
+
+/// `program` in the folder `mine` of that computer, where nobody looks by itself.
+fn own_program(host: &RemoteHost, name: &str, script: &str) -> std::path::PathBuf {
+    host.install(name, script);
+    let (found, mine) = (
+        host.home.join(".local/bin").join(name),
+        host.home.join("mine"),
+    );
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::rename(found, mine.join(name)).unwrap();
+    mine.join(name)
+}
+
+#[tokio::test]
+async fn the_program_chosen_for_a_host_is_the_one_started_and_checked_there() {
+    let (mut rig, host) = remote().await;
+    let mine = own_program(
+        &host,
+        "claude",
+        r#"case "$1" in --version) echo "3.0.0 (Claude Code)";; auth) echo '{"loggedIn": true}';; --help) echo "  --remote-control [name]";; esac"#,
+    );
+    // The one that is found without a choice does not know Remote Control.
+    host.install(
+        "claude",
+        r#"case "$1" in --version) echo "2.0.0 (Claude Code)";; --help) echo "  --model";; esac"#,
+    );
+    let listed = rig.ok("hosts.list", Value::Null).await;
+    assert_eq!(listed[0]["claude_path"], "", "{listed}");
+
+    let saved = set_program(&mut rig, json!({"claude_path": "~/mine/claude"})).await;
+    assert_eq!(saved["result"]["claude_path"], "~/mine/claude", "{saved}");
+    assert_eq!(saved["result"]["codex_path"], "", "{saved}");
+    // An app from before this field saves the host again, and Core restarts.
+    set_program(&mut rig, json!({})).await;
+    rig.stop_core().await;
+    rig.start_core().await;
+    let listed = rig.wait_host("box", "connected").await;
+    assert_eq!(listed["claude_path"], "~/mine/claude", "{listed}");
+
+    let check = rig.ok("hosts.check", json!({"name": "box"})).await;
+    assert_eq!(check["clis"][0]["version"], "3.0.0", "{check}");
+    assert_eq!(check["clis"][1]["agent"], "codex", "{check}");
+    let s = rig
+        .scratch(json!({"host": "box", "first_prompt": "x", "remote_control": true}))
+        .await;
+    let run = started(&rig, &host, &id_of(&s)).await;
+    let argv = run.launch["argv"].as_array().unwrap();
+    assert_eq!(argv[0], mine.to_str().unwrap());
+    let has_flag = |a: &Value| a.as_str().unwrap().starts_with("--remote-control=");
+    assert!(argv.iter().any(has_flag), "{argv:?}");
+    drop(run);
+
+    // It is gone: no other copy is started in its place, and the reason names it.
+    std::fs::remove_file(&mine).unwrap();
+    let check = rig.ok("hosts.check", json!({"name": "box"})).await;
+    assert_eq!(check["clis"][0]["found"], false, "{check}");
+    let token = json!({"workspace": {"kind": "scratch"}, "agent": "claude", "host": "box"});
+    let s = rig.ok("sessions.create", token).await;
+    let failed = |s: &Value| s["state"] == "failed";
+    let s = rig.wait_for(&id_of(&s), "failed", failed).await;
+    let reason = s["failure_reason"].as_str().unwrap();
+    assert!(
+        reason.contains("claude on box") && reason.contains("does not exist"),
+        "{reason}"
+    );
+
+    let cleared = set_program(&mut rig, json!({"claude_path": ""})).await;
+    assert_eq!(cleared["result"]["claude_path"], "", "{cleared}");
+    let check = rig.ok("hosts.check", json!({"name": "box"})).await;
+    assert_eq!(check["clis"][0]["version"], "2.0.0", "{check}");
+}
+
+#[tokio::test]
+async fn a_program_for_a_host_is_saved_only_when_that_host_says_it_can_run() {
+    let (mut rig, mut host) = remote().await;
+    let mine = own_program(&host, "codex", "true");
+    std::fs::write(host.home.join("notes.txt"), "x").unwrap();
+    // It exists here, but not there.
+    std::fs::create_dir_all(rig.cfg.home.join("only-here")).unwrap();
+    std::fs::copy(&mine, rig.cfg.home.join("only-here/codex")).unwrap();
+    for wrong in ["codex", "~/only-here/codex", "~/mine", "~/notes.txt"] {
+        let r = set_program(&mut rig, json!({"codex_path": wrong})).await;
+        assert_eq!(
+            r["error"]["code"],
+            error_code::INVALID_PARAMS,
+            "{wrong}: {r}"
+        );
+    }
+    let listed = rig.ok("hosts.list", Value::Null).await;
+    assert_eq!(listed[0]["codex_path"], "", "{listed}");
+
+    set_program(&mut rig, json!({"codex_path": "~/mine/codex"})).await;
+    host.stop_runner().await;
+    rig.wait_host_down("box").await;
+    let r = set_program(&mut rig, json!({"codex_path": mine})).await;
+    assert_eq!(r["error"]["code"], error_code::CONFLICT, "{r}");
+    // What stays the same needs no look at that computer.
+    let r = set_program(&mut rig, json!({"codex_path": "~/mine/codex"})).await;
+    assert_eq!(r["result"]["codex_path"], "~/mine/codex", "{r}");
+}
+
 /// A host that never comes back must not keep its agents on the list for good.
 #[tokio::test]
 async fn a_lost_host_is_removed_with_its_agents_only_while_it_is_not_connected() {
