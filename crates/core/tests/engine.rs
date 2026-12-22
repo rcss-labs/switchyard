@@ -1047,6 +1047,96 @@ async fn connector_tokens_are_stored_but_never_returned() {
 }
 
 #[tokio::test]
+async fn the_owners_tool_files_are_listed_read_and_saved_with_admin_only() {
+    let mut rig = rig().await;
+    let home = rig.root.join("home");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(home.join(".claude/CLAUDE.md"), "be kind\n").unwrap();
+
+    let listed = rig.ok(80, "tool_files.list", Value::Null).await;
+    let ids: Vec<_> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "claude/CLAUDE.md",
+            "claude/settings.json",
+            "codex/AGENTS.md",
+            "codex/config.toml"
+        ]
+    );
+    let read = rig
+        .ok(81, "tool_files.read", json!({"id": "claude/CLAUDE.md"}))
+        .await;
+    assert_eq!(read["content"], "be kind\n");
+    let revision = read["revision"].clone();
+    assert_eq!(
+        rig.err(
+            82,
+            "tool_files.read",
+            json!({"id": "claude/../../etc/passwd"})
+        )
+        .await,
+        error_code::NOT_FOUND
+    );
+
+    let save = |content: &str, revision: &Value, token: Option<&str>| {
+        let mut p = json!({"id": "claude/CLAUDE.md", "content": content, "revision": revision});
+        if let Some(t) = token {
+            p["admin_token"] = json!(t);
+        }
+        p
+    };
+    assert_eq!(
+        rig.err(83, "tool_files.save", save("x", &revision, None))
+            .await,
+        error_code::ADMIN_REQUIRED
+    );
+    let token = rig.unlock().await;
+    let saved = rig
+        .ok(
+            84,
+            "tool_files.save",
+            save("be kinder\n", &revision, Some(&token)),
+        )
+        .await;
+    assert_eq!(saved["content"], "be kinder\n");
+    assert_eq!(
+        std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap(),
+        "be kinder\n"
+    );
+    // the old revision is now stale
+    assert_eq!(
+        rig.err(
+            85,
+            "tool_files.save",
+            save("again", &revision, Some(&token))
+        )
+        .await,
+        error_code::CONFLICT
+    );
+    // the previous text is in Core's data directory, not in the home
+    let backups: Vec<_> = std::fs::read_dir(rig.cfg.data_dir.join("tool-files-backup"))
+        .unwrap()
+        .collect();
+    assert_eq!(backups.len(), 1);
+    // bad JSON is refused with the code of invalid params and changes nothing
+    let bad = rig
+        .err(
+            86,
+            "tool_files.save",
+            json!({"id": "claude/settings.json", "content": "{ nope", "revision": null, "admin_token": token}),
+        )
+        .await;
+    assert_eq!(bad, error_code::INVALID_PARAMS);
+    assert!(!home.join(".claude/settings.json").exists());
+}
+
+#[tokio::test]
 async fn scratch_sessions_can_be_discarded_and_graduated() {
     let mut rig = rig().await;
     let a = rig.scratch(json!({})).await;
@@ -1264,6 +1354,12 @@ async fn each_agent_gets_its_own_socket_that_serves_only_its_own_hooks_and_crede
         ("sessions.list", Value::Null),
         ("events.subscribe", Value::Null),
         ("credentials.save", json!({})),
+        ("tool_files.list", Value::Null),
+        ("tool_files.read", json!({"id": "claude/settings.json"})),
+        (
+            "tool_files.save",
+            json!({"id": "claude/settings.json", "content": "{}", "revision": null}),
+        ),
     ] {
         let r = agent.call(2, method, params).await;
         assert_eq!(

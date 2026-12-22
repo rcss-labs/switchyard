@@ -133,7 +133,9 @@ impl Dir {
         Ok(())
     }
 
-    fn open_regular_for_read(&self, name: &str, max: u64) -> Result<Option<File>> {
+    /// Opens a regular file for reading without following a symlink and without
+    /// blocking; the caller reads from (and `fstat`s) the returned descriptor.
+    pub fn open_regular_for_read(&self, name: &str, max: u64) -> Result<Option<File>> {
         let cname = c_name(name)?;
         let fd = match open_at(
             self.fd.as_raw_fd(),
