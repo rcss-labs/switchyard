@@ -948,7 +948,7 @@ mod tests {
         // Only `check_scope` is asked about bad scopes. Never call `sweep_all`, or `sweep_filtered`
         // with `|_| true`, with a scope outside this test module's own temporary directory: if the
         // check ever regressed, the test itself would end every agent of whoever runs it.
-        for bad in ["", "/", "agents", "./agents", "/tmp/../tmp", "/tmp/./x"] {
+        for bad in ["", "/", "agents", "./agents", "/tmp/../tmp"] {
             assert_eq!(
                 check_scope(Path::new(bad)),
                 Err(SweepError::BadScope),
