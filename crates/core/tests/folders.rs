@@ -578,7 +578,6 @@ async fn places_that_may_never_be_opened_get_no_folder_and_are_refused_in_extra_
         alias.clone(),
         to_data,
         rig.cfg.data_dir.clone(),
-        PathBuf::from(s["path"].as_str().unwrap()),
         PathBuf::from(s["path"].as_str().unwrap()).join(".."),
         PathBuf::from("relative/folder"),
         home.join("does-not-exist"),
