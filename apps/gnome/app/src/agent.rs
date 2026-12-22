@@ -509,6 +509,7 @@ impl AgentView {
                 more,
                 also,
                 warning,
+                folder,
             } => {
                 self.banner.add_css_class("approval");
                 self.banner.set_orientation(gtk::Orientation::Vertical);
@@ -534,27 +535,30 @@ impl AgentView {
                     // What approving really opens, in full, beside the buttons.
                     full.push_str(&format!("\nWarning: {warning}"));
                 }
+                for line in approval_folder_lines(folder.as_ref()) {
+                    full.push_str(&format!("\n{line}"));
+                }
                 text.set_text(&full);
                 text.set_tooltip_text(Some(&detail));
                 self.banner.append(&text);
-                for (caption, decision, tip) in [
-                    ("Allow once", ApprovalDecision::Once, ""),
-                    ("Allow for this agent", ApprovalDecision::Session, ""),
-                    (
-                        "Always",
-                        ApprovalDecision::Always,
-                        "Adds an allow rule to the policy. Asks you to confirm it is you.",
-                    ),
-                ] {
-                    let b = button(caption);
-                    if decision == ApprovalDecision::Once {
+                for choice in approval_buttons(folder.as_ref()) {
+                    let b = button(&choice.label);
+                    // A long name from outside is cut in the middle of the row, never the buttons beside it.
+                    if let Some(label) = b.child().and_downcast::<gtk::Label>() {
+                        label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                        label.set_max_width_chars(40);
+                    }
+                    if choice.main {
                         b.add_css_class("suggested-action");
                     }
-                    if !tip.is_empty() {
+                    if let Some(tip) = choice.tip {
                         b.set_tooltip_text(Some(tip));
                     }
                     let (ctx, approval_id) = (ctx.clone(), approval_id.clone());
-                    b.connect_clicked(move |_| dialogs::decide(&ctx, &approval_id, decision, None));
+                    let (decision, open_folder) = (choice.decision, choice.open_folder);
+                    b.connect_clicked(move |_| {
+                        dialogs::decide_opening(&ctx, &approval_id, decision, None, open_folder)
+                    });
                     actions.append(&b);
                 }
                 let deny = button("Deny...");
@@ -708,6 +712,9 @@ impl AgentView {
             if let Some(warning) = &approval.warning {
                 subtitle.push_str(&format!("\nWarning: {warning}"));
             }
+            for line in approval_folder_lines(approval.folder.as_ref()) {
+                subtitle.push_str(&format!("\n{line}"));
+            }
             row.set_subtitle(&app_core::markdown::escape(&subtitle));
             row.set_subtitle_lines(0);
             row.set_subtitle_selectable(true);
@@ -715,19 +722,31 @@ impl AgentView {
             match approval.decision {
                 None => {
                     row.add_suffix(&chip(&format!("Waiting, {when}"), "state-waiting"));
-                    let once = gtk::Button::with_label("Allow once");
-                    once.set_valign(gtk::Align::Center);
-                    once.add_css_class("suggested-action");
-                    let (ctx, id) = (self.ctx.clone(), approval.id.clone());
-                    once.connect_clicked(move |_| {
-                        dialogs::decide(&ctx, &id, ApprovalDecision::Once, None)
-                    });
+                    for choice in approval_tab_buttons(approval.folder.as_ref()) {
+                        let b = gtk::Button::with_label(&choice.label);
+                        b.set_valign(gtk::Align::Center);
+                        if let Some(label) = b.child().and_downcast::<gtk::Label>() {
+                            label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                            label.set_max_width_chars(32);
+                        }
+                        if choice.main {
+                            b.add_css_class("suggested-action");
+                        }
+                        if let Some(tip) = choice.tip {
+                            b.set_tooltip_text(Some(tip));
+                        }
+                        let (ctx, id) = (self.ctx.clone(), approval.id.clone());
+                        let (decision, open_folder) = (choice.decision, choice.open_folder);
+                        b.connect_clicked(move |_| {
+                            dialogs::decide_opening(&ctx, &id, decision, None, open_folder)
+                        });
+                        row.add_suffix(&b);
+                    }
                     let deny = gtk::Button::with_label("Deny...");
                     deny.set_valign(gtk::Align::Center);
                     let (ctx, id, root) =
                         (self.ctx.clone(), approval.id.clone(), self.root.clone());
                     deny.connect_clicked(move |_| dialogs::deny(&ctx, &root, &id));
-                    row.add_suffix(&once);
                     row.add_suffix(&deny);
                 }
                 Some(decision) => {
@@ -1010,6 +1029,9 @@ impl AgentView {
         }
         if let Some(to) = &session.graduated_to {
             facts.add(&fact("Graduated to", to));
+        }
+        for folder in &session.extra_folders {
+            facts.add(&fact("Also allowed", folder));
         }
         facts.add(&fact("Source", &source_label(session, state)));
         facts.add(&fact("Policy", &session.policy));

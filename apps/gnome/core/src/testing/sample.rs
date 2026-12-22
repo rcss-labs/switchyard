@@ -705,7 +705,8 @@ pub fn sample_suggestion(kind: &str) -> Option<WorkspaceSuggestion> {
         primary: Some(repo("infra")),
         also: vec![repo("infra-modules"), repo("platform-docs")],
         confidence: SuggestConfidence::High,
-        reason: "The ticket moves the dev Mongo cluster, which the infra repository defines.".into(),
+        reason: "The ticket moves the dev Mongo cluster, which the infra repository defines."
+            .into(),
         method: SuggestMethod::Agent,
         problem: None,
     };

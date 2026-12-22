@@ -439,7 +439,9 @@ fn serve_connection(
                     std::thread::sleep(delay);
                     let (outcome, _) = {
                         let mut guard = data.lock().unwrap();
-                        guard.requests.push((method::WORKSPACE_SUGGEST.into(), params.clone()));
+                        guard
+                            .requests
+                            .push((method::WORKSPACE_SUGGEST.into(), params.clone()));
                         handle(&mut guard, method::WORKSPACE_SUGGEST, &params)
                     };
                     let reply = match outcome {
@@ -679,10 +681,15 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             "expires_at": chrono::Utc::now() + chrono::Duration::minutes(5),
         })),
         WORKSPACE_SUGGEST => match &data.suggest {
-            FakeSuggest::Unsupported => Err((error_code::METHOD_NOT_FOUND, "method not found".into())),
+            FakeSuggest::Unsupported => {
+                Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
+            }
             FakeSuggest::Answer(answer) => {
                 if params.get("source_item_id").is_none() && params.get("text").is_none() {
-                    return Err((error_code::INVALID_PARAMS, "give source_item_id or text".into()));
+                    return Err((
+                        error_code::INVALID_PARAMS,
+                        "give source_item_id or text".into(),
+                    ));
                 }
                 ok(json!(answer))
             }

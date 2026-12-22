@@ -13,6 +13,9 @@ pub const MIN_TYPED_CHARS: usize = 20;
 /// How long typing must pause before the typed text is sent.
 pub const TYPING_PAUSE: Duration = Duration::from_millis(1500);
 pub const LOOKING: &str = "Finding the right repository\u{2026}";
+pub const ALSO_ALLOW: &str = "Also allow changes in";
+/// Under the switch in Settings: what turning it on sends, and to whom.
+pub const SUGGEST_SETTING_NOTE: &str = "Sends the ticket's text and the names, origins and short descriptions of your repositories to Claude Code or Codex";
 pub const NOT_SURE: &str = "Not sure which repository this needs";
 /// Core cuts the reason at 200 characters; a longer one is cut here as well.
 const REASON_LIMIT: usize = 200;
@@ -168,8 +171,8 @@ impl SuggestionField {
 
     /// The pause elapsed. Asks only if the text is still the one `version` stands for.
     pub fn typing_paused(&mut self, version: u64) -> Option<SuggestRequest> {
-        let current = version == self.typed_version
-            && self.typed_text.chars().count() >= MIN_TYPED_CHARS;
+        let current =
+            version == self.typed_version && self.typed_text.chars().count() >= MIN_TYPED_CHARS;
         (matches!(self.source, Source::Typed) && current && self.may_ask()).then(|| self.ask())
     }
 
@@ -201,8 +204,7 @@ impl SuggestionField {
             return None;
         }
         let item = matches!(self.source, Source::Item(_));
-        (item && !self.answered && self.outstanding.is_none() && self.may_ask())
-            .then(|| self.ask())
+        (item && !self.answered && self.outstanding.is_none() && self.may_ask()).then(|| self.ask())
     }
 
     pub fn answer(&mut self, ticket: u64, result: RpcResult<WorkspaceSuggestion>) -> Answer {
@@ -234,8 +236,8 @@ impl SuggestionField {
             Some(primary) if confident => {
                 let mut offered: Vec<AlsoChoice> = vec![];
                 for other in suggestion.also {
-                    let known = other.path == primary.path
-                        || offered.iter().any(|a| a.path == other.path);
+                    let known =
+                        other.path == primary.path || offered.iter().any(|a| a.path == other.path);
                     if !known {
                         let ticked = self.also.iter().any(|a| a.path == other.path && a.ticked);
                         offered.push(AlsoChoice {
@@ -287,7 +289,11 @@ impl SuggestionField {
         if self.remote {
             return vec![];
         }
-        let ticked = self.also.iter().filter(|a| a.ticked).map(|a| a.path.clone());
+        let ticked = self
+            .also
+            .iter()
+            .filter(|a| a.ticked)
+            .map(|a| a.path.clone());
         let mut chosen: Vec<String> = ticked.collect();
         for path in &self.added {
             if !chosen.contains(path) {
@@ -310,7 +316,9 @@ impl SuggestionField {
         view.added = self.added.clone();
         match &self.outcome {
             Outcome::Nothing => {}
-            Outcome::Found { reason } => view.reason = Some(reason.clone()).filter(|r| !r.is_empty()),
+            Outcome::Found { reason } => {
+                view.reason = Some(reason.clone()).filter(|r| !r.is_empty())
+            }
             Outcome::NotSure { reason, candidates } => {
                 view.not_sure = Some(NOT_SURE);
                 view.reason = Some(reason.clone()).filter(|r| !r.is_empty());
@@ -380,9 +388,14 @@ mod tests {
         assert_eq!(field.text_changed("too short"), None);
         assert_eq!(field.typing_paused(0), None);
         assert!(!field.view().looking);
-        let version = field.text_changed("Fix the rounding of invoices").expect("long enough");
+        let version = field
+            .text_changed("Fix the rounding of invoices")
+            .expect("long enough");
         let request = field.typing_paused(version).expect("pause over");
-        assert_eq!(request.text.as_deref(), Some("Fix the rounding of invoices"));
+        assert_eq!(
+            request.text.as_deref(),
+            Some("Fix the rounding of invoices")
+        );
         assert_eq!(request.source_item_id, None);
         assert!(field.view().looking);
     }
@@ -392,14 +405,22 @@ mod tests {
         let mut field = SuggestionField::for_typing();
         let v1 = field.text_changed("Fix the rounding of invoices").unwrap();
         let first = field.typing_paused(v1).unwrap();
-        let v2 = field.text_changed("Fix the rounding of invoices in EU").unwrap();
+        let v2 = field
+            .text_changed("Fix the rounding of invoices in EU")
+            .unwrap();
         assert_eq!(field.typing_paused(v1), None, "the first pause is over");
         assert!(!field.view().looking, "nothing is outstanding while typing");
-        let late = field.answer(first.ticket, Ok(suggestion(SuggestConfidence::High, Some("billing"))));
+        let late = field.answer(
+            first.ticket,
+            Ok(suggestion(SuggestConfidence::High, Some("billing"))),
+        );
         assert_eq!(late, Answer::Ignored);
         let second = field.typing_paused(v2).unwrap();
         assert_eq!(
-            field.answer(second.ticket, Ok(suggestion(SuggestConfidence::High, Some("billing")))),
+            field.answer(
+                second.ticket,
+                Ok(suggestion(SuggestConfidence::High, Some("billing")))
+            ),
             Answer::Filled("/home/dev/billing".into())
         );
     }
@@ -411,7 +432,10 @@ mod tests {
         let request = field.typing_paused(v).unwrap();
         assert_eq!(field.text_changed("Fix"), None);
         assert_eq!(
-            field.answer(request.ticket, Ok(suggestion(SuggestConfidence::High, Some("billing")))),
+            field.answer(
+                request.ticket,
+                Ok(suggestion(SuggestConfidence::High, Some("billing")))
+            ),
             Answer::Ignored
         );
     }
@@ -425,7 +449,10 @@ mod tests {
             assert_eq!(answer, Answer::Filled("/home/dev/billing".into()));
             let view = field.view();
             assert!(!view.looking);
-            assert_eq!(view.reason.as_deref(), Some("The ticket names the billing service."));
+            assert_eq!(
+                view.reason.as_deref(),
+                Some("The ticket names the billing service.")
+            );
             assert_eq!(view.not_sure, None);
         }
     }
@@ -439,7 +466,10 @@ mod tests {
             assert_eq!(answer, Answer::Shown);
             let view = field.view();
             assert_eq!(view.not_sure, Some("Not sure which repository this needs"));
-            assert_eq!(view.candidates.as_deref(), Some("billing, infra-modules, docs"));
+            assert_eq!(
+                view.candidates.as_deref(),
+                Some("billing, infra-modules, docs")
+            );
             assert!(view.also.is_empty(), "nothing is offered for a guess");
         }
     }
@@ -448,7 +478,10 @@ mod tests {
     fn high_confidence_without_a_repository_is_not_a_suggestion() {
         let mut field = SuggestionField::for_item("i");
         let request = asked(&mut field);
-        let answer = field.answer(request.ticket, Ok(suggestion(SuggestConfidence::High, None)));
+        let answer = field.answer(
+            request.ticket,
+            Ok(suggestion(SuggestConfidence::High, None)),
+        );
         assert_eq!(answer, Answer::Shown);
         assert!(field.view().not_sure.is_some());
     }
@@ -463,7 +496,10 @@ mod tests {
         answer.reason = String::new();
         assert_eq!(field.answer(request.ticket, Ok(answer)), Answer::Shown);
         let view = field.view();
-        assert_eq!(view.problem.as_deref(), Some("Claude Code did not answer in 25 seconds."));
+        assert_eq!(
+            view.problem.as_deref(),
+            Some("Claude Code did not answer in 25 seconds.")
+        );
         assert_eq!(view.not_sure, None);
         assert!(!view.looking);
     }
@@ -471,14 +507,26 @@ mod tests {
     #[test]
     fn a_core_without_the_method_or_a_failed_call_shows_nothing() {
         for error in [
-            RpcError::Rpc { code: error_code::METHOD_NOT_FOUND, message: "method not found".into() },
+            RpcError::Rpc {
+                code: error_code::METHOD_NOT_FOUND,
+                message: "method not found".into(),
+            },
             RpcError::Disconnected,
-            RpcError::Rpc { code: error_code::INTERNAL, message: "boom".into() },
+            RpcError::Rpc {
+                code: error_code::INTERNAL,
+                message: "boom".into(),
+            },
         ] {
             let mut field = SuggestionField::for_item("i");
             let request = asked(&mut field);
             assert_eq!(field.answer(request.ticket, Err(error)), Answer::Shown);
-            assert_eq!(field.view(), SuggestView { show_also: true, ..Default::default() });
+            assert_eq!(
+                field.view(),
+                SuggestView {
+                    show_also: true,
+                    ..Default::default()
+                }
+            );
         }
     }
 
@@ -487,8 +535,14 @@ mod tests {
         let mut field = SuggestionField::for_item("i");
         let request = asked(&mut field);
         field.repo_field_changed("/home/dev/mine");
-        assert!(!field.view().looking, "no point in looking once the owner chose");
-        let answer = field.answer(request.ticket, Ok(suggestion(SuggestConfidence::High, Some("billing"))));
+        assert!(
+            !field.view().looking,
+            "no point in looking once the owner chose"
+        );
+        let answer = field.answer(
+            request.ticket,
+            Ok(suggestion(SuggestConfidence::High, Some("billing"))),
+        );
         assert_eq!(answer, Answer::Ignored);
         assert_eq!(field.view().reason, None);
         assert!(field.view().also.is_empty());
@@ -500,7 +554,10 @@ mod tests {
         let request = asked(&mut field);
         field.owner_chose();
         assert_eq!(
-            field.answer(request.ticket, Ok(suggestion(SuggestConfidence::High, Some("billing")))),
+            field.answer(
+                request.ticket,
+                Ok(suggestion(SuggestConfidence::High, Some("billing")))
+            ),
             Answer::Ignored
         );
     }
@@ -511,13 +568,23 @@ mod tests {
         let v1 = field.text_changed("Fix the rounding of invoices").unwrap();
         let first = field.typing_paused(v1).unwrap();
         assert_eq!(
-            field.answer(first.ticket, Ok(suggestion(SuggestConfidence::High, Some("billing")))),
+            field.answer(
+                first.ticket,
+                Ok(suggestion(SuggestConfidence::High, Some("billing")))
+            ),
             Answer::Filled("/home/dev/billing".into())
         );
         field.repo_field_changed("/home/dev/billing");
-        let v2 = field.text_changed("Fix the rounding of invoices in EU").unwrap();
-        assert!(field.typing_paused(v2).is_some(), "still the field's own text");
-        let v3 = field.text_changed("Fix the rounding of invoices in EU!").unwrap();
+        let v2 = field
+            .text_changed("Fix the rounding of invoices in EU")
+            .unwrap();
+        assert!(
+            field.typing_paused(v2).is_some(),
+            "still the field's own text"
+        );
+        let v3 = field
+            .text_changed("Fix the rounding of invoices in EU!")
+            .unwrap();
         field.repo_field_changed("/home/dev/billing-v2");
         assert_eq!(field.typing_paused(v3), None, "the owner edited the field");
     }
@@ -536,7 +603,10 @@ mod tests {
         let request = asked(&mut field);
         field.close();
         assert_eq!(
-            field.answer(request.ticket, Ok(suggestion(SuggestConfidence::High, Some("billing")))),
+            field.answer(
+                request.ticket,
+                Ok(suggestion(SuggestConfidence::High, Some("billing")))
+            ),
             Answer::Ignored
         );
     }
@@ -550,20 +620,32 @@ mod tests {
         let new = field.typing_paused(v2).unwrap();
         assert_ne!(old.ticket, new.ticket);
         assert_eq!(
-            field.answer(old.ticket, Ok(suggestion(SuggestConfidence::High, Some("billing")))),
+            field.answer(
+                old.ticket,
+                Ok(suggestion(SuggestConfidence::High, Some("billing")))
+            ),
             Answer::Ignored
         );
-        assert!(field.view().looking, "the newer question is still outstanding");
+        assert!(
+            field.view().looking,
+            "the newer question is still outstanding"
+        );
     }
 
     #[test]
     fn other_repositories_are_offered_unticked_and_only_ticked_ones_are_chosen() {
         let mut field = SuggestionField::for_item("i");
         let request = asked(&mut field);
-        field.answer(request.ticket, Ok(suggestion(SuggestConfidence::High, Some("billing"))));
+        field.answer(
+            request.ticket,
+            Ok(suggestion(SuggestConfidence::High, Some("billing"))),
+        );
         let view = field.view();
         assert_eq!(
-            view.also.iter().map(|a| (a.name.as_str(), a.ticked)).collect::<Vec<_>>(),
+            view.also
+                .iter()
+                .map(|a| (a.name.as_str(), a.ticked))
+                .collect::<Vec<_>>(),
             vec![("infra-modules", false), ("docs", false)]
         );
         assert!(field.chosen_folders().is_empty());
@@ -585,12 +667,18 @@ mod tests {
     fn added_folders_are_kept_once_and_follow_the_ticked_ones() {
         let mut field = SuggestionField::for_item("i");
         let request = asked(&mut field);
-        field.answer(request.ticket, Ok(suggestion(SuggestConfidence::High, Some("billing"))));
+        field.answer(
+            request.ticket,
+            Ok(suggestion(SuggestConfidence::High, Some("billing"))),
+        );
         field.toggle_also("/home/dev/docs", true);
         assert!(field.add_folder("/srv/shared"));
         assert!(!field.add_folder("/srv/shared"), "twice is once");
         assert!(!field.add_folder("  "));
-        assert_eq!(field.chosen_folders(), vec!["/home/dev/docs".to_string(), "/srv/shared".to_string()]);
+        assert_eq!(
+            field.chosen_folders(),
+            vec!["/home/dev/docs".to_string(), "/srv/shared".to_string()]
+        );
         field.remove_folder("/srv/shared");
         assert_eq!(field.chosen_folders(), vec!["/home/dev/docs".to_string()]);
     }
@@ -600,11 +688,19 @@ mod tests {
         let mut field = SuggestionField::for_typing();
         let v1 = field.text_changed("Fix the rounding of invoices").unwrap();
         let first = field.typing_paused(v1).unwrap();
-        field.answer(first.ticket, Ok(suggestion(SuggestConfidence::High, Some("billing"))));
+        field.answer(
+            first.ticket,
+            Ok(suggestion(SuggestConfidence::High, Some("billing"))),
+        );
         field.toggle_also("/home/dev/docs", true);
-        let v2 = field.text_changed("Fix the rounding of invoices in EU").unwrap();
+        let v2 = field
+            .text_changed("Fix the rounding of invoices in EU")
+            .unwrap();
         let second = field.typing_paused(v2).unwrap();
-        field.answer(second.ticket, Ok(suggestion(SuggestConfidence::High, Some("billing"))));
+        field.answer(
+            second.ticket,
+            Ok(suggestion(SuggestConfidence::High, Some("billing"))),
+        );
         assert_eq!(field.chosen_folders(), vec!["/home/dev/docs".to_string()]);
     }
 
@@ -612,7 +708,10 @@ mod tests {
     fn a_remote_host_gets_no_question_no_boxes_and_no_folders() {
         let mut field = SuggestionField::for_item("i");
         let request = asked(&mut field);
-        field.answer(request.ticket, Ok(suggestion(SuggestConfidence::High, Some("billing"))));
+        field.answer(
+            request.ticket,
+            Ok(suggestion(SuggestConfidence::High, Some("billing"))),
+        );
         field.toggle_also("/home/dev/docs", true);
         assert_eq!(field.set_remote(true), None);
         let view = field.view();
@@ -630,7 +729,10 @@ mod tests {
         let request = asked(&mut field);
         field.set_remote(true);
         assert_eq!(
-            field.answer(request.ticket, Ok(suggestion(SuggestConfidence::High, Some("billing")))),
+            field.answer(
+                request.ticket,
+                Ok(suggestion(SuggestConfidence::High, Some("billing")))
+            ),
             Answer::Ignored
         );
         assert!(!field.view().looking);
@@ -651,7 +753,10 @@ mod tests {
         let mut field = SuggestionField::for_item("i");
         let request = asked(&mut field);
         let mut answer = suggestion(SuggestConfidence::High, Some("billing"));
-        answer.reason = format!("<b>Bold</b> & <a href=\"x\">link</a>\nsecond line {}", "x".repeat(300));
+        answer.reason = format!(
+            "<b>Bold</b> & <a href=\"x\">link</a>\nsecond line {}",
+            "x".repeat(300)
+        );
         field.answer(request.ticket, Ok(answer));
         let reason = field.view().reason.unwrap();
         assert!(reason.starts_with("<b>Bold</b> & <a href=\"x\">link</a> second line"));

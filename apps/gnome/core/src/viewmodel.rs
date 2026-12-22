@@ -294,7 +294,12 @@ pub fn approval_buttons(folder: Option<&ApprovalFolder>) -> Vec<ApprovalButton> 
         Some(folder) => approval_tab_buttons(Some(folder)),
         None => vec![
             button("Allow once", ApprovalDecision::Once, true, None),
-            button("Allow for this agent", ApprovalDecision::Session, false, None),
+            button(
+                "Allow for this agent",
+                ApprovalDecision::Session,
+                false,
+                None,
+            ),
             button(
                 "Always",
                 ApprovalDecision::Always,
@@ -340,7 +345,12 @@ fn folder_name(folder: &ApprovalFolder) -> String {
     if !name.is_empty() {
         return name;
     }
-    let last = folder.path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let last = folder
+        .path
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
     let last = crate::suggest::plain_line(last);
     if last.is_empty() {
         "this folder".into()
@@ -925,12 +935,19 @@ mod tests {
     fn an_approval_with_a_folder_offers_the_folder_first_and_only_this_file_second() {
         let infra = folder("infra", false);
         let expected = vec![
-            ("Allow infra for this session", ApprovalDecision::Session, true),
+            (
+                "Allow infra for this session",
+                ApprovalDecision::Session,
+                true,
+            ),
             ("Only this file", ApprovalDecision::Once, false),
         ];
         assert_eq!(captions(&approval_buttons(Some(&infra))), expected);
         assert_eq!(captions(&approval_tab_buttons(Some(&infra))), expected);
-        assert!(approval_buttons(Some(&infra))[0].main, "the folder is the main button");
+        assert!(
+            approval_buttons(Some(&infra))[0].main,
+            "the folder is the main button"
+        );
     }
 
     #[test]
@@ -957,15 +974,26 @@ mod tests {
             "Allow <b>in fra</b> for this session"
         );
         odd.name = "  ".into();
-        assert_eq!(approval_buttons(Some(&odd))[0].label, "Allow infra for this session");
+        assert_eq!(
+            approval_buttons(Some(&odd))[0].label,
+            "Allow infra for this session"
+        );
         odd.path = "/".into();
-        assert_eq!(approval_buttons(Some(&odd))[0].label, "Allow this folder for this session");
+        assert_eq!(
+            approval_buttons(Some(&odd))[0].label,
+            "Allow this folder for this session"
+        );
     }
 
     #[test]
     fn the_approval_banner_carries_the_folder() {
         let mut data = sample_data();
-        let mut approval = data.approvals.iter().find(|a| a.id == "appr-1").unwrap().clone();
+        let mut approval = data
+            .approvals
+            .iter()
+            .find(|a| a.id == "appr-1")
+            .unwrap()
+            .clone();
         approval.folder = Some(folder("infra", true));
         let session = data
             .sessions

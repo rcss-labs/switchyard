@@ -400,7 +400,10 @@ mod tests {
             "/srv/shared".into(),
         ];
         let request = f.to_request().unwrap();
-        assert_eq!(request.extra_folders, vec!["/home/u/code/infra", "/srv/shared"]);
+        assert_eq!(
+            request.extra_folders,
+            vec!["/home/u/code/infra", "/srv/shared"]
+        );
     }
 
     #[test]
@@ -408,11 +411,17 @@ mod tests {
         let mut f = form();
         f.workspace = WorkspaceChoice::EmptyScratch;
         f.extra_folders = vec!["/home/u/code/infra".into()];
-        assert_eq!(f.to_request().unwrap().extra_folders, vec!["/home/u/code/infra"]);
+        assert_eq!(
+            f.to_request().unwrap().extra_folders,
+            vec!["/home/u/code/infra"]
+        );
         f.workspace = WorkspaceChoice::ExistingFolder;
         f.folder_path = "/home/u/notes".into();
         f.extra_folders = vec!["/home/u/notes".into(), "/home/u/code/infra".into()];
-        assert_eq!(f.to_request().unwrap().extra_folders, vec!["/home/u/code/infra"]);
+        assert_eq!(
+            f.to_request().unwrap().extra_folders,
+            vec!["/home/u/code/infra"]
+        );
     }
 
     #[test]
@@ -426,7 +435,10 @@ mod tests {
         let mut send = SendToAgentForm::new(&item, &Settings::default(), &[]);
         send.repo_path = "/home/u/code/app".into();
         send.extra_folders = vec!["/home/u/code/infra".into(), "/home/u/code/app".into()];
-        assert_eq!(send.to_request().unwrap().extra_folders, vec!["/home/u/code/infra"]);
+        assert_eq!(
+            send.to_request().unwrap().extra_folders,
+            vec!["/home/u/code/infra"]
+        );
         send.host = "build-box".into();
         assert!(send.to_request().unwrap().extra_folders.is_empty());
     }
