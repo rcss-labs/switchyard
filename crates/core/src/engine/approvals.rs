@@ -46,20 +46,30 @@ impl Engine {
         // with the old terminal, so it is never answered on screen.
         let opens_hosts = d.decision != ApprovalDecision::Deny
             && !super::nethosts::approved_hosts(&approval).is_empty();
-        let restart_flow = codex || opens_hosts;
+        // A directly run agent has no dialog to press keys in and no screen to read: a hook that
+        // waits picks the answer up from the record below. Only a host that must be opened still
+        // needs the agent restarted (the restart itself is `restart_run`, a later task).
+        let direct = super::hooks::runs_directly(&session);
+        let restart_flow = (codex && !direct) || opens_hosts;
 
         // Only the newest pending approval can be the prompt on screen. Older ones are stale
         // (the agent has moved on) and are only recorded.
         let newest = self.pending_for(&session.id).last().map(|a| a.id.clone());
-        let answer_on_screen = !restart_flow
+        let answer_on_screen = !direct
+            && !restart_flow
             && newest.as_deref() == Some(approval.id.as_str())
             && matches!(
                 session.state,
                 SessionState::WaitingOnMe | SessionState::Running
             );
-        let ws = self.workspace(&session.host)?;
+        let ws = if direct && !restart_flow {
+            None
+        } else {
+            Some(self.workspace(&session.host)?)
+        };
         if answer_on_screen {
-            self.confirm_prompt(&ws, &session, &approval, d.decision)
+            let ws = ws.as_ref().expect("a workspace for an answer on screen");
+            self.confirm_prompt(ws, &session, &approval, d.decision)
                 .await?;
         }
         let shown = self.shown_text(&approval);
@@ -90,9 +100,8 @@ impl Engine {
 
         if restart_flow {
             // The restart and the retry nudge take a while; the owner's answer does not wait.
-            if let Some(engine) = self.me.upgrade() {
-                let (ws, session, approval, d) =
-                    (ws.clone(), session.clone(), approval.clone(), d.clone());
+            if let (Some(engine), Some(ws)) = (self.me.upgrade(), ws.clone()) {
+                let (session, approval, d) = (session.clone(), approval.clone(), d.clone());
                 tokio::spawn(async move {
                     engine
                         .after_codex_decision(&ws, &session, &approval, &d)
@@ -102,6 +111,7 @@ impl Engine {
         }
         if answer_on_screen {
             // The check above passed moments ago; this re-checks and sends in one step.
+            let ws = ws.as_ref().expect("a workspace for an answer on screen");
             let outcome = ws
                 .tmux_answer(&session.tmux_target, d.decision, Some(&shown))
                 .await
@@ -111,7 +121,7 @@ impl Engine {
             {
                 if !note.trim().is_empty() {
                     tokio::time::sleep(Duration::from_millis(700)).await;
-                    let _ = self.type_into_agent(&ws, &session, note).await;
+                    let _ = self.type_into_agent(ws, &session, note).await;
                 }
             }
         }

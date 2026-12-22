@@ -101,6 +101,8 @@ pub struct Engine {
     pub(crate) links: OnceLock<Arc<HostLinks>>,
     /// Last hook event name per session, for state inference.
     pub(crate) last_events: Mutex<HashMap<String, String>>,
+    /// Which directly run agents have said their first hook event since their run started.
+    pub(crate) direct_watch: Mutex<hooks::DirectWatch>,
     /// What the agent's own prompt shows for a pending approval (the raw command, path or URL),
     /// which differs from the classifier's `detail`. Lost on restart; the detail is the fallback.
     pub(crate) screen_text: Mutex<HashMap<String, String>>,
@@ -161,6 +163,7 @@ impl Engine {
             prices: PriceTable::builtin(),
             links: OnceLock::new(),
             last_events: Mutex::new(HashMap::new()),
+            direct_watch: Mutex::new(Default::default()),
             armed: Mutex::new(Vec::new()),
             resuming: Mutex::new(Default::default()),
             closing: Mutex::new(Default::default()),
@@ -426,6 +429,7 @@ impl Api for Engine {
             Call::ApprovalsDecide(d) => self.approvals_decide(d).await,
             Call::HookCheck(check) => self.hook_check(check).await,
             Call::HookEvent(event) => self.hook_event(event).await,
+            Call::HookPermission(p) => self.hook_permission(p).await,
             Call::CredsAws(p) => self.creds_aws(scope, p).await,
             Call::CredsGit(p) => self.creds_git(p).await,
             Call::InboxList(p) => self.inbox_list(p.include_dismissed.unwrap_or(false)),

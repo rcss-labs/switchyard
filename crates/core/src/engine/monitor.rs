@@ -16,7 +16,11 @@ pub(super) async fn monitor_loop(engine: Arc<Engine>) {
                 s.state,
                 SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
             ) {
-                engine.refresh_session(&s.id).await;
+                if super::hooks::runs_directly(&s) {
+                    engine.watch_direct(&s);
+                } else {
+                    engine.refresh_session(&s.id).await;
+                }
             }
         }
     }
@@ -36,6 +40,10 @@ impl Engine {
     /// their host is disconnected: the agent is still running, only Core cannot see it.
     pub(crate) async fn refresh_session(&self, id: &str) {
         let Ok(s) = self.session(id) else { return };
+        // A directly run agent has no screen to read: its hooks say what it does.
+        if super::hooks::runs_directly(&s) {
+            return;
+        }
         if !matches!(
             s.state,
             SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
@@ -123,7 +131,7 @@ impl Engine {
     }
 
     /// `seen` is the session the screen was read for; one that has moved on is left alone.
-    fn set_waiting(
+    pub(super) fn set_waiting(
         &self,
         seen: &Session,
         reason: WaitingReason,
