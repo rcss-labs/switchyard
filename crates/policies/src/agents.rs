@@ -122,15 +122,114 @@ pub struct SandboxPaths {
     /// Where a Runner on the agent's computer keeps its sockets. Whoever reaches them can take
     /// another agent's launch, with its secrets.
     pub runner_dirs: Vec<PathBuf>,
+    /// Folders the owner opened for this session: nothing in them is held back, except in the
+    /// session's own workspace and in `own_places`. Not `extra_dirs`: those are folders to protect.
+    pub opened_folders: Vec<OpenedFolder>,
+    /// Switchyard's own data and sockets ([`crate::is_own_place`]), closed also in an opened folder
+    /// that holds them.
+    pub own_places: Vec<PathBuf>,
+    /// What `~` means in the lists.
+    pub home: Option<PathBuf>,
+}
+
+/// How a protected place lies to the folders the owner opened. The session's own workspace keeps
+/// its protection, so its places count as `None`.
+enum Overlap {
+    None,
+    InOpened,
+    /// Its real path.
+    HoldsOpened(PathBuf),
+}
+
+/// A folder the owner opened for one session: writable with everything in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenedFolder {
+    pub path: PathBuf,
+    /// What the folder needs of a repository that lies outside it (a linked worktree's or a
+    /// submodule's).
+    pub outside_git: Vec<PathBuf>,
+}
+
+impl OpenedFolder {
+    /// `recorded` is [`crate::outside_git_record`] as it was when the folder was opened. When the
+    /// folder's `.git` leads elsewhere now, nothing outside the folder is opened. Runs no git.
+    pub fn new(path: PathBuf, recorded: &str) -> Self {
+        let outside_git = crate::gitplaces::outside_places(&path, recorded);
+        Self { path, outside_git }
+    }
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Where a Runner on this computer would keep its sockets (it may be a host of another one).
+pub fn runner_dirs() -> Vec<PathBuf> {
+    [
+        env_path("SWITCHYARD_RUNNER_DIR"),
+        env_path("XDG_RUNTIME_DIR").map(|d| d.join("switchyard-runner")),
+        env_path("HOME").map(|d| d.join(".local/state/switchyard-runner")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 impl SandboxPaths {
-    pub fn new(data_dir: PathBuf, main_socket: PathBuf, agent_socket: PathBuf) -> Self {
-        let env_path = |name: &str| {
-            std::env::var_os(name)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
+    fn overlap(&self, workspace: &Path, entry: &str) -> Overlap {
+        let path = match (entry.strip_prefix("~/"), &self.home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => PathBuf::from(entry),
         };
+        let real = crate::paths::on_disk(&path);
+        let of_workspace = !workspace.as_os_str().is_empty()
+            && (path.starts_with(workspace) || real.starts_with(crate::paths::on_disk(workspace)));
+        let mut opened = self.opened_folders.iter().map(|f| &f.path);
+        if of_workspace {
+            Overlap::None
+        } else if opened
+            .clone()
+            .any(|f| path.starts_with(f) || real.starts_with(f))
+        {
+            Overlap::InOpened
+        } else if opened.any(|f| f.starts_with(&real)) {
+            Overlap::HoldsOpened(real)
+        } else {
+            Overlap::None
+        }
+    }
+
+    /// A protected place as it still has to be listed: when it holds an opened folder, its other
+    /// entries take its place.
+    fn still_closed(&self, workspace: &Path, entry: &str) -> Vec<String> {
+        match self.overlap(workspace, entry) {
+            Overlap::None => vec![entry.to_string()],
+            Overlap::InOpened => Vec::new(),
+            Overlap::HoldsOpened(real) => std::fs::read_dir(real)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .flat_map(|e| self.still_closed(workspace, &text(&e.path())))
+                .collect(),
+        }
+    }
+
+    /// Switchyard's own places that a folder the owner opened holds.
+    fn own_in_opened(&self) -> Vec<PathBuf> {
+        self.own_places
+            .iter()
+            .filter(|place| {
+                let real = crate::paths::on_disk(place);
+                let mut opened = self.opened_folders.iter();
+                opened.any(|f| place.starts_with(&f.path) || real.starts_with(&f.path))
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn new(data_dir: PathBuf, main_socket: PathBuf, agent_socket: PathBuf) -> Self {
         let mut tmux_dirs: Vec<PathBuf> = Vec::new();
         if let Some(uid) = current_uid() {
             let dir = format!("tmux-{uid}");
@@ -151,15 +250,6 @@ impl SandboxPaths {
                 tmux_dirs.push(PathBuf::from(socket));
             }
         }
-        // Where a Runner on this computer would be (it may be a host of another one).
-        let runner_dirs = [
-            env_path("SWITCHYARD_RUNNER_DIR"),
-            env_path("XDG_RUNTIME_DIR").map(|d| d.join("switchyard-runner")),
-            env_path("HOME").map(|d| d.join(".local/state/switchyard-runner")),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
         Self {
             data_dir,
             main_socket,
@@ -172,7 +262,10 @@ impl SandboxPaths {
             extra_dirs: Vec::new(),
             protected_links: Vec::new(),
             direct_state: true,
-            runner_dirs,
+            runner_dirs: runner_dirs(),
+            opened_folders: Vec::new(),
+            own_places: Vec::new(),
+            home: crate::paths::home_dir(),
         }
     }
     pub fn with_direct_state(mut self, direct: bool) -> Self {
@@ -181,6 +274,18 @@ impl SandboxPaths {
     }
     pub fn with_runner_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.runner_dirs = dirs;
+        self
+    }
+    pub fn with_opened_folders(mut self, folders: Vec<OpenedFolder>) -> Self {
+        self.opened_folders = folders;
+        self
+    }
+    pub fn with_own_places(mut self, places: Vec<PathBuf>) -> Self {
+        self.own_places = places;
+        self
+    }
+    pub fn with_home(mut self, home: PathBuf) -> Self {
+        self.home = Some(home);
         self
     }
     pub fn with_runtime_dir(mut self, dir: PathBuf) -> Self {
@@ -344,25 +449,34 @@ fn text(path: &Path) -> String {
 /// The `sandbox` block of Claude Code's settings. Claude Code's own docs describe every key;
 /// paths use the sandbox conventions (`~/` for home, absolute for everything else).
 fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPaths) -> Value {
-    let mut deny_read: Vec<String> = HOME_SECRET_PATHS
-        .iter()
-        .map(|(p, _)| format!("~/{p}"))
-        .collect();
+    // a place that holds an opened folder stays hidden, and the folder is shown again
+    let mut allow_read = vec![text(&paths.agent_socket)];
+    let mut deny_read: Vec<String> = Vec::new();
+    let mut hide = |entry: String| match paths.overlap(workspace, &entry) {
+        Overlap::None => deny_read.push(entry),
+        Overlap::InOpened => {}
+        Overlap::HoldsOpened(real) => {
+            deny_read.push(entry);
+            let shown = paths.opened_folders.iter().map(|f| &f.path);
+            allow_read.extend(shown.filter(|f| f.starts_with(&real)).map(|f| text(f)));
+        }
+    };
+    for (place, _) in HOME_SECRET_PATHS {
+        hide(format!("~/{place}"));
+    }
+    if paths.platform == SandboxPlatform::MacOs {
+        hide("/Library/Keychains".into());
+    }
     deny_read.push(text(&paths.data_dir));
     deny_read.push(text(&paths.main_socket));
     deny_read.extend(CONTAINER_SOCKETS.iter().map(|s| s.to_string()));
     deny_read.extend(secret_tools(paths.platform));
     deny_read.extend(session_secrets(paths));
-    if paths.platform == SandboxPlatform::MacOs {
-        deny_read.push("/Library/Keychains".into());
-    }
     if !workspace.as_os_str().is_empty() {
         for env_file in [".env", ".env.local", ".env.production", ".env.development"] {
             deny_read.push(text(&workspace.join(env_file)));
         }
     }
-    let deny_read = dedupe(deny_read);
-
     let mut deny_write: Vec<String> = Vec::new();
     let mut allow_write: Vec<String> = Vec::new();
     if !workspace.as_os_str().is_empty() {
@@ -384,6 +498,20 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
     }
     deny_write.extend(paths.git_places.read_only.iter().map(|p| text(p)));
     allow_write.extend(paths.git_places.writable.iter().map(|p| text(p)));
+
+    let mut deny_write: Vec<String> = deny_write
+        .iter()
+        .flat_map(|entry| paths.still_closed(workspace, entry))
+        .collect();
+    for folder in &paths.opened_folders {
+        allow_write.push(text(&folder.path));
+        allow_write.extend(folder.outside_git.iter().map(|p| text(p)));
+    }
+    deny_write.extend(paths.own_in_opened().iter().map(|p| text(p)));
+    let allow_read = dedupe(allow_read);
+    let deny_read = dedupe(deny_read);
+    let allow_write = dedupe(allow_write);
+    let deny_write = dedupe(deny_write);
 
     let mut network = json!({ "allowedDomains": network_domains(profile) });
     match paths.platform {
@@ -415,8 +543,8 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
         "excludedCommands": [],
         "filesystem": {
             "denyRead": deny_read,
-            // re-open only the session socket inside the hidden data directory
-            "allowRead": [text(&paths.agent_socket)],
+            // the session socket inside the hidden data directory, and opened folders
+            "allowRead": allow_read,
             "allowWrite": allow_write,
             "denyWrite": deny_write,
         },
@@ -561,7 +689,12 @@ pub fn claude_settings(
         json!([{ "matcher": "*", "hooks": [hook_entry(yard_path, session_id, "event", false)] }]);
     // Checked live with Claude Code 2.1.353: these patterns ignore letter case.
     let mut deny: Vec<String> = Vec::new();
+    // a deny rule has no exceptions: one that touches an opened folder is left to the hook
+    let open = |entry: &str| !matches!(paths.overlap(workspace_root, entry), Overlap::None);
     for (path, is_file) in HOME_SECRET_PATHS {
+        if open(&format!("~/{path}")) {
+            continue;
+        }
         deny.push(if *is_file {
             format!("Read(~/{path})")
         } else {
@@ -585,14 +718,22 @@ pub fn claude_settings(
         "**/.claude/commands/**",
         ".codex/**",
         ".switchyard/**",
-        "~/.claude/**",
-        "~/.codex/**",
     ] {
         deny.push(format!("Edit({guarded})"));
     }
-    for dir in protected_extra_dirs(workspace_root, profile, paths) {
+    for tool in ["~/.claude", "~/.codex"] {
+        if !open(tool) {
+            deny.push(format!("Edit({tool}/**)"));
+        }
+    }
+    let extra_dirs = protected_extra_dirs(workspace_root, profile, paths);
+    for dir in extra_dirs.iter().filter(|dir| !open(&text(dir))) {
         // permission rules spell an absolute path with a leading `//`
         deny.push(format!("Edit(/{}/**)", dir.to_string_lossy()));
+    }
+    for own in paths.own_in_opened() {
+        deny.push(format!("Edit(/{}/**)", own.to_string_lossy()));
+        deny.push(format!("Edit(/{})", own.to_string_lossy()));
     }
     for hidden in [&paths.data_dir, &paths.main_socket] {
         // permission rules spell an absolute path with a leading `//`
@@ -773,12 +914,17 @@ fn codex_config_mode(
         }
     ));
     toml.push_str("[permissions.switchyard.filesystem]\n");
+    // until the plan is approved no folder is open
+    let closed_paths = SandboxPaths {
+        opened_folders: Vec::new(),
+        ..paths.clone()
+    };
+    let paths = if read_only { &closed_paths } else { paths };
+    let still_closed = |place: &Path| paths.still_closed(workspace_root, &text(place));
     for (p, _) in HOME_SECRET_PATHS {
-        let abs = home.join(p);
-        toml.push_str(&format!(
-            "{} = \"deny\"\n",
-            toml_string(&abs.to_string_lossy())
-        ));
+        for entry in still_closed(&home.join(p)) {
+            toml.push_str(&format!("{} = \"deny\"\n", toml_string(&entry)));
+        }
     }
     // Core's data and sockets, and the sockets that give control of the host
     for hidden in [&paths.data_dir, &paths.main_socket] {
@@ -802,7 +948,9 @@ fn codex_config_mode(
         toml.push_str(&format!("{} = \"deny\"\n", toml_string(&hidden)));
     }
     if paths.platform == SandboxPlatform::MacOs {
-        toml.push_str("\"/Library/Keychains\" = \"deny\"\n");
+        for entry in still_closed(Path::new("/Library/Keychains")) {
+            toml.push_str(&format!("{} = \"deny\"\n", toml_string(&entry)));
+        }
     }
     // after the deny of the directory it may live in: this session's own socket
     toml.push_str(&format!(
@@ -830,6 +978,7 @@ fn codex_config_mode(
         .read_only
         .iter()
         .filter(|place| mountable(place))
+        .filter(|place| matches!(paths.overlap(workspace_root, &text(place)), Overlap::None))
         .map(|p| (p, false));
     for (place, write) in git_writable.chain(git_read_only) {
         toml.push_str(&format!(
@@ -840,10 +989,19 @@ fn codex_config_mode(
     }
     // links the owner made inside ~/.claude and ~/.codex: Codex sees the real path
     for real in link_targets_to_deny(workspace_root, paths) {
-        let line = format!("{} = ", toml_string(&text(&real)));
-        if !toml.contains(&line) {
-            toml.push_str(&format!("{line}\"read\"\n"));
+        for entry in still_closed(&real) {
+            push_filesystem_entry(&mut toml, Path::new(&entry), "read");
         }
+    }
+    // Folders the owner opened. Written before the sub-table below.
+    for folder in &paths.opened_folders {
+        push_filesystem_entry(&mut toml, &folder.path, "write");
+        for place in &folder.outside_git {
+            push_filesystem_entry(&mut toml, place, "write");
+        }
+    }
+    for own in paths.own_in_opened() {
+        push_filesystem_entry(&mut toml, &own, "deny");
     }
     toml.push_str("\n[permissions.switchyard.filesystem.\":workspace_roots\"]\n");
     for pattern in [
@@ -934,6 +1092,15 @@ fn codex_config_mode(
         args,
         config_toml: toml,
         profile_name,
+    }
+}
+
+/// One `"path" = "access"` line of the Codex profile. The first entry for a path stands: TOML
+/// keys must be unique.
+fn push_filesystem_entry(toml: &mut String, path: &Path, access: &str) {
+    let key = format!("{} = ", toml_string(&text(path)));
+    if !toml.contains(&format!("\n{key}")) {
+        toml.push_str(&format!("{key}\"{access}\"\n"));
     }
 }
 

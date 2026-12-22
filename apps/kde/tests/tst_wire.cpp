@@ -147,6 +147,66 @@ private slots:
         QVERIFY(Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"aws_read","detail":"d","also":"nope"})"))->also.isEmpty());
     }
 
+    void aSuggestionIsReadLeniently()
+    {
+        const auto s = WorkspaceSuggestion::fromJson(obj(R"({"primary":{"path":"/r/infra","name":"infra"},"also":[{"path":"/r/ci","name":"ci"},{"name":"no path"}],
+            "confidence":"medium","reason":"The ticket names the infra repo","method":"agent","problem":null})"));
+        QCOMPARE(s.primary->path, QString("/r/infra"));
+        QCOMPARE(s.also.size(), 1); // an entry without a path is dropped
+        QCOMPARE(s.confidence, SuggestConfidence::Medium);
+        // A confidence this app does not know is as good as none; nothing breaks on missing fields.
+        QCOMPARE(WorkspaceSuggestion::fromJson(obj(R"({"confidence":"certain"})")).confidence, SuggestConfidence::None);
+        const auto empty = WorkspaceSuggestion::fromJson(obj(R"({"primary":null,"also":null,"confidence":"none","reason":"","method":"none","problem":"no answer in time"})"));
+        QVERIFY(!empty.primary);
+        QCOMPARE(empty.problem, QString("no answer in time"));
+    }
+
+    void anApprovalFolderIsOptional()
+    {
+        const auto a = Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"files_outside_workspace","detail":"/r/ci/x.yml",
+            "folder":{"path":"/r/ci","name":"ci","is_repo":true,"dirty":true}})"));
+        QCOMPARE(a->folder->path, QString("/r/ci"));
+        QVERIFY(a->folder->isRepo && a->folder->dirty);
+        QCOMPARE(a->toJson().value("folder").toObject().value("is_repo").toBool(), true);
+        QVERIFY(!Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"aws_read","detail":"d"})"))->folder);
+        QVERIFY(!Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"aws_read","detail":"d","folder":null})"))->folder);
+        QVERIFY(!Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"aws_read","detail":"d","folder":{"name":"x"}})"))->folder); // no path: nothing to open
+    }
+
+    void extraFoldersAreSentOnlyWhenThereAreSome()
+    {
+        CreateSessionRequest r;
+        r.name = "Fix";
+        r.workspace = WorkspaceKind::Scratch;
+        QVERIFY(!r.toJson().contains("extra_folders")); // an older Core never sees the field
+        r.extraFolders = {"/r/ci", "/r/docs"};
+        QCOMPARE(r.toJson().value("extra_folders").toArray().size(), 2);
+        const auto base = QByteArray(R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","tmux_target":"t",
+            "policy":"balanced","overrides":{},"state":"running","usage":{})");
+        QVERIFY(Session::fromJson(obj((base + "}").constData()))->extraFolders.isEmpty());
+        QCOMPARE(Session::fromJson(obj((base + R"(,"extra_folders":["/r/ci"]})").constData()))->extraFolders, QStringList({"/r/ci"}));
+    }
+
+    void openFolderIsSentOnlyWhenAsked()
+    {
+        DecideApproval d;
+        d.id = "a1";
+        d.decision = ApprovalDecision::Session;
+        QVERIFY(!d.toJson().contains("open_folder"));
+        d.openFolder = true;
+        QCOMPARE(d.toJson().value("open_folder").toBool(), true);
+    }
+
+    void suggestWorkspaceIsOnByDefaultAndKeptWhenSaved()
+    {
+        QVERIFY(Settings::fromJson(obj(R"({"poll_interval_seconds":60})")).suggestWorkspace); // old stored settings load with it on
+        auto s = Settings::fromJson(obj(R"({"suggest_workspace":false})"));
+        QVERIFY(!s.suggestWorkspace);
+        QCOMPARE(s.toJson().value("suggest_workspace").toBool(true), false);
+        s.suggestWorkspace = true;
+        QCOMPARE(s.toJson().value("suggest_workspace").toBool(false), true);
+    }
+
     void knownGapsAreReadLeniently()
     {
         const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","tmux_target":"t",

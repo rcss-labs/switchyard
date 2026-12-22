@@ -19,6 +19,9 @@ pub struct Evaluation {
     pub detail: String,
     /// The host the deciding item would open, from the classification.
     pub host: Option<String>,
+    /// The path an outside write would touch, when that write is the one thing the verdict asks
+    /// about (no other gated part): what an approval could open a folder for.
+    pub outside_write: Option<std::path::PathBuf>,
 }
 
 /// Grants from stored approvals decided `session` or `always`, so they survive restarts. Each
@@ -54,6 +57,10 @@ pub struct Surroundings {
     pub origin_url: Option<String>,
     /// Real targets of links in `~/.claude` and `~/.codex` (`protected_link_targets`).
     pub protected_links: Vec<std::path::PathBuf>,
+    /// Folders the owner opened for this session.
+    pub opened_folders: Vec<std::path::PathBuf>,
+    /// Switchyard's own data and sockets, closed also in an opened folder.
+    pub own_places: Vec<std::path::PathBuf>,
 }
 
 pub fn evaluate(
@@ -68,6 +75,8 @@ pub fn evaluate(
     let mut ctx = p::Context::new(workspace.to_path_buf(), branch, profile);
     ctx.origin_url = around.origin_url;
     ctx.protected_links = around.protected_links;
+    ctx.opened_folders = around.opened_folders;
+    ctx.own_places = around.own_places;
     let verdict = p::evaluate(check, &ctx, overrides, grants);
     // The verdict's reason names the item that decided it; its detail is what a grant must match.
     let items = p::classify(check, &ctx);
@@ -81,6 +90,14 @@ pub fn evaluate(
         })
         .cloned();
     let host = chosen.as_ref().and_then(|c| c.host.clone());
+    let outside_write = chosen
+        .as_ref()
+        .filter(|c| {
+            verdict.mode == RuleMode::Ask
+                && verdict.also.is_empty()
+                && c.capability == Capability::FilesOutsideWorkspace
+        })
+        .and_then(|c| c.outside_write.clone());
     let detail = chosen
         .map(|c| c.detail)
         .unwrap_or_else(|| fallback_detail(check));
@@ -88,6 +105,7 @@ pub fn evaluate(
         verdict,
         detail,
         host,
+        outside_write,
     }
 }
 
@@ -97,8 +115,12 @@ pub fn parts_of(
     workspace: &Path,
     branch: Option<String>,
     profile: PolicyProfile,
+    opened_folders: &[std::path::PathBuf],
+    own_places: &[std::path::PathBuf],
 ) -> Vec<(Capability, String)> {
-    let ctx = p::Context::new(workspace.to_path_buf(), branch, profile);
+    let mut ctx = p::Context::new(workspace.to_path_buf(), branch, profile);
+    ctx.opened_folders = opened_folders.to_vec();
+    ctx.own_places = own_places.to_vec();
     p::classify(check, &ctx)
         .into_iter()
         .map(|c| (c.capability, c.detail))
@@ -185,6 +207,7 @@ mod tests {
             decided_at: None,
             also: vec![],
             warning: None,
+            folder: None,
         };
         let grants = grants_from(&[approval]);
         assert_eq!(grants.len(), 1, "{grants:?}");
@@ -213,6 +236,7 @@ mod tests {
                 host: None,
             }],
             warning: None,
+            folder: None,
         };
         let details: Vec<Option<String>> = grants_from(&[approval])
             .into_iter()

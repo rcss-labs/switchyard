@@ -564,6 +564,310 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // ---- suggested repository and extra folders (docs/workspaces.md, part 3) ----------------------------
+
+    static void pressCreate(Harness &s)
+    {
+        auto *accept = s.itemNamed("sheetButtonsAccept");
+        QVERIFY(accept);
+        QMetaObject::invokeMethod(accept, "clicked");
+    }
+    static QString repoField(Harness &s) { return s.itemNamed("repoBox")->property("editText").toString(); }
+    static bool shown(Harness &s, const char *name) { auto *item = s.itemNamed(name); return item && item->isVisible(); }
+    // Opens "Send to agent" for an inbox item of the demo.
+    static void sendToAgent(Harness &s, const QString &itemId)
+    {
+        s.controller.showInbox();
+        QMetaObject::invokeMethod(s.mainView(), "newAgent", Q_ARG(QVariant, s.controller.inboxItem(itemId)));
+        s.settle(300);
+    }
+
+    void aSuggestedRepositoryFillsTheFieldAndOtherRepositoriesAreOfferedUnticked()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        sendToAgent(s, "i1");
+        QVERIFY2(QTest::qWaitFor([&] { return repoField(s) == "/home/sam/IdeaProjects/infra"; }, 3000), qPrintable(repoField(s)));
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "suggestReason"); }, 3000));
+        QVERIFY(s.itemNamed("suggestReason")->property("text").toString().startsWith("The ticket moves a database"));
+        QVERIFY(!shown(s, "suggestLooking"));
+        auto *terraform = s.itemNamed("alsoRepo0");
+        auto *ci = s.itemNamed("alsoRepo1");
+        QVERIFY(terraform && ci);
+        QCOMPARE(terraform->property("text").toString(), QString("terraform-modules"));
+        QCOMPARE(terraform->property("checked").toBool(), false);
+        QCOMPARE(ci->property("checked").toBool(), false);
+        s.shot("60-send-to-agent-suggestion-found");
+        ci->setProperty("checked", true); // the owner ticks ci-tools
+        QMetaObject::invokeMethod(ci, "toggled");
+        pressCreate(s);
+        QVERIFY(QTest::qWaitFor([&] { return !s.daemon.lastCreate.isEmpty(); }, 3000));
+        QCOMPARE(s.daemon.lastCreate.value("extra_folders").toArray(), QJsonArray{"/home/sam/IdeaProjects/ci-tools"}); // only the ticked one
+        QCOMPARE(s.daemon.lastCreate.value("workspace").toObject().value("repo_path").toString(), QString("/home/sam/IdeaProjects/infra"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void createDoesNotWaitForTheSuggestionAndALateAnswerChangesNothing()
+    {
+        Harness s;
+        s.daemon.suggestDeferred = true;
+        QVERIFY(s.waitConnected());
+        sendToAgent(s, "i1");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "suggestLooking"); }, 3000));
+        QCOMPARE(s.itemNamed("suggestLooking")->property("text").toString(), QString("Finding the right repository\u2026"));
+        const QString before = repoField(s);
+        QCOMPARE(before, QString("/home/sam/IdeaProjects/infra")); // the saved repository of the demo, as always
+        s.shot("61-send-to-agent-suggestion-looking");
+        pressCreate(s);
+        QVERIFY2(QTest::qWaitFor([&] { return !s.daemon.lastCreate.isEmpty(); }, 3000), "Create waited for the suggestion");
+        QCOMPARE(s.daemon.lastCreate.value("workspace").toObject().value("repo_path").toString(), before); // what was on screen
+        QVERIFY(!s.daemon.lastCreate.contains("extra_folders"));
+        s.server.release("workspace.suggest", FakeReply::ok(s.daemon.suggestions.value("i3")));
+        s.settle(300);
+        QCOMPARE(repoField(s), before);
+    }
+
+    void aSuggestionThatIsNotSureOnlyShowsAHintAndFillsNothing()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        sendToAgent(s, "i3");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "suggestHint"); }, 3000));
+        QCOMPARE(s.itemNamed("suggestHint")->property("text").toString(), QString("Not sure which repository this needs. It could be ci-tools or infra."));
+        QCOMPARE(repoField(s), QString("/home/sam/IdeaProjects/infra")); // untouched (the demo's saved repository)
+        QVERIFY(!s.itemNamed("alsoRepo0"));
+        s.shot("62-send-to-agent-suggestion-not-sure");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aProblemIsOneQuietLineNotADialog()
+    {
+        Harness s;
+        s.daemon.suggestions["i1"] = QJsonObject{{"primary", QJsonValue::Null}, {"also", QJsonArray()}, {"confidence", "none"}, {"reason", ""}, {"method", "none"},
+                                                 {"problem", "Claude Code did not answer in 25 seconds"}};
+        QVERIFY(s.waitConnected());
+        sendToAgent(s, "i1");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "suggestProblem"); }, 3000));
+        QCOMPARE(s.itemNamed("suggestProblem")->property("text").toString(), QString("Claude Code did not answer in 25 seconds"));
+        QVERIFY(!shown(s, "suggestHint"));
+    }
+
+    void anOlderCoreWithoutTheMethodShowsNothingAtAll()
+    {
+        Harness s;
+        s.daemon.suggestMethod = false;
+        QVERIFY(s.waitConnected());
+        sendToAgent(s, "i1");
+        s.settle(500);
+        QVERIFY(!shown(s, "suggestStatus"));
+        QVERIFY(shown(s, "addFolderButton")); // folders can still be added
+    }
+
+    void typedTextIsSuggestedAfterThePauseAndAnOwnersChoiceIsNotOverwritten()
+    {
+        Harness s;
+        s.controller.suggest()->setPauseMs(60);
+        QVERIFY(s.waitConnected());
+        s.controller.showInbox();
+        s.newAgent();
+        s.itemNamed("promptField")->setProperty("text", "Fix the flaky Jenkins agent image build");
+        QVERIFY2(QTest::qWaitFor([&] { return repoField(s) == "/home/sam/IdeaProjects/ci-tools"; }, 3000), qPrintable(repoField(s)));
+        QCOMPARE(s.daemon.suggestAsked.last().value("text").toString(), QString("Fix the flaky Jenkins agent image build"));
+        // The owner types another repository; a later pause does not take it away.
+        auto *box = s.itemNamed("repoBox");
+        QVERIFY(box);
+        auto *field = box->property("contentItem").value<QQuickItem *>();
+        field->setProperty("text", "/home/sam/IdeaProjects/mine");
+        QMetaObject::invokeMethod(field, "textEdited");
+        const int asked = s.daemon.suggestAsked.size();
+        s.itemNamed("promptField")->setProperty("text", "Fix the flaky Jenkins agent image build again");
+        s.settle(400);
+        QCOMPARE(s.daemon.suggestAsked.size(), asked);
+        QCOMPARE(repoField(s), QString("/home/sam/IdeaProjects/mine"));
+    }
+
+    void aRemoteHostGetsNoSuggestionNoOfferOfFoldersAndNoExtraFolders()
+    {
+        Harness s;
+        Host remote;
+        remote.name = "build-box"; remote.status = HostStatus::Connected;
+        s.daemon.hosts.insert(remote.name, remote);
+        QVERIFY(s.waitConnected());
+        QVERIFY(QTest::qWaitFor([&] { return s.controller.hostNames().contains("build-box"); }, 3000));
+        sendToAgent(s, "i1");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "alsoRepo0"); }, 3000));
+        s.itemNamed("hostBox")->setProperty("currentIndex", 1);
+        QVERIFY(QTest::qWaitFor([&] { return !shown(s, "alsoAllow"); }, 3000));
+        QVERIFY(!shown(s, "suggestStatus"));
+        const int asked = s.daemon.suggestAsked.size();
+        pressCreate(s);
+        QVERIFY(QTest::qWaitFor([&] { return !s.daemon.lastCreate.isEmpty(); }, 3000));
+        QVERIFY(!s.daemon.lastCreate.contains("extra_folders"));
+        QCOMPARE(s.daemon.suggestAsked.size(), asked);
+    }
+
+    void switchingBackToThisComputerBringsTheOfferBack()
+    {
+        Harness s;
+        Host remote;
+        remote.name = "build-box"; remote.status = HostStatus::Connected;
+        s.daemon.hosts.insert(remote.name, remote);
+        QVERIFY(s.waitConnected());
+        QVERIFY(QTest::qWaitFor([&] { return s.controller.hostNames().contains("build-box"); }, 3000));
+        sendToAgent(s, "i1");
+        s.itemNamed("hostBox")->setProperty("currentIndex", 1);
+        QVERIFY(QTest::qWaitFor([&] { return !shown(s, "alsoAllow"); }, 3000));
+        s.itemNamed("hostBox")->setProperty("currentIndex", 0);
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "alsoRepo0"); }, 3000));
+    }
+
+    void foldersAddedByTheOwnerGoIntoTheRequestButNeverTheMainRepository()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.showInbox();
+        s.newAgent();
+        s.controller.suggest()->addFolder("/home/sam/notes");
+        s.controller.suggest()->addFolder("/home/sam/IdeaProjects/infra"); // the main repository of the request
+        s.settle(200);
+        QVERIFY(s.itemNamed("addedFolder0"));
+        pressCreate(s);
+        QVERIFY(QTest::qWaitFor([&] { return !s.daemon.lastCreate.isEmpty(); }, 3000));
+        QCOMPARE(s.daemon.lastCreate.value("extra_folders").toArray(), QJsonArray{"/home/sam/notes"});
+    }
+
+    void anApprovalWithAFolderOffersTheFolderThenOnlyThisFileInEveryPlace()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        Approval a;
+        a.id = "apf"; a.sessionId = "s3"; a.capability = Capability::FilesOutsideWorkspace; a.detail = "/home/sam/IdeaProjects/ci-tools/Jenkinsfile";
+        a.folder = ApprovalFolder{"/home/sam/IdeaProjects/ci-tools", "ci-tools", true, true};
+        a.requestedAt = QDateTime::currentDateTimeUtc();
+        s.daemon.addApproval(a);
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "allowFolderButton"); }, 3000));
+        QCOMPARE(s.itemNamed("allowFolderButton")->property("text").toString(), QString("Allow ci-tools for this session"));
+        QVERIFY(shown(s, "onlyThisFileButton"));
+        const QString note = s.itemNamed("approvalFolderNote")->property("text").toString();
+        QVERIFY(note.contains("/home/sam/IdeaProjects/ci-tools"));
+        QVERIFY(note.contains("It has uncommitted changes"));
+        s.shot("63-approval-banner-folder");
+        // The same on the Approvals tab.
+        s.controller.openAgent("s3", "approvals");
+        s.settle(500);
+        QCOMPARE(s.itemNamed("cardAllowFolder")->property("text").toString(), QString("Allow ci-tools for this session"));
+        QVERIFY(s.itemNamed("approvalCardFolder")->property("text").toString().contains("/home/sam/IdeaProjects/ci-tools"));
+        s.shot("64-approval-card-folder");
+        // And in the tray menu: the folder first, then only this file.
+        QMenu *menu = nullptr;
+        for (auto *action : s.window->trayMenu()->actions())
+            if (action->menu() && action->text().contains("Jenkins agent image")) menu = action->menu();
+        QVERIFY(menu);
+        QCOMPARE(menu->actions().at(0)->text(), QString("Allow ci-tools for this session"));
+        QCOMPARE(menu->actions().at(1)->text(), QString("Only this file"));
+        // A notification keeps its buttons' meaning and points at the app for the folder.
+        QVERIFY(s.window->canAnswerFromNotification("apf"));
+        menu->actions().at(0)->trigger(); // Allow ci-tools for this session
+        QVERIFY(QTest::qWaitFor([&] { return s.daemon.lastDecide.value("open_folder").toBool(); }, 3000));
+        QCOMPARE(s.daemon.lastDecide.value("decision").toString(), QString("session"));
+        s.controller.openAgent("s3", "info");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "extraFolders"); }, 3000));
+        s.shot("65-agent-info-folders");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void longNamesStayInsideTheSheet()
+    {
+        Harness s;
+        const QString longName = "a-repository-with-a-very-long-name-that-goes-on-and-on-for-the-whole-line-and-more";
+        const QString longPath = "/home/sam/IdeaProjects/clients/customers/" + longName;
+        s.daemon.suggestions["i1"] = QJsonObject{{"primary", QJsonObject{{"path", longPath}, {"name", longName}}},
+            {"also", QJsonArray{QJsonObject{{"path", longPath + "-two"}, {"name", longName + "-two"}}}}, {"confidence", "high"},
+            {"reason", QString("Because ") + QString(190, 'x')}, {"method", "agent"}, {"problem", QJsonValue::Null}};
+        QVERIFY(s.waitConnected());
+        sendToAgent(s, "i1");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "alsoRepo0"); }, 3000));
+        s.controller.suggest()->addFolder(longPath + "/some/folder/that/is/also/deep");
+        s.settle(300);
+        s.shot("67-send-to-agent-long-names");
+        auto *dialogItem = s.itemNamed("alsoRepo0");
+        const auto right = dialogItem->mapToScene(QPointF(dialogItem->width(), 0)).x();
+        QVERIFY(right <= s.window->width());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+        // Not closed here: a sheet taller than the window logs a binding loop of Kirigami's Dialog when it closes
+        // (it does without this change too, at 960x640).
+    }
+
+    void longApprovalNamesStayInsideTheBannerAndTheCard()
+    {
+        Harness s;
+        const QString longName = "a-repository-with-a-very-long-name-that-goes-on-and-on-for-the-whole-line-and-more";
+        const QString longPath = "/home/sam/IdeaProjects/clients/customers/" + longName;
+        QVERIFY(s.waitConnected());
+        Approval a;
+        a.id = "apl"; a.sessionId = "s3"; a.capability = Capability::FilesOutsideWorkspace; a.detail = longPath + "/file.txt";
+        a.folder = ApprovalFolder{longPath, longName, true, true};
+        a.requestedAt = QDateTime::currentDateTimeUtc();
+        s.daemon.addApproval(a);
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "allowFolderButton"); }, 3000));
+        s.settle(300);
+        auto *button = s.itemNamed("allowFolderButton");
+        QVERIFY(button->mapToScene(QPointF(button->width(), 0)).x() <= s.window->width());
+        QVERIFY(s.itemNamed("approvalFolderNote")->property("text").toString().contains(longPath)); // the full path, never cut
+        s.shot("68-approval-banner-long-names");
+        s.controller.openAgent("s3", "approvals");
+        s.settle(400);
+        s.shot("69-approval-card-long-names");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void onlyThisFileSendsOnceAndAPlainApprovalKeepsItsButtons()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        Approval a;
+        a.id = "apg"; a.sessionId = "s3"; a.capability = Capability::FilesOutsideWorkspace; a.detail = "/home/sam/IdeaProjects/ci-tools/Jenkinsfile";
+        a.folder = ApprovalFolder{"/home/sam/IdeaProjects/ci-tools", "ci-tools", true, false};
+        a.requestedAt = QDateTime::currentDateTimeUtc();
+        s.daemon.addApproval(a);
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "onlyThisFileButton"); }, 3000));
+        QVERIFY(!s.itemNamed("approvalFolderNote")->property("text").toString().contains("uncommitted"));
+        QMetaObject::invokeMethod(s.itemNamed("onlyThisFileButton"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return s.daemon.lastDecide.value("id").toString() == "apg"; }, 3000));
+        QCOMPARE(s.daemon.lastDecide.value("decision").toString(), QString("once"));
+        QVERIFY(!s.daemon.lastDecide.contains("open_folder"));
+        // The demo's own approval has no folder: no folder button, today's buttons.
+        s.controller.openAgent("s2", "terminal");
+        s.settle(500);
+        QVERIFY(!shown(s, "allowFolderButton"));
+        QVERIFY(!shown(s, "approvalFolderNote"));
+    }
+
+    void theSuggestionSettingIsAnOptionWithWhatIsSentAndIsKeptWhenSaved()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        auto *box = s.itemNamed("suggestWorkspaceBox");
+        QVERIFY(box);
+        QCOMPARE(box->property("checked").toBool(), true);
+        QCOMPARE(s.itemNamed("suggestWorkspaceNote")->property("text").toString(),
+                 QString("Sends the ticket's text and the names, origins and short descriptions of your repositories to Claude Code or Codex"));
+        s.shot("66-settings-general-suggest");
+        box->setProperty("checked", false);
+        pressSave(s);
+        QVERIFY(QTest::qWaitFor([&] { return !s.daemon.settings.suggestWorkspace; }, 3000));
+        // Saving something else keeps it off.
+        s.itemNamed("checkUpdatesBox")->setProperty("checked", false);
+        pressSave(s);
+        QVERIFY(QTest::qWaitFor([&] { return !s.daemon.settings.checkForUpdates; }, 3000));
+        QVERIFY(!s.daemon.settings.suggestWorkspace);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void aPlainApprovalCanStillBeAnsweredFromANotification()
     {
         Harness s;

@@ -97,6 +97,9 @@ QString capabilityLabel(Capability capability);
 QString humanizedCapability(const QString &wire);
 /// Label for an approval's capability, also for capabilities this client does not know.
 QString approvalCapabilityLabel(const Approval &approval);
+/// What approving would open: {path, name, buttonName, isRepo, dirty, opens}, empty when the approval has no folder.
+/// `opens` is the sentence shown under the buttons (full path, and the uncommitted changes when there are some).
+QVariantMap approvalFolderMap(const Approval &approval);
 QString ruleModeLabel(RuleMode mode);
 
 struct AgentTraits {

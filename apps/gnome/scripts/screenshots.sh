@@ -112,6 +112,15 @@ for scheme in ${SCHEMES:-light dark}; do
     shot inbox-error "$scheme" inbox --fail inbox.list
     shot send-to-agent "$scheme" "send:item-do-4710"
     shot new-agent "$scheme" new-agent
+    # The suggested repository, and approvals that can open a folder.
+    shot suggest-found "$scheme" "send:item-do-4710" --suggest found
+    shot suggest-looking "$scheme" "send:item-do-4710" --suggest looking
+    shot suggest-unsure "$scheme" "send:item-do-4710" --suggest unsure
+    shot suggest-problem "$scheme" "send:item-do-4710" --suggest problem
+    shot agent-folder-approval "$scheme" "agent:ag-flaky:terminal" --folder-approval
+    shot agent-folder-approval-dirty-long "$scheme" "agent:ag-flaky:terminal" --folder-approval long dirty
+    shot agent-folder-approvals-tab "$scheme" "agent:ag-flaky:approvals" --folder-approval dirty
+    shot agent-info-folders "$scheme" "agent:ag-docdb:info" --folder-approval
     for page in general sources agents policies credentials hosts finish obsidian; do
         shot "settings-$page" "$scheme" "settings:$page"
     done

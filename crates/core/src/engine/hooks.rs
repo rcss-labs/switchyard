@@ -128,6 +128,14 @@ impl Engine {
         } else {
             Vec::new()
         };
+        // Folders the owner opened are looked at again at every check: one that became a link
+        // elsewhere is not written to.
+        let opened_folders = self.usable_folders(&session).await.folders;
+        let own_places = if session.host == switchyard_proto::LOCAL_HOST {
+            self.own_places()
+        } else {
+            Vec::new()
+        };
         let evaluate = |grants: &[switchyard_policies::Grant]| {
             crate::policy::evaluate(
                 &check,
@@ -139,6 +147,8 @@ impl Engine {
                 crate::policy::Surroundings {
                     origin_url: origin_url.clone(),
                     protected_links: protected_links.clone(),
+                    opened_folders: opened_folders.clone(),
+                    own_places: own_places.clone(),
                 },
             )
         };
@@ -167,6 +177,8 @@ impl Engine {
                     workspace,
                     session.branch.clone(),
                     profile_for_retry.clone(),
+                    &opened_folders,
+                    &own_places,
                 );
                 armed.retain(|a| {
                     !(a.session_id == session.id
@@ -203,6 +215,17 @@ impl Engine {
             let approval = match existing {
                 Some(a) => a.clone(),
                 None => {
+                    // The folder an approval could open comes from the policy decision, never
+                    // from the text of a command, and only when the outside write is all that
+                    // is asked.
+                    let may_open = profile_for_retry
+                        .rules
+                        .get(&Capability::FilesOutsideWorkspace)
+                        .is_some_and(|r| r.approvable);
+                    let folder = match (&eval.outside_write, may_open) {
+                        (Some(path), true) => self.folder_for_write(&session, path).await,
+                        _ => None,
+                    };
                     let approval = Approval {
                         id: uuid::Uuid::new_v4().to_string(),
                         session_id: session.id.clone(),
@@ -220,6 +243,7 @@ impl Engine {
                             eval.host.as_deref(),
                             &eval.detail,
                         ),
+                        folder,
                     };
                     self.note_asked(&approval, call.clone());
                     self.store.upsert_approval(&approval).map_err(store_err)?;
@@ -383,7 +407,7 @@ impl Engine {
                 let unused = self.forget_asked(id);
                 if session.agent == AgentKind::Codex && !unused.is_empty() {
                     // Allowed after the agent was told to ask later, and it did not ask again.
-                    self.tell_granted(session, unused);
+                    self.tell_granted(session, unused, None);
                 }
                 self.close_spent_hosts_later(session);
                 if session.state == SessionState::Planning {
@@ -500,6 +524,7 @@ impl Engine {
         let limit = Duration::from_secs(u64::from(p.wait_seconds.unwrap_or(3540))).min(MAX_HOLD);
         let started = Moment::now();
         let named = p.approval_id.is_some();
+        let launch = self.launch_number(&session.id);
         let call = ToolCall::new(&p.tool_name, &p.tool_input, p.cwd.as_deref());
         let ask_again = || {
             answer(
@@ -543,6 +568,12 @@ impl Engine {
                             "approved. The agent is started again to open the host; make the \
                              same call then"
                                 .into(),
+                        ),
+                    ),
+                    Some(_) if self.restarts_since(&session.id, launch) => answer(
+                        PermissionAnswer::Deny,
+                        Some(
+                            "approved. The agent is started again; make the same call then".into(),
                         ),
                     ),
                     Some(ApprovalDecision::Once) if !self.take_ticket(&claim.approval_id) => {

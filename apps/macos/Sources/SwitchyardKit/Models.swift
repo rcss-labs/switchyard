@@ -344,6 +344,8 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
 
     /// The session without what changes with every event of the agent.
     var ignoringActivity: Session { var s = self; s.lastEventAt = nil; s.lastMessage = nil; return s }
+    /// Folders the owner opened for this session besides its workspace. Absent from an older Core.
+    public var extraFolders: [String] = []
 
     /// Whether "Allow and start" may be offered; Core refuses it when files could not be reviewed.
     public var canTrustProjectSettings: Bool { unreviewableFiles.isEmpty }
@@ -359,8 +361,10 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
                 endedAt: Date? = nil, usage: TokenUsage = .init(), failureReason: String? = nil, knownGaps: [String] = [],
                 outsidePolicy: [String] = [], usesLfs: Bool = false, needsProjectConsent: Bool = false,
                 unreviewableFiles: [String] = [], planFirst: Bool = false, planApproved: Bool = false,
-                terminal: TerminalStatus = .none, interruption: Interruption? = nil, lastMessage: String? = nil, lastEventAt: Date? = nil) {
+                terminal: TerminalStatus = .none, interruption: Interruption? = nil, lastMessage: String? = nil, lastEventAt: Date? = nil,
+                extraFolders: [String] = []) {
         self.terminal = terminal; self.interruption = interruption; self.lastMessage = lastMessage; self.lastEventAt = lastEventAt
+        self.extraFolders = extraFolders
         self.unreviewableFiles = unreviewableFiles; self.planFirst = planFirst; self.planApproved = planApproved
         self.failureReason = failureReason; self.knownGaps = knownGaps; self.outsidePolicy = outsidePolicy
         self.usesLfs = usesLfs; self.needsProjectConsent = needsProjectConsent
@@ -380,6 +384,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case usesLfs = "uses_lfs", needsProjectConsent = "needs_project_consent"
         case unreviewableFiles = "unreviewable_files", planFirst = "plan_first", planApproved = "plan_approved"
         case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
+        case extraFolders = "extra_folders"
     }
     public func encode(to e: Encoder) throws {
         var c = e.container(keyedBy: CodingKeys.self)
@@ -403,6 +408,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         try c.encodeIfPresent(interruption, forKey: .interruption)
         try c.encodeIfPresent(lastMessage, forKey: .lastMessage)
         try c.encodeIfPresent(lastEventAt, forKey: .lastEventAt)
+        if !extraFolders.isEmpty { try c.encode(extraFolders, forKey: .extraFolders) }
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -437,6 +443,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         interruption = (try? c.decodeIfPresent(Interruption.self, forKey: .interruption)) ?? nil
         lastMessage = (try? c.decodeIfPresent(String.self, forKey: .lastMessage)) ?? nil
         lastEventAt = (try? c.decodeIfPresent(Date.self, forKey: .lastEventAt)) ?? nil
+        extraFolders = (try? c.decodeIfPresent([String].self, forKey: .extraFolders)) ?? []
     }
 }
 
@@ -495,19 +502,21 @@ public struct Approval: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var also: [AlsoGated] = []
     /// What approving really opens, in words for the owner (network approvals).
     public var warning: String?
+    /// The folder approving would open for the rest of the session. Set by Core; absent from an older Core.
+    public var folder: ApprovalFolder?
     public var isPending: Bool { decision == nil }
 
     public init(id: String, sessionId: String, capability: Capability, detail: String, requestedAt: Date = Date(),
                 decision: ApprovalDecision? = nil, answeredFrom: AnsweredFrom? = nil, note: String? = nil,
-                decidedAt: Date? = nil, also: [AlsoGated] = [], warning: String? = nil) {
-        self.also = also; self.warning = warning
+                decidedAt: Date? = nil, also: [AlsoGated] = [], warning: String? = nil, folder: ApprovalFolder? = nil) {
+        self.also = also; self.warning = warning; self.folder = folder
         self.id = id; self.sessionId = sessionId; self.capability = capability; self.detail = detail
         self.requestedAt = requestedAt; self.decision = decision; self.answeredFrom = answeredFrom
         self.note = note; self.decidedAt = decidedAt
     }
     enum CodingKeys: String, CodingKey {
         case id, sessionId = "session_id", capability, detail, requestedAt = "requested_at", decision
-        case answeredFrom = "answered_from", note, decidedAt = "decided_at", also, warning
+        case answeredFrom = "answered_from", note, decidedAt = "decided_at", also, warning, folder
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -521,7 +530,27 @@ public struct Approval: Codable, Sendable, Equatable, Hashable, Identifiable {
         note = try c.decodeIfPresent(String.self, forKey: .note)
         decidedAt = try c.decodeIfPresent(Date.self, forKey: .decidedAt)
         warning = (try? c.decodeIfPresent(String.self, forKey: .warning)) ?? nil
+        folder = (try? c.decodeIfPresent(ApprovalFolder.self, forKey: .folder)) ?? nil
         also = ((try? c.decodeIfPresent([LossyAlso].self, forKey: .also)) ?? nil)?.compactMap(\.value) ?? []
+    }
+}
+
+/// A folder an approval would open for the session. Every field is outside text: show it as plain text.
+public struct ApprovalFolder: Codable, Sendable, Equatable, Hashable {
+    public var path: String
+    public var name: String
+    public var isRepo: Bool
+    public var dirty: Bool
+    public init(path: String, name: String, isRepo: Bool = true, dirty: Bool = false) {
+        self.path = path; self.name = name; self.isRepo = isRepo; self.dirty = dirty
+    }
+    enum CodingKeys: String, CodingKey { case path, name, isRepo = "is_repo", dirty }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        name = try c.decode(String.self, forKey: .name)
+        isRepo = (try? c.decodeIfPresent(Bool.self, forKey: .isRepo)) ?? false
+        dirty = (try? c.decodeIfPresent(Bool.self, forKey: .dirty)) ?? false
     }
 }
 
@@ -667,6 +696,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     /// Full path of `claude` / `codex` on this computer (`~/` allowed). Empty: found automatically.
     public var claudePath = ""
     public var codexPath = ""
+    /// Ask Claude Code or Codex which repository a new agent needs. Sends the ticket's text and the repositories' names, origins and short descriptions.
+    public var suggestWorkspace = true
     public init() {}
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
@@ -675,7 +706,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case planFirstSourced = "plan_first_sourced", planFirstBlank = "plan_first_blank"
         case scratchRoot = "scratch_root", graduateRoot = "graduate_root", finishDefaults = "finish_defaults"
         case obsidianExportDir = "obsidian_export_dir", sandboxAgents = "sandbox_agents", checkForUpdates = "check_for_updates"
-        case claudePath = "claude_path", codexPath = "codex_path"
+        case claudePath = "claude_path", codexPath = "codex_path", suggestWorkspace = "suggest_workspace"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -698,6 +729,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         checkForUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkForUpdates) ?? def.checkForUpdates
         claudePath = try c.decodeIfPresent(String.self, forKey: .claudePath) ?? def.claudePath
         codexPath = try c.decodeIfPresent(String.self, forKey: .codexPath) ?? def.codexPath
+        suggestWorkspace = (try? c.decodeIfPresent(Bool.self, forKey: .suggestWorkspace)) ?? def.suggestWorkspace
     }
 }
 
@@ -933,6 +965,8 @@ public struct CreateSession: Codable, Sendable, Equatable {
     public var firstPrompt: String?
     public var planFirst: Bool?
     public var overrides: CapabilityMap<RuleMode>
+    /// Other folders the agent may write in. Sent only when there are some, so an older Core is not surprised.
+    public var extraFolders: [String] = []
 
     public init(name: String? = nil, workspace: WorkspaceRequest, sourceItemId: String? = nil, agent: AgentKind? = nil,
                 policy: String? = nil, host: String? = nil, firstPrompt: String? = nil, planFirst: Bool? = nil,
@@ -943,7 +977,20 @@ public struct CreateSession: Codable, Sendable, Equatable {
     }
     enum CodingKeys: String, CodingKey {
         case name, workspace, sourceItemId = "source_item_id", agent, policy, host
-        case firstPrompt = "first_prompt", planFirst = "plan_first", overrides
+        case firstPrompt = "first_prompt", planFirst = "plan_first", overrides, extraFolders = "extra_folders"
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(name, forKey: .name)
+        try c.encode(workspace, forKey: .workspace)
+        try c.encodeIfPresent(sourceItemId, forKey: .sourceItemId)
+        try c.encodeIfPresent(agent, forKey: .agent)
+        try c.encodeIfPresent(policy, forKey: .policy)
+        try c.encodeIfPresent(host, forKey: .host)
+        try c.encodeIfPresent(firstPrompt, forKey: .firstPrompt)
+        try c.encodeIfPresent(planFirst, forKey: .planFirst)
+        try c.encode(overrides, forKey: .overrides)
+        if !extraFolders.isEmpty { try c.encode(extraFolders, forKey: .extraFolders) }
     }
 }
 
@@ -954,11 +1001,32 @@ public struct DecideApproval: Codable, Sendable, Equatable {
     public var note: String?
     /// Required for `always`.
     public var adminToken: String?
-    public init(id: String, decision: ApprovalDecision, answeredFrom: AnsweredFrom = .app, note: String? = nil, adminToken: String? = nil) {
+    /// Open the approval's folder for the rest of the session. Only with `session`, only for an approval that has a folder.
+    public var openFolder = false
+    public init(id: String, decision: ApprovalDecision, answeredFrom: AnsweredFrom = .app, note: String? = nil, adminToken: String? = nil, openFolder: Bool = false) {
         self.id = id; self.decision = decision; self.answeredFrom = answeredFrom; self.note = note; self.adminToken = adminToken
+        self.openFolder = openFolder
     }
     enum CodingKeys: String, CodingKey {
-        case id, decision, answeredFrom = "answered_from", note, adminToken = "admin_token"
+        case id, decision, answeredFrom = "answered_from", note, adminToken = "admin_token", openFolder = "open_folder"
+    }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        decision = try c.decode(ApprovalDecision.self, forKey: .decision)
+        answeredFrom = try c.decode(AnsweredFrom.self, forKey: .answeredFrom)
+        note = try c.decodeIfPresent(String.self, forKey: .note)
+        adminToken = try c.decodeIfPresent(String.self, forKey: .adminToken)
+        openFolder = try c.decodeIfPresent(Bool.self, forKey: .openFolder) ?? false
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(decision, forKey: .decision)
+        try c.encode(answeredFrom, forKey: .answeredFrom)
+        try c.encodeIfPresent(note, forKey: .note)
+        try c.encodeIfPresent(adminToken, forKey: .adminToken)
+        if openFolder { try c.encode(true, forKey: .openFolder) }
     }
 }
 

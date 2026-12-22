@@ -1624,6 +1624,7 @@ async fn each_agent_gets_its_own_socket_that_serves_only_its_own_hooks_and_crede
         ("sessions.list", Value::Null),
         ("sessions.remove", json!({"ids": [ida]})),
         ("events.subscribe", Value::Null),
+        ("workspace.suggest", json!({"text": "fix the web form"})),
         ("credentials.save", json!({})),
         ("tool_files.list", Value::Null),
         ("tool_files.read", json!({"id": "claude/settings.json"})),
@@ -4037,6 +4038,119 @@ async fn a_scratch_repository_never_starts_with_settings_from_elsewhere() {
     let now = std::fs::read_to_string(&commondir).ok();
     assert_eq!(now, cfg!(target_os = "linux").then(|| "./\n".to_string()));
     assert!(!gaps(&s).contains("which settings"), "{}", gaps(&s));
+}
+
+#[tokio::test]
+async fn a_repository_is_suggested_by_link_or_by_a_headless_agent_and_never_with_the_setting_off() {
+    let mut rig = rig().await;
+    let work = rig.root.join("home/IdeaProjects");
+    let web = work.join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["remote", "add", "origin", "git@github.com:acme/web.git"],
+    ] {
+        let out = std::process::Command::new("git")
+            .current_dir(&web)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    std::fs::create_dir_all(work.join("notes/.git")).unwrap();
+    let marker = rig.root.join("ran");
+    let claude = rig.root.join("tools/claude");
+    write_program(
+        &claude,
+        &format!(
+            "#!/bin/sh\ncat >/dev/null\necho run >> '{}'\ncat <<'JSON'\n{}\nJSON\n",
+            marker.display(),
+            json!({"type": "result", "is_error": false, "structured_output":
+                {"primary": "r2", "also": ["r1"], "confidence": "medium", "reason": "the form lives in web"}})
+        ),
+    );
+    let program = claude.display().to_string();
+    restart_with(&mut rig, |cfg| cfg.claude_executable = Some(program)).await;
+
+    // A link decides without a program.
+    let by_link = rig
+        .ok(
+            1,
+            "workspace.suggest",
+            json!({"text": "see https://github.com/acme/web/pull/7"}),
+        )
+        .await;
+    assert_eq!(by_link["method"], "link", "{by_link}");
+    assert_eq!(by_link["primary"]["path"], json!(web.display().to_string()));
+    assert!(!marker.exists());
+
+    // Otherwise the headless agent chooses; its ids become paths.
+    let asked = rig
+        .ok(
+            2,
+            "workspace.suggest",
+            json!({"text": "the form is broken"}),
+        )
+        .await;
+    assert_eq!(asked["method"], "agent", "{asked}");
+    assert_eq!(asked["confidence"], "medium");
+    assert_eq!(asked["also"].as_array().unwrap().len(), 1);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 1);
+    rig.ok(
+        3,
+        "workspace.suggest",
+        json!({"text": "the form is broken"}),
+    )
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap().lines().count(),
+        1,
+        "from memory"
+    );
+
+    // Off: links still work, nothing else runs.
+    let token = rig.unlock().await;
+    let mut settings = rig.ok(4, "settings.get", Value::Null).await;
+    assert_eq!(settings["suggest_workspace"], true);
+    settings["suggest_workspace"] = json!(false);
+    rig.ok(
+        5,
+        "settings.save",
+        json!({"settings": settings, "admin_token": token}),
+    )
+    .await;
+    let off = rig
+        .ok(
+            6,
+            "workspace.suggest",
+            json!({"text": "another broken thing"}),
+        )
+        .await;
+    assert_eq!(
+        (off["method"].as_str(), off["primary"].is_null()),
+        (Some("none"), true)
+    );
+    assert_eq!(off["problem"], Value::Null);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 1);
+    let linked = rig
+        .ok(
+            7,
+            "workspace.suggest",
+            json!({"text": "https://github.com/acme/web/issues/2"}),
+        )
+        .await;
+    assert_eq!(linked["method"], "link");
+
+    assert_eq!(
+        rig.err(8, "workspace.suggest", json!({})).await,
+        error_code::INVALID_PARAMS
+    );
+    assert_eq!(
+        rig.err(9, "workspace.suggest", json!({"source_item_id": "nope"}))
+            .await,
+        error_code::NOT_FOUND
+    );
 }
 
 /// Starts Core again after `change` ran on the stored sessions, as if it had crashed before.

@@ -950,6 +950,18 @@ fn leaf(e: &mut Engine, argv: &[Word], name: &str, via: &Via) {
     }
 
     scan_arguments(e, name, args, via);
+    if matches!(name, "rm" | "rmdir" | "mv") {
+        let mut moved: Vec<&Word> = args.iter().filter(|w| !w.text.starts_with('-')).collect();
+        let into_named = args
+            .iter()
+            .any(|w| w.text.starts_with("-t") || w.text.starts_with("--target"));
+        if name == "mv" && !into_named {
+            moved.pop();
+        }
+        for word in moved.into_iter().filter(|w| w.is_literal()) {
+            e.keep_own_places(&word.text);
+        }
+    }
 
     match name {
         "git" => git(e, args, &detail),
@@ -1686,6 +1698,16 @@ fn git(e: &mut Engine, args: &[Word], detail: &str) {
         );
         return;
     }
+    // git works on an opened folder: where it runs, and on no repository named in another way
+    let names_repository = e.env_now
+        || e.env_sticky
+        || args[..i].iter().any(|w| {
+            let t = w.text.as_str();
+            t.starts_with("--git-dir") || t.starts_with("--work-tree")
+        });
+    let in_opened = !names_repository
+        && (git_cwd.is_some() || c_dirs.is_empty())
+        && e.runs_in_opened(git_cwd.as_deref());
     if matches!(sub, "checkout" | "switch") {
         // remember where HEAD may now point so a later bare `git push` can still be judged
         let mut it = rest.iter().map(|w| w.text.as_str()).peekable();
@@ -1724,7 +1746,7 @@ fn git(e: &mut Engine, args: &[Word], detail: &str) {
             && rest
                 .iter()
                 .any(|w| matches!(w.text.as_str(), "remove" | "prune"));
-    if removes_untracked {
+    if removes_untracked && !in_opened {
         // untracked files include the generated Claude and Codex settings
         e.ask(
             C::LocalCommands,
@@ -1759,10 +1781,11 @@ fn git(e: &mut Engine, args: &[Word], detail: &str) {
         // adding or changing a remote in the same script would redirect a later push, which is
         // judged from the configuration as it is now
         "remote"
-            if rest
-                .iter()
-                .find(|w| !w.text.starts_with('-'))
-                .is_some_and(|w| !matches!(w.text.as_str(), "show" | "get-url")) =>
+            if !in_opened
+                && rest
+                    .iter()
+                    .find(|w| !w.text.starts_with('-'))
+                    .is_some_and(|w| !matches!(w.text.as_str(), "show" | "get-url")) =>
         {
             e.ask(
                 C::LocalCommands,
@@ -1792,7 +1815,16 @@ fn git(e: &mut Engine, args: &[Word], detail: &str) {
                 .find(|w| !w.text.starts_with('-'))
                 .map(|w| w.text.as_str())
                 .unwrap_or("");
-            if scoped && !read {
+            // `--file` may name a file anywhere
+            let file_elsewhere = has_flag(rest, &["--file", "-f"])
+                && !(c_dirs.is_empty()
+                    && flag_value(rest, &["--file", "-f"])
+                        .is_some_and(|file| file.is_literal() && e.is_in_opened(&file.text)));
+            let only_here =
+                in_opened && !file_elsewhere && !has_flag(rest, &["--global", "--system"]);
+            if only_here {
+                e.allow(C::LocalCommands, detail);
+            } else if scoped && !read {
                 e.ask(
                     C::FilesOutsideWorkspace,
                     &format!("git config outside the repository: {detail}"),
@@ -2375,6 +2407,30 @@ fn gh(e: &mut Engine, args: &[Word], detail: &str) {
         rest,
         &["-r", "--reviewer", "--add-reviewer", "--remove-reviewer"],
     );
+    // gh acts on the repository of the folder it runs in: away from the session's own checkout
+    // that is another repository, whose issues and pull requests the session never opened
+    // `-R owner/name` names the repository outright: a write there is judged by the recorded
+    // origin, not by the folder
+    if gh_writes(a, b, args) {
+        if let Some(named) = flag_value(args, &["-R", "--repo"]) {
+            let own = e.ctx.origin_url.as_deref().and_then(github_owner_name);
+            let same = own.as_deref().is_some_and(|o| {
+                named.is_literal() && named.text.trim_end_matches(".git").eq_ignore_ascii_case(o)
+            });
+            if !same {
+                e.ask(
+                    C::LocalCommands,
+                    &format!("gh writes to a repository other than the session's own: {detail}"),
+                );
+            }
+        }
+    }
+    if gh_writes(a, b, args) && e.runs_outside_own_checkout() {
+        e.ask(
+            C::LocalCommands,
+            &format!("gh writes to GitHub for a repository other than the session's own: {detail}"),
+        );
+    }
     match (a, b) {
         ("pr", "merge") | ("pr", "close") if b == "merge" => e.hard_block(
             C::PushProtectedOrMerge,
@@ -2452,6 +2508,46 @@ fn gh(e: &mut Engine, args: &[Word], detail: &str) {
             &format!("gh command not recognised as read-only: {detail}"),
         ),
     }
+}
+
+/// `owner/name` of a GitHub remote URL.
+fn github_owner_name(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://github.com/")
+        .or_else(|| url.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| url.strip_prefix("git@github.com:"))?;
+    let rest = rest.trim_end_matches('/').trim_end_matches(".git");
+    let mut parts = rest.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    parts.next().is_none().then(|| format!("{owner}/{name}"))
+}
+
+/// The gh command changes something on GitHub (or may): everything not known to only read.
+fn gh_writes(a: &str, b: &str, args: &[Word]) -> bool {
+    if matches!(a, "" | "status" | "browse" | "help" | "version" | "search") {
+        return false;
+    }
+    if a == "api" {
+        let method_changes = flag_value(args, &["-X", "--method"])
+            .is_some_and(|m| !m.text.eq_ignore_ascii_case("get"));
+        return method_changes
+            || has_flag(args, &["-f", "--raw-field", "-F", "--field", "--input"]);
+    }
+    if a == "auth" {
+        return false;
+    }
+    !matches!(
+        b,
+        "view"
+            | "list"
+            | "status"
+            | "diff"
+            | "checks"
+            | "checkout"
+            | "watch"
+            | "clone"
+            | "download"
+    )
 }
 
 fn gh_api(e: &mut Engine, args: &[Word], detail: &str) {

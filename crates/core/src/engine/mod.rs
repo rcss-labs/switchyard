@@ -8,6 +8,7 @@ mod codexlook;
 mod creds;
 mod ext;
 pub(crate) mod extradirs;
+pub(crate) mod folders;
 mod gitrec;
 mod hooks;
 mod inbox;
@@ -21,6 +22,7 @@ mod remove;
 pub(crate) mod runs;
 mod sessions;
 mod statusline;
+mod suggest;
 mod tool_files;
 pub mod updates;
 mod usage;
@@ -120,6 +122,9 @@ pub struct Engine {
     pub(crate) git_layout: Mutex<()>,
     /// What became of the tmux server of an earlier version when Core started.
     old_tmux: Mutex<switchyard_proto::oldtmux::OldServer>,
+    /// Folders (session, path) that an approval opened and that the restart of the agent, which is
+    /// still to come, puts into its sandbox.
+    pub(crate) opening_folder: Mutex<std::collections::HashSet<(String, PathBuf)>>,
     /// Sessions that restart on purpose with their once-hosts (an approval or the closing of a
     /// spent host): any other resume drops them.
     pub(crate) keeping_once: Mutex<std::collections::HashSet<String>>,
@@ -147,6 +152,8 @@ pub struct Engine {
     pub(crate) usage_ingest: usage::IngestState,
     pub(crate) updates: updates::UpdateState,
     machine: machine::MachineState,
+    /// The memory and private folders of `workspace.suggest`.
+    suggest: suggest::Suggester,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     me: std::sync::Weak<Engine>,
 }
@@ -164,10 +171,12 @@ impl Engine {
             cfg.home.clone(),
         ));
         let machine = machine::MachineState::new(cfg.machine_interval);
+        let suggest = suggest::Suggester::new(cfg.data_dir.join("suggest"), suggest::RUN_LIMIT);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
             folder_tag: folder_tag(&cfg.data_dir),
+            suggest,
             cfg,
             store,
             bus,
@@ -183,6 +192,7 @@ impl Engine {
             starting: Mutex::default(),
             git_layout: Mutex::default(),
             old_tmux: Mutex::new(switchyard_proto::oldtmux::OldServer::None),
+            opening_folder: Mutex::default(),
             keeping_once: Mutex::new(Default::default()),
             watching: Mutex::new(Default::default()),
             refusing: Mutex::new(Default::default()),
@@ -287,6 +297,7 @@ impl Engine {
     /// background loops. Call once, after `set_links`.
     pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
         self.seed().map_err(store_err)?;
+        self.suggest.clear_leftovers();
         if let Some(links) = self.links.get() {
             for host in self.store.list_hosts().map_err(store_err)? {
                 if let Err(e) = links.add(&host.name, &host.ssh_target) {
@@ -558,6 +569,7 @@ impl Api for Engine {
                 self.check_for_update(false).await;
                 to_value(&self.update_status())
             }
+            Call::WorkspaceSuggest(p) => self.workspace_suggest(p).await,
             Call::UpdatesInstall(p) => self.arc().install_update(&p.version, p.stop_agents),
             Call::SystemPing | Call::EventsSubscribe | Call::AdminUnlock => {
                 Err(internal("handled by the dispatcher"))
@@ -574,6 +586,7 @@ impl Api for Engine {
     }
 
     async fn shutdown(&self) {
+        self.suggest.stop();
         self.stop_background();
     }
 }

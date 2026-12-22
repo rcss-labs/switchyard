@@ -397,6 +397,7 @@ mod tests {
             also: vec![],
             warning: None,
             host: None,
+            folder: None,
         }
     }
 

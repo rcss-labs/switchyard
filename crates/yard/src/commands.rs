@@ -469,6 +469,7 @@ fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Fail
         overrides: Default::default(),
         isolate_project: args.isolate_project.then_some(true),
         trust_project_hooks: args.trust_project_hooks.then_some(true),
+        extra_folders: Vec::new(),
     };
     let result = ctx.call(
         method::SESSIONS_CREATE,
@@ -572,6 +573,7 @@ fn decide(
         answered_from: AnsweredFrom::Terminal,
         note,
         admin_token,
+        open_folder: false,
     };
     ctx.call(
         method::APPROVALS_DECIDE,

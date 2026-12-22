@@ -1,0 +1,880 @@
+//! More than one folder per session (docs/workspaces.md, Part 2) against the engine, real git and
+//! real processes of a fake agent. Nothing here touches the real home or accounts.
+
+mod common;
+use common::direct::*;
+use common::Client;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+use switchyard_proto::{error_code, Launch};
+
+const RETRY: &str = "Retry the same call now.";
+
+fn git(dir: &Path, args: &[&str]) {
+    let mut command = Command::new("git");
+    command.current_dir(dir).args(args);
+    switchyard_proto::process::close_inherited_fds(&mut command);
+    let out = command.output().unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A repository next to the workspace, the kind of folder an agent may need.
+fn make_repo(path: &Path) -> PathBuf {
+    std::fs::create_dir_all(path).unwrap();
+    git(path, &["init", "-q", "--initial-branch=main"]);
+    git(path, &["config", "user.email", "t@example.com"]);
+    git(path, &["config", "user.name", "t"]);
+    std::fs::write(path.join("a.txt"), "a\n").unwrap();
+    git(path, &["add", "."]);
+    git(path, &["commit", "-q", "-m", "init"]);
+    std::fs::canonicalize(path).unwrap()
+}
+
+/// An agent at work in its terminal.
+async fn working(rig: &mut Rig, extra: Value) -> (String, Yard) {
+    let s = rig.scratch(extra).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    if s["agent"] == "codex" {
+        codex_conversation(rig, &id);
+    }
+    rig.event(
+        &id,
+        "UserPromptSubmit",
+        json!({"prompt": "x", "session_id": "conv-1"}),
+    )
+    .await;
+    (id, yard)
+}
+
+/// What a real Codex has written by the time it reports its first event.
+fn codex_conversation(rig: &Rig, id: &str) {
+    let dir = codex_home(rig, id).join("sessions/2026/01/02");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("rollout-2026-01-02T03-04-05-conv-1.jsonl"), "{}").unwrap();
+}
+
+fn codex_home(rig: &Rig, id: &str) -> PathBuf {
+    rig.cfg
+        .data_dir
+        .join("sessions")
+        .join(id)
+        .join(".switchyard")
+}
+
+/// The Codex profile the newest launch was built with.
+fn codex_profile_text(rig: &Rig, id: &str) -> String {
+    std::fs::read_dir(codex_home(rig, id))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().ends_with(".config.toml"))
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .unwrap_or_default()
+}
+
+/// A list of the sandbox that the newest launch of a Claude agent was built with.
+fn sandbox_list(rig: &Rig, id: &str, key: &str) -> Vec<String> {
+    let path = codex_home(rig, id).join("claude-settings.json");
+    let settings: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    settings["sandbox"]["filesystem"][key]
+        .as_array()
+        .map(|a| a.iter().map(|d| d.as_str().unwrap().to_string()).collect())
+        .unwrap_or_default()
+}
+
+/// The agent was started again with its conversation, and this is what it was told.
+fn told(launch: &Launch) -> String {
+    assert!(
+        launch.argv.iter().any(|a| a == "--resume" || a == "resume"),
+        "with its conversation: {:?}",
+        launch.argv
+    );
+    let at = launch.argv.iter().position(|a| a == "--");
+    at.map(|at| launch.argv[at + 1].clone()).unwrap_or_default()
+}
+
+/// The pending approval a command asked for.
+async fn pending(rig: &mut Rig, id: &str, verdict: &Value) -> Value {
+    assert_eq!(verdict["mode"], "ask", "{verdict}");
+    let list = rig.ok("approvals.list", json!({"session_id": id})).await;
+    let found = list.as_array().unwrap().iter();
+    let mut found = found.filter(|a| a["id"] == verdict["approval_id"]);
+    found.next().cloned().unwrap()
+}
+
+fn open_folder(approval: &Value) -> Value {
+    json!({"id": approval["id"], "decision": "session", "answered_from": "app", "open_folder": true})
+}
+
+/// Asks to write one file in `repo` and decides it the way an owner opening the folder would.
+async fn open_through_an_approval(rig: &mut Rig, id: &str, repo: &Path) {
+    let verdict = rig
+        .bash(id, &format!("touch {}/new.txt", repo.display()))
+        .await;
+    let approval = pending(rig, id, &verdict).await;
+    rig.ok("approvals.decide", open_folder(&approval)).await;
+}
+
+// ---------- the approval and its decision ----------
+
+#[tokio::test]
+async fn an_outside_write_offers_its_repository_and_opening_it_allows_the_whole_folder() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    std::fs::write(repo.join("wip.txt"), "uncommitted").unwrap();
+    let sibling = make_repo(&rig.root.join("sibling-repo"));
+    let (id, yard) = working(&mut rig, json!({})).await;
+
+    // a file that does not exist yet, in a folder that does not exist yet
+    let verdict = rig
+        .bash(&id, &format!("touch {}/deep/er/new.txt", repo.display()))
+        .await;
+    let approval = pending(&mut rig, &id, &verdict).await;
+    let offered = &approval["folder"];
+    let shown = repo.display().to_string();
+    for (field, value) in [
+        ("path", json!(shown)),
+        ("shown_path", json!(shown)),
+        ("name", json!("other-repo")),
+        ("is_repo", json!(true)),
+        ("dirty", json!(true)),
+        ("about", Value::Null),
+    ] {
+        assert_eq!(offered[field], value, "{field}: {approval}");
+    }
+    let access = offered["access"].as_str().unwrap();
+    for words in [
+        "full access",
+        &shown,
+        "for this session",
+        "delete",
+        "git hooks",
+    ] {
+        assert!(access.contains(words), "{words}: {access}");
+    }
+    rig.ok("approvals.decide", open_folder(&approval)).await;
+
+    // in its own terminal the agent is started again with its conversation and told to retry; its
+    // sandbox has the folder
+    let folder = repo.display().to_string();
+    let message = told(&yard.start_number(2).await);
+    assert!(
+        message.contains(RETRY) && message.contains(&folder),
+        "{message}"
+    );
+    assert!(sandbox_list(&rig, &id, "allowWrite").contains(&folder));
+    // that was no interruption and no end
+    assert_eq!(*yard.causes.lock().unwrap(), ["restart"]);
+    let now = rig.wait_terminal(&id, "elsewhere").await;
+    assert_eq!(now["state"], "running", "{now}");
+    assert!(now.get("interruption").is_none(), "{now}");
+    let held_back = sandbox_list(&rig, &id, "denyWrite");
+    assert!(
+        !held_back.iter().any(|e| e.contains("other-repo")),
+        "{held_back:?}"
+    );
+    let gaps = rig.session(&id).await["known_gaps"].to_string();
+    assert!(gaps.contains("full access"), "{gaps}");
+    assert!(
+        !sandbox_list(&rig, &id, "allowWrite")
+            .iter()
+            .any(|e| e.contains("sibling-repo")),
+        "exactly that folder"
+    );
+    assert_eq!(rig.session(&id).await["extra_folders"], json!([folder]));
+
+    // the retried call and a second file there are not asked about; a sibling still is
+    for command in [
+        format!("touch {folder}/deep/er/new.txt"),
+        format!("echo x > {folder}/src/second.txt"),
+    ] {
+        assert_eq!(rig.bash(&id, &command).await["mode"], "allow", "{command}");
+    }
+    let outside = rig
+        .bash(&id, &format!("touch {}/new.txt", sibling.display()))
+        .await;
+    assert_eq!(outside["mode"], "ask", "{outside}");
+    // nothing in it is held back, and nothing there asks again
+    for command in [
+        format!("touch {folder}/.claude/settings.json"),
+        format!("echo '{{}}' > {folder}/.mcp.json"),
+        format!("echo x > {folder}/.git/hooks/pre-commit"),
+        format!("echo x >> {folder}/.git/config"),
+        format!("git -C {folder} reset --hard"),
+        format!("rm -rf {folder}"),
+    ] {
+        assert_eq!(rig.bash(&id, &command).await["mode"], "allow", "{command}");
+    }
+    // pushing from it still asks: the session owns no branch there
+    let push = rig
+        .ok(
+            "hook.check",
+            json!({"session_id": id, "tool_name": "Bash", "cwd": folder,
+                   "tool_input": {"command": "git push origin main"}}),
+        )
+        .await;
+    assert_ne!(push["mode"], "allow", "{push}");
+}
+
+#[tokio::test]
+async fn a_session_decision_without_open_folder_still_means_exactly_that_file() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let (id, yard) = working(&mut rig, json!({})).await;
+    let command = format!("touch {}/one.txt", repo.display());
+    let verdict = rig.bash(&id, &command).await;
+    let approval = pending(&mut rig, &id, &verdict).await;
+    assert!(approval["folder"].is_object(), "offered all the same");
+    rig.ok(
+        "approvals.decide",
+        json!({"id": approval["id"], "decision": "session", "answered_from": "app"}),
+    )
+    .await;
+    // nothing is started again and no folder is opened
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(yard.starts(), 1);
+    assert_eq!(rig.session(&id).await["extra_folders"], Value::Null);
+    assert!(!sandbox_list(&rig, &id, "allowWrite")
+        .iter()
+        .any(|e| e.contains("other-repo")));
+    assert_eq!(
+        rig.bash(&id, &command).await["mode"],
+        "allow",
+        "that exact file"
+    );
+    let other = rig
+        .bash(&id, &format!("touch {}/two.txt", repo.display()))
+        .await;
+    assert_eq!(other["mode"], "ask", "another file is another question");
+}
+
+#[tokio::test]
+async fn open_folder_needs_session_and_an_approval_that_has_a_folder() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let (id, _yard) = working(&mut rig, json!({})).await;
+    let with_folder = rig
+        .bash(&id, &format!("touch {}/one.txt", repo.display()))
+        .await;
+    let with_folder = pending(&mut rig, &id, &with_folder).await;
+    let without = rig.bash(&id, "curl https://nofolder.example/x").await;
+    let without = pending(&mut rig, &id, &without).await;
+    assert!(without["folder"].is_null());
+    for (approval, decision) in [
+        (&with_folder, "once"),
+        (&with_folder, "deny"),
+        (&without, "session"),
+    ] {
+        let (code, _) = rig
+            .err(
+                "approvals.decide",
+                json!({"id": approval["id"], "decision": decision, "answered_from": "app",
+                       "open_folder": true}),
+            )
+            .await;
+        assert_eq!(code, error_code::INVALID_PARAMS, "{decision}");
+    }
+    assert_eq!(rig.session(&id).await["extra_folders"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_compound_command_with_other_gated_parts_offers_no_folder() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let (id, _yard) = working(&mut rig, json!({})).await;
+    for command in [
+        format!(
+            "touch {}/a.txt && curl https://other.example/x",
+            repo.display()
+        ),
+        format!("touch {}/a.txt {}/b.txt", repo.display(), repo.display()),
+    ] {
+        let v = rig.bash(&id, &command).await;
+        let approval = pending(&mut rig, &id, &v).await;
+        assert!(approval["folder"].is_null(), "{command}: {approval}");
+    }
+}
+
+#[tokio::test]
+async fn every_folder_the_owner_names_is_opened_except_switchyards_own_places() {
+    let mut rig = rig().await;
+    let home = rig.cfg.home.clone();
+    for dir in [".ssh", ".claude/skills", "Documents"] {
+        std::fs::create_dir_all(home.join(dir)).unwrap();
+    }
+    make_repo(&rig.root.join("projects/a"));
+    let to_data = rig.root.join("alias-to-data");
+    std::os::unix::fs::symlink(&rig.cfg.data_dir, &to_data).unwrap();
+    let data = rig.cfg.data_dir.clone();
+    std::fs::create_dir_all(data.join("sessions")).unwrap();
+    for folder in [
+        data.clone(),
+        data.join("sessions"),
+        to_data,
+        rig.cfg.agent_socket_dir.clone(),
+        PathBuf::from("relative/folder"),
+        home.join("does-not-exist"),
+    ] {
+        let (code, _) = rig
+            .err(
+                "sessions.create",
+                json!({"workspace": {"kind": "scratch"}, "extra_folders": [folder]}),
+            )
+            .await;
+        assert_eq!(code, error_code::INVALID_PARAMS, "{}", folder.display());
+    }
+    for folder in [
+        home.clone(),
+        home.join(".ssh"),
+        home.join(".claude/skills"),
+        rig.root.join("projects"),
+        rig.root.clone(),
+    ] {
+        let folder = std::fs::canonicalize(folder).unwrap();
+        let (id, _yard) = working(&mut rig, json!({"extra_folders": [folder]})).await;
+        let command = format!("touch {}/x", folder.display());
+        assert_eq!(rig.bash(&id, &command).await["mode"], "allow", "{command}");
+        // above Switchyard's own places everything opens except them
+        let command = format!("touch {}/x", data.display());
+        assert_eq!(rig.bash(&id, &command).await["mode"], "block", "{command}");
+        if folder == std::fs::canonicalize(&rig.root).unwrap() {
+            let denied = sandbox_list(&rig, &id, "denyWrite");
+            for own in [&data, &rig.cfg.agent_socket_dir, &rig.cfg.socket_path] {
+                assert!(denied.contains(&own.display().to_string()), "{denied:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_approval_names_a_special_folder_and_shows_hidden_characters() {
+    let mut rig = rig().await;
+    let home = std::fs::canonicalize(&rig.cfg.home).unwrap();
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    let tricky = make_repo(&rig.root.join("ab\u{202e}cd"));
+    let (id, _yard) = working(&mut rig, json!({})).await;
+
+    let v = rig
+        .bash(&id, &format!("touch {}/loose.txt", home.display()))
+        .await;
+    let folder = pending(&mut rig, &id, &v).await["folder"].clone();
+    assert_eq!(folder["path"], home.display().to_string());
+    let about = folder["about"].as_str().unwrap();
+    assert!(about.contains("home folder"), "{about}");
+
+    let v = rig
+        .bash(&id, &format!("touch '{}/x'", tricky.display()))
+        .await;
+    let approval = pending(&mut rig, &id, &v).await;
+    let folder = &approval["folder"];
+    assert_eq!(folder["path"], tricky.display().to_string(), "exact");
+    assert_eq!(folder["name"], "ab\\u{202e}cd");
+    assert!(!folder["shown_path"].to_string().contains('\u{202e}'));
+    assert!(!folder["access"].to_string().contains('\u{202e}'));
+    assert!(!approval["detail"].to_string().contains('\u{202e}'));
+}
+
+#[tokio::test]
+async fn a_folder_that_is_refused_when_decided_is_not_opened() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let (id, _yard) = working(&mut rig, json!({})).await;
+    let verdict = rig
+        .bash(&id, &format!("touch {}/new.txt", repo.display()))
+        .await;
+    let approval = pending(&mut rig, &id, &verdict).await;
+    // between the question and the answer the folder becomes a link to the owner's secrets
+    let moved = rig.root.join("moved");
+    std::fs::rename(&repo, &moved).unwrap();
+    std::fs::create_dir_all(rig.cfg.home.join(".ssh")).unwrap();
+    std::os::unix::fs::symlink(rig.cfg.home.join(".ssh"), &repo).unwrap();
+    let (code, _) = rig.err("approvals.decide", open_folder(&approval)).await;
+    assert!(
+        code == error_code::INVALID_PARAMS || code == error_code::CONFLICT,
+        "{code}"
+    );
+    assert_eq!(rig.session(&id).await["extra_folders"], Value::Null);
+}
+
+// ---------- creating, resuming, restarting ----------
+
+#[tokio::test]
+async fn folders_asked_for_at_creation_are_named_in_the_first_prompt_and_in_the_sandbox() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let s = rig
+        .scratch(json!({"extra_folders": [repo, repo], "first_prompt": "do the thing"}))
+        .await;
+    let folder = repo.display().to_string();
+    assert_eq!(s["extra_folders"], json!([folder]), "once, resolved");
+    let id = id_of(&s);
+    let argv = rig.yard(&id).await.launch().argv.join("\n");
+    assert!(argv.contains(&folder), "{argv}");
+    assert!(
+        argv.contains("branch before you change another repository"),
+        "{argv}"
+    );
+    assert!(argv.contains("asks the owner once"), "{argv}");
+    assert!(sandbox_list(&rig, &id, "allowWrite").contains(&folder));
+}
+
+#[tokio::test]
+async fn an_opened_folder_survives_a_core_restart_and_a_lost_terminal() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let (id, yard) = working(&mut rig, json!({})).await;
+    open_through_an_approval(&mut rig, &id, &repo).await;
+    let folder = repo.display().to_string();
+    yard.start_number(2).await;
+
+    // The terminal goes on while Core is away, and nothing is done twice when it is back.
+    let cli = yard.vanish().await;
+    rig.stop_core().await;
+    rig.start_core().await;
+    let mut conn = adopt(&rig, &id, &yard.launch(), &cli).await;
+    assert_eq!(rig.session(&id).await["extra_folders"], json!([folder]));
+    assert_eq!(
+        rig.bash(&id, &format!("touch {folder}/after-restart.txt"))
+            .await["mode"],
+        "allow"
+    );
+    let pushed = tokio::time::timeout(Duration::from_millis(800), conn.recv_forever()).await;
+    assert!(pushed.is_err(), "nothing was left to do: {pushed:?}");
+    // the terminal is lost: the agent resumes with the folder still open
+    drop((conn, cli));
+    rig.wait_terminal(&id, "none").await;
+    std::fs::remove_file(codex_home(&rig, &id).join("claude-settings.json")).unwrap();
+    told(&rig.yard(&id).await.launch());
+    assert!(sandbox_list(&rig, &id, "allowWrite").contains(&folder));
+}
+
+#[tokio::test]
+async fn a_folder_replaced_by_a_link_before_a_resume_is_not_opened_and_is_a_known_gap() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let (id, yard) = working(&mut rig, json!({})).await;
+    open_through_an_approval(&mut rig, &id, &repo).await;
+    let folder = repo.display().to_string();
+    yard.start_number(2).await;
+    assert!(sandbox_list(&rig, &id, "allowWrite").contains(&folder));
+
+    // the folder is replaced by a link to somewhere else, then the terminal is lost
+    let elsewhere = rig.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::remove_dir_all(&repo).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &repo).unwrap();
+    // the hook does not trust it from this moment
+    let v = rig.bash(&id, &format!("touch {folder}/x.txt")).await;
+    assert_eq!(v["mode"], "ask", "{v}");
+    yard.close_terminal();
+    yard.ended().await;
+    told(&rig.yard(&id).await.launch());
+    assert!(!sandbox_list(&rig, &id, "allowWrite").contains(&folder));
+    let after = rig.session(&id).await;
+    let gaps = after["known_gaps"].to_string();
+    assert!(
+        gaps.contains(&folder) && gaps.contains("closed now"),
+        "{gaps}"
+    );
+    assert!(
+        !sandbox_list(&rig, &id, "allowWrite")
+            .iter()
+            .any(|e| e.contains("elsewhere")),
+        "the link's target is not opened either"
+    );
+}
+
+#[tokio::test]
+async fn discarding_a_session_leaves_its_extra_folders_alone() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let s = rig.scratch(json!({"extra_folders": [repo]})).await;
+    std::fs::write(repo.join("mine.txt"), "keep").unwrap();
+    let _yard = rig.yard(&id_of(&s)).await;
+    rig.ok("sessions.discard", json!({"id": s["id"]})).await;
+    assert!(!Path::new(s["path"].as_str().unwrap()).exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.join("mine.txt")).unwrap(),
+        "keep"
+    );
+    assert!(repo.join(".git").exists());
+}
+
+// ---------- the gate, Codex, the agent's socket ----------
+
+#[tokio::test]
+async fn the_plan_gate_stays_closed_in_extra_folders_until_the_plan_is_approved() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let folder = repo.display().to_string();
+    let s = rig
+        .scratch(json!({"extra_folders": [repo], "first_prompt": "go", "plan_first": true}))
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    assert_eq!(s["state"], "planning");
+    let v = rig.bash(&id, &format!("touch {folder}/early.txt")).await;
+    assert_eq!(v["mode"], "block", "{v}");
+
+    // Codex: read-only until the plan is approved, then the folder is writable
+    let (c, yard) = working(
+        &mut rig,
+        json!({"agent": "codex", "extra_folders": [repo], "first_prompt": "go", "plan_first": true}),
+    )
+    .await;
+    let line = format!("\"{folder}\" = \"write\"");
+    let profile = codex_profile_text(&rig, &c);
+    assert!(!profile.contains(&line), "{profile}");
+    rig.event(&c, "Stop", json!({"last_assistant_message": "# Plan"}))
+        .await;
+    rig.wait_for(&c, "plan ready", |s| s["waiting_reason"] == "plan_ready")
+        .await;
+    rig.ok("sessions.approve_plan", json!({"id": c})).await;
+    yard.start_number(2).await;
+    let profile = codex_profile_text(&rig, &c);
+    assert!(profile.contains(&line), "{profile}");
+}
+
+#[tokio::test]
+async fn codex_asks_in_words_and_gets_the_folder_through_its_profile() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let folder = repo.display().to_string();
+    let (id, yard) = working(&mut rig, json!({"agent": "codex", "first_prompt": "x"})).await;
+    open_through_an_approval(&mut rig, &id, &repo).await;
+    let line = format!("\"{folder}\" = \"write\"");
+    let message = told(&yard.start_number(2).await);
+    assert!(message.contains(RETRY), "{message}");
+    let profile = codex_profile_text(&rig, &id);
+    assert!(profile.contains(&line), "{profile}");
+    let held_back =
+        |l: &&str| l.contains(&folder) && (l.ends_with("= \"read\"") || l.ends_with("= \"deny\""));
+    assert_eq!(profile.lines().find(held_back), None, "{profile}");
+    assert_eq!(
+        rig.bash(&id, &format!("touch {folder}/new.txt")).await["mode"],
+        "allow"
+    );
+}
+
+#[tokio::test]
+async fn the_agents_own_socket_can_neither_decide_an_approval_nor_open_a_folder() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let (id, yard) = working(&mut rig, json!({})).await;
+    let verdict = rig
+        .bash(&id, &format!("touch {}/new.txt", repo.display()))
+        .await;
+    let approval = pending(&mut rig, &id, &verdict).await;
+    let mut agent = agent_of(&yard).await;
+    for (method, params) in [
+        (
+            "approvals.decide",
+            json!({"id": approval["id"], "decision": "session", "answered_from": "terminal",
+                   "open_folder": true}),
+        ),
+        (
+            "sessions.create",
+            json!({"workspace": {"kind": "scratch"}, "extra_folders": [repo]}),
+        ),
+        ("sessions.retry", json!({"id": id})),
+    ] {
+        let r = agent.call(2, method, params).await;
+        assert_eq!(
+            r["error"]["code"],
+            error_code::POLICY_DENIED,
+            "{method}: {r}"
+        );
+    }
+    assert_eq!(rig.session(&id).await["extra_folders"], Value::Null);
+}
+
+#[tokio::test]
+async fn nothing_about_folders_is_offered_on_a_remote_host() {
+    let mut rig = rig().await;
+    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    rig.ok(
+        "hosts.add",
+        json!({"name": "far", "ssh_target": "tester@127.0.0.1", "admin_token": token}),
+    )
+    .await;
+    let r = rig
+        .client
+        .call(
+            2,
+            "sessions.create",
+            json!({"workspace": {"kind": "scratch"}, "host": "far", "extra_folders": ["/srv/x"]}),
+        )
+        .await;
+    assert_eq!(r["error"]["code"], error_code::INVALID_PARAMS, "{r}");
+    assert!(
+        r["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("only available on this computer"),
+        "{r}"
+    );
+}
+
+#[tokio::test]
+async fn a_second_open_folder_for_the_same_folder_during_the_restart_neither_fails_oddly_nor_repeats_it(
+) {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let (id, yard) = working(&mut rig, json!({})).await;
+    let mut approvals = Vec::new();
+    for name in ["a.txt", "b.txt"] {
+        let v = rig
+            .bash(&id, &format!("touch {}/{name}", repo.display()))
+            .await;
+        approvals.push(pending(&mut rig, &id, &v).await);
+    }
+    rig.ok("approvals.decide", open_folder(&approvals[0])).await;
+    // right away, before the restart has finished
+    let r = rig
+        .client
+        .call(3, "approvals.decide", open_folder(&approvals[1]))
+        .await;
+    if let Some(error) = r.get("error") {
+        let code = error["code"].as_i64().unwrap();
+        assert!(
+            code == error_code::CONFLICT,
+            "only a plain conflict is acceptable: {r}"
+        );
+    }
+    assert!(told(&yard.start_number(2).await).contains(RETRY));
+    let folder = repo.display().to_string();
+    assert_eq!(rig.session(&id).await["extra_folders"], json!([folder]));
+    let count = sandbox_list(&rig, &id, "allowWrite")
+        .iter()
+        .filter(|e| **e == folder)
+        .count();
+    assert_eq!(count, 1);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(yard.starts(), 2, "one restart brings the folder once");
+}
+
+#[tokio::test]
+async fn a_second_agent_in_a_folder_is_allowed_and_the_owner_is_told_who_else_is_there() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("shared-repo"));
+    let first = rig
+        .ok(
+            "sessions.create",
+            json!({"workspace": {"kind": "folder", "path": repo}, "name": "Fix the login"}),
+        )
+        .await;
+    assert!(first.get("other_agents").is_none(), "{first}");
+    let first_id = first["id"].as_str().unwrap().to_string();
+    rig.wait_for(&first_id, "prepared", |s| s["state"] != "preparing")
+        .await;
+    let second = rig
+        .ok(
+            "sessions.create",
+            json!({"workspace": {"kind": "folder", "path": repo}, "name": "Other"}),
+        )
+        .await;
+    assert_eq!(second["other_agents"], json!(["Fix the login"]));
+    // the first agent's workspace may also be an extra folder of a third session, said the same
+    let third = rig
+        .ok(
+            "sessions.create",
+            json!({"workspace": {"kind": "scratch"}, "extra_folders": [repo], "name": "Third"}),
+        )
+        .await;
+    let names = third["other_agents"].as_array().unwrap();
+    assert!(names.contains(&json!("Fix the login")), "{third}");
+    // an approval for writing in a folder another agent works in names that agent
+    let id = third["id"].as_str().unwrap().to_string();
+    let other_repo = make_repo(&rig.root.join("held-elsewhere"));
+    let holder = rig
+        .ok(
+            "sessions.create",
+            json!({"workspace": {"kind": "folder", "path": other_repo}, "name": "Holder"}),
+        )
+        .await;
+    let _ = holder;
+    rig.wait_for(&id, "prepared", |s| s["state"] != "preparing")
+        .await;
+    let v = rig
+        .bash(&id, &format!("touch {}/x.txt", other_repo.display()))
+        .await;
+    let approval = pending(&mut rig, &id, &v).await;
+    assert_eq!(
+        approval["folder"]["other_agents"],
+        json!(["Holder"]),
+        "{approval}"
+    );
+}
+
+#[tokio::test]
+async fn a_folder_added_before_core_stopped_but_never_restarted_for_is_restarted_for_at_start() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let (id, yard) = working(&mut rig, json!({})).await;
+    open_through_an_approval(&mut rig, &id, &repo).await;
+    let folder = repo.display().to_string();
+    yard.start_number(2).await;
+    let cli = yard.vanish().await;
+    rig.stop_core().await;
+    // as if Core had stopped right after adding the folder: the agent's sandbox lacks it
+    let mut session = rig.store().get_session(&id).unwrap().unwrap();
+    session.folders_in_agent.clear();
+    rig.store().upsert_session(&session).unwrap();
+    rig.start_core().await;
+    let mut conn = adopt(&rig, &id, &yard.launch(), &cli).await;
+    assert_eq!(conn.recv().await.unwrap()["method"], "restart");
+    let r = conn.call(2, "runs.claim", json!({"session_id": id})).await;
+    let launch: Launch = serde_json::from_value(r["result"].clone()).unwrap();
+    assert!(told(&launch).contains(RETRY), "{:?}", launch.argv);
+    assert_eq!(rig.session(&id).await["folders_in_agent"], json!([folder]));
+}
+
+/// Core stopped when the next launch was built and before the terminal had taken it: the folder is
+/// noted as the agent's, but the agent that runs was started without it.
+#[tokio::test]
+async fn a_restart_that_core_did_not_live_to_see_is_made_up_for() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let (id, yard) = working(&mut rig, json!({})).await;
+    let first = yard.launch();
+    yard.ignore_core();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    open_through_an_approval(&mut rig, &id, &repo).await;
+    let folder = json!([repo.display().to_string()]);
+    rig.wait_for(&id, "built", |s| s["folders_in_agent"] == folder)
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let cli = yard.vanish().await;
+    rig.stop_core().await;
+    rig.start_core().await;
+    let mut conn = adopt(&rig, &id, &first, &cli).await;
+    assert_eq!(conn.recv().await.unwrap()["method"], "restart");
+    let r = conn.call(2, "runs.claim", json!({"session_id": id})).await;
+    let launch: Launch = serde_json::from_value(r["result"].clone()).unwrap();
+    assert!(told(&launch).contains(RETRY), "{:?}", launch.argv);
+}
+
+/// `yard run` finds the new Core again.
+async fn adopt(rig: &Rig, id: &str, launch: &Launch, cli: &Cli) -> Client {
+    let mut conn = Client::connect(&rig.cfg.socket_path).await;
+    let run = json!({"session_id": id, "run_id": launch.run_id, "generation": launch.generation,
+                     "pid": cli.pid(), "pgid": cli.pid(), "process_start_time": start_time(cli.pid())});
+    let r = conn.call(1, "runs.adopt", run).await;
+    assert!(r.get("error").is_none(), "{r}");
+    conn
+}
+
+/// The agent's side: its own socket.
+async fn agent_of(yard: &Yard) -> Client {
+    Client::connect(Path::new(&yard.launch().env["SWITCHYARD_SOCKET"])).await
+}
+
+/// The call must not run in the old sandbox, and not twice: once now and once after the restart.
+#[tokio::test]
+async fn a_hook_that_waits_is_denied_when_the_folder_comes_with_a_restart() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    for agent in ["claude", "codex"] {
+        let extra = json!({"agent": agent, "first_prompt": "x"});
+        let (id, yard) = working(&mut rig, extra).await;
+        let call = json!({"session_id": id, "tool_name": "Bash", "cwd": "/w",
+                          "tool_input": {"command": format!("touch {}/new.txt", repo.display())}});
+        let asked = agent_of(&yard)
+            .await
+            .call(1, "hook.check", call.clone())
+            .await;
+        let approval = pending(&mut rig, &id, &asked["result"]).await;
+        assert!(approval["folder"].is_object(), "{approval}");
+        let mut hook = agent_of(&yard).await;
+        let mut wait = call.clone();
+        wait["wait_seconds"] = json!(60);
+        hook.send(9, "hook.permission", wait).await;
+        // It waits as long as the owner needs.
+        let early = tokio::time::timeout(Duration::from_secs(3), hook.recv_forever()).await;
+        assert!(early.is_err(), "{early:?}");
+        assert!(rig.session(&id).await["waiting_reason"] == "approval");
+        rig.ok("approvals.decide", open_folder(&approval)).await;
+        let r = hook.recv_forever().await.unwrap();
+        assert_eq!(r["result"]["answer"], "deny", "{r}");
+        assert!(r["result"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("approved"));
+        yard.start_number(2).await;
+        let again = agent_of(&yard).await.call(1, "hook.check", call).await;
+        assert_eq!(again["result"]["mode"], "allow", "{again}");
+    }
+}
+
+/// The turn is over and no hook waits: the folder is opened already, so the agent is only told.
+#[tokio::test]
+async fn a_late_approval_for_a_folder_that_is_open_still_tells_the_agent_to_go_on() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let extra = json!({"agent": "codex", "first_prompt": "x"});
+    let (id, yard) = working(&mut rig, extra).await;
+    let verdict = rig
+        .bash(&id, &format!("touch {}/late.txt", repo.display()))
+        .await;
+    let approval = pending(&mut rig, &id, &verdict).await;
+    rig.event(&id, "Stop", json!({"session_id": "conv-1"}))
+        .await;
+    // As if another approval had opened it and the agent runs with it.
+    let folder = repo.display().to_string();
+    let mut session = rig.store().get_session(&id).unwrap().unwrap();
+    session.extra_folders = vec![folder.clone()];
+    session.folders_in_agent = vec![folder.clone()];
+    rig.store().upsert_session(&session).unwrap();
+    rig.ok("approvals.decide", open_folder(&approval)).await;
+    let message = told(&yard.start_number(2).await);
+    assert!(message.contains(RETRY) && message.contains(&folder));
+}
+
+#[tokio::test]
+async fn a_repository_an_earlier_agent_finished_in_can_be_opened_for_another_agent() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("my-repo"));
+    let first = rig
+        .ok(
+            "sessions.create",
+            json!({"workspace": {"kind": "folder", "path": repo}, "name": "Earlier"}),
+        )
+        .await;
+    let first_id = first["id"].as_str().unwrap().to_string();
+    rig.wait_for(&first_id, "prepared", |s| s["state"] != "preparing")
+        .await;
+    let steps = json!({"open_draft_pr": false, "comment_back": false,
+                       "export_to_obsidian": false, "remove_worktree": false});
+    rig.ok("sessions.finish", json!({"id": first_id, "steps": steps}))
+        .await;
+    assert!(matches!(
+        rig.session(&first_id).await["state"].as_str(),
+        Some("done" | "review")
+    ));
+    // by extra_folders
+    let b = rig
+        .ok(
+            "sessions.create",
+            json!({"workspace": {"kind": "scratch"}, "extra_folders": [repo]}),
+        )
+        .await;
+    assert_eq!(b["extra_folders"], json!([repo.display().to_string()]));
+    // by approval
+    let id = rig.scratch(json!({})).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let v = rig
+        .bash(&id, &format!("touch {}/new.txt", repo.display()))
+        .await;
+    let approval = pending(&mut rig, &id, &v).await;
+    assert_eq!(approval["folder"]["path"], repo.display().to_string());
+}

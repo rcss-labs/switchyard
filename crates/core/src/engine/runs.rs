@@ -314,6 +314,18 @@ impl Engine {
             .collect()
     }
 
+    /// Counts the launches that were built for this session.
+    pub(crate) fn launch_number(&self, id: &str) -> u64 {
+        self.runs().slots.get(id).map_or(0, |s| s.generation)
+    }
+
+    /// Has the running CLI been told to stop for the next launch, which waits already?
+    pub(crate) fn run_is_restarting(&self, id: &str) -> bool {
+        let inner = self.runs();
+        let run = inner.slots.get(id).and_then(|s| s.run.as_ref());
+        run.is_some_and(|r| r.restarting)
+    }
+
     /// Is the agent between two turns? Unknown counts as no.
     pub(crate) fn turn_is_over(&self, id: &str) -> bool {
         self.runs().slots.get(id).and_then(|s| s.turn_open) == Some(false)
@@ -1185,10 +1197,13 @@ impl Engine {
             && conn
                 .peer_pid
                 .is_some_and(|yard| procs::ancestry(p.pid).is_some_and(|c| c[1..].contains(&yard)));
-        let (stop, restart) = {
+        let (stop, restart, lost) = {
             let mut inner = self.runs();
-            let run = inner
-                .slot(&p.session_id)
+            let slot = inner.slot(&p.session_id);
+            // The Core before this one had offered a newer launch, which went with it.
+            let newer = slot.offer.is_none() && slot.generation > p.generation;
+            let lost = newer.then(|| slot.prompt.clone());
+            let run = slot
                 .run
                 .as_mut()
                 .filter(|r| r.record.run_id == p.run_id && r.record.generation == p.generation)
@@ -1211,7 +1226,7 @@ impl Engine {
             let gone = conn.is_gone();
             run.conn = (!gone).then(|| conn.clone());
             run.lost = gone.then(Instant::now);
-            (run.stop.is_some(), run.restarting)
+            (run.stop.is_some(), run.restarting, lost)
         };
         self.slot_changed(&p.session_id);
         // It is not starting: its silence is not a dialog before the first hook.
@@ -1222,8 +1237,33 @@ impl Engine {
             conn.notify(method::RUN_STOP);
         } else if restart {
             conn.notify(method::RUN_RESTART);
+        } else {
+            let (engine, id) = (self.arc(), p.session_id);
+            tokio::spawn(async move { engine.finish_restart(&id, lost).await });
         }
         empty()
+    }
+
+    /// Core stopped between a decision and the restart that carries it out: an opened folder is
+    /// not in the running agent's sandbox, or the launch was built (`lost`, with its message) and
+    /// never started. Done now that the agent is known again.
+    async fn finish_restart(&self, id: &str, lost: Option<Option<String>>) {
+        let Ok(session) = self.session(id) else {
+            return;
+        };
+        let usable = self.usable_folders(&session).await.folders;
+        let lacks_folder = usable.iter().any(|f| {
+            let known = &session.folders_in_agent;
+            lost.is_some() || !known.contains(&f.to_string_lossy().into_owned())
+        });
+        let prompt = match lost.flatten() {
+            Some(prompt) => prompt,
+            None if lacks_folder => "A folder that was opened for this session is now open for \
+                                     writing. Retry the same call now."
+                .into(),
+            None => return,
+        };
+        self.restart_run(id, Some(prompt)).await;
     }
 
     /// A Runner says that a CLI still runs on its host (its link or it was gone). Yes only for

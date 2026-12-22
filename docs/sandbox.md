@@ -110,7 +110,7 @@ and the configuration themselves.
 
 | Workspace | Writable in the repository | Read-only |
 | --- | --- | --- |
-| Its own worktree (or a linked worktree opened as a folder) | the shared `.git`'s `objects`, `refs`, `logs`; this worktree's own directory in `worktrees` | the `.git` file; the shared `hooks`, `config`, `config.worktree`, `modules`; `commondir`, `gitdir` and `config.worktree` in the worktree's own directory. Other worktrees are not writable. |
+| Its own worktree | the shared `.git`'s `objects`, `refs`, `logs`; this worktree's own directory in `worktrees` | the `.git` file; the shared `hooks`, `config`, `config.worktree`, `modules`; `commondir`, `gitdir` and `config.worktree` in the worktree's own directory. Other worktrees are not writable. |
 | A repository (existing or scratch) | everything in `.git` that is not listed on the right | `hooks`, `config`, `config.worktree`, `modules`, `commondir`, `worktrees` |
 | A folder without a repository of its own, also a folder inside a repository | nothing | `.git`, which can be neither made nor changed |
 
@@ -359,3 +359,14 @@ still create a `.claude` folder in a subfolder; the workspace root is denied by 
 
 A skill folder with `.claude-plugin` is a plugin with its own hooks and servers. It counts as
 unreviewable: run without the project's settings, or discard.
+
+## Folders the owner opened for a session
+
+`SandboxPaths::with_opened_folders` takes the folders of `Session.extra_folders` (not `extra_dirs`, which are folders to protect). An opened folder is writable with everything in it. The lists above that protect places (logins, `~/.claude`, `~/.codex`, link targets, the owner's other folders) leave out what lies in an opened folder; the session's own workspace and Switchyard's own places (`with_own_places`, from `Engine::own_places`) stay closed also there. Core builds the list at every launch and resume from folders that still resolve to themselves.
+
+**An agent can change git hooks and git settings in an opened folder, and your own git then runs them, outside any sandbox.** Core's own git calls do not: they use the hardened view.
+
+Git data outside the folder: a linked worktree gets its repository's `objects`, `refs`, `logs` and its own `worktrees/<name>` directory, a submodule its git directory. Only when that side names this folder in turn and is the one recorded when the folder was opened; else nothing outside opens and `known_gaps` says so.
+
+- **Claude:** `allowWrite` gets the folder and the git data outside it. `denyWrite` beats `allowWrite`, so an entry of `denyWrite` that holds an opened folder is replaced by its other children, as they are at the launch. In `denyRead` it stays and the folder is added to `allowRead`. A `permissions.deny` rule for such a place is left out, and the hook decides there. `--add-dir` / `additionalDirectories` is **not** used: besides file access it makes Claude load that folder's `.claude/skills`, `commands` and `agents` (with live reload) and the `enabledPlugins` and `extraKnownMarketplaces` of its settings (docs: "Additional directories grant file access, not configuration"), which would run code from a repository the owner never reviewed. Claude's Write, Edit, MultiEdit and NotebookEdit tools refuse a path outside the working folder by default, but accept it when the PreToolUse hook answers `allow` (checked headless with Claude Code 2.1.355; a skill in the opened repository's `.claude/skills` was not loaded; interactive mode and that repository's CLAUDE.md were not checked). So no allow rule is written to the settings: a static rule would skip the re-check on every call (a folder that became a link, the plan gate). The sandbox keys are the documented ones and the tests read the generated file.
+- **Codex:** `"<folder>" = "write"`, and the same for the git data outside it, before the `:workspace_roots` sub-table. A `deny` or `read` entry that holds an opened folder is replaced by its other children. No `[projects]` trust entry is written, so Codex loads no `.codex` configuration from there. While the plan is not approved the read-only profile carries no opened folder.

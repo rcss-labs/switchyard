@@ -8,6 +8,7 @@ add_library(switchyard_client STATIC
     models/listmodels.h
     models/insight.cpp models/insight.h models/rowsmodel.cpp models/rowsmodel.h
     models/insightcontrollers.cpp models/insightcontrollers.h
+    models/suggest.cpp models/suggest.h
 )
 target_include_directories(switchyard_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(switchyard_client PUBLIC Qt6::Core Qt6::Network Qt6::Gui)

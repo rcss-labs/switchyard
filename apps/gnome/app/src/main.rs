@@ -16,6 +16,7 @@ mod quit;
 mod runterm;
 mod settings;
 mod sidebar;
+mod suggest_ui;
 mod terminal;
 mod terminal_look;
 mod theme;
