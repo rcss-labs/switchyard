@@ -269,6 +269,8 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var planApproved = false
     /// Folders the owner opened for this session besides its workspace. Absent from an older Core.
     public var extraFolders: [String] = []
+    /// Names of the other running agents that already have this agent's folder. Information only; absent from an older Core.
+    public var otherAgents: [String] = []
 
     /// Whether "Allow and start" may be offered; Core refuses it when files could not be reviewed.
     public var canTrustProjectSettings: Bool { unreviewableFiles.isEmpty }
@@ -283,8 +285,8 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
                 waitingReason: WaitingReason? = nil, prUrl: String? = nil, createdAt: Date = Date(),
                 endedAt: Date? = nil, usage: TokenUsage = .init(), failureReason: String? = nil, knownGaps: [String] = [],
                 outsidePolicy: [String] = [], usesLfs: Bool = false, needsProjectConsent: Bool = false,
-                unreviewableFiles: [String] = [], planFirst: Bool = false, planApproved: Bool = false, extraFolders: [String] = []) {
-        self.extraFolders = extraFolders
+                unreviewableFiles: [String] = [], planFirst: Bool = false, planApproved: Bool = false, extraFolders: [String] = [], otherAgents: [String] = []) {
+        self.extraFolders = extraFolders; self.otherAgents = otherAgents
         self.unreviewableFiles = unreviewableFiles; self.planFirst = planFirst; self.planApproved = planApproved
         self.failureReason = failureReason; self.knownGaps = knownGaps; self.outsidePolicy = outsidePolicy
         self.usesLfs = usesLfs; self.needsProjectConsent = needsProjectConsent
@@ -303,7 +305,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case failureReason = "failure_reason", knownGaps = "known_gaps", outsidePolicy = "outside_policy"
         case usesLfs = "uses_lfs", needsProjectConsent = "needs_project_consent"
         case unreviewableFiles = "unreviewable_files", planFirst = "plan_first", planApproved = "plan_approved"
-        case extraFolders = "extra_folders"
+        case extraFolders = "extra_folders", otherAgents = "other_agents"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -336,6 +338,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         planFirst = (try? c.decodeIfPresent(Bool.self, forKey: .planFirst)) ?? false
         planApproved = (try? c.decodeIfPresent(Bool.self, forKey: .planApproved)) ?? false
         extraFolders = (try? c.decodeIfPresent([String].self, forKey: .extraFolders)) ?? []
+        otherAgents = (try? c.decodeIfPresent([String].self, forKey: .otherAgents)) ?? []
     }
 }
 
@@ -433,16 +436,30 @@ public struct ApprovalFolder: Codable, Sendable, Equatable, Hashable {
     public var name: String
     public var isRepo: Bool
     public var dirty: Bool
-    public init(path: String, name: String, isRepo: Bool = true, dirty: Bool = false) {
+    public var shownPath: String? = nil
+    public var access: String? = nil
+    public var about: String? = nil
+    public var otherAgents: [String] = []
+    public var onlyWholeFolder = false
+    public init(path: String, name: String, isRepo: Bool = true, dirty: Bool = false, shownPath: String? = nil, access: String? = nil,
+                about: String? = nil, otherAgents: [String] = [], onlyWholeFolder: Bool = false) {
         self.path = path; self.name = name; self.isRepo = isRepo; self.dirty = dirty
+        self.shownPath = shownPath; self.access = access; self.about = about; self.otherAgents = otherAgents; self.onlyWholeFolder = onlyWholeFolder
     }
-    enum CodingKeys: String, CodingKey { case path, name, isRepo = "is_repo", dirty }
+    enum CodingKeys: String, CodingKey {
+        case path, name, isRepo = "is_repo", dirty, shownPath = "shown_path", access, about, otherAgents = "other_agents", onlyWholeFolder = "only_whole_folder"
+    }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         path = try c.decode(String.self, forKey: .path)
         name = try c.decode(String.self, forKey: .name)
         isRepo = (try? c.decodeIfPresent(Bool.self, forKey: .isRepo)) ?? false
         dirty = (try? c.decodeIfPresent(Bool.self, forKey: .dirty)) ?? false
+        shownPath = (try? c.decodeIfPresent(String.self, forKey: .shownPath)) ?? nil
+        access = (try? c.decodeIfPresent(String.self, forKey: .access)) ?? nil
+        about = (try? c.decodeIfPresent(String.self, forKey: .about)) ?? nil
+        otherAgents = (try? c.decodeIfPresent([String].self, forKey: .otherAgents)) ?? []
+        onlyWholeFolder = (try? c.decodeIfPresent(Bool.self, forKey: .onlyWholeFolder)) ?? false
     }
 }
 

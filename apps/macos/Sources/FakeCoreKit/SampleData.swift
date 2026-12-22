@@ -76,11 +76,20 @@ extension FakeCoreState {
                 // Asked to write in a second repository: the approval carries the folder.
                 Session(id: "s12", name: "DO-4788 Share the VPC module between stacks", agent: .claude, workspaceKind: .worktree,
                         path: "\(infra)-wt/DO-4788", repoPath: infra, branch: "DO-4788-shared-vpc", baseBranch: "main", tmuxTarget: "sy-s12",
-                        state: .waitingOnMe, waitingReason: .approval, createdAt: ago(18), extraFolders: ["/Users/me/IdeaProjects/ci-tools"]),
+                        state: .waitingOnMe, waitingReason: .approval, createdAt: ago(18), extraFolders: ["/Users/me/IdeaProjects/ci-tools"],
+                        otherAgents: ["DO-4702 Rotate Jenkins agent certificates"]),
+                // Asked to write in the home folder: a special folder, with a sentence about it.
+                Session(id: "s13", name: "Tidy my notes", agent: .codex, workspaceKind: .scratch, path: "~/switchyard/scratch/s13", tmuxTarget: "sy-s13",
+                        state: .waitingOnMe, waitingReason: .approval, createdAt: ago(9),
+                        otherAgents: ["DO-4702 Rotate Jenkins agent certificates"]),
+                // Asked to use a tool that cannot be allowed one file: only the whole folder, or Deny.
+                Session(id: "s14", name: "Update the CI helpers", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/s14", tmuxTarget: "sy-s14",
+                        state: .waitingOnMe, waitingReason: .approval, createdAt: ago(7)),
                 Session(id: "s10", name: "Plan the queue migration", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/s10", tmuxTarget: "sy-s10",
                         state: .running, createdAt: ago(20), planFirst: true, planApproved: false),
             ]
         }
+        let folderAccess = "The agent gets full access to this folder and everything in it for this session, git hooks and settings included."
         let approvals: [Approval] = [
             Approval(id: "a1", sessionId: "s1", capability: .awsWriteNonprod, detail: "aws docdb create-db-cluster --profile dev --region eu-west-1", requestedAt: ago(2),
                      also: [AlsoGated(capability: .networkOutsideAllowlist, detail: "curl https://example.com/seed.json"), AlsoGated(capability: .filesOutsideWorkspace, detail: "Write /tmp/docdb-seed.json")]),
@@ -91,8 +100,16 @@ extension FakeCoreState {
             Approval(id: "a4", sessionId: "s12", capability: .filesOutsideWorkspace,
                      detail: "Write /Users/me/IdeaProjects/terraform-modules-shared-networking-and-security/modules/vpc/main.tf", requestedAt: ago(1),
                      folder: ApprovalFolder(path: "/Users/me/IdeaProjects/terraform-modules-shared-networking-and-security",
-                                            name: "terraform-modules-shared-networking-and-security", isRepo: true, dirty: true)),
-        ].filter { ($0.id != "a3" || warnedApproval) && ($0.id != "a4" || gatedCases) }
+                                            name: "terraform-modules-shared-networking-and-security", isRepo: true, dirty: true,
+                                            shownPath: "/Users/me/IdeaProjects/terraform-modules-shared-networking-and-security", access: folderAccess,
+                                            otherAgents: ["DO-4702 Rotate Jenkins agent certificates", "Review retry logic"])),
+            Approval(id: "a5", sessionId: "s13", capability: .filesOutsideWorkspace, detail: "Write /Users/me/notes/inbox.md", requestedAt: ago(1),
+                     folder: ApprovalFolder(path: "/Users/me", name: "me", isRepo: false, dirty: false, shownPath: "/Users/me", access: folderAccess,
+                                            about: "This is your home folder: it holds your documents, your logins and the start files of your programs.")),
+            Approval(id: "a6", sessionId: "s14", capability: .filesOutsideWorkspace, detail: "Edit /Users/me/IdeaProjects/ci-tools/Jenkinsfile", requestedAt: ago(1),
+                     folder: ApprovalFolder(path: "/Users/me/IdeaProjects/ci-tools", name: "ci-tools", isRepo: true, dirty: false,
+                                            shownPath: "/Users/me/IdeaProjects/ci-tools", access: folderAccess, onlyWholeFolder: true)),
+        ].filter { ($0.id != "a3" || warnedApproval) && (!["a4", "a5", "a6"].contains($0.id) || gatedCases) }
         let inbox = [
             SourceItem(id: "i1", source: .jira, externalId: "DO-4631", url: "https://acme.atlassian.net/browse/DO-4631", title: "Move dev Mongo to DocumentDB", body: "Dev uses a self-hosted Mongo on EC2. Replace it with DocumentDB.\n\nAcceptance: dev reads from DocumentDB; prod untouched.", status: "In Progress", seen: true, sessionId: "s1", updatedAt: ago(90)),
             SourceItem(id: "i2", source: .jira, externalId: "DO-4702", url: "https://acme.atlassian.net/browse/DO-4702", title: "Rotate Jenkins agent certificates", body: "Agent images embed the CA bundle. Rebuild with the new certificates.", status: "In Progress", seen: true, sessionId: "s2", updatedAt: ago(40)),

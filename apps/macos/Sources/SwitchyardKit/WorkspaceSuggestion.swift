@@ -255,6 +255,11 @@ public struct ApprovalChoices: Sendable, Equatable {
         if name.count > 24 { name = String(name.prefix(23)) + "…" }
         return "Allow \(name) for this session"
     }
+    /// The same with the whole name, for what a screen reader says when the button shows it cut.
+    public var folderAccessibilityLabel: String? {
+        guard let folder, !folder.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return folderTitle }
+        return "Allow \(folder.name) for this session"
+    }
     public var onceTitle: String { folder == nil ? "Allow once" : "Only this file" }
     /// The old second button; with a folder, the main button takes its place.
     public var sessionTitle: String? { folder == nil ? "Allow for this agent" : nil }
@@ -263,7 +268,42 @@ public struct ApprovalChoices: Sendable, Equatable {
     public var onceChoice: Choice { Choice(decision: .once, openFolder: false) }
     public var sessionChoice: Choice { Choice(decision: .session, openFolder: false) }
 
-    /// What the main button opens, with the full path.
-    public var opens: String? { folder.map { "Opens \($0.path) for the rest of this session." } }
+    /// What the owner reads first: the path as Core shows it (never the real one when they differ), else the path.
+    public var pathLine: String? {
+        guard let folder else { return nil }
+        let shown = folder.shownPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return shown.isEmpty ? folder.path : shown
+    }
+    /// What opening means, as Core words it. Always shown when Core sent it.
+    public var accessText: String? { Self.text(folder?.access) }
+    /// What a special folder is. Information, not a limit.
+    public var aboutText: String? { Self.text(folder?.about) }
+    /// One line when other running agents have the folder. Nothing is refused.
+    public var otherAgentsNote: String? { folder.flatMap { OtherAgentsNote.approvalLine($0.otherAgents) } }
+    /// False when the tool that asked cannot be allowed one file: only the whole folder, or Deny.
+    public var allowsOnce: Bool { folder?.onlyWholeFolder != true }
+    public var allowsAlways: Bool { folder?.onlyWholeFolder != true }
+    private static func text(_ text: String?) -> String? {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
     public var dirtyNote: String? { folder?.dirty == true ? "It has uncommitted changes" : nil }
+}
+
+/// The one plain line about other agents that have a folder: in an approval, and on the page of a new agent.
+public enum OtherAgentsNote {
+    public static func approvalLine(_ names: [String]) -> String? {
+        line(names, one: "Another agent has it open", many: "Other agents have it open")
+    }
+    public static func sessionLine(_ names: [String]) -> String? {
+        line(names, one: "Another agent works in this folder too", many: "Other agents work in this folder too")
+    }
+    /// At most three names, then how many more. Names come from outside and stay plain text on one line.
+    private static func line(_ names: [String], one: String, many: String) -> String? {
+        let clean = names.map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }.filter { !$0.isEmpty }
+        guard !clean.isEmpty else { return nil }
+        var list = clean.prefix(3).joined(separator: ", ")
+        if clean.count > 3 { list += " and \(clean.count - 3) more" }
+        return "\(clean.count == 1 ? one : many): \(list)"
+    }
 }

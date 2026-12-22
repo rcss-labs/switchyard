@@ -25,25 +25,31 @@ struct ApprovalDirtyNote: View {
     }
 }
 
-/// What "Allow <name> for this session" opens, in full, and whether it has unsaved work. Plain text: the names come from outside.
+/// What "Allow <name> for this session" opens: the path as Core shows it, what access means, what a special folder is,
+/// whether it has unsaved work, and who else has it open. Plain text: all of it comes from outside.
 struct ApprovalFolderNote: View {
     let choices: ApprovalChoices
     /// In the banner's tight stack: no selection, no icon and no forced height (they make the stack report a wrong size),
-    /// and the banner puts the uncommitted-changes line beside its buttons.
+    /// and a long path is shortened in the middle after three lines (the Approvals tab shows all of it).
     var compact = false
 
     var body: some View {
-        if let opens = choices.opens {
+        if let path = choices.pathLine {
             VStack(alignment: .leading, spacing: 2) {
                 if compact {
-                    Text(verbatim: opens).foregroundStyle(.secondary)
+                    Text(verbatim: path).font(.system(.callout, design: .monospaced)).lineLimit(3).truncationMode(.middle)
                 } else {
-                    Label { Text(verbatim: opens).textSelection(.enabled) } icon: { Image(systemName: "folder.badge.plus") }.foregroundStyle(.secondary)
-                    if let dirty = choices.dirtyNote { ApprovalDirtyNote(text: dirty) }
+                    Label { Text(verbatim: path).font(.system(.callout, design: .monospaced)).textSelection(.enabled) }
+                        icon: { Image(systemName: "folder.badge.plus") }
                 }
+                if let access = choices.accessText { Text(verbatim: access).foregroundStyle(.secondary) }
+                if let about = choices.aboutText { Text(verbatim: about) }
+                if let dirty = choices.dirtyNote { ApprovalDirtyNote(text: dirty) }
+                if let others = choices.otherAgentsNote { Text(verbatim: others).foregroundStyle(.secondary) }
             }
             .font(.callout)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
         }
     }
 }

@@ -130,6 +130,11 @@ enum Snapshotter {
                 Step(name: "approval-folder-banner") { store.open(agent: "s12", tab: .terminal) },
                 Step(name: "approval-folder-card") { store.open(agent: "s12", tab: .approvals) },
                 Step(name: "approval-folder-info") { store.open(agent: "s12", tab: .info) },
+                // The home folder (a special folder), and a folder that can only be allowed whole.
+                Step(name: "approval-home-banner") { store.open(agent: "s13", tab: .terminal) },
+                Step(name: "approval-home-card") { store.open(agent: "s13", tab: .approvals) },
+                Step(name: "approval-whole-banner") { store.open(agent: "s14", tab: .terminal) },
+                Step(name: "approval-whole-card") { store.open(agent: "s14", tab: .approvals) },
                 Step(name: "new-agent-sheet") { store.route = .inbox; store.showNewAgent = true },
             ]
         } else {

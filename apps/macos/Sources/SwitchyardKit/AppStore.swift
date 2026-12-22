@@ -8,6 +8,14 @@ public protocol AdminAuthenticating: Sendable {
 
 public protocol Notifying: Sendable {
     func post(kind: NoticeKind, title: String, body: String, sessionId: String?)
+    /// `allowsOnce` is false for an approval that can only be allowed for the whole folder: its notification has no "Allow once".
+    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, allowsOnce: Bool)
+}
+
+public extension Notifying {
+    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, allowsOnce: Bool) {
+        post(kind: kind, title: title, body: body, sessionId: sessionId)
+    }
 }
 
 public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
@@ -562,7 +570,9 @@ public final class AppStore {
         case .updateChanged(let status):
             if updatesSupported != false { updatesSupported = true; updateStatus = status; updateEvents += 1 }
         case .notice(let kind, let title, let body, let sessionId):
-            notifier.post(kind: kind, title: title, body: body, sessionId: sessionId)
+            let wholeFolderOnly = kind == .approvalNeeded
+                && sessionId.flatMap { pendingApprovals(for: $0).first }.map { !ApprovalChoices($0).allowsOnce } == true
+            notifier.post(kind: kind, title: title, body: body, sessionId: sessionId, allowsOnce: !wholeFolderOnly)
         }
     }
 
@@ -583,12 +593,17 @@ public final class AppStore {
     public var onAgentRestart: ((String) -> Void)?
 
     /// Answers the first pending approval of an agent from a notification button. An approval with a
-    /// warning is never approved from a notification, which cannot show the warning: the app opens
-    /// on it instead. Returns whether the approval was answered.
+    /// warning is never approved from a notification, which cannot show the warning, and neither is one
+    /// that can only be allowed for the whole folder: the app opens on it instead. Returns whether the approval was answered.
     @discardableResult
     public func answerFromNotification(sessionId: String, decision: ApprovalDecision) async -> Bool {
         guard let approval = pendingApprovals(for: sessionId).first else { return false }
         if approval.warning != nil && decision != .deny {
+            open(agent: sessionId, tab: .approvals)
+            return false
+        }
+        // The tool that asked cannot be allowed one file: only the app, which shows the folder, can allow it.
+        if decision != .deny && !ApprovalChoices(approval).allowsOnce {
             open(agent: sessionId, tab: .approvals)
             return false
         }

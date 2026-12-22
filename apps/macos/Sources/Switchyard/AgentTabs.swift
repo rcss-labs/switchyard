@@ -265,12 +265,13 @@ struct PendingApprovalCard: View {
             HStack {
                 if let title = choices.folderTitle, let choice = choices.folderChoice {
                     Button(title) { decide(choice) }.buttonStyle(SignalButtonStyle()).lineLimit(1)
-                    Button(choices.onceTitle) { decide(choices.onceChoice) }
+                        .accessibilityLabel(choices.folderAccessibilityLabel ?? title)
+                    if choices.allowsOnce { Button(choices.onceTitle) { decide(choices.onceChoice) } }
                 } else {
                     Button(choices.onceTitle) { decide(choices.onceChoice) }.buttonStyle(SignalButtonStyle())
                     if let title = choices.sessionTitle { Button(title) { decide(choices.sessionChoice) } }
                 }
-                Button("Always…") { decide(.always) }.help("Adds an allow rule to the policy profile. Needs Touch ID.")
+                if choices.allowsAlways { Button("Always…") { decide(.always) }.help("Adds an allow rule to the policy profile. Needs Touch ID.") }
                 Spacer()
                 Button("Deny", role: .destructive) { decide(.deny) }
             }
