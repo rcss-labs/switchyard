@@ -902,6 +902,46 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // At the smallest window the buttons of the approval banner are all there, whole, and the banner leaves the terminal
+    // most of the page: it never pushes "Deny..." out of the window or squeezes a button's text.
+    void theApprovalBannerKeepsEveryButtonWholeInsideTheSmallestWindowAndLeavesTheTerminalMostOfIt()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.window->resize(960, 640);
+        auto visibleButton = [&](const QString &text) -> QQuickItem * {
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->isVisible() && item->property("text").toString() == text && item->property("down").isValid()) return item;
+            return nullptr;
+        };
+        auto checkWhole = [&](const QStringList &texts, const char *what) {
+            for (const QString &text : texts) {
+                auto *b = visibleButton(text);
+                QVERIFY2(b, qPrintable(QString("%1: no button \"%2\"").arg(what, text)));
+                const QRectF r(b->mapToScene(QPointF(0, 0)), QSizeF(b->width(), b->height()));
+                QVERIFY2(r.left() >= 0 && r.right() <= s.window->width(), qPrintable(QString("%1: \"%2\" runs outside the window (%3..%4 of %5)").arg(what, text).arg(r.left()).arg(r.right()).arg(s.window->width())));
+                QVERIFY2(b->width() >= b->implicitWidth() - 1, qPrintable(QString("%1: \"%2\" is squeezed to %3 of %4").arg(what, text).arg(b->width()).arg(b->implicitWidth())));
+            }
+            const QRect t = s.window->terminalHost()->geometry();
+            QVERIFY2(t.height() >= s.window->quickWidget()->height() * 0.70, qPrintable(QString("%1: the terminal is %2 of %3 high").arg(what).arg(t.height()).arg(s.window->quickWidget()->height())));
+        };
+        // A plain approval, with the "more parts" note.
+        s.controller.openAgent("s2", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->isVisible() || visibleButton("Deny...") != nullptr; }, 5000));
+        s.settle(600);
+        checkWhole({"Allow once", "Allow for this agent", "Always", "Deny..."}, "plain approval");
+        // One with a folder and a long name: the folder button is long, and the folder is explained under it.
+        Approval a;
+        a.id = "apw"; a.sessionId = "s3"; a.capability = Capability::FilesOutsideWorkspace; a.detail = "/home/sam/IdeaProjects/ci-tools/Jenkinsfile";
+        a.folder = ApprovalFolder{"/home/sam/IdeaProjects/ci-tools", "ci-tools", true, true};
+        a.requestedAt = QDateTime::currentDateTimeUtc();
+        s.daemon.addApproval(a);
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "allowFolderButton"); }, 3000));
+        s.settle(600);
+        checkWhole({"Allow ci-tools for this session", "Only this file", "Deny..."}, "folder approval");
+    }
+
     void onlyThisFileSendsOnceAndAPlainApprovalKeepsItsButtons()
     {
         Harness s;
