@@ -828,6 +828,21 @@ fn ssh_kind_255_waits_for_host_and_claims_again() {
     assert_eq!(rig.core.requests("runs.exited")[1]["cause"], "exited");
 }
 
+#[test]
+fn an_ssh_that_was_killed_is_a_lost_connection() {
+    let rig = Rig::new();
+    let killed = rig.cli("ssh-killed", "kill -KILL $$");
+    rig.core
+        .queue(json!({"run_id": "r1", "generation": 1, "kind": "ssh",
+        "argv": [killed, "-tt", "--", "user@box", "yard run --host s1"]}));
+    let _yard = rig.run("s1");
+    let exited = rig.core.wait_request("runs.exited", 1);
+    assert_eq!(exited["cause"], "connection", "{exited}");
+    wait_until("another claim", 20, || {
+        rig.core.requests("runs.claim").len() >= 2
+    });
+}
+
 /// A `yard run` that lost its ssh and waits for the host must still obey the terminal and the
 /// system: SIGTERM and SIGHUP end it, with no CLI left and nothing claimed afterwards.
 fn waiting_for_the_host(rig: &Rig) -> Yard {

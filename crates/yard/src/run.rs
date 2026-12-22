@@ -36,6 +36,10 @@ const MAX_LINE: u64 = 32 << 20;
 /// Longest wait for the next claim after an ssh connection ended.
 const CLAIM_RETRY_MAX: Duration = Duration::from_secs(10);
 
+/// What `ssh` ends with when its connection is lost, and what `yard run --host` ends with when the
+/// CLI did not end by itself: for the terminal at the other end both mean "claim it again".
+const NOT_BY_ITSELF: i32 = 255;
+
 static HANGUP: AtomicBool = AtomicBool::new(false);
 static TERMINATE: AtomicBool = AtomicBool::new(false);
 
@@ -468,6 +472,8 @@ fn parse_launch(value: Value) -> Result<Launch, CallError> {
 struct Runner {
     socket: PathBuf,
     session: String,
+    /// This is the end on a host, below its sshd.
+    host_side: bool,
     client_id: Option<String>,
     terminal_env: Vec<(String, String)>,
     saved: Option<SavedTerminal>,
@@ -486,6 +492,32 @@ enum Next {
 fn exit_code_of(exit: &RunExit) -> i32 {
     exit.exit_code
         .unwrap_or_else(|| exit.signal.map_or(1, |s| 128 + s))
+}
+
+/// The exit code of `yard run --host`. It is all that the `yard run` at the other end of a healthy
+/// ssh connection learns, so it must tell an end by itself from every other one.
+fn host_exit_code(exit: &RunExit) -> i32 {
+    match (exit.cause, exit_code_of(exit)) {
+        // Core still hears the real code from the Runner.
+        (ExitCause::Exited, NOT_BY_ITSELF) => 1,
+        (ExitCause::Exited, code) => code,
+        _ => NOT_BY_ITSELF,
+    }
+}
+
+/// A claim on a host that may work later: the Runner restarts, its link to Core is down, the offer
+/// ran out. No CLI was started, so the agent did not end.
+fn host_claim_failed(e: CallError) -> Failure {
+    let later = match &e {
+        CallError::Unreachable(_) | CallError::Timeout => true,
+        CallError::Rpc(e) => [error_code::CONFLICT, error_code::INTERNAL].contains(&e.code),
+        _ => false,
+    };
+    let mut failure = Failure::from(e);
+    if later {
+        failure.code = NOT_BY_ITSELF;
+    }
+    failure
 }
 
 fn host_of(argv: &[String]) -> String {
@@ -718,7 +750,9 @@ impl Runner {
             Some((exit_code, signal)) => {
                 // The CLI ended by itself; what it started may still run.
                 clean_leftovers(&launch.stop, tracker.as_mut());
-                let ssh_lost = launch.kind == LaunchKind::Ssh && exit_code == Some(255);
+                // ssh killed by a signal says nothing about the agent either.
+                let ssh_lost = launch.kind == LaunchKind::Ssh
+                    && (exit_code == Some(NOT_BY_ITSELF) || signal.is_some());
                 let by_itself = if ssh_lost {
                     ExitCause::Connection
                 } else {
@@ -749,6 +783,7 @@ impl Runner {
                 ));
                 Next::WaitForHost
             }
+            _ if self.host_side => Next::Done(host_exit_code(&exit)),
             _ => Next::Done(exit_code_of(&exit)),
         })
     }
@@ -779,6 +814,7 @@ pub fn run(
     let mut runner = Runner {
         socket,
         session: session.to_string(),
+        host_side,
         client_id: client_id
             .or_else(|| std::env::var("SWITCHYARD_CLIENT_ID").ok())
             .filter(|s| !s.is_empty()),
@@ -789,6 +825,7 @@ pub fn run(
     let mut take = take_over;
     let mut launch = match runner.claim(take) {
         Err(CallError::Stopped) => return Ok(stopped_while_waiting()),
+        answer if host_side => answer.map_err(host_claim_failed)?,
         answer => answer.map_err(Failure::from)?,
     };
     loop {

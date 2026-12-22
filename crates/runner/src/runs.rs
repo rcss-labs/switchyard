@@ -14,11 +14,13 @@
 //!   never inherits them and never hears about them.
 //! - When the link has been down for 60 s every run is stopped. A link that comes back while that
 //!   stop runs does not undo it.
+//! - A Runner that was restarted knows no run. Those whose `yard run --host` finds it again are
+//!   held until Core is back, which then says for each whether it goes on.
 //! - Nothing here logs, formats or keeps a launch's environment longer than the offer's life.
 
-use crate::agents::Controller;
+use crate::agents::{AgentSockets, Controller};
 use crate::peer::{rpc_error, Peer, WeakPeer};
-use crate::procinfo::{is_agent_process, RunProcess};
+use crate::procinfo::{is_agent_process, is_below, Process, RunProcess};
 use crate::programs::ProgramFinder;
 use crate::LINK_PROTOCOL;
 use serde_json::{json, Value};
@@ -136,9 +138,12 @@ struct Offer {
 struct Run {
     session_id: String,
     generation: u64,
+    /// `None`: found again after a Runner restart, and no Core has been here since.
     owner: Option<String>,
     conn: Option<u64>,
     peer: Option<WeakPeer>,
+    /// Its `yard run --host`.
+    yard: Process,
     process: Option<(RunProcess, u64)>,
     stop_plan: StopPlan,
     stopping: Option<ExitCause>,
@@ -157,6 +162,8 @@ struct State {
     /// The newest generation seen for each session: an older or equal one is not accepted again.
     generations: HashMap<String, u64>,
     loss_timer: Option<AbortHandle>,
+    /// Without a Core, until when runs may go on.
+    may_wait_until: Option<Instant>,
     next_conn: u64,
     next_token: u64,
     first_sweep_done: bool,
@@ -165,6 +172,7 @@ struct State {
 pub struct Hub {
     timings: RunTimings,
     controller: Controller,
+    sockets: Arc<AgentSockets>,
     sweeper: Arc<dyn Sweeper>,
     programs: Option<Arc<ProgramFinder>>,
     check_marker: bool,
@@ -195,7 +203,7 @@ fn valid_core_id(id: &str) -> bool {
 
 impl Hub {
     pub fn new(
-        controller: Controller,
+        sockets: Arc<AgentSockets>,
         sweeper: Arc<dyn Sweeper>,
         programs: Option<Arc<ProgramFinder>>,
         timings: RunTimings,
@@ -203,7 +211,8 @@ impl Hub {
     ) -> Arc<Hub> {
         Arc::new(Hub {
             timings,
-            controller,
+            controller: sockets.controller(),
+            sockets,
             sweeper,
             programs,
             check_marker,
@@ -212,17 +221,24 @@ impl Hub {
         })
     }
 
-    /// Starts the sweep for leftovers of a Runner that was restarted: when Core has not come
-    /// back within the link-loss time, nothing is going to adopt them.
+    /// After a restart: when Core has not come back within the link-loss time, the runs that were
+    /// found again are stopped, and what nobody adopted is swept.
     pub fn start(self: &Arc<Self>) {
         let hub = self.clone();
         let wait = self.timings.link_loss_stop;
+        self.state.lock().unwrap().may_wait_until = Some(Instant::now() + wait);
         tokio::spawn(async move {
             tokio::time::sleep(wait).await;
+            let mut to_finish = Vec::new();
             let due = {
                 let mut st = hub.state.lock().unwrap();
-                !std::mem::replace(&mut st.first_sweep_done, true)
+                let due = !std::mem::replace(&mut st.first_sweep_done, true);
+                if due && st.controller.is_none() {
+                    hub.stop_all_locked(&mut st, ExitCause::Connection, &mut to_finish);
+                }
+                due
             };
+            hub.finish_detached(to_finish);
             if due {
                 hub.sweep_all().await;
             }
@@ -287,7 +303,6 @@ impl Hub {
         let owner = core_id.clone();
 
         let mut to_finish = Vec::new();
-        let same_owner;
         {
             let mut st = self.state.lock().unwrap();
             let current_alive = self
@@ -303,12 +318,15 @@ impl Hub {
                     return Err(conflict("another Core is connected to this host"));
                 }
             }
-            same_owner = st.owner.is_some() && st.owner == owner;
-            if !same_owner {
+            // Whose they are is not known after a restart: this Core is asked about them.
+            for run in st.runs.values_mut().filter(|r| r.owner.is_none()) {
+                run.owner = owner.clone();
+            }
+            if st.owner.is_none() || st.owner != owner {
                 // A different Core, so nothing here is its own.
                 st.offers.clear();
                 st.reports.clear();
-                self.stop_all_locked(&mut st, ExitCause::Connection, &mut to_finish);
+                self.stop_others_locked(&mut st, &owner, &mut to_finish);
             }
             st.owner = owner;
             if let Some(timer) = st.loss_timer.take() {
@@ -324,16 +342,14 @@ impl Hub {
         self.finish_detached(to_finish);
         let hub = self.clone();
         tokio::spawn(async move {
-            hub.after_link_up(same_owner).await;
+            hub.after_link_up().await;
         });
         Ok(LINK_PROTOCOL)
     }
 
-    async fn after_link_up(self: &Arc<Self>, same_owner: bool) {
+    async fn after_link_up(self: &Arc<Self>) {
         self.flush_reports().await;
-        if same_owner {
-            self.announce_live_runs().await;
-        }
+        self.announce_live_runs().await;
         let first = {
             let mut st = self.state.lock().unwrap();
             !std::mem::replace(&mut st.first_sweep_done, true)
@@ -411,6 +427,7 @@ impl Hub {
         }
         let hub = self.clone();
         let wait = self.timings.link_loss_stop;
+        st.may_wait_until = Some(Instant::now() + wait);
         st.loss_timer = Some(
             tokio::spawn(async move {
                 tokio::time::sleep(wait).await;
@@ -436,8 +453,28 @@ impl Hub {
         cause: ExitCause,
         detached: &mut Vec<(String, ExitCause)>,
     ) {
+        self.stop_where(st, |_| true, cause, detached);
+    }
+
+    /// Stops the runs of every Core but this one.
+    fn stop_others_locked(
+        &self,
+        st: &mut State,
+        owner: &Option<String>,
+        detached: &mut Vec<(String, ExitCause)>,
+    ) {
+        self.stop_where(st, |r| &r.owner != owner, ExitCause::Connection, detached);
+    }
+
+    fn stop_where(
+        &self,
+        st: &mut State,
+        which: impl Fn(&Run) -> bool,
+        cause: ExitCause,
+        detached: &mut Vec<(String, ExitCause)>,
+    ) {
         for (id, run) in st.runs.iter_mut() {
-            if run.stopping.is_some() {
+            if run.stopping.is_some() || !which(run) {
                 continue;
             }
             run.stopping = Some(cause);
@@ -616,7 +653,7 @@ impl Hub {
         let claim: ClaimRun =
             serde_json::from_value(params).map_err(|_| bad_params("bad claim"))?;
         let session_id = claim.session_id;
-        self.refuse_agents(peer_pid).await?;
+        let yard = self.refuse_agents(peer_pid).await?;
 
         // Take the offer for this claimer and tell the old run of the session to stop.
         let (token, waits, detached) = {
@@ -714,6 +751,7 @@ impl Hub {
                 owner,
                 conn: Some(conn),
                 peer: Some(peer),
+                yard,
                 process: None,
                 stop_plan: launch.stop,
                 stopping: None,
@@ -731,32 +769,37 @@ impl Hub {
         }
     }
 
-    /// Refuses a peer that is, or runs under, an agent.
-    async fn refuse_agents(&self, peer_pid: Option<u32>) -> Result<(), RpcError> {
+    /// Refuses a peer that is, or runs under, an agent. Returns the process that is not.
+    async fn refuse_agents(&self, peer_pid: Option<u32>) -> Result<Process, RpcError> {
         let Some(pid) = peer_pid else {
             return Err(rpc_error(
                 error_code::POLICY_DENIED,
                 "the caller could not be identified",
             ));
         };
-        let runs: Vec<RunProcess> = {
+        let (runs, yards): (Vec<Option<RunProcess>>, Vec<Process>) = {
             let st = self.state.lock().unwrap();
             st.runs
                 .values()
-                .filter_map(|r| r.process.map(|(p, _)| p))
-                .collect()
+                .map(|r| (r.process.map(|(p, _)| p), r.yard.clone()))
+                .unzip()
         };
+        let runs: Vec<RunProcess> = runs.into_iter().flatten().collect();
         let marker = self.check_marker;
-        let agent = tokio::task::spawn_blocking(move || is_agent_process(pid, &runs, marker))
-            .await
-            .unwrap_or(true);
-        if agent {
-            return Err(rpc_error(
+        tokio::task::spawn_blocking(move || {
+            // A `yard run --host` itself may call; everything it started may not, also before it
+            // has said which process its CLI is.
+            let agent = is_agent_process(pid, &runs, marker) || is_below(pid, &yards);
+            Process::of(pid).filter(|_| !agent)
+        })
+        .await
+        .unwrap_or(None)
+        .ok_or_else(|| {
+            rpc_error(
                 error_code::POLICY_DENIED,
                 "an agent cannot start or adopt a run",
-            ));
-        }
-        Ok(())
+            )
+        })
     }
 
     // ----- reports from `yard run --host` ---------------------------------------------------
@@ -821,36 +864,35 @@ impl Hub {
     ) -> Result<Value, RpcError> {
         let adopt: AdoptRun =
             serde_json::from_value(params).map_err(|_| bad_params("bad adopt"))?;
-        self.refuse_agents(peer_pid).await?;
-        let known = {
+        let yard = self.refuse_agents(peer_pid).await?;
+        let mut st = loop {
+            let (known, asked) = {
+                let st = self.state.lock().unwrap();
+                let known = Self::adoptable(&st, &adopt, conn)?;
+                (known, st.controller.as_ref().map(|c| c.conn))
+            };
+            let answer = self
+                .relay(switchyard_proto::method::RUNS_ADOPT, json!(adopt))
+                .await;
+            let answered = match answer {
+                Ok(_) => true,
+                Err(e) if e.code == error_code::INTERNAL => false,
+                Err(e) => return Err(e),
+            };
             let st = self.state.lock().unwrap();
-            if st.runs.values().any(|r| {
-                r.session_id == adopt.session_id && r.conn.is_some() && r.conn != Some(conn)
-            }) {
-                return Err(conflict("this session has a run on another connection"));
-            }
-            match st.runs.get(&adopt.run_id) {
-                Some(r) if r.session_id == adopt.session_id && r.generation == adopt.generation => {
-                    true
-                }
-                Some(_) => return Err(conflict("run does not match")),
-                None => {
-                    if st.controller.is_none() {
-                        return Err(conflict("Core is not connected to this host"));
-                    }
-                    false
+            Self::adoptable(&st, &adopt, conn)?;
+            if !answered {
+                match &st.controller {
+                    // Core came back meanwhile and has not heard of this run.
+                    Some(c) if Some(c.conn) != asked => continue,
+                    Some(_) => {}
+                    // It is announced when Core is back, and stopped when Core stays away.
+                    None if known || st.may_wait_until.is_some_and(|t| Instant::now() < t) => {}
+                    None => return Err(conflict("Core is not connected to this host")),
                 }
             }
+            break st;
         };
-        let relayed = self
-            .relay(switchyard_proto::method::RUNS_ADOPT, json!(adopt))
-            .await;
-        match relayed {
-            Ok(_) => {}
-            Err(e) if known && e.code == error_code::INTERNAL => {}
-            Err(e) => return Err(e),
-        }
-        let mut st = self.state.lock().unwrap();
         let owner = st.owner.clone();
         let process = Some((
             RunProcess {
@@ -859,12 +901,14 @@ impl Hub {
             },
             adopt.process_start_time,
         ));
+        let found = !st.runs.contains_key(&adopt.run_id);
         let run = st.runs.entry(adopt.run_id.clone()).or_insert_with(|| Run {
             session_id: adopt.session_id.clone(),
             generation: adopt.generation,
             owner,
             conn: None,
             peer: None,
+            yard: yard.clone(),
             process: None,
             stop_plan: StopPlan::default(),
             stopping: None,
@@ -876,8 +920,34 @@ impl Hub {
         }
         run.conn = Some(conn);
         run.peer = Some(peer);
+        run.yard = yard;
         run.process = process;
+        drop(st);
+        if found {
+            // The agent's own socket went with the Runner that opened it.
+            if let Err(e) = self.sockets.open_if_closed(&adopt.session_id) {
+                tracing::warn!("the socket of a running agent was not opened again: {e}");
+            }
+        }
         Ok(json!({}))
+    }
+
+    /// May `conn` adopt this run? True when the run is known here.
+    fn adoptable(st: &State, adopt: &AdoptRun, conn: u64) -> Result<bool, RpcError> {
+        if st
+            .runs
+            .values()
+            .any(|r| r.session_id == adopt.session_id && r.conn.is_some() && r.conn != Some(conn))
+        {
+            return Err(conflict("this session has a run on another connection"));
+        }
+        match st.runs.get(&adopt.run_id) {
+            Some(r) if r.session_id == adopt.session_id && r.generation == adopt.generation => {
+                Ok(true)
+            }
+            Some(_) => Err(conflict("run does not match")),
+            None => Ok(false),
+        }
     }
 
     /// Removes the run, ends what it left behind and only then reports it. A claim for the same

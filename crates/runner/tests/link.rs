@@ -727,12 +727,20 @@ async fn offer_with(
 fn fast() -> impl FnOnce(&mut RunnerConfig) {
     |c| {
         c.timings = RunTimings {
-            offer_ttl: Duration::from_millis(500),
+            offer_ttl: Duration::from_secs(30),
             link_loss_stop: Duration::from_millis(600),
             stale_controller: Duration::from_millis(400),
             adoption_window: Duration::from_millis(150),
             stop_margin: Duration::from_millis(400),
         }
+    }
+}
+
+/// For the tests of an offer that nobody claims in time.
+fn short_offers() -> impl FnOnce(&mut RunnerConfig) {
+    |c| {
+        fast()(c);
+        c.timings.offer_ttl = Duration::from_millis(500);
     }
 }
 
@@ -743,7 +751,12 @@ async fn linked(f: &Fixture, core_id: &str) -> LinkHandle {
             path: f.dir.path().join("control.sock"),
         }),
         f.core.clone(),
-        timings(),
+        LinkTimings {
+            // The link and the test share a thread: starting a program on a busy machine must not
+            // look like a lost link, which takes the offers away.
+            ping_timeout: Duration::from_secs(30),
+            ..timings()
+        },
         Arc::new(|_| {}),
     );
     connected(&mut link).await;
@@ -805,7 +818,7 @@ fn start_with_sweeper() -> (Fixture, Arc<Mutex<Vec<String>>>) {
 
 #[tokio::test]
 async fn host_side_claims_once_within_30s() {
-    let f = start_runner_with(fast());
+    let f = start_runner_with(short_offers());
     let link = linked(&f, CORE_A).await;
     let mut run = FakeRun::connect(f.dir.path()).await;
 
@@ -837,7 +850,7 @@ async fn host_side_claims_once_within_30s() {
 
 #[tokio::test]
 async fn a_launch_offered_twice_is_not_started_twice() {
-    let f = start_runner_with(fast());
+    let f = start_runner_with(short_offers());
     let link = linked(&f, CORE_A).await;
     let mut run = FakeRun::connect(f.dir.path()).await;
 
@@ -1569,8 +1582,6 @@ async fn wait_for_showing(what: &str, shown: &str, mut cond: impl FnMut() -> boo
 async fn the_real_yard_run_host_runs_the_cli_and_reports_through_the_runner() {
     let f = start_runner_with(|c| {
         fast()(c);
-        // Starting the real program takes a moment.
-        c.timings.offer_ttl = Duration::from_secs(20);
     });
     let kit = HostKit::new();
     let link = linked(&f, CORE_A).await;
@@ -1612,8 +1623,6 @@ async fn the_real_yard_run_host_runs_the_cli_and_reports_through_the_runner() {
 async fn the_real_yard_run_host_is_stopped_when_the_link_is_gone_for_good() {
     let f = start_runner_with(|c| {
         fast()(c);
-        // Starting the real program takes a moment.
-        c.timings.offer_ttl = Duration::from_secs(20);
     });
     let kit = HostKit::new();
     let link = linked(&f, CORE_A).await;
@@ -1653,7 +1662,6 @@ async fn the_real_yard_run_host_is_stopped_when_the_link_is_gone_for_good() {
 async fn a_real_grandchild_of_a_run_cli_cannot_claim_a_launch() {
     let f = start_runner_with(|c| {
         fast()(c);
-        c.timings.offer_ttl = Duration::from_secs(30);
     });
     let kit = HostKit::new();
     let link = linked(&f, CORE_A).await;
@@ -1692,4 +1700,337 @@ async fn a_real_grandchild_of_a_run_cli_cannot_claim_a_launch() {
     })
     .await;
     assert_eq!(legit.claim("s2").await.unwrap()["run_id"], "r2");
+}
+
+/// The CLI works before its start is reported: what it starts in between is an agent too.
+#[tokio::test]
+async fn what_a_run_starts_before_its_start_report_cannot_claim_a_launch() {
+    let f = start_runner_with(|c| c.timings = patient());
+    let kit = HostKit::new();
+    let link = linked(&f, CORE_A).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    offer(&link, "s2", "r2", 1).await.unwrap();
+    // This process is the `yard run` of s1 and has not said which process its CLI is.
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    run.claim("s1").await.unwrap();
+    let mut below = kit.host_terminal(f.dir.path(), "s2");
+    assert_ne!(exit_code(&mut below).await, Some(0));
+    let said = below.text();
+    assert!(said.contains("agent cannot start or adopt"), "{said}");
+    // The `yard run` itself is no agent.
+    let mut own = FakeRun::connect(f.dir.path()).await;
+    assert_eq!(own.claim("s2").await.unwrap()["run_id"], "r2");
+}
+
+/// Also after a Runner restart, for a run that is held until Core confirms it.
+#[tokio::test]
+async fn what_a_run_that_is_only_held_starts_cannot_claim() {
+    use std::os::unix::process::CommandExt;
+    let mut runner = Restartable::start(patient());
+    runner.crash().await;
+    runner.start_again();
+    let kit = HostKit::new();
+    let mut run = FakeRun::connect(runner.f.dir.path()).await;
+    // A CLI that is not above the caller, so that only the `yard run` can tell.
+    let mut cli = std::process::Command::new("/bin/sleep")
+        .arg("60")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    run.call(
+        "runs.adopt",
+        json!({"session_id": "s1", "run_id": "r1", "generation": 1, "pid": cli.id(),
+               "pgid": cli.id(), "process_start_time": 1_000_000}),
+    )
+    .await
+    .unwrap();
+    let mut below = kit.host_terminal(runner.f.dir.path(), "s2");
+    assert_ne!(exit_code(&mut below).await, Some(0));
+    let said = below.text();
+    cli.kill().unwrap();
+    cli.wait().unwrap();
+    assert!(said.contains("agent cannot start or adopt"), "{said}");
+}
+
+/// A Runner that can be ended like its process, with every connection it holds.
+struct Restartable {
+    f: Fixture,
+    runtime: Option<tokio::runtime::Runtime>,
+    timings: RunTimings,
+}
+
+impl Restartable {
+    fn start(timings: RunTimings) -> Self {
+        let dir = tempfile::Builder::new()
+            .prefix("sr")
+            .tempdir_in("/tmp")
+            .unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut runner = Restartable {
+            f: Fixture {
+                dir,
+                stop: watch::channel(false).0,
+                core: Arc::new(FakeCore {
+                    seen: Mutex::new(vec![]),
+                    adopt_answer: Mutex::new(None),
+                    log: Arc::new(Mutex::new(vec![])),
+                }),
+            },
+            runtime: None,
+            timings,
+        };
+        runner.start_again();
+        runner
+    }
+
+    fn start_again(&mut self) {
+        let mut config = RunnerConfig::in_dir(self.f.dir.path());
+        config.check_marker = false;
+        config.timings = self.timings.clone();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (stop, stopped) = watch::channel(false);
+        {
+            let _inside = runtime.enter();
+            let runner = Runner::bind(config, Arc::new(EchoExecutor)).unwrap();
+            runtime.spawn(runner.run(stopped));
+        }
+        self.f.stop = stop;
+        self.runtime = Some(runtime);
+    }
+
+    async fn crash(&mut self) {
+        self.runtime.take().unwrap().shutdown_background();
+        let run = self.f.dir.path().join("run.sock");
+        let control = self.f.dir.path().join("control.sock");
+        wait_for("the Runner to be gone", || {
+            !run.exists() && !control.exists()
+        })
+        .await;
+    }
+}
+
+impl Drop for Restartable {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+fn patient() -> RunTimings {
+    RunTimings {
+        offer_ttl: Duration::from_secs(20),
+        ..RunTimings::default()
+    }
+}
+
+/// Offers `cli` as the agent of s1 and starts the real `yard run --host` for it.
+async fn agent_on_host(f: &Fixture, kit: &HostKit, link: &LinkHandle, cli: String) -> HostTerminal {
+    let mut launch = launch_json("r1", 1, "x");
+    launch["argv"] = json!([cli]);
+    offer_with(link, "s1", launch, 1).await.unwrap();
+    let term = kit.host_terminal(f.dir.path(), "s1");
+    wait_for("the start report", || !seen(f, "runs.started").is_empty()).await;
+    term
+}
+
+fn cli_pid(f: &Fixture) -> i32 {
+    seen(f, "runs.started")[0]["pid"].as_i64().unwrap() as i32
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// What ssh passes on to the `yard run` at the other end.
+async fn exit_code(term: &mut HostTerminal) -> Option<i32> {
+    for _ in 0..400 {
+        if let Some(status) = term.child.try_wait().unwrap() {
+            return status.code();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("yard run --host did not end: {}", term.text());
+}
+
+#[tokio::test]
+async fn an_agent_the_runner_stopped_ends_like_a_lost_connection() {
+    // How the CLI takes the stop does not matter, also when it ends cleanly.
+    for body in [
+        "exec sleep 60",
+        "trap 'exit 0' TERM\nwhile :; do sleep 0.05; done",
+    ] {
+        let f = start_runner_with(|c| {
+            fast()(c);
+        });
+        let kit = HostKit::new();
+        let link = linked(&f, CORE_A).await;
+        let mut term = agent_on_host(&f, &kit, &link, kit.cli("fake-codex", body)).await;
+        drop(link);
+        assert_eq!(exit_code(&mut term).await, Some(255), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_ended_by_itself_never_looks_like_a_lost_connection() {
+    for (own, passed_on) in [(0, 0), (143, 143), (255, 1)] {
+        let f = start_runner_with(|c| c.timings = patient());
+        let kit = HostKit::new();
+        let link = linked(&f, CORE_A).await;
+        let cli = kit.cli("fake-codex", &format!("sleep 0.3\nexit {own}"));
+        let mut term = agent_on_host(&f, &kit, &link, cli).await;
+        assert_eq!(exit_code(&mut term).await, Some(passed_on), "{own}");
+        wait_for("the exit report", || !seen(&f, "runs.exited").is_empty()).await;
+        let exited = &seen(&f, "runs.exited")[0];
+        assert_eq!(exited["cause"], "exited");
+        assert_eq!(exited["exit_code"], own, "Core hears the real one");
+    }
+}
+
+#[tokio::test]
+async fn a_launch_that_cannot_be_claimed_now_is_not_the_end_of_the_agent() {
+    let f = start_runner_with(|c| c.timings = patient());
+    let kit = HostKit::new();
+    // The link is down, then it is up and the offer has run out.
+    let mut term = kit.host_terminal(f.dir.path(), "s1");
+    assert_eq!(exit_code(&mut term).await, Some(255), "{}", term.text());
+    let _link = linked(&f, CORE_A).await;
+    let mut term = kit.host_terminal(f.dir.path(), "s1");
+    assert_eq!(exit_code(&mut term).await, Some(255), "{}", term.text());
+}
+
+#[tokio::test]
+async fn a_runner_restart_does_not_stop_the_agent() {
+    let mut runner = Restartable::start(patient());
+    let kit = HostKit::new();
+    let link = linked(&runner.f, CORE_A).await;
+    let mut term = agent_on_host(
+        &runner.f,
+        &kit,
+        &link,
+        kit.cli("fake-codex", "exec sleep 60"),
+    )
+    .await;
+    drop(link);
+    runner.crash().await;
+    runner.start_again();
+    // `yard run --host` finds the new Runner long before Core does.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(term.child.try_wait().unwrap().is_none(), "{}", term.text());
+
+    let link = linked(&runner.f, CORE_A).await;
+    wait_for("Core to be asked about the run", || {
+        !seen(&runner.f, "runs.adopt").is_empty()
+    })
+    .await;
+    let adopt = &seen(&runner.f, "runs.adopt")[0];
+    assert_eq!(adopt["run_id"], "r1");
+    assert_eq!(adopt["pid"], seen(&runner.f, "runs.started")[0]["pid"]);
+    // Its socket is back at the same path, or every hook would be refused from now on.
+    assert!(runner.f.dir.path().join("agents/s1.sock").exists());
+    assert!(term.child.try_wait().unwrap().is_none(), "{}", term.text());
+    // The Runner holds the run again: a newer launch stops it first.
+    offer(&link, "s1", "r2", 2).await.unwrap();
+    let mut next = FakeRun::connect(runner.f.dir.path()).await;
+    assert_eq!(next.claim("s1").await.unwrap()["run_id"], "r2");
+    assert_eq!(exit_code(&mut term).await, Some(255));
+}
+
+#[tokio::test]
+async fn after_a_runner_restart_an_agent_core_does_not_want_is_stopped() {
+    let mut runner = Restartable::start(patient());
+    let kit = HostKit::new();
+    let link = linked(&runner.f, CORE_A).await;
+    let cli = kit.cli("fake-codex", "exec sleep 60");
+    let mut term = agent_on_host(&runner.f, &kit, &link, cli).await;
+    drop(link);
+    runner.crash().await;
+    runner.start_again();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    *runner.f.core.adopt_answer.lock().unwrap() =
+        Some(rpc_error(error_code::CONFLICT, "unknown run"));
+    let _link = linked(&runner.f, CORE_A).await;
+    assert_eq!(exit_code(&mut term).await, Some(255));
+}
+
+#[tokio::test]
+async fn after_a_runner_restart_an_agent_is_stopped_when_core_stays_away() {
+    let mut runner = Restartable::start(RunTimings {
+        link_loss_stop: Duration::from_secs(4),
+        ..patient()
+    });
+    let kit = HostKit::new();
+    let link = linked(&runner.f, CORE_A).await;
+    let cli = kit.cli("fake-codex", "exec sleep 60");
+    let mut term = agent_on_host(&runner.f, &kit, &link, cli).await;
+    drop(link);
+    runner.crash().await;
+    runner.start_again();
+    let since = std::time::Instant::now();
+    assert_eq!(exit_code(&mut term).await, Some(255));
+    assert!(since.elapsed() > Duration::from_secs(3), "not at once");
+    assert!(!alive(cli_pid(&runner.f)), "the CLI itself is gone");
+}
+
+#[tokio::test]
+async fn after_an_update_an_agent_is_stopped_when_core_is_too_old_for_the_runner() {
+    let mut runner = Restartable::start(RunTimings {
+        link_loss_stop: Duration::from_secs(4),
+        ..patient()
+    });
+    let kit = HostKit::new();
+    let link = linked(&runner.f, CORE_A).await;
+    let cli = kit.cli("fake-codex", "exec sleep 60");
+    let mut term = agent_on_host(&runner.f, &kit, &link, cli).await;
+    drop(link);
+    runner.crash().await;
+    runner.start_again();
+    // That Core tries again and again and is refused each time: nobody can tell the agent's hooks
+    // anything, so it must not go on for good.
+    let mut ended = None;
+    for _ in 0..60 {
+        let core = try_raw_core(runner.f.dir.path(), CORE_A, 1).await;
+        assert!(core.is_err());
+        ended = term.child.try_wait().unwrap();
+        if ended.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(ended.and_then(|s| s.code()), Some(255), "{}", term.text());
+    assert!(!alive(cli_pid(&runner.f)));
+}
+
+/// Only on Linux: there the Runner knows what a dead `yard run --host` left behind by its mark.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_agent_of_a_killed_yard_run_is_gone_before_its_successor_is_handed_out() {
+    let f = start_runner_with(|c| {
+        c.timings = patient();
+        let agents = c.control_socket.parent().unwrap().join("agents");
+        c.sweeper = Arc::new(switchyard_runner::runs::MarkerSweeper::new(agents));
+    });
+    let kit = HostKit::new();
+    let link = linked(&f, CORE_A).await;
+    let mut launch = launch_json("r1", 1, "x");
+    launch["argv"] = json!([kit.cli("fake-codex", "exec sleep 60")]);
+    launch["env"]["SWITCHYARD_SESSION_ID"] = json!("s1");
+    launch["env"]["SWITCHYARD_SOCKET"] = json!(f.dir.path().join("agents/s1.sock"));
+    offer_with(&link, "s1", launch, 1).await.unwrap();
+    let mut term = kit.host_terminal(f.dir.path(), "s1");
+    wait_for("the start report", || !seen(&f, "runs.started").is_empty()).await;
+    let old = cli_pid(&f);
+    assert!(alive(old));
+    term.child.kill().unwrap();
+    term.child.wait().unwrap();
+    assert!(alive(old), "nothing ended it with its parent");
+    offer(&link, "s1", "r2", 2).await.unwrap();
+    let mut next = FakeRun::connect(f.dir.path()).await;
+    assert_eq!(next.claim("s1").await.unwrap()["run_id"], "r2");
+    assert!(!alive(old));
 }
