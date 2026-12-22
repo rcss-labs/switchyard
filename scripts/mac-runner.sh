@@ -80,6 +80,7 @@ wait_for_vm() {
 
 build_image() {
     local new="$IMAGE-new" pid
+    mkdir -p "$HOME_DIR"
     if vm_exists "$new"; then tart delete "$new"; fi
     tart clone "$BASE" "$new"
     tart set "$new" --cpu "$cpus" --memory "$memory_mb"
@@ -88,7 +89,9 @@ build_image() {
     # shellcheck disable=SC2064 # the values of now
     trap "kill $pid 2>/dev/null || true" EXIT
     wait_for_vm "$new"
-    tart exec -i "$new" /bin/bash -s -- "$REPO" "$RUST" <<'GUEST'
+    # Not through standard input: a program in the script that reads it would swallow the rest.
+    local setup
+    setup="$(cat <<'GUEST'
 set -euo pipefail
 eval "$(/opt/homebrew/bin/brew shellenv)"
 repo=$1 rust=$2
@@ -124,8 +127,19 @@ LANG=en_US.UTF-8
 ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/switchyard-job-guard.sh
 ENV
 echo "$HOME/.cargo/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin" >~/actions-runner/.path
+
+# The image is good only when all of this works.
+"$HOME/.cargo/bin/cargo" clippy --version
+~/actions-runner/bin/Runner.Listener --version
+test -x /usr/local/bin/switchyard-job-guard.sh
+grep -q job-guard ~/actions-runner/.env
+swift --version
 sync
+echo "setup finished"
 GUEST
+)"
+    tart exec "$new" /bin/bash -c "$setup" setup "$REPO" "$RUST" | tee "$HOME_DIR/image.log"
+    grep -qx 'setup finished' "$HOME_DIR/image.log" || die 1 "setting up the image did not finish"
     tart stop "$new"
     wait "$pid" || true
     trap - EXIT
