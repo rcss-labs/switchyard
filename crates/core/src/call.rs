@@ -236,6 +236,7 @@ calls! {
         UpdatesStatus = "updates.status",
         UpdatesCheck = "updates.check",
         AgentsPrograms = "agents.programs",
+        ExtensionsWarnings = "extensions.warnings",
     }
     typed {
         SessionsGet(IdParams) = "sessions.get",
@@ -440,6 +441,7 @@ mod tests {
             ("updates.status", Value::Null),
             ("updates.check", Value::Null),
             ("agents.programs", Value::Null),
+            ("extensions.warnings", Value::Null),
             ("updates.install", json!({"version": "0.2.0"})),
         ];
         for (method, params) in reads {

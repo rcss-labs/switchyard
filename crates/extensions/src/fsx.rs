@@ -320,3 +320,42 @@ pub fn skills_switched_off(settings_dirs: &[PathBuf]) -> BTreeSet<String> {
     }
     off
 }
+
+/// Folders that hold a plugin's skills: `skills/` and what the manifests' `skills` key names
+/// (a path or a list of paths, relative to the plugin). Paths that leave the plugin are skipped.
+pub fn plugin_skill_roots(dir: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![dir.join("skills")];
+    for manifest in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"] {
+        let Some(m) = json_file(dir, manifest) else {
+            continue;
+        };
+        let named: Vec<&str> = match m.get("skills") {
+            Some(serde_json::Value::String(s)) => vec![s.as_str()],
+            Some(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect(),
+            _ => vec![],
+        };
+        for rel in named {
+            let rel = rel.trim_start_matches("./").trim_end_matches('/');
+            let plain = Path::new(rel)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+            if rel.is_empty() || !plain || contained(dir, rel).is_none() {
+                continue;
+            }
+            let root = dir.join(rel);
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    roots
+}
+
+/// Version from a plugin manifest.
+pub fn plugin_version(dir: &Path) -> Option<String> {
+    [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"]
+        .iter()
+        .filter_map(|m| json_file(dir, m))
+        .find_map(|m| m.get("version").and_then(|v| v.as_str()).map(cap_chars))
+        .filter(|v| !v.is_empty() && v != "unknown")
+}

@@ -5,6 +5,7 @@
 //! deletes only that skill's own folder. Everything is synchronous; the daemon calls it
 //! from a blocking task.
 
+mod codexcfg;
 mod fsx;
 mod runner;
 mod util;
@@ -12,17 +13,23 @@ mod util;
 pub use runner::{CommandOutput, CommandRunner, CommandSpec, RunError, SystemRunner};
 pub use util::{redact, validate_marketplace_source, validate_name};
 
+use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use switchyard_proto::model::{
     AgentKind, AvailablePlugin, Extension, ExtensionDetail, ExtensionKind, ExtensionScope,
     Marketplace,
 };
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long `codex plugin list` may take before the plugins are read from Codex's settings.
+/// Measured: with some marketplaces it contacts the network and does not answer for minutes.
+const CODEX_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+/// After a timeout, Codex is not asked again for this long.
+const CODEX_HANG_MEMORY: Duration = Duration::from_secs(10 * 60);
 const CHANGE_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_MESSAGE_CHARS: usize = 600;
 
@@ -60,6 +67,15 @@ pub struct Listing {
     pub extensions: Vec<Extension>,
     /// Things that could not be read, such as a CLI that is not installed.
     pub warnings: Vec<String>,
+    /// The agents whose plugins could not be had at all, with the reason.
+    pub failed: Vec<(AgentKind, String)>,
+}
+
+/// What is shared by every copy of `Extensions`.
+#[derive(Default)]
+struct Shared {
+    codex_hung_until: Option<Instant>,
+    warnings: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -69,12 +85,22 @@ pub struct Extensions {
     home: PathBuf,
     claude: String,
     codex: String,
+    shared: Arc<Mutex<Shared>>,
+    codex_list_timeout: Duration,
+    codex_hang_memory: Duration,
 }
 
 fn agent_tag(agent: AgentKind) -> &'static str {
     match agent {
         AgentKind::Claude => "claude",
         AgentKind::Codex => "codex",
+    }
+}
+
+fn agent_name(agent: AgentKind) -> &'static str {
+    match agent {
+        AgentKind::Claude => "Claude Code",
+        AgentKind::Codex => "Codex",
     }
 }
 
@@ -185,7 +211,27 @@ impl Extensions {
             path: None,
             claude: "claude".into(),
             codex: "codex".into(),
+            shared: Arc::default(),
+            codex_list_timeout: CODEX_LIST_TIMEOUT,
+            codex_hang_memory: CODEX_HANG_MEMORY,
         }
+    }
+
+    /// How long Codex may take to list its plugins, and for how long a failure to answer is
+    /// remembered (tests, or other limits).
+    pub fn with_codex_fallback(mut self, list_timeout: Duration, memory: Duration) -> Self {
+        self.codex_list_timeout = list_timeout;
+        self.codex_hang_memory = memory;
+        self
+    }
+
+    fn shared(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What was not complete in the most recent `list`, in plain words. Empty when all is well.
+    pub fn last_warnings(&self) -> Vec<String> {
+        self.shared().warnings.clone()
     }
 
     /// Use other executables (tests, or `SWITCHYARD_CLAUDE` and `SWITCHYARD_CODEX`).
@@ -221,6 +267,8 @@ impl Extensions {
         if agent == AgentKind::Codex && timeout == CHANGE_TIMEOUT {
             // Codex refuses to run changes when CODEX_HOME does not exist yet.
             let _ = fs::create_dir_all(self.home.join(".codex"));
+            // The owner is changing things: ask Codex again next time.
+            self.shared().codex_hung_until = None;
         }
         let home = self.home.to_string_lossy().into_owned();
         let spec = CommandSpec {
@@ -259,7 +307,17 @@ impl Extensions {
         args: &[&str],
         cwd: Option<PathBuf>,
     ) -> Result<serde_json::Value> {
-        let stdout = self.cli(agent, args, cwd, LIST_TIMEOUT)?;
+        self.cli_json_within(agent, args, cwd, LIST_TIMEOUT)
+    }
+
+    fn cli_json_within(
+        &self,
+        agent: AgentKind,
+        args: &[&str],
+        cwd: Option<PathBuf>,
+        timeout: Duration,
+    ) -> Result<serde_json::Value> {
+        let stdout = self.cli(agent, args, cwd, timeout)?;
         serde_json::from_str(&stdout).map_err(|_| ExtensionsError::Cli {
             program: self.program(agent).into(),
             message: "unexpected output (not JSON)".into(),
@@ -270,53 +328,83 @@ impl Extensions {
 
     pub fn list(&self, filter: &ListFilter) -> Result<Vec<Extension>> {
         let listing = self.list_with_warnings(filter);
+        self.shared().warnings = listing.warnings.clone();
         if let Some(agent) = filter.agent {
-            if let Some(w) = listing
-                .warnings
-                .iter()
-                .find(|w| w.starts_with(agent_tag(agent)))
-            {
+            if let Some((_, why)) = listing.failed.iter().find(|(a, _)| *a == agent) {
                 if listing.extensions.is_empty() {
-                    return Err(ExtensionsError::Io(w.clone()));
+                    return Err(ExtensionsError::Io(format!("{}: {why}", agent_tag(agent))));
                 }
             }
         }
         Ok(listing.extensions)
     }
 
+    /// Both agents are asked at the same time, so a slow one does not delay the other.
     pub fn list_with_warnings(&self, filter: &ListFilter) -> Listing {
         let agents: Vec<AgentKind> = match filter.agent {
             Some(a) => vec![a],
             None => vec![AgentKind::Claude, AgentKind::Codex],
         };
-        let want = |k: ExtensionKind| filter.kind.is_none_or(|f| f == k);
+        let parts: Vec<Listing> = std::thread::scope(|scope| {
+            let handles: Vec<_> = agents
+                .iter()
+                .map(|&agent| scope.spawn(move || self.list_agent(agent, filter)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_default())
+                .collect()
+        });
         let mut listing = Listing::default();
-        for agent in agents {
-            let mut plugins = vec![];
-            if want(ExtensionKind::Plugin) || want(ExtensionKind::Skill) {
-                match self.installed_plugins(agent, filter.repo_path.as_deref()) {
-                    Ok(p) => plugins = p,
-                    Err(e) => listing.warnings.push(format!("{}: {e}", agent_tag(agent))),
-                }
-            }
-            if want(ExtensionKind::Skill) {
-                for plugin in &plugins {
-                    listing.extensions.extend(self.plugin_skills(plugin));
-                }
-                listing
-                    .extensions
-                    .extend(self.standalone_skills(agent, filter.repo_path.as_deref()));
-            }
-            if want(ExtensionKind::Plugin) {
-                listing.extensions.extend(plugins);
-            }
+        for part in parts {
+            listing.extensions.extend(part.extensions);
+            listing.warnings.extend(part.warnings);
+            listing.failed.extend(part.failed);
         }
         listing
     }
 
-    fn installed_plugins(&self, agent: AgentKind, repo: Option<&Path>) -> Result<Vec<Extension>> {
+    fn list_agent(&self, agent: AgentKind, filter: &ListFilter) -> Listing {
+        let want = |k: ExtensionKind| filter.kind.is_none_or(|f| f == k);
+        let mut listing = Listing::default();
+        let mut plugins = vec![];
+        if want(ExtensionKind::Plugin) || want(ExtensionKind::Skill) {
+            match self.installed_plugins(agent, filter.repo_path.as_deref()) {
+                Ok((p, warnings)) => {
+                    plugins = p;
+                    listing.warnings.extend(warnings);
+                }
+                Err(e) => {
+                    let who = agent_name(agent);
+                    listing.warnings.push(format!(
+                        "{who} could not be asked, so its plugins are missing ({e})."
+                    ));
+                    listing.failed.push((agent, e.to_string()));
+                }
+            }
+        }
+        if want(ExtensionKind::Skill) {
+            for plugin in &plugins {
+                listing.extensions.extend(self.plugin_skills(plugin));
+            }
+            listing
+                .extensions
+                .extend(self.standalone_skills(agent, filter.repo_path.as_deref()));
+        }
+        if want(ExtensionKind::Plugin) {
+            listing.extensions.extend(plugins);
+        }
+        listing
+    }
+
+    /// The plugins, and what could not be had in full.
+    fn installed_plugins(
+        &self,
+        agent: AgentKind,
+        repo: Option<&Path>,
+    ) -> Result<(Vec<Extension>, Vec<String>)> {
         match agent {
-            AgentKind::Claude => self.claude_plugins(repo),
+            AgentKind::Claude => Ok((self.claude_plugins(repo)?, vec![])),
             AgentKind::Codex => self.codex_plugins(),
         }
     }
@@ -431,8 +519,57 @@ impl Extensions {
         })
     }
 
-    fn codex_plugins(&self) -> Result<Vec<Extension>> {
-        let json = self.cli_json(AgentKind::Codex, &["plugin", "list", "--json"], None)?;
+    fn codex_plugins(&self) -> Result<(Vec<Extension>, Vec<String>)> {
+        let outdated = "so its plugins were read from its settings. Something may be out of date.";
+        let hung = self
+            .shared()
+            .codex_hung_until
+            .is_some_and(|until| Instant::now() < until);
+        let error = if hung {
+            ExtensionsError::Timeout("codex".into())
+        } else {
+            match self.cli_json_within(
+                AgentKind::Codex,
+                &["plugin", "list", "--json"],
+                None,
+                self.codex_list_timeout,
+            ) {
+                Ok(json) => return Ok((self.codex_plugins_from_cli(&json), vec![])),
+                Err(e) => e,
+            }
+        };
+        let said = match &error {
+            ExtensionsError::Timeout(_) => {
+                if !hung {
+                    self.shared().codex_hung_until = Some(Instant::now() + self.codex_hang_memory);
+                }
+                format!("Codex did not answer, {outdated}")
+            }
+            other => format!("Codex could not list its plugins ({other}), {outdated}"),
+        };
+        match self.codex_plugins_from_disk() {
+            Some(plugins) => Ok((plugins, vec![said])),
+            None => Err(error),
+        }
+    }
+
+    /// Codex's settings and plugin cache, read when the CLI cannot be asked. `None` when the
+    /// settings file is not there to read.
+    fn codex_plugins_from_disk(&self) -> Option<Vec<Extension>> {
+        let (text, _) =
+            fsx::read_capped(&self.home.join(".codex/config.toml"), 1024 * 1024).ok()?;
+        Some(
+            codexcfg::configured_plugins(&text)
+                .into_iter()
+                .map(|p| {
+                    let dir = self.codex_plugin_dir(&p.name, &p.marketplace, None, &json!(null));
+                    self.codex_plugin(&p.name, &p.marketplace, None, dir, p.enabled)
+                })
+                .collect(),
+        )
+    }
+
+    fn codex_plugins_from_cli(&self, json: &serde_json::Value) -> Vec<Extension> {
         let mut out = vec![];
         for entry in json
             .get("installed")
@@ -454,42 +591,55 @@ impl Extensions {
                 .and_then(|v| v.as_str())
                 .map(String::from);
             let dir = self.codex_plugin_dir(name, marketplace, version.as_deref(), entry);
-            let mut description = dir
-                .as_deref()
-                .and_then(fsx::plugin_description)
-                .unwrap_or_default();
-            if description.is_empty() {
-                description = if dir.is_some() {
-                    "[plugin has no description]".into()
-                } else {
-                    "[plugin files are missing]".into()
-                };
-            }
-            out.push(Extension {
-                id: plugin_id(AgentKind::Codex, "user", "-", name, marketplace),
-                kind: ExtensionKind::Plugin,
-                agent: AgentKind::Codex,
-                scope: ExtensionScope::User,
-                name: name.to_string(),
-                description,
-                version,
-                source: Some(marketplace.to_string()),
-                path: dir
-                    .as_deref()
-                    .map(|d| d.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                enabled: entry
-                    .get("enabled")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
-                // Codex has no enable/disable command; its config would have to be edited by hand.
-                can_toggle: false,
-                can_remove: true,
-                plugin_id: None,
-                runs_code: dir.as_deref().map(fsx::scan_runs_code).unwrap_or_default(),
-            });
+            let enabled = entry
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            out.push(self.codex_plugin(name, marketplace, version, dir, enabled));
         }
-        Ok(out)
+        out
+    }
+
+    fn codex_plugin(
+        &self,
+        name: &str,
+        marketplace: &str,
+        version: Option<String>,
+        dir: Option<PathBuf>,
+        enabled: bool,
+    ) -> Extension {
+        let version = version.or_else(|| dir.as_deref().and_then(fsx::plugin_version));
+        let mut description = dir
+            .as_deref()
+            .and_then(fsx::plugin_description)
+            .unwrap_or_default();
+        if description.is_empty() {
+            description = if dir.is_some() {
+                "[plugin has no description]".into()
+            } else {
+                "[plugin files are missing]".into()
+            };
+        }
+        Extension {
+            id: plugin_id(AgentKind::Codex, "user", "-", name, marketplace),
+            kind: ExtensionKind::Plugin,
+            agent: AgentKind::Codex,
+            scope: ExtensionScope::User,
+            name: name.to_string(),
+            description,
+            version,
+            source: Some(marketplace.to_string()),
+            path: dir
+                .as_deref()
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            enabled,
+            // Codex has no enable/disable command; its config would have to be edited by hand.
+            can_toggle: false,
+            can_remove: true,
+            plugin_id: None,
+            runs_code: dir.as_deref().map(fsx::scan_runs_code).unwrap_or_default(),
+        }
     }
 
     /// Where Codex keeps the installed copy: `plugins/cache/<marketplace>/<name>/<version>`.
@@ -531,7 +681,23 @@ impl Extensions {
         if plugin.path.is_empty() {
             return vec![];
         }
-        fsx::scan_skills_dir(&Path::new(&plugin.path).join("skills"))
+        let mut seen = HashSet::new();
+        let found: Vec<fsx::SkillEntry> = fsx::plugin_skill_roots(Path::new(&plugin.path))
+            .iter()
+            .flat_map(|root| match root.join("SKILL.md").exists() {
+                // The manifest may name one skill folder instead of a folder of skills.
+                true => root
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|n| util::is_valid_name(n))
+                    .and_then(|n| fsx::read_skill(root, n))
+                    .into_iter()
+                    .collect(),
+                false => fsx::scan_skills_dir(root),
+            })
+            .filter(|s| seen.insert(s.dir_name.clone()))
+            .collect();
+        found
             .into_iter()
             .map(|s| Extension {
                 id: format!("{}#{}", plugin.id, s.dir_name),

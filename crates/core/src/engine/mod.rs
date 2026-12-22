@@ -443,6 +443,7 @@ impl Api for Engine {
             Call::ConnectorsList => self.connectors_list().await,
             Call::ConnectorsSetToken(p) => self.connectors_set_token(p).await,
             Call::ExtensionsList(p) => self.extensions_list(p).await,
+            Call::ExtensionsWarnings => self.extensions_warnings().await,
             Call::ExtensionsGet(p) => self.extensions_call(move |x| x.get(&p.id)).await,
             Call::ExtensionsSetEnabled(p) => {
                 self.extensions_change(move |x| x.set_enabled(&p.id, p.enabled))
