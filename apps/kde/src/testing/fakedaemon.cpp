@@ -276,9 +276,33 @@ void FakeDaemon::install()
         const bool neverStarted = it->state == SessionState::Failed || it->needsProjectConsent;
         if (it->workspaceKind != WorkspaceKind::Scratch && !neverStarted)
             return FakeReply::error(error_code::Conflict, "only scratch agents, or agents that never started, can be discarded");
-        sessions.erase(it);
-        m_server.pushEvent({{"type", "session_removed"}, {"data", QJsonObject{{"id", id}}}});
+        // Core keeps a discarded agent on the list as done; only sessions.remove takes it off.
+        Session discarded = *it;
+        discarded.state = SessionState::Done;
+        discarded.endedAt = QDateTime::currentDateTimeUtc();
+        pushSession(discarded);
         return FakeReply::ok();
+    });
+    s.setHandler("sessions.remove", [this](const QJsonObject &p) {
+        if (!removeMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        const auto ids = p.value("ids").toArray();
+        if (ids.isEmpty()) return FakeReply::error(error_code::InvalidParams, "ids must name at least one agent");
+        QJsonArray removed, kept;
+        auto keep = [&](const QString &id, const QString &reason) { kept.append(QJsonObject{{"id", id}, {"reason", reason}}); };
+        for (const auto &v : ids) {
+            const QString id = v.toString();
+            const auto it = sessions.find(id);
+            if (it == sessions.end()) { keep(id, "there is no such agent (it may already be removed)"); continue; }
+            if (it->state != SessionState::Done && it->state != SessionState::Failed) { keep(id, "it has not finished yet: finish or discard it first"); continue; }
+            if (liveAgentIds.contains(id)) { keep(id, "its agent process is still running; nothing was stopped"); continue; }
+            sessions.erase(it);
+            removed.append(id);
+            bool inboxChanged = false;
+            for (auto &item : inbox) if (item.sessionId == id) { item.sessionId = QString(); inboxChanged = true; }
+            m_server.pushEvent({{"type", "session_removed"}, {"data", QJsonObject{{"id", id}}}});
+            if (inboxChanged) m_server.pushEvent({{"type", "inbox_changed"}, {"data", QJsonObject{}}});
+        }
+        return FakeReply::ok(QJsonObject{{"removed", removed}, {"kept", kept}});
     });
     s.setHandler("sessions.link_source", [this](const QJsonObject &p) {
         return withSession(p, [this, p](Session &x) {

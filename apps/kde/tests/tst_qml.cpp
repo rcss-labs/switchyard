@@ -623,8 +623,44 @@ private slots:
         QMetaObject::invokeMethod(discard, "clicked");
         s.settle(400);
         QMetaObject::invokeMethod(s.itemNamed("discardButtonsAccept"), "clicked");
-        QVERIFY(QTest::qWaitFor([&] { return !s.daemon.sessions.contains("s7"); }, 3000));
-        QVERIFY(QTest::qWaitFor([&] { return s.controller.selectedAgentId() != "s7"; }, 3000) || true);
+        // Core keeps a discarded agent as done: it leaves the list only when the owner removes it.
+        QVERIFY(QTest::qWaitFor([&] { return s.daemon.sessions.value("s7").state == SessionState::Done; }, 3000));
+        QVERIFY(s.daemon.sessions.contains("s7"));
+    }
+
+    void aFinishedAgentIsRemovedFromTheListFromItsHeaderAfterOneQuestion()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "info"); // running: no such button
+        s.settle(400);
+        QVERIFY(!s.itemNamed("removeFromListButton") || !s.itemNamed("removeFromListButton")->isVisible());
+        s.controller.openAgent("s6", "info"); // done
+        s.settle(600);
+        auto *button = s.itemNamed("removeFromListButton");
+        QVERIFY(button && button->isVisible());
+        QMetaObject::invokeMethod(button, "clicked");
+        s.settle(400);
+        auto *title = s.itemNamed("removePromptTitle");
+        QVERIFY(title && title->isVisible());
+        QCOMPARE(title->property("text").toString(), QString("Remove \"Rotate Packer base AMI\" from the list?"));
+        QVERIFY(s.itemNamed("removePromptMessage")->property("text").toString().contains("Its files are not deleted."));
+        QVERIFY(s.daemon.sessions.contains("s6")); // asking changes nothing
+        QMetaObject::invokeMethod(s.itemNamed("removeButtonsAccept"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return !s.daemon.sessions.contains("s6"); }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return s.controller.selectedAgentId() != "s6"; }, 3000));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anOldCoreWithoutRemovingShowsNoRemoveButton()
+    {
+        Harness s;
+        s.daemon.removeMethod = false;
+        QVERIFY(s.waitConnected());
+        QVERIFY(QTest::qWaitFor([&] { return !s.controller.removeSupported(); }, 3000));
+        s.controller.openAgent("s6", "info");
+        s.settle(600);
+        QVERIFY(!s.itemNamed("removeFromListButton") || !s.itemNamed("removeFromListButton")->isVisible());
     }
 
     void anOldCoreShowsThatSkillsAreNotSupported()

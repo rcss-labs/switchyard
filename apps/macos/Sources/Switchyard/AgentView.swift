@@ -72,16 +72,20 @@ private struct HeaderRow: View {
             } else if session.state != .done {
                 Button("Finish…") { showFinish = true }
             }
+            if store.canRemove(session) {
+                Button("Remove from list", systemImage: "minus.circle") { store.requestRemoval(of: [session.id]) }
+                    .help("Takes this agent off the list. Its files are not deleted.")
+            }
         }
         .controlSize(.small)
         .padding(.horizontal, 12).padding(.vertical, 6)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .sheet(isPresented: $showGraduate) { GraduateSheet(session: session) }
         .sheet(isPresented: $showFinish) { FinishSheet(session: session) }
-        .confirmationDialog("Discard \"\(session.name)\"?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-            Button("Finish & discard", role: .destructive) { Task { _ = await store.discard(session.id) } }
-        } message: {
-            Text("The agent ends and its scratch folder is deleted. This cannot be undone.")
+        .confirmation(isPresented: $confirmDiscard, title: "Discard \"\(session.name)\"?", message: "The agent ends and its scratch folder is deleted. This cannot be undone.") {
+            let id = session.id
+            return [ConfirmationButton(title: "Finish & discard", role: .destructive) { Task { _ = await store.discard(id) } },
+                    ConfirmationButton(title: "Cancel", role: .cancel) {}]
         }
     }
 }

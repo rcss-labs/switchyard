@@ -697,6 +697,26 @@ public struct UpdateStatus: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+/// A session `sessions.remove` left on the list, with Core's reason in plain words.
+public struct KeptSession: Codable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var reason: String
+    public init(id: String, reason: String) { self.id = id; self.reason = reason }
+}
+
+/// The answer of `sessions.remove`.
+public struct RemoveSessionsResult: Codable, Sendable, Equatable {
+    public var removed: [String]
+    public var kept: [KeptSession]
+    public init(removed: [String] = [], kept: [KeptSession] = []) { self.removed = removed; self.kept = kept }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        removed = try c.decodeIfPresent([String].self, forKey: .removed) ?? []
+        kept = try c.decodeIfPresent([KeptSession].self, forKey: .kept) ?? []
+    }
+    enum CodingKeys: String, CodingKey { case removed, kept }
+}
+
 // MARK: - Events and request parameters (crates/proto/src/rpc.rs)
 
 public enum Event: Codable, Sendable, Equatable {

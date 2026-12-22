@@ -545,6 +545,73 @@ pub fn discard(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
     });
 }
 
+/// Asks once, then takes finished agents off the list. Nothing is deleted and nothing is stopped:
+/// Core keeps what it may not remove and says why.
+pub fn remove_agents(
+    ctx: &Rc<Ctx>,
+    parent: &impl IsA<gtk::Widget>,
+    ids: Vec<String>,
+    selected: Option<String>,
+) {
+    let state = ctx.controller.snapshot();
+    let sessions: Vec<&Session> = ids
+        .iter()
+        .filter_map(|id| state.agents.get(id))
+        .filter(|s| can_remove(&state, s))
+        .collect();
+    if sessions.is_empty() {
+        return;
+    }
+    let prompt = removal_prompt(&sessions, &|s| std::path::Path::new(&s.path).exists());
+    let ids: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
+    let names: std::collections::HashMap<String, String> = sessions
+        .iter()
+        .map(|s| (s.id.clone(), s.name.clone()))
+        .collect();
+    let dialog = alert(&prompt.title, &prompt.message, &prompt.button, false);
+    let ctx = ctx.clone();
+    dialog.choose(parent, gtk::gio::Cancellable::NONE, move |response| {
+        if response != "confirm" {
+            return;
+        }
+        let (ctx2, before, selected, names) =
+            (ctx.clone(), state.clone(), selected.clone(), names.clone());
+        let controller = ctx.controller.clone();
+        let ids = ids.clone();
+        on_main(
+            move |done| controller.remove_agents(ids, done),
+            move |result| match result {
+                Err(e) if e.is_method_not_found() => {}
+                Err(e) => ctx2.report(&e),
+                Ok(result) => {
+                    if let Some(open) = selected.filter(|id| result.removed.contains(id)) {
+                        ctx2.command(match next_after_removal(&before, &open, &result.removed) {
+                            Some(next) => UiCommand::OpenAgent(next, None),
+                            None => UiCommand::OpenInbox,
+                        });
+                    }
+                    if !result.kept.is_empty() {
+                        let lines: Vec<String> = result
+                            .kept
+                            .iter()
+                            .map(|k| {
+                                let name = names.get(&k.id).unwrap_or(&k.id);
+                                format!("\"{name}\": {}", k.reason)
+                            })
+                            .collect();
+                        let head = if result.removed.is_empty() {
+                            "Not removed.".to_string()
+                        } else {
+                            format!("{} removed; the rest stay.", result.removed.len())
+                        };
+                        ctx2.toast(&format!("{head} {}", lines.join(" ")));
+                    }
+                }
+            },
+        );
+    });
+}
+
 /// Attach a ticket to a manual agent, which enables the comment-back step.
 pub fn link_ticket(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
     let state = ctx.controller.snapshot();

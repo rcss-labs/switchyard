@@ -1257,7 +1257,14 @@ fn sandbox_paths(platform: SandboxPlatform) -> SandboxPaths {
         PathBuf::from("/Users/u/Library/Application Support/Switchyard/core.sock"),
         PathBuf::from("/private/tmp/sw/agent-s1.sock"),
     )
-    .with_git_common_dir(PathBuf::from("/Users/u/repo/.git"))
+    .with_git_places(git_places(
+        Path::new("/w/ws"),
+        Some(&GitDirs {
+            git_dir: PathBuf::from("/Users/u/repo/.git/worktrees/ws"),
+            common_dir: PathBuf::from("/Users/u/repo/.git"),
+        }),
+        platform,
+    ))
     .with_runtime_dir(PathBuf::from("/run/user/1000"))
     .with_ssh_auth_sock(PathBuf::from("/private/tmp/ssh-agent-bait/Listeners"))
     .with_tmux_dirs(vec![
@@ -1485,6 +1492,8 @@ fn claude_sandbox_protects_guardrail_files_and_git_hooks() {
         "/Users/u/repo/.git/hooks",
         "/Users/u/repo/.git/config",
         "/Users/u/repo/.git/config.worktree",
+        "/Users/u/repo/.git/worktrees/ws/commondir",
+        "/Users/u/repo/.git/worktrees/ws/gitdir",
         "/w/ws/.git",
     ] {
         assert!(
@@ -1494,7 +1503,7 @@ fn claude_sandbox_protects_guardrail_files_and_git_hooks() {
     }
     // a worktree commits into the main repository: objects, refs, logs and its own admin dir
     let allow_write = strings(&sb["filesystem"]["allowWrite"]);
-    for needed in ["objects", "refs", "logs", "worktrees"] {
+    for needed in ["objects", "refs", "logs", "worktrees/ws"] {
         let path = format!("/Users/u/repo/.git/{needed}");
         assert!(allow_write.contains(&path), "{path} not in {allow_write:?}");
     }
@@ -1502,6 +1511,7 @@ fn claude_sandbox_protects_guardrail_files_and_git_hooks() {
         "/Users/u/repo/.git",
         "/Users/u/repo/.git/hooks",
         "/Users/u/repo/.git/config",
+        "/Users/u/repo/.git/worktrees",
         "~",
         "/",
     ] {
@@ -1646,7 +1656,9 @@ fn codex_config_reaches_the_same_bar() {
         "\"/var/run/docker.sock\" = \"deny\"",
         "\"/Users/u/repo/.git/objects\" = \"write\"",
         "\"/Users/u/repo/.git/refs\" = \"write\"",
-        "\"/Users/u/repo/.git/worktrees\" = \"write\"",
+        "\"/Users/u/repo/.git/worktrees/ws\" = \"write\"",
+        "\"/Users/u/repo/.git/worktrees/ws/commondir\" = \"read\"",
+        "\"/w/ws/.git\" = \"read\"",
         "\"/Users/u/repo/.git/hooks\" = \"read\"",
         "\"/Users/u/repo/.git/config\" = \"read\"",
         "\"/private/tmp/sw/agent-s1.sock\" = \"write\"",

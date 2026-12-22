@@ -20,6 +20,10 @@ public final class FakeCoreState: @unchecked Sendable {
     public var connectorsEnabled = true
     public var extensionsEnabled = true
     public var knownGapsEnabled = true
+    /// false: `sessions.remove` answers "method not found", as an older Core does.
+    public var removeEnabled = true
+    /// Agents whose process is still alive: `sessions.remove` keeps them.
+    public var liveAgentIds: Set<String> = []
 
     // MARK: Usage history, machine load and the AI tools' files (docs/api.md)
 
@@ -264,9 +268,15 @@ public final class FakeCoreState: @unchecked Sendable {
             let id = try str("id")
             let s = try find(id)
             guard s.workspaceKind == .scratch else { throw RPCFailure(CoreError.policyDeniedCode, "only scratch agents can be discarded") }
-            lock.withLock { sessions.removeAll { $0.id == id } }
-            emit?(.sessionRemoved(id: id))
+            // Like Core: the agent ends and stays on the list as done until it is removed.
+            _ = try mutate(id) { $0.state = .done; $0.waitingReason = nil; $0.endedAt = Date() }
             return [:]
+        case "sessions.remove":
+            guard removeEnabled else { throw RPCFailure(-32601, "unknown method sessions.remove") }
+            guard case .array(let list)? = params["ids"], !list.isEmpty, list.count <= 1000 else {
+                throw RPCFailure(-32602, "ids must hold 1 to 1000 session ids")
+            }
+            return try enc(removeSessions(list.compactMap(\.stringValue)))
         case "sessions.link_source":
             let item = try str("source_item_id")
             return try enc(try mutate(try str("id")) { $0.sourceItemId = item })
@@ -476,6 +486,33 @@ public final class FakeCoreState: @unchecked Sendable {
     private func requireAdmin2(_ token: String?) throws {
         guard token == Self.adminToken else { throw RPCFailure(CoreError.adminRequiredCode, "admin unlock required") }
     }
+
+    /// What Core does for `sessions.remove`: only done or failed agents whose process is gone; files are never touched.
+    private func removeSessions(_ ids: [String]) -> RemoveSessionsResult {
+        var result = RemoveSessionsResult()
+        var freedItems = false
+        for id in ids where !result.removed.contains(id) && !result.kept.contains(where: { $0.id == id }) {
+            let found = lock.withLock { sessions.first { $0.id == id } }
+            guard let s = found else { result.kept.append(KeptSession(id: id, reason: "there is no such agent (it may already be removed)")); continue }
+            guard s.state == .done || s.state == .failed else {
+                result.kept.append(KeptSession(id: id, reason: s.state == .preparing ? "it is still being prepared" : "it has not finished yet: finish or discard it first")); continue
+            }
+            guard !lock.withLock({ liveAgentIds.contains(id) }) else {
+                result.kept.append(KeptSession(id: id, reason: "its agent process is still running; nothing was stopped")); continue
+            }
+            lock.withLock {
+                sessions.removeAll { $0.id == id }
+                for i in inbox.indices where inbox[i].sessionId == id { inbox[i].sessionId = nil; freedItems = true }
+            }
+            result.removed.append(id)
+            emit?(.sessionRemoved(id: id))
+        }
+        if freedItems { emit?(.inboxChanged(unseen: UInt32(lock.withLock { inbox.filter { !$0.seen && !$0.dismissed }.count }))) }
+        return result
+    }
+
+    /// For tests: takes a session out without any event.
+    public func removeForTest(_ id: String) { lock.withLock { sessions.removeAll { $0.id == id } } }
 
     private func find(_ id: String) throws -> Session {
         guard let s = lock.withLock({ sessions.first { $0.id == id } }) else { throw RPCFailure(CoreError.notFoundCode, "no such agent") }

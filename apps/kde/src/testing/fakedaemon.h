@@ -45,6 +45,10 @@ public:
         {"claude", {"The sandbox cannot limit network access on this host."}},
         {"codex", {"Codex's own sandbox is not used; only the policy gate applies."}}};
     bool knownGapsMethod = true;
+    // sessions.remove (docs/api.md "Removing sessions"). False answers "method not found" (an older Core).
+    // `liveAgentIds` are agents whose process is still running: they are kept, with a reason.
+    bool removeMethod = true;
+    QSet<QString> liveAgentIds;
     // agents.programs (docs/api.md "Finding the agent programs"). `missingPrograms` lists agents ("claude", "codex") that
     // are not found; `brokenPrograms` lists set paths that no longer work (the call reports a problem, the save of
     // such a path is refused).

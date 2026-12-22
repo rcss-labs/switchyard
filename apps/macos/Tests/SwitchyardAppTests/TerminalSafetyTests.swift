@@ -1,0 +1,215 @@
+import AppKit
+import os
+import SwiftUI
+import Testing
+import SwitchyardKit
+@testable import Switchyard
+
+/// What an agent prints is not trusted, and what the owner does in the terminal works as in Terminal.app.
+@MainActor @Suite(.serialized) struct TerminalSafetyTests {
+    let dir: String
+    init() throws {
+        dir = NSTemporaryDirectory() + "sy-terminal-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        // Never the owner's clipboard or browser.
+        GhosttyRuntime.shared.pasteboard = NSPasteboard(name: .init("switchyard-tests-\(getpid())"))
+        GhosttyRuntime.shared.pasteboard.clearContents()
+        GhosttyRuntime.shared.openLink = { _ in Issue.record("a link was opened") }
+    }
+
+    private func terminal(_ script: String) throws -> AgentTerminal {
+        let path = dir + "/yard"
+        try "#!/bin/sh\n\(script)\n".write(toFile: path, atomically: true, encoding: .utf8)
+        chmod(path, 0o755)
+        let dir = dir
+        return AgentTerminal(agentId: "s1") { TerminalProgram(arguments: [path], environment: ["PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "MARK": "a 'quoted' $HOME"], folder: dir) }
+    }
+
+    private func shows(_ text: String, _ terminal: AgentTerminal) async throws -> Bool {
+        for _ in 0..<100 {
+            if terminal.view.screenText.contains(text) { return true }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return false
+    }
+
+    private func window(_ view: NSView) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        return window
+    }
+
+    @Test func aProgramCannotReadTheClipboard() async throws {
+        GhosttyRuntime.shared.pasteboard.setString("owner's secret", forType: .string)
+        let terminal = try terminal("""
+        stty raw -echo min 0 time 10
+        printf '\\033]52;c;?\\007'
+        answer=$(dd bs=1 count=60 2>/dev/null | od -An -c | tr -d ' \\n')
+        stty sane; echo "answer=[$answer]"; sleep 30
+        """)
+        defer { terminal.terminate() }
+        #expect(try await shows("answer=[", terminal))
+        #expect(!terminal.view.screenText.contains("b3duZXI"), "\(terminal.view.screenText)")
+        #expect(GhosttyRuntime.shared.pasteboard.string(forType: .string) == "owner's secret")
+    }
+
+    @Test func printedLinksAndNotificationsDoNothing() async throws {
+        let terminal = try terminal("""
+        printf '\\033]8;;file:///etc/hosts\\007hidden link\\033]8;;\\007 https://example.invalid\\n'
+        printf '\\033]9;notify\\007\\033]777;notify;a;b\\007'
+        echo finished; sleep 30
+        """)
+        defer { terminal.terminate() }
+        #expect(try await shows("finished", terminal))
+        try await Task.sleep(for: .milliseconds(300))
+    }
+
+    @Test func onlyWebAndMailLinksOpen() {
+        #expect(GhosttyRuntime.safeLink("https://example.com/a") != nil)
+        #expect(GhosttyRuntime.safeLink("mailto:a@example.com") != nil)
+        for unsafe in ["file:///etc/hosts", "/etc/hosts", "ssh://host", "x-apple.systempreferences:x", "javascript:1", ""] {
+            #expect(GhosttyRuntime.safeLink(unsafe) == nil, "\(unsafe)")
+        }
+    }
+
+    @Test func selectingCopiesAndPastingReachesTheProgram() async throws {
+        let terminal = try terminal("echo copy-me; read line; echo \"got <$line>\"; sleep 30")
+        defer { terminal.terminate() }
+        #expect(try await shows("copy-me", terminal))
+        terminal.view.selectAll(nil)
+        terminal.view.copy(nil)
+        #expect(GhosttyRuntime.shared.pasteboard.string(forType: .string)?.contains("copy-me") == true)
+
+        GhosttyRuntime.shared.pasteboard.clearContents()
+        GhosttyRuntime.shared.pasteboard.setString("pasted text", forType: .string)
+        terminal.view.paste(nil)
+        terminal.view.keyDown(with: key("\r", code: 36))
+        #expect(try await shows("got <", terminal))
+        #expect(terminal.view.screenText.contains("pasted text"))
+    }
+
+    private func key(_ characters: String, code: UInt16, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
+                         context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+    }
+
+    /// Typed keys, an input method's text and Shift-Return arrive as Terminal.app would send them.
+    @Test func keysReachTheProgram() async throws {
+        let terminal = try terminal("""
+        stty raw -echo; echo ready
+        bytes=$(dd bs=1 count=6 2>/dev/null | od -An -tx1 | tr -d ' \\n')
+        stty sane; echo "bytes=[$bytes]"; sleep 30
+        """)
+        defer { terminal.terminate() }
+        let window = window(terminal.view)
+        window.makeFirstResponder(terminal.view)
+        #expect(try await shows("ready", terminal))
+        terminal.view.keyDown(with: key("a", code: 0))
+        terminal.view.keyDown(with: key("\u{3}", code: 8, .control))
+        terminal.view.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(terminal.view.hasMarkedText())
+        terminal.view.insertText("é", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(!terminal.view.hasMarkedText())
+        terminal.view.keyDown(with: key("\r", code: 36, .shift))
+        #expect(try await shows("bytes=[", terminal))
+        #expect(terminal.view.screenText.contains("6103c3a91b0d"), "\(terminal.view.screenText)")
+    }
+
+    @Test func theProgramGetsExactlyItsEnvironmentAndFolder() async throws {
+        let terminal = try terminal("env | sort > env.txt; pwd > pwd.txt; echo written; sleep 30")
+        defer { terminal.terminate() }
+        #expect(try await shows("written", terminal))
+        let names = try String(contentsOfFile: dir + "/env.txt", encoding: .utf8).split(separator: "\n").map { $0.prefix { $0 != "=" } }
+        // PWD, SHLVL and _ are the shell's own.
+        #expect(Set(names).subtracting(["PWD", "SHLVL", "_"]) == ["PATH", "TERM", "MARK"])
+        let text = try String(contentsOfFile: dir + "/env.txt", encoding: .utf8)
+        #expect(text.contains("MARK=a 'quoted' $HOME\n"))
+        let folder = try String(contentsOfFile: dir + "/pwd.txt", encoding: .utf8).trimmingCharacters(in: .newlines)
+        #expect(URL(fileURLWithPath: folder).resolvingSymlinksInPath() == URL(fileURLWithPath: dir).resolvingSymlinksInPath())
+    }
+
+    @Test func endingLetsTheProgramFinishItsWork() async throws {
+        let terminal = try terminal("trap 'sleep 0.3; echo saved > saved.txt; exit 0' HUP; echo ready; while :; do sleep 0.1; done")
+        #expect(try await shows("ready", terminal))
+        let id = try #require(terminal.processId)
+        #expect(kill(id, 0) == 0)
+        await terminal.end()
+        #expect(FileManager.default.fileExists(atPath: dir + "/saved.txt"))
+        #expect(TerminalProcesses.members(of: id).isEmpty)
+        #expect(terminal.processId == nil)
+    }
+
+    @Test func aProgramThatIgnoresTheSignalIsEndedWithItsChildren() async throws {
+        let terminal = try terminal("trap '' HUP TERM; sleep 60 & echo ready; while :; do sleep 0.1; done")
+        #expect(try await shows("ready", terminal))
+        let id = try #require(terminal.processId)
+        #expect(TerminalProcesses.members(of: id).count >= 2)
+        let begin = ContinuousClock.now
+        await terminal.end(limit: .milliseconds(500))
+        #expect(ContinuousClock.now - begin < .seconds(3))
+        #expect(TerminalProcesses.members(of: id).isEmpty)
+    }
+
+    /// Far more than a pty holds: a terminal that stopped reading would stop the program.
+    @Test func aHiddenTerminalKeepsReading() async throws {
+        let terminal = try terminal("i=0; while [ $i -lt 40 ]; do head -c 100000 /dev/zero | tr '\\0' x; i=$((i+1)); done; echo; echo all-written; exit 0")
+        for _ in 0..<200 where !terminal.exited { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(terminal.exited && terminal.exitCode == 0)
+        #expect(!terminal.view.isDrawing)
+        #expect(terminal.view.screenText.contains("all-written"))
+        await terminal.end()
+    }
+
+    /// Ghostty reads the command on a thread of its own, often after the start has returned. With every
+    /// processor busy that thread comes late, and must still find the command as it was given.
+    @Test func theCommandIsIntactWhenItIsReadLate() async throws {
+        let stop = OSAllocatedUnfairLock(initialState: false)
+        for _ in 0..<(ProcessInfo.processInfo.activeProcessorCount * 3) {
+            let busy = Thread { while !stop.withLock({ $0 }) { for _ in 0..<10_000 { _ = getpid() } } }
+            busy.qualityOfService = .userInteractive
+            busy.start()
+        }
+        defer { stop.withLock { $0 = true } }
+        for round in 0..<3 {
+            let terminals = (0..<30).map { number in
+                let program = TerminalProgram(arguments: ["/usr/bin/touch", "\(dir)/ran-\(round)-\(number)"], environment: ["PATH": "/usr/bin:/bin"])
+                return AgentTerminal(agentId: "s\(number)") { program }
+            }
+            for _ in 0..<400 where terminals.contains(where: { !$0.exited }) { try await Task.sleep(for: .milliseconds(50)) }
+            let missing = terminals.indices.filter { !FileManager.default.fileExists(atPath: "\(dir)/ran-\(round)-\($0)") }
+            #expect(missing.isEmpty, "round \(round)")
+            #expect(terminals.allSatisfy { $0.exitCode == 0 })
+            for terminal in terminals { await terminal.end() }
+        }
+    }
+
+    @Test func theExitStatusIsTheProgramsOwn() async throws {
+        let terminal = try terminal("sleep 0.2; exit 7")
+        defer { terminal.terminate() }
+        for _ in 0..<100 where !terminal.exited { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(terminal.exitCode == 7)
+    }
+
+    @Test func aTerminalThatCannotBeSeenDoesNotDraw() async throws {
+        let terminal = try terminal("sleep 30")
+        defer { terminal.terminate() }
+        #expect(!terminal.view.isDrawing, "not in a window")
+        let window = window(terminal.view)
+        #expect(!terminal.view.isDrawing, "the window is not on screen")
+        window.contentView = nil
+        #expect(!terminal.view.isDrawing)
+    }
+
+    @Test func theTerminalFollowsLightAndDark() async throws {
+        let terminal = try terminal("sleep 30")
+        defer { terminal.terminate() }
+        let window = window(terminal.view)
+        window.appearance = NSAppearance(named: .aqua)
+        #expect(terminal.view.look == TerminalLook.current(dark: false))
+        window.appearance = NSAppearance(named: .darkAqua)
+        #expect(terminal.view.look == TerminalLook.current(dark: true))
+        let look = try #require(terminal.view.look), scale = window.backingScaleFactor
+        #expect(terminal.view.grid.cell == CGSize(width: look.cell.width * scale, height: look.cell.height * scale))
+    }
+}

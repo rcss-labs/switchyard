@@ -20,9 +20,7 @@ enum Scenario {
     }
 
     private static func terminalText(_ id: String, model: AppModel) -> String {
-        let view = model.terminals.terminal(for: id).view
-        view.selectAll()
-        return view.getSelection() ?? ""
+        model.terminals.terminal(for: id).view.screenText
     }
 
     static func run(_ name: String, model: AppModel, dir: String) async {
@@ -57,7 +55,7 @@ enum Scenario {
         note(await wait("agent output", { terminalText(session.id, model: model).contains("fake agent ready") }) ? "PASS: terminal shows the agent" : "FAIL: no agent output in the terminal", dir: dir)
         Snapshotter.capture(name: "real-1-terminal", into: dir)
 
-        model.terminals.terminal(for: session.id).view.send(txt: "run curl https://e2e.example/x\r")
+        model.terminals.terminal(for: session.id).send("run curl https://e2e.example/x\r")
         let asked = await wait("approval", { !store.pendingApprovals(for: session.id).isEmpty })
         note(asked ? "PASS: approval appeared in the app" : "FAIL: no approval appeared", dir: dir)
         try? await Task.sleep(for: .seconds(1))

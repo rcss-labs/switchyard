@@ -45,7 +45,7 @@ fn find_transcript(projects: &std::path::Path, session_id: &str) -> Option<PathB
         .find(|p| p.is_file())
 }
 
-fn collect_rollouts(dir: &std::path::Path, depth: u8, out: &mut Vec<PathBuf>) {
+pub(crate) fn collect_rollouts(dir: &std::path::Path, depth: u8, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -120,7 +120,7 @@ impl Engine {
     /// Reads the whole log once, cuts it into local days and replaces ALL the session's usage
     /// rows in one step, so a session never has days cut in two ways. Nothing is replaced when
     /// the log is gone or holds less than what is recorded (a shortened log).
-    fn ingest_session_usage(&self, s: &Session) {
+    pub(crate) fn ingest_session_usage(&self, s: &Session) {
         let files = self.session_logs(s);
         if files.is_empty() {
             return;

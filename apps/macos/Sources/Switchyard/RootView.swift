@@ -3,7 +3,6 @@ import SwitchyardKit
 
 struct RootView: View {
     @Environment(AppStore.self) private var store
-    @Environment(AppModel.self) private var model
     @State private var idealSidebar: Double?
 
     var body: some View {
@@ -20,35 +19,63 @@ struct RootView: View {
         } detail: {
             DetailView()
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    VStack(spacing: 0) {
-                        if store.updatePresentation.kind == .restarting {
-                            RestartingBanner()
-                        } else if store.hasLoaded, case .disconnected(let reason) = store.connection {
-                            DisconnectedBanner(reason: reason)
-                        }
-                        UpdateBanner()
-                    }
+                    TopBanners()
                 }
         }
         .searchable(text: $store.searchText, placement: .toolbar, prompt: "Search agents and inbox")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                NewAgentButton { store.showNewAgent = true }
-                    .disabled(store.connection != .connected)
-                    .help("Start an agent with no ticket (Command-N)")
+                NewAgentToolbarButton()
             }
         }
         .background(WindowFrameAutosave())
         .sheet(isPresented: $store.showNewAgent) { NewAgentSheet() }
         .overlay(alignment: .bottomTrailing) { ToastView() }
-        .confirmationDialog("Save your changes to \(store.toolFiles.current?.file.title ?? "the file")?", isPresented: Binding(get: { store.toolFiles.confirmingLeave }, set: { if !$0 { Task { await store.toolFiles.resolveLeave(.cancel) } } }), titleVisibility: .visible) {
-            Button("Save") { Task { await store.toolFiles.resolveLeave(.save) } }
-            Button("Discard changes", role: .destructive) { Task { await store.toolFiles.resolveLeave(.discard) } }
-            Button("Keep editing", role: .cancel) { Task { await store.toolFiles.resolveLeave(.cancel) } }
-        } message: {
-            Text("The file has edits that are not saved yet.")
+        .confirmation(isPresented: Binding(get: { store.toolFiles.confirmingLeave }, set: { _ in }),
+                      title: "Save your changes to \(store.toolFiles.current?.file.title ?? "the file")?",
+                      message: "The file has edits that are not saved yet.") {
+            let files = store.toolFiles
+            return [
+                ConfirmationButton(title: "Save") { Task { await files.resolveLeave(.save) } },
+                ConfirmationButton(title: "Discard changes", role: .destructive) { Task { await files.resolveLeave(.discard) } },
+                ConfirmationButton(title: "Keep editing", role: .cancel) { Task { await files.resolveLeave(.cancel) } },
+            ]
         }
-        .onChange(of: store.sessions.map(\.id)) { _, ids in model.terminals.prune(keeping: Set(ids)) }
+        .confirmation(store.removalQuestion, onEnded: { store.cancelRemoval() })
+        .background(TerminalPruner())
+    }
+}
+
+/// Agents change several times a second while they work. Whatever reads them must not be the window's
+/// root view, which describes the toolbar too: that doubled the main thread's work, and typing waits for it.
+private struct TerminalPruner: View {
+    @Environment(AppStore.self) private var store
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        Color.clear.onChange(of: store.sessions.map(\.id)) { _, ids in model.terminals.prune(keeping: Set(ids)) }
+    }
+}
+
+private struct TopBanners: View {
+    @Environment(AppStore.self) private var store
+    var body: some View {
+        VStack(spacing: 0) {
+            if store.updatePresentation.kind == .restarting {
+                RestartingBanner()
+            } else if store.hasLoaded, case .disconnected(let reason) = store.connection {
+                DisconnectedBanner(reason: reason)
+            }
+            UpdateBanner()
+        }
+    }
+}
+
+private struct NewAgentToolbarButton: View {
+    @Environment(AppStore.self) private var store
+    var body: some View {
+        NewAgentButton { store.showNewAgent = true }
+            .disabled(store.connection != .connected)
+            .help("Start an agent with no ticket (Command-N)")
     }
 }
 
@@ -223,6 +250,10 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        // The Delete key on the selected finished agent asks to remove it from the list.
+        .onDeleteCommand {
+            if case .agent(let id) = store.route { store.requestRemoval(of: [id]) }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack {
                 Circle().fill(connectionColor).frame(width: 7, height: 7)
@@ -254,6 +285,7 @@ struct SidebarView: View {
 }
 
 private struct GroupHeader: View {
+    @Environment(AppStore.self) private var store
     let group: AgentGroup
     let count: Int
     var body: some View {
@@ -265,6 +297,11 @@ private struct GroupHeader: View {
         }
         .padding(.top, 4)
         .selectionDisabled()
+        .contextMenu {
+            if group == .done, store.removeSupported != false {
+                Button("Remove all finished") { store.requestRemoval(of: store.finishedAgentIDs) }
+            }
+        }
     }
 }
 
@@ -285,6 +322,11 @@ private struct AgentRow: View {
             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
         .padding(.vertical, 1)
+        .contextMenu {
+            if store.canRemove(session) {
+                Button("Remove from list") { store.requestRemoval(of: [session.id]) }
+            }
+        }
     }
 }
 
@@ -299,3 +341,4 @@ struct WindowFrameAutosave: NSViewRepresentable {
         }
     }
 }
+

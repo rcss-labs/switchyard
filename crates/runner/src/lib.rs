@@ -21,4 +21,10 @@ pub const LINK_PROTOCOL: u32 = 1;
 
 /// Methods a remote `yard` may call through the Runner. Everything else is refused
 /// by the Runner and, independently, by Core.
-pub const AGENT_METHODS: &[&str] = &["hook.check", "hook.event", "creds.aws", "creds.git"];
+pub const AGENT_METHODS: &[&str] = &[
+    "hook.check",
+    "hook.event",
+    "hook.permission",
+    "creds.aws",
+    "creds.git",
+];

@@ -113,6 +113,7 @@ void AppController::onReady()
 
 void AppController::refreshAll()
 {
+    probeRemoveSupport();
     load(method::SessionsList, "agents", {}, [this](const QJsonValue &v) {
         QList<Session> list;
         for (const auto &x : v.toArray()) if (const auto s = Session::fromJson(x.toObject())) list << *s;
@@ -202,6 +203,106 @@ void AppController::refreshInbox(const QJSValue &callback)
 
 void AppController::emitCounts() { Q_EMIT countsChanged(); }
 
+// ---- removing finished agents from the list ------------------------------------------------------------
+
+bool AppController::canRemove(const QString &id) const
+{
+    if (!m_removeSupported) return false;
+    const auto s = m_agents.find(id);
+    return s && (s->state == SessionState::Done || s->state == SessionState::Failed);
+}
+
+QStringList AppController::finishedAgentIds() const
+{
+    QStringList ids;
+    for (int row = 0; row < m_agentsFiltered.rowCount(); ++row) {
+        const auto agent = m_agentsFiltered.get(row);
+        if (agent.value("state").toString() == QLatin1String("done")) ids << agent.value("agentId").toString();
+    }
+    return ids;
+}
+
+QVariantMap AppController::removalPrompt(const QStringList &ids) const
+{
+    QStringList folders;
+    QString name;
+    for (const auto &id : ids) {
+        const auto s = m_agents.find(id);
+        if (!s) continue;
+        name = s->name;
+        const bool remote = !s->host.isEmpty() && s->host != QLatin1String("local");
+        if (s->path.isEmpty()) continue;
+        if (remote || m_opener->folderExists(s->path)) folders << (remote ? QStringLiteral("on %1 at %2").arg(s->host, s->path) : s->path);
+    }
+    if (ids.size() == 1)
+        return {{"title", QStringLiteral("Remove \"%1\" from the list?").arg(name)},
+                {"message", QStringLiteral("Its files are not deleted.") + (folders.isEmpty() ? QString() : QStringLiteral(" The folder stays %1.").arg(folders.first().startsWith(QLatin1String("on ")) ? folders.first() : QStringLiteral("at ") + folders.first()))},
+                {"button", QStringLiteral("Remove from list")}};
+    return {{"title", QStringLiteral("Remove %1 finished agents from the list?").arg(ids.size())},
+            {"message", QStringLiteral("Their files are not deleted.") + (folders.isEmpty() ? QString() : QStringLiteral(" The %1 folders stay where they are.").arg(folders.size()))},
+            {"button", QStringLiteral("Remove %1 agents").arg(ids.size())}};
+}
+
+void AppController::removeAgents(const QStringList &ids, const QJSValue &callback)
+{
+    QStringList wanted;
+    for (const auto &id : ids) if (canRemove(id)) wanted << id;
+    if (wanted.isEmpty()) return;
+    for (const auto &id : wanted) m_removing.insert(id);
+    QJSValue cb = callback;
+    callRpc(method::SessionsRemove, {{"ids", QJsonArray::fromStringList(wanted)}}, [this, cb, wanted](const RpcResult &r) mutable {
+        for (const auto &id : wanted) m_removing.remove(id);
+        QString message;
+        QVariantList removed;
+        if (!r.ok) {
+            if (r.errorCode == error_code::MethodNotFound) { m_removeSupported = false; Q_EMIT configChanged(); }
+            message = r.errorMessage;
+        } else {
+            for (const auto &x : r.result.toObject().value("removed").toArray()) removed << x.toString();
+            QStringList lines;
+            for (const auto &k : r.result.toObject().value("kept").toArray()) {
+                const QString id = k.toObject().value("id").toString();
+                const auto s = m_agents.find(id);
+                lines << QStringLiteral("\"%1\": %2").arg(s ? s->name : id, k.toObject().value("reason").toString());
+            }
+            message = lines.join(QLatin1Char('\n'));
+            if (!lines.isEmpty()) Q_EMIT errorMessage(message);
+        }
+        if (cb.isCallable()) if (QJSEngine *engine = qjsEngine(this)) cb.call({r.ok, engine->toScriptValue(removed), message});
+    });
+}
+
+void AppController::probeRemoveSupport()
+{
+    // An empty list is refused by a current Core (invalid params) and changes nothing; an older Core does not know the method.
+    callRpc(method::SessionsRemove, {{"ids", QJsonArray()}}, [this](const RpcResult &r) {
+        const bool supported = r.ok || r.errorCode != error_code::MethodNotFound;
+        if (supported == m_removeSupported) return;
+        m_removeSupported = supported;
+        Q_EMIT configChanged();
+    });
+}
+
+/// Forgets an agent Core no longer lists. When it was open, the next one below opens (else the one above, else the inbox).
+void AppController::dropAgent(const QString &id)
+{
+    if (!m_agents.find(id)) return; // the event and the reply both come: the second one finds nothing to do
+    if (m_selected == id) {
+        QStringList shown;
+        for (int row = 0; row < m_agentsFiltered.rowCount(); ++row) shown << m_agentsFiltered.get(row).value("agentId").toString();
+        const int at = shown.indexOf(id);
+        auto free = [&](const QString &x) { return x != id && !m_removing.contains(x); };
+        QString next;
+        for (int i = at + 1; i < shown.size() && next.isEmpty(); ++i) if (free(shown[i])) next = shown[i];
+        for (int i = at - 1; i >= 0 && next.isEmpty(); --i) if (free(shown[i])) next = shown[i];
+        selectAgent(next);
+    }
+    m_agents.remove(id);
+    if (m_view) m_view->forgetAgent(id);
+    emitCounts();
+    Q_EMIT agentRemoved(id);
+}
+
 QVariantMap AppController::groupCounts() const
 {
     QVariantMap counts;
@@ -223,11 +324,7 @@ void AppController::onEvent(const Event &event)
         if (event.session.id == m_selected) Q_EMIT selectedAgentChanged();
         break;
     case Event::Type::SessionRemoved:
-        if (!m_agents.remove(event.id)) break; // already removed by the discard reply
-        if (m_view) m_view->forgetAgent(event.id);
-        if (m_selected == event.id) { m_selected.clear(); m_approvalsFiltered.setFilters({{"sessionId", QString()}}); Q_EMIT selectedAgentChanged(); }
-        emitCounts();
-        Q_EMIT agentRemoved(event.id);
+        dropAgent(event.id);
         break;
     case Event::Type::ApprovalRequested: {
         m_approvals.upsert(event.approval);
@@ -362,11 +459,13 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
     } else if (method == QLatin1String(method::SessionsFinish)) {
         upsertSession(result.toObject().value("session").toObject());
     } else if (method == QLatin1String(method::SessionsDiscard)) {
-        const QString id = params.value("id").toString();
-        if (!m_agents.remove(id)) return; // the session_removed event got here first
-        if (m_selected == id) { m_selected.clear(); Q_EMIT selectedAgentChanged(); }
-        emitCounts();
-        Q_EMIT agentRemoved(id);
+        // Core keeps a discarded agent as done: it leaves the list only when it is removed.
+        callRpc(method::SessionsGet, {{"id", params.value("id").toString()}}, [this](const RpcResult &r) {
+            if (r.ok) if (const auto s = Session::fromJson(r.result.toObject())) { m_agents.upsert(*s); emitCounts(); if (s->id == m_selected) Q_EMIT selectedAgentChanged(); }
+        });
+    } else if (method == QLatin1String(method::SessionsRemove)) {
+        for (const auto &id : result.toObject().value("removed").toArray()) dropAgent(id.toString());
+        refreshInbox(); // an inbox item of a removed agent can be sent again
     } else if (method == QLatin1String(method::ApprovalsDecide)) {
         if (const auto a = Approval::fromJson(result.toObject())) { m_approvals.upsert(*a); emitCounts(); Q_EMIT selectedAgentChanged(); }
     } else if (method == QLatin1String(method::InboxMarkSeen) || method == QLatin1String(method::InboxDismiss)) {

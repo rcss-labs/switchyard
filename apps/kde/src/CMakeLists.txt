@@ -78,6 +78,7 @@ qt_add_qml_module(switchyard_ui
         qml/DialogButtons.qml
         qml/DiffTab.qml
         qml/DiscardDialog.qml
+        qml/RemoveDialog.qml
         qml/DisconnectedPane.qml
         qml/FinishDialog.qml
         qml/FinishPane.qml

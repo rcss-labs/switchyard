@@ -2,6 +2,7 @@
 //! host scoping; an [`Api`] implementation answers typed calls.
 
 use crate::call::Call;
+use crate::dispatch::Conn;
 use async_trait::async_trait;
 use serde_json::Value;
 use switchyard_proto::{error_code, RpcError};
@@ -26,6 +27,24 @@ pub trait Api: Send + Sync + 'static {
     /// Host the session runs on, or `None` if the session does not exist. Used to confine a
     /// remote caller to its own host's sessions.
     async fn session_host(&self, session_id: &str) -> Option<String>;
+
+    /// Calls that belong to the connection they arrive on (`runs.*`, `terminals.register`). Only
+    /// connections on Core's own socket get here.
+    async fn connection_call(&self, _conn: &Conn, call: Call) -> Result<Value, RpcError> {
+        Err(RpcError {
+            code: error_code::METHOD_NOT_FOUND,
+            message: format!("unknown method {}", call.method()),
+        })
+    }
+
+    /// A connection on Core's own socket ended, by itself or because Core is stopping. Calls
+    /// that arrived on it may still be running.
+    fn disconnected(&self, _conn: &Conn, _core_is_stopping: bool) {}
+
+    /// The optional features `system.ping` names.
+    fn capabilities(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Called once after the server stops accepting connections.
     async fn shutdown(&self) {}
