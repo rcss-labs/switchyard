@@ -39,19 +39,18 @@ Item {
                 Layout.fillWidth: true
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
-                text: !app.directTerminal ? "The terminal session ended (for example you detached from tmux). The agent itself keeps running."
-                    : tab.agent.terminal === "live" || tab.agent.terminal === "elsewhere" ? "This agent was taken over in another window."
+                text: tab.agent.terminal === "live" || tab.agent.terminal === "elsewhere" ? "This agent was taken over in another window."
                     : "The agent's terminal ended."
             }
             QQC2.Button {
-                visible: app.directTerminal && (tab.agent.terminal === "live" || tab.agent.terminal === "elsewhere")
+                visible: tab.agent.terminal === "live" || tab.agent.terminal === "elsewhere"
                 text: "Bring it here"
                 icon.name: "view-restore"
                 onClicked: terminals.bringHere()
             }
             QQC2.Button {
-                visible: !app.directTerminal || !(tab.agent.terminal === "live" || tab.agent.terminal === "elsewhere")
-                text: app.directTerminal ? "Open again" : "Reattach"
+                visible: !(tab.agent.terminal === "live" || tab.agent.terminal === "elsewhere")
+                text: "Open again"
                 icon.name: "view-refresh"
                 onClicked: terminals.reattach()
             }
@@ -81,6 +80,17 @@ Item {
             visible: terminals.mode === "waiting" && terminals.error === ""
             color: "white"
             text: tab.waitedLong ? "Waiting to start. Other agents are starting first." : "Starting\u2026"
+        }
+        QQC2.Label {
+            objectName: "coreTooOld"
+            textFormat: Text.PlainText
+            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignHCenter
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            visible: terminals.mode === "oldcore"
+            color: "white"
+            text: "This computer's Switchyard is too old to run agents in this window. Update Switchyard, then open it again."
         }
         QQC2.Label {
             objectName: "terminalIdle"
@@ -134,7 +144,7 @@ Item {
             Layout.alignment: Qt.AlignHCenter
             visible: terminals.error === "" && terminals.unavailableReason === "" && terminals.mode === ""
             color: "white"
-            text: tab.agent.state === "preparing" ? "Preparing the workspace. The terminal appears when the agent starts." : "Attaching to the agent..."
+            text: tab.agent.state === "preparing" ? "Preparing the workspace. The terminal appears when the agent starts." : "Starting\u2026"
         }
     }
 }

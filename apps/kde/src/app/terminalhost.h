@@ -1,5 +1,5 @@
 // Hosts one live Konsole KPart per agent in a QStackedWidget. Switching agents only changes the visible
-// page: the part and the `yard attach` process behind it keep running, so no terminal is killed or restarted.
+// page: the part and the `yard run` process behind it keep running, so no terminal is killed or restarted.
 #pragma once
 
 #include <QHash>
@@ -37,7 +37,7 @@ public:
     QStringList agents() const { return m_terminals.keys(); }
 
 Q_SIGNALS:
-    /// The program in the terminal ended (for example the user detached from tmux).
+    /// The program in the terminal ended (the agent ended, or the owner closed it).
     void terminalExited(const QString &agentId);
 
 private:

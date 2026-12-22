@@ -22,6 +22,8 @@ class AppController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString connectionState READ connectionState NOTIFY connectionStateChanged)
     Q_PROPERTY(bool directTerminal READ directTerminal NOTIFY connectionStateChanged)
+    /// Connected to a Core that cannot run agents in this app's terminals (no `direct_terminal`): the app says to update.
+    Q_PROPERTY(bool coreTooOld READ coreTooOld NOTIFY connectionStateChanged)
     Q_PROPERTY(QString connectionError READ connectionError NOTIFY connectionStateChanged)
     Q_PROPERTY(QString socketPath READ socketPath CONSTANT)
     Q_PROPERTY(QString coreVersion READ coreVersion NOTIFY connectionStateChanged)
@@ -155,6 +157,7 @@ public:
 
     // ---- direct terminal (docs/api.md "Direct terminal"); all of it is off for a Core without the capability ----
     /// Core runs agents in terminals of the clients, and asks this app for them (`terminal_wanted`).
+    bool coreTooOld() const { return connectionState() == QLatin1String("connected") && !directTerminal(); }
     bool directTerminal() const { return m_client.hasCapability(QStringLiteral("direct_terminal")); }
     /// The id this app gives `terminals.register`; yard run is told it with `--client-id`.
     QString clientId() const { return m_clientId; }
@@ -234,8 +237,6 @@ public:
     Q_INVOKABLE QString approvalWarning(const QString &approvalId) const;
     /// True shortly after the owner approved a request whose warning says the agent restarts: its terminal session is
     /// about to be replaced, so the terminal view attaches again by itself.
-    Q_INVOKABLE bool restartExpected(const QString &sessionId) const;
-    void forgetRestart(const QString &sessionId) { m_restartExpectedUntil.remove(sessionId); }
     Q_INVOKABLE void decideApproval(const QString &approvalId, const QString &decision, const QString &note, const QJSValue &callback = {});
     Q_INVOKABLE void createAgent(const QVariantMap &request, const QJSValue &callback = {});
     Q_INVOKABLE void unlockAdmin(const QJSValue &callback = {});
@@ -359,8 +360,6 @@ private:
     bool m_removeSupported = true;
     QSet<QString> m_removing; // being removed: never picked as the next agent to show
     QString m_selected, m_requestedTab;
-    QHash<QString, QDateTime> m_restartExpectedUntil;
-    void expectRestart(const sy::Approval &approval);
     ViewState *m_view = nullptr;
     bool m_restored = false;
     QString m_section = QStringLiteral("inbox"), m_settingsSection = QStringLiteral("general"), m_agentSearch;

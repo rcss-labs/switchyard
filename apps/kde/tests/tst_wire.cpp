@@ -23,8 +23,7 @@ private slots:
     void sessionParsesWithOptionalFieldsAbsentOrNull()
     {
         const auto s = Session::fromJson(obj(R"({"id":"s1","name":"Fix DocDB","agent":"codex","host":"local",
-            "workspace_kind":"worktree","path":"/w","repo_path":null,"branch":"DO-1","tmux_target":"sy:s1",
-            "policy":"balanced","overrides":{"aws_write_nonprod":"allow"},"state":"waiting_on_me",
+            "workspace_kind":"worktree","path":"/w","repo_path":null,"branch":"DO-1","policy":"balanced","overrides":{"aws_write_nonprod":"allow"},"state":"waiting_on_me",
             "waiting_reason":"plan_ready","created_at":"2026-05-01T10:00:00Z",
             "usage":{"input_tokens":10,"output_tokens":5,"cache_read_tokens":0,"cache_write_tokens":0,"estimated_cost_usd":0.25}})"));
         QVERIFY(s);
@@ -48,7 +47,7 @@ private slots:
     void sessionSerialisesBackToTheSameFields()
     {
         const auto in = obj(R"({"id":"s1","name":"n","agent":"claude","host":"local","workspace_kind":"scratch",
-            "path":"/p","tmux_target":"t","policy":"balanced","overrides":{},"state":"running",
+            "path":"/p","policy":"balanced","overrides":{},"state":"running",
             "created_at":"2026-05-01T10:00:00.000Z","usage":{"input_tokens":1,"output_tokens":2,
             "cache_read_tokens":3,"cache_write_tokens":4,"estimated_cost_usd":0.5}})");
         QCOMPARE(Session::fromJson(in)->toJson(), in);
@@ -149,8 +148,7 @@ private slots:
 
     void aSessionKnowsWhereItsTerminalIsAndHowItWasInterrupted()
     {
-        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","tmux_target":"",
-            "policy":"balanced","overrides":{},"state":"waiting_on_me","usage":{})";
+        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","policy":"balanced","overrides":{},"state":"waiting_on_me","usage":{})";
         const auto s = Session::fromJson(obj((base + R"(,"waiting_reason":"interrupted","terminal":"elsewhere","last_message":"Step 1 is done.",
             "last_event_at":"2026-12-22T10:00:00Z","interruption":{"cause":"app_quit","was_working":true,"at":"2026-12-22T09:59:00Z"}})").constData()));
         QCOMPARE(*s->waitingReason, WaitingReason::Interrupted);
@@ -187,8 +185,7 @@ private slots:
 
     void knownGapsAreReadLeniently()
     {
-        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","tmux_target":"t",
-            "policy":"balanced","overrides":{},"state":"running","usage":{})";
+        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","policy":"balanced","overrides":{},"state":"running","usage":{})";
         QVERIFY(Session::fromJson(obj((base + "}").constData()))->knownGaps.isEmpty());                       // missing: none
         QVERIFY(Session::fromJson(obj((base + R"(,"known_gaps":null})").constData()))->knownGaps.isEmpty());   // null: none
         QVERIFY(Session::fromJson(obj((base + R"(,"known_gaps":"nope"})").constData()))->knownGaps.isEmpty()); // malformed: none
@@ -199,8 +196,7 @@ private slots:
 
     void unreviewableFilesAndThePlanGateAreReadLeniently()
     {
-        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"worktree","path":"/p","tmux_target":"t",
-            "policy":"balanced","overrides":{},"state":"planning","usage":{})";
+        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"worktree","path":"/p","policy":"balanced","overrides":{},"state":"planning","usage":{})";
         const auto bare = Session::fromJson(obj((base + "}").constData()));
         QVERIFY(bare->unreviewableFiles.isEmpty() && !bare->planFirst && !bare->planApproved);
         const auto odd = Session::fromJson(obj((base + R"(,"unreviewable_files":null,"plan_first":"yes","plan_approved":null})").constData()));
@@ -224,8 +220,7 @@ private slots:
 
     void projectFieldsAreReadLeniently()
     {
-        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"worktree","path":"/p","tmux_target":"t",
-            "policy":"balanced","overrides":{},"state":"failed","usage":{})";
+        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"worktree","path":"/p","policy":"balanced","overrides":{},"state":"failed","usage":{})";
         const auto bare = Session::fromJson(obj((base + "}").constData()));
         QVERIFY(bare->outsidePolicy.isEmpty() && !bare->usesLfs && bare->failureReason.isEmpty() && !bare->needsProjectConsent);
         const auto odd = Session::fromJson(obj((base + R"(,"outside_policy":null,"uses_lfs":null,"failure_reason":null,"needs_project_consent":"yes"})").constData()));

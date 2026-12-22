@@ -338,11 +338,6 @@ void AppController::onEvent(const Event &event)
         break;
     }
     case Event::Type::ApprovalDecided:
-        { // also when it was answered in the terminal or by yard
-            Approval decided = event.approval;
-            if (decided.warning.isEmpty()) decided.warning = approvalWarning(decided.id);
-            expectRestart(decided);
-        }
         m_approvals.upsert(event.approval);
         emitCounts();
         if (event.approval.sessionId == m_selected) Q_EMIT selectedAgentChanged();
@@ -528,19 +523,6 @@ QString AppController::approvalWarning(const QString &approvalId) const
     return a ? a->warning : QString();
 }
 
-void AppController::expectRestart(const Approval &approval)
-{
-    // Only a warned approval that was allowed restarts the agent (docs/api.md, "Approving a network host").
-    if (approval.warning.isEmpty() || approval.decision == ApprovalDecision::Deny) return;
-    m_restartExpectedUntil.insert(approval.sessionId, QDateTime::currentDateTimeUtc().addSecs(120));
-}
-
-bool AppController::restartExpected(const QString &sessionId) const
-{
-    const auto it = m_restartExpectedUntil.constFind(sessionId);
-    return it != m_restartExpectedUntil.constEnd() && *it > QDateTime::currentDateTimeUtc();
-}
-
 void AppController::decideApproval(const QString &approvalId, const QString &decision, const QString &note, const QJSValue &callback)
 {
     DecideApproval d;
@@ -548,8 +530,6 @@ void AppController::decideApproval(const QString &approvalId, const QString &dec
     d.decision = fromWire<ApprovalDecision>(decision).value_or(ApprovalDecision::Deny);
     d.answeredFrom = AnsweredFrom::App;
     d.note = note;
-    // The restart may begin before Core answers, so expect it as soon as the owner decides.
-    if (const auto a = m_approvals.find(approvalId)) { Approval decided = *a; decided.decision = d.decision; expectRestart(decided); }
     call(method::ApprovalsDecide, d.toJson().toVariantMap(), callback);
 }
 
@@ -635,7 +615,6 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["branch"] = s.branch;
     m["baseBranch"] = s.baseBranch;
     m["graduatedTo"] = s.graduatedTo;
-    m["tmuxTarget"] = s.tmuxTarget;
     m["knownGaps"] = s.knownGaps;
     m["outsidePolicy"] = s.outsidePolicy;
     m["usesLfs"] = s.usesLfs;

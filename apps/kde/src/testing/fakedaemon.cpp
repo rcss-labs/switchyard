@@ -62,6 +62,7 @@ void FakeDaemon::setState(const QString &id, SessionState state, std::optional<W
 
 void FakeDaemon::wantTerminal(const QString &sessionId)
 {
+    offered.insert(sessionId);
     auto s = sessions.value(sessionId);
     s.terminal = TerminalStatus::Wanted;
     pushSession(s);
@@ -156,6 +157,14 @@ void FakeDaemon::install()
     s.setHandler("terminals.register", [this](const QJsonObject &p) {
         if (!capabilities.contains("direct_terminal")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
         registered << p;
+        const QString onScreen = p.value("on_screen").toString();
+        if (offerOnScreen && !onScreen.isEmpty() && sessions.contains(onScreen) && !offered.contains(onScreen)) {
+            const auto st = sessions.value(onScreen).state;
+            if (st == SessionState::Running || st == SessionState::Planning || st == SessionState::WaitingOnMe) {
+                offered.insert(onScreen);
+                QTimer::singleShot(0, this, [this, onScreen] { m_server.pushEvent({{"type", "terminal_wanted"}, {"data", QJsonObject{{"session_id", onScreen}}}}); });
+            }
+        }
         return FakeReply::ok();
     });
     s.setHandler("runs.stop_all", [this](const QJsonObject &p) {
@@ -213,7 +222,6 @@ void FakeDaemon::install()
         n.path = n.workspaceKind == WorkspaceKind::Folder ? ws.value("path").toString() : "/tmp/switchyard/" + n.id;
         n.policy = p.value("policy").toString("balanced");
         n.sourceItemId = p.value("source_item_id").toString();
-        n.tmuxTarget = "switchyard:" + n.id;
         n.state = SessionState::Preparing;
         n.createdAt = QDateTime::currentDateTimeUtc();
         sessions.insert(n.id, n);
@@ -829,7 +837,6 @@ void FakeDaemon::seedDemo()
         x.repoPath = kind == WorkspaceKind::Worktree ? "/home/sam/IdeaProjects/infra" : QString();
         x.baseBranch = kind == WorkspaceKind::Worktree ? "main" : QString();
         x.path = kind == WorkspaceKind::Scratch ? "/home/sam/switchyard/scratch/" + id : "/home/sam/IdeaProjects/infra-wt/" + id;
-        x.tmuxTarget = "switchyard:" + id;
         x.policy = "balanced";
         x.createdAt = now.addSecs(-60 * minutesAgo);
         x.usage = {12000, 3400, 80000, 9000, 0.42};

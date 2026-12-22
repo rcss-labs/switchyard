@@ -46,7 +46,6 @@ private:
     /// Starts `yard run` for the session in a terminal here, shown or not. `takeOver` asks Core to stop a run held elsewhere first.
     void attach(const QString &id, bool takeOver = false);
     void terminalWanted(const QString &id);
-    void reattachAfterRestart(const QString &id);
     AppController *m_controller;
     TerminalHost *m_host;
     QRect m_rect;

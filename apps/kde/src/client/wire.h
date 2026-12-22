@@ -119,7 +119,7 @@ struct Session {
     AgentKind agent = AgentKind::Claude;
     QString host;
     WorkspaceKind workspaceKind = WorkspaceKind::Scratch;
-    QString path, repoPath, branch, baseBranch, graduatedTo, tmuxTarget, policy;
+    QString path, repoPath, branch, baseBranch, graduatedTo, policy;
     QMap<Capability, RuleMode> overrides;
     SessionState state = SessionState::Preparing;
     std::optional<WaitingReason> waitingReason;

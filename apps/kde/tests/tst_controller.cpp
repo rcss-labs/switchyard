@@ -28,9 +28,9 @@ struct Env {
     FakeDaemon daemon{server};
     FakeAuthenticator auth;
     AppController controller;
-    explicit Env(bool direct = false)
+    explicit Env(bool olderCore = false)
     {
-        if (direct) daemon.capabilities = {"direct_terminal"};
+        if (olderCore) daemon.capabilities.clear();
         daemon.seedDemo();
         QVERIFY(server.listen());
         controller.setAuthenticator(&auth);
@@ -221,7 +221,7 @@ private slots:
         QVERIFY(many.value("message").toString().contains("Their files are not deleted."));
     }
 
-    void anApprovalWarningReachesTheAgentMapAndAnApprovedWarningExpectsARestart()
+    void anApprovalWarningReachesTheAgentMap()
     {
         Env env;
         QVERIFY(env.connected());
@@ -235,16 +235,13 @@ private slots:
         QCOMPARE(env.controller.selectedAgent().value("firstApprovalWarning").toString(), a.warning);
         QCOMPARE(env.controller.approvalWarning("ap10"), a.warning);
         QCOMPARE(env.controller.approvalWarning("ap1"), QString()); // a plain approval has none
-        QVERIFY(!env.controller.restartExpected("s3"));
-        env.controller.decideApproval("ap10", "once", "");
-        QVERIFY(env.controller.restartExpected("s3")); // the agent is about to be replaced
     }
 
     // ---- direct terminal (docs/api.md "Direct terminal") ----
 
     void theAppRegistersAsATerminalHostAndTellsWhichAgentIsOnScreen()
     {
-        Env env(true);
+        Env env;
         QVERIFY(env.connected());
         QVERIFY(env.controller.directTerminal());
         QTRY_COMPARE(env.daemon.registered.size(), 1);
@@ -259,7 +256,7 @@ private slots:
 
     void anOlderCoreWithoutTheCapabilityIsNeverAskedForTerminals()
     {
-        Env env;
+        Env env(true); // an older Core
         QVERIFY(env.connected());
         QVERIFY(!env.controller.directTerminal());
         env.controller.selectAgent("s3");
@@ -269,7 +266,7 @@ private slots:
 
     void terminalWantedIsPassedOnPerSession()
     {
-        Env env(true);
+        Env env;
         QVERIFY(env.connected());
         QSignalSpy wanted(&env.controller, &AppController::terminalWanted);
         env.daemon.wantTerminal("s3");
@@ -280,7 +277,7 @@ private slots:
 
     void quitWithWorkingAgentsAsksAndNamesThem()
     {
-        Env env(true);
+        Env env;
         QVERIFY(env.connected());
         QSignalSpy asked(&env.controller, &AppController::quitAsked);
         bool proceeded = false, cancelled = false;
@@ -301,7 +298,7 @@ private slots:
 
     void cancellingTheQuitStopsNothing()
     {
-        Env env(true);
+        Env env;
         QVERIFY(env.connected());
         bool proceeded = false, cancelled = false;
         env.controller.askQuit([&] { proceeded = true; }, [&] { cancelled = true; });
@@ -316,7 +313,7 @@ private slots:
 
     void quitWithNobodyWorkingStopsTheRunsWithoutAskingAndThenGoes()
     {
-        Env env(true);
+        Env env;
         QVERIFY(env.connected());
         for (const QString id : {"s3", "s4"}) env.daemon.setState(id, SessionState::Done);
         QTRY_VERIFY(env.controller.agentModel()->find("s3")->state == SessionState::Done && env.controller.agentModel()->find("s4")->state == SessionState::Done);
@@ -330,7 +327,7 @@ private slots:
 
     void quitWaitsForStopAllAtMostTenSeconds()
     {
-        Env env(true);
+        Env env;
         QVERIFY(env.connected());
         env.daemon.stopAllDefer = true; // Core never answers
         env.controller.setQuitWaitMs(200); // the real limit is 10000
@@ -345,7 +342,7 @@ private slots:
 
     void anOlderCoreQuitsAsItAlwaysDid()
     {
-        Env env;
+        Env env(true); // an older Core
         QVERIFY(env.connected());
         QSignalSpy asked(&env.controller, &AppController::quitAsked);
         bool proceeded = false;
@@ -357,7 +354,7 @@ private slots:
 
     void updatingWithWorkingAgentsAsksFirstAndThenInstallsWithStopAgents()
     {
-        Env env(true);
+        Env env;
         QVERIFY(env.connected());
         env.daemon.offerUpdate("0.2.0");
         QTRY_VERIFY(env.controller.updateInfo().value("canInstall").toBool());
@@ -377,7 +374,7 @@ private slots:
 
     void coreRefusingTheInstallEvenWithStopAgentsIsShownAndTheAgentsAreLeftAlone()
     {
-        Env env(true);
+        Env env;
         QVERIFY(env.connected());
         env.daemon.offerUpdate("0.2.0");
         QTRY_VERIFY(env.controller.updateInfo().value("canInstall").toBool());
@@ -392,7 +389,7 @@ private slots:
 
     void updatingWithAnOlderCoreSendsTheInstallAsBefore()
     {
-        Env env;
+        Env env(true); // an older Core
         QVERIFY(env.connected());
         env.daemon.offerUpdate("0.2.0");
         QTRY_VERIFY(env.controller.updateInfo().value("canInstall").toBool());
@@ -405,7 +402,7 @@ private slots:
 
     void interruptedAgentsShowAReasonAndContinueCallsCore()
     {
-        Env env(true);
+        Env env;
         QVERIFY(env.connected());
         auto s = env.daemon.sessions.value("s3");
         s.state = SessionState::WaitingOnMe;
@@ -445,20 +442,6 @@ private slots:
         QVERIFY(!trusted.ok);
         QCOMPARE(trusted.errorCode, error_code::Conflict); // Core: -32005, only isolate_project or discarding
         QVERIFY(call(env.controller, "sessions.retry", {{"id", "s3"}, {"isolate_project", true}}).ok);
-    }
-
-    void denyingAWarnedApprovalExpectsNoRestart()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        Approval a;
-        a.id = "ap11"; a.sessionId = "s3"; a.capability = Capability::NetworkOutsideAllowlist; a.detail = "curl https://e2e.example/x";
-        a.warning = "Opens e2e.example."; a.requestedAt = QDateTime::currentDateTimeUtc();
-        env.daemon.addApproval(a);
-        QVERIFY(QTest::qWaitFor([&] { return !env.controller.approvalWarning("ap11").isEmpty(); }));
-        env.controller.decideApproval("ap11", "deny", "");
-        QTest::qWait(300);
-        QVERIFY(!env.controller.restartExpected("s3"));
     }
 
     void approvalRequestsRaiseANotificationAndMoveTheAgentToWaiting()
@@ -874,7 +857,7 @@ private slots:
 
     void updateNowShowsProgressThenRestartsTheAppOnceWhenCoreIsNewer()
     {
-        Env env;
+        Env env(true);
         startedOn(env, "0.1.0");
         env.daemon.offerUpdate("0.2.0");
         env.daemon.updateStepMs = 60;
@@ -897,7 +880,7 @@ private slots:
     {
         QTemporaryDir dir;
         {
-            Env env;
+            Env env(true);
             ViewState view(dir.filePath("v.ini"));
             env.controller.setViewState(&view);
             startedOn(env, "0.1.0");
@@ -909,7 +892,7 @@ private slots:
             view.sync();
         }
         // The relaunched app is still the old one (for example the files were not replaced) and the owner presses the button again.
-        Env env;
+        Env env(true);
         ViewState view(dir.filePath("v.ini"));
         env.controller.setViewState(&view);
         startedOn(env, "0.1.0");
@@ -953,7 +936,7 @@ private slots:
 
     void losingTheConnectionWhileInstallingReadsAsRestartingThenFallsBack()
     {
-        Env env;
+        Env env(true);
         startedOn(env, "0.1.0");
         env.controller.setRestartingGrace(400);
         env.daemon.offerUpdate("0.2.0");
@@ -981,7 +964,7 @@ private slots:
 
     void aCancelledInstallKeepsTheOfferWithTheErrorAndCanBeTriedAgain()
     {
-        Env env;
+        Env env(true);
         startedOn(env, "0.1.0");
         env.daemon.offerUpdate("0.2.0");
         env.daemon.installOutcome = "cancelled";

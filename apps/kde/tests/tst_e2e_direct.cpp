@@ -28,6 +28,13 @@ public:
     void authenticate(Done done) override { done(true, {}); }
 };
 
+QList<QQuickItem *> visualItems(QQuickItem *root)
+{
+    QList<QQuickItem *> out;
+    for (auto *child : root->childItems()) { out << child; out << visualItems(child); }
+    return out;
+}
+
 struct AppRun;
 QString describe(AppRun &run, const QString &id);
 struct AppRun {
@@ -49,6 +56,17 @@ struct AppRun {
         controller.connectToCore(socket);
     }
     bool connected() { return QTest::qWaitFor([&] { return controller.connectionState() == "connected" && controller.directTerminal(); }, 15000); }
+    bool sceneShows(const QString &text)
+    {
+        for (auto *item : visualItems(window->quickWidget()->rootObject()))
+            if (item->property("text").toString().contains(text)) return true;
+        return false;
+    }
+    QQuickItem *itemNamed(const QString &name)
+    {
+        for (auto *item : visualItems(window->quickWidget()->rootObject())) if (item->objectName() == name) return item;
+        return nullptr;
+    }
     std::optional<Session> session(const QString &id) { return controller.agentModel()->find(id); }
     bool waitFor(const std::function<bool()> &pred, int ms = 30000) { return QTest::qWaitFor(pred, ms); }
     QString create(const QString &name)
@@ -136,6 +154,7 @@ class TstE2eDirect : public QObject {
     QProcess m_core;
     void startCore()
     {
+        if (m_core.state() != QProcess::NotRunning) { m_core.terminate(); if (!m_core.waitForFinished(5000)) { m_core.kill(); m_core.waitForFinished(5000); } }
         QFile::remove(qEnvironmentVariable("SWITCHYARD_SOCKET"));
         auto env = QProcessEnvironment::systemEnvironment();
         env.insert("SWITCHYARD_DIRECT_TERMINAL", "1");
@@ -150,6 +169,123 @@ private slots:
     void cleanupTestCase()
     {
         if (m_core.state() != QProcess::NotRunning) { m_core.terminate(); m_core.waitForFinished(5000); m_core.kill(); }
+    }
+
+    // The rest of what the app does with a real Core: create, approve (the agent restarts in the same terminal), the diff,
+    // the saved view after a restart, a plan that gates the agent, and a session that cannot be prepared.
+    void createApproveDiffReopenPlanAndFailedAgent()
+    {
+        const QString socket = qEnvironmentVariable("SWITCHYARD_SOCKET");
+        if (socket.isEmpty() || qEnvironmentVariable("SY_CORE_BIN").isEmpty()) QSKIP("run scripts/e2e-core.sh with SY_E2E_INNER=e2e-direct-inner.sh");
+        if (m_core.state() == QProcess::NotRunning) startCore();
+        if (QTest::currentTestFailed()) return;
+        const QString ini = m_dir.filePath("view-state-2.ini");
+        QString id, path;
+        {
+            AppRun run(ini, socket);
+            QVERIFY2(run.connected(), "never connected to the real Core");
+            id = run.create("e2e-scratch");
+            QVERIFY(!id.isEmpty());
+            run.controller.openAgent(id, "terminal");
+            QVERIFY2(run.waitFor([&] { return run.window->terminalHost()->hasTerminal(id) && run.session(id) && run.session(id)->terminal == TerminalStatus::Live; }),
+                     qPrintable("did not start: " + describe(run, id)));
+            path = run.session(id)->path;
+            run.answerTrust(id);
+            const int pidBefore = run.window->terminalHost()->processId(id);
+
+            // A gated network command asks; the warning is shown in full next to the buttons.
+            QVERIFY2(run.typeGatedCommand(id, "x"), "no approval arrived");
+            QString approvalId;
+            run.controller.callRpc("approvals.list", {{"session_id", id}, {"pending_only", true}}, [&](const RpcResult &r) {
+                const auto list = r.result.toArray();
+                if (!list.isEmpty()) approvalId = list.first().toObject().value("id").toString();
+            });
+            QVERIFY(run.waitFor([&] { return !approvalId.isEmpty(); }, 5000));
+            const QString warning = run.controller.selectedAgent().value("firstApprovalWarning").toString();
+            QVERIFY2(!warning.isEmpty(), "Core sent no warning for a network approval");
+            QVERIFY2(run.waitFor([&] { return run.sceneShows(warning); }, 5000), "the warning is not on screen");
+            QJSEngine &js = *run.window->quickWidget()->engine();
+            js.globalObject().setProperty("out", js.newObject());
+            auto decided = js.evaluate("(function(ok, r, m) { out.decided = ok; out.decideMessage = m })");
+            run.controller.decideApproval(approvalId, "once", "", decided);
+            QVERIFY2(run.waitFor([&] { return js.globalObject().property("out").property("decided").toBool(); }, 15000),
+                     qPrintable(js.globalObject().property("out").property("decideMessage").toString()));
+            // Core restarts the agent with its conversation in the same terminal: the same yard run, no new attach.
+            QVERIFY2(run.waitFor([&] { return run.session(id)->state == SessionState::Running && run.session(id)->terminal == TerminalStatus::Live; }, 30000),
+                     qPrintable("after approving: " + describe(run, id)));
+            QTest::qWait(1500);
+            QCOMPARE(run.window->terminalHost()->processId(id), pidBefore);
+            QVERIFY(run.window->terminalHost()->isProcessAlive(id));
+            QVERIFY(!run.itemNamed("endedBar") || !run.itemNamed("endedBar")->isVisible());
+
+            // What the sandbox cannot cover shows on the Info tab.
+            QVERIFY2(run.waitFor([&] { return !run.controller.selectedAgent().value("knownGaps").toStringList().isEmpty(); }, 10000), "the session has no known_gaps");
+            run.controller.openAgent(id, "info");
+            QVERIFY(run.waitFor([&] { return run.sceneShows("Not covered by the sandbox"); }, 5000));
+
+            // A change in the scratch folder shows in the Diff tab.
+            QFile changed(path + "/e2e-change.txt");
+            QVERIFY(changed.open(QIODevice::WriteOnly));
+            changed.write("hello from the agent\n");
+            changed.close();
+            run.controller.openAgent(id, "diff");
+            QVERIFY2(run.waitFor([&] { return run.sceneShows("e2e-change.txt"); }, 10000), "the diff does not show the change");
+            QTest::qWait(300);
+            run.view.sync();
+        } // the app goes with no Quit: the agent is cut off, and comes back below
+
+        AppRun again(ini, socket);
+        QVERIFY(again.connected());
+        QVERIFY2(again.waitFor([&] { return again.controller.selectedAgentId() == id; }, 10000), qPrintable("selected: " + again.controller.selectedAgentId()));
+        QCOMPARE(again.controller.tabFor(id), QString("diff"));
+        QVERIFY2(again.waitFor([&] { return again.sceneShows("e2e-change.txt"); }, 10000), "the Diff tab did not come back");
+        QVERIFY2(again.waitFor([&] { return again.window->terminalHost()->hasTerminal(id); }, 30000), "the agent did not come back by itself");
+
+        // A plan-first agent stays gated until its plan is approved.
+        {
+            QJSEngine &pj = *again.window->quickWidget()->engine();
+            pj.globalObject().setProperty("pl", pj.newObject());
+            auto planCb = pj.evaluate("(function(ok, r, m) { pl.done = true; pl.ok = ok; pl.id = r ? r.id : ''; pl.message = m })");
+            again.controller.createAgent({{"name", "e2e-plan"}, {"workspace", "scratch"}, {"agent", "claude"}, {"policy", again.controller.policyNames().value(0)},
+                                          {"host", again.controller.hostNames().value(0)}, {"planFirst", true}, {"firstPrompt", "add a feature"}}, planCb);
+            QVERIFY(again.waitFor([&] { return pj.globalObject().property("pl").property("done").toBool(); }, 10000));
+            QVERIFY2(pj.globalObject().property("pl").property("ok").toBool(), qPrintable(pj.globalObject().property("pl").property("message").toString()));
+            const QString planId = pj.globalObject().property("pl").property("id").toString();
+            again.controller.openAgent(planId, "plan");
+            QVERIFY(again.waitFor([&] { return again.window->terminalHost()->hasTerminal(planId); }, 20000));
+            again.answerTrust(planId);
+            QVERIFY2(again.waitFor([&] { return again.controller.selectedAgent().value("waitingReason") == "plan_ready"; }, 30000), "the plan never became ready");
+            QVERIFY(again.controller.selectedAgent().value("planFirst").toBool() && !again.controller.selectedAgent().value("planApproved").toBool());
+            QVERIFY(again.waitFor([&] { return again.sceneShows("do the thing"); }, 10000));
+            auto *approve = again.itemNamed("approvePlan");
+            QVERIFY(approve && approve->isEnabled());
+            QMetaObject::invokeMethod(approve, "clicked");
+            QVERIFY2(again.waitFor([&] { return again.controller.selectedAgent().value("planApproved").toBool(); }, 10000), "approving the plan did not set plan_approved");
+        }
+
+        // A session that cannot be prepared ends failed, and the app shows Core's whole reason.
+        QJSEngine &js = *again.window->quickWidget()->engine();
+        js.globalObject().setProperty("bad", js.newObject());
+        auto callback = js.evaluate("(function(ok, r, m) { bad.done = true; bad.ok = ok; bad.id = r ? r.id : ''; bad.message = m })");
+        again.controller.createAgent({{"name", "e2e-bad"}, {"workspace", "worktree"}, {"repoPath", "/nonexistent/repo"}, {"branch", "e2e/bad"}, {"baseBranch", "main"},
+                                      {"agent", "claude"}, {"policy", again.controller.policyNames().value(0)}, {"host", again.controller.hostNames().value(0)}}, callback);
+        QVERIFY(again.waitFor([&] { return js.globalObject().property("bad").property("done").toBool(); }, 10000));
+        const QString badId = js.globalObject().property("bad").property("id").toString();
+        if (js.globalObject().property("bad").property("ok").toBool()) {
+            again.controller.openAgent(badId, "terminal");
+            QVERIFY2(again.waitFor([&] { return again.controller.selectedAgent().value("state") == "failed"; }, 15000), "the bad session never failed");
+            const QString reason = again.controller.selectedAgent().value("failureReason").toString();
+            QVERIFY2(!reason.isEmpty(), "a failed session has no failure_reason");
+            QVERIFY(again.waitFor([&] { return again.sceneShows(reason); }, 5000));
+            auto *button = again.itemNamed("failureDiscard");
+            QVERIFY(button && button->isVisible());
+            std::optional<RpcResult> discarded;
+            again.controller.callRpc("sessions.discard", {{"id", badId}}, [&](const RpcResult &r) { discarded = r; });
+            QVERIFY(again.waitFor([&] { return discarded.has_value(); }, 5000));
+            QVERIFY2(discarded->ok, qPrintable(discarded->errorMessage));
+        } else {
+            qInfo() << "creating a bad worktree is refused up front:" << js.globalObject().property("bad").property("message").toString();
+        }
     }
 
     void agentsStartTypeSwitchQuitComeBackAfterACrashAndACoreRestart()

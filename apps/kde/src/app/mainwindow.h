@@ -18,7 +18,7 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(AppController *controller, AdminAuthenticator *authenticator = nullptr, QWidget *parent = nullptr);
     ~MainWindow() override;
-    /// Writes window geometry to the saved view. Closing or quitting only detaches terminals; agents live in tmux.
+    /// Writes window geometry to the saved view. Closing the window to the tray keeps every terminal and agent running.
     void saveGeometryNow();
     QQuickWidget *quickWidget() const { return m_quick; }
     TerminalHost *terminalHost() const { return m_host; }

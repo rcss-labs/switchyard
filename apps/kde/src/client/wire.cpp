@@ -147,7 +147,6 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.branch = str(o, "branch");
     s.baseBranch = str(o, "base_branch");
     s.graduatedTo = str(o, "graduated_to");
-    s.tmuxTarget = str(o, "tmux_target");
     s.policy = str(o, "policy");
     s.overrides = overridesFromJson(o.value("overrides").toObject());
     s.state = enumField(o, "state", SessionState::Running);
@@ -175,7 +174,7 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
 QJsonObject Session::toJson() const
 {
     QJsonObject o{{"id", id}, {"name", name}, {"agent", toWire(agent)}, {"host", host},
-                  {"workspace_kind", toWire(workspaceKind)}, {"path", path}, {"tmux_target", tmuxTarget},
+                  {"workspace_kind", toWire(workspaceKind)}, {"path", path},
                   {"policy", policy}, {"overrides", overridesToJson(overrides)}, {"state", toWire(state)},
                   {"usage", usage.toJson()}};
     putIf(o, "source_item_id", sourceItemId);

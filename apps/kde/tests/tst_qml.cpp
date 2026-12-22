@@ -64,9 +64,9 @@ struct Harness {
     FakeAuthenticator auth;
     AppController controller;
     std::unique_ptr<MainWindow> window;
-    explicit Harness(bool seed = true, bool listen = true, bool direct = false)
+    explicit Harness(bool seed = true, bool listen = true, bool olderCore = false)
     {
-        if (direct) daemon.capabilities = {"direct_terminal"}; // Core with the direct terminal from the first connection
+        if (olderCore) daemon.capabilities.clear(); // a Core without the direct terminal from the first connection
         if (seed) daemon.seedDemo();
         daemon.attachArgv = {"sh", "-c", "printf '\\033[1;38;5;208m* Claude Code\\033[0m  fake terminal for the layout check\\n\\n> ' ; exec sleep 100000"};
         if (listen) server.listen();
@@ -579,34 +579,14 @@ private slots:
         QVERIFY(s.window->canAnswerFromNotification("ap1"));
     }
 
-    void theTerminalReattachesByItselfAfterApprovingAWarnedApprovalRestartsTheAgent()
-    {
-        Harness s(false);
-        s.daemon.seedDemo();
-        s.daemon.approvals["ap1"].warning = "Opens the host; the agent restarts.";
-        QVERIFY(s.waitConnected());
-        s.controller.openAgent("s2", "terminal");
-        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s2"); }, 8000));
-        const int before = s.window->terminalHost()->processId("s2");
-        QVERIFY(before > 0);
-        s.controller.decideApproval("ap1", "once", ""); // Core restarts the agent: the old tmux session, and our attach client, end
-        QTest::qWait(300);
-        ::kill(before, SIGKILL);
-        QVERIFY2(QTest::qWaitFor([&] {
-            auto *host = s.window->terminalHost();
-            return host->hasTerminal("s2") && host->processId("s2") > 0 && host->processId("s2") != before && host->isProcessAlive("s2");
-        }, 15000), "the terminal did not attach to the restarted agent on its own");
-        QVERIFY(!s.itemNamed("endedBar") || !s.itemNamed("endedBar")->isVisible());
-    }
-
-    void aTerminalThatEndsForAnyOtherReasonStillOffersReattach()
+    void aTerminalThatEndsOffersToOpenItAgainAndWaitsForTheClick()
     {
         Harness s;
         QVERIFY(s.waitConnected());
         s.controller.openAgent("s3", "terminal");
         QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 8000));
         const int before = s.window->terminalHost()->processId("s3");
-        ::kill(before, SIGKILL); // the owner detached: nothing says the agent was restarted
+        ::kill(before, SIGKILL); // the program in the terminal ended
         QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("endedBar") && s.itemNamed("endedBar")->isVisible(); }, 8000));
         QTest::qWait(1500);
         QVERIFY(s.itemNamed("endedBar")->isVisible()); // still waiting for the owner's click
@@ -849,7 +829,7 @@ private slots:
 
     void updateNowInstallsThenTheAppStartsItselfOnceAndQuits()
     {
-        Harness s;
+        Harness s(true, true, true); // an older Core: no question, no stop_agents
         beginUpdate(s);
         QStringList started;
         s.window->setLauncher([&](const QString &exe, const QStringList &args) { started << exe + " " + args.join(' '); return true; });
@@ -868,7 +848,7 @@ private slots:
 
     void whenTheRestartCannotStartTheBannerOffersARestartButton()
     {
-        Harness s;
+        Harness s(true, true, true); // an older Core: no question, no stop_agents
         beginUpdate(s);
         s.window->setLauncher([](const QString &, const QStringList &) { return false; });
         QSignalSpy errors(&s.controller, &AppController::errorMessage);
@@ -924,7 +904,7 @@ private slots:
 
     void restartingReplacesTheDisconnectedPageWhileCoreInstallsAnUpdate()
     {
-        Harness s;
+        Harness s(true, true, true); // an older Core: no question, no stop_agents
         beginUpdate(s);
         s.controller.setRestartingGrace(2000);
         s.daemon.installOutcome = "hold";
@@ -1344,7 +1324,7 @@ private slots:
 
     void aTerminalIsMadeOncePerWantedSessionWhileNothingIsOnScreen()
     {
-        Harness s(true, true, true);
+        Harness s;
         QVERIFY(s.waitConnected());
         s.openInbox(); // no agent page: nothing is shown
         s.daemon.wantTerminal("s3");
@@ -1362,24 +1342,25 @@ private slots:
         QVERIFY(!argv.contains("--take-over"));
     }
 
-    void anOlderCoreMakesNoTerminalOfItsOwnAndKeepsTheOldBar()
+    void anOlderCoreGetsAClearMessageAndNoTerminalAndNoSecondWay()
     {
-        Harness s;
+        Harness s(true, true, true); // a Core without direct_terminal
         QVERIFY(s.waitConnected());
-        s.openInbox();
-        s.settle(300);
-        QCOMPARE(s.window->terminalHost()->agents().size(), 0);
         s.controller.openAgent("s3", "terminal");
-        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 8000));
-        QVERIFY(!hostArgv(s, "s3").contains("env")); // exactly the attach command of today
-        s.window->terminalHost()->dropTerminal("s3");
-        s.window->terminalBridge()->reattach();
-        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 8000));
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "coreTooOld"); }, 3000));
+        QVERIFY(s.itemNamed("coreTooOld")->property("text").toString().contains("too old"));
+        s.shot("77-core-too-old");
+        s.settle(300);
+        QCOMPARE(s.window->terminalHost()->agents().size(), 0); // nothing is started another way
+        QCOMPARE(s.server.countOf("sessions.attach_command"), 0);
+        QCOMPARE(s.server.countOf("terminals.register"), 0);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
     void aSessionWaitingForItsTerminalSaysSo()
     {
-        Harness s(true, true, true);
+        Harness s;
+        s.daemon.offerOnScreen = false; // this test sends the offer itself
         QVERIFY(s.waitConnected());
         auto x = s.daemon.sessions.value("s3");
         x.terminal = TerminalStatus::Wanted; // offered, nobody has claimed it yet, and no event was sent to this window
@@ -1398,7 +1379,8 @@ private slots:
 
     void anAgentRunningInAnotherWindowOffersToBringItHere()
     {
-        Harness s(true, true, true);
+        Harness s;
+        s.daemon.offerOnScreen = false; // this test sends the offer itself
         QVERIFY(s.waitConnected());
         auto x = s.daemon.sessions.value("s3");
         x.terminal = TerminalStatus::Elsewhere;
@@ -1417,7 +1399,7 @@ private slots:
 
     void anInterruptedAgentShowsContinueAndContinueCallsCore()
     {
-        Harness s(true, true, true);
+        Harness s;
         QVERIFY(s.waitConnected());
         auto x = s.daemon.sessions.value("s3");
         x.state = SessionState::WaitingOnMe;
@@ -1436,7 +1418,7 @@ private slots:
 
     void anAgentNotUsedForDaysOffersStartAndTheAnswerNeededBannerNamesTheAgent()
     {
-        Harness s(true, true, true);
+        Harness s;
         QVERIFY(s.waitConnected());
         auto x = s.daemon.sessions.value("s3");
         x.terminal = TerminalStatus::None;
@@ -1458,7 +1440,7 @@ private slots:
 
     void aHostWhoseRunnerIsTooOldSaysToUpdateSwitchyardThere()
     {
-        Harness s(true, true, true);
+        Harness s;
         QVERIFY(s.waitConnected());
         s.daemon.hosts["debian-box"].status = HostStatus::NeedsUpdate;
         s.controller.refreshAll();
@@ -1474,7 +1456,7 @@ private slots:
 
     void anOlderCoreNeverShowsContinueOrTheNewWaitingTexts()
     {
-        Harness s;
+        Harness s(true, true, true); // an older Core
         QVERIFY(s.waitConnected());
         auto x = s.daemon.sessions.value("s3");
         x.state = SessionState::WaitingOnMe;
@@ -1487,7 +1469,7 @@ private slots:
 
     void quittingWithWorkingAgentsAsksNamesThemAndOnlyQuitStopsThem()
     {
-        Harness s(true, true, true);
+        Harness s;
         QVERIFY(s.waitConnected());
         int quits = 0;
         s.window->setQuitter([&] { ++quits; });
@@ -1524,7 +1506,7 @@ private slots:
 
     void closingTheWindowHidesItWhenThereIsATrayAndFollowsTheQuitPathWhenThereIsNone()
     {
-        Harness s(true, true, true);
+        Harness s;
         QVERIFY(s.waitConnected());
         int quits = 0;
         s.window->setQuitter([&] { ++quits; });
@@ -1545,7 +1527,7 @@ private slots:
 
     void everyWayOutOfTheAppAsksAboutUnsavedGlobalFileEditsFirst()
     {
-        Harness s;
+        Harness s(true, true, true); // a Core without agents to stop: only the unsaved edits are asked about
         QVERIFY(s.waitConnected());
         int quits = 0, launches = 0;
         s.window->setQuitter([&] { ++quits; });
