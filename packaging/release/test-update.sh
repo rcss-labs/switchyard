@@ -82,12 +82,20 @@ server=$!
 finish() {
     local code=$?
     kill "$server" || true
+    if [[ $code -ne 0 ]]; then
+        echo "requests to the local release page:"
+        cat "$work/http.log"
+    fi
     if [[ $code -ne 0 && $mac == false ]]; then
         systemctl --user show switchyard-core.service -p ActiveState,SubState,Result,ExecMainStatus,NRestarts || true
         journalctl --user -u switchyard-core.service --no-pager --lines 20 --output cat || true
     fi
 }
 trap finish EXIT
+# Python first looks up the name of the address, which can take many seconds on a Mac.
+curl --fail --silent --show-error --output /dev/null --retry 60 --retry-delay 1 --retry-connrefused \
+    http://127.0.0.1:8765/latest/download/update.json
+echo "the local release page answers after $SECONDS s"
 
 if $mac; then
     sudo installer -pkg "$work/old/Switchyard-$old.pkg" -target /
