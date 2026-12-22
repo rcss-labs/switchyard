@@ -177,7 +177,7 @@ QVariantMap approvalFolderMap(const Approval &a)
     // The name is shown on a button, so a long one is cut there; the full path is always in `opens`.
     const QString shortName = f.name.size() > 14 ? f.name.left(13) + QChar(0x2026) : f.name;
     return {{"path", f.path}, {"name", f.name}, {"buttonName", shortName}, {"isRepo", f.isRepo}, {"dirty", f.dirty},
-            {"opens", QStringLiteral("Opens ") + f.path + QStringLiteral(" for the rest of this agent's session.") + (f.dirty ? QStringLiteral(" It has uncommitted changes.") : QString())}};
+            {"opens", QStringLiteral("Opens ") + f.path + QStringLiteral(" for the rest of this session.") + (f.dirty ? QStringLiteral(" It has uncommitted changes.") : QString())}};
 }
 
 namespace ApprovalRole {
