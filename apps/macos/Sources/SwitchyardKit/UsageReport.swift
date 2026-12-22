@@ -40,12 +40,34 @@ public enum ModelName {
     }
 }
 
+public struct UsageFigure: Equatable, Sendable {
+    public let value: Double
+    /// Part of the figure could not be priced, so the real one is higher.
+    public let atLeast: Bool
+    public init(value: Double, atLeast: Bool = false) { self.value = value; self.atLeast = atLeast }
+}
+
 public struct UsageDay: Equatable, Identifiable, Sendable {
     public var id: CalendarDay { day }
     public let day: CalendarDay
     public let date: Date
     public internal(set) var cost: [AgentKind: Double] = [:]
     public internal(set) var tokens: [AgentKind: UInt64] = [:]
+
+    /// Tools with any entry that day, with a priced entry, and with an entry that had an unpriced model.
+    var seen: Set<AgentKind> = [], costKnown: Set<AgentKind> = [], costPartial: Set<AgentKind> = []
+
+    /// The day's figure for the legend. nil when entries exist but none could be priced (not $0.00);
+    /// `atLeast` when part of the cost is missing. A tool with no entry that day really spent nothing.
+    public func figure(_ metric: UsageMetric, tool: AgentKind?) -> UsageFigure? {
+        let tools = tool.map { [$0] } ?? AgentKind.allCases
+        let sum = value(metric, tool: tool)
+        guard metric == .cost else { return UsageFigure(value: sum, atLeast: false) }
+        let withEntries = tools.filter(seen.contains)
+        if !withEntries.isEmpty, !withEntries.contains(where: costKnown.contains) { return nil }
+        let missing = withEntries.contains { !costKnown.contains($0) || costPartial.contains($0) }
+        return UsageFigure(value: sum, atLeast: missing)
+    }
 
     /// One tool's figure, or both together when `tool` is nil.
     public func value(_ metric: UsageMetric, tool: AgentKind?) -> Double {
@@ -57,7 +79,8 @@ public struct UsageDay: Equatable, Identifiable, Sendable {
 public struct UsageRow: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
-    public let tool: AgentKind
+    /// nil when Core no longer knows the agent (it was deleted before the upgrade).
+    public let tool: AgentKind?
     public let repository: String?
     /// Models with recorded usage, the one that cost most first.
     public let models: [String]
@@ -70,6 +93,7 @@ public struct UsageRow: Identifiable, Equatable, Sendable {
     public let tokens: UInt64?
     public let pullRequest: Bool
     public var repositoryLabel: String { repository ?? "Scratch" }
+    public var toolName: String { tool?.displayName ?? ModelName.notAvailable }
     /// "Opus 5.5", or "Opus 5.5 +1" when more than one model did the work.
     public var modelLabel: String {
         guard let first = models.first else { return ModelName.notAvailable }
@@ -78,7 +102,8 @@ public struct UsageRow: Identifiable, Equatable, Sendable {
 }
 
 public struct UsageGroup: Identifiable, Equatable, Sendable {
-    public var id: String { name }
+    /// The agent's id when grouped by agent (two agents may share a name), else the name.
+    public let id: String
     public let name: String
     /// Set when everything in the group was done by one tool, so the list can colour it.
     public let tool: AgentKind?
@@ -86,6 +111,9 @@ public struct UsageGroup: Identifiable, Equatable, Sendable {
     /// Of the whole period, 0 to 1.
     public let share: Double
 }
+
+/// What one model did in the period; `cost` is nil when none of its entries could be priced.
+struct ModelSum: Equatable, Sendable { var cost: Double?, tokens: UInt64 = 0, tools: Set<AgentKind> = [] }
 
 /// What the Usage screen shows, computed once from `usage.history`.
 public struct UsageReport: Equatable, Sendable {
@@ -103,6 +131,7 @@ public struct UsageReport: Equatable, Sendable {
     public let hasEntries: Bool
     private let knownToolCost: Set<AgentKind>
     private let knownToolTokens: Set<AgentKind>
+    private let modelSums: [String: ModelSum]
     public let sessionCount: Int
     public let finishedCount: Int
     public let pullRequestCount: Int
@@ -124,6 +153,8 @@ public struct UsageReport: Equatable, Sendable {
         }
         let sessions = Dictionary(history.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         struct Sum { var cost: Double?, tokens: UInt64?, modelCost: [String: Double] = [:] }
+        // Per model, from the entries themselves: a session's cost is not given to the model that cost it most.
+        var perModel: [String: ModelSum] = [:]
         /// An entry made only of unpriced models says nothing about cost; its tokens are still real.
         func costKnown(_ u: TokenUsage) -> Bool { u.unpricedModels.isEmpty || u.estimatedCostUsd > 0 }
         var toolCost: Set<AgentKind> = [], toolTokens: Set<AgentKind> = []
@@ -137,6 +168,13 @@ public struct UsageReport: Equatable, Sendable {
             if costKnown(e.usage) { s.cost = (s.cost ?? 0) + e.usage.estimatedCostUsd; anyCost += e.usage.estimatedCostUsd; anyCostKnown = true }
             s.tokens = (s.tokens ?? 0) + tokens; anyTokens += tokens
             if let model = e.model { s.modelCost[model, default: 0] += e.usage.estimatedCostUsd }
+            if let session = sessions[e.sessionId] {
+                var m = perModel[ModelName.display(e.model), default: ModelSum()]
+                if costKnown(e.usage) { m.cost = (m.cost ?? 0) + e.usage.estimatedCostUsd }
+                m.tokens += tokens
+                if let tool = session.agent { m.tools.insert(tool) }
+                perModel[ModelName.display(e.model)] = m
+            }
             perSession[e.sessionId] = s
             if let tool = sessions[e.sessionId]?.agent {
                 toolTokens.insert(tool)
@@ -145,6 +183,9 @@ public struct UsageReport: Equatable, Sendable {
             if let tool = sessions[e.sessionId]?.agent, var d = byDay[e.day] {
                 d.cost[tool, default: 0] += e.usage.estimatedCostUsd
                 d.tokens[tool, default: 0] += tokens
+                d.seen.insert(tool)
+                if costKnown(e.usage) { d.costKnown.insert(tool) }
+                if !e.usage.unpricedModels.isEmpty { d.costPartial.insert(tool) }
                 byDay[e.day] = d
             }
         }
@@ -159,6 +200,7 @@ public struct UsageReport: Equatable, Sendable {
         totalTokens = history.entries.isEmpty ? nil : anyTokens
         hasEntries = !history.entries.isEmpty
         knownToolCost = toolCost; knownToolTokens = toolTokens
+        modelSums = perModel
         func total(_ values: [UInt64?]) -> UInt64? { let known = values.compactMap { $0 }; return known.isEmpty ? nil : known.reduce(0, +) }
         workedSeconds = total(history.sessions.map(\.workedSeconds))
         waitedSeconds = total(history.sessions.map(\.waitedSeconds))
@@ -176,6 +218,7 @@ public struct UsageReport: Equatable, Sendable {
         let known = metric == .cost ? knownToolCost : knownToolTokens
         if let tool { guard known.contains(tool) else { return nil } }
         else if metric == .cost ? totalCost == nil : totalTokens == nil { return nil }
+        guard tool != nil else { return metric == .cost ? totalCost : totalTokens.map { Double($0) } }
         return days.reduce(0) { $0 + $1.value(metric, tool: tool) }
     }
 
@@ -183,21 +226,27 @@ public struct UsageReport: Equatable, Sendable {
 
     /// Biggest first, with its share of the period's total. Agents without a known figure are left out.
     public func groups(by grouping: UsageGrouping, metric: UsageMetric) -> [UsageGroup] {
-        func key(_ r: UsageRow) -> String {
-            switch grouping {
-            case .agent: return r.name
-            case .tool: return r.tool.displayName
-            case .repository: return r.repositoryLabel
-            case .model: return r.models.isEmpty ? ModelName.notAvailable : ModelName.display(r.models[0])
+        func group(id: String, name: String, value: Double, tools: Set<AgentKind>, total: Double) -> UsageGroup {
+            UsageGroup(id: id, name: name, tool: tools.count == 1 ? tools.first : nil, value: value, share: total > 0 ? value / total : 0)
+        }
+        func ordered(_ groups: [UsageGroup]) -> [UsageGroup] { groups.sorted { ($0.value, $1.name, $1.id) > ($1.value, $0.name, $0.id) } }
+        if grouping == .model {
+            let known = modelSums.compactMap { name, m -> (String, Double, Set<AgentKind>)? in
+                let v = metric == .cost ? m.cost : Double(m.tokens)
+                return v.map { (name, $0, m.tools) }
             }
+            let total = known.reduce(0) { $0 + $1.1 }
+            return ordered(known.map { group(id: $0.0, name: $0.0, value: $0.1, tools: $0.2, total: total) })
         }
         let known = rows.filter { value($0, metric) != nil }
         let total = known.reduce(0) { $0 + (value($1, metric) ?? 0) }
-        return Dictionary(grouping: known, by: key).map { name, members in
-            let sum = members.reduce(0) { $0 + (value($1, metric) ?? 0) }
-            let tools = Set(members.map(\.tool))
-            return UsageGroup(name: name, tool: tools.count == 1 ? tools.first : nil, value: sum, share: total > 0 ? sum / total : 0)
-        }.sorted { ($0.value, $1.name) > ($1.value, $0.name) }
+        if grouping == .agent {
+            return ordered(known.map { group(id: $0.id, name: $0.name, value: value($0, metric) ?? 0, tools: $0.tool.map { [$0] } ?? [], total: total) })
+        }
+        func key(_ r: UsageRow) -> String { grouping == .tool ? r.toolName : r.repositoryLabel }
+        return ordered(Dictionary(grouping: known, by: key).map { name, members in
+            group(id: name, name: name, value: members.reduce(0) { $0 + (value($1, metric) ?? 0) }, tools: Set(members.compactMap(\.tool)), total: total)
+        })
     }
 
     public func rows(sortedBy sort: UsageSort) -> [UsageRow] {
@@ -213,7 +262,7 @@ public struct UsageReport: Equatable, Sendable {
         func text(_ r: UsageRow) -> String {
             switch sort.column {
             case .agent: return r.name
-            case .tool: return r.tool.displayName
+            case .tool: return r.toolName
             case .repository: return r.repositoryLabel
             case .model: return r.modelLabel
             case .result: return r.state?.title ?? "Discarded"

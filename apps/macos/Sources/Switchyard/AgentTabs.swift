@@ -26,7 +26,7 @@ struct BriefTab: View {
                             Text("\(item.source.label) \(item.externalId)").font(.headline)
                             Badge(text: item.status)
                             Spacer()
-                            if let url = URL(string: item.url) { Link("Open source", destination: url) }
+                            if let url = ExternalLinks.safeURL(item.url, source: item.source, jiraBaseUrl: store.settings.jiraBaseUrl) { Link("Open source", destination: url) }
                         }
                         if !item.changes.isEmpty {
                             Label("Changed: " + item.changes.joined(separator: "; "), systemImage: "arrow.triangle.2.circlepath").font(.callout).foregroundStyle(Brand.orangeText)

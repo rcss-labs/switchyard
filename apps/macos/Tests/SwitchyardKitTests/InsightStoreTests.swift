@@ -92,6 +92,19 @@ private func loadedStore(_ state: FakeCoreState = .sample(), auth: CountingAuthe
         #expect(await m.save() && m.saveError == nil)
     }
 
+    @Test func theEditorCannotBeEditedWhileAnotherFileIsOpening() async throws {
+        let (server, store) = try await loadedStore(); defer { store.stop(); server.stop() }
+        let m = store.toolFiles; await m.load()
+        let other = try #require(m.files.last?.id)
+        #expect(m.canEdit)
+        server.delays["tool_files.read"] = .milliseconds(800)
+        let opening = Task { await m.select(other) }
+        #expect(await waitUntil { m.isOpening })
+        #expect(!m.canEdit, "text typed now would be replaced by the file that arrives")
+        await opening.value
+        #expect(m.selectedId == other && m.canEdit && !m.isDirty)
+    }
+
     @Test func leavingWithUnsavedEditsAsksFirst() async throws {
         let (server, store) = try await loadedStore(); defer { store.stop(); server.stop() }
         let m = store.toolFiles; await m.load()
@@ -194,11 +207,15 @@ private func loadedStore(_ state: FakeCoreState = .sample(), auth: CountingAuthe
         let before = server.state.machineStatusCalls
         store.machine.setVisible(true)
         #expect(await waitUntil { server.state.machineStatusCalls >= before + 3 })
+        // Hiding cancels the polling task; once that task has ended it cannot send another request,
+        // however fast or slow the machine is. No fixed wait is needed to show it.
+        let task = try #require(store.machine.poller)
         store.machine.setVisible(false)
-        try await Task.sleep(for: .milliseconds(150))
+        #expect(task.isCancelled && store.machine.poller == nil, "no request while the screen or window is hidden")
+        await task.value
         let stopped = server.state.machineStatusCalls
-        try await Task.sleep(for: .milliseconds(250))
-        #expect(server.state.machineStatusCalls == stopped, "no request while the screen or window is hidden")
+        await store.machine.refresh()
+        #expect(server.state.machineStatusCalls == stopped + 1, "only the explicit refresh sent a request")
     }
 
     @Test func aFailedPollKeepsTheLastGoodPicture() async throws {

@@ -4,7 +4,6 @@ import SwitchyardKit
 
 extension UsageRow {
     // Sortable values for the table headers.
-    var toolName: String { tool.label }
     var resultText: String { state?.label ?? "Discarded" }
     var workedKey: Double { Double(workedSeconds ?? 0) }
     var waitedKey: Double { Double(waitedSeconds ?? 0) }
@@ -104,10 +103,10 @@ struct UsageView: View {
         return HStack(spacing: 12) {
             Text(day.map { $0.date.formatted(.dateTime.day().month()) } ?? "Total").foregroundStyle(.secondary)
             ForEach(AgentKind.allCases, id: \.self) { tool in
-                let value = day.map { $0.value(metric, tool: tool) } ?? report.total(metric, tool: tool)
+                let figure: UsageFigure? = day != nil ? day?.figure(metric, tool: tool) : report.total(metric, tool: tool).map { UsageFigure(value: $0) }
                 HStack(spacing: 5) {
                     RoundedRectangle(cornerRadius: 2).fill(agentColor(tool)).frame(width: 9, height: 9)
-                    Text("\(tool.label) \(value.map { text($0, metric) } ?? ModelName.notAvailable)").monospacedDigit()
+                    Text("\(tool.label) \(figure.map { ($0.atLeast ? "at least " : "") + text($0.value, metric) } ?? ModelName.notAvailable)").monospacedDigit()
                 }
             }
         }.font(.callout)

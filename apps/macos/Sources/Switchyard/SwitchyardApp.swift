@@ -69,6 +69,29 @@ extension ThemePreference {
     }
 }
 
+/// The one question asked before the app goes away (Cmd+Q, the menu bar's Quit, a restart for an update,
+/// logging out) while a global file has edits that are not saved. Closing the window does not quit the app
+/// and keeps the edits in memory, so it needs no question.
+@MainActor
+enum UnsavedEdits {
+    /// The name of the file with unsaved edits, if any. Set when the window appears.
+    static var fileName: (() -> String?)?
+    /// The owner already agreed to lose the edits for the restart in progress, so quitting does not ask again.
+    static var discardAgreed = false
+
+    /// True when the app may go away now: nothing is unsaved, or the owner chose to discard.
+    static func mayQuit(verb: String, gerund: String) -> Bool {
+        if discardAgreed { return true }
+        guard let name = fileName?() else { return true }
+        let alert = NSAlert()
+        alert.messageText = "\(verb) with unsaved changes?"
+        alert.informativeText = "\(name) has edits that are not saved. \(gerund) now loses them."
+        alert.addButton(withTitle: "Keep Editing")
+        alert.addButton(withTitle: "\(verb) and Discard")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+}
+
 /// Starts a second instance of this app bundle and quits the running one. The new instance restores
 /// the open tabs; agents keep running in Core. Does nothing when not running from a .app bundle.
 @MainActor
@@ -76,11 +99,14 @@ enum AppRelauncher {
     static func relaunch() {
         let url = Bundle.main.bundleURL
         guard url.pathExtension == "app" else { return }
+        // Asked before the new instance starts, so keeping the edits does not leave two copies running.
+        guard UnsavedEdits.mayQuit(verb: "Restart", gerund: "Restarting") else { return }
+        UnsavedEdits.discardAgreed = true
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
         NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, _ in
             // Quit only once the new instance exists, so a failed start leaves the app running.
-            guard app != nil else { return }
+            guard app != nil else { DispatchQueue.main.async { UnsavedEdits.discardAgreed = false }; return }
             DispatchQueue.main.async { NSApp.terminate(nil) }
         }
     }
@@ -93,18 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     /// Quitting only detaches: the attach clients end, the agents keep running in their own sessions.
     var onTerminate: (@MainActor () -> Void)?
-    /// The name of a file with unsaved edits, if any. Quitting asks before such edits are lost.
-    var unsavedFileName: (@MainActor () -> String?)?
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let name = MainActor.assumeIsolated({ unsavedFileName?() }) else { return .terminateNow }
-        return MainActor.assumeIsolated {
-            let alert = NSAlert()
-            alert.messageText = "Quit with unsaved changes?"
-            alert.informativeText = "\(name) has edits that are not saved. Quitting now loses them."
-            alert.addButton(withTitle: "Keep Editing")
-            alert.addButton(withTitle: "Quit and Discard")
-            return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
-        }
+        MainActor.assumeIsolated { UnsavedEdits.mayQuit(verb: "Quit", gerund: "Quitting") ? .terminateNow : .terminateCancel }
     }
     func applicationWillTerminate(_ notification: Notification) { MainActor.assumeIsolated { onTerminate?() } }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -126,7 +142,7 @@ struct SwitchyardApp: App {
                     ClientDefaults.theme.apply()
                     model.notifier.activate()
                     delegate.onTerminate = { model.terminals.detachAll() }
-                    delegate.unsavedFileName = { model.store.toolFiles.isDirty ? model.store.toolFiles.current?.file.title : nil }
+                    UnsavedEdits.fileName = { model.store.toolFiles.isDirty ? model.store.toolFiles.current?.file.title : nil }
                 }
                 .task { await Snapshotter.run(model: model) }
         }
