@@ -2472,7 +2472,8 @@ async fn an_agent_decides_and_changes_nothing_on_the_owners_socket() {
 /// a socket merely because it carries that agent's name in its environment.
 #[tokio::test]
 async fn no_agent_socket_opens_before_every_run_is_known() {
-    let mut rig = rig().await;
+    // The runs of these sessions are not adopted by anyone; their sockets stay open meanwhile.
+    let mut rig = rig_with(|c| c.adopt_window = Duration::from_secs(120)).await;
     rig.stop_core().await;
     let store = rig.store();
     let add = |id: &str, created: &str| {
@@ -2511,7 +2512,12 @@ async fn no_agent_socket_opens_before_every_run_is_known() {
     let socket_dir = rig.cfg.agent_socket_dir.clone();
     let probe = tokio::spawn(async move {
         // The agent "zzzz" tries the socket of "aaaa" the moment it exists.
+        let until = std::time::Instant::now() + Duration::from_secs(30);
         let socket = loop {
+            assert!(
+                std::time::Instant::now() < until,
+                "the socket of aaaa never opened"
+            );
             let found = std::fs::read_dir(&socket_dir)
                 .into_iter()
                 .flatten()
