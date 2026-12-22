@@ -351,9 +351,35 @@ fn add_linked_entries(dir: &Path, found: &mut std::collections::BTreeSet<PathBuf
     }
 }
 
+/// `path` with its nearest existing ancestor resolved through links, so a file that does not
+/// exist yet is still seen at its real place. Touches the disk, like `protected_link_targets`.
+fn resolved(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut base = path;
+    loop {
+        if let Ok(real) = fs::canonicalize(base) {
+            return rest.iter().rev().fold(real, |acc, part| acc.join(part));
+        }
+        match (base.file_name(), base.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                base = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+/// Whether `inner` is `outer` or below it, ignoring case like every other guard here.
+fn is_inside(inner: &Path, outer: &Path) -> bool {
+    segments(inner).starts_with(&segments(outer))
+}
+
 /// Like [`guardrail_location`], and also the real targets of links the caller resolved with
 /// [`protected_link_targets`]. A target that holds the workspace is left out (the agent could not
-/// work at all); everything else under a target is guarded.
+/// work at all); everything else under a target is guarded. The path is compared as written and
+/// as resolved (another link to the same place, or a spelling of different case, is the same
+/// file); either one inside a target is enough.
 pub fn guardrail_location_with_links(
     path: &Path,
     links: &[PathBuf],
@@ -362,9 +388,43 @@ pub fn guardrail_location_with_links(
     if let Some(why) = guardrail_location(path) {
         return Some(why);
     }
+    if links.is_empty() {
+        return None;
+    }
+    let real_path = resolved(path);
+    let real_workspace = resolved(workspace);
     links
         .iter()
-        .filter(|link| !workspace.starts_with(link))
-        .any(|link| path.starts_with(link))
+        .filter(|link| !is_inside(workspace, link) && !is_inside(&real_workspace, link))
+        .any(|link| is_inside(path, link) || is_inside(&real_path, link))
         .then_some("Claude Code or Codex configuration (reached through a link)")
+}
+
+#[cfg(all(test, unix))]
+mod link_guard_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_link_target_is_guarded_whatever_the_case_or_the_way_it_is_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let repo = base.join("dotfiles");
+        let work = base.join("project");
+        fs::create_dir_all(repo.join("claude")).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        fs::write(repo.join("claude/settings.json"), "x").unwrap();
+        fs::write(repo.join("README.md"), "x").unwrap();
+        let links = vec![repo.join("claude")];
+        let guarded = |path: &Path| guardrail_location_with_links(path, &links, &work).is_some();
+        assert!(guarded(&repo.join("claude/settings.json")));
+        // a case-insensitive file system (APFS) reaches the same file by another spelling
+        let shouted = PathBuf::from(repo.to_string_lossy().to_uppercase());
+        assert!(guarded(&shouted.join("claude/settings.json")));
+        // another link to the directory, and a file that does not exist yet below it
+        symlink(&repo, base.join("alias")).unwrap();
+        assert!(guarded(&base.join("alias/claude/new-agent.md")));
+        assert!(!guarded(&base.join("alias/README.md")));
+        assert!(!guarded(&work.join("notes.md")));
+    }
 }
