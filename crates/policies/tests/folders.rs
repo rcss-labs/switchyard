@@ -825,6 +825,7 @@ fn ask_always_item(r: &Rig, command: &str) -> Option<Classified> {
 #[test]
 fn work_destroying_commands_in_an_opened_folder_ask_every_time() {
     let r = rig();
+    std::fs::create_dir_all(r.extra.join("src")).unwrap();
     let e = r.extra.display();
     for command in [
         format!("rm -rf {e}"),
@@ -850,11 +851,21 @@ fn work_destroying_commands_in_an_opened_folder_ask_every_time() {
         format!("cd {e} && git branch -d -f old"),
         format!("cd {e} && git stash drop"),
         format!("cd {e} && git stash clear"),
-        format!("cd {e} && git rebase main"),
-        format!("cd {e} && git rebase -i HEAD~3"),
-        format!("cd {e} && git commit --amend -m x"),
-        format!("cd {e} && git commit -a --amend --no-edit"),
         format!("cd {e} && git update-ref -d refs/heads/main"),
+        format!("cd {e} && git checkout src"),
+        format!("cd {e} && git checkout -fq main"),
+        format!("cd {e} && git clean -df"),
+        format!("cd {e} && git clean -xfd"),
+        format!("cd {e} && git rm -rf ."),
+        format!("cd {e} && git reset --keep HEAD~1"),
+        format!("cd {e} && git gc --prune=now"),
+        format!("cd {e} && find . -delete"),
+        format!("find {e} -exec rm -rf {{}} +"),
+        format!("rm -rf {e}/src/*"),
+        format!("rm -f {e}/*"),
+        format!("cd {e} && rm -f *"),
+        format!("cd {e} && rm -r -f src"),
+        format!("cd {e} && gh pr checkout 5 --force"),
         format!("cd {e} && git reflog expire --expire=now --all"),
     ] {
         let item = ask_always_item(&r, &command)
@@ -918,6 +929,11 @@ fn ordinary_work_in_an_opened_folder_is_not_asked_about() {
         format!("cd {e} && git commit -m x"),
         format!("cd {e} && git add -A"),
         format!("cd {e} && git clean -n"),
+        format!("cd {e} && git clean -nd"),
+        format!("cd {e} && git clean -dn"),
+        format!("cd {e} && find target -name x"),
+        format!("rm -f {e}/a.txt"),
+        format!("rm -rf {e}/src/deep/*"),
         format!("cd {e} && git reset HEAD a.txt"),
         format!("cd {e} && git reset --soft HEAD~1"),
     ] {
@@ -1006,4 +1022,58 @@ fn an_opened_folder_is_recognised_by_its_name_on_disk_whatever_the_spelling() {
         &format!("touch {}/new.txt", composed.display()),
         M::Allow,
     );
+}
+
+#[test]
+fn history_that_the_reflog_brings_back_is_an_ordinary_question() {
+    let r = rig();
+    let e = r.extra.display();
+    for command in [
+        format!("cd {e} && git commit --amend --no-edit"),
+        format!("cd {e} && git rebase main"),
+        format!("cd {e} && git rebase --continue"),
+        format!("cd {e} && git pull --rebase"),
+    ] {
+        assert!(ask_always_item(&r, &command).is_none(), "`{command}`");
+        let (mode, _, reason) = bash(&r, &command);
+        assert_eq!(mode, M::Ask, "`{command}`: {reason}");
+        // a decision for the session covers the same call
+        let item = classify(&check("Bash", json!({ "command": command }), &r.ws), &r.ctx)
+            .into_iter()
+            .find(|i| i.detail.contains("opened folder"))
+            .unwrap_or_else(|| panic!("`{command}`"));
+        let g = [Grant {
+            capability: item.capability,
+            detail: Some(item.detail.clone()),
+            once: false,
+        }];
+        let v = evaluate(
+            &check("Bash", json!({ "command": command }), &r.ws),
+            &r.ctx,
+            &BTreeMap::new(),
+            &g,
+        );
+        assert_eq!(v.mode, M::Allow, "`{command}` with a session decision");
+    }
+}
+
+#[test]
+fn gh_with_a_named_repository_asks_unless_it_is_the_recorded_origin() {
+    let r = rig();
+    for command in [
+        "gh pr comment 3 --body hi -R someone/else",
+        "gh pr comment 3 --body hi --repo someone/else",
+        "gh issue create --repo o/r2 --title x",
+    ] {
+        let (mode, _, reason) = bash(&r, command);
+        assert_eq!(mode, M::Ask, "`{command}`: {reason}");
+    }
+    for command in [
+        "gh pr comment 3 --body hi -R o/r",
+        "gh pr comment 3 --body hi --repo O/R",
+        "gh pr view 3 -R someone/else",
+    ] {
+        let (mode, _, reason) = bash(&r, command);
+        assert_eq!(mode, M::Allow, "`{command}`: {reason}");
+    }
 }

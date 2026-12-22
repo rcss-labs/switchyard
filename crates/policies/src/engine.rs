@@ -252,6 +252,11 @@ impl<'a> Engine<'a> {
             .any(|o| p == o || p.parent().is_some_and(|parent| parent == o))
     }
 
+    /// The opened folder itself.
+    pub fn is_opened_root(&self, p: &std::path::Path) -> bool {
+        self.opened.iter().any(|o| p == o)
+    }
+
     /// Asks every time: a decision for the session does not cover it.
     pub fn ask_always(&mut self, capability: Capability, detail: &str) {
         self.push(capability, detail, Floor::AskAlways);
