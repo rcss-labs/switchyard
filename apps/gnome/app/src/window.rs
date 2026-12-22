@@ -700,7 +700,8 @@ impl MainWindow {
                         approval_id: a.id.clone(),
                         session_id: a.session_id.clone(),
                         text: format!("{}: {}", agent.name, capability_label(a.capability)),
-                        needs_reading: a.warning.is_some(),
+                        needs_reading: a.warning.is_some()
+                            || !app_core::viewmodel::allows_once(a.folder.as_ref()),
                     })
                 })
                 .collect();
@@ -725,10 +726,15 @@ impl MainWindow {
     }
 
     /// An answer from a notification or the tray, where the owner may not have read the whole request.
-    /// Allowing something that carries a warning opens the app on that agent's approvals instead.
+    /// Allowing something that carries a warning, or one file of an approval that can only be allowed
+    /// for the whole folder, opens the app on that agent's approvals instead.
     pub fn decide_from_outside(self: &Rc<Self>, approval_id: &str, decision: ApprovalDecision) {
         let state = self.ctx.controller.snapshot();
-        if decision != ApprovalDecision::Deny && !state.answerable_without_reading(approval_id) {
+        let unreadable =
+            decision != ApprovalDecision::Deny && !state.answerable_without_reading(approval_id);
+        let not_one_file =
+            decision == ApprovalDecision::Once && !state.answerable_once(approval_id);
+        if unreadable || not_one_file {
             if let Some(approval) = state.approvals.iter().find(|a| a.id == approval_id) {
                 self.handle(UiCommand::OpenAgent(
                     approval.session_id.clone(),

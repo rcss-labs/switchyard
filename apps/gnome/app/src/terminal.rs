@@ -421,7 +421,11 @@ impl Terminals {
     fn show_direct(self: &Rc<Self>, session: &Session, page: &Rc<TermPage>, focus: bool) {
         let state = self.ctx.controller.snapshot();
         let local = self.host.borrow().local(&session.id);
-        let waiting = local.is_none() && session.terminal == TerminalStatus::Wanted;
+        let waiting = local.is_none()
+            && matches!(
+                session.terminal,
+                TerminalStatus::Wanted | TerminalStatus::None
+            );
         let waited = if waiting {
             let since = page.wanted_since.get().unwrap_or_else(|| {
                 // After 10 seconds the page says why it waits instead of "Starting".
@@ -510,6 +514,23 @@ impl Terminals {
                 self.show_status(page, "emblem-ok-symbolic", "Finished", &text, caption)
             }
         }
+    }
+
+    /// The button under the status text of an agent's page, while it is offered.
+    #[cfg(test)]
+    pub fn page_button(&self, id: &str) -> Option<gtk::Button> {
+        let page = self.pages.borrow().get(id).cloned()?;
+        let offered = page.stack.visible_child_name().as_deref() == Some("status")
+            && page.action.get().is_some();
+        offered.then(|| page.retry.clone())
+    }
+
+    #[cfg(test)]
+    pub fn shows_terminal(&self, id: &str) -> bool {
+        self.pages
+            .borrow()
+            .get(id)
+            .is_some_and(|p| p.stack.visible_child_name().as_deref() == Some("terminal"))
     }
 
     /// Drops terminals of agents that no longer exist.

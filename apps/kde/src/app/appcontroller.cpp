@@ -622,6 +622,7 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["isScratch"] = s.workspaceKind == WorkspaceKind::Scratch;
     m["path"] = s.path;
     m["extraFolders"] = s.extraFolders;
+    m["otherAgentsNote"] = sy::otherAgentsLine(s.otherAgents, true);
     m["repoPath"] = s.repoPath;
     m["branch"] = s.branch;
     m["baseBranch"] = s.baseBranch;
@@ -643,7 +644,7 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["terminal"] = toWire(s.terminal);
     m["interruptedWhileWorking"] = s.interruption && s.interruption->wasWorking;
     m["lastMessage"] = s.lastMessage;
-    m["quietDays"] = s.lastEventAt.isValid() ? static_cast<int>(s.lastEventAt.daysTo(QDateTime::currentDateTimeUtc())) : 0;
+    m["unusedForDays"] = unusedForDays(s, QDateTime::currentDateTimeUtc());
     m["prUrl"] = s.prUrl;
     m["prLinkAllowed"] = !linkToOpen(s.prUrl, jiraBase()).isEmpty();
     const auto folder = folderActionFor(s);

@@ -46,7 +46,7 @@ Item {
                 required property var also
                 required property string warning
                 required property var folder
-                readonly property bool hasFolder: folder !== undefined && folder !== null && folder.path !== undefined
+                readonly property bool hasFolder: folder !== undefined && folder !== null && folder.shownPath !== undefined
                 width: ListView.view.width - Kirigami.Units.largeSpacing * 2
                 x: Kirigami.Units.largeSpacing
                 implicitHeight: col.implicitHeight + Kirigami.Units.largeSpacing * 2
@@ -94,16 +94,14 @@ Item {
                         text: card.warning
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
-                        font.bold: true
                     }
                     QQC2.Label {
                         objectName: "approvalCardFolder"
                         visible: card.pending && card.hasFolder
                         Layout.fillWidth: true
-                        text: card.hasFolder ? card.folder.opens : ""
+                        text: card.hasFolder ? card.folder.text : ""
                         textFormat: Text.PlainText
                         wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                        font.bold: true
                     }
                     QQC2.Label { textFormat: Text.PlainText; visible: card.note !== ""; text: "Note: " + card.note; opacity: 0.8; Layout.fillWidth: true; wrapMode: Text.Wrap }
                     RowLayout {
@@ -118,7 +116,7 @@ Item {
                         objectName: "folderButtons"
                         visible: card.pending && card.hasFolder
                         QQC2.Button { objectName: "cardAllowFolder"; text: card.hasFolder ? "Allow " + card.folder.buttonName + " for this session" : ""; highlighted: true; onClicked: tab.decide(card.approvalId, "session", "", true) }
-                        QQC2.Button { objectName: "cardOnlyThisFile"; text: "Only this file"; onClicked: tab.decide(card.approvalId, "once") }
+                        QQC2.Button { objectName: "cardOnlyThisFile"; visible: card.hasFolder && card.folder.allowsOnce; text: "Only this file"; onClicked: tab.decide(card.approvalId, "once") }
                         QQC2.Button { text: "Deny..."; onClicked: { deny.approvalId = card.approvalId; deny.open() } }
                     }
                 }

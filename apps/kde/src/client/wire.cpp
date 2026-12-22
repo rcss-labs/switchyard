@@ -132,6 +132,12 @@ QJsonObject SourceItem::toJson() const
     return o;
 }
 
+bool unusedForDays(const Session &session, const QDateTime &now)
+{
+    const QDateTime used = session.lastEventAt.isValid() ? qMax(session.lastEventAt, session.createdAt) : session.createdAt;
+    return used.isValid() && used.msecsTo(now) > 3 * 24 * 3600 * 1000LL;
+}
+
 std::optional<Session> Session::fromJson(const QJsonObject &o)
 {
     if (str(o, "id").isEmpty()) return std::nullopt;
@@ -170,6 +176,7 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
         s.interruption = Interruption{str(interruption, "cause"), flag(interruption, "was_working", false), parseTime(interruption.value("at"))};
     s.lastMessage = str(o, "last_message");
     s.lastEventAt = parseTime(o.value("last_event_at"));
+    s.otherAgents = stringList(o, "other_agents");
     return s;
 }
 QJsonObject Session::toJson() const
@@ -200,6 +207,7 @@ QJsonObject Session::toJson() const
     if (interruption) o.insert("interruption", QJsonObject{{"cause", interruption->cause}, {"was_working", interruption->wasWorking}, {"at", formatTime(interruption->at)}});
     putIf(o, "last_message", lastMessage);
     putTime(o, "last_event_at", lastEventAt);
+    if (!otherAgents.isEmpty()) o.insert("other_agents", QJsonArray::fromStringList(otherAgents));
     return o;
 }
 
@@ -253,7 +261,12 @@ std::optional<Approval> Approval::fromJson(const QJsonObject &o)
     a.note = str(o, "note");
     a.warning = str(o, "warning");
     const auto folder = o.value("folder").toObject(); // absent, null or without a path: there is no folder to open
-    if (!str(folder, "path").isEmpty()) a.folder = ApprovalFolder{str(folder, "path"), str(folder, "name"), flag(folder, "is_repo", false), flag(folder, "dirty", false)};
+    if (!str(folder, "path").isEmpty()) {
+        const QString shown = str(folder, "shown_path"); // an older Core has none: the path is shown
+        a.folder = ApprovalFolder{str(folder, "path"), str(folder, "name"), flag(folder, "is_repo", false), flag(folder, "dirty", false),
+                                  shown.isEmpty() ? str(folder, "path") : shown, str(folder, "access"), str(folder, "about"),
+                                  stringList(folder, "other_agents"), flag(folder, "only_whole_folder", false)};
+    }
     a.decidedAt = parseTime(o.value("decided_at"));
     return a;
 }
@@ -271,7 +284,15 @@ QJsonObject Approval::toJson() const
     putIf(o, "note", note);
     putTime(o, "decided_at", decidedAt);
     putIf(o, "warning", warning);
-    if (folder) o.insert("folder", QJsonObject{{"path", folder->path}, {"name", folder->name}, {"is_repo", folder->isRepo}, {"dirty", folder->dirty}});
+    if (folder) {
+        QJsonObject f{{"path", folder->path}, {"shown_path", folder->shownPath.isEmpty() ? folder->path : folder->shownPath}, {"name", folder->name},
+                      {"is_repo", folder->isRepo}, {"dirty", folder->dirty}};
+        putIf(f, "access", folder->access);
+        putIf(f, "about", folder->about);
+        if (!folder->otherAgents.isEmpty()) f.insert("other_agents", QJsonArray::fromStringList(folder->otherAgents));
+        if (folder->onlyWholeFolder) f.insert("only_whole_folder", true);
+        o.insert("folder", f);
+    }
     return o;
 }
 

@@ -69,6 +69,8 @@ pub struct AgentView {
     ctx: Rc<Ctx>,
     terminals: Rc<Terminals>,
     banner: gtk::Box,
+    /// One quiet line when other agents already work in this agent's folder. Nothing is blocked.
+    folder_note: gtk::Label,
     stack: gtk::Stack,
     source: gtk::Box,
     brief: MarkdownPane,
@@ -109,6 +111,15 @@ impl AgentView {
         let banner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         banner.add_css_class("sy-banner");
         banner.set_visible(false);
+        let folder_note = dim_label("");
+        folder_note.set_wrap(true);
+        folder_note.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        folder_note.set_visible(false);
+        folder_note.set_margin_start(12);
+        folder_note.set_margin_end(12);
+        folder_note.set_margin_top(4);
+        folder_note.set_margin_bottom(4);
+        root.append(&folder_note);
         root.append(&banner);
 
         let stack = gtk::Stack::new();
@@ -203,6 +214,7 @@ impl AgentView {
             ctx,
             terminals,
             banner,
+            folder_note,
             stack,
             source,
             brief,
@@ -295,6 +307,7 @@ impl AgentView {
         let live: Vec<&String> = state.agents.keys().collect();
         self.terminals.prune(&live);
         self.refresh_header(state, &session);
+        self.refresh_folder_note(&session);
         self.refresh_banner(state, &session);
         self.refresh_tab_row(state, &session);
         self.refresh_approvals(state, &session);
@@ -478,6 +491,12 @@ impl AgentView {
 
     // ----- banner -----
 
+    fn refresh_folder_note(&self, session: &Session) {
+        let line = session_other_agents_line(&session.other_agents);
+        self.folder_note.set_visible(line.is_some());
+        self.folder_note.set_text(line.as_deref().unwrap_or(""));
+    }
+
     fn refresh_banner(self: &Rc<Self>, state: &AppState, session: &Session) {
         let banner = banner_for(session, state);
         let sig = signature(&(&banner, session.id.as_str()));
@@ -535,7 +554,7 @@ impl AgentView {
                 } else {
                     String::new()
                 };
-                let mut full = format!("Approval needed: {what} - {detail}{extra}");
+                let mut full = detail.clone();
                 if !also.is_empty() {
                     full.push_str("\nAllowing this also allows:");
                     for line in also_lines(&also) {
@@ -549,9 +568,15 @@ impl AgentView {
                 for line in approval_folder_lines(folder.as_deref()) {
                     full.push_str(&format!("\n{line}"));
                 }
-                text.set_text(&full);
-                text.set_tooltip_text(Some(&detail));
+                // Only the title is bold, so that the path and what it means can be read calmly.
+                text.set_text(&format!("Approval needed: {what}{extra}"));
                 self.banner.append(&text);
+                let body = gtk::Label::new(Some(&full));
+                body.set_xalign(0.0);
+                body.set_wrap(true);
+                body.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                body.set_selectable(true);
+                self.banner.append(&body);
                 for choice in approval_buttons(folder.as_deref()) {
                     let b = button(&choice.label);
                     // A long name from outside is cut in the middle of the row, never the buttons beside it.

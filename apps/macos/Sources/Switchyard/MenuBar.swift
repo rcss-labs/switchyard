@@ -55,9 +55,12 @@ struct MenuBarView: View {
                         Text("Also: " + approval.also.map { $0.capability.label }.joined(separator: ", ")).font(.caption).foregroundStyle(Brand.orangeText).lineLimit(2)
                     }
                     HStack {
-                        // No room here for "Allow <name> for this session": that choice is on the card ("Open").
+                        // No room here for "Allow <name> for this session": that choice is on the card ("Open"). When only the whole folder
+                        // can be allowed there is no one-file button here either.
                         let choices = ApprovalChoices(approval)
-                        Button(choices.onceTitle) { Task { await store.decide(approvalId: approval.id, choice: choices.onceChoice) } }.buttonStyle(SignalButtonStyle(compact: true))
+                        if choices.allowsOnce {
+                            Button(choices.onceTitle) { Task { await store.decide(approvalId: approval.id, choice: choices.onceChoice) } }.buttonStyle(SignalButtonStyle(compact: true))
+                        }
                         Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }
                         Spacer()
                         Button("Open") { show(approval.sessionId, .approvals) }.buttonStyle(.link)
@@ -74,7 +77,7 @@ struct MenuBarView: View {
             HStack {
                 Button("Open Switchyard") { NSApp.activate(); openWindow(id: "main") }
                 Spacer()
-                Button("Quit") { NSApp.terminate(nil) }
+                Button("Quit") { AppQuit.request() }
             }
         }
         .padding(12)

@@ -942,11 +942,10 @@ fn codex_config_mode(
             toml.push_str(&format!("{} = \"deny\"\n", toml_string(&entry)));
         }
     }
-    // after the deny of the directory it may live in: this session's own socket
-    toml.push_str(&format!(
-        "{} = \"write\"\n",
-        toml_string(&text(&paths.agent_socket))
-    ));
+    // This session's own socket is deliberately not an entry here: it is a file, and on Linux
+    // Codex treats every `write` entry as a folder root, looks for `<socket>/.aws` in it and
+    // stops with ENOTDIR before any agent starts. Connecting needs only the entry of
+    // `network.unix_sockets` below (checked with the real sandbox of both systems).
     // a worktree commits into the main repository: what a commit needs is writable; hooks,
     // configuration and the files that say where the repository is are read-only
     let git_writable = paths.git_places.writable.iter().map(|p| (p, !read_only));

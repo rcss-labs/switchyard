@@ -367,6 +367,14 @@ async fn the_approval_names_a_special_folder_and_shows_hidden_characters() {
     assert_eq!(folder["path"], home.display().to_string());
     let about = folder["about"].as_str().unwrap();
     assert!(about.contains("home folder"), "{about}");
+    // "Allow sam for this session" would read as a person's name
+    assert_eq!(folder["name"], "home folder");
+    let v = rig.bash(&id, "touch /switchyard-test-file").await;
+    let folder = pending(&mut rig, &id, &v).await["folder"].clone();
+    assert_eq!(
+        (&folder["path"], &folder["name"]),
+        (&json!("/"), &json!("whole computer"))
+    );
 
     let v = rig
         .bash(&id, &format!("touch '{}/x'", tricky.display()))

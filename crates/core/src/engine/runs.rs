@@ -32,7 +32,8 @@ const CLAIM_WAIT: Duration = Duration::from_secs(15);
 /// Agents that come back start two at a time; one counts as started after this at the latest.
 const STARTS_AT_ONCE: usize = 2;
 const START_SLOT: Duration = Duration::from_secs(10);
-/// An agent nobody used for this long comes back only when the owner opens it.
+/// An agent nobody used for this long comes back only when the owner starts it: a terminal claims
+/// it, or `sessions.continue`. That it is on screen is not enough.
 const ASLEEP_AFTER_DAYS: i64 = 3;
 /// Between two tries to bring back an agent that could not be brought back yet.
 const TRY_AGAIN: Duration = Duration::from_secs(5);
@@ -1821,7 +1822,7 @@ impl Engine {
                     let used = s.last_event_at.unwrap_or(s.created_at).max(s.created_at);
                     let asleep = now - used > chrono::Duration::days(ASLEEP_AFTER_DAYS);
                     let was_working = s.interruption.as_ref().is_some_and(|i| i.was_working);
-                    (on_screen || !asleep).then_some((on_screen, was_working, used, s))
+                    (!asleep).then_some((on_screen, was_working, used, s))
                 })
                 .collect();
             (waiting, STARTS_AT_ONCE.saturating_sub(starting))

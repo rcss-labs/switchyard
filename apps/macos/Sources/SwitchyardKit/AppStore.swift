@@ -8,6 +8,14 @@ public protocol AdminAuthenticating: Sendable {
 
 public protocol Notifying: Sendable {
     func post(kind: NoticeKind, title: String, body: String, sessionId: String?)
+    /// `allowsOnce` is false for an approval that can only be allowed for the whole folder: its notification has no "Allow once".
+    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, allowsOnce: Bool)
+}
+
+public extension Notifying {
+    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, allowsOnce: Bool) {
+        post(kind: kind, title: title, body: body, sessionId: sessionId)
+    }
 }
 
 public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
@@ -192,9 +200,8 @@ public final class AppStore {
     public let terminalClientId: String
     /// Creates the terminal of an agent, shown or not, and starts `yard run` in it. Set by the app.
     public var startTerminal: (@MainActor (String) -> Void)?
-    /// Agents whose terminal is waiting for a free place to start, and those that wait for a click.
+    /// Agents whose terminal is waiting for a free place to start.
     public private(set) var queuedTerminals: Set<String> = []
-    public private(set) var asleepTerminals: Set<String> = []
     @ObservationIgnored private var starter = TerminalStartPlanner()
     @ObservationIgnored private var starterTimer: Task<Void, Never>?
 
@@ -204,7 +211,7 @@ public final class AppStore {
     private func detectDirectTerminal() async {
         let caps = (try? await client.capabilities()) ?? []
         directTerminal = caps.contains(Capabilities.directTerminal)
-        guard directTerminal else { return }
+        guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
         starterTimer?.cancel()
         starterTimer = Task { [weak self] in
@@ -217,23 +224,25 @@ public final class AppStore {
     }
 
     private func routeChanged() {
-        guard directTerminal, !restoring else { return }
+        guard directTerminal, !isRestarting, !restoring else { return }
         let shown = onScreenAgent
         Task { try? await client.registerTerminal(clientId: terminalClientId, onScreen: shown) }
         pumpTerminalStarts()
     }
 
     private func pumpTerminalStarts() {
-        guard directTerminal else { return }
+        guard directTerminal, !isRestarting else { return }
         let go = starter.next(now: Date(), session: { [self] id in session(id).map { var s = $0; s.lastEventAt = lastActivity(of: id); return s } }, onScreen: onScreenAgent)
         for id in go { startTerminal?(id) }
         if starter.queued != queuedTerminals { queuedTerminals = starter.queued }
-        if starter.sleeping != asleepTerminals { asleepTerminals = starter.sleeping }
     }
 
-    /// "Start" of an agent that was left asleep.
+    /// "Start" of an agent that was left asleep. Core offers nothing for it; `yard run` asks for its launch.
     public func wakeTerminal(_ id: String) {
-        if starter.wake(id) { startTerminal?(id); pumpTerminalStarts() }
+        guard directTerminal, !isRestarting else { return }
+        starter.wake(id)
+        startTerminal?(id)
+        pumpTerminalStarts()
     }
 
     /// The terminal of this agent is gone (it ended, or the agent was removed): Core may offer it again.
@@ -575,16 +584,35 @@ public final class AppStore {
         }
     }
 
+    /// The app is being replaced by the new version. From here on it takes no agent from Core: the new app does.
+    public private(set) var isRestarting = false
+
     private func relaunch(for version: String) {
+        guard !isRestarting, let relaunchHandler else { return }
         relaunchRecord?.recordRelaunch(version: version)
         persist()  // the open tabs are restored by the new instance
-        relaunchHandler?()
+        isRestarting = true
+        relaunchHandler()
     }
 
-    /// "Restart Switchyard" after Core was updated by someone else.
+    /// Stops what still runs here before the new app starts. The owner agreed to it with the update or the restart.
+    public func stopForRestart() async { await stopAllRuns(reason: .update) }
+
+    /// The owner keeps editing, or the new app could not be started: this one goes on, and offers the restart.
+    public func restartDidNotHappen() {
+        guard isRestarting else { return }
+        isRestarting = false
+        coreUpdatedTo = updateStatus?.currentVersion
+        // Its terminals were closed; Core offers the agents again to a client that registers.
+        starter = TerminalStartPlanner()
+        Task { await detectDirectTerminal() }
+    }
+
+    /// "Restart Switchyard" after Core was updated by someone else. Agents may be working, so the owner is asked.
     public func restartApp() {
         guard let core = coreUpdatedTo ?? updateStatus?.currentVersion else { return }
-        relaunch(for: core)
+        guard quitQuestion(reason: .update) != nil else { relaunch(for: core); return }
+        Task { if await askToStop(for: .update) { relaunch(for: core) } }
     }
 
     private func beginRestartWaitIfInstalling() {
@@ -694,7 +722,9 @@ public final class AppStore {
         case .updateChanged(let status):
             if updatesSupported != false { updatesSupported = true; updateStatus = status; updateEvents += 1 }
         case .notice(let kind, let title, let body, let sessionId):
-            notifier.post(kind: kind, title: title, body: body, sessionId: sessionId)
+            let wholeFolderOnly = kind == .approvalNeeded
+                && sessionId.flatMap { pendingApprovals(for: $0).first }.map { !ApprovalChoices($0).allowsOnce } == true
+            notifier.post(kind: kind, title: title, body: body, sessionId: sessionId, allowsOnce: !wholeFolderOnly)
         }
     }
 
@@ -718,12 +748,17 @@ public final class AppStore {
     }
 
     /// Answers the first pending approval of an agent from a notification button. An approval with a
-    /// warning is never approved from a notification, which cannot show the warning: the app opens
-    /// on it instead. Returns whether the approval was answered.
+    /// warning is never approved from a notification, which cannot show the warning, and neither is one
+    /// that can only be allowed for the whole folder: the app opens on it instead. Returns whether the approval was answered.
     @discardableResult
     public func answerFromNotification(sessionId: String, decision: ApprovalDecision) async -> Bool {
         guard let approval = pendingApprovals(for: sessionId).first else { return false }
         if approval.warning != nil && decision != .deny {
+            open(agent: sessionId, tab: .approvals)
+            return false
+        }
+        // The tool that asked cannot be allowed one file: only the app, which shows the folder, can allow it.
+        if decision != .deny && !ApprovalChoices(approval).allowsOnce {
             open(agent: sessionId, tab: .approvals)
             return false
         }

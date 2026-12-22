@@ -87,10 +87,10 @@ Check with `/sandbox` in Claude Code, or `/status` ("Sandbox not running").
 ## Codex
 
 The generated profile reaches the same bar with Codex's own filesystem table: credential paths,
-Core's data dir and main socket, and container sockets are `deny`. The agent socket is `write`
-and is listed after the data directory entry. The git places (see "Git") are `write` and `read`. Open point:
-if Codex lets a `deny` on a directory win over a `write` on a path inside it, keep the agent socket
-outside the data directory.
+Core's data dir and main socket, and container sockets are `deny`. The agent socket is
+only in `network.unix_sockets`, never a `write` entry: on Linux Codex takes every `write` entry for a
+folder and does not start when one is a file. It therefore has to lie outside the data directory,
+which is `deny`. The git places (see "Git") are `write` and `read`.
 
 From the owner's own `~/.codex/config.toml` the profile takes four values by name, so that an agent
 starts as the owner is used to: `tui.theme`, `tui.status_line`, `model` and

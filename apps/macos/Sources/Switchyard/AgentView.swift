@@ -11,6 +11,12 @@ struct AgentView: View {
     var body: some View {
         VStack(spacing: 0) {
             HeaderRow(session: session)
+            if let line = OtherAgentsNote.sessionLine(session.otherAgents) {
+                // Nothing is blocked: a quiet line, for as long as the agent is here.
+                Text(verbatim: line).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
+                    .accessibilityLabel(line)
+            }
             if !showsConsent { BannerRow(session: session) }
             TabRow(session: session)
             Divider()
@@ -88,7 +94,9 @@ private struct HeaderRow: View {
 private struct BannerRow: View {
     @Environment(AppStore.self) private var store
     @AppStorage("settings.pane") private var settingsPane = "General"
+    @Environment(AppModel.self) private var model
     let session: Session
+    private var pane: DirectPaneState? { store.tab == .terminal ? .of(session, in: store, model: model) : nil }
 
     var body: some View {
         if let approval = store.pendingApprovals(for: session.id).first {
@@ -116,10 +124,10 @@ private struct BannerRow: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ApprovalFolderNote(choices: choices, compact: true)
                     HStack(spacing: 8) {
-                        if let dirty = choices.dirtyNote { ApprovalDirtyNote(text: dirty).lineLimit(1) }
                         Spacer(minLength: 0)
                         Button(title) { Task { await store.decide(approvalId: approval.id, choice: choice) } }.buttonStyle(SignalButtonStyle(compact: true)).lineLimit(1)
-                        Button(choices.onceTitle) { Task { await store.decide(approvalId: approval.id, choice: choices.onceChoice) } }
+                            .accessibilityLabel(choices.folderAccessibilityLabel ?? title)
+                        if choices.allowsOnce { Button(choices.onceTitle) { Task { await store.decide(approvalId: approval.id, choice: choices.onceChoice) } } }
                         Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }
                     }.controlSize(.small)
                 }
@@ -144,7 +152,7 @@ private struct BannerRow: View {
                 Button("Approve plan") { Task { await store.approvePlan(session.id) } }.buttonStyle(SignalButtonStyle(compact: true))
                 Button("View plan") { store.tab = .plan }
             }
-        } else if session.state == .waitingOnMe, session.waitingReason == .interrupted, store.tab == .terminal, store.directTerminal {
+        } else if session.waitingReason == .interrupted, !DirectPaneState.bannerOffersContinue(session, pane: pane) {
             // The terminal tab says it itself, with the same button.
             EmptyView()
         } else if session.state == .waitingOnMe {
@@ -155,7 +163,7 @@ private struct BannerRow: View {
                      : session.waitingReason == .interrupted ? DirectWording.interrupted : "Answer in the terminal.")
                     .foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             } actions: {
-                if session.waitingReason == .interrupted {
+                if DirectPaneState.bannerOffersContinue(session, pane: pane) {
                     Button(DirectWording.continueLabel) { Task { await store.continueSession(session.id) } }.buttonStyle(SignalButtonStyle(compact: true))
                 }
                 if store.tab != .terminal { Button("Open terminal") { store.tab = .terminal } }

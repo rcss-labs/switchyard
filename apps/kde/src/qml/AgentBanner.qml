@@ -29,7 +29,7 @@ Rectangle {
     // What approving really opens, in full, under the buttons it belongs to.
     readonly property string warning: kind === "approval" && agent && agent.firstApprovalWarning ? agent.firstApprovalWarning : ""
     // The folder that allowing for the session opens: what it opens is said in full under the buttons.
-    readonly property var folder: kind === "approval" && agent && agent.firstApprovalFolder && agent.firstApprovalFolder.path ? agent.firstApprovalFolder : null
+    readonly property var folder: kind === "approval" && agent && agent.firstApprovalFolder && agent.firstApprovalFolder.shownPath ? agent.firstApprovalFolder : null
     readonly property real warningHeight: notes.visible ? notes.implicitHeight + Kirigami.Units.largeSpacing : 0
     Layout.preferredHeight: visible ? rowHeight + warningHeight : 0
     implicitHeight: visible ? rowHeight + warningHeight : 0
@@ -64,17 +64,15 @@ Rectangle {
             text: banner.warning
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            font.bold: true
             color: banner.ink
         }
         QQC2.Label {
             objectName: "approvalFolderNote"
             visible: banner.folder !== null
             Layout.fillWidth: true
-            text: banner.folder ? banner.folder.opens : ""
+            text: banner.folder ? banner.folder.text : ""
             textFormat: Text.PlainText
             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-            font.bold: true
             color: banner.ink
         }
     }
@@ -152,7 +150,7 @@ Rectangle {
             QQC2.ToolTip.visible: folderHover.hovered
             QQC2.ToolTip.text: banner.folder ? app.plainText("Allow " + banner.folder.name + " for this session") : ""
         }
-        QQC2.Button { objectName: "onlyThisFileButton"; visible: banner.folder !== null; text: "Only this file"; onClicked: banner.decide("once") }
+        QQC2.Button { objectName: "onlyThisFileButton"; visible: banner.folder !== null && banner.folder.allowsOnce; text: "Only this file"; onClicked: banner.decide("once") }
         PrimaryButton { visible: banner.kind === "approval" && banner.folder === null; text: "Allow once"; onClicked: banner.decide("once") }
         QQC2.Button { visible: banner.kind === "approval" && banner.folder === null; text: "Allow for this agent"; onClicked: banner.decide("session") }
         QQC2.Button {

@@ -537,7 +537,9 @@ fn serve_connection(
                 subscribers.lock().unwrap().push(clone);
             }
         }
-        if writeln!(writer, "{}", serde_json::to_string(&reply).unwrap()).is_err() {
+        // One write: an event pushed by another thread must not land inside the line.
+        let line = format!("{}\n", serde_json::to_string(&reply).unwrap());
+        if writer.write_all(line.as_bytes()).is_err() {
             break;
         }
         for event in events {
@@ -911,8 +913,8 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 last_event_at: None,
                 extra_folders: request.extra_folders,
                 extra_folder_git: Default::default(),
-                folders_in_agent: vec![],
                 other_agents: vec![],
+                folders_in_agent: vec![],
                 created_at: chrono::Utc::now(),
                 ended_at: None,
                 usage: TokenUsage::default(),

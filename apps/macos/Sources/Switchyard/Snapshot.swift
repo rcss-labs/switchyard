@@ -127,9 +127,14 @@ enum Snapshotter {
                 Step(name: "suggest-looking") { store.sendItemId = "i8" },
                 Step(name: "suggest-nothing") { store.sendItemId = "i9" },
                 // An approval that carries a folder: the banner, then the card.
-                Step(name: "approval-folder-banner") { store.open(agent: "s12", tab: .terminal) },
-                Step(name: "approval-folder-card") { store.open(agent: "s12", tab: .approvals) },
-                Step(name: "approval-folder-info") { store.open(agent: "s12", tab: .info) },
+                Step(name: "approval-folder-banner") { store.open(agent: "s15", tab: .terminal) },
+                Step(name: "approval-folder-card") { store.open(agent: "s15", tab: .approvals) },
+                Step(name: "approval-folder-info") { store.open(agent: "s15", tab: .info) },
+                // The home folder (a special folder), and a folder that can only be allowed whole.
+                Step(name: "approval-home-banner") { store.open(agent: "s13", tab: .terminal) },
+                Step(name: "approval-home-card") { store.open(agent: "s13", tab: .approvals) },
+                Step(name: "approval-whole-banner") { store.open(agent: "s14", tab: .terminal) },
+                Step(name: "approval-whole-card") { store.open(agent: "s14", tab: .approvals) },
                 Step(name: "new-agent-sheet") { store.route = .inbox; store.showNewAgent = true },
             ]
             if store.directTerminal {
@@ -178,7 +183,7 @@ enum Snapshotter {
             write(host, to: "\(dir)/menubar-popover.png")
         }
         store.toolFiles.revert()   // quitting asks about unsaved edits
-        NSApp.terminate(nil)
+        AppQuit.request()
     }
 
     /// Presses the buttons of the removal question in this app's own window with performClick, and closes it from code,
