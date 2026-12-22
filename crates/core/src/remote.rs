@@ -78,9 +78,8 @@ fn host_status(status: &LinkStatus) -> HostStatus {
 
 fn daemon_version(status: &LinkStatus) -> Option<String> {
     match status {
-        LinkStatus::Connected { runner_version } | LinkStatus::NeedsUpdate { runner_version } => {
-            Some(runner_version.clone())
-        }
+        LinkStatus::Connected { runner_version, .. }
+        | LinkStatus::NeedsUpdate { runner_version } => Some(runner_version.clone()),
         _ => None,
     }
 }
@@ -211,6 +210,15 @@ impl HostLinks {
             .collect();
         hosts.sort_by(|a, b| a.name.cmp(&b.name));
         hosts
+    }
+
+    /// Whether agents of an earlier version may still work on the host, and why. `None` while it
+    /// is not connected: then nobody knows.
+    pub fn old_agents(&self, host: &str) -> Option<Option<String>> {
+        match self.links.lock().unwrap().get(host)?.handle.status() {
+            LinkStatus::Connected { old_agents, .. } => Some(old_agents),
+            _ => None,
+        }
     }
 
     /// Runs a workspace operation on the host's Runner (`runner.exec`).

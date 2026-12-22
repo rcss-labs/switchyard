@@ -693,6 +693,35 @@ impl Engine {
         }))
     }
 
+    /// An earlier version ran this session's agent in tmux on another computer, whose Runner has
+    /// tried to end it. What came of that is known once it is connected; until then nothing starts.
+    fn settle_old_agent_of_host(&self, session: &Session) -> Result<(), RpcError> {
+        if session.tmux_target.is_empty() || session.host == LOCAL_HOST {
+            return Ok(());
+        }
+        if let Some(refusal) = self.nothing_offered(session) {
+            return Err(refusal);
+        }
+        let known = self.links().and_then(|l| l.old_agents(&session.host));
+        match known {
+            None => Err(conflict(format!("{} is not connected", session.host))),
+            Some(Some(why)) => {
+                self.withdraw(&session.id);
+                self.hold(session, &why);
+                Err(self
+                    .nothing_offered(session)
+                    .unwrap_or_else(|| conflict(why)))
+            }
+            Some(None) => {
+                self.update_session(&session.id, |s| {
+                    s.tmux_target.clear();
+                    true
+                })?;
+                Ok(())
+            }
+        }
+    }
+
     async fn runs_claim(&self, conn: &Conn, p: ClaimRun) -> ApiResult {
         let id = p.session_id.clone();
         self.session(&id)?;
@@ -722,6 +751,7 @@ impl Engine {
         // Each round removes one obstacle: a run that holds the session, then a missing offer.
         for _ in 0..4 {
             let session = self.session(id)?;
+            self.settle_old_agent_of_host(&session)?;
             let yard = conn.peer_pid.and_then(ProcId::of);
             let next = {
                 let mut inner = self.runs();
@@ -1725,7 +1755,9 @@ impl Engine {
                 Some(why) => self.hold(session, &why),
                 None => {
                     let _ = self.update_session(id, |s| {
-                        s.tmux_target.clear();
+                        if s.host == LOCAL_HOST {
+                            s.tmux_target.clear();
+                        } // else its Runner has to say so first (`settle_old_agent_of_host`)
                         s.failure_reason = None; // of an earlier start
                         true
                     });

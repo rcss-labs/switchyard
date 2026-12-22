@@ -14,6 +14,8 @@ pub enum LinkStatus {
     Connecting,
     Connected {
         runner_version: String,
+        /// Why agents of an earlier version may still work there.
+        old_agents: Option<String>,
     },
     /// The Runner on the host speaks an older link protocol: it would
     /// start agents in tmux, which Core no longer does. Nothing is sent to it until it is updated.
@@ -245,7 +247,11 @@ async fn run_once(
     match hello.get("protocol").and_then(Value::as_u64) {
         Some(p) if p == u64::from(LINK_PROTOCOL) => {
             peer_tx.send_replace(Some(peer.clone()));
-            set_status(LinkStatus::Connected { runner_version });
+            let old_agents = hello["old_agents"].as_str().map(str::to_string);
+            set_status(LinkStatus::Connected {
+                runner_version,
+                old_agents,
+            });
         }
         Some(p) if p < u64::from(LINK_PROTOCOL) => {
             // Kept open and watched, but not offered to callers.

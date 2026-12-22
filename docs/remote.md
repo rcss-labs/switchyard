@@ -50,7 +50,7 @@ JSON-RPC methods on the link:
 
 | Method | Purpose |
 |---|---|
-| `runner.hello {protocol, core_id}` | Handshake, and the first call: nothing else is served before it. `protocol` is 2; a lower one is refused (-32602). `core_id` (16 to 128 letters, digits, `-`, `_`) names the Core. Result `{runner_version, protocol}`. |
+| `runner.hello {protocol, core_id}` | Handshake, and the first call: nothing else is served before it. `protocol` is 2; a lower one is refused (-32602). `core_id` (16 to 128 letters, digits, `-`, `_`) names the Core. Result `{runner_version, protocol, old_agents?}`; `old_agents` says why agents of an earlier version may still work on the host. |
 | `runner.ping` | Application keepalive every 15 s, 10 s timeout. |
 | `runner.exec {op, args}` | Run a workspace operation. The names are the variants of `Op` in `crates/runner/src/ops.rs`: worktrees, scratch folders, diff, the small files under `.switchyard/`, rules, the check of the CLIs. |
 
@@ -97,5 +97,5 @@ Design: `docs/direct-terminal.md`, sections 2 and 7. The Runner starts no CLI. I
 - **Two Cores.** One Core holds a host at a time. Another `core_id` is refused with -32005 ("another Core is connected to this host") while the first has been heard within 45 s. When it takes over a silent one, the old Core's offers are dropped and its runs are stopped: runs are never inherited and never reported to the other Core. The same `core_id` reconnecting replaces its own old link at once.
 - **Older Core, newer Runner.** Refused in `runner.hello` with the advice to update Switchyard on the computer.
 - **Newer Core, older Runner.** The Runner answers protocol 1; the link reports `needs_update` and sends nothing to it.
-- **Agents of an older Runner.** At its start, before it serves Core, the Runner ends the agents that an older one left in `tmux -L switchyard`: only the windows in which a process uses an agent socket of this Runner, SIGTERM first. The server itself is ended when nothing else is in it.
+- **Agents of an older Runner.** At its start, before it serves Core, the Runner ends the agents that an older one left in `tmux -L switchyard`: only the windows in which a process uses an agent socket of this Runner, SIGTERM first. The server itself is ended when nothing else is in it. When it cannot be sure that they ended, it says why in the answer to `runner.hello`; Core then holds the sessions that such an agent worked for, with that reason, until the owner presses Continue.
 - **Leftover sweep.** When a run ends, when the link (re)connects, and at start (15 s after the first connection, or after 60 s with no Core), processes that carry the session's marker and belong to no live run are ended. The sweep is `switchyard_proto::sweep`; it is refused for anything that is not a session id.

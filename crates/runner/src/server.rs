@@ -62,6 +62,9 @@ pub struct RunnerConfig {
     /// run inside an agent.
     pub check_marker: bool,
     pub version: String,
+    /// Why agents that an earlier version ran in tmux may still work here. Told to Core, which
+    /// then does not start their sessions by itself.
+    pub old_agents: Option<String>,
     /// How long a relayed agent call may wait for Core.
     pub upstream_timeout: Duration,
     pub expected_uid: u32,
@@ -79,6 +82,7 @@ impl RunnerConfig {
             programs: None,
             check_marker: true,
             version: env!("CARGO_PKG_VERSION").into(),
+            old_agents: None,
             upstream_timeout: Duration::from_secs(30),
             expected_uid: current_uid(),
         }
@@ -110,6 +114,7 @@ struct ControlConn {
     me: WeakPeer,
     executor: Arc<dyn Executor>,
     version: String,
+    old_agents: Option<String>,
 }
 
 #[async_trait]
@@ -117,7 +122,11 @@ impl Handler for ControlConn {
     async fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         if method == "runner.hello" {
             let protocol = self.hub.hello(self.conn, self.me.upgrade(), &params)?;
-            return Ok(json!({"runner_version": self.version, "protocol": protocol}));
+            let mut answer = json!({"runner_version": self.version, "protocol": protocol});
+            if let Some(why) = &self.old_agents {
+                answer["old_agents"] = json!(why);
+            }
+            return Ok(answer);
         }
         if !self.hub.controller_calls(self.conn) {
             return Err(rpc_error(
@@ -338,11 +347,12 @@ impl Runner {
                     let conn = hub.new_conn();
                     let (executor, version, conn_hub) =
                         (self.executor.clone(), self.config.version.clone(), hub.clone());
+                    let old_agents = self.config.old_agents.clone();
                     // The newest Core with the same identity wins: after a network drop the old
                     // connection can look alive for minutes, and Core must be able to reconnect
                     // at once. A different Core is refused while this one is alive (see Hub).
                     let peer = Peer::start_cyclic(r, w, move |me| {
-                        Arc::new(ControlConn { hub: conn_hub, conn, me, executor, version })
+                        Arc::new(ControlConn { hub: conn_hub, conn, me, executor, version, old_agents })
                     }, None);
                     let (keep_hub, close_hub) = (hub.clone(), hub.clone());
                     supervise_conn(

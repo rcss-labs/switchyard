@@ -440,3 +440,65 @@ async fn idle_agent(rig: &mut Rig, host: &RemoteHost) -> Running {
     std::fs::write(conversations.join(format!("{}.jsonl", run.id)), "{}\n").unwrap();
     run
 }
+
+/// An agent that an earlier version ran in tmux on the other computer: no run was recorded.
+/// `remains` is what the Runner there says about it after its update.
+async fn after_an_update_from_tmux(remains: Option<&str>) -> (Rig, RemoteHost, String) {
+    let (mut rig, mut host) = remote().await;
+    let run = idle_agent(&mut rig, &host).await;
+    let id = run.id.clone();
+    rig.stop_core().await;
+    drop(run);
+    host.stop_runner().await;
+    host.sockets.take().unwrap().close(&id);
+    std::fs::remove_file(rig.cfg.data_dir.join(format!("runs/{id}.json"))).unwrap();
+    let store = rig.store();
+    let mut old = store.get_session(&id).unwrap().unwrap();
+    old.tmux_target = format!("sy-{id}");
+    old.terminal = switchyard_proto::TerminalStatus::None;
+    old.interruption = None;
+    store.upsert_session(&old).unwrap();
+    host.old_agents = remains.map(str::to_string);
+    host.start_runner();
+    rig.start_core().await;
+    rig.wait_host("box", "connected").await;
+    (rig, host, id)
+}
+
+#[tokio::test]
+async fn an_old_agent_that_may_still_run_on_a_host_is_continued_only_by_the_owner() {
+    let why = "its tmux server did not answer";
+    let (mut rig, host, id) = after_an_update_from_tmux(Some(why)).await;
+    // Also after another start of Core.
+    for _ in 0..2 {
+        for _ in 0..2 {
+            let (code, message) = rig.claim_error(&id, json!({})).await;
+            assert_eq!(code, error_code::CONFLICT);
+            assert!(message.contains(why), "{message}");
+        }
+        let now = rig.session(&id).await;
+        assert_eq!(now["state"], "waiting_on_me", "{now}");
+        assert_eq!(now["waiting_reason"], "interrupted");
+        assert!(
+            now["failure_reason"].as_str().unwrap().contains(why),
+            "{now}"
+        );
+        rig.stop_core().await;
+        rig.start_core().await;
+        rig.wait_host("box", "connected").await;
+    }
+    rig.claim_error(&id, json!({})).await;
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    let run = started(&rig, &host, &id).await;
+    assert!(run.launch["argv"].to_string().contains("--resume"));
+    let now = rig.session(&id).await;
+    assert!(now["failure_reason"].is_null(), "{now}");
+    assert_eq!(now["tmux_target"], "");
+}
+
+#[tokio::test]
+async fn an_agent_of_a_host_whose_old_one_was_ended_comes_back_by_itself() {
+    let (rig, host, id) = after_an_update_from_tmux(None).await;
+    let run = started(&rig, &host, &id).await;
+    assert!(run.launch["argv"].to_string().contains("--resume"));
+}
