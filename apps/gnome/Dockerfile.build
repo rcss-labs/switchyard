@@ -41,5 +41,8 @@ COPY --chown=builder:builder Cargo.toml Cargo.lock /src/
 COPY --chown=builder:builder crates /src/crates
 COPY --chown=builder:builder branding /src/branding
 COPY --chown=builder:builder apps/gnome /src/apps/gnome
+# A test compares the words for a stopped terminal with the ones of the Mac app.
+COPY --chown=builder:builder apps/macos/Sources/SwitchyardKit/DirectPaneState.swift /src/apps/macos/Sources/SwitchyardKit/
+COPY --chown=builder:builder apps/macos/Sources/Switchyard/DirectTerminalPane.swift /src/apps/macos/Sources/Switchyard/
 WORKDIR /src/apps/gnome
 RUN ./scripts/container-test.sh
