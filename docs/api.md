@@ -84,7 +84,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `connectors.set_token` (admin) | `{name, token}` | `{}`; stored in the platform secret store, never echoed or logged |
 | `updates.status` | none | `UpdateStatus` |
 | `updates.check` | none | `UpdateStatus`, after looking for a new release now |
-| `updates.install` | `{version}` | `UpdateStatus`, at once; the rest arrives as `update_changed` events (see "Updates") |
+| `updates.install` | `{version, stop_agents?: bool}` (default false) | `UpdateStatus`, at once; the rest arrives as `update_changed` events (see "Updates") |
 
 New in this revision, all additive: `Session.failure_reason` (string or null, set when `state` is `failed`); `TokenUsage.unpriced_models` (models seen in the transcripts with no price; their cost counts as 0, so the total is a lower bound); `connectors.*`. Clients must ignore unknown fields and default these when absent.
 
@@ -98,6 +98,7 @@ Core finds, downloads and installs new versions; clients only show `UpdateStatus
 
 - **Checking.** With the setting `check_for_updates` (default true) Core looks shortly after it starts and every six hours. A version found for the first time also produces a `notice` of kind `update_available`. A failed background check is silent; `updates.check` reports it in `error`.
 - **"Update now"** calls `updates.install` with the version on screen. -32005 when that is no longer the version on offer, or an install is already running. Phases: `downloading`, then `installing` while the system asks for the owner's password. If the owner cancels or it fails, the phase returns to `idle` with `available` still set and `error` saying why.
+- **Agents** (only with the capability `direct_terminal`; `stop_agents` is ignored without it). While runs are live, `updates.install` refuses with -32005 unless `stop_agents` is true; the message names the agents that are working. Ask the owner, then call it again with `stop_agents: true`. Core downloads first and stops the runs just before the installer starts; their sessions get `interruption.cause = update`. If a run cannot be stopped, nothing is installed. If the install fails or the owner cancels the password question, the agents are offered again (`terminal_wanted`). Without `stop_agents`, an agent that was started during the download also keeps the update from being installed (`error` says so).
 - **Restart.** The installer replaces Core, so the connection drops. Agents keep running. After reconnecting, a client compares its own version with `current_version`: if Core is newer, the client's files were replaced too and it must be started again. A client in which the owner pressed "Update now" restarts itself; any other shows "Switchyard was updated to X" with a "Restart Switchyard" button. An unchanged `current_version` after reconnecting means it was not installed.
 - **"Later"** hides the message until the client is started again or a newer version appears; Settings still shows it.
 

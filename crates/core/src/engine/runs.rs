@@ -152,6 +152,8 @@ struct Slot {
     claimer: Option<Reservation>,
     /// `yard run` waits in its terminal for a lost host: no other terminal is wanted.
     waiting_conn: Option<u64>,
+    /// Held while the session's leftovers are ended, so that no new CLI starts among them.
+    sweeping: Arc<tokio::sync::Mutex<()>>,
     /// The client whose terminal was closed under the agent; it is not asked to open it again.
     closed_by: Option<u64>,
     next_try: Option<Instant>,
@@ -197,6 +199,8 @@ struct Client {
 struct Inner {
     slots: HashMap<String, Slot>,
     clients: Vec<Client>,
+    /// An update is being installed: no agent starts until it failed or Core was replaced.
+    updating: bool,
 }
 
 impl Inner {
@@ -620,6 +624,11 @@ impl Engine {
     }
 
     async fn claim(&self, conn: &Conn, p: ClaimRun) -> ApiResult {
+        if self.runs().updating {
+            return Err(conflict(
+                "Switchyard is being updated; its agents come back afterwards",
+            ));
+        }
         enum Next {
             Take(Box<Launch>),
             StopFirst,
@@ -778,6 +787,9 @@ impl Engine {
     /// the caller gets the ssh command that reaches it.
     async fn hand_over(&self, session: &Session, launch: Launch) -> ApiResult {
         if session.host == LOCAL_HOST {
+            // Before the CLI starts, not after: what an earlier run left behind has the same mark.
+            self.sweep_leftovers(&session.id, Some(&launch.run_id))
+                .await;
             return to_value(&launch);
         }
         let reached = async {
@@ -983,6 +995,43 @@ impl Engine {
             (None, ExitCause::Exited) => self.cli_exited(id, &exit, quick, heard),
         }
         self.slot_changed(id);
+        // `stop_run` waits for the sweep itself; a waiting launch is swept for when it is claimed.
+        if !offered && stop != Some(StopCause::Ended) {
+            let (engine, id) = (self.arc(), id.to_string());
+            tokio::spawn(async move { engine.sweep_leftovers(&id, None).await });
+        }
+    }
+
+    /// Ends what the session's earlier runs left behind on this computer (a host's Runner does it
+    /// there). `claimed` is the run whose CLI has not been started yet; without it nothing may be
+    /// running or waiting to be adopted.
+    async fn sweep_leftovers(&self, id: &str, claimed: Option<&str>) {
+        if self.session(id).is_ok_and(|s| s.host != LOCAL_HOST) {
+            return;
+        }
+        let sweeping = self.runs().slot(id).sweeping.clone();
+        let _alone = sweeping.lock().await;
+        {
+            let inner = self.runs();
+            let run = inner.slots.get(id).and_then(|s| s.run.as_ref());
+            let safe = match (run, claimed) {
+                (None, None) => true,
+                (Some(run), Some(run_id)) => run.record.run_id == run_id && run.started.is_none(),
+                _ => false,
+            };
+            if !safe {
+                return;
+            }
+        }
+        let session = id.to_string();
+        let ended = tokio::task::spawn_blocking(move || {
+            switchyard_proto::sweep::sweep_session(&session, &Default::default())
+        })
+        .await;
+        for left in ended.into_iter().flatten().flatten() {
+            tracing::info!(session = id, pid = left.pid, outcome = ?left.outcome,
+                "ended a process the agent left behind");
+        }
     }
 
     /// The CLI ended by itself.
@@ -1011,6 +1060,20 @@ impl Engine {
         }
     }
 
+    /// Was the agent in the middle of something? `turn` is what its hooks said last.
+    fn is_working(session: &Session, turn: Option<bool>) -> bool {
+        turn.unwrap_or_else(|| {
+            // No event is known: the stored state follows the events.
+            session.agent_started
+                && match session.state {
+                    SessionState::WaitingOnMe => {
+                        session.waiting_reason == Some(WaitingReason::Approval)
+                    }
+                    _ => true,
+                }
+        })
+    }
+
     /// The run ended although the agent was not finished.
     fn interrupted(&self, id: &str, cause: InterruptionCause) {
         let Ok(session) = self.session(id) else {
@@ -1021,16 +1084,7 @@ impl Engine {
         }
         let was_working = {
             let turn = self.runs().slots.get(id).and_then(|s| s.turn_open);
-            turn.unwrap_or_else(|| {
-                // No event is known: the stored state follows the events.
-                session.agent_started
-                    && match session.state {
-                        SessionState::WaitingOnMe => {
-                            session.waiting_reason == Some(WaitingReason::Approval)
-                        }
-                        _ => true,
-                    }
-            })
+            Self::is_working(&session, turn)
         };
         // Its prompts went with it.
         self.resolve_pending(id, ApprovalDecision::Deny);
@@ -1140,10 +1194,10 @@ impl Engine {
     }
 
     async fn runs_stop_all(&self, conn: &Conn, p: StopAll) -> ApiResult {
-        let ids: Vec<String> = {
+        {
             let mut inner = self.runs();
+            // The client that quits must not be given its agents back at once.
             for c in &mut inner.clients {
-                // The client that quits must not be given its agents back at once.
                 if p.reason == StopReason::Update
                     || c.conn.id == conn.id
                     || (c.conn.peer_pid.is_some() && c.conn.peer_pid == conn.peer_pid)
@@ -1151,17 +1205,22 @@ impl Engine {
                     c.quitting = true;
                 }
             }
-            inner
-                .slots
-                .iter()
-                .filter(|(_, s)| s.run.is_some())
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
+        }
+        to_value(&self.stop_all_runs(p.reason).await)
+    }
+
+    async fn stop_all_runs(&self, reason: StopReason) -> StopAllResult {
+        let ids: Vec<String> = self
+            .runs()
+            .slots
+            .iter()
+            .filter(|(_, s)| s.run.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
         let mut stopping = tokio::task::JoinSet::new();
         for id in ids {
             let engine = self.arc();
-            stopping.spawn(async move { engine.stop_run(&id, StopCause::All(p.reason)).await });
+            stopping.spawn(async move { engine.stop_run(&id, StopCause::All(reason)).await });
         }
         let mut result = StopAllResult {
             stopped: 0,
@@ -1173,7 +1232,73 @@ impl Engine {
                 _ => result.remaining += 1,
             }
         }
-        to_value(&result)
+        result
+    }
+
+    /// Why an update cannot be installed now without stopping agents.
+    pub(crate) fn update_would_stop(&self) -> Option<String> {
+        let live: Vec<(String, Option<bool>)> = self
+            .runs()
+            .slots
+            .iter()
+            .filter(|(_, s)| s.run.is_some())
+            .map(|(id, s)| (id.clone(), s.turn_open))
+            .collect();
+        if live.is_empty() {
+            return None;
+        }
+        let mut working: Vec<String> = live
+            .iter()
+            .filter_map(|(id, turn)| {
+                let session = self.session(id).ok()?;
+                Self::is_working(&session, *turn).then_some(session.name)
+            })
+            .collect();
+        working.sort();
+        Some(if working.is_empty() {
+            format!(
+                "the update stops {} open agent(s), none of which is working; confirm it first",
+                live.len()
+            )
+        } else {
+            format!(
+                "the update stops agents that are working: {}; confirm it first",
+                working.join(", ")
+            )
+        })
+    }
+
+    /// The last step before the installer runs: no agent starts any more, and the running ones
+    /// are stopped if the owner agreed to it. After an error everything is as before.
+    pub(crate) async fn stop_for_update(&self, stop_agents: bool) -> Result<(), String> {
+        {
+            // Agents may have started during the download.
+            let refusal = (!stop_agents).then(|| self.update_would_stop()).flatten();
+            let mut inner = self.runs();
+            let running = inner.slots.values().any(|s| s.run.is_some());
+            if running && !stop_agents {
+                return Err(format!(
+                    "The update was not installed: {}.",
+                    refusal.as_deref().unwrap_or("an agent was just started")
+                ));
+            }
+            inner.updating = true;
+        }
+        let result = self.stop_all_runs(StopReason::Update).await;
+        if result.remaining > 0 {
+            self.update_did_not_happen();
+            return Err(format!(
+                "The update was not installed: {} agent(s) could not be stopped. Try again.",
+                result.remaining
+            ));
+        }
+        Ok(())
+    }
+
+    /// This Core goes on: its agents are offered again.
+    pub(crate) fn update_did_not_happen(&self) {
+        self.runs().updating = false;
+        self.runs.kick();
     }
 
     /// `sessions.continue`.
@@ -1267,6 +1392,9 @@ impl Engine {
         };
         let Some((run_id, conn)) = target else {
             self.slot_changed(id);
+            if cause == StopCause::Ended {
+                self.sweep_leftovers(id, None).await;
+            }
             return Ok(());
         };
         match conn {
@@ -1292,7 +1420,11 @@ impl Engine {
         };
         tokio::time::timeout(STOP_LIMIT, gone)
             .await
-            .map_err(|_| conflict("the agent is still running; try again in a moment"))
+            .map_err(|_| conflict("the agent is still running; try again in a moment"))?;
+        if cause == StopCause::Ended {
+            self.sweep_leftovers(id, None).await;
+        }
+        Ok(())
     }
 
     /// The `yard run` of this run is gone. Ends its CLI if it is still there and provably the
@@ -1424,6 +1556,10 @@ impl Engine {
             });
         }
         self.slot_changed(id);
+        // No run waits to be adopted, so whatever carries the session's mark is a leftover (also
+        // an agent that an earlier Core started in tmux: two would share one conversation).
+        let (engine, id) = (self.arc(), id.to_string());
+        tokio::spawn(async move { engine.sweep_leftovers(&id, None).await });
     }
 
     // ---- the loop ----
@@ -1455,7 +1591,11 @@ impl Engine {
     /// that have no run: the one on screen first, then those that were working, then the most
     /// recently used, two at a time.
     async fn start_waiting_agents(&self) {
-        if self.runs().clients.is_empty() {
+        let waits = {
+            let inner = self.runs();
+            inner.clients.is_empty() || inner.updating
+        };
+        if waits {
             return;
         }
         self.announce_offers();

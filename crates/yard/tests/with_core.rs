@@ -1,0 +1,245 @@
+//! The real `yard run`, on a real pty, against the real Core with fake CLIs.
+
+#[path = "../../core/tests/common/mod.rs"]
+mod common;
+
+use common::direct::{file, id_of, rig, rig_with, until, with_secret, Rig, MARKER_SECRET};
+use serde_json::json;
+use std::io::Read;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+
+struct Yard {
+    child: Child,
+    /// The terminal's other end; dropping it closes the terminal.
+    master: Option<std::fs::File>,
+    shown: Arc<Mutex<Vec<u8>>>,
+}
+
+fn yard(rig: &Rig, args: &[&str], client_id: Option<&str>) -> Yard {
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: valid out-pointers; name, modes and size may be null.
+    let rc = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut::<u8>() as _,
+            std::ptr::null_mut::<u8>() as _,
+        )
+    };
+    assert_eq!(rc, 0);
+    // SAFETY: both were just opened and belong to nobody else; no child may inherit them.
+    let (master, slave) = unsafe {
+        libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC);
+        (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave))
+    };
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_yard"));
+    cmd.arg("--socket")
+        .arg(&rig.cfg.socket_path)
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &rig.cfg.home)
+        .env("TERM", "xterm-256color")
+        .env("OF_THE_APP", "not-for-agents")
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::from(slave.try_clone().unwrap()))
+        .stderr(Stdio::from(slave));
+    if let Some(id) = client_id {
+        cmd.env("SWITCHYARD_CLIENT_ID", id);
+    }
+    // SAFETY: only async-signal-safe calls.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+            Ok(())
+        });
+    }
+    let child = cmd.spawn().unwrap();
+    let master = std::fs::File::from(master);
+    // Not blocking, so that the reader holds no reference that would keep the terminal open.
+    // SAFETY: flags of our own descriptor.
+    unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    Yard {
+        child,
+        master: Some(master),
+        shown: Default::default(),
+    }
+}
+
+impl Yard {
+    /// Reads what the terminal shows, as an app does: a full terminal would block its programs.
+    fn drain(&mut self) {
+        let mut buf = [0u8; 4096];
+        while let Some(Ok(n @ 1..)) = self.master.as_mut().map(|m| m.read(&mut buf)) {
+            self.shown.lock().unwrap().extend_from_slice(&buf[..n]);
+        }
+    }
+
+    fn text(&mut self) -> String {
+        self.drain();
+        String::from_utf8_lossy(&self.shown.lock().unwrap()).into_owned()
+    }
+
+    async fn ended(&mut self) -> ExitStatus {
+        let mut status = None;
+        until("yard run ends", || {
+            self.drain();
+            status = self.child.try_wait().unwrap();
+            status.is_some()
+        })
+        .await;
+        status.unwrap()
+    }
+}
+
+impl Drop for Yard {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn starts(s: &serde_json::Value) -> usize {
+    file(s, "starts.log").matches("\n--\n").count()
+}
+
+fn cli_pid(rig: &Rig, id: &str) -> i32 {
+    let text = std::fs::read_to_string(rig.cfg.data_dir.join(format!("runs/{id}.json"))).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    v["run"]["process"]["pid"].as_i64().unwrap() as i32
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+#[tokio::test]
+async fn an_agent_starts_restarts_in_its_terminal_and_is_stopped_by_core() {
+    let mut rig = rig_with(|c| with_secret(c)).await;
+    let s = rig
+        .scratch(json!({"first_prompt": "add it", "plan_first": true, "policy": "with-secret"}))
+        .await;
+    let id = id_of(&s);
+    let mut y = yard(&rig, &["run", &id], Some("some-app"));
+    rig.wait_terminal(&id, "elsewhere").await;
+    until("the CLI is up", || starts(&s) == 1).await;
+    let env = file(&s, "env.log");
+    assert!(env.contains(&format!("MARKER_TOKEN={MARKER_SECRET}")));
+    assert!(env.contains("TERM=xterm-256color"));
+    assert!(!env.contains("OF_THE_APP") && !env.contains("SWITCHYARD_CLIENT_ID"));
+
+    rig.event(&id, "Stop", json!({"last_assistant_message": "# Plan"}))
+        .await;
+    rig.wait_for(&id, "plan ready", |s| s["waiting_reason"] == "plan_ready")
+        .await;
+    rig.ok("sessions.approve_plan", json!({"id": id})).await;
+    until("the CLI starts again", || starts(&s) == 2).await;
+    let log = file(&s, "starts.log");
+    let second = log.split("\n--\n").nth(1).unwrap();
+    assert!(second.contains(&format!("--resume {id}")), "{second}");
+    assert!(second.ends_with("The plan is approved. Implement it now."));
+    let now = rig.wait_terminal(&id, "elsewhere").await;
+    assert_eq!(now["state"], "running", "{now}");
+    assert!(now.get("interruption").is_none(), "{now}");
+    assert!(y.child.try_wait().unwrap().is_none(), "the same terminal");
+
+    rig.ok("sessions.discard", json!({"id": id})).await;
+    y.ended().await;
+    assert_eq!(rig.session(&id).await["state"], "done");
+    assert!(!y.text().contains(MARKER_SECRET));
+}
+
+#[tokio::test]
+async fn an_agent_outlives_a_core_restart_and_ends_with_its_terminal() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let mut y = yard(&rig, &["run", &id], None);
+    until("the CLI is up", || starts(&s) == 1).await;
+    rig.wait_terminal(&id, "elsewhere").await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "x"}))
+        .await;
+    until("the CLI is reported", || {
+        let text = std::fs::read_to_string(rig.cfg.data_dir.join(format!("runs/{id}.json")));
+        text.unwrap().contains("\"pid\"")
+    })
+    .await;
+    let pid = cli_pid(&rig, &id);
+    rig.stop_core().await;
+    rig.start_core().await;
+    // Longer than the adoption window: it was found again, and nothing was swept.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert!(alive(pid));
+    let now = rig.session(&id).await;
+    assert_eq!(now["state"], "running", "{now}");
+    assert!(now.get("interruption").is_none(), "{now}");
+    assert_eq!(rig.claim_error(&id, json!({})).await.0, -32005);
+
+    drop(y.master.take());
+    y.ended().await;
+    let now = rig
+        .wait_for(&id, "interrupted", |s| s.get("interruption").is_some())
+        .await;
+    assert_eq!(now["interruption"]["cause"], "terminal_closed", "{now}");
+    assert_eq!(now["waiting_reason"], "interrupted");
+    assert!(!alive(pid));
+}
+
+#[tokio::test]
+async fn another_terminal_takes_an_agent_over() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let mut first = yard(&rig, &["run", &id], None);
+    until("the CLI is up", || starts(&s) == 1).await;
+    rig.event(&id, "Stop", json!({})).await;
+
+    let mut refused = yard(&rig, &["run", &id], None);
+    assert!(!refused.ended().await.success());
+    assert!(
+        refused.text().contains("another terminal"),
+        "{}",
+        refused.text()
+    );
+
+    let mut second = yard(&rig, &["attach", &id], None);
+    first.ended().await;
+    until("it runs in the second terminal", || starts(&s) == 2).await;
+    assert!(
+        second.child.try_wait().unwrap().is_none(),
+        "{}",
+        second.text()
+    );
+    assert!(file(&s, "argv.log").contains("--resume"));
+    rig.wait_terminal(&id, "elsewhere").await;
+}
+
+#[tokio::test]
+async fn a_killed_yard_run_leaves_no_second_agent() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let mut y = yard(&rig, &["run", &id], None);
+    until("the CLI is up", || starts(&s) == 1).await;
+    until("the CLI is reported", || {
+        let text = std::fs::read_to_string(rig.cfg.data_dir.join(format!("runs/{id}.json")));
+        text.unwrap().contains("\"pid\"")
+    })
+    .await;
+    let pid = cli_pid(&rig, &id);
+    let _terminal = y.master.take();
+    y.child.kill().unwrap();
+    y.child.wait().unwrap();
+    rig.wait_for(&id, "interrupted", |s| s.get("interruption").is_some())
+        .await;
+    assert!(!alive(pid));
+    assert!(Path::new(s["path"].as_str().unwrap()).exists());
+}

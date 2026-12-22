@@ -2126,12 +2126,21 @@ name = "yard"
 version = "0.1.1"
 dependencies = [
  "anyhow",
+ "async-trait",
+ "chrono",
  "clap",
  "libc",
  "serde",
  "serde_json",
+ "switchyard-core",
+ "switchyard-intake",
+ "switchyard-policies",
  "switchyard-proto",
+ "switchyard-runner",
+ "switchyard-secrets",
+ "switchyard-store",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -515,6 +515,59 @@ async fn a_report_about_an_unknown_run_never_touches_a_live_one() {
     assert_eq!(rig.session(&id).await["state"], "failed");
 }
 
+/// Not a test: a program with a readable environment that detaches from the agent and stays.
+/// (macOS hides the environment of its own programs, such as `sleep`.)
+#[test]
+#[ignore = "started by the test of leftovers"]
+fn leftover() {
+    let Ok(pid_file) = std::env::var("LEFTOVER_PID_FILE") else {
+        return;
+    };
+    // SAFETY: a plain system call.
+    unsafe { libc::setsid() };
+    std::fs::write(format!("{pid_file}.tmp"), std::process::id().to_string()).unwrap();
+    std::fs::rename(format!("{pid_file}.tmp"), &pid_file).unwrap();
+    std::thread::sleep(Duration::from_secs(120));
+}
+
+#[tokio::test]
+async fn what_an_agent_left_behind_is_ended_with_its_run_but_not_with_another_one() {
+    let mut rig = rig().await;
+    let mut left = Vec::new();
+    for name in ["ends", "goes-on"] {
+        let s = rig
+            .scratch(json!({"name": name, "first_prompt": "x"}))
+            .await;
+        let id = id_of(&s);
+        let yard = rig.yard(&id).await;
+        rig.event(&id, "Stop", json!({})).await;
+        let dir = Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+        let exe = std::env::current_exe().unwrap();
+        std::fs::write(
+            dir.join("do"),
+            format!(
+                "LEFTOVER_PID_FILE='{}' '{}' --ignored --exact leftover >/dev/null 2>&1 &",
+                dir.join("left").display(),
+                exe.display()
+            ),
+        )
+        .unwrap();
+        until("it is there", || !file(&s, "left").is_empty()).await;
+        left.push((id, yard, file(&s, "left").parse::<i32>().unwrap()));
+    }
+    // SAFETY: signal 0 only asks whether the process exists.
+    let alive = |pid: i32| unsafe { libc::kill(pid, 0) == 0 };
+    let (id, yard, pid) = &left[0];
+    assert!(alive(*pid));
+    yard.close_terminal();
+    yard.ended().await;
+    until("the leftover is ended", || !alive(*pid)).await;
+    assert!(alive(left[1].2), "that one belongs to a live run");
+    let _again = rig.yard(id).await;
+    rig.ok("sessions.discard", json!({"id": left[1].0})).await;
+    assert!(!alive(left[1].2), "gone before its folder is");
+}
+
 // ---- restarts with a prompt ----
 
 #[tokio::test]

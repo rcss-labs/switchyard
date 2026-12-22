@@ -531,7 +531,7 @@ impl Api for Engine {
                 self.check_for_update(false).await;
                 to_value(&self.update_status())
             }
-            Call::UpdatesInstall(p) => self.arc().install_update(&p.version),
+            Call::UpdatesInstall(p) => self.arc().install_update(&p.version, p.stop_agents),
             Call::SystemPing | Call::EventsSubscribe | Call::AdminUnlock => {
                 Err(internal("handled by the dispatcher"))
             }

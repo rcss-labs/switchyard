@@ -396,6 +396,10 @@ pub struct CreateSession {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstallUpdate {
     pub version: String,
+    /// The owner agreed that running agents are stopped for it. Only looked at by a Core with the
+    /// capability `direct_terminal`.
+    #[serde(default)]
+    pub stop_agents: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
