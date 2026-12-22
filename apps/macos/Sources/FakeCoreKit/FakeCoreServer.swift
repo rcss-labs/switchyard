@@ -45,6 +45,7 @@ public final class FakeCoreServer: @unchecked Sendable {
         self.socketPath = socketPath
         self.state = state
         state.emit = { [weak self] in self?.broadcast($0) }
+        state.onRestartCore = { [weak self] in self?.dropClients() }
     }
 
     public func start() throws {

@@ -3,9 +3,10 @@ import Foundation
 import SwitchyardKit
 
 // Fake Switchyard Core for UI development. Usage: FakeCore [--socket PATH] [--empty]
-let usage = "usage: FakeCore [--socket PATH] [--empty]\n  Serves sample agents, inbox items, policies and hosts over the Core socket."
+let usage = "usage: FakeCore [--socket PATH] [--empty] [--update none|available|blocked|cancelled]\n  Serves sample agents, inbox items, policies and hosts over the Core socket."
 var socketPath = CoreClient.defaultSocketPath()
 var empty = false
+var update = FakeCoreState.UpdateScenario.available
 var args = CommandLine.arguments.dropFirst()
 while let arg = args.popFirst() {
     switch arg {
@@ -13,12 +14,17 @@ while let arg = args.popFirst() {
         guard let value = args.popFirst() else { FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2) }
         socketPath = value
     case "--empty": empty = true
+    case "--update":
+        let scenarios: [String: FakeCoreState.UpdateScenario] = ["none": .none, "available": .available, "blocked": .blocked, "cancelled": .cancelsOnInstall]
+        guard let name = args.popFirst(), let chosen = scenarios[name] else { FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2) }
+        update = chosen
     case "-h", "--help": print(usage); exit(0)
     default: FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2)
     }
 }
 try FileManager.default.createDirectory(atPath: (socketPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
 let server = FakeCoreServer(socketPath: socketPath, state: empty ? .empty() : .sample(warnedApproval: true, gatedCases: true))
+server.state.setUpdateScenario(update)
 do { try server.start() } catch {
     FileHandle.standardError.write(Data("FakeCore: cannot listen on \(socketPath): \(error)\n".utf8))
     exit(1)

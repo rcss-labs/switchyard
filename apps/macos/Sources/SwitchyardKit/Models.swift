@@ -126,6 +126,14 @@ public enum RuleScope: String, Codable, Sendable, CaseIterable, Hashable { case 
 public enum NoticeKind: String, Codable, Sendable, CaseIterable, Hashable {
     case planReady = "plan_ready", approvalNeeded = "approval_needed", agentFinished = "agent_finished"
     case agentFailed = "agent_failed", credentialsExpiring = "credentials_expiring", ssoLoginNeeded = "sso_login_needed"
+    case updateAvailable = "update_available"
+    /// A kind from a newer Core. Still shown as a plain notification.
+    case unknown
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = NoticeKind(rawValue: raw) ?? .unknown
+    }
 }
 
 public let localHostName = "local"
@@ -545,6 +553,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var graduateRoot = "~/IdeaProjects"
     public var finishDefaults = FinishSteps()
     public var obsidianExportDir = ""
+    public var sandboxAgents = true
+    public var checkForUpdates = true
     public init() {}
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
@@ -552,7 +562,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case defaultAgent = "default_agent", defaultPolicy = "default_policy"
         case planFirstSourced = "plan_first_sourced", planFirstBlank = "plan_first_blank"
         case scratchRoot = "scratch_root", graduateRoot = "graduate_root", finishDefaults = "finish_defaults"
-        case obsidianExportDir = "obsidian_export_dir"
+        case obsidianExportDir = "obsidian_export_dir", sandboxAgents = "sandbox_agents", checkForUpdates = "check_for_updates"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -571,6 +581,74 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         graduateRoot = try c.decodeIfPresent(String.self, forKey: .graduateRoot) ?? def.graduateRoot
         finishDefaults = try c.decodeIfPresent(FinishSteps.self, forKey: .finishDefaults) ?? def.finishDefaults
         obsidianExportDir = try c.decodeIfPresent(String.self, forKey: .obsidianExportDir) ?? def.obsidianExportDir
+        sandboxAgents = try c.decodeIfPresent(Bool.self, forKey: .sandboxAgents) ?? def.sandboxAgents
+        checkForUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkForUpdates) ?? def.checkForUpdates
+    }
+}
+
+// MARK: - Updates (docs/api.md, "Updates")
+
+/// What the updater is doing. A phase from a newer Core counts as idle.
+public enum UpdatePhase: String, Codable, Sendable, Equatable, Hashable {
+    case idle, checking, downloading, installing
+
+    public init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        self = UpdatePhase(rawValue: raw) ?? .idle
+    }
+}
+
+/// A release newer than the installed one. `notes` is untrusted Markdown.
+public struct AvailableUpdate: Codable, Sendable, Equatable, Hashable {
+    public var version: String
+    public var notes: String
+    public var url: String
+    public var publishedAt: Date?
+    public var size: UInt64
+    enum CodingKeys: String, CodingKey { case version, notes, url, publishedAt = "published_at", size }
+
+    public init(version: String, notes: String = "", url: String = "", publishedAt: Date? = nil, size: UInt64 = 0) {
+        self.version = version; self.notes = notes; self.url = url; self.publishedAt = publishedAt; self.size = size
+    }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        version = try c.decode(String.self, forKey: .version)
+        notes = (try? c.decodeIfPresent(String.self, forKey: .notes)) ?? ""
+        url = (try? c.decodeIfPresent(String.self, forKey: .url)) ?? ""
+        publishedAt = try? c.decodeIfPresent(Date.self, forKey: .publishedAt)
+        size = (try? c.decodeIfPresent(UInt64.self, forKey: .size)) ?? 0
+    }
+}
+
+public struct UpdateStatus: Codable, Sendable, Equatable, Hashable {
+    /// Version of the running Core.
+    public var currentVersion: String
+    public var phase: UpdatePhase
+    public var available: AvailableUpdate?
+    /// Percent, while downloading.
+    public var progress: Int?
+    public var error: String?
+    /// Why this copy cannot update itself. Shown instead of "Update Now".
+    public var blocker: String?
+    public var lastChecked: Date?
+    enum CodingKeys: String, CodingKey {
+        case currentVersion = "current_version", phase, available, progress, error, blocker, lastChecked = "last_checked"
+    }
+
+    public init(currentVersion: String, phase: UpdatePhase = .idle, available: AvailableUpdate? = nil, progress: Int? = nil,
+                error: String? = nil, blocker: String? = nil, lastChecked: Date? = nil) {
+        self.currentVersion = currentVersion; self.phase = phase; self.available = available; self.progress = progress
+        self.error = error; self.blocker = blocker; self.lastChecked = lastChecked
+    }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        currentVersion = (try? c.decodeIfPresent(String.self, forKey: .currentVersion)) ?? ""
+        phase = (try? c.decodeIfPresent(UpdatePhase.self, forKey: .phase)) ?? .idle
+        available = try? c.decodeIfPresent(AvailableUpdate.self, forKey: .available)
+        progress = try? c.decodeIfPresent(Int.self, forKey: .progress)
+        error = try? c.decodeIfPresent(String.self, forKey: .error)
+        blocker = try? c.decodeIfPresent(String.self, forKey: .blocker)
+        lastChecked = try? c.decodeIfPresent(Date.self, forKey: .lastChecked)
     }
 }
 
@@ -586,6 +664,8 @@ public enum Event: Codable, Sendable, Equatable {
     /// Skills, plugins or marketplaces changed; clients re-list.
     case extensionsChanged
     case notice(kind: NoticeKind, title: String, body: String, sessionId: String?)
+    /// The updater found a release, made progress, or failed.
+    case updateChanged(UpdateStatus)
 
     enum TypeKey: String, CodingKey { case type, data }
     struct RemovedData: Codable { var id: String }
@@ -606,6 +686,7 @@ public enum Event: Codable, Sendable, Equatable {
         case "inbox_changed": self = .inboxChanged(unseen: try c.decode(InboxData.self, forKey: .data).unseen)
         case "host_changed": self = .hostChanged(try c.decode(AgentHost.self, forKey: .data))
         case "extensions_changed": self = .extensionsChanged
+        case "update_changed": self = .updateChanged(try c.decode(UpdateStatus.self, forKey: .data))
         case "notice":
             let n = try c.decode(NoticeData.self, forKey: .data)
             self = .notice(kind: n.kind, title: n.title, body: n.body, sessionId: n.sessionId)
@@ -624,6 +705,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .inboxChanged(let n): try c.encode("inbox_changed", forKey: .type); try c.encode(InboxData(unseen: n), forKey: .data)
         case .hostChanged(let h): try c.encode("host_changed", forKey: .type); try c.encode(h, forKey: .data)
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .updateChanged(let u): try c.encode("update_changed", forKey: .type); try c.encode(u, forKey: .data)
         case .notice(let kind, let title, let body, let sid):
             try c.encode("notice", forKey: .type)
             try c.encode(NoticeData(kind: kind, title: title, body: body, sessionId: sid), forKey: .data)

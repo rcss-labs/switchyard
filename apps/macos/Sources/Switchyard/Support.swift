@@ -35,6 +35,8 @@ struct Remote<Value: Sendable, Content: View>: View {
 /// fenced code and paragraphs, with inline formatting.
 struct MarkdownView: View {
     let text: String
+    /// Off for text that came from outside (release notes): links are shown as plain text.
+    var allowLinks = true
 
     private enum Block: Identifiable {
         case heading(Int, String), bullet(String), numbered(String, String), code(String), quote(String), paragraph(String), rule
@@ -71,7 +73,10 @@ struct MarkdownView: View {
     }
 
     private func inline(_ s: String) -> Text {
-        if let a = try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) { return Text(a) }
+        if var a = try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            if !allowLinks { for run in a.runs where run.link != nil { a[run.range].link = nil } }
+            return Text(a)
+        }
         return Text(s)
     }
 
