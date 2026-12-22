@@ -133,3 +133,36 @@ fn a_codex_that_is_not_run_directly_neither_waits_nor_registers_more() {
     assert!(!toml.contains("PermissionRequest") && !toml.contains("SessionStart"));
     assert!(!toml.contains("--wait-seconds") && !toml.contains("timeout = 3600"));
 }
+
+/// Whoever reaches a Runner's sockets can take an agent's launch, or speak as Core. This computer
+/// may be a host of another one, so this holds for local agents too.
+#[test]
+fn the_runners_sockets_are_hidden_from_both_agents() {
+    let paths = paths(true).with_runner_dirs(vec![PathBuf::from("/run/user/1/switchyard-runner")]);
+    let settings = claude_settings(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &profile(),
+        &paths,
+        true,
+    );
+    let hidden = settings["sandbox"]["filesystem"]["denyRead"].to_string();
+    let config = codex_config(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &profile(),
+        Path::new("/home/u"),
+        &paths,
+    )
+    .config_toml;
+    for socket in ["run.sock", "control.sock"] {
+        let socket = format!("/run/user/1/switchyard-runner/{socket}");
+        assert!(hidden.contains(&format!("\"{socket}\"")), "{hidden}");
+        assert!(
+            config.contains(&format!("\"{socket}\" = \"deny\"")),
+            "{config}"
+        );
+    }
+}

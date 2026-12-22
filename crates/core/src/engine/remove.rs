@@ -60,23 +60,18 @@ impl Engine {
         let session = read()?;
         not_over(session.state)?;
         let ws = self.workspace(&session.host).map_err(|e| e.message)?;
-        match ws.tmux_status(&session.tmux_target).await {
-            Ok(Some(pane)) if !pane.dead => {
+        if self.direct() {
+            if self.has_run(id) {
                 return Err("its agent process is still running; nothing was stopped".into());
             }
-            // A finished process waiting to be collected: only its leftover window goes.
-            Ok(Some(_)) => {
-                let _ = ws.tmux_kill(&session.tmux_target).await;
-            }
-            Ok(None) => {}
-            // "No tmux server" is not an error (it answers None above). Any other failure means we cannot
-            // tell whether the agent still runs, and a running agent is never dropped from the list.
-            Err(e) => {
+            if !self.host_connected(&session.host) {
                 return Err(format!(
-                    "it could not be checked whether its agent still runs: {}",
-                    e.0
+                    "it could not be checked whether its agent still runs: {} is not connected",
+                    session.host
                 ));
             }
+        } else {
+            self.nothing_in_tmux(&session, &ws).await?;
         }
 
         // The last of its usage is recorded before the logs Core reads it from are deleted.
@@ -106,6 +101,28 @@ impl Engine {
             self.publish_unseen();
         }
         self.forget_session(&session, &ws).await;
+        Ok(())
+    }
+
+    async fn nothing_in_tmux(&self, session: &Session, ws: &Workspace) -> Result<(), String> {
+        match ws.tmux_status(&session.tmux_target).await {
+            Ok(Some(pane)) if !pane.dead => {
+                return Err("its agent process is still running; nothing was stopped".into());
+            }
+            // A finished process waiting to be collected: only its leftover window goes.
+            Ok(Some(_)) => {
+                let _ = ws.tmux_kill(&session.tmux_target).await;
+            }
+            Ok(None) => {}
+            // "No tmux server" is not an error (it answers None above). Any other failure means we cannot
+            // tell whether the agent still runs, and a running agent is never dropped from the list.
+            Err(e) => {
+                return Err(format!(
+                    "it could not be checked whether its agent still runs: {}",
+                    e.0
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -142,6 +159,9 @@ impl Engine {
             set.lock().unwrap().remove(id);
         }
         self.armed.lock().unwrap().retain(|a| a.session_id != id);
+        self.forget_asked(id);
+        self.forget_watch(id);
+        self.forget_run(id);
 
         if session.host != LOCAL_HOST {
             if let Ok(dir) = self.private_dir(session, ws).await {

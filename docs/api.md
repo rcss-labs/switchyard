@@ -271,7 +271,7 @@ Design and reasons: `docs/direct-terminal.md`. This section is the contract. It 
 
 **Capability.** `system.ping` returns `capabilities: ["direct_terminal"]` only when Core serves all methods below *and* offers launches instead of starting tmux. A client (and `yard attach`) chooses its way by this name: present means the new way, absent or an older Core means the tmux way. Unknown capability names are ignored.
 
-**Who may call.** `runs.claim`, `runs.started`, `runs.exited`, `runs.adopt` and `terminals.register` are served on the main socket only. The per-session agent socket, and the Runner's agent socket, answer -32003. Core also refuses (-32003) a `runs.claim` whose peer process, or one of its ancestors, belongs to a registered run: an agent cannot start or take over an agent. No method here takes admin. The caller sends no launch content, only a session id: everything in the `Launch` comes from what Core stored.
+**Who may call.** `runs.claim`, `runs.started`, `runs.exited`, `runs.adopt` and `terminals.register` are served on the main socket only. The per-session agent socket, and the Runner's agent socket, answer -32003. (A host's link has its own rule, see "Other computers".) The Runner's `run.sock` and `control.sock` are hidden in both generated sandboxes, here and on hosts. Core also refuses (-32003) a `runs.claim` whose peer process, or one of its ancestors, belongs to a registered run: an agent cannot start or take over an agent. No method here takes admin. The caller sends no launch content, only a session id: everything in the `Launch` comes from what Core stored.
 
 ### Types
 
@@ -310,7 +310,13 @@ Design and reasons: `docs/direct-terminal.md`. This section is the contract. It 
 
 `hook.event` answers `{}`, or `{block: string}` for a `UserPromptSubmit` that must not start a turn (a host that was open for one call is still open): `yard hook event` then tells the CLI to block the message with this text, and Core restarts the agent with the same message.
 
-`hosts.check {name}` returns `{host, connected, clis: [{agent, found, path?, version?, logged_in?, problem?}]}`, Claude Code then Codex; `logged_in` is null when the CLI cannot tell. `local` is allowed. -32001 unknown host. A host that is not connected answers `connected: false` and the `clis` found earlier, or an empty list.
+`hosts.check {name}` returns `{host, connected, clis: [{agent, found, path?, version?, logged_in?, problem?}]}`, Claude Code then Codex; `logged_in` is null when the CLI cannot tell. `local` is allowed. -32001 unknown host. For `local` the program chosen in Settings counts. A host that is not connected answers `connected: false` and the `clis` found earlier, or an empty list.
+
+`Host.status` is `connected`, `connecting`, `disconnected` or `needs_update`: the Runner there is too old for this Core (`daemon_version` says which), nothing is sent to it, and clients show "Update Switchyard on this computer".
+
+**Other computers.** Core and Runner speak link protocol 2 (`docs/remote.md`); a Core without the capability asks for protocol 1, and tmux goes on there. Core names itself in `runner.hello` with a `core_id` it keeps in its data folder, so its own restart does not stop a host's runs; a copied or renamed folder makes another Core with an id of its own, because a host never hands runs over. For a session on a host `runs.claim` first gives the launch to the Runner (`offer_launch {session_id, generation, launch}`, valid 30 s) and then answers with the ssh command; -32005 when the Runner does not take it. Core puts the host's own `HOME` into the environment, the Runner adds `PATH` and finds the program. On a host's link Core serves `runs.started`, `runs.exited` and `runs.adopt` besides the hook and credential methods, for sessions on that host only (-32001 otherwise). `runs.adopt` from a host is accepted only for the very run (`run_id` and `generation`) Core has for that session and has not told to stop; the Runner stops everything that is refused (-32005).
+
+**Whose process it is.** With the capability the name of an agent's own socket also depends on Core's data folder. Core ends a process only if a run record written in this very folder names it, or if it has the session's id and exactly this socket in its environment: another Core of the same user, for example on a copy of the folder, keeps its agents.
 
 ### Events and run-side messages
 

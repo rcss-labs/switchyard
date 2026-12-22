@@ -2140,6 +2140,7 @@ dependencies = [
  "switchyard-runner",
  "switchyard-secrets",
  "switchyard-store",
+ "switchyard-workspace",
  "tempfile",
  "tokio",
 ]

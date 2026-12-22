@@ -454,7 +454,11 @@ impl Engine {
                      there can change which settings git uses in the session's folder."
                         .into(),
                 );
-                sandbox_paths
+                // `<Runner's directory>/agents/<session>.sock`
+                match Path::new(&socket).parent().and_then(Path::parent) {
+                    Some(dir) => sandbox_paths.with_runner_dirs(vec![dir.to_path_buf()]),
+                    None => sandbox_paths,
+                }
             }
         };
         let isolate = self

@@ -69,8 +69,21 @@ fn claude_logged_in(output: &str) -> Option<bool> {
         .as_bool()
 }
 
-fn check_one(agent: AgentKind, name: &str, programs: &ProgramFinder, limit: Duration) -> CliCheck {
-    let Some(path) = programs.find(name) else {
+/// `chosen` is the program the owner set for this agent; without one it is looked up by name.
+pub fn check_cli(
+    agent: AgentKind,
+    chosen: Option<&Path>,
+    programs: &ProgramFinder,
+    limit: Duration,
+) -> CliCheck {
+    let name = match agent {
+        AgentKind::Claude => "claude",
+        AgentKind::Codex => "codex",
+    };
+    let Some(path) = chosen
+        .map(Path::to_path_buf)
+        .or_else(|| programs.find(name))
+    else {
         return CliCheck {
             agent,
             found: false,
@@ -110,8 +123,8 @@ fn check_one(agent: AgentKind, name: &str, programs: &ProgramFinder, limit: Dura
 /// Claude Code, then Codex.
 pub fn check_clis(programs: &ProgramFinder, limit: Duration) -> Vec<CliCheck> {
     vec![
-        check_one(AgentKind::Claude, "claude", programs, limit),
-        check_one(AgentKind::Codex, "codex", programs, limit),
+        check_cli(AgentKind::Claude, None, programs, limit),
+        check_cli(AgentKind::Codex, None, programs, limit),
     ]
 }
 

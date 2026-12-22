@@ -3,7 +3,9 @@
 #[path = "../../core/tests/common/mod.rs"]
 mod common;
 
-use common::direct::{file, id_of, rig, rig_with, until, with_secret, Rig, MARKER_SECRET};
+use common::direct::{
+    file, id_of, rig, rig_with, until, with_secret, RemoteHost, Rig, MARKER_SECRET,
+};
 use serde_json::json;
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -292,4 +294,42 @@ async fn the_real_hook_waits_for_the_owner_and_answers_one_call() {
         assert!(said.contains("exit=0"), "{said}");
         assert_eq!(said.contains("deny"), denied, "{decision}: {said}");
     }
+}
+
+/// Both ends for real: `yard run` here, ssh (a fake), `yard run --host` and the Runner there.
+#[tokio::test]
+async fn an_agent_on_another_computer_runs_in_the_terminal_here() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, env!("CARGO_BIN_EXE_yard")));
+        with_secret(c);
+    })
+    .await;
+    rig.add_host("box").await;
+    let s = rig
+        .scratch(json!({"host": "box", "first_prompt": "x", "policy": "with-secret"}))
+        .await;
+    let id = id_of(&s);
+    let mut y = yard(&rig, &["run", &id], None);
+    until("the CLI is up there", || starts(&s) == 1).await;
+    rig.wait_terminal(&id, "elsewhere").await;
+    let env = file(&s, "env.log");
+    assert!(env.contains(&format!("MARKER_TOKEN={MARKER_SECRET}")));
+    assert!(env.contains("TERM=xterm-256color"), "{env}");
+    let home = host.as_ref().unwrap().home.display().to_string();
+    assert!(env.contains(&format!("HOME={home}\n")), "{env}");
+    assert!(!y.text().contains(MARKER_SECRET));
+
+    // It ends by itself: the owner sees how, not that a connection was lost.
+    let dir = Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+    std::fs::write(dir.join("exit"), "0").unwrap();
+    y.ended().await;
+    let now = rig
+        .wait_for(&id, "over", |s| {
+            s["terminal"].is_null() || s["terminal"] == "none"
+        })
+        .await;
+    assert!(now.get("interruption").is_none(), "{now}");
 }

@@ -530,6 +530,28 @@ fn leftover() {
     std::thread::sleep(Duration::from_secs(120));
 }
 
+fn is_there(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Lets the agent start a program that detaches itself. Returns its pid.
+async fn start_leftover(s: &Value) -> i32 {
+    let dir = Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+    let exe = std::env::current_exe().unwrap();
+    std::fs::write(
+        dir.join("do"),
+        format!(
+            "LEFTOVER_PID_FILE='{}' '{}' --ignored --exact leftover >/dev/null 2>&1 &",
+            dir.join("left").display(),
+            exe.display()
+        ),
+    )
+    .unwrap();
+    until("it is there", || !file(s, "left").is_empty()).await;
+    file(s, "left").parse().unwrap()
+}
+
 #[tokio::test]
 async fn what_an_agent_left_behind_is_ended_with_its_run_but_not_with_another_one() {
     let mut rig = rig().await;
@@ -541,22 +563,10 @@ async fn what_an_agent_left_behind_is_ended_with_its_run_but_not_with_another_on
         let id = id_of(&s);
         let yard = rig.yard(&id).await;
         rig.event(&id, "Stop", json!({})).await;
-        let dir = Path::new(s["path"].as_str().unwrap()).join(".switchyard");
-        let exe = std::env::current_exe().unwrap();
-        std::fs::write(
-            dir.join("do"),
-            format!(
-                "LEFTOVER_PID_FILE='{}' '{}' --ignored --exact leftover >/dev/null 2>&1 &",
-                dir.join("left").display(),
-                exe.display()
-            ),
-        )
-        .unwrap();
-        until("it is there", || !file(&s, "left").is_empty()).await;
-        left.push((id, yard, file(&s, "left").parse::<i32>().unwrap()));
+        let pid = start_leftover(&s).await;
+        left.push((id, yard, pid));
     }
-    // SAFETY: signal 0 only asks whether the process exists.
-    let alive = |pid: i32| unsafe { libc::kill(pid, 0) == 0 };
+    let alive = is_there;
     let (id, yard, pid) = &left[0];
     assert!(alive(*pid));
     yard.close_terminal();
@@ -566,6 +576,85 @@ async fn what_an_agent_left_behind_is_ended_with_its_run_but_not_with_another_on
     let _again = rig.yard(id).await;
     rig.ok("sessions.discard", json!({"id": left[1].0})).await;
     assert!(!alive(left[1].2), "gone before its folder is");
+}
+
+/// The owner copied the data folder, or restored a backup, and starts a second Core on it.
+#[tokio::test]
+async fn a_core_on_a_copied_data_folder_never_ends_the_agents_of_the_other() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "x"}))
+        .await;
+    let left = start_leftover(&s).await;
+    let mut cfg = rig.cfg.clone();
+    cfg.data_dir = rig.root.join("copy");
+    cfg.socket_path = rig.root.join("run2/core.sock");
+    let copied = Command::new("cp")
+        .args(["-R"])
+        .args([&rig.cfg.data_dir, &cfg.data_dir])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    // In the copy its terminal is long gone, so nothing holds the second Core back.
+    let record = cfg.data_dir.join(format!("runs/{id}.json"));
+    let mut run: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    run["run"]["yard"] = Value::Null;
+    std::fs::write(&record, run.to_string()).unwrap();
+
+    let second = common::direct::start_core(&cfg).await;
+    let mut client = Client::connect(&cfg.socket_path).await;
+    let mut now = Value::Null;
+    for _ in 0..200 {
+        now = client.call(1, "sessions.get", json!({"id": id})).await["result"].clone();
+        if now.get("interruption").is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // It can be continued there (which sweeps first), and the agent of the first Core goes on.
+    assert_eq!(now["waiting_reason"], "interrupted", "{now}");
+    let r = client.call(1, "sessions.continue", json!({"id": id})).await;
+    assert!(r.get("error").is_none(), "{r}");
+    let there = Yard::claim(&cfg, &id, json!({})).await.unwrap();
+    assert!(there.launch().argv.contains(&"--resume".to_string()));
+    assert_ne!(
+        there.launch().env["SWITCHYARD_SOCKET"],
+        yard.launch().env["SWITCHYARD_SOCKET"]
+    );
+    assert!(yard.causes.lock().unwrap().is_empty());
+    assert!(is_there(*yard.pid.lock().unwrap() as i32) && is_there(left));
+    drop(there);
+    second.stop().await;
+}
+
+/// The same folder under a new name: its agents can be continued as before.
+#[tokio::test]
+async fn a_renamed_data_folder_keeps_its_agents() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "x"}))
+        .await;
+    let _cli = yard.vanish().await;
+    rig.stop_core().await;
+    let renamed = rig.root.join("renamed");
+    std::fs::rename(&rig.cfg.data_dir, &renamed).unwrap();
+    rig.cfg.data_dir = renamed;
+    rig.start_core().await;
+    let now = rig
+        .wait_for(&id, "interrupted", |s| s.get("interruption").is_some())
+        .await;
+    assert_eq!(now["waiting_reason"], "interrupted", "{now}");
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    let again = rig.yard(&id).await.launch();
+    assert!(
+        again.argv.contains(&"--resume".to_string()),
+        "{:?}",
+        again.argv
+    );
 }
 
 // ---- restarts with a prompt ----
@@ -1055,6 +1144,35 @@ async fn finishing_stops_the_agent_first_and_one_that_does_not_stop_keeps_its_fo
 }
 
 #[tokio::test]
+async fn an_agent_that_may_still_run_is_not_removed_from_the_list() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    // The list says it ended, but its process is there.
+    let store = rig.store();
+    let mut stored = store.get_session(&id).unwrap().unwrap();
+    stored.state = switchyard_proto::SessionState::Failed;
+    store.upsert_session(&stored).unwrap();
+    let r = rig.ok("sessions.remove", json!({"ids": [id]})).await;
+    assert_eq!(r["removed"], json!([]), "{r}");
+    assert!(r["kept"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("still running"));
+
+    yard.close_terminal();
+    yard.ended().await;
+    let r = rig.ok("sessions.remove", json!({"ids": [id]})).await;
+    assert_eq!(r["removed"], json!([id]), "{r}");
+    assert!(!rig.cfg.data_dir.join(format!("runs/{id}.json")).exists());
+    assert_eq!(
+        rig.claim_error(&id, json!({})).await.0,
+        error_code::NOT_FOUND
+    );
+}
+
+#[tokio::test]
 async fn with_the_switch_off_the_methods_are_unknown() {
     let mut rig = rig_with(|c| {
         c.direct_terminal = false;
@@ -1068,6 +1186,7 @@ async fn with_the_switch_off_the_methods_are_unknown() {
         ("runs.stop_all", json!({"reason": "app_quit"})),
         ("terminals.register", json!({"client_id": "x"})),
         ("sessions.continue", json!({"id": "s"})),
+        ("hosts.check", json!({"name": "local"})),
         (
             "runs.exited",
             json!({"session_id": "s", "run_id": "r", "cause": "exited"}),
