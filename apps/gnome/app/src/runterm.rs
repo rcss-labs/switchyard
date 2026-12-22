@@ -73,7 +73,6 @@ pub fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use adw::prelude::*;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::time::{Duration, Instant};
@@ -250,5 +249,104 @@ echo THE-LAST-LINE
             *answers.borrow(),
             vec![app_core::terminalhost::QuitAnswer::Quit]
         );
+
+        // 5. The real `yard run` in a real VTE that is not on screen, against the fake Core, with a
+        //    small script as the CLI. Quitting (`runs.stop_all`) ends it, and Core hears `stopped`.
+        real_yard_run_is_stopped_by_quit();
+    }
+
+    fn real_yard_run_is_stopped_by_quit() {
+        use app_core::client::ClientConfig;
+        use app_core::controller::{Controller, StopAll};
+        use app_core::terminalhost::{QuitReason, STOP_ALL_LIMIT};
+        use app_core::testing::{FakeCore, FakeData};
+
+        let yard = std::env::var("SWITCHYARD_YARD").expect(
+            "SWITCHYARD_YARD must name the built `yard` (container-test.sh builds it and sets it)",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let started_file = dir.path().join("cli-started");
+        let cli = dir.path().join("cli.sh");
+        std::fs::write(
+            &cli,
+            format!(
+                "#!/bin/sh\n: > '{}'\necho CLI-IS-RUNNING\nwhile :; do sleep 0.1; done\n",
+                started_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+
+        let mut data = FakeData::default();
+        data.direct_terminal = true;
+        data.launches.insert(
+            "ag-1".into(),
+            switchyard_proto::Launch {
+                run_id: "run-1".into(),
+                generation: 1,
+                kind: switchyard_proto::LaunchKind::Local,
+                argv: vec![cli.display().to_string()],
+                env: [("PATH".to_string(), "/usr/bin:/bin".to_string())].into(),
+                cwd: dir.path().display().to_string(),
+                stop: switchyard_proto::StopPlan::default(),
+            },
+        );
+        let socket = dir.path().join("core.sock");
+        let core = FakeCore::start(&socket, data);
+        let controller = Controller::new(ClientConfig::new(&socket));
+        controller.start();
+        pump_until("the app to be connected", || {
+            controller.snapshot().is_connected() && controller.snapshot().direct_terminal()
+        });
+
+        // The terminal is not in any window.
+        let terminal = vte::Terminal::new();
+        let ended = Rc::new(Cell::new(None));
+        let sink = ended.clone();
+        terminal.connect_child_exited(move |_, status| sink.set(Some(status)));
+        let mut env = environment(&controller.client_id());
+        env.retain(|e| !e.starts_with("SWITCHYARD_SOCKET="));
+        env.push(format!("SWITCHYARD_SOCKET={}", socket.display()));
+        spawn(&terminal, &[yard, "run".into(), "ag-1".into()], &env, |r| {
+            r.expect("yard run started");
+        });
+        pump_until("the CLI to start under yard run", || started_file.exists());
+        pump_until("Core to hear the run started", || {
+            core.methods_called().iter().any(|m| m == "runs.started")
+        });
+        let claim = core.last_params("runs.claim").unwrap();
+        assert_eq!(claim["session_id"], "ag-1");
+        assert_eq!(claim["client_id"], controller.client_id().as_str());
+        pump_until("the CLI's output to be read", || {
+            terminal
+                .text_format(vte::Format::Text)
+                .is_some_and(|t| t.contains("CLI-IS-RUNNING"))
+        });
+
+        let answer = Rc::new(RefCell::new(None));
+        let sink = answer.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        controller.stop_all_runs(QuitReason::Quit, STOP_ALL_LIMIT, move |a| {
+            let _ = tx.send(a);
+        });
+        pump_until("Core to answer runs.stop_all", || {
+            if let Ok(a) = rx.try_recv() {
+                *sink.borrow_mut() = Some(a);
+            }
+            answer.borrow().is_some()
+        });
+        assert_eq!(
+            *answer.borrow(),
+            Some(StopAll::Stopped {
+                stopped: 1,
+                remaining: 0
+            })
+        );
+        let exited = core.last_params("runs.exited").expect("yard run reported");
+        assert_eq!(exited["run_id"], "run-1");
+        assert_eq!(exited["cause"], "stopped");
+        pump_until("the terminal's process to end", || ended.get().is_some());
+        controller.stop();
     }
 }

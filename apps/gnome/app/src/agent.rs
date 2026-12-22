@@ -658,7 +658,9 @@ impl AgentView {
             }
             Banner::Interrupted => {
                 self.banner.add_css_class("info");
-                text.set_text("This agent was stopped while it was working. A step may be half done.");
+                text.set_text(
+                    "This agent was stopped while it was working. A step may be half done.",
+                );
                 self.banner.append(&text);
                 let go_on = button("Continue");
                 go_on.add_css_class("suggested-action");

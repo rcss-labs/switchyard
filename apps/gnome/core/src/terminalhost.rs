@@ -296,13 +296,21 @@ pub fn quit_dialog(state: &AppState, reason: QuitReason) -> Option<QuitDialog> {
         QuitReason::Update => ("Updating", "stops"),
     };
     let head = if count == 1 {
-        format!("\u{201c}{}\u{201d} is working. {first} {stops} it.", names[0])
+        format!(
+            "\u{201c}{}\u{201d} is working. {first} {stops} it.",
+            names[0]
+        )
     } else {
         format!("{count} agents are working. {first} {stops} them.")
     };
     let mut body = head;
     if count > 1 {
-        let mut listed = names.iter().take(NAMES_SHOWN).cloned().collect::<Vec<_>>().join(", ");
+        let mut listed = names
+            .iter()
+            .take(NAMES_SHOWN)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
         if names.len() > NAMES_SHOWN {
             listed.push_str(&format!(" and {} more", names.len() - NAMES_SHOWN));
         }
@@ -331,8 +339,8 @@ mod tests {
     use super::*;
     use crate::state::Connection;
     use crate::testing::sample_data;
-    use switchyard_proto::WaitingReason;
     use std::time::Duration;
+    use switchyard_proto::WaitingReason;
 
     fn direct_state(sessions: Vec<Session>) -> AppState {
         let mut state = AppState {
@@ -495,11 +503,17 @@ mod tests {
         let mut state = direct_state(vec![s.clone()]);
         state.capabilities.clear();
         assert!(!state.direct_terminal());
-        assert_eq!(terminal_view(&state, &s, None, Duration::ZERO), TerminalView::Legacy);
+        assert_eq!(
+            terminal_view(&state, &s, None, Duration::ZERO),
+            TerminalView::Legacy
+        );
         // Even a field that only a new Core sends changes nothing for an old one.
         let mut odd = s.clone();
         odd.terminal = TerminalStatus::Elsewhere;
-        assert_eq!(terminal_view(&state, &odd, None, Duration::ZERO), TerminalView::Legacy);
+        assert_eq!(
+            terminal_view(&state, &odd, None, Duration::ZERO),
+            TerminalView::Legacy
+        );
         // And quitting asks nothing: its agents keep running in tmux.
         assert!(quit_dialog(&state, QuitReason::Quit).is_none());
     }
@@ -508,10 +522,18 @@ mod tests {
     fn quit_with_working_agents_asks_and_names_them() {
         let state = direct_state(vec![
             agent("Rotate certs", SessionState::Running, TerminalStatus::Live),
-            agent("Fix retry test", SessionState::Planning, TerminalStatus::Live),
+            agent(
+                "Fix retry test",
+                SessionState::Planning,
+                TerminalStatus::Live,
+            ),
             agent("Idle one", SessionState::WaitingOnMe, TerminalStatus::Live),
             agent("Starting up", SessionState::Preparing, TerminalStatus::None),
-            agent("In my terminal", SessionState::Running, TerminalStatus::Elsewhere),
+            agent(
+                "In my terminal",
+                SessionState::Running,
+                TerminalStatus::Elsewhere,
+            ),
         ]);
         let dialog = quit_dialog(&state, QuitReason::Quit).expect("asks");
         assert_eq!(dialog.heading, "Quit Switchyard?");
@@ -519,9 +541,20 @@ mod tests {
         assert_eq!(dialog.cancel_label, "Cancel");
         assert_eq!(
             dialog.names,
-            vec!["Fix retry test", "In my terminal", "Rotate certs", "Starting up"]
+            vec![
+                "Fix retry test",
+                "In my terminal",
+                "Rotate certs",
+                "Starting up"
+            ]
         );
-        assert!(dialog.body.starts_with("4 agents are working. Quitting stops them."), "{}", dialog.body);
+        assert!(
+            dialog
+                .body
+                .starts_with("4 agents are working. Quitting stops them."),
+            "{}",
+            dialog.body
+        );
         assert!(dialog.body.contains(
             "When you open Switchyard again, they come back with their conversation. Press Continue to let them go on."
         ));
@@ -533,14 +566,27 @@ mod tests {
 
     #[test]
     fn one_agent_is_named_in_the_sentence_and_an_update_says_updating() {
-        let state = direct_state(vec![agent("Only", SessionState::Running, TerminalStatus::Live)]);
+        let state = direct_state(vec![agent(
+            "Only",
+            SessionState::Running,
+            TerminalStatus::Live,
+        )]);
         let quit = quit_dialog(&state, QuitReason::Quit).unwrap();
-        assert!(quit.body.starts_with("\u{201c}Only\u{201d} is working. Quitting stops it."), "{}", quit.body);
+        assert!(
+            quit.body
+                .starts_with("\u{201c}Only\u{201d} is working. Quitting stops it."),
+            "{}",
+            quit.body
+        );
         let update = quit_dialog(&state, QuitReason::Update).unwrap();
         assert_eq!(update.heading, "Update now?");
         assert_eq!(update.quit_label, "Update");
         assert_eq!(update.cancel_label, "Cancel");
-        assert!(update.body.contains("Updating stops it."), "{}", update.body);
+        assert!(
+            update.body.contains("Updating stops it."),
+            "{}",
+            update.body
+        );
         assert_eq!(QuitReason::Quit.wire(), "app_quit");
         assert_eq!(QuitReason::Update.wire(), "update");
     }

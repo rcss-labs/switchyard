@@ -313,8 +313,8 @@ fn a_blocker_replaces_update_now() {
 fn installing_a_version_that_is_no_longer_offered_is_refused_and_forgotten() {
     let r = rig(data_with_update(succeeds()));
     start_and_load(&r);
-    let err =
-        blocking::<UpdateStatus>(|done| r.controller.install_update("0.9.9", false, done)).unwrap_err();
+    let err = blocking::<UpdateStatus>(|done| r.controller.install_update("0.9.9", false, done))
+        .unwrap_err();
     assert!(err.is_conflict(), "{err:?}");
     assert!(!r.controller.snapshot().update_ui.pressed_install);
 }

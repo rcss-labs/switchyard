@@ -146,6 +146,8 @@ pub struct FakeData {
     pub direct_terminal: bool,
     /// How long `runs.stop_all` takes to answer (outside the data lock).
     pub stop_all_delay: Duration,
+    /// What `runs.claim` hands out, once per session (a real `yard run` can be pointed at it).
+    pub launches: BTreeMap<String, Launch>,
     pub usage_by_session: BTreeMap<String, TokenUsage>,
     pub admin_token: String,
     pub inbox_refresh_errors: Vec<String>,
@@ -199,6 +201,7 @@ impl Default for FakeData {
             update: FakeUpdate::default(),
             direct_terminal: false,
             stop_all_delay: Duration::ZERO,
+            launches: BTreeMap::new(),
             usage_by_session: BTreeMap::new(),
             admin_token: "fake-admin-token".into(),
             inbox_refresh_errors: vec![],
@@ -232,6 +235,7 @@ impl FakeCore {
             stopping: Arc::new(AtomicBool::new(false)),
             refusing: Arc::new(AtomicBool::new(false)),
         };
+        let runs: Streams = Arc::default();
         let (data, clients, subscribers, stopping, refusing) = (
             core.data.clone(),
             core.clients.clone(),
@@ -252,9 +256,15 @@ impl FakeCore {
                 if let Ok(clone) = stream.try_clone() {
                     clients.lock().unwrap().push(clone);
                 }
-                let (data, subscribers, clients) =
-                    (data.clone(), subscribers.clone(), clients.clone());
-                std::thread::spawn(move || serve_connection(stream, data, subscribers, clients));
+                let (data, subscribers, clients, runs) = (
+                    data.clone(),
+                    subscribers.clone(),
+                    clients.clone(),
+                    runs.clone(),
+                );
+                std::thread::spawn(move || {
+                    serve_connection(stream, data, subscribers, clients, runs)
+                });
             }
         });
         core
@@ -403,11 +413,24 @@ fn play_script(
     });
 }
 
+/// How long a stop waits for the runs to report that they ended.
+const RUN_STOP_WAIT: Duration = Duration::from_secs(8);
+
+fn exited_count(data: &Mutex<FakeData>) -> usize {
+    data.lock()
+        .unwrap()
+        .requests
+        .iter()
+        .filter(|(m, _)| m == method::RUNS_EXITED)
+        .count()
+}
+
 fn serve_connection(
     stream: UnixStream,
     data: Arc<Mutex<FakeData>>,
     subscribers: Streams,
     clients: Streams,
+    runs: Streams,
 ) {
     let Ok(read_half) = stream.try_clone() else {
         return;
@@ -420,9 +443,28 @@ fn serve_connection(
             let _ = writeln!(writer, "{}", serde_json::to_string(&reply).unwrap());
             continue;
         };
+        // Real runs (a `yard run` that claimed a launch) are told to stop on their own connection,
+        // and the answer waits until they have reported, as Core's does.
+        let mut stopped_runs = None;
         if request.method == method::RUNS_STOP_ALL {
             let delay = data.lock().unwrap().stop_all_delay;
             std::thread::sleep(delay);
+            let live: Vec<UnixStream> = runs.lock().unwrap().drain(..).collect();
+            if !live.is_empty() {
+                let before = exited_count(&data);
+                for mut run in live.iter().filter_map(|r| r.try_clone().ok()) {
+                    let _ = writeln!(
+                        run,
+                        "{}",
+                        json!({"jsonrpc": "2.0", "method": "stop", "params": {}})
+                    );
+                }
+                let end = std::time::Instant::now() + RUN_STOP_WAIT;
+                while exited_count(&data) < before + live.len() && std::time::Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                stopped_runs = Some(live.len());
+            }
         }
         let (outcome, events) = {
             let mut guard = data.lock().unwrap();
@@ -431,10 +473,19 @@ fn serve_connection(
                 .push((request.method.clone(), request.params.clone()));
             handle(&mut guard, &request.method, &request.params)
         };
+        let outcome = match (outcome, stopped_runs) {
+            (Ok(_), Some(n)) => Ok(json!({"stopped": n, "remaining": 0})),
+            (other, _) => other,
+        };
         let reply = match outcome {
             Ok(value) => Response::ok(request.id, value),
             Err((code, message)) => Response::err(Some(request.id), code, message),
         };
+        if request.method == method::RUNS_CLAIM && reply.error.is_none() {
+            if let Ok(clone) = writer.try_clone() {
+                runs.lock().unwrap().push(clone);
+            }
+        }
         if request.method == method::EVENTS_SUBSCRIBE && reply.error.is_none() {
             if let Ok(clone) = writer.try_clone() {
                 subscribers.lock().unwrap().push(clone);
@@ -601,10 +652,23 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }
             ok(ping)
         }
-        TERMINALS_REGISTER | RUNS_STOP_ALL | SESSIONS_CONTINUE if !data.direct_terminal => {
+        TERMINALS_REGISTER | RUNS_STOP_ALL | SESSIONS_CONTINUE | RUNS_CLAIM | RUNS_STARTED
+        | RUNS_EXITED
+            if !data.direct_terminal =>
+        {
             Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
         }
-        TERMINALS_REGISTER => ok(json!({})),
+        TERMINALS_REGISTER | RUNS_STARTED | RUNS_EXITED => ok(json!({})),
+        RUNS_CLAIM => {
+            let id = str_param(params, "session_id")?;
+            match data.launches.remove(id) {
+                Some(launch) => ok(json!(launch)),
+                None => Err((
+                    error_code::CONFLICT,
+                    "nothing is offered for this agent".into(),
+                )),
+            }
+        }
         RUNS_STOP_ALL => {
             let stopped = data
                 .sessions

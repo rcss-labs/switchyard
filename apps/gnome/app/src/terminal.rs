@@ -505,9 +505,10 @@ impl Terminals {
             let since = page.wanted_since.get().unwrap_or_else(|| {
                 // After 10 seconds the page says why it waits instead of "Starting".
                 let (this, id) = (self.clone(), session.id.clone());
-                glib::timeout_add_seconds_local_once(WAITING_LONG.as_secs() as u32 + 1, move || {
-                    this.update_page(&id)
-                });
+                glib::timeout_add_seconds_local_once(
+                    WAITING_LONG.as_secs() as u32 + 1,
+                    move || this.update_page(&id),
+                );
                 std::time::Instant::now()
             });
             page.wanted_since.set(Some(since));

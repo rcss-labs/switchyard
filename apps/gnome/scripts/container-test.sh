@@ -11,6 +11,10 @@ cd "$(dirname "$0")/.."
 export CARGO_PROFILE_DEV_DEBUG=0
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+# One test runs the real `yard run` in a real terminal against the fake Core.
+yard_target="${CARGO_TARGET_DIR:-$PWD/target}-yard"
+(cd ../.. && CARGO_TARGET_DIR="$yard_target" cargo build -q -p yard)
+export SWITCHYARD_YARD="$yard_target/debug/yard"
 # The app's terminal tests use a real VTE and real windows, so they need a display. A virtual one is enough.
 export GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1
 xvfb-run -a -s "-screen 0 1280x800x24" cargo test --workspace
