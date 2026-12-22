@@ -136,7 +136,7 @@ Worst case 8 s per agent, all agents in parallel.
 **What "everything the CLI left behind" means** (fact 3: Codex leaves its command running; Claude does after SIGKILL):
 
 - Linux, local and remote: `yard run` makes itself a child subreaper before it starts the CLI, so every orphaned descendant becomes its child and can be found and killed. Reason: no dependency on systemd or cgroup rights, and it also works inside an ssh session. The CLI is started with a parent-death signal, so it ends even if `yard run` is killed.
-- macOS: there is no subreaper. `yard run` records the CLI's descendants (pid, start time, process group) every 2 s and once more at stop, and signals those and their groups. A process that detached on purpose between two looks escapes.
+- macOS: there is no subreaper. `yard run` records the CLI's descendants (pid, start time, process group) every 2 s and once more at stop, and signals those and their groups. A process that detached on purpose between two looks escapes. The marker sweep after a crash does not find everything either: macOS does not show the environment of Apple's own programs (`/bin/sh`, `/bin/zsh`, `sleep`), so a leftover that is one of them, and that no surviving `yard run` recorded, stays. This belongs in `known_gaps`.
 - Both, as the net: every agent process carries `SWITCHYARD_SESSION_ID`. Core (locally) and the Runner (on a host) sweep for processes of the user with that variable that belong to no live run: when a run ends, at start, and on reconnect. Best effort: a command that cleared its environment is not found. This is stated in `known_gaps`.
 
 | Event | What happens |
