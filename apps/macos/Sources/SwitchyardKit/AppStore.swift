@@ -243,10 +243,10 @@ public final class AppStore {
         pumpTerminalStarts()
     }
 
-    /// The agents that stop when the app quits: working, and run by a terminal of a client.
+    /// The agents whose work a quit or an update interrupts. Wherever its terminal is: Core stops every run.
     public var workingAgents: [Session] {
         guard directTerminal else { return [] }
-        return sessions.filter { [.running, .planning, .preparing].contains($0.state) && $0.terminal == .live }
+        return sessions.filter { [.running, .planning, .preparing].contains($0.state) }
     }
 
     /// What to ask before the app goes away; nil when nothing would be lost.

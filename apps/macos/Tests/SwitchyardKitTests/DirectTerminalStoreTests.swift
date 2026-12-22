@@ -116,7 +116,8 @@ import FakeCoreKit
         #expect(started == ["s3"])
     }
 
-    @Test func quittingNamesTheWorkingAgentsOnlyAndStopsThemAfterwards() async throws {
+    /// `runs.stop_all` stops every run, wherever its terminal is, and an agent that is about to start does not start.
+    @Test func quittingNamesEveryWorkingAgentAndStopsThemAfterwards() async throws {
         let stopped = Box(0)
         let core = try server(capable: true) { method, _ in
             if method == "runs.stop_all" { stopped.mutate { $0 += 1 }; return .success(["stopped": 2, "remaining": 0]) }
@@ -129,9 +130,12 @@ import FakeCoreKit
         var working = try #require(store.session("s3")); working.state = .running; working.terminal = .live
         var idle = try #require(store.session("s1")); idle.state = .waitingOnMe; idle.terminal = .live
         var elsewhere = try #require(store.session("s4")); elsewhere.state = .running; elsewhere.terminal = .elsewhere
-        for s in [working, idle, elsewhere] { store.apply(.sessionChanged(s)) }
+        let starting = Session(id: "new", name: "starting", state: .preparing, createdAt: Date())
+        for s in store.sessions { var s = s; s.state = .done; store.apply(.sessionChanged(s)) }
+        for s in [working, idle, elsewhere, starting] { store.apply(.sessionChanged(s)) }
         let question = try #require(store.quitQuestion(reason: .quit))
-        #expect(question.agents == [store.title(for: working)])
+        #expect(Set(question.agents) == Set([working, elsewhere, starting].map { store.title(for: $0) }))
+        #expect(question.agents.count == 3)
         #expect(await store.stopAllRuns(reason: .appQuit))
         #expect(stopped.value == 1)
     }

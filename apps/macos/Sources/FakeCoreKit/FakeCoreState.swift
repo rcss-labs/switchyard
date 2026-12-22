@@ -51,6 +51,13 @@ public final class FakeCoreState: @unchecked Sendable {
         extra.forEach { emit?(.sessionChanged($0)) }
     }
 
+    /// Every working agent now waits for the owner.
+    public func finishTheWork() {
+        lock.withLock {
+            for i in sessions.indices where [.running, .planning, .preparing].contains(sessions[i].state) { sessions[i].state = .waitingOnMe }
+        }
+    }
+
     // MARK: Usage history, machine load and the AI tools' files (docs/api.md)
 
     /// false: usage.history, machine.status and tool_files.* answer "method not found", as an older Core does.

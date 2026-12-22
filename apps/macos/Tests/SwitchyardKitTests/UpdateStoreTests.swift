@@ -24,6 +24,8 @@ private func makeUpdateStore(server: FakeCoreServer, appVersion: String? = "0.1.
         let server = FakeCoreServer(socketPath: tempSocketPath())
         server.state.updateStepDelay = .milliseconds(60)
         configure(server)
+        // Nobody works, so an update or a restart asks nothing, unless a test wants the question.
+        server.state.finishTheWork()
         try server.start()
         let store = makeUpdateStore(server: server, appVersion: appVersion, record: record, notifier: notifier, grace: grace)
         store.start()
