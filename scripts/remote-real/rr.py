@@ -1,15 +1,28 @@
 """Helpers for scripts/remote-real.sh: Core control, JSON-RPC, a terminal that runs `yard run`,
-and commands on the remote computer. Runs in the core container as the user `dev`."""
-import json, os, pty, select, signal, socket, subprocess, sys, time, fcntl, termios, struct
+and commands on the remote computer. Runs in the core container as the user `dev`, or on this Mac
+(RR_LAB, a folder made for the test, holds everything: home, data, sockets, programs, ssh setup)."""
+import json, os, pty, select, shutil, signal, socket, subprocess, sys, time, fcntl, termios, struct
 import pyte
 
-HOME = "/home/dev"
-SOCK = f"{HOME}/run/core.sock"
-DATA = f"{HOME}/data"
-YARD = f"{HOME}/bin/yard"
+LAB = os.environ.get("RR_LAB")
+MAC = LAB is not None
+HOME = f"{LAB}/home" if MAC else "/home/dev"
+# The data folder has the owner's shape; the sockets are short, as a socket address must be.
+DATA = f"{HOME}/Library/Application Support/Switchyard" if MAC else f"{HOME}/data"
+RUN = f"{LAB}/r" if MAC else f"{HOME}/run"
+SOCK = f"{RUN}/core.sock"
+BIN = f"{LAB}/bin" if MAC else f"{HOME}/bin"
+YARD = f"{BIN}/yard"
+PATH = f"{BIN}:/usr/bin:/bin:/usr/sbin:/sbin" if MAC else f"{BIN}:/usr/local/bin:/usr/bin:/bin"
 HOST = "sy-rr-host"
 SSH_TARGET = f"dev@{HOST}"
 OUT = os.environ.get("RR_OUT", "/tmp")
+
+
+def empty_data():
+    """An empty data folder. It only ever deletes inside the folder made for the test."""
+    shutil.rmtree(DATA, ignore_errors=True)
+    os.makedirs(DATA, mode=0o700)
 
 
 def sh(cmd, timeout=60, check=False):
@@ -31,20 +44,26 @@ class Core:
     def __init__(self):
         self.proc = None
         self.env = {
-            "HOME": HOME, "PATH": f"{HOME}/bin:/usr/local/bin:/usr/bin:/bin",
+            "HOME": HOME, "PATH": PATH,
             "SWITCHYARD_DIRECT_TERMINAL": "1", "SWITCHYARD_SECRET_STORE": "none",
             "SWITCHYARD_SOCKET": SOCK, "SWITCHYARD_DATA_DIR": DATA,
-            "SWITCHYARD_AGENT_SOCKET_DIR": f"{HOME}/run/agents",
-            "XDG_RUNTIME_DIR": f"{HOME}/run", "RUST_LOG": os.environ.get("RR_LOG", "info"),
+            "SWITCHYARD_AGENT_SOCKET_DIR": f"{RUN}/agents", "RUST_LOG": os.environ.get("RR_LOG", "info"),
         }
+        if MAC:
+            # As launchd gives them to the owner's Core (nothing listens there); no update check.
+            self.env.update({"USER": "owner", "SHELL": "/bin/sh", "TMPDIR": f"{LAB}/tmp/",
+                             "SSH_AUTH_SOCK": "/private/tmp/com.apple.launchd.madeup/Listeners",
+                             "HTTPS_PROXY": "http://127.0.0.1:9"})
+        else:
+            self.env["XDG_RUNTIME_DIR"] = RUN
         self.log = None
 
     def start(self):
-        os.makedirs(f"{HOME}/run/agents", mode=0o700, exist_ok=True)
+        os.makedirs(f"{RUN}/agents", mode=0o700, exist_ok=True)
         if os.path.exists(SOCK):
             os.unlink(SOCK)
         self.log = open(f"{OUT}/core.log", "ab")
-        self.proc = subprocess.Popen([f"{HOME}/bin/switchyard-core"], env=self.env, stdout=self.log, stderr=self.log)
+        self.proc = subprocess.Popen([f"{BIN}/switchyard-core"], env=self.env, stdout=self.log, stderr=self.log)
         for _ in range(100):
             if os.path.exists(SOCK):
                 try:
@@ -115,8 +134,8 @@ class Term:
         self.screen = pyte.Screen(cols, rows)
         self.stream = pyte.ByteStream(self.screen)
         self.raw = b""
-        env = {"HOME": HOME, "PATH": f"{HOME}/bin:/usr/local/bin:/usr/bin:/bin", "TERM": "xterm-256color",
-               "SWITCHYARD_SOCKET": SOCK, "LANG": "C.UTF-8", "COLUMNS": str(cols), "LINES": str(rows)}
+        env = {"HOME": HOME, "PATH": PATH, "TERM": "xterm-256color",
+               "SWITCHYARD_SOCKET": SOCK, "LANG": "en_US.UTF-8" if MAC else "C.UTF-8", "COLUMNS": str(cols), "LINES": str(rows)}
         env.update(env_extra or {})
         pid, fd = pty.fork()
         if pid == 0:

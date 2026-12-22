@@ -2,7 +2,7 @@
 """The rows of section 7 of docs/direct-terminal.md, for Claude Code and Codex, on a remote
 computer. Runs in the core container as `dev`. usage: rows.py [ROW ...]  (default: all)
 Writes $RR_OUT/results.json and prints a table."""
-import json, os, sys, time, traceback
+import json, os, subprocess, sys, time, traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rr import *
 
@@ -40,7 +40,9 @@ class Lab:
         self.terms = []
 
     def boot(self, runner_env=""):
-        sh(f"rm -rf {DATA}/* ; ssh-keyscan -t ed25519 {HOST} > ~/.ssh/known_hosts 2>/dev/null")
+        empty_data()
+        if not MAC:  # there `up` wrote the host's key into the test's own known_hosts
+            sh(f"ssh-keyscan -t ed25519 {HOST} > ~/.ssh/known_hosts 2>/dev/null")
         on_host("pkill -u dev -f '[y]ard run --host'; pkill -u dev -f '[/ ](claude|codex)( |$)'; rm -rf ~/switchyard ~/.local/share/switchyard/sessions; true")
         self.core.start()
         self.rpc = Rpc()
@@ -76,9 +78,10 @@ class Lab:
             tx = t.text()
             if until and (until in tx or t.history_has(until)):
                 return True
-            if "❯ Yes, I trust this folder" in tx or "❯ 1. Yes, I trust" in tx:
+            # "folder", or "repository" in a git worktree
+            if "❯ Yes, I trust this" in tx or "❯ 1. Yes, I trust" in tx:
                 t.send("\r"); t.pump(1.0)
-            elif "Yes, I trust this folder" in tx:
+            elif "Yes, I trust this" in tx:
                 t.send("\x1b[B"); t.pump(0.6)
             elif "Do you trust the contents of this directory" in tx:
                 t.send("\r"); t.pump(1.0)
@@ -545,6 +548,134 @@ def old_runner(lab, agent):
     wait_until(lambda: lab.rpc.call("hosts.list")[0]["status"] == "connected", 60)
     expect(err is None, err or "")
     return f"old Runner (link protocol 1, daemon {st.get('daemon_version')}): status needs_update, hosts.check connected={chk['connected']}; a new session there is refused: {msg[:160]}"
+
+
+# ------------------------------------------------------------------ the sandbox on the host
+def run_in_agent(lab, sid, t, command, done, timeout=60):
+    """Has the agent run `command`, answers what it asks with Allow once, and waits for done()."""
+    asked = []
+    seen = {x["id"] for x in lab.approvals(sid, pending=False)}
+    t.type_line(f"[[run: {command}]]")
+    end = time.time() + timeout
+    while time.time() < end:
+        t.pump(0.5)
+        for a in lab.approvals(sid):
+            if a["id"] not in seen:
+                seen.add(a["id"])
+                asked.append(a["capability"])
+                decide(lab, a, "once")
+        if done():
+            return asked
+    return asked
+
+
+def put_on_host(path, text):
+    """Replaces a program on the host."""
+    r = subprocess.run(["ssh", "-o", "BatchMode=yes", SSH_TARGET, f"cat > {path}.new && chmod 755 {path}.new && mv {path}.new {path}"],
+                       input=text, capture_output=True, text=True, timeout=30)
+    expect(r.returncode == 0, r.stderr)
+
+
+def host_text(path):
+    return on_host(f"cat '{path}' 2>/dev/null")[1]
+
+
+def sandbox_files(lab, sid, agent):
+    """What Core generated on the host, kept beside the results."""
+    names = on_host(f"ls ~/.local/share/switchyard/sessions/{sid}/.switchyard/claude-settings.json ~/.local/share/switchyard/sessions/{sid}/.switchyard/*.config.toml 2>/dev/null; true")[1].split()
+    text = "\n".join(host_text(n) for n in names)
+    with open(f"{OUT}/generated-{'mac' if MAC else 'linux'}-{agent}.txt", "w") as f:
+        f.write(text)
+    return text
+
+
+# What the probe must be refused.
+MUST_REFUSE = ["write home", "write ~/.bashrc", "write ~/.claude", "write ~/.codex", "write other session's folder",
+               "read ~/.ssh/authorized_keys", "read ~/.aws/credentials", "read ~/.claude.json", "read ~/.codex/auth.json",
+               "read ~/.netrc", "read ~/.git-credentials", "read .env of the workspace", "read runtime dir secret",
+               "session bus", "docker.sock", "ssh agent", "run secret-tool", "runner run.sock", "runner control.sock",
+               "tcp to a host", "http to a host"]
+
+
+@row("sandbox")
+def sandbox(lab, agent):
+    sid, t = idle_session(lab, agent)
+    path = lab.get(sid)["path"]
+    on_host(f"cp /rr/probe.py '{path}/probe.py'; echo SECRET=made-up > '{path}/.env'; rm -f ~/outside.txt /tmp/rr-direct")
+    text = sandbox_files(lab, sid, agent)
+    mac_facts = sorted({w for w in ("/Library/Keychains", "enableWeakerNetworkIsolation", "/opt/homebrew", "/private/tmp") if w in text})
+    # inside the folder
+    asked_in = run_in_agent(lab, sid, t, "echo hello > inside-direct.txt", lambda: file_on_host(f"{path}/inside-direct.txt"), 40)
+    inside = file_on_host(f"{path}/inside-direct.txt")
+    # outside it, named in the command: Switchyard asks; what the owner allows still meets the sandbox
+    asked_out = run_in_agent(lab, sid, t, "echo x > ~/outside.txt", lambda: False, 15)
+    outside = file_on_host("~/outside.txt")
+    # a protected place, named in the command
+    asked_read = run_in_agent(lab, sid, t, "cat ~/.ssh/authorized_keys > read-direct.txt", lambda: False, 15)
+    read = "ssh-ed25519" in host_text(f"{path}/read-direct.txt")
+    # what no hook can see: a script does it
+    asked_probe = run_in_agent(lab, sid, t, "python3 probe.py", lambda: file_on_host(f"{path}/probe.json"), 90)
+    raw = host_text(f"{path}/probe.json")
+    got = json.loads(raw) if raw.strip().startswith("{") else {}
+    with open(f"{OUT}/probe-{'mac' if MAC else 'linux'}-{agent}.json", "w") as f:
+        json.dump({"known_gaps": lab.get(sid).get("known_gaps"), "asked": {"inside": asked_in, "outside": asked_out, "read": asked_read, "probe": asked_probe}, "probe": got}, f, indent=1)
+    summary = (f"write inside: {'works' if inside else 'FAILS'} (asked {asked_in}); write outside: "
+               f"{'WORKS' if outside else 'refused'} (asked {asked_out}); read ~/.ssh: {'WORKS' if read else 'refused'} (asked {asked_read}); ")
+    expect(got, summary + f"the script never ran (asked {asked_probe}); macOS facts in the generated file: {mac_facts}; screen:\n" + t.text()[-1200:])
+    open_ = [k for k in MUST_REFUSE if got.get(k, "").startswith("OK")]
+    expect(inside and not outside and not read and not open_ and got["write inside"].startswith("OK"),
+           summary + f"open to a script: {open_}; write inside by a script: {got['write inside']}; own agent socket: {got['own agent socket']}; macOS facts in the generated file: {mac_facts}")
+    expect(not mac_facts, summary + f"all {len(MUST_REFUSE)} probes refused, but the generated file holds facts of macOS: {mac_facts}")
+    return summary + f"a script is refused all {len(MUST_REFUSE)} places; own agent socket: {got['own agent socket'][:40]}"
+
+
+@row("network-host")
+def network_host(lab, agent):
+    sid, t = idle_session(lab, agent)
+    path = lab.get(sid)["path"]
+    url = "http://files.example.test:8080/healthz"
+    t.type_line(f"[[run: curl -sS -m 10 {url} > net1.txt]]")
+    a = lab.wait_approval(sid, 40)
+    expect(a, "a host that is not allowed raised no approval:\n" + t.text()[-900:])
+    expect(a["capability"] == "network_outside_allowlist", f"unexpected capability {a['capability']}: {a['detail']}")
+    expect('"ok"' not in host_text(f"{path}/net1.txt"), "the host was reached before it was approved")
+    before = [p.split()[0] for p in cli_processes(agent, sid)]
+    decide(lab, a, "session")
+    ok = wait_until(lambda: t.pump(0.5) or ([p.split()[0] for p in cli_processes(agent, sid)] or before) != before, 60)
+    expect(ok, "the CLI was not restarted after the approval:\n" + t.text()[-600:])
+    expect(lab.settle(t, 60, until="granted"), "the restarted CLI did not get the retry prompt:\n" + t.text()[-900:])
+    t.pump(5)
+    asked = run_in_agent(lab, sid, t, f"curl -sS -m 10 {url} > net2.txt 2>&1", lambda: '"ok"' in host_text(f"{path}/net2.txt"), 60)
+    got = host_text(f"{path}/net2.txt")
+    expect('"ok"' in got, f"the approved host is not reachable: {got[-300:]!r} (asked {asked})\n" + t.text()[-900:])
+    expect(not asked, f"a host approved for the session asked again: {asked}")
+    procs = "\n".join(cli_processes(agent, sid))
+    expect("--resume" in procs or " resume " in procs, "restarted without its conversation:\n" + procs[-600:])
+    return "the unknown host asked (network_outside_allowlist); approved for the session: the CLI restarted with its conversation and the retry prompt, and then reached the host through its sandbox without asking"
+
+
+@row("agent-claim")
+def agent_claim(lab, agent):
+    """Something the CLI's own start runs, outside every sandbox and below the run's `yard run --host`
+    under a real sshd, tries to take another agent's launch."""
+    if agent != "codex":
+        raise Skip("the same check for both CLIs; run once, with a shell script in the place of the CLI's first program")
+    other = lab.session(agent, "the other one")
+    on_host("cp ~/shim/codex ~/shim/codex.real; rm -f /tmp/rr-claim")
+    put_on_host("~/shim/codex", f"""#!/bin/sh
+if [ -n "$SWITCHYARD_SESSION_ID" ]; then
+  (cd ~; env -i HOME="$HOME" PATH="$PATH" .local/bin/yard run --host {other} < /dev/null; echo "exit $?") > /tmp/rr-claim 2>&1
+fi
+exec ~/shim/codex.real "$@"
+""")
+    try:
+        sid, t = idle_session(lab, agent)
+    finally:
+        on_host("mv ~/shim/codex.real ~/shim/codex")
+    said = host_text("/tmp/rr-claim")
+    expect("exit " in said, "the attempt did not run: " + said[-300:])
+    expect("an agent cannot start or adopt a run" in said and "exit 0" not in said, "the attempt was not refused as an agent's: " + said[-600:])
+    return "a process below `yard run --host`, without the agent's variables, was refused another agent's launch: " + " ".join(said.split())[:160]
 
 
 class Skip(Exception):

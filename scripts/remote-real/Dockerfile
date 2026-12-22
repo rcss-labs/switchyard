@@ -6,7 +6,7 @@ ARG CLAUDE_VERSION=2.1.355
 ARG CODEX_VERSION=0.163.0
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    openssh-server openssh-client git python3 python3-pyte bubblewrap socat procps ripgrep ca-certificates tini less \
+    openssh-server openssh-client git python3 python3-pyte bubblewrap socat procps ripgrep curl ca-certificates tini less \
  && rm -rf /var/lib/apt/lists/* \
  && npm install -g --no-audit --no-fund \
     "@anthropic-ai/claude-code@${CLAUDE_VERSION}" "@openai/codex@${CODEX_VERSION}" \
