@@ -245,43 +245,44 @@ SyDialog {
         KnownGaps { objectName: "sheetKnownGaps"; Layout.fillWidth: true; gaps: sheet.knownGaps }
 
         Kirigami.InlineMessage { id: error; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
+    }
 
-        DialogButtons {
-            objectName: "sheetButtons"
-            acceptText: sheet.sourced ? "Send to agent" : "Start agent"
-            busy: sheet.busy
-            acceptEnabled: (workspace.current !== "worktree" || repo.editText.trim() !== "")
-                           && (workspace.current !== "folder" || folder.text.trim() !== "")
-            onRejected: sheet.close()
-            onAccepted: {
-                const kind = sheet.sourced ? "worktree" : workspace.current
-                const request = {
-                    name: name.text.trim() !== "" ? name.text.trim() : (sheet.sourced ? sheet.sourceItem.title : "Untitled agent"),
-                    workspace: kind,
-                    agent: agentBox.currentIndex === 1 ? "codex" : "claude",
-                    policy: policyBox.currentText,
-                    host: hostBox.currentText,
-                    planFirst: planFirst.enabled && planFirst.checked
-                }
-                if (kind === "worktree") {
-                    request.repoPath = repo.editText.trim()
-                    request.branch = branch.text.trim() !== "" ? branch.text.trim() : branch.placeholderText
-                    request.baseBranch = base.text.trim()
-                }
-                if (kind === "folder") request.folderPath = folder.text.trim()
-                const extra = app.suggest.extraFolders(sheet.mainPath)
-                if (extra.length > 0) request.extraFolders = extra
-                app.suggest.ownerChose() // the request is what is on screen; a late answer must not change it
-                if (sheet.sourced) request.sourceItemId = sheet.sourceItem.id
-                else request.firstPrompt = prompt.text
-                sheet.busy = true
-                app.createAgent(request, function(ok, r, m) {
-                    sheet.busy = false
-                    if (!ok) { error.text = m; return }
-                    sheet.close()
-                    sheet.created(r.id)
-                })
+    // Always in view: the form scrolls, the buttons do not.
+    footer: DialogButtons {
+        objectName: "sheetButtons"
+        acceptText: sheet.sourced ? "Send to agent" : "Start agent"
+        busy: sheet.busy
+        acceptEnabled: (workspace.current !== "worktree" || repo.editText.trim() !== "")
+                       && (workspace.current !== "folder" || folder.text.trim() !== "")
+        onRejected: sheet.close()
+        onAccepted: {
+            const kind = sheet.sourced ? "worktree" : workspace.current
+            const request = {
+                name: name.text.trim() !== "" ? name.text.trim() : (sheet.sourced ? sheet.sourceItem.title : "Untitled agent"),
+                workspace: kind,
+                agent: agentBox.currentIndex === 1 ? "codex" : "claude",
+                policy: policyBox.currentText,
+                host: hostBox.currentText,
+                planFirst: planFirst.enabled && planFirst.checked
             }
+            if (kind === "worktree") {
+                request.repoPath = repo.editText.trim()
+                request.branch = branch.text.trim() !== "" ? branch.text.trim() : branch.placeholderText
+                request.baseBranch = base.text.trim()
+            }
+            if (kind === "folder") request.folderPath = folder.text.trim()
+            const extra = app.suggest.extraFolders(sheet.mainPath)
+            if (extra.length > 0) request.extraFolders = extra
+            app.suggest.ownerChose() // the request is what is on screen; a late answer must not change it
+            if (sheet.sourced) request.sourceItemId = sheet.sourceItem.id
+            else request.firstPrompt = prompt.text
+            sheet.busy = true
+            app.createAgent(request, function(ok, r, m) {
+                sheet.busy = false
+                if (!ok) { error.text = m; return }
+                sheet.close()
+                sheet.created(r.id)
+            })
         }
     }
 

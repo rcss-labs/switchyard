@@ -84,6 +84,8 @@ struct Harness {
     bool waitConnected() { return QTest::qWaitFor([&] { return controller.connectionState() == "connected" && (controller.agentCount() > 0 || daemon.sessions.isEmpty()); }, 5000); }
     QQuickItem *mainView() { return window->quickWidget()->rootObject()->findChild<QQuickItem *>("mainView"); }
     void settle(int ms = 250) { QTest::qWait(ms); }
+    /// The smallest window the app is made for, whatever SY_WINDOW_SIZE says.
+    void smallestWindow() { window->resize(960, 640); settle(300); }
     void shot(const QString &name)
     {
         const QString dir = qEnvironmentVariable("SY_SCREENSHOT_DIR");
@@ -352,6 +354,24 @@ private slots:
         s.shot("09e-new-agent-known-gaps");
         s.itemNamed("agentBox")->setProperty("currentIndex", 1); // Codex
         QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("sheetKnownGapsText0") && s.itemNamed("sheetKnownGapsText0")->property("text").toString().contains("Codex"); }, 3000));
+        s.closeSheets();
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void newAgentDialogKeepsItsButtonsInViewAndHasNoBindingLoopAtTheSmallestWindow()
+    {
+        Harness s;
+        s.smallestWindow();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        s.newAgent();
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("sheetKnownGaps")->isVisible(); }, 3000)); // the tallest the dialog gets
+        s.settle(400);
+        auto *accept = s.itemNamed("sheetButtonsAccept");
+        QVERIFY(accept && accept->isVisible());
+        const QPointF bottom = accept->mapToScene(QPointF(0, accept->height()));
+        QVERIFY2(bottom.y() <= s.window->quickWidget()->height(), qPrintable(QString("Start agent ends at %1 in a window %2 high").arg(bottom.y()).arg(s.window->quickWidget()->height())));
+        QVERIFY2(accept->mapToScene(QPointF(0, 0)).y() >= 0, "Start agent starts above the window");
         s.closeSheets();
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
