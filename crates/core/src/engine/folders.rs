@@ -7,7 +7,9 @@
 
 use super::*;
 use std::path::{Path, PathBuf};
-use switchyard_policies::{folder_candidates, why_not_openable, FolderLimits};
+use switchyard_policies::{
+    folder_candidates, holds_repository, why_not_openable, FolderLimits,
+};
 use switchyard_proto::{ApprovalFolder, CreateSession, WorkspaceRequest, LOCAL_HOST};
 
 /// The opened folders of a session that are still fit to be written, and a line for each that is
@@ -34,7 +36,44 @@ pub(crate) fn git_record(folder: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// The agent of this session may be running.
+fn runs_an_agent(session: &Session) -> bool {
+    matches!(
+        session.state,
+        SessionState::Preparing
+            | SessionState::Planning
+            | SessionState::Running
+            | SessionState::WaitingOnMe
+    )
+}
+
+/// The two paths are the same place or one holds the other, by the names on disk.
+fn overlap(a: &Path, b: &Path) -> bool {
+    let key = |p: &Path| -> Vec<String> {
+        std::fs::canonicalize(p)
+            .unwrap_or_else(|_| p.to_path_buf())
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect()
+    };
+    let (a, b) = (key(a), key(b));
+    a.starts_with(&b) || b.starts_with(&a)
+}
+
 impl Engine {
+    /// The agent that has `folder` open (as its workspace or an opened folder), if one does.
+    pub(crate) fn agent_holding(&self, folder: &Path) -> Option<Session> {
+        self.store
+            .list_sessions()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s.host == LOCAL_HOST && runs_an_agent(s))
+            .find(|s| {
+                (!s.path.is_empty() && overlap(Path::new(&s.path), folder))
+                    || s.extra_folders.iter().any(|f| overlap(Path::new(f), folder))
+            })
+    }
+
     /// Everything that must stay out of reach of a folder, as known on this computer now.
     async fn folder_limits(
         &self,
@@ -59,7 +98,11 @@ impl Engine {
             if other.id != session_id && other.host == LOCAL_HOST && !other.path.is_empty() {
                 protected.push((
                     PathBuf::from(&other.path),
-                    "it is another session's workspace".into(),
+                    if runs_an_agent(&other) {
+                        format!("it is open in the agent \"{}\"", other.name)
+                    } else {
+                        "it is another session's workspace".into()
+                    },
                 ));
             }
         }
@@ -139,7 +182,14 @@ impl Engine {
         let limits = self
             .folder_limits(session_id, workspace, planned.repo.clone())
             .await;
-        match why_not_openable(&real, &limits) {
+        if let Some(why) = why_not_openable(&real, &limits) {
+            return Err(format!("{}: {why}", real.display()));
+        }
+        let probe = real.clone();
+        let holds = tokio::task::spawn_blocking(move || holds_repository(&probe))
+            .await
+            .unwrap_or_else(|_| Some("it could not be searched".into()));
+        match holds {
             Some(why) => Err(format!("{}: {why}", real.display())),
             None => Ok(real),
         }
@@ -191,7 +241,7 @@ impl Engine {
     }
 
     /// The session's opened folders as they are now. Cheap when there are none.
-    pub(crate) async fn usable_folders(&self, session: &Session) -> UsableFolders {
+    pub(crate) async fn usable_folders(&self, session: &Session, deep: bool) -> UsableFolders {
         let mut out = UsableFolders::default();
         if session.extra_folders.is_empty() || session.host != LOCAL_HOST {
             return out;
@@ -210,6 +260,12 @@ impl Engine {
                 Ok(real) if !real.is_dir() => Err("it is no longer a folder".to_string()),
                 Ok(real) => match why_not_openable(real, &limits) {
                     Some(why) => Err(format!("it may not be opened any more: {why}")),
+                    // the search reads the disk: when a folder is opened or the agent starts,
+                    // not at every tool call
+                    None if deep && holds_repository(real).is_some() => Err(format!(
+                        "it may not be opened any more: {}",
+                        holds_repository(real).unwrap_or_default()
+                    )),
                     None => match switchyard_policies::own_git_dirs(real) {
                         // the repository behind a linked worktree is judged like a folder
                         Some(git) if !git.common_dir.starts_with(real) => {
@@ -261,7 +317,10 @@ impl Engine {
         let (folder, is_repo) = tokio::task::spawn_blocking(move || {
             folder_candidates(&path)
                 .into_iter()
-                .find(|(folder, _)| why_not_openable(folder, &limits).is_none())
+                .find(|(folder, is_repo)| {
+                    why_not_openable(folder, &limits).is_none()
+                        && (*is_repo || holds_repository(folder).is_none())
+                })
         })
         .await
         .ok()

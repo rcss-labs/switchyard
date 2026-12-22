@@ -82,6 +82,19 @@ impl Engine {
             .agent
             .or(repo_cfg.as_ref().map(|r| r.default_agent))
             .unwrap_or(settings.default_agent);
+        if host == LOCAL_HOST {
+            if let WorkspaceRequest::Folder { path } = &req.workspace {
+                let wanted = switchyard_workspace::expand_tilde(path, &self.cfg.home);
+                if let Some(other) = self.agent_holding(&wanted) {
+                    return Err(conflict(format!(
+                        "{} is already open in the agent \"{}\"; finish or close that agent \
+                         first, or give the new one another folder or a worktree",
+                        wanted.display(),
+                        other.name
+                    )));
+                }
+            }
+        }
         let extra_folders = self.requested_folders(&host, &req).await?;
         let id = uuid::Uuid::new_v4().to_string();
         let name = req
@@ -507,7 +520,7 @@ impl Engine {
         // Folders the owner opened: judged again now. One that became a link elsewhere, vanished
         // or is not allowed any more is left closed, and the owner is told.
         let sandbox_paths = if session.host == LOCAL_HOST && !session.extra_folders.is_empty() {
-            let usable = self.usable_folders(session).await;
+            let usable = self.usable_folders(session, true).await;
             let recorded = session.extra_folder_git.clone();
             known_gaps.extend(usable.gaps);
             let folders = tokio::task::spawn_blocking(move || {

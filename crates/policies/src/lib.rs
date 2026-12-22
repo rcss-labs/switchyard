@@ -24,7 +24,7 @@ pub use agents::{
 };
 pub use classify::{classify, Classified, Context, Floor};
 pub use evaluate::{evaluate, Grant};
-pub use folders::{folder_candidates, why_not_openable, FolderLimits};
+pub use folders::{folder_candidates, holds_repository, why_not_openable, FolderLimits};
 pub use gitfiles::GitDirs;
 pub use gitplaces::{git_places, own_git_dirs, GitPlaces};
 pub use paths::protected_link_targets;

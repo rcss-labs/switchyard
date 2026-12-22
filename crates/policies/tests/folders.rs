@@ -695,3 +695,100 @@ fn a_repository_that_changed_since_the_folder_was_opened_is_not_opened() {
     let was_none = OpenedFolder::new(wt, Some(""));
     assert!(was_none.git.is_none());
 }
+
+// ---------- review round: what a folder holds, hidden places, spelling ----------
+
+#[test]
+fn a_folder_that_runs_code_at_login_or_from_the_path_is_never_openable() {
+    let r = rig();
+    let l = limits(&r);
+    for place in [
+        "Library/LaunchAgents",
+        "Library/Application Support/Foo",
+        ".config/fish",
+        ".config/some-tool/nested",
+        ".local/bin",
+        ".local/share/x",
+        "bin",
+        ".cargo/bin",
+        ".oh-my-zsh/custom",
+        ".vscode/extensions",
+        ".dotfiles",
+        ".some-new-tool/data",
+        "go/bin",
+        "Applications/Thing.app",
+    ] {
+        let folder = l.home.join(place);
+        assert!(
+            why_not_openable(&folder, &l).is_some(),
+            "~/{place} should be refused"
+        );
+    }
+    // ordinary places stay possible, also next to a hidden folder
+    for place in ["proj", "src/app", "go/src/app", "Documents/work", "dotfiles"] {
+        let folder = l.home.join(place);
+        assert_eq!(why_not_openable(&folder, &l), None, "~/{place}");
+    }
+}
+
+#[test]
+fn a_plain_folder_with_repositories_below_it_is_not_openable() {
+    let r = rig();
+    let projects = r.base.join("projects");
+    repo(&projects.join("a"), "main");
+    std::fs::create_dir_all(projects.join("brand-new")).unwrap();
+    assert!(holds_repository(&projects).is_some());
+    // also deeper down
+    let deep = r.base.join("deep");
+    repo(&deep.join("x/y/z"), "main");
+    assert!(holds_repository(&deep).is_some());
+    // a folder with none
+    let plain = r.base.join("plain");
+    std::fs::create_dir_all(plain.join("a/b")).unwrap();
+    std::fs::write(plain.join("a/f.txt"), "x").unwrap();
+    assert_eq!(holds_repository(&plain), None);
+}
+
+#[test]
+fn a_search_that_hits_its_limit_or_cannot_read_something_says_no() {
+    let r = rig();
+    // too many folders to look through
+    let wide = r.base.join("wide");
+    for i in 0..2100 {
+        std::fs::create_dir_all(wide.join(format!("d{i}"))).unwrap();
+    }
+    assert!(holds_repository(&wide).is_some(), "limit hit means no");
+    // a folder that cannot be read
+    use std::os::unix::fs::PermissionsExt;
+    let closed = r.base.join("closed");
+    std::fs::create_dir_all(closed.join("locked")).unwrap();
+    std::fs::set_permissions(closed.join("locked"), std::fs::Permissions::from_mode(0o000))
+        .unwrap();
+    let verdict = holds_repository(&closed);
+    std::fs::set_permissions(closed.join("locked"), std::fs::Permissions::from_mode(0o755))
+        .unwrap();
+    // (running as root can read anything: then there is nothing unreadable)
+    if !std::fs::read_dir(closed.join("locked")).is_ok() {
+        assert!(verdict.is_some(), "unreadable means no");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_protected_place_is_compared_by_the_name_on_disk_unicode_included() {
+    let r = rig();
+    let mut l = limits(&r);
+    // stored decomposed (what the disk keeps), asked about composed, and the other way round
+    let decomposed = r.base.join("cafe\u{301}-data");
+    std::fs::create_dir_all(decomposed.join("inner")).unwrap();
+    let composed = r.base.join("caf\u{e9}-data");
+    l.protected = vec![(composed.clone(), "protected".into())];
+    assert!(why_not_openable(&decomposed.join("inner"), &l).is_some());
+    l.protected = vec![(decomposed.clone(), "protected".into())];
+    assert!(why_not_openable(&composed.join("inner"), &l).is_some());
+    // the home folder
+    let home = r.base.join("h\u{f6}me");
+    std::fs::create_dir_all(r.base.join("ho\u{308}me/proj")).unwrap();
+    l.home = home;
+    assert!(why_not_openable(&r.base.join("ho\u{308}me"), &l).is_some());
+}

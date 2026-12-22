@@ -105,7 +105,7 @@ impl Engine {
         };
         // Folders the owner opened are looked at again at every check: one that became a link
         // elsewhere is not written to.
-        let opened_folders = self.usable_folders(&session).await.folders;
+        let opened_folders = self.usable_folders(&session, false).await.folders;
         let evaluate = |grants: &[switchyard_policies::Grant]| {
             crate::policy::evaluate(
                 &check,

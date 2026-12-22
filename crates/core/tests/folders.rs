@@ -933,3 +933,68 @@ async fn a_second_open_folder_for_the_same_folder_during_the_restart_neither_fai
         .count();
     assert_eq!(count, 1);
 }
+
+#[tokio::test]
+async fn a_plain_folder_holding_repositories_is_neither_offered_nor_accepted() {
+    let mut rig = rig().await;
+    let projects = rig.root.join("projects");
+    make_repo(&projects.join("a"));
+    let code = rig
+        .err(
+            "sessions.create",
+            json!({"workspace": {"kind": "scratch"}, "extra_folders": [projects]}),
+        )
+        .await;
+    assert_eq!(code, error_code::INVALID_PARAMS);
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let v = rig
+        .bash(&id, &format!("touch {}/brand-new/f.txt", projects.display()))
+        .await;
+    assert_eq!(v["mode"], "ask", "{v}");
+    let approval = rig.pending(&id, &v).await;
+    assert!(approval["folder"].is_null(), "{approval}");
+}
+
+#[tokio::test]
+async fn a_new_session_in_a_folder_another_agent_has_open_is_refused_by_name() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("shared-repo"));
+    let first = rig
+        .ok(
+            "sessions.create",
+            json!({"workspace": {"kind": "folder", "path": repo}, "name": "Fix the login"}),
+        )
+        .await;
+    let first_id = first["id"].as_str().unwrap().to_string();
+    for _ in 0..POLLS {
+        if rig.session(&first_id).await["state"] != "preparing" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for place in [repo.clone(), repo.join("sub")] {
+        std::fs::create_dir_all(&place).unwrap();
+        let r = rig
+            .client
+            .call(
+                1,
+                "sessions.create",
+                json!({"workspace": {"kind": "folder", "path": place}}),
+            )
+            .await;
+        assert_eq!(r["error"]["code"], error_code::CONFLICT, "{r}");
+        let message = r["error"]["message"].as_str().unwrap();
+        assert!(message.contains("Fix the login"), "{message}");
+    }
+    // a folder asked for as an extra folder too
+    let r = rig
+        .client
+        .call(
+            1,
+            "sessions.create",
+            json!({"workspace": {"kind": "scratch"}, "extra_folders": [repo]}),
+        )
+        .await;
+    assert!(r["error"]["message"].as_str().unwrap().contains("Fix the login"), "{r}");
+}

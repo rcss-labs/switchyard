@@ -107,10 +107,30 @@ fn inside(inner: &Path, outer: &Path) -> bool {
 /// The spellings of a path worth comparing: as written, and with links followed.
 fn spellings(path: &Path) -> Vec<PathBuf> {
     let real = paths::resolve(path);
-    if real == path {
-        vec![real]
-    } else {
-        vec![path.to_path_buf(), real]
+    let mut out = vec![real.clone()];
+    for other in [path.to_path_buf(), on_disk(path), on_disk(&real)] {
+        if !out.contains(&other) {
+            out.push(other);
+        }
+    }
+    out
+}
+
+/// The path with the names the disk keeps for the part that exists (letter case and Unicode
+/// form as stored, links followed), and the rest as written.
+fn on_disk(path: &Path) -> PathBuf {
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut head = path.to_path_buf();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(&head) {
+            let mut out = real;
+            out.extend(rest.iter().rev());
+            return out;
+        }
+        match head.file_name().map(|n| n.to_os_string()) {
+            Some(name) if head.pop() => rest.push(name),
+            _ => return path.to_path_buf(),
+        }
     }
 }
 
@@ -156,6 +176,9 @@ pub fn why_not_openable(folder: &Path, limits: &FolderLimits) -> Option<String> 
         }
     }
     if !limits.home.as_os_str().is_empty() {
+        if let Some(why) = in_home_where_code_runs(&spelled, &limits.home) {
+            return Some(why);
+        }
         for place in HOME_PLACES {
             if related(&spelled, &limits.home.join(place)) {
                 return Some(format!("it is, or holds, ~/{place}"));
@@ -208,6 +231,39 @@ pub fn why_not_openable(folder: &Path, limits: &FolderLimits) -> Option<String> 
     None
 }
 
+/// Hidden folders directly in the home folder (settings, tools, shell and login files live
+/// there), `~/Library`, and the places on the search path: nothing in them is ever opened. A
+/// repository in such a place is the price of a rule instead of a list.
+fn in_home_where_code_runs(folder: &[PathBuf], home: &Path) -> Option<String> {
+    let homes = spellings(home);
+    for f in folder {
+        for h in &homes {
+            let (inner, outer) = (lower_segments(f), lower_segments(h));
+            let Some(below) = inner.strip_prefix(outer.as_slice()) else {
+                continue;
+            };
+            let Some(first) = below.first() else {
+                continue;
+            };
+            if first.starts_with('.') {
+                return Some(format!(
+                    "it is inside ~/{first}, a hidden folder of your home folder where programs \
+                     keep settings and what they run"
+                ));
+            }
+            if matches!(first.as_str(), "library" | "bin" | "applications") {
+                return Some(format!(
+                    "it is inside ~/{first}, where programs are kept or run at login"
+                ));
+            }
+            if below.len() >= 2 && first == "go" && below[1] == "bin" {
+                return Some("it is inside ~/go/bin, which is on the search path".into());
+            }
+        }
+    }
+    None
+}
+
 fn related_to_home(folder: &[PathBuf], home: &Path) -> bool {
     spellings(home)
         .iter()
@@ -241,4 +297,57 @@ pub fn folder_candidates(path: &Path) -> Vec<(PathBuf, bool)> {
         out.push((existing, false));
     }
     out
+}
+
+/// Directories looked through, and how deep, before the search gives up.
+const SEARCH_DIRS: usize = 2000;
+const SEARCH_DEPTH: usize = 8;
+
+/// Why a folder may not be opened although it is no checkout itself: a repository lies below it,
+/// and the hooks of that repository would become writable. A folder that has a `.git` of its own
+/// is judged by [`crate::own_git_dirs`] instead and gets `None` here. A search that reaches its
+/// limit or cannot read something answers "yes, there may be one": when in doubt, not opened.
+/// Reads the disk; for the moment a folder is opened, not for every tool call.
+pub fn holds_repository(folder: &Path) -> Option<String> {
+    if std::fs::symlink_metadata(folder.join(".git")).is_ok() {
+        return None;
+    }
+    let mut queue = std::collections::VecDeque::from([(folder.to_path_buf(), 0usize)]);
+    let mut visited = 0usize;
+    while let Some((dir, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > SEARCH_DIRS {
+            return Some(
+                "it holds too many folders to be sure that no repository is among them".into(),
+            );
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Some(format!(
+                "{} could not be searched for repositories",
+                dir.display()
+            ));
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return Some(format!(
+                    "{} could not be searched for repositories",
+                    dir.display()
+                ));
+            };
+            if entry.file_name() == ".git" {
+                return Some(format!("a repository lies below it: {}", dir.display()));
+            }
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => {
+                    if depth + 1 > SEARCH_DEPTH {
+                        return Some("it holds folders nested too deeply to be searched".into());
+                    }
+                    queue.push_back((entry.path(), depth + 1));
+                }
+                Ok(_) => {}
+                Err(_) => return Some("something in it could not be examined".into()),
+            }
+        }
+    }
+    None
 }
