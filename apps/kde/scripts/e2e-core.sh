@@ -30,4 +30,4 @@ if [[ $build -eq 1 ]]; then
 fi
 [[ -x "$bin_dir/switchyard-core" && -x "$bin_dir/yard" ]] || { echo "no Core binaries in $bin_dir" >&2; exit 1; }
 
-SY_DOCKER_ARGS="-v $bin_dir:/core-bin:ro" "$root/apps/kde/scripts/in-container.sh" bash scripts/e2e-core-inner.sh
+SY_DOCKER_ARGS="-v $bin_dir:/core-bin:ro" "$root/apps/kde/scripts/in-container.sh" bash "scripts/${SY_E2E_INNER:-e2e-core-inner.sh}"

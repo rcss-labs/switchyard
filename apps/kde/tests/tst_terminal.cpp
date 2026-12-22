@@ -99,6 +99,19 @@ private slots:
         QVERIFY(host.isProcessAlive("a") && host.isProcessAlive("b"));
     }
 
+    // Asking about a terminal whose program has just ended must not reach into Konsole, whose session is gone by then.
+    void askingAboutAProgramThatJustEndedIsSafe()
+    {
+        TerminalHost host;
+        host.show();
+        for (int round = 0; round < 5; ++round) {
+            const QString id = QString("quick%1").arg(round);
+            QCOMPARE(host.ensureTerminal(id, {"sh", "-c", "sleep 0.2"}), QString());
+            for (int i = 0; i < 150; ++i) { host.isProcessAlive(id); QTest::qWait(5); }
+            QVERIFY(host.processId(id) > 0);
+        }
+    }
+
     void emptyAttachCommandIsAnError()
     {
         TerminalHost host;

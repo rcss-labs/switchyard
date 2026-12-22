@@ -33,3 +33,7 @@ add_executable(tst_direct tst_direct.cpp)
 target_link_libraries(tst_direct PRIVATE switchyard_kde switchyard_testing switchyard_ui switchyard_uiplugin Qt6::Test Qt6::QuickWidgets Qt6::QuickControls2 Qt6::Widgets)
 add_test(NAME tst_direct COMMAND tst_direct)
 set_tests_properties(tst_direct PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 200)
+
+# The real Core with the direct terminal on; driven by scripts/e2e-direct.sh (skips without that setup), so not a ctest test.
+add_executable(tst_e2e_direct tst_e2e_direct.cpp)
+target_link_libraries(tst_e2e_direct PRIVATE switchyard_kde switchyard_ui switchyard_uiplugin Qt6::Test Qt6::QuickWidgets Qt6::QuickControls2 Qt6::Widgets)

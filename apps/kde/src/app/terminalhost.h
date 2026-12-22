@@ -32,6 +32,8 @@ public:
     /// Pid of the program started in the terminal, 0 when unknown.
     int processId(const QString &agentId) const;
     bool isProcessAlive(const QString &agentId) const;
+    /// Types `text` into the agent's terminal as if the owner did (the end-to-end tests use it). False without a terminal.
+    bool sendInput(const QString &agentId, const QString &text);
     QStringList agents() const { return m_terminals.keys(); }
 
 Q_SIGNALS:
