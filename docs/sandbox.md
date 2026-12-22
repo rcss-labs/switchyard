@@ -102,6 +102,10 @@ On Linux Codex mounts something over every entry. A mount on a link (`~/.ssh` th
 dotfiles folder), a second one on the same file (`/bin/pass` and `/usr/bin/pass`,
 `/var/run/docker.sock` and `/run/docker.sock`) or one inside a closed folder fails, and then no
 command starts. So the profile names every place by its real path, once, and leaves out what lies in
+
+Codex on Linux runs without its shell snapshot (`features.shell_snapshot = false`). The snapshot lies in the session's private Codex home, which the sandbox closes; with `sh` (dash) as login shell every command then ended with exit code 2 and no output. Codex takes the shell from the user's account, not from `$SHELL`.
+
+Known limit there: in a folder the agent may write, Codex puts a file where an absent closed place would begin. Two such places with the same missing parent cannot both be mounted, and Codex does not start. This happens when `XDG_RUNTIME_DIR` is set to a folder below `/tmp`; systemd's `/run/user/<uid>` is not affected.
 a closed folder (`mountable_places`). Closing the real path closes every link to it.
 
 From the owner's own `~/.codex/config.toml` the profile takes four values by name, so that an agent

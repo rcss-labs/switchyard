@@ -1749,6 +1749,28 @@ fn codex_can_read_its_file_with_the_default_folders() {
     }
 }
 
+/// Codex keeps a snapshot of the login shell in its private home, inside Switchyard's data, which its
+/// sandbox closes. bash goes on without it; `sh` (dash) ended every command with exit code 2.
+#[test]
+fn codex_uses_no_shell_snapshot_on_linux() {
+    let made = |platform| -> toml::Table {
+        codex_config(
+            "yard",
+            "s1",
+            Path::new("/w/ws"),
+            &balanced_profile(),
+            Path::new("/Users/u"),
+            &sandbox_paths(platform),
+        )
+        .config_toml
+        .parse()
+        .unwrap()
+    };
+    let linux = made(SandboxPlatform::Linux);
+    assert_eq!(linux["features"]["shell_snapshot"].as_bool(), Some(false));
+    assert!(!made(SandboxPlatform::MacOs).contains_key("features"));
+}
+
 /// On Linux Codex mounts something over every place of the profile. A mount on a link, or a second
 /// one on the same file (`/bin/x` beside `/usr/bin/x`, `/var/run` beside `/run`), fails, and then
 /// no command starts.
