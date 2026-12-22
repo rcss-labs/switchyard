@@ -1175,10 +1175,8 @@ async fn an_agent_that_exits_cleanly_is_done_and_one_that_crashes_is_failed() {
     rig.tmux.send_text(&Rig::tmux_name(&s), "crash").unwrap();
     rig.tmux.send_key(&Rig::tmux_name(&s), Key::Enter).unwrap();
     let failed = rig.wait_state(&id, "failed").await;
-    assert!(failed["failure_reason"]
-        .as_str()
-        .unwrap()
-        .contains("exited with code 3"));
+    let reason = failed["failure_reason"].as_str().unwrap();
+    assert!(reason.contains("exited with code 3"), "{reason}");
 }
 
 fn socket_of(s: &Value) -> String {

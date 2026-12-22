@@ -398,20 +398,34 @@ impl Tmux {
 
     pub fn pane_status(&self, name: &str) -> Result<PaneStatus> {
         let target = Self::target(name)?;
-        let out = self.run_ok(&[
-            "display-message",
-            "-p",
-            "-t",
-            &target,
-            "#{pane_dead} #{pane_dead_status}",
-        ])?;
-        let mut parts = out.split_whitespace();
-        let dead = parts.next() == Some("1");
-        let exit_code = parts.next().and_then(|c| c.parse().ok());
-        Ok(PaneStatus {
-            dead,
-            exit_code: if dead { exit_code } else { None },
-        })
+        let ask = || -> Result<(PaneStatus, bool)> {
+            let out = self.run_ok(&[
+                "display-message",
+                "-p",
+                "-t",
+                &target,
+                "#{pane_dead}|#{pane_dead_status}|#{pane_dead_signal}",
+            ])?;
+            let parts: Vec<&str> = out.trim().split('|').collect();
+            let field = |i: usize| parts.get(i).copied().unwrap_or("");
+            let dead = field(0) == "1";
+            let exit_code = if dead { field(1).parse().ok() } else { None };
+            let unexplained = dead && exit_code.is_none() && field(2).is_empty();
+            Ok((PaneStatus { dead, exit_code }, unexplained))
+        };
+        let (mut status, mut unexplained) = ask()?;
+        // tmux 3.4 on Linux can miss the signal that a program ended: the pane is dead, but the
+        // program stays a zombie and its exit code never arrives. tmux collects every ended
+        // child when any child ends, so give it one.
+        for _ in 0..5 {
+            if !unexplained {
+                break;
+            }
+            let _ = self.run(&["run-shell", "true"]);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            (status, unexplained) = ask()?;
+        }
+        Ok(status)
     }
 
     /// Types `text` literally (no key-name interpretation).
