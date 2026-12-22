@@ -67,6 +67,16 @@ pub struct Peer {
     inner: Arc<Inner>,
 }
 
+/// A peer that does not keep the connection alive.
+#[derive(Clone)]
+pub struct WeakPeer(std::sync::Weak<Inner>);
+
+impl WeakPeer {
+    pub fn upgrade(&self) -> Option<Peer> {
+        self.0.upgrade().map(|inner| Peer { inner })
+    }
+}
+
 impl Peer {
     /// Starts reader and writer tasks. `guard` is kept alive for the life of the peer
     /// (for example a child process that is killed on drop).
@@ -76,6 +86,42 @@ impl Peer {
         handler: Arc<dyn Handler>,
         guard: Option<Box<dyn std::any::Any + Send + Sync>>,
     ) -> Peer
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
+        Self::start_cyclic(reader, writer, move |_| handler, guard)
+    }
+
+    /// Like [`Peer::start`], for a handler that needs to reach its own peer (to call back, or to
+    /// register itself). The handler gets a [`WeakPeer`], which does not keep the peer alive, so
+    /// no reference cycle is made. Nothing is read from the stream before the peer exists.
+    pub fn start_cyclic<R, W>(
+        reader: R,
+        writer: W,
+        make_handler: impl FnOnce(WeakPeer) -> Arc<dyn Handler>,
+        guard: Option<Box<dyn std::any::Any + Send + Sync>>,
+    ) -> Peer
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
+        let (ready_tx, ready_rx) = oneshot::channel::<()>();
+        let inner = Arc::new_cyclic(|weak| {
+            let handler = make_handler(WeakPeer(weak.clone()));
+            Self::build(reader, writer, handler, guard, ready_rx)
+        });
+        let _ = ready_tx.send(());
+        Peer { inner }
+    }
+
+    fn build<R, W>(
+        reader: R,
+        writer: W,
+        handler: Arc<dyn Handler>,
+        guard: Option<Box<dyn std::any::Any + Send + Sync>>,
+        ready: oneshot::Receiver<()>,
+    ) -> Inner
     where
         R: AsyncRead + Send + Unpin + 'static,
         W: AsyncWrite + Send + Unpin + 'static,
@@ -99,6 +145,8 @@ impl Peer {
         let reader_pending = pending.clone();
         let reader_out = out_tx.clone();
         let reader_task = tokio::spawn(async move {
+            // Wait until the peer exists: a handler may look it up through its `WeakPeer`.
+            let _ = ready.await;
             let mut reader = BufReader::new(reader);
             let permits = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
             loop {
@@ -125,16 +173,34 @@ impl Peer {
             let _ = closed_tx.send(true);
         });
 
-        Peer {
-            inner: Arc::new(Inner {
-                out: out_tx,
-                pending,
-                next_id: AtomicU64::new(1),
-                closed: closed_rx,
-                tasks: vec![writer_task, reader_task],
-                _guard: guard,
-            }),
+        Inner {
+            out: out_tx,
+            pending,
+            next_id: AtomicU64::new(1),
+            closed: closed_rx,
+            tasks: vec![writer_task, reader_task],
+            _guard: guard,
         }
+    }
+
+    pub fn downgrade(&self) -> WeakPeer {
+        WeakPeer(Arc::downgrade(&self.inner))
+    }
+
+    /// Sends a notification (no `id`, no answer). Fails when the stream is closed or its queue
+    /// is full; a notification is never waited for.
+    pub fn notify(&self, method: &str, params: Value) -> bool {
+        if self.is_closed() {
+            return false;
+        }
+        let line = wire::encode(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
+        self.inner.out.try_send(line).is_ok()
+    }
+
+    /// A handle on "has the stream ended" that does not keep the connection alive. It reports an
+    /// error from `changed()` once the peer is dropped, which also means it ended.
+    pub fn closed_watch(&self) -> watch::Receiver<bool> {
+        self.inner.closed.clone()
     }
 
     pub fn is_closed(&self) -> bool {
