@@ -83,7 +83,7 @@ impl Engine {
     /// Everything that must stay out of reach of a folder, as known on this computer now.
     async fn folder_limits(
         &self,
-        session_id: &str,
+        _session_id: &str,
         workspace: PathBuf,
         repo: Option<PathBuf>,
     ) -> FolderLimits {

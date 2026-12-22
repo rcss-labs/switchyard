@@ -789,7 +789,7 @@ fn a_search_that_hits_its_limit_or_cannot_read_something_says_no() {
     )
     .unwrap();
     // (running as root can read anything: then there is nothing unreadable)
-    if !std::fs::read_dir(closed.join("locked")).is_ok() {
+    if std::fs::read_dir(closed.join("locked")).is_err() {
         assert!(verdict.is_some(), "unreadable means no");
     }
 }
@@ -965,7 +965,7 @@ fn gh_commands_that_write_ask_outside_the_sessions_own_checkout() {
             "cd {} && gh pr create --draft --title x --body y",
             r.sibling.display()
         ),
-        format!("cd /tmp && gh pr comment 3 --body hi"),
+        "cd /tmp && gh pr comment 3 --body hi".to_string(),
     ] {
         let (mode, _, reason) = bash(&r, &command);
         assert_eq!(mode, M::Ask, "`{command}`: {reason}");
