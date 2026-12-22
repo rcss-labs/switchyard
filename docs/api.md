@@ -269,6 +269,8 @@ Core samples this computer every 10 seconds and keeps the last hour in full and 
 - `cpu_percent` is a share of the whole computer, although Docker itself counts per core. `cpu_history` has one entry for each point of `history`.
 - `health` is `healthy`, `starting`, `unhealthy` or `none` (no health check).
 - A caller that is an agent gets `machine.status` without `docker`.
+- Core looks at Docker only while somebody looks at it: from the first `machine.status` of the owner, every 10 seconds, until about 2 minutes after the last one. After that, while containers still run, it reads them once a minute so `cpu_history` has no holes; when Docker is stopped or has nothing running it asks nothing (a call counts as activity for Docker Desktop's resource saver). The first answer does not wait: it is `not_installed` at once on a computer without Docker, otherwise `docker` is absent until the first look is done. Rates need two readings, so a new container has `null` loads for the first seconds.
+- The socket is `DOCKER_HOST` when it is `unix://`, else the current Docker context's, else `~/.docker/run/docker.sock`, `/var/run/docker.sock` and `$XDG_RUNTIME_DIR/docker.sock`. Never tcp or ssh. `no_access` means the socket exists but this account may not use it. `images_bytes` and `volumes_bytes` come from `/system/df` at most every 10 minutes and are `null` until the first answer. A `memory_bytes` figure leaves out the page cache, like `docker stats`. Text of at most 300 characters without control characters; at most 200 containers.
 
 ### Usage of one model
 

@@ -170,7 +170,7 @@ impl Engine {
             Arc::new(switchyard_extensions::SystemRunner),
             cfg.home.clone(),
         ));
-        let machine = machine::MachineState::new(cfg.machine_interval);
+        let machine = machine::MachineState::new(cfg.machine_interval, cfg.docker.clone());
         let suggest = suggest::Suggester::new(cfg.data_dir.join("suggest"), suggest::RUN_LIMIT);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
@@ -314,6 +314,7 @@ impl Engine {
         tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
         tasks.push(tokio::spawn(usage::usage_loop(self.clone())));
         tasks.push(tokio::spawn(machine::machine_loop(self.clone())));
+        tasks.push(tokio::spawn(machine::docker_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         Ok(())
@@ -450,6 +451,13 @@ impl Api for Engine {
         self.runs_call(conn, call).await
     }
 
+    async fn call_for(&self, scope: &Scope, call: Call, agent: bool) -> ApiResult {
+        match call {
+            Call::MachineStatus(p) => self.machine_status(p.period, agent).await,
+            other => self.call(scope, other).await,
+        }
+    }
+
     async fn is_agent(&self, conn: &crate::dispatch::Conn) -> bool {
         // Looking up processes reads the system's tables: not on an async thread.
         let (engine, peer) = (self.arc(), conn.peer_pid);
@@ -559,7 +567,8 @@ impl Api for Engine {
             Call::NotesExport(p) => self.notes_export(&p.session_id),
             Call::UsageSummary(p) => self.usage_summary(p.day.as_deref()),
             Call::UsageHistory(p) => self.usage_history(p.days).await,
-            Call::MachineStatus(p) => self.machine_status(p.period).await,
+            // Whoever asks through here cannot be told from an agent: the dispatcher says when it is the owner.
+            Call::MachineStatus(p) => self.machine_status(p.period, true).await,
             Call::ToolFilesList => self.tool_files_list().await,
             Call::ToolFilesRead(p) => self.tool_files_read(p.id).await,
             Call::ToolFilesSave(p) => self.tool_files_save(p).await,

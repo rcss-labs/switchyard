@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 pub mod direct;
+#[path = "../../src/engine/machine/docker/fake.rs"]
+pub mod docker_fake;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -213,5 +215,55 @@ impl Client {
                 return v;
             }
         }
+    }
+}
+
+/// One running container called "web" in a fake Docker, and what Core asks about it.
+pub fn one_container(d: &docker_fake::FakeDocker) {
+    use docker_fake::Answer;
+    let id = "ab".repeat(32);
+    let list = json!([{"Id": id, "Names": ["/web"], "Image": "web:1", "State": "running",
+        "Status": "Up 1 minute", "Labels": {}, "Ports": [], "Mounts": [],
+        "Command": "sh -c SECRETCMD"}]);
+    d.route("/containers/json", Answer::json(&list.to_string()));
+    d.route(
+        &format!("/containers/{id}/json"),
+        Answer::json(
+            &json!({"State": {"StartedAt": "2026-03-04T10:00:00Z"}, "RestartCount": 0,
+                    "HostConfig": {"Memory": 0},
+                    "Config": {"Env": ["TOKEN=SUPERSECRET"], "Cmd": ["SECRETCMD"]}})
+            .to_string(),
+        ),
+    );
+    d.route(
+        &format!("/containers/{id}/stats"),
+        Answer::json(
+            &json!({"cpu_stats": {"cpu_usage": {"total_usage": 1}, "system_cpu_usage": 10, "online_cpus": 2},
+                    "memory_stats": {"usage": 5000, "stats": {"inactive_file": 1000}}})
+            .to_string(),
+        ),
+    );
+    d.route(
+        "/version",
+        Answer::json(r#"{"Version":"29.0.0","Platform":{"Name":"Docker Engine - Community"}}"#),
+    );
+    d.route("/info", Answer::json(r#"{"NCPU":2}"#));
+    d.route(
+        "/system/df",
+        Answer::json(r#"{"LayersSize":1000,"Volumes":[]}"#),
+    );
+}
+
+pub fn docker_config(
+    d: &docker_fake::FakeDocker,
+    linger: Duration,
+    idle_every: Duration,
+) -> switchyard_core::config::DockerConfig {
+    use switchyard_core::config::{DockerConfig, DockerSocketChoice};
+    DockerConfig {
+        socket: DockerSocketChoice::Only(d.socket.clone()),
+        rhythm: Duration::from_millis(150),
+        linger,
+        idle_every,
     }
 }
