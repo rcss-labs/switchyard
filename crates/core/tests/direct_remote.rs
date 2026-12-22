@@ -626,7 +626,7 @@ async fn a_call_is_blocked_when_the_agents_computer_cannot_look_at_it() {
     let run = running(&mut rig, &host).await;
     assert_eq!(rig.bash(&run.id, "ls").await["mode"], "allow");
     host.stop_runner().await;
-    rig.wait_host("box", "connecting").await;
+    rig.wait_host_down("box").await;
     let verdict = rig.bash(&run.id, "ls").await;
     assert_eq!(verdict["mode"], "block", "{verdict}");
     let reason = verdict["reason"].as_str().unwrap();
@@ -749,9 +749,8 @@ async fn an_agent_that_points_its_folder_at_another_repository_does_not_get_that
 /// Claude asks about some files even where the owner opened the folder. Whether a call writes only
 /// there is what the agent's computer says.
 #[tokio::test]
-#[ignore = "opening folders on another computer is switched off until 0.1.3"]
 async fn claudes_own_prompt_on_a_host_is_answered_at_once_only_for_folders_opened_there() {
-    let (mut rig, host) = remote().await;
+    let (mut rig, mut host) = remote().await;
     repo_there(&host, "second");
     repo_there(&host, "third");
     let ask = json!({"host": "box", "first_prompt": "x", "extra_folders": ["~/second"]});
@@ -778,6 +777,26 @@ async fn claudes_own_prompt_on_a_host_is_answered_at_once_only_for_folders_opene
         let told = ok(&mut agent, "hook.permission", call).await;
         assert_eq!(told["answer"], answer, "{command}: {told}");
     }
+
+    let command = there("second/.vscode/late.json");
+    let check = json!({"session_id": id, "tool_name": "Bash", "cwd": path,
+        "tool_input": {"command": command}});
+    let mut call = check.clone();
+    call["wait_seconds"] = json!(1);
+
+    // The folder is looked at again when Claude asks: it leads elsewhere by then.
+    let allowed = ok(&mut agent, "hook.check", check.clone()).await;
+    assert_eq!(allowed["mode"], "allow", "{allowed}");
+    std::fs::rename(home.join("second"), home.join("moved")).unwrap();
+    std::os::unix::fs::symlink(home.join("third"), home.join("second")).unwrap();
+    let told = ok(&mut agent, "hook.permission", call).await;
+    assert_eq!(told["answer"], "undecided", "{told}");
+
+    // A computer that cannot be asked gives no yes.
+    host.stop_runner().await;
+    rig.wait_host_down("box").await;
+    let blocked = rig.ok("hook.check", check).await;
+    assert_eq!(blocked["mode"], "block", "{blocked}");
 }
 
 #[tokio::test]
@@ -931,4 +950,73 @@ async fn a_name_that_belongs_to_another_target_is_refused_and_keeps_its_key() {
         "{message}"
     );
     assert_eq!(key_of(&rig), before, "the old host still works");
+}
+
+/// A host that never comes back must not keep its agents on the list for good.
+#[tokio::test]
+async fn a_lost_host_is_removed_with_its_agents_only_while_it_is_not_connected() {
+    let (mut rig, mut host) = remote().await;
+    let id = id_of(
+        &rig.scratch(json!({"host": "box", "first_prompt": "x"}))
+            .await,
+    );
+    rig.make_it(&id, "working").await;
+    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"].clone();
+    let remove = |drop: bool| json!({"name": "box", "admin_token": token, "drop_agents": drop});
+
+    // Connected: the agents are not dropped from under a computer that still has them.
+    let r = rig.client.call(2, "hosts.remove", remove(true)).await;
+    assert_eq!(r["error"]["code"], error_code::CONFLICT, "{r}");
+    assert!(rig.session(&id).await["id"] == id.as_str());
+
+    host.stop_runner().await;
+    rig.wait_host_down("box").await;
+    // Without the flag nothing changes: its agent still counts as running.
+    let r = rig.client.call(2, "hosts.remove", remove(false)).await;
+    assert_eq!(r["error"]["code"], error_code::CONFLICT, "{r}");
+    rig.ok("hosts.remove", remove(true)).await;
+    assert_eq!(rig.ok("sessions.list", Value::Null).await, json!([]));
+    assert_eq!(rig.ok("hosts.list", Value::Null).await, json!([]));
+}
+
+/// The folder moves on the agent's computer, never over one that is there, and the agent goes on in it.
+#[tokio::test]
+async fn a_scratch_agent_on_a_host_becomes_a_project_there() {
+    let (mut rig, host) = remote().await;
+    let s = rig
+        .scratch(json!({"host": "box", "name": "Idea One", "first_prompt": "x"}))
+        .await;
+    let id = id_of(&s);
+    let old = std::path::PathBuf::from(s["path"].as_str().unwrap());
+    rig.make_it(&id, "idle").await;
+    assert!(
+        host.home
+            .join(old.strip_prefix("/").unwrap_or(&old))
+            .exists()
+            || old.exists()
+    );
+    std::fs::write(old.join("code.txt"), "x").unwrap();
+    // Another folder of that name is already there.
+    std::fs::create_dir_all(host.home.join("projects/idea-one")).unwrap();
+    let ask = json!({"id": id, "destination": "~/projects"});
+    let r = rig.client.call(2, "sessions.graduate", ask.clone()).await;
+    assert!(r.get("error").is_some(), "{r}");
+    assert!(old.join("code.txt").exists());
+    std::fs::remove_dir_all(host.home.join("projects/idea-one")).unwrap();
+
+    let moved = rig.ok("sessions.graduate", ask).await;
+    let shown = moved["graduated_to"].as_str().unwrap();
+    assert!(shown.ends_with("projects/idea-one"), "{moved}");
+    assert!(
+        !shown.starts_with(rig.cfg.home.to_str().unwrap()),
+        "{moved}"
+    );
+    assert!(host.home.join("projects/idea-one/code.txt").exists());
+    assert!(!old.exists());
+    assert_eq!(moved["workspace_kind"], "folder", "{moved}");
+    let again = rig
+        .client
+        .call(3, "sessions.graduate", json!({"id": id}))
+        .await;
+    assert_eq!(again["error"]["code"], error_code::CONFLICT, "{again}");
 }

@@ -158,7 +158,20 @@ impl Engine {
         to_value(&host)
     }
 
-    pub(crate) fn hosts_remove(&self, name: &str) -> ApiResult {
+    pub(crate) async fn hosts_remove(&self, name: &str, drop_agents: bool) -> ApiResult {
+        if drop_agents {
+            self.store
+                .get_host(name)
+                .map_err(store_err)?
+                .ok_or_else(|| not_found("host"))?;
+            if self.host_connected(name) {
+                return Err(conflict(
+                    "this host is connected: finish or discard its agents instead; \
+                     dropping them is only for a host that does not come back",
+                ));
+            }
+            self.drop_agents_of(name).await;
+        }
         let busy = self
             .store
             .list_sessions()
