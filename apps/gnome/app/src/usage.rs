@@ -7,13 +7,14 @@ use crate::ctx::Ctx;
 use crate::graph::BarChart;
 use crate::util::*;
 use adw::prelude::*;
+use app_core::api_types::UsageHistory;
 use app_core::state::{AppState, Remote};
 use app_core::usage::*;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use switchyard_proto::{AgentKind, UsageHistory};
+use switchyard_proto::AgentKind;
 
 const PERIODS: [(u32, &str); 3] = [(7, "7 days"), (30, "30 days"), (90, "90 days")];
 const REFRESH_SECONDS: u32 = 60;
@@ -22,6 +23,8 @@ pub struct UsageView {
     pub root: gtk::Box,
     ctx: Rc<Ctx>,
     stack: gtk::Stack,
+    /// Says the figures shown are old when the newest request failed.
+    stale: adw::Banner,
     status: adw::StatusPage,
     figures: gtk::FlowBox,
     chart: Rc<BarChart>,
@@ -55,7 +58,13 @@ fn row_of(object: &glib::Object) -> AgentRow {
 fn cell_text(column: AgentColumn, row: &AgentRow) -> String {
     match column {
         AgentColumn::Agent => row.name.clone(),
-        AgentColumn::Tool => app_core::viewmodel::agent_kind_label(row.tool).to_string(),
+        AgentColumn::Tool => row
+            .tool
+            .map_or(
+                app_core::usage::NOT_AVAILABLE,
+                app_core::viewmodel::agent_kind_label,
+            )
+            .to_string(),
         AgentColumn::Repository => row.repository.clone(),
         AgentColumn::Model => row.model_text(),
         AgentColumn::Result => row.result.clone(),
@@ -359,12 +368,17 @@ impl UsageView {
         stack.set_vexpand(true);
         stack.add_named(&scrolled(&page), Some("content"));
         stack.add_named(&status, Some("status"));
+        // Shown over the old figures when the newest request failed.
+        let stale = adw::Banner::new("");
+        stale.set_use_markup(false);
+        root.append(&stale);
         root.append(&stack);
 
         let view = Rc::new(UsageView {
             root,
             ctx,
             stack,
+            stale,
             status,
             figures,
             chart,
@@ -462,11 +476,22 @@ impl UsageView {
     fn show_status(&self, icon: &str, title: &str, text: &str) {
         self.status.set_icon_name(Some(icon));
         self.status.set_title(title);
-        self.status.set_description(Some(text));
+        // A status page reads its description as markup, and Core's error texts are not markup.
+        self.status
+            .set_description(Some(&gtk::glib::markup_escape_text(text)));
         self.stack.set_visible_child_name("status");
     }
 
+    fn set_stale(&self, reason: Option<&str>) {
+        if let Some(reason) = reason {
+            self.stale
+                .set_title(&app_core::viewmodel::stale_message(reason));
+        }
+        self.stale.set_revealed(reason.is_some());
+    }
+
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
+        self.set_stale(state.history.stale_reason());
         let history = match &state.history {
             Remote::NotAsked => {
                 self.show_status(
@@ -488,7 +513,7 @@ impl UsageView {
                 );
                 return;
             }
-            Remote::Loaded(history) => history.clone(),
+            Remote::Loaded(history) | Remote::Stale(history, _) => history.clone(),
         };
         let same = self
             .report

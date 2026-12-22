@@ -50,6 +50,8 @@ pub struct MachineView {
     pub root: gtk::Box,
     ctx: Rc<Ctx>,
     stack: gtk::Stack,
+    /// Says the figures shown are old when the newest request failed.
+    stale: adw::Banner,
     status: adw::StatusPage,
     cards: Vec<Rc<Card>>,
     table: Table,
@@ -374,12 +376,17 @@ impl MachineView {
         stack.set_vexpand(true);
         stack.add_named(&scrolled(&page), Some("content"));
         stack.add_named(&status, Some("status"));
+        // Shown over the old figures when the newest request failed.
+        let stale = adw::Banner::new("");
+        stale.set_use_markup(false);
+        root.append(&stale);
         root.append(&stack);
 
         let view = Rc::new(MachineView {
             root,
             ctx,
             stack,
+            stale,
             status,
             cards,
             table,
@@ -492,11 +499,22 @@ impl MachineView {
     fn show_status(&self, icon: &str, title: &str, text: &str) {
         self.status.set_icon_name(Some(icon));
         self.status.set_title(title);
-        self.status.set_description(Some(text));
+        // A status page reads its description as markup, and Core's error texts are not markup.
+        self.status
+            .set_description(Some(&gtk::glib::markup_escape_text(text)));
         self.stack.set_visible_child_name("status");
     }
 
+    fn set_stale(&self, reason: Option<&str>) {
+        if let Some(reason) = reason {
+            self.stale
+                .set_title(&app_core::viewmodel::stale_message(reason));
+        }
+        self.stale.set_revealed(reason.is_some());
+    }
+
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
+        self.set_stale(state.machine.stale_reason());
         let status = match &state.machine {
             Remote::NotAsked => {
                 self.show_status(
@@ -518,7 +536,7 @@ impl MachineView {
                 );
                 return;
             }
-            Remote::Loaded(status) => status.clone(),
+            Remote::Loaded(status) | Remote::Stale(status, _) => status.clone(),
         };
         if let Some(message) = collecting_message(&status) {
             self.show_status("computer-symbolic", "Collecting data", message);

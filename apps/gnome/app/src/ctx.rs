@@ -212,6 +212,8 @@ impl Ctx {
 
     pub fn toast(&self, text: &str) {
         let toast = adw::Toast::new(text);
+        // Names and error texts come from outside: plain text, never markup.
+        toast.set_use_markup(false);
         toast.set_timeout(5);
         self.toasts.add_toast(toast);
     }

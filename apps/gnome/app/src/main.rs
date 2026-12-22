@@ -178,7 +178,13 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
     add(
         "quit",
         Some("<Control><Shift>q"),
-        Box::new(move || quit_app.quit()),
+        Box::new({
+            let w = w.clone();
+            move || match w.upgrade() {
+                Some(win) => win.quit_app(),
+                None => quit_app.quit(),
+            }
+        }),
     );
 
     // Notification buttons and clicks.

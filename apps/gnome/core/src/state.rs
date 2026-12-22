@@ -1,6 +1,7 @@
 //! Everything the UI shows, kept in one place and updated from list results and pushed events.
 //! No GTK and no I/O: the controller feeds it, the views read snapshots of it.
 
+use crate::api_types::{ToolFile, UsageHistory};
 use crate::updates::{self, Banner, UpdateMenuEntry, UpdateUi};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -49,12 +50,23 @@ pub enum Remote<T> {
     Unsupported,
     /// Core answered with an error, in words for the owner.
     Failed(String),
+    /// The last answer was good but the newest one failed: the old figures stay, with the reason.
+    Stale(Arc<T>, String),
 }
 
 impl<T> Remote<T> {
+    /// The figures to show: the latest answer, or the last good one when the newest failed.
     pub fn loaded(&self) -> Option<&T> {
         match self {
-            Remote::Loaded(value) => Some(value),
+            Remote::Loaded(value) | Remote::Stale(value, _) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Why the figures shown are old.
+    pub fn stale_reason(&self) -> Option<&str> {
+        match self {
+            Remote::Stale(_, reason) => Some(reason),
             _ => None,
         }
     }

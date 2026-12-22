@@ -1,3 +1,4 @@
+use crate::api_types::UsageHistory;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -145,6 +146,9 @@ pub struct FakeData {
     pub requests: Vec<(String, Value)>,
     /// Methods that answer with an internal error, to exercise error states.
     pub failing_methods: Vec<String>,
+    /// Methods that answer once and then fail, to show old figures kept after a failed poll.
+    pub failing_after_first: Vec<String>,
+    served_once: Vec<String>,
     next_id: u32,
 }
 
@@ -190,6 +194,8 @@ impl Default for FakeData {
             inbox_refresh_errors: vec![],
             requests: vec![],
             failing_methods: vec![],
+            failing_after_first: vec![],
+            served_once: vec![],
             next_id: 100,
         }
     }
@@ -527,6 +533,15 @@ fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, V
             Err((error_code::INTERNAL, "injected failure".into())),
             vec![],
         );
+    }
+    if data.failing_after_first.iter().any(|m| m == method_name) {
+        if data.served_once.iter().any(|m| m == method_name) {
+            return (
+                Err((error_code::INTERNAL, "injected failure".into())),
+                vec![],
+            );
+        }
+        data.served_once.push(method_name.to_string());
     }
     let mut events = Vec::new();
     let outcome = dispatch(data, method_name, params, &mut events);

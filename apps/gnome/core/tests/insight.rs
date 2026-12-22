@@ -44,9 +44,51 @@ fn a_failing_usage_history_keeps_the_last_figures_and_says_why() {
     });
     r.core.data().failing_methods.push("usage.history".into());
     r.controller.load_usage_history(30);
+    wait_for_state(&r.controller, "stale", |s| {
+        matches!(s.history, Remote::Stale(..))
+    });
+    let state = r.controller.snapshot();
+    assert!(
+        state.history.loaded().is_some(),
+        "the last figures are kept"
+    );
+    assert!(state
+        .history
+        .stale_reason()
+        .is_some_and(|why| !why.is_empty()));
+    // A good answer after that clears the warning.
+    r.core.data().failing_methods.clear();
+    r.controller.load_usage_history(30);
+    wait_for_state(&r.controller, "fresh", |s| {
+        matches!(s.history, Remote::Loaded(_))
+    });
+}
+
+#[test]
+fn a_usage_history_that_never_loaded_and_fails_is_an_error() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    r.core.data().failing_methods.push("usage.history".into());
+    r.controller.load_usage_history(30);
     wait_for_state(&r.controller, "failed", |s| {
         matches!(s.history, Remote::Failed(_))
     });
+}
+
+#[test]
+fn one_failed_machine_poll_keeps_the_last_figures() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    r.controller.load_machine(MachinePeriod::Hour);
+    wait_for_state(&r.controller, "loaded", |s| {
+        matches!(s.machine, Remote::Loaded(_))
+    });
+    r.core.data().failing_methods.push("machine.status".into());
+    r.controller.load_machine(MachinePeriod::Hour);
+    wait_for_state(&r.controller, "stale", |s| {
+        matches!(s.machine, Remote::Stale(..))
+    });
+    assert!(r.controller.snapshot().machine.loaded().is_some());
 }
 
 #[test]
@@ -121,8 +163,7 @@ fn the_tool_file_list_loads_and_an_old_core_is_unsupported() {
 fn reading_a_file_gives_its_content_and_revision() {
     let r = rig(sample_data());
     start_and_load(&r);
-    let content =
-        blocking(|done| r.controller.read_tool_file("claude:instructions", done)).unwrap();
+    let content = blocking(|done| r.controller.read_tool_file("claude/CLAUDE.md", done)).unwrap();
     assert!(content.content.starts_with("# Rules for every project"));
     assert_eq!(content.revision.as_deref(), Some("rev-1"));
 }
@@ -137,7 +178,7 @@ fn saving_unlocks_once_sends_the_revision_and_updates_the_list() {
     });
     let saved = blocking(|done| {
         r.controller
-            .save_tool_file("claude:instructions", "# New\n", Some("rev-1".into()), done)
+            .save_tool_file("claude/CLAUDE.md", "# New\n", Some("rev-1".into()), done)
     })
     .unwrap();
     assert_eq!(saved.revision.as_deref(), Some("rev-2"));
@@ -146,19 +187,13 @@ fn saving_unlocks_once_sends_the_revision_and_updates_the_list() {
     assert_eq!(sent["revision"], "rev-1");
     assert_eq!(sent["admin_token"], "fake-admin-token");
     wait_for_state(&r.controller, "list refreshed", |s| match &s.tool_files {
-        Remote::Loaded(f) => f
-            .iter()
-            .any(|x| x.id == "claude:instructions" && x.size == 6),
+        Remote::Loaded(f) => f.iter().any(|x| x.id == "claude/CLAUDE.md" && x.size == 6),
         _ => false,
     });
     // A second save reuses the unlock.
     blocking(|done| {
-        r.controller.save_tool_file(
-            "claude:instructions",
-            "# Newer\n",
-            Some("rev-2".into()),
-            done,
-        )
+        r.controller
+            .save_tool_file("claude/CLAUDE.md", "# Newer\n", Some("rev-2".into()), done)
     })
     .unwrap();
     assert_eq!(r.gate.calls.load(Ordering::SeqCst), 1);
@@ -172,12 +207,12 @@ fn a_file_changed_elsewhere_is_a_conflict_and_nothing_is_written() {
         .data()
         .tool_files
         .iter_mut()
-        .find(|f| f.file.id == "claude:instructions")
+        .find(|f| f.file.id == "claude/CLAUDE.md")
         .unwrap()
         .revision = Some("rev-9".into());
     let result = blocking(|done| {
         r.controller
-            .save_tool_file("claude:instructions", "mine", Some("rev-1".into()), done)
+            .save_tool_file("claude/CLAUDE.md", "mine", Some("rev-1".into()), done)
     });
     let error = result.err().unwrap();
     assert!(error.is_conflict(), "{error:?}");
@@ -186,7 +221,7 @@ fn a_file_changed_elsewhere_is_a_conflict_and_nothing_is_written() {
         .data()
         .tool_files
         .iter()
-        .find(|f| f.file.id == "claude:instructions")
+        .find(|f| f.file.id == "claude/CLAUDE.md")
         .unwrap()
         .content
         .clone();
@@ -200,7 +235,7 @@ fn a_cancelled_unlock_saves_nothing_and_says_so() {
     r.gate.allow.store(false, Ordering::SeqCst);
     let error = blocking(|done| {
         r.controller
-            .save_tool_file("claude:instructions", "x", Some("rev-1".into()), done)
+            .save_tool_file("claude/CLAUDE.md", "x", Some("rev-1".into()), done)
     })
     .err()
     .unwrap();
@@ -214,7 +249,7 @@ fn core_refuses_a_settings_file_that_does_not_parse_with_its_own_message() {
     start_and_load(&r);
     let error = blocking(|done| {
         r.controller
-            .save_tool_file("claude:settings", "{", Some("rev-1".into()), done)
+            .save_tool_file("claude/settings.json", "{", Some("rev-1".into()), done)
     })
     .err()
     .unwrap();

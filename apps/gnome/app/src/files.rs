@@ -7,12 +7,12 @@
 use crate::ctx::{on_main, signature, Ctx};
 use crate::util::*;
 use adw::prelude::*;
+use app_core::api_types::{ToolFile, ToolFileContent};
 use app_core::state::{AppState, Remote};
 use app_core::toolfiles::*;
 use app_core::viewmodel::agent_kind_label;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use switchyard_proto::{ToolFile, ToolFileContent};
 
 pub struct FilesView {
     pub root: adw::NavigationSplitView,
@@ -202,10 +202,14 @@ impl FilesView {
     // ----- leaving -----
 
     pub fn has_unsaved_edits(&self) -> bool {
+        self.leaving() != Leaving::Free
+    }
+
+    pub fn leaving(&self) -> Leaving {
         self.editor
             .borrow()
             .as_ref()
-            .is_some_and(|e| e.leaving() == Leaving::AskAboutUnsavedEdits)
+            .map_or(Leaving::Free, Editor::leaving)
     }
 
     /// Runs `then` at once when nothing would be lost, otherwise after the owner says what to do with the edits.
@@ -220,6 +224,17 @@ impl FilesView {
             .as_ref()
             .map(|e| e.file().name.clone())
             .unwrap_or_default();
+        if self.leaving() == Leaving::WaitForSave {
+            // The edits are on their way to the file: discarding is no longer possible, and the answer of
+            // Core (a conflict or a refusal) still has to be shown.
+            let dialog = adw::AlertDialog::new(
+                Some(&format!("Still saving {name}")),
+                Some("Wait for the save to finish, then try again."),
+            );
+            dialog.add_response("ok", "OK");
+            dialog.present(Some(&self.root));
+            return;
+        }
         let dialog = adw::AlertDialog::new(
             Some(&format!("Save changes to {name}?")),
             Some("Your edits are not saved yet. If you discard them they are gone."),
@@ -288,7 +303,7 @@ impl FilesView {
                 );
                 return;
             }
-            Remote::Loaded(files) => files.clone(),
+            Remote::Loaded(files) | Remote::Stale(files, _) => files.clone(),
         };
         let sig = signature(&*files);
         if sig != self.list_signature.get() {
@@ -314,7 +329,8 @@ impl FilesView {
     fn show_status(&self, icon: &str, title: &str, text: &str) {
         self.status.set_icon_name(Some(icon));
         self.status.set_title(title);
-        self.status.set_description(Some(text));
+        self.status
+            .set_description(Some(&gtk::glib::markup_escape_text(text)));
         self.content_stack.set_visible_child_name("status");
         self.list_stack.set_visible_child_name("none");
     }
@@ -345,7 +361,7 @@ impl FilesView {
                 mark.set_tooltip_text(Some("Unsaved changes"));
                 mark.set_visible(false);
                 row.add_suffix(&mark);
-                row.add_suffix(&chip(agent_kind_label(file.agent), ""));
+                row.add_suffix(&chip(file.agent.map_or("Other tool", agent_kind_label), ""));
                 if file.problem.is_some() {
                     row.set_sensitive(true);
                     row.add_css_class("dim-label");
@@ -508,12 +524,17 @@ impl FilesView {
         let Some(id) = self.editor.borrow().as_ref().map(|e| e.file().id.clone()) else {
             return;
         };
+        let generation = self.generation.get();
         let controller = self.ctx.controller.clone();
         let weak = Rc::downgrade(self);
         on_main(
             move |done| controller.read_tool_file(&id, done),
             move |result| {
                 let Some(v) = weak.upgrade() else { return };
+                // The owner opened another file meanwhile: this answer belongs to the old one.
+                if v.generation.get() != generation {
+                    return;
+                }
                 match result {
                     Ok(content) => {
                         let text = content.content.clone();
@@ -534,12 +555,16 @@ impl FilesView {
         let Some(id) = self.editor.borrow().as_ref().map(|e| e.file().id.clone()) else {
             return;
         };
+        let generation = self.generation.get();
         let controller = self.ctx.controller.clone();
         let weak = Rc::downgrade(self);
         on_main(
             move |done| controller.read_tool_file(&id, done),
             move |result| {
                 let Some(v) = weak.upgrade() else { return };
+                if v.generation.get() != generation {
+                    return;
+                }
                 match result {
                     Ok(content) => {
                         if let Some(editor) = v.editor.borrow_mut().as_mut() {

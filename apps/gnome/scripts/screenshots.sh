@@ -87,6 +87,9 @@ for scheme in ${SCHEMES:-light dark}; do
     shot usage-empty "$scheme" usage --empty
     shot usage-old-core "$scheme" usage --no-insight
     shot machine "$scheme" machine
+    # The newest poll fails after the first answer: the old figures stay under a banner (waits for the next poll).
+    WAIT=65 shot usage-stale "$scheme" usage --fail-after-first usage.history
+    WAIT=14 shot machine-stale "$scheme" machine --fail-after-first machine.status
     shot machine-empty "$scheme" machine --empty
     shot machine-old-core "$scheme" machine --no-insight
     shot files "$scheme" files

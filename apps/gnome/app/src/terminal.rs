@@ -201,7 +201,8 @@ impl Terminals {
     ) {
         page.status.set_icon_name(Some(icon));
         page.status.set_title(title);
-        page.status.set_description(Some(description));
+        page.status
+            .set_description(Some(&gtk::glib::markup_escape_text(description)));
         match button {
             Some(text) => {
                 page.retry.set_label(text);

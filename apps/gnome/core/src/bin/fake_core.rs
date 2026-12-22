@@ -56,6 +56,11 @@ fn main() {
             data.failing_methods.push(method.clone());
         }
     }
+    if let Some(pos) = flags.iter().position(|f| f == "--fail-after-first") {
+        if let Some(method) = flags.get(pos + 1) {
+            data.failing_after_first.push(method.clone());
+        }
+    }
     if flags.iter().any(|f| f == "--no-programs") {
         data.programs = None;
     }

@@ -538,7 +538,9 @@ impl SettingsView {
             }
         }
         if let Some(error) = state.load_errors.get(&Area::Connectors) {
-            group.set_description(Some(&format!("Could not read the connector list: {error}")));
+            group.set_description(Some(&gtk::glib::markup_escape_text(&format!(
+                "Could not read the connector list: {error}"
+            ))));
         }
         group
     }
@@ -893,7 +895,9 @@ impl SettingsView {
         add.connect_clicked(move |_| host_dialog(&ctx, &root));
         list.set_header_suffix(Some(&add));
         if let Some(error) = state.load_errors.get(&Area::Hosts) {
-            list.set_description(Some(&format!("Could not load hosts: {error}")));
+            list.set_description(Some(&gtk::glib::markup_escape_text(&format!(
+                "Could not load hosts: {error}"
+            ))));
         }
         if state.hosts.is_empty() {
             let row = adw::ActionRow::new();

@@ -87,6 +87,8 @@ impl InboxView {
         root.append(&bar);
 
         let banner = adw::Banner::new("");
+        // Source errors come from outside: plain text.
+        banner.set_use_markup(false);
         banner.set_button_label(Some("Dismiss"));
         root.append(&banner);
 
