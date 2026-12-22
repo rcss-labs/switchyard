@@ -797,6 +797,7 @@ pub fn whole_folder_only() -> ApprovalFolder {
         dirty: false,
         other_agents: vec![],
         only_whole_folder: true,
+        no_dialog: false,
     }
 }
 
