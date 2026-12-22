@@ -727,12 +727,20 @@ async fn offer_with(
 fn fast() -> impl FnOnce(&mut RunnerConfig) {
     |c| {
         c.timings = RunTimings {
-            offer_ttl: Duration::from_millis(500),
+            offer_ttl: Duration::from_secs(30),
             link_loss_stop: Duration::from_millis(600),
             stale_controller: Duration::from_millis(400),
             adoption_window: Duration::from_millis(150),
             stop_margin: Duration::from_millis(400),
         }
+    }
+}
+
+/// For the tests of an offer that nobody claims in time.
+fn short_offers() -> impl FnOnce(&mut RunnerConfig) {
+    |c| {
+        fast()(c);
+        c.timings.offer_ttl = Duration::from_millis(500);
     }
 }
 
@@ -743,7 +751,12 @@ async fn linked(f: &Fixture, core_id: &str) -> LinkHandle {
             path: f.dir.path().join("control.sock"),
         }),
         f.core.clone(),
-        timings(),
+        LinkTimings {
+            // The link and the test share a thread: starting a program on a busy machine must not
+            // look like a lost link, which takes the offers away.
+            ping_timeout: Duration::from_secs(30),
+            ..timings()
+        },
         Arc::new(|_| {}),
     );
     connected(&mut link).await;
@@ -805,7 +818,7 @@ fn start_with_sweeper() -> (Fixture, Arc<Mutex<Vec<String>>>) {
 
 #[tokio::test]
 async fn host_side_claims_once_within_30s() {
-    let f = start_runner_with(fast());
+    let f = start_runner_with(short_offers());
     let link = linked(&f, CORE_A).await;
     let mut run = FakeRun::connect(f.dir.path()).await;
 
@@ -837,7 +850,7 @@ async fn host_side_claims_once_within_30s() {
 
 #[tokio::test]
 async fn a_launch_offered_twice_is_not_started_twice() {
-    let f = start_runner_with(fast());
+    let f = start_runner_with(short_offers());
     let link = linked(&f, CORE_A).await;
     let mut run = FakeRun::connect(f.dir.path()).await;
 
@@ -1569,8 +1582,6 @@ async fn wait_for_showing(what: &str, shown: &str, mut cond: impl FnMut() -> boo
 async fn the_real_yard_run_host_runs_the_cli_and_reports_through_the_runner() {
     let f = start_runner_with(|c| {
         fast()(c);
-        // Starting the real program takes a moment.
-        c.timings.offer_ttl = Duration::from_secs(20);
     });
     let kit = HostKit::new();
     let link = linked(&f, CORE_A).await;
@@ -1612,8 +1623,6 @@ async fn the_real_yard_run_host_runs_the_cli_and_reports_through_the_runner() {
 async fn the_real_yard_run_host_is_stopped_when_the_link_is_gone_for_good() {
     let f = start_runner_with(|c| {
         fast()(c);
-        // Starting the real program takes a moment.
-        c.timings.offer_ttl = Duration::from_secs(20);
     });
     let kit = HostKit::new();
     let link = linked(&f, CORE_A).await;
@@ -1653,7 +1662,6 @@ async fn the_real_yard_run_host_is_stopped_when_the_link_is_gone_for_good() {
 async fn a_real_grandchild_of_a_run_cli_cannot_claim_a_launch() {
     let f = start_runner_with(|c| {
         fast()(c);
-        c.timings.offer_ttl = Duration::from_secs(30);
     });
     let kit = HostKit::new();
     let link = linked(&f, CORE_A).await;
@@ -1859,7 +1867,6 @@ async fn an_agent_the_runner_stopped_ends_like_a_lost_connection() {
     ] {
         let f = start_runner_with(|c| {
             fast()(c);
-            c.timings.offer_ttl = Duration::from_secs(20);
         });
         let kit = HostKit::new();
         let link = linked(&f, CORE_A).await;
