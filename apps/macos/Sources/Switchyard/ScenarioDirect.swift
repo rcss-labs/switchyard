@@ -35,7 +35,7 @@ enum DirectScenario {
         NSApp.appearance = NSAppearance(named: ProcessInfo.processInfo.environment["SWITCHYARD_SNAPSHOT_DARK"] == "1" ? .darkAqua : .aqua)
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         log = (try? String(contentsOfFile: "\(dir)/scenario.txt", encoding: .utf8)) ?? ""
-        guard await wait({ store.hasLoaded }) else { note("FAIL \(name): never connected to Core", dir: dir); NSApp.terminate(nil); return }
+        guard await wait({ store.hasLoaded }) else { note("FAIL \(name): never connected to Core", dir: dir); AppQuit.request(); return }
         note(store.directTerminal ? "PASS \(name): Core offers direct terminals" : "FAIL \(name): Core does not offer direct_terminal", dir: dir)
         try? await Task.sleep(for: .seconds(1))
         let ids = (try? String(contentsOfFile: "\(dir)/agents.txt", encoding: .utf8))?.split(separator: "\n").map(String.init) ?? []
@@ -46,7 +46,7 @@ enum DirectScenario {
             for n in ["alpha", "beta"] {
                 if let s = await store.createAgent(CreateSession(name: n, workspace: .scratch, planFirst: false)) { made.append(s) }
             }
-            guard made.count == 2 else { note("FAIL: could not create the agents: \(store.toast?.message ?? "")", dir: dir); NSApp.terminate(nil); return }
+            guard made.count == 2 else { note("FAIL: could not create the agents: \(store.toast?.message ?? "")", dir: dir); AppQuit.request(); return }
             let (a, b) = (made[0].id, made[1].id)
             try? "\(a)\n\(b)\n".write(toFile: "\(dir)/agents.txt", atomically: true, encoding: .utf8)
             store.open(agent: a)
@@ -72,7 +72,7 @@ enum DirectScenario {
             // Quit.
             Task { await answer(store: store, dir: dir, picture: "direct-4-quit-question", button: 1) }
             note("quitting", dir: dir)
-            DispatchQueue.main.async { NSApp.terminate(nil) }
+            AppQuit.request()
 
         case "direct-b", "direct-b2":
             note("\(name): states after reopening", dir: dir)
@@ -89,7 +89,7 @@ enum DirectScenario {
             }
             Snapshotter.capture(name: "\(name)-continued", into: dir)
             Task { await answer(store: store, dir: dir, picture: "\(name)-quit-question", button: 1) }
-            DispatchQueue.main.async { NSApp.terminate(nil) }
+            AppQuit.request()
 
         case "direct-c":
             if let first = ids.first { store.open(agent: first) }
@@ -109,8 +109,8 @@ enum DirectScenario {
             }
             Snapshotter.capture(name: "direct-d-reconnected", into: dir)
             Task { await answer(store: store, dir: dir, picture: "direct-d-quit-question", button: 1) }
-            DispatchQueue.main.async { NSApp.terminate(nil) }
-        default: note("FAIL: unknown scenario \(name)", dir: dir); NSApp.terminate(nil)
+            AppQuit.request()
+        default: note("FAIL: unknown scenario \(name)", dir: dir); AppQuit.request()
         }
     }
 }
