@@ -1694,6 +1694,56 @@ async fn a_real_grandchild_of_a_run_cli_cannot_claim_a_launch() {
     assert_eq!(legit.claim("s2").await.unwrap()["run_id"], "r2");
 }
 
+/// The CLI works before its start is reported: what it starts in between is an agent too.
+#[tokio::test]
+async fn what_a_run_starts_before_its_start_report_cannot_claim_a_launch() {
+    let f = start_runner_with(|c| c.timings = patient());
+    let kit = HostKit::new();
+    let link = linked(&f, CORE_A).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    offer(&link, "s2", "r2", 1).await.unwrap();
+    // This process is the `yard run` of s1 and has not said which process its CLI is.
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    run.claim("s1").await.unwrap();
+    let mut below = kit.host_terminal(f.dir.path(), "s2");
+    assert_ne!(exit_code(&mut below).await, Some(0));
+    let said = below.text();
+    assert!(said.contains("agent cannot start or adopt"), "{said}");
+    // The `yard run` itself is no agent.
+    let mut own = FakeRun::connect(f.dir.path()).await;
+    assert_eq!(own.claim("s2").await.unwrap()["run_id"], "r2");
+}
+
+/// Also after a Runner restart, for a run that is held until Core confirms it.
+#[tokio::test]
+async fn what_a_run_that_is_only_held_starts_cannot_claim() {
+    use std::os::unix::process::CommandExt;
+    let mut runner = Restartable::start(patient());
+    runner.crash().await;
+    runner.start_again();
+    let kit = HostKit::new();
+    let mut run = FakeRun::connect(runner.f.dir.path()).await;
+    // A CLI that is not above the caller, so that only the `yard run` can tell.
+    let mut cli = std::process::Command::new("/bin/sleep")
+        .arg("60")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    run.call(
+        "runs.adopt",
+        json!({"session_id": "s1", "run_id": "r1", "generation": 1, "pid": cli.id(),
+               "pgid": cli.id(), "process_start_time": 1_000_000}),
+    )
+    .await
+    .unwrap();
+    let mut below = kit.host_terminal(runner.f.dir.path(), "s2");
+    assert_ne!(exit_code(&mut below).await, Some(0));
+    let said = below.text();
+    cli.kill().unwrap();
+    cli.wait().unwrap();
+    assert!(said.contains("agent cannot start or adopt"), "{said}");
+}
+
 /// A Runner that can be ended like its process, with every connection it holds.
 struct Restartable {
     f: Fixture,

@@ -4,7 +4,8 @@
 //! ssh started may take one. An agent runs as the same user, so the user check is not enough:
 //! a connection is refused when the peer, or any process above it, is a registered run's CLI or
 //! shares its process group, or (Linux) carries `SWITCHYARD_SESSION_ID`, which every agent
-//! process inherits. Anything that cannot be read counts as "agent": this check fails closed.
+//! process inherits. So is one below a run's `yard run --host`: its CLI works before its start is
+//! reported. Anything that cannot be read counts as "agent": this check fails closed.
 
 use std::collections::HashSet;
 
@@ -73,6 +74,53 @@ fn carries_marker(_pid: u32) -> Option<bool> {
 pub struct RunProcess {
     pub pid: u32,
     pub pgid: u32,
+}
+
+/// A process as it is found again: the pid alone may have been given to another one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Process {
+    pub pid: u32,
+    /// As the system reports it; only compared.
+    start: String,
+}
+
+impl Process {
+    /// The process that has this pid now.
+    pub fn of(pid: u32) -> Option<Process> {
+        Some(Process {
+            pid,
+            start: start_of(pid)?,
+        })
+    }
+
+    pub fn is_there(&self) -> bool {
+        start_of(self.pid).is_some_and(|now| now == self.start)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn start_of(pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after = &stat[stat.rfind(')')? + 1..];
+    after.split_whitespace().nth(19).map(str::to_owned)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_of(pid: u32) -> Option<String> {
+    let out = std::process::Command::new("/bin/ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Is one of `above` really above `pid`? The process itself does not count.
+pub fn is_below(pid: u32, above: &[Process]) -> bool {
+    let (lineage, _) = lineage(pid);
+    above
+        .iter()
+        .any(|p| lineage[1..].contains(&p.pid) && p.is_there())
 }
 
 fn group_of(pid: u32) -> Option<u32> {

@@ -20,7 +20,7 @@
 
 use crate::agents::{AgentSockets, Controller};
 use crate::peer::{rpc_error, Peer, WeakPeer};
-use crate::procinfo::{is_agent_process, RunProcess};
+use crate::procinfo::{is_agent_process, is_below, Process, RunProcess};
 use crate::programs::ProgramFinder;
 use crate::LINK_PROTOCOL;
 use serde_json::{json, Value};
@@ -142,6 +142,8 @@ struct Run {
     owner: Option<String>,
     conn: Option<u64>,
     peer: Option<WeakPeer>,
+    /// Its `yard run --host`.
+    yard: Process,
     process: Option<(RunProcess, u64)>,
     stop_plan: StopPlan,
     stopping: Option<ExitCause>,
@@ -651,7 +653,7 @@ impl Hub {
         let claim: ClaimRun =
             serde_json::from_value(params).map_err(|_| bad_params("bad claim"))?;
         let session_id = claim.session_id;
-        self.refuse_agents(peer_pid).await?;
+        let yard = self.refuse_agents(peer_pid).await?;
 
         // Take the offer for this claimer and tell the old run of the session to stop.
         let (token, waits, detached) = {
@@ -749,6 +751,7 @@ impl Hub {
                 owner,
                 conn: Some(conn),
                 peer: Some(peer),
+                yard,
                 process: None,
                 stop_plan: launch.stop,
                 stopping: None,
@@ -766,32 +769,37 @@ impl Hub {
         }
     }
 
-    /// Refuses a peer that is, or runs under, an agent.
-    async fn refuse_agents(&self, peer_pid: Option<u32>) -> Result<(), RpcError> {
+    /// Refuses a peer that is, or runs under, an agent. Returns the process that is not.
+    async fn refuse_agents(&self, peer_pid: Option<u32>) -> Result<Process, RpcError> {
         let Some(pid) = peer_pid else {
             return Err(rpc_error(
                 error_code::POLICY_DENIED,
                 "the caller could not be identified",
             ));
         };
-        let runs: Vec<RunProcess> = {
+        let (runs, yards): (Vec<Option<RunProcess>>, Vec<Process>) = {
             let st = self.state.lock().unwrap();
             st.runs
                 .values()
-                .filter_map(|r| r.process.map(|(p, _)| p))
-                .collect()
+                .map(|r| (r.process.map(|(p, _)| p), r.yard.clone()))
+                .unzip()
         };
+        let runs: Vec<RunProcess> = runs.into_iter().flatten().collect();
         let marker = self.check_marker;
-        let agent = tokio::task::spawn_blocking(move || is_agent_process(pid, &runs, marker))
-            .await
-            .unwrap_or(true);
-        if agent {
-            return Err(rpc_error(
+        tokio::task::spawn_blocking(move || {
+            // A `yard run --host` itself may call; everything it started may not, also before it
+            // has said which process its CLI is.
+            let agent = is_agent_process(pid, &runs, marker) || is_below(pid, &yards);
+            Process::of(pid).filter(|_| !agent)
+        })
+        .await
+        .unwrap_or(None)
+        .ok_or_else(|| {
+            rpc_error(
                 error_code::POLICY_DENIED,
                 "an agent cannot start or adopt a run",
-            ));
-        }
-        Ok(())
+            )
+        })
     }
 
     // ----- reports from `yard run --host` ---------------------------------------------------
@@ -856,7 +864,7 @@ impl Hub {
     ) -> Result<Value, RpcError> {
         let adopt: AdoptRun =
             serde_json::from_value(params).map_err(|_| bad_params("bad adopt"))?;
-        self.refuse_agents(peer_pid).await?;
+        let yard = self.refuse_agents(peer_pid).await?;
         let mut st = loop {
             let (known, asked) = {
                 let st = self.state.lock().unwrap();
@@ -900,6 +908,7 @@ impl Hub {
             owner,
             conn: None,
             peer: None,
+            yard: yard.clone(),
             process: None,
             stop_plan: StopPlan::default(),
             stopping: None,
@@ -911,6 +920,7 @@ impl Hub {
         }
         run.conn = Some(conn);
         run.peer = Some(peer);
+        run.yard = yard;
         run.process = process;
         drop(st);
         if found {
