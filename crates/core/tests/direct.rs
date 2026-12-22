@@ -1323,6 +1323,26 @@ async fn an_agent_whose_terminal_keeps_dying_is_given_up_on() {
     panic!("started for ever: {seen}");
 }
 
+/// The stop did not work, so nothing was done with it: the agent is as open as before.
+#[tokio::test]
+async fn an_agent_that_did_not_stop_in_time_is_not_taken_for_stopped_later() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    yard.ignore_core();
+    let (code, _) = rig.err("sessions.discard", json!({"id": id})).await;
+    assert_eq!(code, CONFLICT);
+    assert_ne!(rig.session(&id).await["state"], "done");
+    // Later its terminal is closed: it is cut off like any other, and comes back.
+    yard.close_terminal();
+    yard.ended().await;
+    let now = rig
+        .wait_for(&id, "interrupted", |s| s.get("interruption").is_some())
+        .await;
+    assert_eq!(now["interruption"]["cause"], "terminal_closed", "{now}");
+}
+
 #[tokio::test]
 async fn finishing_stops_the_agent_first_and_one_that_does_not_stop_keeps_its_folder() {
     let mut rig = rig().await;

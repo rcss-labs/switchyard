@@ -1251,6 +1251,7 @@ impl Engine {
         self.update_session(id, |s| {
             s.state = SessionState::Done;
             s.waiting_reason = None;
+            s.interruption = None;
             s.ended_at = Some(self.now());
             true
         })?;
@@ -1400,6 +1401,7 @@ impl Engine {
                 SessionState::Done
             };
             s.waiting_reason = None;
+            s.interruption = None;
             s.pr_url = pr_url.clone();
             s.ended_at = Some(self.now());
             true

@@ -1579,9 +1579,19 @@ impl Engine {
                 }
             }
         };
-        tokio::time::timeout(STOP_LIMIT, gone)
-            .await
-            .map_err(|_| conflict("the agent is still running; try again in a moment"))?;
+        if tokio::time::timeout(STOP_LIMIT, gone).await.is_err() {
+            // What the stop was for does not happen, so the agent goes on: how it ends later is
+            // judged by that end. Only a stop of everything (quit, update) still counts then.
+            let mut inner = self.runs();
+            if let Some(run) = inner.slot(id).run.as_mut() {
+                if run.record.run_id == run_id && run.stop == Some(cause) {
+                    run.stop = run.stop.filter(|c| matches!(c, StopCause::All(_)));
+                }
+            }
+            return Err(conflict(
+                "the agent is still running; try again in a moment",
+            ));
+        }
         if cause == StopCause::Ended {
             self.sweep_leftovers(id, None).await;
         }
