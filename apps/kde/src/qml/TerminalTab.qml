@@ -64,7 +64,12 @@ Item {
         visible: !terminals.ready && !terminals.exited
         spacing: Kirigami.Units.largeSpacing
 
-        QQC2.BusyIndicator { Layout.alignment: Qt.AlignHCenter; running: visible && terminals.error === "" && terminals.unavailableReason === "" && (terminals.mode === "" || (terminals.mode === "waiting" && !tab.waitedLong)); visible: running }
+        QQC2.BusyIndicator {
+            readonly property bool spin: terminals.error === "" && terminals.unavailableReason === "" && (terminals.mode === "" || (terminals.mode === "waiting" && !tab.waitedLong))
+            Layout.alignment: Qt.AlignHCenter
+            running: spin
+            visible: spin
+        }
         // Direct terminal: why there is no terminal here. The run itself is started by Core's offer, not by looking at it.
         QQC2.Label {
             objectName: "terminalWaiting"

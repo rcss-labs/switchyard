@@ -1160,13 +1160,14 @@ void AppController::install(bool stopAgents)
     m_updateLocalError.clear();
     QJsonObject params{{"version", version}};
     if (stopAgents) params.insert("stop_agents", true);
-    callRpc(method::UpdatesInstall, params, [this](const RpcResult &r) {
+    callRpc(method::UpdatesInstall, params, [this, stopAgents](const RpcResult &r) {
         if (r.ok) return;
         // Not on offer any more, or already running: show what Core has now instead of a stale offer.
         m_installRequested = false;
         m_updateLocalError = r.errorMessage;
         Q_EMIT updateChanged();
-        if (r.errorCode == error_code::Conflict) refreshUpdate();
+        // Core's own message stays on screen when it refused even though the owner agreed to stop the agents.
+        if (r.errorCode == error_code::Conflict && !stopAgents) refreshUpdate();
     });
 }
 

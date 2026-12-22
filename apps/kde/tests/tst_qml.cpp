@@ -1407,7 +1407,7 @@ private slots:
         x.lastEventAt = QDateTime::currentDateTimeUtc().addDays(-3);
         s.daemon.pushSession(x);
         s.controller.openAgent("s3", "terminal");
-        QVERIFY(QTest::qWaitFor([&] { return shown(s, "terminalIdle"); }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "terminalIdle") && s.itemNamed("terminalIdle")->property("text").toString().startsWith("Not used"); }, 3000));
         QCOMPARE(s.itemNamed("terminalIdle")->property("text").toString(), QString("Not used for 3 days."));
         QVERIFY(shown(s, "startButton"));
         s.shot("74-terminal-not-used-for-3-days");
