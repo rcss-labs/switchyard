@@ -73,7 +73,9 @@ build "$new" "$release"
 for name in "Switchyard-$new.pkg" switchyard-{gnome,kde}_"$new"_{amd64,arm64}.deb; do
     [[ -f $release/$name ]] || echo placeholder >"$release/$name"
 done
-packaging/release/make-manifest.sh --version "$new" --dir "$release" --key "$work/key.pem"
+mac_arch=arm64
+if $mac && [[ $(uname -m) == x86_64 ]]; then mac_arch=amd64; fi
+packaging/release/make-manifest.sh --version "$new" --dir "$release" --key "$work/key.pem" --mac-arch "$mac_arch"
 cp "$release"/update.json* "$site/latest/download/"
 python3 -m http.server 8765 --bind 127.0.0.1 --directory "$site" >"$work/http.log" 2>&1 &
 server=$!

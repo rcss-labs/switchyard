@@ -16,13 +16,20 @@ concurrency:
 
 jobs:
   rust:
-    name: Rust (${{ matrix.os }})
+    name: Rust (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-latest]
+        include:
+          - name: ubuntu-26.04
+            os: ubuntu-26.04
+          # GitHub's Apple silicon Macs are short: jobs waited up to 15 minutes and were then cancelled.
+          # Intel Macs start at once, so they check pull requests, and packages.yml runs the same tests
+          # on Apple silicon after every merge. The name is the one that main's protection asks for.
+          - name: macos-latest
+            os: macos-26-intel
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,10 +42,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends tmux
 
-      - name: Install tmux (macOS)
-        if: runner.os == 'macOS'
-        run: brew install tmux
-
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
@@ -47,6 +50,23 @@ jobs:
 
       - name: Cache Cargo build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # Homebrew builds tmux from source on Intel, which takes two minutes. This is the one the app ships.
+      - name: Keep the built tmux (macOS)
+        id: tmux
+        if: runner.os == 'macOS'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/macos-tmux
+          key: tmux-${{ runner.arch }}-${{ hashFiles('packaging/macos/build-tmux.sh') }}
+
+      - name: Build tmux (macOS)
+        if: runner.os == 'macOS' && steps.tmux.outputs.cache-hit != 'true'
+        run: packaging/macos/build-tmux.sh target/macos-tmux
+
+      - name: Install tmux (macOS)
+        if: runner.os == 'macOS'
+        run: sudo install -m 0755 target/macos-tmux/tmux /usr/local/bin/tmux
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -120,9 +140,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # GitHub often lets one of several Mac jobs wait five minutes, so the Mac app is tested here too.
+          # One job for both, on Intel for the reason above.
           - name: macOS app, and update an installed copy
-            os: macos-latest
+            os: macos-26-intel
           # Both supported Ubuntu releases: only a real machine shows whether the service starts.
           - name: Update an installed copy (ubuntu-24.04)
             os: ubuntu-24.04
