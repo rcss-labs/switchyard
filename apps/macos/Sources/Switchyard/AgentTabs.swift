@@ -58,6 +58,9 @@ struct PlanTab: View {
         let client = store.client
         let id = session.id
         let reviewing = session.state == .waitingOnMe && session.waitingReason == .planReady
+        // The plan gate stays closed in every state until the plan is approved (for example after an
+        // approval answered during planning), so Approve must not depend on the waiting reason.
+        let gatedElsewhere = session.planNeedsApproval && !reviewing && session.state != .preparing
         VStack(spacing: 0) {
             Remote(id: "plan-\(id)-\(session.state.rawValue)-\(session.waitingReason?.rawValue ?? "")", load: { try await client.plan(id) }) { markdown in
                 if let markdown, !markdown.isEmpty {
@@ -69,6 +72,15 @@ struct PlanTab: View {
                                    ? "The agent is working on a plan. It will appear here and notify you when it is ready."
                                    : "This agent did not start with a plan.")
                 }
+            }
+            if gatedElsewhere {
+                Divider()
+                HStack {
+                    Label("This agent can only read until you approve the plan.", systemImage: "lock.fill").font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Approve plan") { Task { await store.approvePlan(id) } }.buttonStyle(SignalButtonStyle())
+                }
+                .padding(12)
             }
             if reviewing {
                 Divider()
@@ -342,13 +354,17 @@ struct InfoTab: View {
     }
 
     @ViewBuilder private var sandboxNotes: some View {
-        if !session.knownGaps.isEmpty || !session.outsidePolicy.isEmpty || session.usesLfs {
+        if !session.knownGaps.isEmpty || !session.outsidePolicy.isEmpty || !session.unreviewableFiles.isEmpty || session.usesLfs {
             VStack(alignment: .leading, spacing: 14) {
                 if !session.knownGaps.isEmpty {
                     infoList("What the sandbox does not cover", symbol: "info.circle", items: session.knownGaps)
                 }
                 if !session.outsidePolicy.isEmpty {
-                    infoList("Runs outside the policy", symbol: "exclamationmark.triangle.fill", items: session.outsidePolicy, mono: true, tint: Brand.orangeText)
+                    Label("Project settings that run outside the policy", systemImage: "exclamationmark.triangle.fill").font(.headline).foregroundStyle(Brand.orangeText)
+                    OutsidePolicyList(entries: session.outsidePolicy)
+                }
+                if !session.unreviewableFiles.isEmpty {
+                    infoList("Project files that cannot be shown", symbol: "exclamationmark.triangle.fill", items: session.unreviewableFiles, mono: true, tint: Brand.orangeText)
                 }
                 if session.usesLfs {
                     Label("This repository uses Git LFS. Large files are placeholder text files in this workspace, so tools that read them will see pointers, not the real content.", systemImage: "doc.badge.ellipsis")

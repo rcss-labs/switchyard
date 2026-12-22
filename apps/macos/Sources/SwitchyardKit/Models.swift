@@ -251,6 +251,16 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var usesLfs = false
     /// The repository has hooks that need the owner's consent before the agent starts.
     public var needsProjectConsent = false
+    /// Project files that cannot be shown, with the reason. While not empty, trust is never offered.
+    public var unreviewableFiles: [String] = []
+    /// Started plan-first: nothing may be written until the owner approves the plan.
+    public var planFirst = false
+    public var planApproved = false
+
+    /// Whether "Allow and start" may be offered; Core refuses it when files could not be reviewed.
+    public var canTrustProjectSettings: Bool { unreviewableFiles.isEmpty }
+    /// The plan gate is closed: the plan's Approve stays reachable whatever the state.
+    public var planNeedsApproval: Bool { planFirst && !planApproved && state != .done && state != .review }
 
     public init(id: String, name: String, sourceItemId: String? = nil, agent: AgentKind = .claude,
                 host: String = localHostName, workspaceKind: WorkspaceKind = .worktree, path: String = "",
@@ -259,7 +269,9 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
                 overrides: CapabilityMap<RuleMode> = .init(), state: SessionState = .running,
                 waitingReason: WaitingReason? = nil, prUrl: String? = nil, createdAt: Date = Date(),
                 endedAt: Date? = nil, usage: TokenUsage = .init(), failureReason: String? = nil, knownGaps: [String] = [],
-                outsidePolicy: [String] = [], usesLfs: Bool = false, needsProjectConsent: Bool = false) {
+                outsidePolicy: [String] = [], usesLfs: Bool = false, needsProjectConsent: Bool = false,
+                unreviewableFiles: [String] = [], planFirst: Bool = false, planApproved: Bool = false) {
+        self.unreviewableFiles = unreviewableFiles; self.planFirst = planFirst; self.planApproved = planApproved
         self.failureReason = failureReason; self.knownGaps = knownGaps; self.outsidePolicy = outsidePolicy
         self.usesLfs = usesLfs; self.needsProjectConsent = needsProjectConsent
         self.id = id; self.name = name; self.sourceItemId = sourceItemId; self.agent = agent; self.host = host
@@ -276,6 +288,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case prUrl = "pr_url", createdAt = "created_at", endedAt = "ended_at", usage
         case failureReason = "failure_reason", knownGaps = "known_gaps", outsidePolicy = "outside_policy"
         case usesLfs = "uses_lfs", needsProjectConsent = "needs_project_consent"
+        case unreviewableFiles = "unreviewable_files", planFirst = "plan_first", planApproved = "plan_approved"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -304,6 +317,9 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         outsidePolicy = (try? c.decodeIfPresent([String].self, forKey: .outsidePolicy)) ?? []
         usesLfs = (try? c.decodeIfPresent(Bool.self, forKey: .usesLfs)) ?? false
         needsProjectConsent = (try? c.decodeIfPresent(Bool.self, forKey: .needsProjectConsent)) ?? false
+        unreviewableFiles = (try? c.decodeIfPresent([String].self, forKey: .unreviewableFiles)) ?? []
+        planFirst = (try? c.decodeIfPresent(Bool.self, forKey: .planFirst)) ?? false
+        planApproved = (try? c.decodeIfPresent(Bool.self, forKey: .planApproved)) ?? false
     }
 }
 

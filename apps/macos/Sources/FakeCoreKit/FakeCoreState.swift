@@ -102,7 +102,7 @@ public final class FakeCoreState: @unchecked Sendable {
         case "sessions.create": return try create(try dec("workspace", WorkspaceRequest.self), params: params)
         case "sessions.attach_command": return ["argv": ["yard", "attach", .string(try str("id"))]]
         case "sessions.approve_plan":
-            return try enc(try mutate(try str("id")) { $0.state = .running; $0.waitingReason = nil })
+            return try enc(try mutate(try str("id")) { $0.state = .running; $0.waitingReason = nil; if $0.planFirst { $0.planApproved = true } })
         case "sessions.request_plan_changes":
             let s = try mutate(try str("id")) { $0.state = .planning; $0.waitingReason = nil }
             schedulePlanReady(s.id)
@@ -110,6 +110,9 @@ public final class FakeCoreState: @unchecked Sendable {
         case "sessions.retry":
             lock.withLock { lastRetryParams = { if case .object(let o) = params { return o }; return [:] }() }
             let consent = params["trust_project_hooks"] == .bool(true) || params["isolate_project"] == .bool(true)
+            if params["trust_project_hooks"] == .bool(true), let s = try? find(try str("id")), !s.unreviewableFiles.isEmpty {
+                throw RPCFailure(CoreError.conflictCode, "the project settings cannot be reviewed; run without them or discard")
+            }
             return try enc(try mutate(try str("id")) {
                 if $0.needsProjectConsent && !consent { $0.state = .failed; return }
                 $0.needsProjectConsent = false; $0.failureReason = nil; $0.state = .running
