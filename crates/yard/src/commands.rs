@@ -647,7 +647,7 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
                     if let Some(done) = &installed {
                         done.undo(&mut |m| eprintln!("yard: {m}"));
                     }
-                    return Err(e.into());
+                    return Err(e);
                 }
             };
             if let Some(done) = &installed {
