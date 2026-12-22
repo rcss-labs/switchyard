@@ -17,7 +17,7 @@ use tokio::net::UnixListener;
 use tokio::sync::watch;
 
 /// Executes workspace operations on behalf of Core (`runner.exec`). Phase two maps `op` onto the
-/// workspace crate (worktrees, scratch, tmux); see docs/remote.md for the op names.
+/// workspace crate (worktrees, scratch); see docs/remote.md for the op names.
 #[async_trait]
 pub trait Executor: Send + Sync + 'static {
     async fn execute(&self, op: &str, args: Value) -> Result<Value, RpcError>;
@@ -101,18 +101,13 @@ pub fn default_dir() -> PathBuf {
 use crate::agents::{answer_limit, AgentSockets, Controller};
 
 /// One control connection. Nothing is served before `runner.hello` has made it the Core of this
-/// host, and what is served depends on the protocol that hello negotiated.
+/// host.
 struct ControlConn {
     hub: Arc<Hub>,
     conn: u64,
     me: WeakPeer,
     executor: Arc<dyn Executor>,
     version: String,
-}
-
-/// Protocol 2 has no tmux: the Runner never starts, reads or types into a terminal multiplexer.
-fn is_tmux_op(op: &str) -> bool {
-    op.starts_with("tmux_")
 }
 
 #[async_trait]
@@ -122,12 +117,12 @@ impl Handler for ControlConn {
             let protocol = self.hub.hello(self.conn, self.me.upgrade(), &params)?;
             return Ok(json!({"runner_version": self.version, "protocol": protocol}));
         }
-        let Some(protocol) = self.hub.controller_protocol(self.conn) else {
+        if !self.hub.controller_calls(self.conn) {
             return Err(rpc_error(
                 error_code::POLICY_DENIED,
                 "say runner.hello first, and only the Core of this host may call",
             ));
-        };
+        }
         match method {
             "runner.ping" => Ok(json!({})),
             "runner.exec" => {
@@ -136,19 +131,9 @@ impl Handler for ControlConn {
                     .and_then(Value::as_str)
                     .ok_or_else(|| rpc_error(error_code::INVALID_PARAMS, "op is required"))?
                     .to_owned();
-                if protocol >= 2 && is_tmux_op(&op) {
-                    return Err(rpc_error(
-                        error_code::METHOD_NOT_FOUND,
-                        format!("{op} is not served on link protocol 2"),
-                    ));
-                }
                 let args = params.get("args").cloned().unwrap_or(Value::Null);
                 self.executor.execute(&op, args).await
             }
-            "offer_launch" if protocol < 2 => Err(rpc_error(
-                error_code::METHOD_NOT_FOUND,
-                "offer_launch needs link protocol 2",
-            )),
             "offer_launch" => self.hub.offer(self.conn, params).await,
             other => Err(rpc_error(
                 error_code::METHOD_NOT_FOUND,

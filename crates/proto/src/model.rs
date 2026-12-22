@@ -273,7 +273,7 @@ pub struct Session {
     /// Why the session is `failed`; absent otherwise.
     #[serde(default)]
     pub failure_reason: Option<String>,
-    /// The agent CLI's own conversation id, used to resume it after tmux is lost. Claude: the
+    /// The agent CLI's own conversation id, used to resume it after its run ended. Claude: the
     /// session id; Codex: captured from its first hook payload.
     #[serde(default)]
     pub conversation_id: Option<String>,
@@ -325,6 +325,24 @@ pub struct Session {
     /// When the last hook event of the agent arrived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_event_at: Option<DateTime<Utc>>,
+    /// Folders the owner opened for this session, as resolved paths: writes there count as
+    /// inside the workspace. Kept across resume and reboot, gone with the session. Local
+    /// sessions only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_folders: Vec<String>,
+    /// For each opened folder, the git directory outside it that belonged to it when it was opened
+    /// (a linked worktree's or a submodule's; empty text: none). A different answer at a later
+    /// launch opens nothing outside the folder.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra_folder_git: std::collections::BTreeMap<String, String>,
+    /// Names of other running agents that had this session's folder or an opened folder when the
+    /// session was created. Said once, to the owner; nothing is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_agents: Vec<String>,
+    /// The opened folders the running agent was started with: its sandbox holds exactly these.
+    /// A folder in `extra_folders` that is not here yet needs a restart of the agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders_in_agent: Vec<String>,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub ended_at: Option<DateTime<Utc>>,
@@ -476,6 +494,42 @@ pub struct Approval {
     /// What approving really opens, in words for the owner (network approvals).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// The folder `approvals.decide` could open for the rest of the session (`open_folder`), set
+    /// by Core from the policy decision when the only thing asked is writing outside the
+    /// workspace of a local session, and never for a place that may not be opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<ApprovalFolder>,
+}
+
+/// The folder an approval could open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalFolder {
+    /// The real path, links followed: exactly what is opened.
+    pub path: String,
+    /// The last part of the path, for display: hidden and direction-changing characters are
+    /// written out. "home folder" for the owner's home, "whole computer" for `/`.
+    pub name: String,
+    /// `path` for display, written out like `name`.
+    #[serde(default)]
+    pub shown_path: String,
+    /// What opening it means, in plain words for the owner.
+    #[serde(default)]
+    pub access: String,
+    /// What a special folder is (logins, start files, programs, the home folder), in one
+    /// sentence. Information, not a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    pub is_repo: bool,
+    /// The repository has uncommitted changes.
+    pub dirty: bool,
+    /// Names of other running agents that work in this folder or have it open. Only said, never
+    /// a reason to refuse.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_agents: Vec<String>,
+    /// The tool that asked cannot be allowed one file: the answers are to open the folder
+    /// (`session` with `open_folder`) or to deny.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_whole_folder: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -656,6 +710,9 @@ pub struct Settings {
     pub claude_path: String,
     /// Full path of `codex` on this computer (`~/` allowed). Empty: found automatically.
     pub codex_path: String,
+    /// Ask a headless Claude Code or Codex which repository a new agent needs (see
+    /// `workspace.suggest`). Off: only a link in the text can name it, and nothing is sent.
+    pub suggest_workspace: bool,
 }
 
 impl Default for Settings {
@@ -679,6 +736,7 @@ impl Default for Settings {
             check_for_updates: true,
             claude_path: String::new(),
             codex_path: String::new(),
+            suggest_workspace: true,
         }
     }
 }
@@ -910,4 +968,45 @@ mod direct_terminal_tests {
         assert_eq!(exit.exit_code, None);
         assert_eq!(exit.signal, Some(15));
     }
+}
+
+/// A git repository on this computer that a new agent could work in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoCandidate {
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestConfidence {
+    High,
+    Medium,
+    Low,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestMethod {
+    /// The text names a pull request, issue or repository URL of exactly one candidate.
+    Link,
+    /// A headless Claude Code or Codex chose among the candidates.
+    Agent,
+    None,
+}
+
+/// Answer of `workspace.suggest`. Never an error for a failed suggestion: `method: none` and a
+/// `problem` in words.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceSuggestion {
+    pub primary: Option<RepoCandidate>,
+    #[serde(default)]
+    pub also: Vec<RepoCandidate>,
+    pub confidence: SuggestConfidence,
+    /// One plain line, 200 characters at most. Untrusted: show it as text.
+    pub reason: String,
+    pub method: SuggestMethod,
+    #[serde(default)]
+    pub problem: Option<String>,
 }

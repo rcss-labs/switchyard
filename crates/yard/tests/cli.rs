@@ -322,6 +322,29 @@ fn hook_event_never_fails_the_agent() {
     assert_eq!(req["params"]["payload"]["x"], 1);
 }
 
+/// Codex ends the hooks of these two events after 3 s. Core has the event by then, and works on it
+/// whether or not the hook still waits.
+#[test]
+fn the_report_of_an_ending_agent_is_over_before_codex_cuts_it_off() {
+    for event in ["SessionEnd", "Interrupt"] {
+        let core = fake_core(|_| {
+            std::thread::sleep(Duration::from_secs(6));
+            Reply::Result(json!({}))
+        });
+        let started = std::time::Instant::now();
+        let out = yard(
+            &core.socket,
+            &["hook", "event", "--agent", "codex", "--session", "s"],
+            &json!({"hook_event_name": event}).to_string(),
+            &[],
+        );
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(2900), "{event}: {took:?}");
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(core.requests.lock().unwrap()[0]["params"]["event"], event);
+    }
+}
+
 fn aws_reply() -> Reply {
     Reply::Result(json!({
         "Version": 1, "AccessKeyId": "AKIAEXAMPLE", "SecretAccessKey": "s3cr3t-value",
@@ -413,33 +436,6 @@ fn creds_git_relays_input_and_prints_core_output() {
         req["params"]["input"],
         "protocol=https\nhost=github.com\n\n"
     );
-}
-
-#[test]
-fn attach_execs_the_argv_from_core() {
-    let core = fake_core(|_| Reply::Result(json!({"argv": ["/bin/echo", "attached", "a b"]})));
-    let out = yard(&core.socket, &["attach", "sy-1"], "", &[]);
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "attached a b\n");
-    let requests = core.requests.lock().unwrap();
-    assert_eq!(
-        requests[0]["method"], "system.ping",
-        "asks what Core offers first"
-    );
-    assert_eq!(requests[1]["params"], json!({"id": "sy-1"}));
-}
-
-#[test]
-fn attach_refuses_an_invalid_command() {
-    for reply in [
-        json!({"argv": []}),
-        json!({"argv": [""]}),
-        json!({"argv": ["x", 5]}),
-        json!({}),
-    ] {
-        let core = fake_core(move |_| Reply::Result(reply.clone()));
-        let out = yard(&core.socket, &["attach", "s"], "", &[]);
-        assert_eq!(out.status.code(), Some(1));
-    }
 }
 
 fn session_json() -> Value {

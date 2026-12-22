@@ -23,6 +23,8 @@ enum McpClearance {
 pub(crate) struct Engine<'a> {
     pub ctx: &'a Context,
     pub roots: Vec<PathBuf>,
+    /// The folders the owner opened for this session, resolved (a subset of `roots`).
+    pub opened: Vec<PathBuf>,
     /// Directories the next command may run in; a relative path must be inside for all of them.
     pub cwds: Vec<PathBuf>,
     pub cwd_unknown: bool,
@@ -104,6 +106,7 @@ pub(crate) fn short(text: &str) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
+    let flat = crate::folders::visible(&flat);
     if flat.chars().count() <= MAX {
         flat
     } else {
@@ -126,6 +129,15 @@ impl<'a> Engine<'a> {
     pub fn new(ctx: &'a Context, cwd: Option<&str>) -> Self {
         let mut roots = vec![paths::resolve(&ctx.workspace_root)];
         roots.extend(ctx.extra_writable_roots.iter().map(|p| paths::resolve(p)));
+        // A folder that has become a link since it was opened would resolve to somewhere else
+        // entirely: it is not a root any more.
+        let opened: Vec<PathBuf> = ctx
+            .opened_folders
+            .iter()
+            .filter(|p| p.is_absolute() && paths::resolve(p) == **p)
+            .cloned()
+            .collect();
+        roots.extend(opened.iter().cloned());
         let cwd = match cwd {
             Some(c) if !c.is_empty() => paths::resolve(std::path::Path::new(c)),
             _ => roots[0].clone(),
@@ -133,6 +145,7 @@ impl<'a> Engine<'a> {
         Engine {
             ctx,
             roots,
+            opened,
             cwds: vec![cwd],
             cwd_unknown: false,
             head_unknown: false,
@@ -158,6 +171,7 @@ impl<'a> Engine<'a> {
             detail: detail.to_string(),
             floor,
             host: None,
+            outside_write: None,
         });
     }
 
@@ -168,6 +182,7 @@ impl<'a> Engine<'a> {
             detail: detail.to_string(),
             floor,
             host: plain_host(host),
+            outside_write: None,
         });
     }
     pub fn allow(&mut self, capability: Capability, detail: &str) {
@@ -193,7 +208,71 @@ impl<'a> Engine<'a> {
     // ---------- paths ----------
 
     fn within_roots(&self, p: &std::path::Path) -> bool {
-        paths::is_within(p, &self.roots)
+        paths::is_within(p, &self.roots) || self.in_opened_folder(p)
+    }
+
+    /// Inside a folder the owner opened, also when the path is spelled in another letter case
+    /// or Unicode form than the disk keeps for it.
+    fn in_opened_folder(&self, p: &std::path::Path) -> bool {
+        !self.opened.is_empty()
+            && (paths::is_within(p, &self.opened)
+                || paths::is_within(&paths::on_disk(p), &self.opened))
+    }
+
+    /// In a folder the owner opened, where the agent has full access: not the session's own
+    /// workspace, which keeps its rules, and not one of Switchyard's own places.
+    fn is_free(&self, p: &std::path::Path) -> bool {
+        self.in_opened_folder(p)
+            && !paths::is_within(p, &self.roots[..1])
+            && !paths::is_within(&paths::on_disk(p), &self.roots[..1])
+            && !crate::folders::is_own_place(p, &self.ctx.own_places)
+    }
+
+    /// The next command runs in an opened folder, wherever that is; not knowing counts as no.
+    pub fn runs_in_opened(&self, dir: Option<&std::path::Path>) -> bool {
+        match dir {
+            Some(dir) => self.is_free(dir),
+            None => {
+                !self.cwd_unknown
+                    && !self.cwds.is_empty()
+                    && self.cwds.iter().all(|d| self.is_free(d))
+            }
+        }
+    }
+
+    /// Moving or removing a folder that holds one of Switchyard's own places reaches that place.
+    /// The sandbox refuses it too; this says why.
+    pub fn keep_own_places(&mut self, text: &str) {
+        let own = self.ctx.own_places.clone();
+        let holds = |p: &PathBuf| {
+            own.iter()
+                .any(|place| crate::folders::is_own_place(place, std::slice::from_ref(p)))
+        };
+        if self
+            .resolve_text(text)
+            .is_some_and(|paths| paths.iter().any(holds))
+        {
+            self.tamper(&format!(
+                "this folder holds Switchyard's own data or sockets, which are closed to agents: {}",
+                short(text)
+            ));
+        }
+    }
+
+    /// The path a command names lies in an opened folder.
+    pub fn is_in_opened(&self, text: &str) -> bool {
+        self.resolve_text(text)
+            .is_some_and(|paths| !paths.is_empty() && paths.iter().all(|p| self.is_free(p)))
+    }
+
+    /// The command runs somewhere that is not the session's own checkout. Not knowing counts as
+    /// yes.
+    pub fn runs_outside_own_checkout(&self) -> bool {
+        self.cwd_unknown
+            || self
+                .cwds
+                .iter()
+                .any(|c| !paths::is_within(c, &self.roots[..1]))
     }
 
     /// Real paths a path text can refer to (one per possible cwd). `None` if unknowable.
@@ -267,6 +346,16 @@ impl<'a> Engine<'a> {
     }
 
     pub fn check_resolved(&mut self, p: &std::path::Path, write: bool, shown: &str) {
+        if self.is_free(p) {
+            return;
+        }
+        if crate::folders::is_own_place(p, &self.ctx.own_places) {
+            self.tamper(&format!(
+                "Switchyard's own data and sockets are closed to agents: {}",
+                short(shown)
+            ));
+            return;
+        }
         if let Some(why) = paths::secret_location(p) {
             self.block(&format!("{why}: {}", short(shown)));
             return;
@@ -293,8 +382,16 @@ impl<'a> Engine<'a> {
             let verb = if write { "write" } else { "read" };
             self.ask(
                 Capability::FilesOutsideWorkspace,
-                &format!("{verb} outside workspace: {}", p.display()),
+                &format!(
+                    "{verb} outside workspace: {}",
+                    crate::folders::visible(&p.to_string_lossy())
+                ),
             );
+            if write {
+                if let Some(item) = self.items.last_mut() {
+                    item.outside_write = Some(p.to_path_buf());
+                }
+            }
         }
     }
 

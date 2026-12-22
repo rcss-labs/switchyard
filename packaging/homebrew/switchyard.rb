@@ -13,7 +13,7 @@ cask "switchyard" do
 
   url "https://github.com/rcss-labs/switchyard/releases/download/v#{version}/Switchyard-#{version}.pkg"
   name "Switchyard"
-  desc "Coordinate AI coding agents in tmux sessions"
+  desc "Coordinate AI coding agents"
   homepage "https://github.com/rcss-labs/switchyard"
 
   depends_on macos: ">= :sequoia"

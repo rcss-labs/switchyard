@@ -2,11 +2,22 @@
 
 use super::*;
 use crate::call::ApprovalsListParams;
-use std::time::Duration;
-use switchyard_proto::{Approval, ApprovalDecision, DecideApproval, SessionState};
-use switchyard_runner::ops::Answered;
+use switchyard_proto::{Approval, ApprovalDecision, DecideApproval};
 
-const GRANTED: &str = "The approval was granted. Retry the same call now.";
+const GRANTED: &str = "The approval was granted.";
+
+/// Goes with every message after a restart: the restart ends all calls that wait, not only the
+/// approved one.
+pub(crate) const RETRY: &str = "Retry the same call now. Any other call that waited for an \
+                                approval was ended by the restart, not refused: make it again too.";
+/// What a hook that waits is told when its call was approved and the agent is started again.
+pub(crate) const APPROVED_RESTART: &str =
+    "The owner approved this call; it was not refused. It has not run yet, because the agent is \
+     started again first. Make the same call again after that.";
+/// The same for a call that nobody had answered.
+pub(crate) const UNANSWERED_RESTART: &str =
+    "This call was not refused: the agent is started again before the owner has answered. Make \
+     the same call again after that.";
 
 /// Is this answer carried out by a restart (the host has to be opened in the agent's sandbox)? A
 /// hook that waits for it must then deny the call, or it would run without the host and again
@@ -38,6 +49,9 @@ impl Engine {
             return Err(conflict("the approval is already decided"));
         }
         let session = self.session(&approval.session_id)?;
+        // Opening a folder is its own decision, and only ever for what Core offered with the
+        // approval: the folder is never taken from the request.
+        let folder_to_open = self.folder_to_open(&session, &approval, &d).await?;
 
         if d.decision == ApprovalDecision::Always {
             let profile = self.profile(&session.policy)?;
@@ -52,57 +66,62 @@ impl Engine {
                 ));
             }
         }
-        let codex = session.agent == switchyard_proto::AgentKind::Codex;
         // Approving a network host means opening it in the agent's own sandbox, which only a
-        // restart with the changed profile does (Claude and Codex alike). The pending dialog dies
-        // with the old terminal, so it is never answered on screen.
+        // restart with the changed profile does. Every other answer reaches the agent through its
+        // own hook, which waits for the decision recorded below.
         let opens_hosts = d.decision != ApprovalDecision::Deny
             && !super::nethosts::approved_hosts(&approval).is_empty();
-        // A directly run agent is answered by its own hook, which waits for the decision recorded
-        // below, except when the answer needs a restart.
-        let direct = self.direct();
-        let restart_flow = (codex && !direct) || opens_hosts;
-
-        // Only the newest pending approval can be the prompt on screen. Older ones are stale
-        // (the agent has moved on) and are only recorded.
-        let newest = self.pending_for(&session.id).last().map(|a| a.id.clone());
-        let answer_on_screen = !direct
-            && !restart_flow
-            && newest.as_deref() == Some(approval.id.as_str())
-            && matches!(
-                session.state,
-                SessionState::WaitingOnMe | SessionState::Running
-            );
-        let ws = if direct && !restart_flow {
-            None
-        } else {
-            Some(self.workspace(&session.host)?)
+        // The folder joins the session before anything is recorded: the next hook check sees it at
+        // once, and the restart below puts it into the agent's sandbox. A decision that then fails
+        // to be recorded takes it back.
+        let opened_now = match &folder_to_open {
+            Some(path) => self.add_extra_folder(&session.id, path)?,
+            None => false,
         };
-        if answer_on_screen {
-            let ws = ws.as_ref().expect("a workspace for an answer on screen");
-            self.confirm_prompt(ws, &session, &approval, d.decision)
-                .await?;
-        }
-        let shown = self.shown_text(&approval);
+        // A folder that was open already needs no restart if the agent was started with it, or if
+        // the restart that brings it is still to come (that one also tells the agent to go on).
+        let opening = folder_to_open
+            .as_ref()
+            .map(|path| (session.id.clone(), path.clone()));
+        let restart_is_coming = opening
+            .as_ref()
+            .is_some_and(|o| !opened_now && self.opening_folder.lock().unwrap().contains(o));
+        let opens_folder = folder_to_open
+            .as_ref()
+            .is_some_and(|path| !restart_is_coming && !self.folder_in_agent(&session.id, path));
 
         // No hook waits any longer and the turn is over: the agent was told to ask again later.
-        let late = direct
-            && d.decision != ApprovalDecision::Deny
+        let late = d.decision != ApprovalDecision::Deny
             && !self.hook_waits_for(&approval.id)
-            && self.turn_is_over(&session.id);
+            && self.turn_is_over(&session.id)
+            && !restart_is_coming;
         // "Allow once" is one ticket: for the hook that waits, else for the same call made again.
-        let ticket = direct && d.decision == ApprovalDecision::Once && !opens_hosts && !late;
-        let decided = self
-            .decide_with_ticket(&approval.id, ticket, || {
-                self.store.decide_approval(
-                    &approval.id,
-                    d.decision,
-                    d.answered_from,
-                    d.note.as_deref(),
-                    self.now(),
-                )
-            })
-            .map_err(store_err)?;
+        let ticket = d.decision == ApprovalDecision::Once && !opens_hosts && !late;
+        // Before the decision can be seen: the hook that waits for it must not let the call run in
+        // the sandbox that lacks the folder.
+        if let (true, Some(opening)) = (opens_folder, &opening) {
+            self.opening_folder.lock().unwrap().insert(opening.clone());
+        }
+        let decided = match self.decide_with_ticket(&approval.id, ticket, || {
+            self.store.decide_approval(
+                &approval.id,
+                d.decision,
+                d.answered_from,
+                d.note.as_deref(),
+                self.now(),
+            )
+        }) {
+            Ok(decided) => decided,
+            Err(e) => {
+                if let (true, Some(opening)) = (opens_folder, &opening) {
+                    self.opening_folder.lock().unwrap().remove(opening);
+                }
+                if let (true, Some(path)) = (opened_now, &folder_to_open) {
+                    self.remove_extra_folder(&session.id, path);
+                }
+                return Err(store_err(e));
+            }
+        };
         let hosts_open = !super::nethosts::approved_hosts(&approval).is_empty();
         if d.decision == ApprovalDecision::Always && !hosts_open {
             // Takes effect on the next hook.check, which reads the profile fresh.
@@ -117,45 +136,110 @@ impl Engine {
         self.bus.publish(&Event::ApprovalDecided(decided.clone()));
         self.reset_state_if_idle(&session.id);
 
-        if direct {
-            if opens_hosts || late {
-                self.tell_granted(&session, vec![decided.clone()]);
-            }
-            return to_value(&decided);
-        }
-        if restart_flow {
-            // The restart and the retry nudge take a while; the owner's answer does not wait.
-            if let (Some(engine), Some(ws)) = (self.me.upgrade(), ws.clone()) {
-                let (session, approval, d) = (session.clone(), approval.clone(), d.clone());
-                tokio::spawn(async move {
-                    engine
-                        .after_codex_decision(&ws, &session, &approval, &d)
-                        .await;
-                });
-            }
-        }
-        if answer_on_screen {
-            // The check above passed moments ago; this re-checks and sends in one step.
-            let ws = ws.as_ref().expect("a workspace for an answer on screen");
-            let outcome = ws
-                .tmux_answer(&session.tmux_target, d.decision, Some(&shown))
-                .await
-                .map_err(|e| internal(e.0))?;
-            if let (Answered::Sent { .. }, ApprovalDecision::Deny, Some(note)) =
-                (&outcome, d.decision, d.note.as_deref())
-            {
-                if !note.trim().is_empty() {
-                    tokio::time::sleep(Duration::from_millis(700)).await;
-                    let _ = self.type_into_agent(ws, &session, note).await;
-                }
-            }
+        if opens_hosts || opens_folder || late {
+            self.tell_granted(&session, vec![decided.clone()], folder_to_open);
         }
         to_value(&decided)
     }
 
-    /// Restarts a directly run agent to make approved calls that no hook waits for: the host has
-    /// to be opened in its sandbox first, or it has ended its turn since it asked.
-    pub(crate) fn tell_granted(&self, session: &Session, approvals: Vec<Approval>) {
+    /// The folder this decision opens, checked again now (the computer may have changed since
+    /// the approval was asked): `None` for every decision that does not open one.
+    async fn folder_to_open(
+        &self,
+        session: &Session,
+        approval: &Approval,
+        d: &DecideApproval,
+    ) -> Result<Option<std::path::PathBuf>, RpcError> {
+        if !d.open_folder {
+            return Ok(None);
+        }
+        if d.decision != ApprovalDecision::Session {
+            return Err(invalid(
+                "open_folder goes with the decision \"session\" only",
+            ));
+        }
+        let Some(folder) = &approval.folder else {
+            return Err(invalid("this approval has no folder to open"));
+        };
+        if !matches!(
+            session.state,
+            SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
+        ) {
+            return Err(conflict("the session is not running"));
+        }
+        if self.plan_gated(session) {
+            return Err(conflict("approve the plan before a folder is opened"));
+        }
+        let real = self.check_folder(&folder.path).await.map_err(invalid)?;
+        // what the owner was shown must be what is opened: a folder that has become a link since
+        // the approval was asked leads somewhere else now
+        if !switchyard_policies::leads_to(std::path::Path::new(&folder.path), &real) {
+            return Err(conflict(format!(
+                "the folder {} now leads to {}; it was not opened",
+                folder.path,
+                real.display()
+            )));
+        }
+        Ok(Some(real))
+    }
+
+    /// Adds `path` to the session's folders; true when it was not there before.
+    fn add_extra_folder(&self, id: &str, path: &std::path::Path) -> Result<bool, RpcError> {
+        let text = path.to_string_lossy().into_owned();
+        let mut added = false;
+        self.update_session(id, |s| {
+            if s.extra_folders.contains(&text) {
+                return false;
+            }
+            s.extra_folders.push(text.clone());
+            s.extra_folder_git
+                .insert(text.clone(), switchyard_policies::outside_git_record(path));
+            added = true;
+            true
+        })?;
+        Ok(added)
+    }
+
+    fn remove_extra_folder(&self, id: &str, path: &std::path::Path) {
+        let text = path.to_string_lossy().into_owned();
+        let _ = self.update_session(id, |s| {
+            let before = s.extra_folders.len();
+            s.extra_folders.retain(|f| *f != text);
+            s.extra_folder_git.remove(&text);
+            s.extra_folders.len() != before
+        });
+    }
+
+    /// Was the running agent started with this folder in its sandbox?
+    fn folder_in_agent(&self, id: &str, path: &std::path::Path) -> bool {
+        self.session(id).is_ok_and(|s| {
+            s.folders_in_agent
+                .contains(&path.to_string_lossy().into_owned())
+        })
+    }
+
+    /// Is the agent being started again, or was it since launch number `launch`? What was approved
+    /// meanwhile then runs after it: a call let through now would be cut off, and made a second
+    /// time.
+    pub(crate) fn restarts_since(&self, id: &str, launch: u64) -> bool {
+        // In this order: a folder is taken off the list only once the run is marked.
+        self.opening_folder
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(s, _)| s == id)
+            || self.run_is_restarting(id)
+            || self.launch_number(id) != launch
+    }
+
+    /// Restarts a directly run agent to make approved calls that no hook waits for: the host or
+    /// the folder has to be opened in its sandbox first, or it has ended its turn since it asked.
+    pub(crate) fn tell_granted(
+        &self,
+        session: &Session,
+        approvals: Vec<Approval>,
+        folder: Option<std::path::PathBuf>,
+    ) {
         let (engine, session) = (self.arc(), session.clone());
         tokio::spawn(async move {
             for approval in &approvals {
@@ -169,7 +253,20 @@ impl Engine {
                     engine.arm(&session, approval);
                 }
             }
-            engine.restart_run(&session.id, Some(GRANTED.into())).await;
+            // The path is the one Core resolved, never text from the agent; a name with a line
+            // break would become a second message.
+            let told = match &folder {
+                Some(path) if !path.to_string_lossy().chars().any(char::is_control) => format!(
+                    "The approval was granted: {} is now open for writing in this session. {RETRY}",
+                    path.display()
+                ),
+                _ => format!("{GRANTED} {RETRY}"),
+            };
+            engine.restart_run(&session.id, Some(told)).await;
+            if let Some(path) = folder {
+                let opened = (session.id.clone(), path);
+                engine.opening_folder.lock().unwrap().remove(&opened);
+            }
         });
     }
 
@@ -201,69 +298,5 @@ impl Engine {
         }
         drop(armed);
         self.watch_once_hosts(session);
-    }
-
-    /// Codex was denied with "wait and retry": arm the exact call so its retry passes (a `once`
-    /// grant is used up by that one retry), then tell the agent to go ahead.
-    async fn after_codex_decision(
-        &self,
-        ws: &Workspace,
-        session: &Session,
-        approval: &Approval,
-        d: &DecideApproval,
-    ) {
-        use ApprovalDecision::*;
-        // Codex's own network proxy refuses a host that is not in its profile, whatever the hook
-        // said: open exactly the approved host(s) first.
-        self.open_approved_hosts(ws, session, approval, d.decision)
-            .await;
-        let text = if d.decision == Deny {
-            let note = d.note.as_deref().filter(|n| !n.trim().is_empty());
-            format!(
-                "The approval was denied.{}",
-                note.map(|n| format!(" Reason: {n}")).unwrap_or_default()
-            )
-        } else {
-            if d.decision == Once {
-                self.arm(session, approval);
-            }
-            GRANTED.to_string()
-        };
-        let _ = self.type_into_agent(ws, session, &text).await;
-    }
-
-    /// Confirms the approval's prompt is on screen before anything is recorded, waiting briefly
-    /// for a prompt that has not been drawn yet.
-    async fn confirm_prompt(
-        &self,
-        ws: &Workspace,
-        session: &Session,
-        approval: &Approval,
-        decision: ApprovalDecision,
-    ) -> Result<(), RpcError> {
-        // The app can answer before the CLI has drawn the prompt (or while an earlier prompt is
-        // still being cleared), so poll for a while. Nothing has been recorded yet, so on
-        // failure the approval stays pending and the owner can retry.
-        let deadline = tokio::time::Instant::now() + self.cfg.prompt_wait;
-        loop {
-            let shown = self.shown_text(approval);
-            let check = ws
-                .tmux_check_prompt(&session.tmux_target, decision, Some(&shown))
-                .await
-                .map_err(|e| internal(e.0))?;
-            let failure = match check {
-                Answered::Sent { .. } => return Ok(()),
-                Answered::DetailMismatch => {
-                    "a different prompt is on screen; the approval was not answered. Answer it in the terminal (the approval stays pending until you do)"
-                }
-                Answered::NoPrompt => {
-                    "the prompt is not on screen (not drawn yet, or answered in the terminal). Switchyard cannot read every prompt layout (MCP tools draw their own): answer it in the terminal"
-                }
-            };
-            if tokio::time::Instant::now() >= deadline {
-                return Err(conflict(failure));
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
     }
 }

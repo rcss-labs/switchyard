@@ -64,7 +64,6 @@ impl Engine {
         self.mark_started(&mut session);
         self.note_hook_event(&session.id, "PreToolUse");
         self.note_has_spoken(&session.id);
-        let direct = self.direct();
         let call = ToolCall::new(&check.tool_name, &check.tool_input, check.cwd.as_deref());
         if !live(session.state) {
             return block(Capability::LocalCommands, "this session is not running");
@@ -129,6 +128,14 @@ impl Engine {
         } else {
             Vec::new()
         };
+        // Folders the owner opened are looked at again at every check: one that became a link
+        // elsewhere is not written to.
+        let opened_folders = self.usable_folders(&session).await.folders;
+        let own_places = if session.host == switchyard_proto::LOCAL_HOST {
+            self.own_places()
+        } else {
+            Vec::new()
+        };
         let evaluate = |grants: &[switchyard_policies::Grant]| {
             crate::policy::evaluate(
                 &check,
@@ -140,6 +147,8 @@ impl Engine {
                 crate::policy::Surroundings {
                     origin_url: origin_url.clone(),
                     protected_links: protected_links.clone(),
+                    opened_folders: opened_folders.clone(),
+                    own_places: own_places.clone(),
                 },
             )
         };
@@ -168,6 +177,8 @@ impl Engine {
                     workspace,
                     session.branch.clone(),
                     profile_for_retry.clone(),
+                    &opened_folders,
+                    &own_places,
                 );
                 armed.retain(|a| {
                     !(a.session_id == session.id
@@ -181,34 +192,40 @@ impl Engine {
         };
         let mut verdict = eval.verdict;
         // Allowed once after its hook had stopped waiting: this is that one call.
-        if direct && verdict.mode == RuleMode::Ask && self.take_ticket_for(&session.id, &call) {
+        if verdict.mode == RuleMode::Ask && self.take_ticket_for(&session.id, &call) {
             verdict.mode = RuleMode::Allow;
         }
         if verdict.mode == RuleMode::Ask {
-            let mut shown_alike = mine.iter().filter(|a| {
+            let shown_alike = mine.iter().filter(|a| {
                 a.decision.is_none()
                     && a.capability == verdict.capability
                     && a.detail == eval.detail
             });
-            let existing = if direct {
-                // What is shown may be cut: only the very same call shares an approval, and only
-                // while no hook waits for it. One from before a Core restart cannot be compared,
-                // and whoever waited for it is gone.
-                let mut same = None;
-                for a in shown_alike {
-                    if self.asked_for(&a.id, &call).is_none() {
-                        self.settle(&a.id, ApprovalDecision::Deny);
-                    } else if self.asked_already(&a.id, &call) {
-                        same = Some(a);
-                    }
+            // What is shown may be cut: only the very same call shares an approval, and only
+            // while no hook waits for it. One from before a Core restart cannot be compared,
+            // and whoever waited for it is gone.
+            let mut existing = None;
+            for a in shown_alike {
+                if self.asked_for(&a.id, &call).is_none() {
+                    self.settle(&a.id, ApprovalDecision::Deny, None);
+                } else if self.asked_already(&a.id, &call) {
+                    existing = Some(a);
                 }
-                same
-            } else {
-                shown_alike.next()
-            };
+            }
             let approval = match existing {
                 Some(a) => a.clone(),
                 None => {
+                    // The folder an approval could open comes from the policy decision, never
+                    // from the text of a command, and only when the outside write is all that
+                    // is asked.
+                    let may_open = profile_for_retry
+                        .rules
+                        .get(&Capability::FilesOutsideWorkspace)
+                        .is_some_and(|r| r.approvable);
+                    let folder = match (&eval.outside_write, may_open) {
+                        (Some(path), true) => self.folder_for_write(&session, path).await,
+                        _ => None,
+                    };
                     let approval = Approval {
                         id: uuid::Uuid::new_v4().to_string(),
                         session_id: session.id.clone(),
@@ -226,15 +243,10 @@ impl Engine {
                             eval.host.as_deref(),
                             &eval.detail,
                         ),
+                        folder,
                     };
-                    if direct {
-                        self.note_asked(&approval, call.clone());
-                    }
+                    self.note_asked(&approval, call.clone());
                     self.store.upsert_approval(&approval).map_err(store_err)?;
-                    self.screen_text
-                        .lock()
-                        .unwrap()
-                        .insert(approval.id.clone(), crate::policy::fallback_detail(&check));
                     self.bus
                         .publish(&Event::ApprovalRequested(approval.clone()));
                     if let Ok(s) = self.update_session(&session.id, |s| {
@@ -267,22 +279,12 @@ impl Engine {
                 true
             });
         }
-        if direct && check.tool_name == "AskUserQuestion" && verdict.mode != RuleMode::Block {
+        if check.tool_name == "AskUserQuestion" && verdict.mode != RuleMode::Block {
             if let Ok(fresh) = self.session(&session.id) {
                 self.set_waiting(&fresh, WaitingReason::Question, None);
             }
         }
         to_value(&verdict)
-    }
-
-    /// What the agent's own prompt shows for this approval.
-    pub(crate) fn shown_text(&self, approval: &Approval) -> String {
-        self.screen_text
-            .lock()
-            .unwrap()
-            .get(&approval.id)
-            .cloned()
-            .unwrap_or_else(|| approval.detail.clone())
     }
 
     pub(crate) fn pending_for(&self, session_id: &str) -> Vec<Approval> {
@@ -304,7 +306,7 @@ impl Engine {
             self.mark_started(&mut session);
         }
         let turn_was_over = self.turn_is_over(&session.id);
-        if self.direct() && event.event == "UserPromptSubmit" && turn_was_over {
+        if event.event == "UserPromptSubmit" && turn_was_over {
             // What an earlier turn asked and nobody answered: its call is not made any more. (A
             // message sent during a turn is queued, and what that turn asked stays open.)
             self.resolve_pending(&session.id, ApprovalDecision::Deny);
@@ -337,40 +339,7 @@ impl Engine {
                 });
             }
         }
-        if self.direct() {
-            self.apply_event(&session, &event).await;
-            return empty();
-        }
-        let prompts_on_screen = session.agent == AgentKind::Claude;
-        match event.event.as_str() {
-            "PostToolUse" => self.resolve_after_tool(&session, &event.payload),
-            "Stop" if prompts_on_screen => {
-                self.resolve_pending(&session.id, ApprovalDecision::Deny);
-                // The turn is over: hosts opened for one call close again.
-                self.close_spent_hosts_later(&session);
-            }
-            "Stop" => self.close_spent_hosts_later(&session),
-            // Typing while a question is open queues the message and fires this event with the
-            // dialog still up: only when the dialog is gone from the screen was it dismissed.
-            "UserPromptSubmit" if prompts_on_screen => {
-                if !self.dialog_on_screen(&session).await {
-                    self.resolve_pending(&session.id, ApprovalDecision::Deny)
-                }
-                // A spent host must not serve this turn.
-                let prompt = event
-                    .payload
-                    .get("prompt")
-                    .and_then(|p| p.as_str())
-                    .map(str::to_string);
-                self.close_before_turn(&session, prompt).await;
-            }
-            _ => {}
-        }
-        if event.event == "Stop" && session.state == SessionState::Planning {
-            self.plan_ready(&session.id, Some(&event.payload)).await;
-        } else {
-            self.refresh_session(&session.id).await;
-        }
+        self.apply_event(&session, &event).await;
         empty()
     }
 
@@ -438,7 +407,7 @@ impl Engine {
                 let unused = self.forget_asked(id);
                 if session.agent == AgentKind::Codex && !unused.is_empty() {
                     // Allowed after the agent was told to ask later, and it did not ask again.
-                    self.tell_granted(session, unused);
+                    self.tell_granted(session, unused, None);
                 }
                 self.close_spent_hosts_later(session);
                 if session.state == SessionState::Planning {
@@ -555,6 +524,7 @@ impl Engine {
         let limit = Duration::from_secs(u64::from(p.wait_seconds.unwrap_or(3540))).min(MAX_HOLD);
         let started = Moment::now();
         let named = p.approval_id.is_some();
+        let launch = self.launch_number(&session.id);
         let call = ToolCall::new(&p.tool_name, &p.tool_input, p.cwd.as_deref());
         let ask_again = || {
             answer(
@@ -594,11 +564,11 @@ impl Engine {
                     }
                     Some(_) if super::approvals::answered_by_restart(&decided) => answer(
                         PermissionAnswer::Deny,
-                        Some(
-                            "approved. The agent is started again to open the host; make the \
-                             same call then"
-                                .into(),
-                        ),
+                        Some(super::approvals::APPROVED_RESTART.into()),
+                    ),
+                    Some(_) if self.restarts_since(&session.id, launch) => answer(
+                        PermissionAnswer::Deny,
+                        Some(super::approvals::APPROVED_RESTART.into()),
                     ),
                     Some(ApprovalDecision::Once) if !self.take_ticket(&claim.approval_id) => {
                         // Used already, or answered in the terminal, where the call has run.
@@ -670,18 +640,6 @@ impl Engine {
         }
     }
 
-    /// Is a permission dialog still showing? Unknown (the screen cannot be read) counts as yes.
-    async fn dialog_on_screen(&self, session: &Session) -> bool {
-        let Ok(ws) = self.workspace(&session.host) else {
-            return true;
-        };
-        !matches!(
-            ws.tmux_check_prompt(&session.tmux_target, ApprovalDecision::Deny, None)
-                .await,
-            Ok(switchyard_runner::ops::Answered::NoPrompt)
-        )
-    }
-
     fn resolve_after_tool(&self, session: &Session, payload: &serde_json::Value) {
         let check = HookCheck {
             session_id: session.id.clone(),
@@ -701,9 +659,9 @@ impl Engine {
         for approval in self.pending_for(&session.id) {
             if self
                 .asked_for(&approval.id, &call)
-                .unwrap_or_else(|| self.shown_text(&approval) == ran)
+                .unwrap_or_else(|| approval.detail == ran)
             {
-                self.settle(&approval.id, ApprovalDecision::Once);
+                self.settle(&approval.id, ApprovalDecision::Once, None);
                 break;
             }
         }
@@ -712,18 +670,28 @@ impl Engine {
 
     pub(crate) fn resolve_pending(&self, session_id: &str, decision: ApprovalDecision) {
         for approval in self.pending_for(session_id) {
-            self.settle(&approval.id, decision);
+            self.settle(&approval.id, decision, None);
+        }
+        self.reset_state_if_idle(session_id);
+    }
+
+    /// The agent is started again: its calls end unanswered, which the hooks that wait must not
+    /// take for a refusal by the owner.
+    pub(crate) fn close_pending_for_restart(&self, session_id: &str) {
+        for approval in self.pending_for(session_id) {
+            let why = super::approvals::UNANSWERED_RESTART;
+            self.settle(&approval.id, ApprovalDecision::Deny, Some(why));
         }
         self.reset_state_if_idle(session_id);
     }
 
     /// Records a decision made in the agent's own prompt.
-    fn settle(&self, approval_id: &str, decision: ApprovalDecision) {
+    fn settle(&self, approval_id: &str, decision: ApprovalDecision, note: Option<&str>) {
         if let Ok(done) = self.store.decide_approval(
             approval_id,
             decision,
             AnsweredFrom::Terminal,
-            None,
+            note,
             self.now(),
         ) {
             self.bus.publish(&Event::ApprovalDecided(done));

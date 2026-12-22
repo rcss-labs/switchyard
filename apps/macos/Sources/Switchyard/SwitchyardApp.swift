@@ -15,6 +15,9 @@ final class AppModel {
     }
 
     init() {
+        // A held letter repeats, as in Terminal.app; macOS would offer accents instead. This cannot be set
+        // for the terminals alone. Never stored, and a value the owner set for all apps is stronger.
+        UserDefaults.standard.register(defaults: ["ApplePressAndHoldEnabled": false])
         terminals = TerminalRegistry()
         let box = StoreBox()
         let notifier = SystemNotifier { action in
@@ -32,8 +35,12 @@ final class AppModel {
         store = AppStore(client: client, authenticator: TouchIDAuthenticator(), notifier: notifier, viewState: viewState,
                          appVersion: AppVersion.current, relaunchRecord: UserDefaultsRelaunchRecord(defaults: relaunchDefaults))
         box.store = store
-        store.relaunchHandler = { AppRelauncher.relaunch() }
-        store.onAgentRestart = { [terminals] id in terminals.existing(id)?.expectRestart() }
+        // Direct terminals: Core offers a launch, this app creates the terminal (shown or not) and runs `yard run`.
+        terminals.clientId = store.terminalClientId
+        store.startTerminal = { [terminals] id in terminals.start(id) }
+        terminals.onEnded = { [store] id in store.terminalEnded(id) }
+        terminals.onLiveChange = { count in LiveRuns.set(count > 0) }
+        store.relaunchHandler = { [unowned self] in AppRelauncher.relaunch(self) }
         store.start()
     }
 }
@@ -76,75 +83,37 @@ extension ThemePreference {
     }
 }
 
-/// The one question asked before the app goes away (Cmd+Q, the menu bar's Quit, a restart for an update,
-/// logging out) while a global file has edits that are not saved. Closing the window does not quit the app
-/// and keeps the edits in memory, so it needs no question.
+/// While agents run in this app, macOS must not end it suddenly (no automatic or sudden termination), or their
+/// programs would be killed without the chance to stop properly.
 @MainActor
-enum UnsavedEdits {
-    /// The name of the file with unsaved edits, if any. Set when the window appears.
-    static var fileName: (() -> String?)?
-    /// The owner already agreed to lose the edits for the restart in progress, so quitting does not ask again.
-    static var discardAgreed = false
-
-    /// True when the app may go away now: nothing is unsaved, or the owner chose to discard.
-    static func mayQuit(verb: String, gerund: String) -> Bool {
-        if discardAgreed { return true }
-        guard let name = fileName?() else { return true }
-        let alert = NSAlert()
-        alert.messageText = "\(verb) with unsaved changes?"
-        alert.informativeText = "\(name) has edits that are not saved. \(gerund) now loses them."
-        alert.addButton(withTitle: "Keep Editing")
-        alert.addButton(withTitle: "\(verb) and Discard")
-        return alert.runModal() == .alertSecondButtonReturn
-    }
-}
-
-/// Starts a second instance of this app bundle and quits the running one. The new instance restores
-/// the open tabs; agents keep running in Core. Does nothing when not running from a .app bundle.
-@MainActor
-enum AppRelauncher {
-    static func relaunch() {
-        let url = Bundle.main.bundleURL
-        guard url.pathExtension == "app" else { return }
-        // Asked before the new instance starts, so keeping the edits does not leave two copies running.
-        guard UnsavedEdits.mayQuit(verb: "Restart", gerund: "Restarting") else { return }
-        UnsavedEdits.discardAgreed = true
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, _ in
-            // Quit only once the new instance exists, so a failed start leaves the app running.
-            guard app != nil else { DispatchQueue.main.async { UnsavedEdits.discardAgreed = false }; return }
-            DispatchQueue.main.async { NSApp.terminate(nil) }
+enum LiveRuns {
+    private static var held = false
+    static func set(_ live: Bool) {
+        guard live != held else { return }
+        held = live
+        if live {
+            ProcessInfo.processInfo.disableSuddenTermination()
+            ProcessInfo.processInfo.disableAutomaticTermination("Agents are running")
+        } else {
+            ProcessInfo.processInfo.enableSuddenTermination()
+            ProcessInfo.processInfo.enableAutomaticTermination("Agents are running")
         }
     }
-}
-
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate()
-    }
-    /// Closes the terminals before the app goes away, so that their programs can end properly.
-    var onTerminate: (@MainActor () async -> Void)?
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        MainActor.assumeIsolated {
-            guard UnsavedEdits.mayQuit(verb: "Quit", gerund: "Quitting") else { return .terminateCancel }
-            guard let onTerminate else { return .terminateNow }
-            Task { @MainActor in
-                await onTerminate()
-                sender.reply(toApplicationShouldTerminate: true)
-            }
-            return .terminateLater
-        }
-    }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
 @main
 struct SwitchyardApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = AppModel()
+    @State private var model: AppModel
     @Environment(\.openWindow) private var openWindow
+
+    init() {
+        let model = AppModel()
+        _model = State(initialValue: model)
+        // Not when the window appears: the app can be asked to quit without one.
+        delegate.connect(to: model)
+        if BackgroundRun.isOn { Task { await Snapshotter.run(model: model) } }
+    }
 
     var body: some Scene {
         Window("Switchyard", id: "main") {
@@ -155,11 +124,10 @@ struct SwitchyardApp: App {
                 .onAppear {
                     ClientDefaults.theme.apply()
                     model.notifier.activate()
-                    delegate.onTerminate = { await model.terminals.endAll() }
-                    UnsavedEdits.fileName = { model.store.toolFiles.isDirty ? model.store.toolFiles.current?.file.title : nil }
                 }
                 .task { await Snapshotter.run(model: model) }
         }
+        .defaultLaunchBehavior(BackgroundRun.isOn ? .suppressed : .automatic)
         .defaultSize(width: 1360, height: 860)
         .commands {
             CommandGroup(after: .appInfo) {
@@ -176,7 +144,7 @@ struct SwitchyardApp: App {
             }
         }
 
-        MenuBarExtra {
+        MenuBarExtra(isInserted: .constant(!BackgroundRun.isOn)) {
             MenuBarView().environment(model).environment(model.store)
         } label: {
             MenuBarLabel().environment(model.store).environment(model)

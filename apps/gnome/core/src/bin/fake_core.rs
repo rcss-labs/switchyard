@@ -1,7 +1,10 @@
 //! Serves sample data on a socket so the app can be run and screenshotted without a real Core.
-//! usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty]
+//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--empty]
 
-use app_core::testing::{sample_data, FakeCore, FakeData, Insight};
+use app_core::testing::{
+    add_folder_approval, add_special_folder_approval, sample_data, sample_suggestion, FakeCore,
+    FakeData, FakeSuggest, Insight,
+};
 use std::path::PathBuf;
 use switchyard_proto::{AgentKind, AvailableUpdate, ProgramSource, UpdatePhase};
 
@@ -19,7 +22,7 @@ fn offered() -> AvailableUpdate {
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--folder-approval [long] [dirty]]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();
@@ -30,6 +33,25 @@ fn main() {
     } else {
         sample_data()
     };
+    if flags.iter().any(|f| f == "--direct") {
+        // One agent waits for its terminal, two are open in another
+        // window, one was interrupted.
+        for s in data.sessions.iter_mut() {
+            match s.id.as_str() {
+                "ag-scratch" => s.terminal = switchyard_proto::TerminalStatus::Wanted,
+                "ag-docdb" | "ag-certs" => s.terminal = switchyard_proto::TerminalStatus::Live,
+                "ag-flaky" => {
+                    s.state = switchyard_proto::SessionState::WaitingOnMe;
+                    s.waiting_reason = Some(switchyard_proto::WaitingReason::Interrupted);
+                }
+                _ => {}
+            }
+        }
+    }
+    if flags.iter().any(|f| f == "--old-core") {
+        // A Core without the direct terminal: the app can only tell the owner to update it.
+        data.direct_terminal = false;
+    }
     if flags.iter().any(|f| f == "--no-connectors") {
         data.connectors = None;
     }
@@ -80,6 +102,29 @@ fn main() {
         for s in data.sessions.iter_mut().filter(|s| s.id == "ag-failed") {
             s.failure_reason =
                 Some("claude was not found. Install it, or choose it in Settings.".into());
+        }
+    }
+    if let Some(pos) = flags.iter().position(|f| f == "--suggest") {
+        let kind = flags.get(pos + 1).map(String::as_str).unwrap_or("found");
+        if let Some(answer) = sample_suggestion(kind) {
+            data.suggest = FakeSuggest::Answer(answer);
+        }
+        if kind == "looking" {
+            // Long enough for a screenshot of the field while it is still looking.
+            data.suggest_delay = std::time::Duration::from_secs(600);
+        }
+    }
+    if flags.iter().any(|f| f == "--folder-approval") {
+        match ["home", "agents", "whole"]
+            .into_iter()
+            .find(|kind| flags.iter().any(|f| f == kind))
+        {
+            Some(kind) => add_special_folder_approval(&mut data, kind),
+            None => add_folder_approval(
+                &mut data,
+                flags.iter().any(|f| f == "long"),
+                flags.iter().any(|f| f == "dirty"),
+            ),
         }
     }
     if flags.iter().any(|f| f == "--no-updates") {

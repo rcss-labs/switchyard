@@ -4,9 +4,14 @@ import Foundation
 /// connection; writes are serialised. Used by the client and by the fake Core server.
 public final class SocketConnection: @unchecked Sendable {
     private let fd: Int32
-    private let writeLock = NSLock()
-    private let stateLock = NSLock()
-    private var closed = false
+    /// The system gives the number of a released descriptor to the next file or socket at once, so nobody may
+    /// use it after that. `writing` is held for a whole write, which can block; `state` only for a moment.
+    private final class Use: @unchecked Sendable {
+        let writing = NSLock()
+        let state = NSLock()
+        var released = false
+    }
+    private let use = Use()
     /// Complete lines (without the trailing LF). Finishes at end of stream.
     public let lines: AsyncStream<Data>
     private let continuation: AsyncStream<Data>.Continuation
@@ -18,6 +23,7 @@ public final class SocketConnection: @unchecked Sendable {
         (lines, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .unbounded)
         let fd = fd
         let continuation = continuation
+        let use = use
         let thread = Thread {
             var buffer = Data()
             var chunk = [UInt8](repeating: 0, count: 64 * 1024)
@@ -36,6 +42,8 @@ public final class SocketConnection: @unchecked Sendable {
                 if lineStart > 0 { buffer.removeSubrange(buffer.startIndex..<(buffer.startIndex + lineStart)) }
             }
             continuation.finish()
+            // Only this thread reads, so only here it is known that no read uses the descriptor any more.
+            use.writing.withLock { use.state.withLock { use.released = true; Foundation.close(fd) } }
         }
         thread.name = "switchyard.socket.reader"
         thread.start()
@@ -71,7 +79,8 @@ public final class SocketConnection: @unchecked Sendable {
     public func send(_ data: Data) throws {
         var framed = data
         framed.append(0x0A)
-        writeLock.lock(); defer { writeLock.unlock() }
+        use.writing.lock(); defer { use.writing.unlock() }
+        guard !use.state.withLock({ use.released }) else { throw CoreError.connectFailed("the connection is closed") }
         try framed.withUnsafeBytes { raw in
             var offset = 0
             while offset < raw.count {
@@ -82,15 +91,8 @@ public final class SocketConnection: @unchecked Sendable {
         }
     }
 
-    /// Unblocks the reader and releases the descriptor. Safe to call more than once.
+    /// Ends the connection; the reader sees the end and releases the descriptor. Safe to call more than once.
     public func close() {
-        stateLock.lock()
-        if closed { stateLock.unlock(); return }
-        closed = true
-        stateLock.unlock()
-        shutdown(fd, SHUT_RDWR)
-        // The reader thread sees EOF and finishes the stream; closing the fd here is safe
-        // because no other thread uses it after shutdown.
-        Foundation.close(fd)
+        use.state.withLock { if !use.released { shutdown(fd, SHUT_RDWR) } }
     }
 }

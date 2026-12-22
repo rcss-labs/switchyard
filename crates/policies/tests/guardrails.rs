@@ -1929,7 +1929,7 @@ fn codex_config_confines_the_agent() {
     assert!(toml.contains("[[hooks.PreToolUse]]"));
     assert!(toml.contains("matcher = \".*\""));
     assert!(
-        toml.contains("command = \"/usr/local/bin/yard hook check --agent codex --session s1\"")
+        toml.contains("command = \"/usr/local/bin/yard hook check --agent codex --session s1 --wait-seconds 3540\"")
     );
     assert!(launch.args.windows(2).any(|w| w == ["-p", "switchyard-s1"]));
     // Codex exits with "cannot be used multiple times" when the launcher adds its own.

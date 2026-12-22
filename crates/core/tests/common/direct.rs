@@ -101,16 +101,11 @@ pub fn config(root: &Path) -> CoreConfig {
         .display()
         .to_string();
     CoreConfig {
-        direct_terminal: true,
         adopt_window: Duration::from_secs(1),
         offer_fresh: Duration::from_secs(30),
         home: root.join("home"),
         data_dir: root.join("data"),
         socket_path: root.join("run/core.sock"),
-        tmux_server: "unused".into(),
-        // Nothing may ask for tmux.
-        tmux_binary: None,
-        tmux_socket: root.join("tmux/server.sock"),
         yard_binary: PathBuf::from("/usr/bin/true"),
         ssh_binary: PathBuf::from("/usr/bin/ssh"),
         claude_executable: Some(cli.clone()),
@@ -123,8 +118,6 @@ pub fn config(root: &Path) -> CoreConfig {
         user: "tester".into(),
         agent_socket_dir: root.join("agents"),
         secret_timeout: Duration::from_millis(800),
-        prompt_wait: Duration::from_millis(1500),
-        close_idle_limit: Duration::from_secs(6),
         once_retry_ttl: Duration::from_secs(60),
         monitor_interval: Duration::from_millis(150),
         usage_interval: Duration::from_secs(3600),
@@ -378,7 +371,10 @@ fn claim_params(id: &str, extra: &Value) -> Value {
 impl Yard {
     pub async fn claim(cfg: &CoreConfig, id: &str, extra: Value) -> Result<Yard, (i64, String)> {
         let mut client = Client::connect(&cfg.socket_path).await;
-        let r = client.call(1, "runs.claim", claim_params(id, &extra)).await;
+        // Core may push `stop` before the answer.
+        let mut held = VecDeque::new();
+        let params = claim_params(id, &extra);
+        let r = call_keeping(&mut client, &mut held, "runs.claim", params).await;
         if r.get("error").is_some() {
             return Err(error(&r));
         }
@@ -391,7 +387,7 @@ impl Yard {
         let pid = Arc::new(Mutex::new(0));
         let (tell, told) = mpsc::unbounded_channel();
         let task = tokio::spawn(serve(
-            client,
+            (client, held),
             first,
             again,
             launches.clone(),
@@ -438,6 +434,10 @@ impl Yard {
         rx.await.unwrap()
     }
 
+    pub fn is_live(&self) -> bool {
+        !self.task.is_finished()
+    }
+
     pub async fn ended(&self) -> String {
         until("the run is over", || self.task.is_finished()).await;
         self.causes
@@ -474,7 +474,8 @@ async fn next_line(client: &mut Client, held: &mut VecDeque<Value>) -> Option<Va
 }
 
 async fn serve(
-    mut client: Client,
+    // With what Core pushed before the answer to the claim.
+    (mut client, mut held): (Client, VecDeque<Value>),
     mut launch: Launch,
     claim: Value,
     launches: Arc<Mutex<Vec<Launch>>>,
@@ -484,7 +485,6 @@ async fn serve(
 ) {
     let session = launch.env["SWITCHYARD_SESSION_ID"].clone();
     let mut deaf = false;
-    let mut held = VecDeque::new();
     loop {
         let ready = Path::new(&launch.cwd).join(".switchyard/ready");
         let _ = std::fs::remove_file(&ready);
@@ -616,6 +616,13 @@ impl App {
             .send(("runs.stop_all".into(), json!({"reason": "app_quit"})));
     }
 
+    /// Like the Mac app before it installs an update.
+    pub fn stop_for_update(&self) {
+        let _ = self
+            .tell
+            .send(("runs.stop_all".into(), json!({"reason": "update"})));
+    }
+
     pub fn wanted(&self) -> Vec<String> {
         self.wanted.lock().unwrap().clone()
     }
@@ -637,7 +644,9 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         self.task.abort();
-        self.yards.lock().unwrap().clear();
+        if let Ok(mut yards) = self.yards.lock() {
+            yards.clear();
+        }
     }
 }
 
@@ -738,8 +747,7 @@ impl RemoteHost {
             config.expected_uid,
             config.upstream_timeout,
         );
-        let tmux = switchyard_workspace::tmux::Tmux::new("unused").with_binary("/usr/bin/false");
-        let backend = LocalBackend::new(tmux, self.home.clone())
+        let backend = LocalBackend::new(self.home.clone())
             .with_programs(programs)
             .with_agent_socket(config.agent_socket.clone())
             .with_agent_sockets(sockets.clone())
@@ -796,5 +804,84 @@ impl Rig {
             "never {status}: {}",
             self.ok("hosts.list", Value::Null).await
         );
+    }
+}
+
+// ---- what becomes of an agent whose run was cut off ----
+
+/// What an agent can be doing when something ends its run.
+pub const DOING: [&str; 5] = ["idle", "working", "question", "plan", "unused"];
+
+impl Rig {
+    /// Brings a started agent (`created_for`) to one of `DOING`.
+    pub async fn make_it(&mut self, id: &str, doing: &str) {
+        self.event(id, "SessionStart", json!({})).await;
+        if doing == "unused" {
+            return;
+        }
+        self.event(id, "UserPromptSubmit", json!({"prompt": "x"}))
+            .await;
+        match doing {
+            "idle" => {
+                self.event(id, "Stop", json!({})).await;
+            }
+            "plan" => {
+                self.event(id, "Stop", json!({"last_assistant_message": "# Plan"}))
+                    .await;
+            }
+            "question" => {
+                self.ok(
+                    "hook.check",
+                    json!({"session_id": id, "tool_name": "AskUserQuestion",
+                           "tool_input": {"questions": [{"question": "Which one?"}]}}),
+                )
+                .await;
+            }
+            _ => {}
+        }
+        let s = self.session(id).await;
+        let expected = match doing {
+            "idle" | "question" => ("waiting_on_me", json!("question")),
+            "plan" => ("waiting_on_me", json!("plan_ready")),
+            _ => ("running", Value::Null),
+        };
+        assert_eq!(
+            (s["state"].as_str().unwrap(), &s["waiting_reason"]),
+            (expected.0, &expected.1),
+            "{doing}: {s}"
+        );
+    }
+
+    /// The table in docs/direct-terminal.md, section 6: right after the end, or when it is back.
+    pub async fn check_cut_off(&mut self, id: &str, doing: &str, cause: &str, back: bool) {
+        let s = self.session(id).await;
+        let note = format!("{cause}, {doing}, back: {back}: {s}");
+        let (state, reason) = match doing {
+            "working" | "question" => ("waiting_on_me", json!("interrupted")),
+            "plan" => ("waiting_on_me", json!("plan_ready")),
+            _ => ("waiting_on_me", json!("question")),
+        };
+        assert_eq!(s["state"], state, "{note}");
+        assert_eq!(s["waiting_reason"], reason, "{note}");
+        assert!(
+            s["failure_reason"].is_null() && s["ended_at"].is_null(),
+            "{note}"
+        );
+        if back {
+            assert!(s.get("interruption").is_none(), "{note}");
+        } else {
+            assert_eq!(s["interruption"]["cause"], cause, "{note}");
+            let cut = matches!(doing, "working" | "question");
+            assert_eq!(s["interruption"]["was_working"], cut, "{note}");
+        }
+    }
+}
+
+/// How `sessions.create` is asked for an agent that will do that.
+pub fn created_for(doing: &str) -> Value {
+    match doing {
+        "unused" => json!({"name": doing}),
+        "plan" => json!({"name": doing, "first_prompt": "x", "plan_first": true}),
+        _ => json!({"name": doing, "first_prompt": "x"}),
     }
 }

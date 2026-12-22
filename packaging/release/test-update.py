@@ -1,13 +1,12 @@
 """Drives a running Core through an update and reports what happened (see test-update.sh).
 
-Usage: test-update.py SOCKET TMUX TMUX_SOCKET OLD NEW [HELPER_COMMAND...]
+Usage: test-update.py SOCKET OLD NEW [HELPER_COMMAND...]
 
 Without HELPER_COMMAND the update is started with updates.install, as "Update now" does. With it
 (macOS, where nobody can answer the password dialog) that command is run instead.
 """
 
 import json
-import os
 import socket
 import subprocess
 import sys
@@ -53,18 +52,11 @@ def call(conn, method, params=None):
 
 
 def main():
-    path, tmux, tmux_socket, old, new = sys.argv[1:6]
-    helper = sys.argv[6:]
+    path, old, new = sys.argv[1:4]
+    helper = sys.argv[4:]
     conn = connect(path)
     version = call(conn, "system.ping")["version"]
     assert version == old, f"Core is {version}, expected {old}"
-
-    # A terminal in Core's own tmux server, as an agent has. It must outlive the update.
-    os.makedirs(os.path.dirname(tmux_socket), mode=0o700, exist_ok=True)
-    tmux = [tmux, "-S", tmux_socket]
-    subprocess.run(tmux + ["new-session", "-d", "-s", "update-test", "sleep 9999"], check=True)
-    pane = tmux + ["list-panes", "-t", "update-test", "-F", "#{pane_pid}"]
-    before = subprocess.check_output(pane, text=True)
 
     status = call(conn, "updates.check")
     assert status["blocker"] is None, status["blocker"]
@@ -95,10 +87,7 @@ def main():
     print("Core is now", version)
     status = call(conn, "updates.check")
     assert status["available"] is None and status["error"] is None, status
-    after = subprocess.check_output(pane, text=True)
-    assert before == after, "the terminal session did not survive"
-    os.kill(int(after), 0)
-    print("the terminal session survived; nothing more is offered")
+    print("nothing more is offered")
 
 
 main()

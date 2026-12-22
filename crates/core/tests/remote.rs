@@ -181,6 +181,7 @@ async fn core_refuses_other_methods_even_if_the_runner_did_not() {
         "tool_files.list",
         "tool_files.read",
         "tool_files.save",
+        "workspace.suggest",
     ] {
         let err = handler.handle(method, json!({})).await.unwrap_err();
         assert_eq!(err.code, error_code::POLICY_DENIED, "{method}");

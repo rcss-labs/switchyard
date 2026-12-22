@@ -407,6 +407,15 @@ impl SettingsView {
         plan.add(&blank);
         main.append(&plan);
 
+        let suggestion = group("Repository", "");
+        let suggest_workspace = switch_row(
+            "Suggest the repository for a new agent",
+            app_core::suggest::SUGGEST_SETTING_NOTE,
+            s.suggest_workspace,
+        );
+        suggestion.add(&suggest_workspace);
+        main.append(&suggestion);
+
         let folders = group("Folders", "");
         let scratch = entry_row("Scratch agents live in", &s.scratch_root);
         add_folder_button(&scratch, &self.root);
@@ -425,6 +434,7 @@ impl SettingsView {
             s.poll_interval_seconds = poll.value() as u64;
             s.plan_first_sourced = sourced.is_active();
             s.plan_first_blank = blank.is_active();
+            s.suggest_workspace = suggest_workspace.is_active();
             s.scratch_root = scratch.text().to_string();
             s.graduate_root = graduate.text().to_string();
             s.check_for_updates = check_for_updates.is_active();

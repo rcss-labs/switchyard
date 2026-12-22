@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use switchyard_policies::{git_places, own_git_dirs, GitPlaces, SandboxPlatform};
 use switchyard_proto::WorkspaceKind;
 use switchyard_workspace::safegit::{same_file, Checkout, RemoteUrl};
-use switchyard_workspace::WorkspaceError;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct GitRecord {
@@ -246,7 +245,7 @@ impl Engine {
             };
             let mut in_use = false;
             for other in sessions.iter().filter(|s| works_in(s, &checkout.path)) {
-                in_use = in_use || !super::is_over(other.0.state) || self.may_run(&other.0).await;
+                in_use = in_use || !super::is_over(other.0.state) || self.may_run(&other.0);
             }
             if in_use {
                 continue;
@@ -258,32 +257,10 @@ impl Engine {
     }
 
     /// False only when the session's agent process is known to be gone.
-    async fn may_run(&self, session: &Session) -> bool {
-        if self.direct() {
-            // An agent of an earlier Core that used tmux has no record, and tmux is not asked.
-            return self
-                .run_may_remain(&session.id)
-                .unwrap_or(!session.tmux_target.is_empty());
-        }
-        let Ok(ws) = self.workspace(&session.host) else {
-            return true;
-        };
-        match ws.tmux_status(&session.tmux_target).await {
-            Ok(Some(pane)) => !pane.dead,
-            Err(_) => true,
-            // This is also the answer when tmux could not be asked, so its own words decide.
-            Ok(None) => {
-                let binary = self.cfg.tmux_binary.as_deref();
-                let Some(Ok(tmux)) = binary.map(|b| self.local_tmux(b)) else {
-                    return true;
-                };
-                let name = session.tmux_target.clone();
-                let asked = tokio::task::spawn_blocking(move || tmux.capture_pane(&name, 0)).await;
-                !matches!(asked, Ok(Err(WorkspaceError::Command { message, .. }))
-                    if message.starts_with("can't find session")
-                        || message.starts_with("no server running"))
-            }
-        }
+    fn may_run(&self, session: &Session) -> bool {
+        // An agent that an earlier version ran in tmux has no record.
+        self.run_may_remain(&session.id)
+            .unwrap_or_else(|| self.old_agent_remains(session).is_some())
     }
 }
 

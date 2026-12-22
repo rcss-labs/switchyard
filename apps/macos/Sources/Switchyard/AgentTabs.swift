@@ -248,6 +248,7 @@ struct PendingApprovalCard: View {
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
             if let warning = approval.warning { ApprovalWarning(text: warning) }
+            ApprovalFolderNote(choices: choices)
             if !approval.also.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Allow also covers \(approval.also.count == 1 ? "this other part" : "these other parts") of the same command")
@@ -262,9 +263,15 @@ struct PendingApprovalCard: View {
             }
             TextField("Optional note sent back to the agent when denying", text: $note).textFieldStyle(.roundedBorder)
             HStack {
-                Button("Allow once") { decide(.once) }.buttonStyle(SignalButtonStyle())
-                Button("Allow for this agent") { decide(.session) }
-                Button("Always…") { decide(.always) }.help("Adds an allow rule to the policy profile. Needs Touch ID.")
+                if let title = choices.folderTitle, let choice = choices.folderChoice {
+                    Button(title) { decide(choice) }.buttonStyle(SignalButtonStyle()).lineLimit(1)
+                        .accessibilityLabel(choices.folderAccessibilityLabel ?? title)
+                    if choices.allowsOnce { Button(choices.onceTitle) { decide(choices.onceChoice) } }
+                } else {
+                    Button(choices.onceTitle) { decide(choices.onceChoice) }.buttonStyle(SignalButtonStyle())
+                    if let title = choices.sessionTitle { Button(title) { decide(choices.sessionChoice) } }
+                }
+                if choices.allowsAlways { Button("Always…") { decide(.always) }.help("Adds an allow rule to the policy profile. Needs Touch ID.") }
                 Spacer()
                 Button("Deny", role: .destructive) { decide(.deny) }
             }
@@ -274,8 +281,13 @@ struct PendingApprovalCard: View {
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Brand.signalOrange.opacity(0.5)))
     }
 
+    private var choices: ApprovalChoices { ApprovalChoices(approval) }
+
     private func decide(_ d: ApprovalDecision) {
         Task { await store.decide(approvalId: approval.id, decision: d, note: d == .deny && !note.isEmpty ? note : nil) }
+    }
+    private func decide(_ choice: ApprovalChoices.Choice) {
+        Task { await store.decide(approvalId: approval.id, choice: choice) }
     }
 }
 
@@ -391,13 +403,13 @@ struct InfoTab: View {
             row("Workspace", session.workspaceKind.rawValue.capitalized)
             row("Path", session.path, mono: true)
             if let r = session.repoPath { row("Repo", r, mono: true) }
+            if !session.extraFolders.isEmpty { row(session.extraFolders.count == 1 ? "Also allowed" : "Also allowed (\(session.extraFolders.count))", session.extraFolders.joined(separator: "\n"), mono: true) }
             if let b = session.branch { row("Branch", b + (session.baseBranch.map { " (base \($0))" } ?? ""), mono: true) }
             if let g = session.graduatedTo { row("Graduated to", g, mono: true) }
             row("Policy", session.policy)
             row("Source", store.sourceItem(session.sourceItemId).map { "\($0.source.label) \($0.externalId)" } ?? "Manual")
             row("Started", session.createdAt.formatted(date: .abbreviated, time: .shortened))
             if let e = session.endedAt { row("Ended", e.formatted(date: .abbreviated, time: .shortened)) }
-            row("Terminal session", session.tmuxTarget, mono: true)
         }
     }
 

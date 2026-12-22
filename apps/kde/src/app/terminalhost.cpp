@@ -58,7 +58,7 @@ QString TerminalHost::ensureTerminal(const QString &agentId, const QStringList &
     addWidget(page);
     // Konsole expects argv[0] again as the first argument.
     terminal->startProgram(argv.first(), argv);
-    m_terminals.insert(agentId, {page, loaded.plugin, terminal->terminalProcessId(), false});
+    m_terminals.insert(agentId, {page, loaded.plugin, terminal->terminalProcessId(), false, argv});
     if (m_current.isEmpty()) showTerminal(agentId);
     return {};
 }
@@ -88,6 +88,9 @@ int TerminalHost::processId(const QString &agentId) const
 {
     const auto it = m_terminals.constFind(agentId);
     if (it == m_terminals.constEnd()) return 0;
+    // Once known the pid is kept: asking a Konsole part whose program just ended (its session is already gone, the part is
+    // not yet deleted) crashes inside Konsole. Found by tests/tst_e2e_direct.cpp.
+    if (it->pid > 0) return it->pid;
     auto *terminal = it->part ? qobject_cast<TerminalInterface *>(it->part.data()) : nullptr;
     if (!terminal) return it->pid; // part already gone: last known pid
     const int pid = terminal->terminalProcessId();
@@ -113,4 +116,13 @@ void TerminalHost::pollProcesses()
             Q_EMIT terminalExited(it.key());
         }
     }
+}
+
+bool TerminalHost::sendInput(const QString &agentId, const QString &text)
+{
+    const auto it = m_terminals.constFind(agentId);
+    auto *terminal = it != m_terminals.constEnd() && it->part ? qobject_cast<TerminalInterface *>(it->part.data()) : nullptr;
+    if (!terminal) return false;
+    terminal->sendInput(text);
+    return true;
 }

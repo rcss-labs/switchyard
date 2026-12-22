@@ -23,6 +23,12 @@ pub struct Context {
     /// Real locations of links inside `~/.claude` and `~/.codex`, resolved by the caller
     /// (`protected_link_targets`). They are guarded like the lexical locations.
     pub protected_links: Vec<PathBuf>,
+    /// Folders the owner opened for this session (`Session.extra_folders`), already checked by
+    /// the caller. Everything in them is allowed, except in the workspace, which keeps its own
+    /// rules, and in `own_places`. A folder that is a link now is ignored.
+    pub opened_folders: Vec<PathBuf>,
+    /// Switchyard's own data and sockets ([`crate::is_own_place`]).
+    pub own_places: Vec<PathBuf>,
 }
 
 impl Context {
@@ -38,6 +44,8 @@ impl Context {
             extra_writable_roots: Vec::new(),
             origin_url: None,
             protected_links: Vec::new(),
+            opened_folders: Vec::new(),
+            own_places: Vec::new(),
         }
     }
 }
@@ -61,6 +69,9 @@ pub struct Classified {
     /// The one host this item would open, when it is a network request to a plain host name.
     /// Carried as data; approvals open exactly this and never parse it out of `detail`.
     pub host: Option<String>,
+    /// For the ask "write outside workspace": the resolved path that would be written. Carried as
+    /// data so the folder an approval could open is never parsed out of `detail`.
+    pub outside_write: Option<PathBuf>,
 }
 
 pub fn classify(check: &HookCheck, ctx: &Context) -> Vec<Classified> {

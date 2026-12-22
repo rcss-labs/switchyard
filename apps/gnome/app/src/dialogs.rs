@@ -3,12 +3,14 @@
 
 use crate::ctx::on_main;
 use crate::ctx::{Ctx, Tab, UiCommand};
+use crate::suggest_ui::SuggestUi;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::controller::RetryChoice;
 use app_core::forms::*;
 use app_core::markdown::graduate_destination;
 use app_core::state::AppState;
+use app_core::suggest::SuggestionField;
 use app_core::viewmodel::*;
 use serde_json::{json, Value};
 use std::rc::Rc;
@@ -115,6 +117,7 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     );
     add_folder_button(&repo, parent);
     let picker = repo_picker(&state, &repo);
+    let suggest = SuggestUi::new(ctx, parent, SuggestionField::for_typing(), &repo);
     let branch = entry_row("Branch (default: scratch/date-number)", "");
     let folder = entry_row("Folder", "");
     add_folder_button(&folder, parent);
@@ -132,8 +135,10 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     basics.add(&branch);
     basics.add(&folder);
     content.append(&basics);
+    content.append(&suggest.hint);
     content.append(&warning);
     content.append(&scratch_hint);
+    content.append(&suggest.also_group);
 
     let setup = group("Agent", "");
     let agent = combo_row(
@@ -155,6 +160,25 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     let gaps_note = Rc::new(KnownGapsNote::new());
     content.append(&gaps_note.root);
     watch_known_gaps(ctx, &gaps_note, &agent, &host, &hosts);
+    suggest.set_agent_source(&agent);
+    // Typing that pauses is sent for a suggestion; the owner's own choices always win.
+    prompt.buffer().connect_changed({
+        let (suggest, prompt) = (suggest.clone(), prompt.clone());
+        move |_| suggest.text_changed(&text_of(&prompt))
+    });
+    workspace.connect_selected_notify({
+        let suggest = suggest.clone();
+        move |_| suggest.owner_chose_workspace()
+    });
+    host.connect_selected_notify({
+        let (suggest, prompt, hosts) = (suggest.clone(), prompt.clone(), hosts.clone());
+        move |h| {
+            let remote = hosts
+                .get(h.selected() as usize)
+                .is_some_and(|n| n != LOCAL_HOST);
+            suggest.host_changed(remote, Some(text_of(&prompt)));
+        }
+    });
 
     let update_visibility = {
         let (workspace, repo, picker, branch, folder, warning, scratch_hint) = (
@@ -188,8 +212,12 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     let error = dialog.error.clone();
     let form_state = (state.policies.clone(), state.hosts.clone());
     let _ = form_state;
+    dialog.dialog.connect_closed({
+        let suggest = suggest.clone();
+        move |_| suggest.close()
+    });
     primary.connect_clicked({
-        let (policies, hosts) = (policies.clone(), hosts.clone());
+        let (policies, hosts, suggest) = (policies.clone(), hosts.clone(), suggest.clone());
         move |button| {
             let form = NewAgentForm {
                 name: name.text().to_string(),
@@ -213,6 +241,8 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
                     .unwrap_or_else(|| LOCAL_HOST.into()),
                 first_prompt: text_of(&prompt),
                 plan_first: plan_first.is_active(),
+                // What is ticked on screen, not what a suggestion may still be about to say.
+                extra_folders: suggest.chosen_folders(),
             };
             let request = match form.to_request() {
                 Ok(r) => r,
@@ -273,6 +303,7 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     let repo = entry_row("Repository path", &form0.repo_path);
     add_folder_button(&repo, parent);
     let picker = repo_picker(&state, &repo);
+    let suggest = SuggestUi::new(ctx, parent, SuggestionField::for_item(&item.id), &repo);
     let branch = entry_row("Branch (default: named from the item)", "");
     target.add(&name);
     target.add(&repo);
@@ -281,6 +312,8 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     }
     target.add(&branch);
     content.append(&target);
+    content.append(&suggest.hint);
+    content.append(&suggest.also_group);
 
     let setup = group("Agent", "");
     let agent = combo_row(
@@ -302,6 +335,16 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     let gaps_note = Rc::new(KnownGapsNote::new());
     content.append(&gaps_note.root);
     watch_known_gaps(ctx, &gaps_note, &agent, &host, &hosts);
+    suggest.set_agent_source(&agent);
+    host.connect_selected_notify({
+        let (suggest, hosts) = (suggest.clone(), hosts.clone());
+        move |h| {
+            let remote = hosts
+                .get(h.selected() as usize)
+                .is_some_and(|n| n != LOCAL_HOST);
+            suggest.host_changed(remote, None);
+        }
+    });
 
     let preview_group = group(
         "Brief preview",
@@ -329,6 +372,12 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     let (dlg, error) = (dialog.dialog.clone(), dialog.error.clone());
     let ctx = ctx.clone();
     let source_item_id = item.id.clone();
+    dialog.dialog.connect_closed({
+        let suggest = suggest.clone();
+        move |_| suggest.close()
+    });
+    // An inbox item is asked about at once; the field stays usable meanwhile.
+    suggest.begin();
     dialog.primary.connect_clicked(move |button| {
         let form = SendToAgentForm {
             source_item_id: source_item_id.clone(),
@@ -344,6 +393,7 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
                 .get(host.selected() as usize)
                 .cloned()
                 .unwrap_or_else(|| LOCAL_HOST.into()),
+            extra_folders: suggest.chosen_folders(),
         };
         let request = match form.to_request() {
             Ok(r) => r,
@@ -718,11 +768,31 @@ pub fn deny(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, approval_id: &str) {
 
 /// Answers an approval from the app and reports a conflict if the terminal answered first.
 pub fn decide(ctx: &Rc<Ctx>, approval_id: &str, decision: ApprovalDecision, note: Option<String>) {
+    decide_opening(ctx, approval_id, decision, note, false);
+}
+
+/// Like `decide`; `open_folder` also opens the approval's folder for the rest of the session.
+pub fn decide_opening(
+    ctx: &Rc<Ctx>,
+    approval_id: &str,
+    decision: ApprovalDecision,
+    note: Option<String>,
+    open_folder: bool,
+) {
     let controller = ctx.controller.clone();
     let id = approval_id.to_string();
     let ctx2 = ctx.clone();
     crate::ctx::on_main(
-        move |done| controller.decide_approval(&id, decision, AnsweredFrom::App, note, done),
+        move |done| {
+            controller.decide_approval_opening(
+                &id,
+                decision,
+                AnsweredFrom::App,
+                note,
+                open_folder,
+                done,
+            )
+        },
         move |result: app_core::RpcResult<Approval>| match result {
             Ok(_) => {}
             Err(e) if e.is_conflict() => ctx2.toast("That was already answered in the terminal."),

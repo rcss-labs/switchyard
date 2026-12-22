@@ -18,13 +18,13 @@ How it works: the whole Kirigami UI is one `QQuickWidget` (`Kirigami.Application
 `TerminalSlot` (a paint-nothing `QQuickItem`) that reports its window rectangle. `MainWindow` moves `TerminalHost`
 (a sibling widget above the `QQuickWidget`) to exactly that rectangle. `TerminalHost` keeps **one Konsole part per
 agent** and only switches the visible page, so switching agents never kills or restarts a terminal. The part runs
-the argv from `sessions.attach_command` (`yard attach ...`, so the agent itself lives in tmux and survives the app).
+the argv from `sessions.attach_command` (`yard run <id>`, started by the app with its client id): the terminal's program is the agent's parent, Core asks for a terminal with `terminal_wanted`, and Quit stops every run (`runs.stop_all`) before the app goes. A Core without the `direct_terminal` capability gets a message in the terminal tab; there is no other way to run an agent.
 
 Consequences, all handled:
 - A widget draws above QML, so while any dialog is open (`Brand.overlayCount`) or another tab is showing, the
   widget is hidden, not closed.
 - Konsole deletes its part when the program exits; `TerminalHost` holds a `QPointer`, notices, and the UI shows a
-  one-row "terminal ended, Reattach" bar.
+  one-row "terminal ended, Open again" bar.
 - `kde_terminal_interface.h` ships with `libkf6parts-dev`; the part is loaded with `KParts::PartLoader`.
 - If `konsole-kpart` is missing the Terminal tab says so (a real error state), nothing crashes.
 
@@ -63,8 +63,8 @@ only after a click and only for http, https and mailto.
 
 The view is restored after quit and reopen (`ViewState`, a small INI in the config directory): the open agent or
 page, each agent's tab, filters, sidebar width and window geometry. A saved agent that is gone falls back to the
-first agent waiting on you. Closing the window hides to the tray and quitting only detaches the terminals (the
-`yard attach` clients end); agents live in tmux, and `tst_restore` checks that no changing call is sent on quit.
+first agent waiting on you. Closing the window hides to the tray and every agent keeps running (without a tray it counts as Quit). Quitting asks first when agents
+are working, then stops them; Core brings them back by itself when the app opens again.
 
 ## Sandbox notes, project hooks and failures
 
@@ -85,9 +85,8 @@ not, the Plan tab's Approve button stays reachable in every state (the agent is 
 
 An approval's optional `warning` (what approving really opens, for example a host opened to the agent's whole sandbox)
 is shown in full under the approve and deny buttons, in the banner and on the Approvals card. A notification never
-carries Allow or Deny for such a request, only Open. Approving a warned request restarts the agent, which replaces its tmux
-session: the terminal view then attaches to the new session by itself (a terminal that ends for any other reason still
-offers Reattach).
+carries Allow or Deny for such a request, only Open. Approving a warned request restarts the agent in the same terminal (Core sends `restart` to `yard run`).
+A terminal that ends offers Open again.
 
 ## Updates
 
@@ -132,9 +131,9 @@ module directory `Switchyard` collides with the `switchyard` executable.
 Tests: `tst_wire` (serde-shaped JSON), `tst_client` (socket client vs a fake server), `tst_models`,
 `tst_controller` (controller vs a stateful fake Core, `src/testing/fakedaemon.*`), `tst_terminal`,
 `tst_markdown`, `tst_restore`, `tst_qml` (compiles every QML file, tours every screen and tab, and fails on any QML warning).
-`apps/kde/scripts/e2e-core.sh` runs the app (`tests/tst_e2e.cpp`) against the real `switchyard-core` built from this repo
-(Rust in a container), with a temporary HOME, data dir, socket and tmux server and `scripts/fake-agent.sh` as the agent: create
-a scratch agent, approve a command, open the diff, quit, reopen, land on the same agent. It found two bugs the fake
+`apps/kde/scripts/e2e-core.sh` runs the app (`tests/tst_e2e_direct.cpp`) against the real `switchyard-core` built from this repo
+(Rust in a container, `SWITCHYARD_DIRECT_TERMINAL=1`), with a temporary HOME, data dir and socket and `scripts/fake-agent.sh` as the agent,
+in real Konsole parts through the real `yard run`: create agents, type, approve a command, open the diff, quit and reopen, crash the app, kill Core. It found two bugs the fake
 could not: a tab switch saved the previous tab, and the Diff tab never refreshed.
 `build/bin/switchyard-fake-core <socket>` serves demo data so the app can be tried without the Rust daemon:
 `switchyard --socket <socket>`.

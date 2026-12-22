@@ -9,22 +9,25 @@ struct TerminalProgram: Equatable {
     var environment: [String: String]
     var folder: String?
 
-    /// `yard attach`, for an agent that lives in Core.
-    static func attach(to agentId: String, yard: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> TerminalProgram {
+    /// `yard run`: this terminal runs the agent's CLI itself (docs/direct-terminal.md). `clientId` tells Core
+    /// which client holds the run; `takeOver` claims a run that another window holds.
+    static func run(session agentId: String, yard: String, clientId: String, takeOver: Bool = false,
+                    environment: [String: String] = ProcessInfo.processInfo.environment) -> TerminalProgram {
         var environment = environment
         environment["TERM"] = "xterm-256color"
         environment["COLORTERM"] = "truecolor"
-        // An app started from the Dock has no language, and tmux then shows no character beyond ASCII.
+        // An app started from the Dock has no language, and the agent's CLI then shows no character beyond ASCII.
         if ["LC_ALL", "LC_CTYPE", "LANG"].allSatisfy({ environment[$0, default: ""].isEmpty }) { environment["LANG"] = "en_US.UTF-8" }
         environment["SWITCHYARD_SOCKET"] = CoreClient.defaultSocketPath()
-        return TerminalProgram(arguments: [yard, "attach", agentId], environment: environment)
+        environment["SWITCHYARD_CLIENT_ID"] = clientId
+        return TerminalProgram(arguments: [yard, "run"] + (takeOver ? ["--take-over"] : []) + [agentId], environment: environment)
     }
 
     /// One line for /bin/sh, which Ghostty starts. The shell becomes the program, so it has its process id.
     /// Only names of variables are in it, never values: other users can see the arguments of a process.
     var shellCommand: String {
         // Ghostty's own additions, and the app's variables it passes on.
-        let added = ["TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERMINFO", "GHOSTTY_RESOURCES_DIR", "GHOSTTY_BIN_DIR",
+        let added = ["COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERMINFO", "GHOSTTY_RESOURCES_DIR", "GHOSTTY_BIN_DIR",
                      "GHOSTTY_SHELL_FEATURES", "GHOSTTY_SURFACE_ID", "XDG_DATA_DIRS", "MANPATH", "OLDPWD"]
         let names = Set(added).union(ProcessInfo.processInfo.environment.keys)
             .subtracting(environment.keys).filter { $0.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil }.sorted()

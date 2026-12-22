@@ -112,15 +112,11 @@ async fn rig(helper: &str, tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
     let files = Files::default();
     let key = base64::engine::general_purpose::STANDARD.encode(signer().public_key().as_ref());
     let mut cfg = CoreConfig {
-        direct_terminal: false,
         adopt_window: Duration::from_secs(5),
         offer_fresh: Duration::from_secs(30),
         home: root.join("home"),
         data_dir: root.join("data"),
         socket_path: root.join("run/core.sock"),
-        tmux_server: "swy-updates-unused".into(),
-        tmux_socket: root.join("tmux/server.sock"),
-        tmux_binary: None,
         yard_binary: "/usr/bin/true".into(),
         ssh_binary: "/usr/bin/ssh".into(),
         claude_executable: None,
@@ -133,8 +129,6 @@ async fn rig(helper: &str, tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
         user: "tester".into(),
         agent_socket_dir: root.join("agents"),
         secret_timeout: Duration::from_secs(1),
-        prompt_wait: Duration::from_secs(1),
-        close_idle_limit: Duration::from_secs(1),
         once_retry_ttl: Duration::from_secs(1),
         monitor_interval: Duration::from_secs(3600),
         usage_interval: Duration::from_secs(3600),
@@ -393,7 +387,6 @@ async fn an_update_asks_before_it_stops_agents_and_gives_them_back_when_it_fails
 kill -0 "$(cat "$d/pid")" 2>/dev/null && touch "$d/agent-was-there"
 echo 'switchyard-update-helper: disk full' >&2; exit 1"#;
     let mut rig = rig(helper, |cfg| {
-        cfg.direct_terminal = true;
         cfg.claude_executable = common::direct::config(&cfg.home).claude_executable;
     })
     .await;
@@ -468,5 +461,36 @@ echo 'switchyard-update-helper: disk full' >&2; exit 1"#;
             app.wanted().iter().filter(|w| *w == id).count() == 2
         })
         .await;
+    }
+
+    // An app may also stop the agents itself and install then. They are given back as well, when
+    // the install fails and when it is refused at once.
+    for (version, times) in [("0.2.0", 3), ("9.9.9", 4)] {
+        for id in &ids {
+            until("it runs again", || {
+                let yards = app.yards.lock().unwrap();
+                yards.iter().any(|(of, y)| of == id && y.is_live())
+            })
+            .await;
+        }
+        app.stop_for_update();
+        for id in &ids {
+            until("it is stopped", || {
+                let yards = app.yards.lock().unwrap();
+                !yards.iter().any(|(of, y)| of == id && y.is_live())
+            })
+            .await;
+        }
+        let r = rig
+            .client
+            .call(3, "updates.install", json!({"version": version}))
+            .await;
+        assert_eq!(r.get("error").is_some(), version == "9.9.9", "{r}");
+        for id in &ids {
+            until("the agent is given back", || {
+                app.wanted().iter().filter(|w| *w == id).count() == times
+            })
+            .await;
+        }
     }
 }

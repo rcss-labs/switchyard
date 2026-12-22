@@ -15,10 +15,9 @@ Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Restart=on-failure
 RestartSec=5
 
-# tmux servers started by Core are children of the daemon. With KillMode=process,
-# stopping or restarting the daemon signals only the main process, so agent
-# sessions keep running and are recovered when Core comes back.
-KillMode=process
+# Agents run in the owner's terminals, not below Core, so nothing here outlives it. (The first
+# restart after an update from 0.1.1 or older also ends the agents those versions ran below Core.)
+TimeoutStopSec=20
 
 # No sandboxing options here. In a user's own service manager ProtectSystem and the
 # like need a user namespace, which Ubuntu's AppArmor refuses, so Core would not start;

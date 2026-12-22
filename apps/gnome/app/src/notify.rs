@@ -38,11 +38,14 @@ pub fn show(app: &impl IsA<gio::Application>, notice: &Notice, counter: u64) {
         notification.set_priority(gio::NotificationPriority::High);
         let allow = (approval.as_str(), "once").to_variant();
         let deny = (approval.as_str(), "deny").to_variant();
-        notification.add_button_with_target_value(
-            "Allow once",
-            "app.decide-approval",
-            Some(&allow),
-        );
+        // An approval that can only be allowed for the whole folder is answered in the app.
+        if notice.allows_once {
+            notification.add_button_with_target_value(
+                "Allow once",
+                "app.decide-approval",
+                Some(&allow),
+            );
+        }
         notification.add_button_with_target_value("Deny", "app.decide-approval", Some(&deny));
     }
     app.send_notification(Some(&id), &notification);

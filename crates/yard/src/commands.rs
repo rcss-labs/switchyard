@@ -5,7 +5,6 @@ use crate::{hook, install, paths, secret_input};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{json, Value};
 use std::io::{IsTerminal, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::time::Duration;
 use switchyard_proto::clock::Moment;
@@ -37,7 +36,7 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Move an agent to this terminal (resumes it here; with an older Core: attach to its tmux session)
+    /// Move an agent to this terminal (resumes it here)
     Attach {
         /// Session id
         session: String,
@@ -438,54 +437,10 @@ fn io_failure(e: std::io::Error) -> Failure {
     Failure::new(format!("write failed: {e}"))
 }
 
-/// Extracts and validates the argv from `sessions.attach_command`.
-pub fn attach_argv(result: &Value) -> Result<Vec<String>, Failure> {
-    let argv: Vec<String> = result
-        .get("argv")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let declared = result
-        .get("argv")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
-    if argv.is_empty()
-        || argv.len() != declared
-        || argv[0].is_empty()
-        || argv.iter().any(|a| a.contains('\0'))
-    {
-        return Err(Failure::new("Core returned an invalid attach command"));
-    }
-    Ok(argv)
-}
-
-/// Core offers launches (and no tmux) when `system.ping` says so.
-fn core_offers_direct_terminals(ctx: &Ctx) -> bool {
-    ctx.call(method::SYSTEM_PING, json!({}))
-        .ok()
-        .and_then(|v| v.get("capabilities").cloned())
-        .and_then(|c| c.as_array().cloned())
-        .is_some_and(|c| {
-            c.iter()
-                .any(|n| n == switchyard_proto::CAPABILITY_DIRECT_TERMINAL)
-        })
-}
-
 fn attach(ctx: &Ctx, session: &str) -> Result<(), Failure> {
-    if core_offers_direct_terminals(ctx) {
-        // The agent moves to this terminal: stop it where it runs, resume it here.
-        let code = crate::run::run(ctx, session, true, false, None)?;
-        std::process::exit(code);
-    }
-    let result = ctx.call(method::SESSIONS_ATTACH_COMMAND, json!({"id": session}))?;
-    let argv = attach_argv(&result)?;
-    // exec replaces this process; it only returns on failure.
-    let err = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
-    Err(Failure::new(format!("could not run {}: {err}", argv[0])))
+    // The agent moves to this terminal: stop it where it runs, resume it here.
+    let code = crate::run::run(ctx, session, true, false, None)?;
+    std::process::exit(code);
 }
 
 fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Failure> {
@@ -514,6 +469,7 @@ fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Fail
         overrides: Default::default(),
         isolate_project: args.isolate_project.then_some(true),
         trust_project_hooks: args.trust_project_hooks.then_some(true),
+        extra_folders: Vec::new(),
     };
     let result = ctx.call(
         method::SESSIONS_CREATE,
@@ -617,6 +573,7 @@ fn decide(
         answered_from: AnsweredFrom::Terminal,
         note,
         admin_token,
+        open_folder: false,
     };
     ctx.call(
         method::APPROVALS_DECIDE,
@@ -902,15 +859,15 @@ fn hook_event(
             })
             .filter(|e| !e.is_empty())
             .ok_or("no event name")?;
+        // Codex ends these two hooks after 3 s. Core has the event once it is sent, and its answer
+        // says nothing here.
+        let limit = match event.as_str() {
+            "SessionEnd" | "Interrupt" => Duration::from_secs(2),
+            _ => Duration::from_secs(5),
+        };
         let params = json!({"session_id": session_id, "event": event, "payload": payload});
-        client::call(
-            &ctx.socket,
-            method::HOOK_EVENT,
-            params,
-            Duration::from_secs(5),
-            1 << 20,
-        )
-        .map_err(|e| e.to_string())
+        client::call(&ctx.socket, method::HOOK_EVENT, params, limit, 1 << 20)
+            .map_err(|e| e.to_string())
     };
     match report() {
         Ok(result) => {

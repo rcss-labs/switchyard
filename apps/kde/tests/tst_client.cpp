@@ -45,6 +45,25 @@ private slots:
         QCOMPARE(server.requests().at(1).first, QString("events.subscribe"));
     }
 
+    void theCapabilitiesOfCoreAreKeptAndAnOlderCoreHasNone()
+    {
+        FakeServer server(sock());
+        server.setHandler("system.ping", [](const QJsonObject &) { return FakeReply::ok(QJsonObject{{"version", "0.2.0"}, {"capabilities", QJsonArray{"direct_terminal", "from_the_future"}}}); });
+        server.setHandler("events.subscribe", [](const QJsonObject &) { return FakeReply::ok(); });
+        QVERIFY(server.listen());
+        CoreClient client;
+        client.setSocketPath(sock());
+        client.start();
+        QVERIFY(waitFor([&] { return client.state() == CoreClient::State::Connected; }));
+        QVERIFY(client.hasCapability("direct_terminal"));
+        QVERIFY(!client.hasCapability("other"));
+        client.stop();
+        answerHandshake(server); // the same Core, now answering like an older one
+        client.start();
+        QVERIFY(waitFor([&] { return client.state() == CoreClient::State::Connected; }));
+        QVERIFY(!client.hasCapability("direct_terminal")); // not remembered from the earlier connection
+    }
+
     void answersAreMatchedToRequestsEvenWhenOutOfOrder()
     {
         FakeServer server(sock());

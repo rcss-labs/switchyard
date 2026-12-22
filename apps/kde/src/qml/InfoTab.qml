@@ -53,12 +53,21 @@ QQC2.ScrollView {
             QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Host:"; text: tab.agent.host || "" }
             QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Workspace:"; text: tab.agent.workspaceKind === "worktree" ? "Repo worktree" : tab.agent.workspaceKind === "folder" ? "Existing folder" : "Scratch folder" }
             QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Path:"; text: tab.agent.path || ""; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.maximumWidth: Kirigami.Units.gridUnit * 36 }
+            ColumnLayout {
+                objectName: "extraFolders"
+                visible: !!tab.agent.extraFolders && tab.agent.extraFolders.length > 0
+                Kirigami.FormData.label: "Other folders:"
+                Kirigami.FormData.labelAlignment: Qt.AlignTop
+                Repeater {
+                    model: tab.agent.extraFolders || []
+                    QQC2.Label { required property string modelData; textFormat: Text.PlainText; text: modelData; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.maximumWidth: Kirigami.Units.gridUnit * 36 }
+                }
+            }
             QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.repoPath; Kirigami.FormData.label: "Repo:"; text: tab.agent.repoPath || ""; font.family: "monospace" }
             QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.branch; Kirigami.FormData.label: "Branch:"; text: (tab.agent.branch || "") + (tab.agent.baseBranch ? " (base " + tab.agent.baseBranch + ")" : ""); font.family: "monospace" }
             QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.graduatedTo; Kirigami.FormData.label: "Graduated to:"; text: tab.agent.graduatedTo || ""; font.family: "monospace" }
             QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Policy:"; text: tab.agent.policy || "" }
             QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Source:"; text: tab.agent.sourceItemId ? tab.agent.sourceTitle : "Manual" }
-            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "tmux target:"; text: tab.agent.tmuxTarget || ""; font.family: "monospace" }
             QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Started:"; text: app.formatTime(tab.agent.createdAt) }
             QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.endedAt && tab.agent.endedAt.toString() !== ""; Kirigami.FormData.label: "Ended:"; text: app.formatTime(tab.agent.endedAt) }
 

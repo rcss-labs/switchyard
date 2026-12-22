@@ -78,6 +78,14 @@ for scheme in ${SCHEMES:-light dark}; do
     shot consent-dialog-unreviewable "$scheme" "consent:ag-unreviewable"
     shot agent-plan-gate "$scheme" "agent:ag-certs:plan"
     shot agent-scratch "$scheme" "agent:ag-scratch:terminal"
+    # An older Core cannot run agents: the page says to update it.
+    shot old-core "$scheme" "agent:ag-scratch:terminal" --old-core
+    # The direct terminal: an agent waiting for its terminal, one open in another window, one cut off, the quit question.
+    shot direct-waiting "$scheme" "agent:ag-scratch:terminal" --direct
+    WAIT=14 shot direct-waiting-long "$scheme" "agent:ag-scratch:terminal" --direct
+    shot direct-elsewhere "$scheme" "agent:ag-docdb:terminal" --direct
+    shot direct-interrupted "$scheme" "agent:ag-flaky:terminal" --direct
+    shot direct-quit "$scheme" quit --direct
     shot extensions "$scheme" "extensions:plugin:github-tools"
     shot extensions-skill "$scheme" "extensions:skill:code-review:review"
     shot extensions-install "$scheme" install
@@ -104,6 +112,20 @@ for scheme in ${SCHEMES:-light dark}; do
     shot inbox-error "$scheme" inbox --fail inbox.list
     shot send-to-agent "$scheme" "send:item-do-4710"
     shot new-agent "$scheme" new-agent
+    # The suggested repository, and approvals that can open a folder.
+    shot suggest-found "$scheme" "send:item-do-4710" --suggest found
+    shot suggest-looking "$scheme" "send:item-do-4710" --suggest looking
+    shot suggest-unsure "$scheme" "send:item-do-4710" --suggest unsure
+    shot suggest-problem "$scheme" "send:item-do-4710" --suggest problem
+    shot agent-folder-approval "$scheme" "agent:ag-flaky:terminal" --folder-approval
+    shot agent-folder-approval-dirty-long "$scheme" "agent:ag-flaky:terminal" --folder-approval long dirty
+    shot agent-folder-approvals-tab "$scheme" "agent:ag-flaky:approvals" --folder-approval dirty
+    shot agent-info-folders "$scheme" "agent:ag-docdb:info" --folder-approval
+    # The home folder (a special folder), a folder other agents have open, and one that only opens whole.
+    for kind in home agents whole; do
+        shot "agent-folder-approval-$kind" "$scheme" "agent:ag-flaky:terminal" --folder-approval "$kind"
+        shot "agent-folder-approval-$kind-tab" "$scheme" "agent:ag-flaky:approvals" --folder-approval "$kind"
+    done
     for page in general sources agents policies credentials hosts finish obsidian; do
         shot "settings-$page" "$scheme" "settings:$page"
     done

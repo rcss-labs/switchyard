@@ -1,6 +1,6 @@
 # Agents without tmux: the direct terminal
 
-Status: design, 2026-12-22. Replaces design.md 4.2 ("Terminal model") and the tmux parts of api.md, remote.md and sandbox.md once built. No product code is part of this document.
+Status: built. This is the design and its reasons; design.md 4.2 is the summary and api.md, "Direct terminal", the contract. Where it compares with tmux, that is what versions up to 0.1.1 did.
 
 ## 0. What the owner decided
 
@@ -47,7 +47,7 @@ Why not the alternatives:
 
 ### 2.1 `yard run`
 
-1. Connects to Core's main socket and calls `runs.claim {session_id, take_over}`. Core answers with a `Launch`: `{run_id, generation, kind: local, argv, env, cwd, stop: StopPlan}` or `{kind: ssh, argv}` for a remote session (section 7).
+1. Connects to Core's main socket and calls `runs.claim {session_id, take_over}`. Core answers with a `Launch`: `{run_id, generation, kind: local, argv, env, cwd, stop: StopPlan}` or `{kind: ssh, argv}` for a remote session (section 7). The claim may take up to 45 s (Core may stop another run or ask a host first); after 3 s the terminal says that it is still waiting. The other calls have 10 s.
 2. Saves the terminal modes, puts the child in its own process group, makes that group the terminal's foreground group, and execs the CLI with **exactly** the environment Core sent plus a fixed list of terminal variables taken from its own environment (`TERM`, `COLORTERM`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `TERMINFO`, `LANG`, `LC_*`, `VTE_VERSION`, `KONSOLE_VERSION`, `COLORFGBG`). Reason: the CLI must see the same terminal a shell in that widget would see, and nothing else from the app's environment (no `AWS_*`, no personal tokens).
 3. Reports `runs.started {run_id, pid, pgid, process_start_time}`. Keeps the connection open; Core can send `restart` and `stop` on it, `yard run` sends `runs.exited {run_id, exit_code|signal, cause}`.
 4. On `restart`: stops the CLI (section 5), restores the terminal modes, leaves the alternate screen, claims the next launch and starts it in the same terminal. The owner sees the CLI end and start again, as if they had typed it.
@@ -111,7 +111,7 @@ What cannot be known, and what replaces it:
 | First prompt | Unchanged: prompt argument. | Already so. |
 | Approval answered in the app, Claude: keys sent after matching the dialog on screen | `PreToolUse` answers `ask` as today, Claude shows its own dialog, and the new `yard hook permission` (the `PermissionRequest` hook) waits on Core's `hook.permission` for the owner's decision. Answered in the app: the hook returns allow or deny (with the note as `message`) and the dialog closes [V]. Answered in the terminal: as today, `PostToolUse` settles it as allowed, `Stop`/`UserPromptSubmit` as denied. | Both places keep working, and no dialog is parsed. The hook returns nothing 30 s before its timeout (timeout set to 3600 s), leaving the dialog to the terminal. |
 | Approval, Codex: deny, then "retry the same call" typed | `yard hook check --agent codex` **waits** for the decision and then answers allow or deny; Codex shows "Running hook" meanwhile. `PermissionRequest` is held the same way for Codex's own escalation prompts [V]. If nobody answers within the limit: deny with "the owner has not answered; ask again later". | Removes the typed retry and the armed-retry bookkeeping. Held `PreToolUse` in Codex is [A]; fall back to deny + restart-with-prompt if it does not hold. |
-| Approval of a network host, both: restart, wait for the input box, type "retry" | Restart with resume and the prompt "The approval was granted. Retry the same call now." | No screen needed to know when to type. |
+| Approval of a network host, both: restart, wait for the input box, type "retry" | Restart with resume and the prompt "The approval was granted. Retry the same call now." (and that other calls that waited have to be made again) | No screen needed to know when to type. |
 | Closing a `once` host after the turn: wait for an empty input box, restart, type the unsent text back | The host is closed at the next restart for any reason and, at the latest, when the owner sends the next prompt: the `UserPromptSubmit` hook blocks that prompt and Core restarts with resume and the same prompt. Until then the hook refuses calls to the host (as today). At the grant's expiry with the agent idle, Core restarts at once only if the session's terminal is not the one on screen. | The box cannot be read, so Core never restarts under the owner's hands. Cost: an idle agent's proxy keeps a spent host open longer; only background processes the agent left could use it. **(call, see open questions)** |
 | Plan approved / changes requested: line typed (Claude), restart + line typed (Codex) | Both: set the gate, restart with resume and the line as prompt. | One path for both CLIs. |
 | Plan text fallback: terminal tail | `last_assistant_message`, else the transcript named in the payload. No tail. | Fact 10. |
@@ -145,7 +145,7 @@ Worst case 8 s per agent, all agents in parallel.
 | Quit while agents work | Dialog first: "3 agents are working. Quitting stops them now. They come back with their conversation when Switchyard opens, and wait for you to press Continue." Buttons: Quit, Cancel. The list names the agents. |
 | Window closed | Nothing stops (the app keeps running). KDE without a tray: treated as Quit. |
 | Update of Core | Agents are untouched (section 2.2). The launchd `AbandonProcessGroup` and systemd `KillMode=process` settings that existed for tmux are removed. |
-| Update of the app, or of both | The same as Quit, with the dialog saying "Updating stops them now…"; after the restart they come back (section 6). `updates.install` refuses with -32005 while runs are live unless `stop_agents: true`. |
+| Update of the app, or of both | The same as Quit, with the dialog saying "Updating stops them now…"; after the restart they come back (section 6). `updates.install` refuses with -32005 while runs are live unless `stop_agents: true`. The old app stops every agent and closes its terminals first, and only then starts the new one and quits. macOS: from the moment the app knows that it is replaced it registers no more, so Core offers the agents to the new one only; and whatever hangs, it is gone 20 s after its quit was agreed. |
 | Logout, shutdown | The system signals everything. `yard run` handles SIGTERM with the same sequence; macOS: the app answers "terminate later" for at most 10 s. Whatever is killed hard is found again at start as "interrupted". |
 | The app crashes | The ptys close, every `yard run` gets SIGHUP and stops its agent, reports `terminal_closed`. Core keeps running and records it. |
 | Core crashes | Agents keep running, hooks deny. Core comes back (launchd/systemd), runs re-adopt. |
@@ -156,7 +156,19 @@ Worst case 8 s per agent, all agents in parallel.
 
 Core records for every ended run: `Interruption {cause: app_quit|terminal_closed|connection|core_lost|update|unknown, was_working, at}`. `was_working` is true when the last turn event was not `Stop`, `Interrupt` or `StopFailure`.
 
-- **When by itself.** When a host client registers, Core offers a resume for every session in `planning`, `running` or `waiting_on_me` that has no run, in this order: the session the client says is on screen, then sessions that were working, then by last activity. Sessions with no activity for 3 days are left asleep and resumed when the owner opens them ("Asleep. Opens when you select it."). **(call)**
+A session becomes `done` only when the agent ended by itself (the CLI exited with code 0 while its terminal was there, for example after `/exit`) or the owner finished it. Every other end leaves it open, and **every open agent comes back by itself**, an idle one too. Only an agent that was cut off in its work asks for Continue.
+
+| The agent was | State after the end | Comes back by itself | Then | Continue |
+|---|---|---|---|---|
+| idle at its prompt | `waiting_on_me` / `question` | yes, same conversation | the same | no |
+| working | `waiting_on_me` / `interrupted` | yes, same conversation, waits | the same until Continue or a message | yes |
+| waiting for an answer (its own question, an approval) | `waiting_on_me` / `interrupted`; the approval is closed as denied | yes, same conversation, waits | the same until Continue or a message | yes |
+| waiting with a plan | `waiting_on_me` / `plan_ready` | yes, same conversation | the same; the plan can be approved | no |
+| never used since its start | as before | yes, as a fresh start: the CLI has written no conversation yet, so none is lost | `waiting_on_me` / `question` | no |
+
+The table is the same for every cause: the app quit (`app_quit`), the terminal or the app went away (`terminal_closed`), an update (`update`), a crash of everything or a reboot (`unknown`), and for a remote agent also a lost connection (`connection`). `interruption.cause` tells them apart until the next run starts. A crash of Core alone interrupts nothing: `yard run` finds the new Core, and state and terminal stay as they were.
+
+- **When by itself.** When a host client registers, Core offers a resume for every session in `planning`, `running` or `waiting_on_me` that has no run, in this order: the session the client says is on screen, then sessions that were working, then by last activity. Sessions with no activity for 3 days are left asleep: Core does not offer them, also not when a client reports one as on screen. Selecting such an agent shows "Not used for 3 days." with **Start**, the same in all three apps: `terminal` is `none`, the state is one of the three above, it is not `interrupted`, and the later of `last_event_at` and `created_at` is more than 3 days ago. Start opens a terminal with the `sessions.attach_command` argv at once; its claim is the owner's request, and Core builds the resume for it. Continue works as for every interrupted agent. **(owner)**
 - **Not all at once.** Two starts at a time, the next when a run reports `SessionStart` or 10 s passed. Reason: every CLI is a process of a few hundred MB, and a remote host limits simultaneous ssh logins. The existing limit of three resumes in five minutes per session stays.
 - **A conversation that cannot be found.** Unchanged rule: never start over silently. Claude: the transcript is looked for first (as today). Codex: the same check is added in the session's private `CODEX_HOME` (today Codex is assumed to have one). A CLI that exits within 10 s of a resume counts as "could not be resumed": `failed` with the reason and the offer to start over with the original prompt.
 - **A turn that was cut off.** The agent is resumed with **no** prompt and waits: `waiting_on_me` + `interrupted`, banner "Stopped in the middle of its work" with **Continue**. Continue is `sessions.continue {id}`: restart with resume and the prompt "You were interrupted. Check what is already done, then continue." Reason for not continuing by itself: a command may have run halfway, and the owner decides (unchanged call from design.md). An idle agent comes back idle with no banner. Approvals that were pending are closed as denied, as today.
@@ -197,8 +209,8 @@ Core records for every ended run: `Interruption {cause: app_quit|terminal_closed
 
 ## 8. Migration
 
-- **Agents still in tmux when the update arrives.** The new Core never talks to tmux. At its first start it marks every session in a live state as interrupted with cause `update`, and the sweep (section 5) ends every process that carries `SWITCHYARD_SESSION_ID` and belongs to no run, with SIGTERM first, which keeps the conversation [V]. The private tmux server exits by itself when its last session ends; if a server process with Switchyard's socket path is still there after 5 s it is ended too. Then the agents are resumed in the app. The update dialog says so before installing. `Session.tmux_target` stays in the type, empty and ignored, for one release.
-- **Packages.** macOS: `build-tmux.sh`, the tmux helper, its licences and the signing entry go; the launchd key that kept tmux alive goes. Linux: `tmux` leaves `Depends`, `KillMode=process` leaves the unit, `test-deb.sh` and `test-update.*` stop using tmux and instead check that a run survives a Core update. Homebrew description changes. sandbox.md loses the tmux socket folders.
+- **Agents still in tmux when the update arrives.** An old agent and its resumed copy must never use one conversation, so the old ones are ended before anything is offered. Core connects to the socket of its data folder's own old server (`<data>/tmux/server.sock`) and asks the system for the process at the other end, so that nothing is taken for ours because of its name. The agents below it get SIGTERM, which keeps the conversation [V], and 5 s; then the rest and the server. The sessions become interrupted with cause `update` and are offered like after a crash. When the server cannot be asked or something does not end, or a process with the session's old socket is still there although it left the server, the session is not offered: it shows the reason, and only Continue starts it. The Runner does the same on a host. No tmux program is needed for this. `Session.tmux_target` stays in the type, empty and ignored, for one release.
+- **Packages.** macOS: `build-tmux.sh`, the tmux helper, its licences and the signing entry go; the launchd key that kept tmux alive goes. Linux: `tmux` leaves `Depends`, `KillMode=process` leaves the unit, `test-deb.sh` and `test-update.*` stop using tmux. Homebrew description changes. sandbox.md keeps the tmux socket folders: they are the owner's own.
 - **Older client, new Core.** `sessions.attach_command` keeps its name and shape and returns `[yard, run, <id>]`, so an old client's terminal just works; it lacks hidden terminals and the quit dialog, and its agents stop when its terminals close. **New client, older Core:** `system.ping` has no `direct_terminal` capability: the client behaves as today.
 - **Older Runner.** `runner.hello` protocol becomes 2. A host on protocol 1 shows "needs update"; Core installs the matching Runner the way `yard host add` does, then the new Runner sweeps the old tmux agents. **(call: by itself or on a click, see open questions)**
 
@@ -263,7 +275,7 @@ By the owner:
 
 Chosen, told to the owner:
 
-3. At start every open agent resumes, two at a time, the one on screen first; agents not used for 3 days wait for a click.
+3. At start every open agent resumes, two at a time, the one on screen first; agents not used for 3 days wait for a click on Start.
 4. Quitting while agents work: Quit or Cancel.
 5. A `once` network host closes at the next restart, at the latest with the next prompt (section 4); the hook refuses calls to it in between.
 6. An old Runner on a host is updated on a click, because it stops the agents there.

@@ -97,6 +97,14 @@ QString capabilityLabel(Capability capability);
 QString humanizedCapability(const QString &wire);
 /// Label for an approval's capability, also for capabilities this client does not know.
 QString approvalCapabilityLabel(const Approval &approval);
+/// What approving would open: {shownPath, name, buttonName, isRepo, dirty, onlyWholeFolder, allowsOnce, lines, text}, empty when
+/// the approval has no folder. `lines` are shown under the buttons, as plain text: the path as shown (never the real one when
+/// it differs), what access means, what a special folder is, "It has uncommitted changes", and who else has it open. `text`
+/// is `lines` joined by newlines. `allowsOnce` is false when only the whole folder can be allowed.
+QVariantMap approvalFolderMap(const Approval &approval);
+/// "Other agents have it open: A, B" (in an approval) or "Other agents work in this folder too: A, B" (`onSession`, on the
+/// agent's page); at most three names, then how many more. Empty without names.
+QString otherAgentsLine(const QStringList &names, bool onSession);
 QString ruleModeLabel(RuleMode mode);
 
 struct AgentTraits {

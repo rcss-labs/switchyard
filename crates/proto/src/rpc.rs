@@ -202,6 +202,7 @@ pub mod method {
     pub const SESSIONS_CONTINUE: &str = "sessions.continue";
     pub const HOOK_PERMISSION: &str = "hook.permission";
     pub const HOSTS_CHECK: &str = "hosts.check";
+    pub const WORKSPACE_SUGGEST: &str = "workspace.suggest";
     /// Notifications Core pushes on a run's own connection (no `id`, no answer).
     pub const RUN_RESTART: &str = "restart";
     pub const RUN_STOP: &str = "stop";
@@ -391,6 +392,10 @@ pub struct CreateSession {
     /// policy. Required when the repository has any.
     #[serde(default)]
     pub trust_project_hooks: Option<bool>,
+    /// Folders to open for this session from the start (local sessions only): writes there count
+    /// as inside the workspace. Places that may never be opened are refused (-32602).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_folders: Vec<String>,
 }
 
 /// `updates.install`: the version the owner saw and agreed to.
@@ -413,6 +418,11 @@ pub struct DecideApproval {
     /// Required for `always`.
     #[serde(default)]
     pub admin_token: Option<String>,
+    /// Only with `session` and an approval that has `folder`: open that folder for the rest of
+    /// the session (the agent restarts with its conversation). Without it a decision means
+    /// exactly what it did before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open_folder: bool,
 }
 
 /// Tool call reported by an agent's PreToolUse hook.
@@ -465,11 +475,42 @@ mod tests {
     }
 
     #[test]
+    fn settings_stored_before_the_suggestion_switch_still_load_with_it_on() {
+        let old = json!({"poll_interval_seconds": 300, "sandbox_agents": false});
+        let settings: Settings = serde_json::from_value(old).unwrap();
+        assert!(settings.suggest_workspace);
+        assert_eq!(settings.poll_interval_seconds, 300);
+    }
+
+    #[test]
     fn create_session_accepts_the_minimal_scratch_request() {
         let parsed: CreateSession =
             serde_json::from_value(json!({"workspace": {"kind": "scratch"}})).unwrap();
         assert_eq!(parsed.workspace, WorkspaceRequest::Scratch);
         assert!(parsed.overrides.is_empty());
+    }
+
+    #[test]
+    fn stored_sessions_and_approvals_from_before_folders_still_load() {
+        let approval: Approval = serde_json::from_value(json!({
+            "id": "a", "session_id": "s", "capability": "files_outside_workspace",
+            "detail": "write outside workspace: /x", "requested_at": "2026-12-01T00:00:00Z"
+        }))
+        .unwrap();
+        assert_eq!(approval.folder, None);
+        let encoded = serde_json::to_value(&approval).unwrap();
+        assert!(encoded.get("folder").is_none(), "omitted when absent");
+        let decide: DecideApproval = serde_json::from_value(
+            json!({"id": "a", "decision": "session", "answered_from": "app"}),
+        )
+        .unwrap();
+        assert!(
+            !decide.open_folder,
+            "without it a decision means what it always did"
+        );
+        let create: CreateSession =
+            serde_json::from_value(json!({"workspace": {"kind": "scratch"}})).unwrap();
+        assert!(create.extra_folders.is_empty());
     }
 
     #[test]

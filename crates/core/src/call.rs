@@ -7,9 +7,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use switchyard_proto::{
-    error_code, Capability, CreateSession, CredentialBinding, DecideApproval, FinishSteps,
-    HookCheck, HookEvent, HookPermission, InstallUpdate, PolicyProfile, RepoConfig, RpcError,
-    RuleMode, Settings,
+    error_code, AgentKind, Capability, CreateSession, CredentialBinding, DecideApproval,
+    FinishSteps, HookCheck, HookEvent, HookPermission, InstallUpdate, PolicyProfile, RepoConfig,
+    RpcError, RuleMode, Settings,
 };
 use switchyard_proto::{AdoptRun, ClaimRun, RegisterTerminal, RunExited, RunStarted, StopAll};
 
@@ -73,6 +73,16 @@ pub struct CredsGitParams {
     pub session_id: String,
     pub operation: String,
     pub input: String,
+}
+/// `workspace.suggest`: an inbox item, or free text, or both.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct WorkspaceSuggestParams {
+    #[serde(default)]
+    pub source_item_id: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub agent: Option<AgentKind>,
 }
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct InboxListParams {
@@ -332,6 +342,7 @@ calls! {
         MarketplacesAdd(MarketplaceAddParams) = "marketplaces.add",
         MarketplacesRemove(MarketplaceRemoveParams) = "marketplaces.remove",
         UpdatesInstall(InstallUpdate) = "updates.install",
+        WorkspaceSuggest(WorkspaceSuggestParams) = "workspace.suggest",
     }
 }
 
@@ -450,6 +461,17 @@ impl Call {
             }
             Call::SessionsRemove(p) if p.ids.iter().any(|id| !id_ok(id)) => {
                 bad("each id must be 1 to 256 characters")
+            }
+            Call::WorkspaceSuggest(p)
+                if p.source_item_id.as_deref().is_some_and(|id| !id_ok(id)) =>
+            {
+                bad("source_item_id must be 1 to 256 characters")
+            }
+            Call::WorkspaceSuggest(p)
+                if p.source_item_id.is_none()
+                    && p.text.as_deref().is_none_or(|t| t.trim().is_empty()) =>
+            {
+                bad("source_item_id or text is required")
             }
             Call::HookCheck(h) if !id_ok(&h.session_id) || h.tool_name.is_empty() => {
                 bad("session_id and tool_name are required")

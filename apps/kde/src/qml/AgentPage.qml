@@ -38,6 +38,21 @@ Item {
             onShowTab: (name) => page.showTab(name)
         }
         Kirigami.Separator { Layout.fillWidth: true }
+        // One quiet line when other agents already work in this agent's folder. Nothing is blocked.
+        QQC2.Label {
+            objectName: "otherAgentsNote"
+            visible: !!page.agent.otherAgentsNote
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            Layout.bottomMargin: Kirigami.Units.smallSpacing
+            text: page.agent.otherAgentsNote || ""
+            textFormat: Text.PlainText
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            opacity: 0.8
+            font: Kirigami.Theme.smallFont
+        }
         AgentBanner {
             Layout.fillWidth: true
             agent: page.agent

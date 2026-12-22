@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Runs the KDE app against the REAL switchyard-core, not the fake one: builds Core and yard (Rust, in a container),
-# starts Core with a temporary HOME, data dir, socket and tmux server and scripts/fake-agent.sh as the agent, then runs
-# tests/tst_e2e.cpp in the app's build container: create a scratch agent, approve a command, open the Diff tab,
-# quit, reopen, and land on the same agent. Nothing touches your real HOME, keychain or agents.
+# starts Core (direct terminal on) with a temporary HOME, data dir and socket and scripts/fake-agent.sh as the agent, then
+# runs tests/tst_e2e_direct.cpp in the app's build container: agents start in real Konsole parts through the real
+# `yard run`, typing, approvals, the diff, quit and reopen, an app crash, a killed Core. Nothing touches your real HOME,
+# keychain or agents.
 #
 # usage: apps/kde/scripts/e2e-core.sh [--skip-core-build]     (needs docker)
 set -euo pipefail
@@ -30,4 +31,4 @@ if [[ $build -eq 1 ]]; then
 fi
 [[ -x "$bin_dir/switchyard-core" && -x "$bin_dir/yard" ]] || { echo "no Core binaries in $bin_dir" >&2; exit 1; }
 
-SY_DOCKER_ARGS="-v $bin_dir:/core-bin:ro" "$root/apps/kde/scripts/in-container.sh" bash scripts/e2e-core-inner.sh
+SY_DOCKER_ARGS="-v $bin_dir:/core-bin:ro" "$root/apps/kde/scripts/in-container.sh" bash scripts/e2e-direct-inner.sh

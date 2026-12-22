@@ -1,5 +1,5 @@
 #!/bin/bash
-# Stops a running Core before its files are replaced. Agents keep running in tmux.
+# Stops a running Core before its files are replaced.
 set -euo pipefail
 
 readonly LABEL=com.rcsslabs.switchyard.core
