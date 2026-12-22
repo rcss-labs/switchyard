@@ -4,7 +4,6 @@ use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::RefreshResult;
-use app_core::markdown::escape;
 use app_core::state::{AppState, Area};
 use app_core::viewmodel::*;
 use serde_json::json;
@@ -192,6 +191,7 @@ impl InboxView {
             &load_error,
             sources_enabled,
             state.loaded_once,
+            state.settings.as_ref().map(|s| &s.jira_base_url),
         ));
         if sig == self.last_signature.get() {
             return;
@@ -261,20 +261,26 @@ impl InboxView {
         now: chrono::DateTime<chrono::Utc>,
     ) -> adw::ActionRow {
         let row = adw::ActionRow::new();
-        row.set_title(&escape(&item.title));
+        // Everything here comes from outside: shown as plain text, never as markup.
+        row.set_use_markup(false);
+        row.set_title(&item.title);
         row.set_title_lines(2);
         let mut subtitle = format!(
             "{} {} - {} - {}",
             source_kind_label(item.source),
-            escape(&item.external_id),
-            escape(&item.status),
+            item.external_id,
+            item.status,
             relative_time(item.updated_at, now)
         );
+        if let Some(text) = item_text(item) {
+            subtitle.push('\n');
+            subtitle.push_str(&text);
+        }
         if !item.changes.is_empty() {
-            subtitle.push_str(&format!("\nChanged: {}", escape(&item.changes.join("; "))));
+            subtitle.push_str(&format!("\nChanged: {}", item.changes.join("; ")));
         }
         row.set_subtitle(&subtitle);
-        row.set_subtitle_lines(3);
+        row.set_subtitle_lines(5);
         if !item.seen {
             row.add_css_class("heading");
             let dot = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -288,13 +294,14 @@ impl InboxView {
             row.add_suffix(&dim_label("dismissed"));
         }
 
-        let open = icon_button(
-            "adw-external-link-symbolic",
-            "Open the ticket or message in the browser",
-        );
-        let url = item.url.clone();
-        open.connect_clicked(move |_| open_uri(&url));
-        row.add_suffix(&open);
+        let settings = self.ctx.controller.snapshot().settings;
+        if let Some(link) = item_link(item, settings.as_ref()) {
+            let open = gtk::Button::with_label(&link.label);
+            open.set_valign(gtk::Align::Center);
+            open.set_tooltip_text(Some(&link.url));
+            open.connect_clicked(move |_| open_uri(&link.url));
+            row.add_suffix(&open);
+        }
 
         if !item.seen {
             let seen = icon_button("object-select-symbolic", "Mark as seen");
