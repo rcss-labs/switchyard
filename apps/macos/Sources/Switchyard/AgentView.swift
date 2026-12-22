@@ -5,7 +5,6 @@ import SwitchyardKit
 /// context), then the terminal or the selected tab fills everything else.
 struct AgentView: View {
     @Environment(AppStore.self) private var store
-    @Environment(AppModel.self) private var model
     let session: Session
     private var showsConsent: Bool { session.needsProjectConsent && session.state == .failed && store.tab != .info }
 
@@ -18,9 +17,7 @@ struct AgentView: View {
             Group {
                 if showsConsent { ProjectConsentPane(session: session) } else {
                 switch store.tab {
-                case .terminal:
-                    if store.directTerminal { DirectTerminalPane(session: session) }
-                    else { TerminalPane(terminal: model.terminals.terminal(for: session.id), session: session) }
+                case .terminal: DirectTerminalPane(session: session)
                 case .brief: BriefTab(session: session)
                 case .plan: PlanTab(session: session)
                 case .diff: DiffTab(session: session)
@@ -33,11 +30,6 @@ struct AgentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle(session.name)
-        .task(id: session.id) { if !store.directTerminal { _ = model.terminals.terminal(for: session.id) } }
-        // Preparing agents have no tmux session yet, and a failed one may have been resumed: attach again.
-        .onChange(of: session.state) { _, new in
-            if !store.directTerminal, new == .running || new == .planning || new == .waitingOnMe { model.terminals.terminal(for: session.id).relaunchIfDetached() }
-        }
     }
 }
 

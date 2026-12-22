@@ -37,15 +37,11 @@ public final class FakeCoreState: @unchecked Sendable {
     public func enableDirectTerminals() {
         let now = Date()
         let extra = [
-            Session(id: "d1", name: "Asks in the terminal", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/d1",
-                    tmuxTarget: "", state: .waitingOnMe, waitingReason: .terminal, createdAt: now.addingTimeInterval(-3600), terminal: .live, lastEventAt: now),
-            Session(id: "d2", name: "Open in another window", agent: .codex, workspaceKind: .scratch, path: "~/switchyard/scratch/d2",
-                    tmuxTarget: "", state: .running, createdAt: now.addingTimeInterval(-3600), terminal: .elsewhere, lastEventAt: now),
-            Session(id: "d3", name: "Stopped in the middle", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/d3",
-                    tmuxTarget: "", state: .waitingOnMe, waitingReason: .interrupted, createdAt: now.addingTimeInterval(-7200),
+            Session(id: "d1", name: "Asks in the terminal", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/d1", state: .waitingOnMe, waitingReason: .terminal, createdAt: now.addingTimeInterval(-3600), terminal: .live, lastEventAt: now),
+            Session(id: "d2", name: "Open in another window", agent: .codex, workspaceKind: .scratch, path: "~/switchyard/scratch/d2", state: .running, createdAt: now.addingTimeInterval(-3600), terminal: .elsewhere, lastEventAt: now),
+            Session(id: "d3", name: "Stopped in the middle", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/d3", state: .waitingOnMe, waitingReason: .interrupted, createdAt: now.addingTimeInterval(-7200),
                     interruption: Interruption(cause: .appQuit, wasWorking: true, at: now.addingTimeInterval(-600)), lastEventAt: now.addingTimeInterval(-600)),
-            Session(id: "d4", name: "Left alone for days", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/d4",
-                    tmuxTarget: "", state: .running, createdAt: now.addingTimeInterval(-9 * 86_400), terminal: .wanted, lastEventAt: now.addingTimeInterval(-5 * 86_400)),
+            Session(id: "d4", name: "Left alone for days", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/d4", state: .running, createdAt: now.addingTimeInterval(-9 * 86_400), terminal: .wanted, lastEventAt: now.addingTimeInterval(-5 * 86_400)),
         ]
         lock.withLock { directTerminalEnabled = true; sessions.append(contentsOf: extra) }
         extra.forEach { emit?(.sessionChanged($0)) }
@@ -278,7 +274,6 @@ public final class FakeCoreState: @unchecked Sendable {
         case "sessions.list": return try enc(lock.withLock { sessions })
         case "sessions.get": return try enc(try find(try str("id")))
         case "sessions.create": return try create(try dec("workspace", WorkspaceRequest.self), params: params)
-        case "sessions.attach_command": return ["argv": ["yard", "attach", .string(try str("id"))]]
         case "sessions.approve_plan":
             return try enc(try mutate(try str("id")) { $0.state = .running; $0.waitingReason = nil; if $0.planFirst { $0.planApproved = true } })
         case "sessions.request_plan_changes":
@@ -612,8 +607,7 @@ public final class FakeCoreState: @unchecked Sendable {
         let agent = params["agent"]?.stringValue.flatMap(AgentKind.init(rawValue:)) ?? .claude
         let session = Session(id: id, name: name, sourceItemId: params["source_item_id"]?.stringValue, agent: agent,
                               host: params["host"]?.stringValue ?? localHostName, workspaceKind: kind, path: path,
-                              repoPath: repo, branch: branch, baseBranch: repo == nil ? nil : "main",
-                              tmuxTarget: "sy-\(id)", policy: params["policy"]?.stringValue ?? "balanced", state: .preparing)
+                              repoPath: repo, branch: branch, baseBranch: repo == nil ? nil : "main", policy: params["policy"]?.stringValue ?? "balanced", state: .preparing)
         lock.withLock { sessions.append(session) }
         emit?(.sessionChanged(session))
         var planFirst = false

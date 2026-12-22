@@ -29,7 +29,7 @@ import SwitchyardKit
         }
     }
 
-    private func terminal(_ id: String, _ yard: String) -> AgentTerminal { AgentTerminal(agentId: id, program: { .attach(to: id, yard: yard) }) }
+    private func terminal(_ id: String, _ yard: String) -> AgentTerminal { AgentTerminal(agentId: id, program: { .run(session: id, yard: yard, clientId: "c") }) }
 
     private func sleepingYard() throws -> String {
         let path = NSTemporaryDirectory() + "sy-sleeping-yard-\(getpid())"

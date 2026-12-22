@@ -46,22 +46,4 @@ import FakeCoreKit
         #expect(await store.answerFromNotification(sessionId: plain.sessionId, decision: .once))
         #expect(store.approvals.first { $0.id == plain.id }?.decision == .once)
     }
-
-    @Test func approvingAWarnedApprovalAnnouncesTheAgentRestart() async throws {
-        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
-        var restarted: [String] = []
-        store.onAgentRestart = { restarted.append($0) }
-        let warned = try #require(store.approvals.first { $0.isPending && $0.warning != nil })
-        await store.decide(approvalId: warned.id, decision: .once)
-        #expect(restarted == [warned.sessionId])
-    }
-
-    @Test func denyingOrApprovingAnOrdinaryApprovalDoesNotAnnounceARestart() async throws {
-        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
-        var restarted: [String] = []
-        store.onAgentRestart = { restarted.append($0) }
-        let plain = try #require(store.approvals.first { $0.isPending && $0.warning == nil })
-        await store.decide(approvalId: plain.id, decision: .once)
-        #expect(restarted.isEmpty)
-    }
 }

@@ -13,34 +13,27 @@ final class AgentTerminal {
     private(set) var exited = false
     private(set) var failure: String?
     var processId: pid_t? { view.processId }
-    var isDirect: Bool { direct }
 
     /// What to run, asked at every start; nil when it cannot be found.
     private let program: @MainActor () -> TerminalProgram?
 
-    /// `yard run` in this terminal: no tmux-era attach again after it ends. Core offers a new launch when the agent should run again.
-    private let direct: Bool
-    /// The program ended (direct terminals only).
+    /// The program ended. Core offers a new launch when the agent should run again.
     var onEnded: (@MainActor () -> Void)?
 
-    init(agentId: String, program: (@MainActor () -> TerminalProgram?)? = nil, direct: Bool = false) {
+    init(agentId: String, program: @escaping @MainActor () -> TerminalProgram?) {
         self.agentId = agentId
-        self.direct = direct
-        self.program = program ?? { YardLocator.locate().map { .attach(to: agentId, yard: $0) } }
+        self.program = program
         view = GhosttyTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         view.onExit = { [weak self] status in self?.ended(status) }
         launch()
     }
 
-    private var launchedAt = Date.distantPast
-    private var quickExits = 0
-
     /// Set for good when the terminal is closed. A start that was due then does not happen.
     private var closed = false
 
+    /// Starts the program again, for a terminal whose program ended.
     func launch() {
         guard !closed else { return }
-        launchedAt = Date()
         exited = false; exitCode = nil; failure = nil
         guard let program = program() else {
             failure = "The yard command was not found in the app bundle or on PATH."
@@ -51,19 +44,6 @@ final class AgentTerminal {
 
     /// Types text into the program.
     func send(_ text: String) { view.type(text) }
-
-    private var restartDeadline = Date.distantPast
-
-    /// The agent is about to be replaced by a restarted one in a new tmux session (approving a
-    /// network approval does this). For the next while, whenever the attach ends it attaches again.
-    func expectRestart() {
-        restartDeadline = Date().addingTimeInterval(30)
-        if exited { relaunchInASecond() }
-    }
-
-    /// Attaches again if the attach command had ended, for example because it ran before Core had
-    /// started the agent's tmux session. A live terminal is left alone.
-    func relaunchIfDetached() { if exited { launch() } }
 
     /// Closes the terminal. Returns when the program and everything it started here has ended.
     func end(limit: Duration = .seconds(5)) async {
@@ -77,32 +57,13 @@ final class AgentTerminal {
     private func ended(_ status: Int32) {
         exitCode = status
         exited = true
-        if direct { onEnded?(); return }
-        // Core creates an agent before its tmux session exists, so an attach that fails at once
-        // is tried again a few times instead of leaving the owner on "Terminal detached".
-        if Date() < restartDeadline {
-            relaunchInASecond()
-        } else if status != 0, Date().timeIntervalSince(launchedAt) < 5, quickExits < 6 {
-            quickExits += 1
-            relaunchInASecond()
-        } else if Date().timeIntervalSince(launchedAt) >= 5 {
-            quickExits = 0
-        }
-    }
-
-    private func relaunchInASecond() {
-        Task { try? await Task.sleep(for: .seconds(1)); self.relaunchIfDetached() }
+        onEnded?()
     }
 }
 
 @MainActor @Observable
 final class TerminalRegistry {
     private var terminals: [String: AgentTerminal] = [:]
-    @ObservationIgnored private let program: (@MainActor (String) -> TerminalProgram?)?
-
-    /// `program` says what the terminal of an agent runs; `yard attach` without it.
-    init(program: (@MainActor (String) -> TerminalProgram?)? = nil) { self.program = program }
-
     func existing(_ id: String) -> AgentTerminal? { terminals[id] }
 
     // MARK: Direct terminals (docs/direct-terminal.md): started only for a launch Core offers
@@ -116,7 +77,7 @@ final class TerminalRegistry {
     /// Called when the number of live direct terminals changes (the app must not be killed suddenly while any runs).
     @ObservationIgnored var onLiveChange: (@MainActor (Int) -> Void)?
     @ObservationIgnored private(set) var liveCount = 0 { didSet { if liveCount != oldValue { onLiveChange?(liveCount) } } }
-    private func recount() { liveCount = terminals.values.filter { $0.isDirect && !$0.exited }.count }
+    private func recount() { liveCount = terminals.values.filter { !$0.exited }.count }
 
     /// Creates the terminal of an agent, shown or not, and runs `yard run` in it. A running one is left alone
     /// unless `takeOver`, which closes it first and claims the run again.
@@ -132,7 +93,7 @@ final class TerminalRegistry {
 
     private func create(_ id: String, takeOver: Bool) {
         let clientId = self.clientId, locate = locateYard
-        let t = AgentTerminal(agentId: id, program: { locate().map { .run(session: id, yard: $0, clientId: clientId, takeOver: takeOver) } }, direct: true)
+        let t = AgentTerminal(agentId: id, program: { locate().map { .run(session: id, yard: $0, clientId: clientId, takeOver: takeOver) } })
         t.onEnded = { [weak self, weak t] in
             self?.recount()
             guard let self, self.terminals[id] === t else { return }
@@ -140,14 +101,6 @@ final class TerminalRegistry {
         }
         terminals[id] = t
         recount()
-    }
-
-    func terminal(for id: String) -> AgentTerminal {
-        if let t = terminals[id] { return t }
-        let t: AgentTerminal
-        if let program { t = AgentTerminal(agentId: id, program: { program(id) }) } else { t = AgentTerminal(agentId: id) }
-        terminals[id] = t
-        return t
     }
 
     /// Closes every terminal, all at the same time.
@@ -215,25 +168,14 @@ struct TerminalHost: NSViewRepresentable {
     }
 }
 
-/// The terminal plus an overlay for the cases where there is nothing to attach to.
+/// The terminal plus an overlay for the case where it could not be started.
 struct TerminalPane: View {
     let terminal: AgentTerminal
     let session: Session
-    /// `yard run` in the app: an ended run just shows its last output, and there is no tmux to reattach.
-    var direct = false
-
     var body: some View {
         ZStack {
             TerminalHost(terminal: terminal, focus: true)
-            if direct {
-                if let failure = terminal.failure { notice(icon: "exclamationmark.triangle", title: "Cannot open the agent terminal", detail: failure, action: nil) }
-            } else if let failure = terminal.failure {
-                notice(icon: "exclamationmark.triangle", title: "Cannot open the agent terminal", detail: failure, action: nil)
-            } else if terminal.exited {
-                notice(icon: "bolt.slash", title: "Terminal detached",
-                       detail: "The attach command exited (status \(terminal.exitCode.map(String.init) ?? "unknown")). The agent keeps running in its own session; reattach to continue.",
-                       action: ("Reattach", { terminal.launch() }))
-            }
+            if let failure = terminal.failure { notice(icon: "exclamationmark.triangle", title: "Cannot open the agent terminal", detail: failure, action: nil) }
         }
     }
 

@@ -136,10 +136,6 @@ extension CoreClient {
     public func createSession(_ request: CreateSession) async throws -> Session {
         try await call("sessions.create", params: try JSONValue(encoding: request))
     }
-    public func attachCommand(_ id: String) async throws -> [String] {
-        struct R: Codable { var argv: [String] }
-        return (try await call("sessions.attach_command", params: idParams(id)) as R).argv
-    }
     public func approvePlan(_ id: String) async throws -> Session { try await call("sessions.approve_plan", params: idParams(id)) }
     public func requestPlanChanges(_ id: String, note: String) async throws -> Session {
         try await call("sessions.request_plan_changes", params: idParams(id, ["note": .string(note)]))

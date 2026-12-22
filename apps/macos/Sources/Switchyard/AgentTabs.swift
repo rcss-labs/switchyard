@@ -397,7 +397,6 @@ struct InfoTab: View {
             row("Source", store.sourceItem(session.sourceItemId).map { "\($0.source.label) \($0.externalId)" } ?? "Manual")
             row("Started", session.createdAt.formatted(date: .abbreviated, time: .shortened))
             if let e = session.endedAt { row("Ended", e.formatted(date: .abbreviated, time: .shortened)) }
-            row("Terminal session", session.tmuxTarget, mono: true)
         }
     }
 

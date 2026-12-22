@@ -72,7 +72,7 @@ enum DirectScenario {
             // Quit.
             Task { await answer(store: store, dir: dir, picture: "direct-4-quit-question", button: 1) }
             note("quitting", dir: dir)
-            NSApp.terminate(nil)
+            DispatchQueue.main.async { NSApp.terminate(nil) }
 
         case "direct-b", "direct-b2":
             note("\(name): states after reopening", dir: dir)
@@ -89,7 +89,7 @@ enum DirectScenario {
             }
             Snapshotter.capture(name: "\(name)-continued", into: dir)
             Task { await answer(store: store, dir: dir, picture: "\(name)-quit-question", button: 1) }
-            NSApp.terminate(nil)
+            DispatchQueue.main.async { NSApp.terminate(nil) }
 
         case "direct-c":
             if let first = ids.first { store.open(agent: first) }
@@ -109,7 +109,7 @@ enum DirectScenario {
             }
             Snapshotter.capture(name: "direct-d-reconnected", into: dir)
             Task { await answer(store: store, dir: dir, picture: "direct-d-quit-question", button: 1) }
-            NSApp.terminate(nil)
+            DispatchQueue.main.async { NSApp.terminate(nil) }
         default: note("FAIL: unknown scenario \(name)", dir: dir); NSApp.terminate(nil)
         }
     }

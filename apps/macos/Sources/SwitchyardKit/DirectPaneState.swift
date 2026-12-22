@@ -16,8 +16,11 @@ public enum DirectPaneState: Equatable, Sendable {
     case starting
     /// Nothing runs and nothing is expected (finished agents).
     case idle
+    /// Core is older than this app: it still runs agents some other way, which this app no longer does.
+    case coreTooOld
 
-    public static func of(_ session: Session, terminalLive: Bool, terminalExited: Bool, queued: Bool, asleep: Bool) -> DirectPaneState {
+    public static func of(_ session: Session, terminalLive: Bool, terminalExited: Bool, queued: Bool, asleep: Bool, coreOffers: Bool = true) -> DirectPaneState {
+        if !coreOffers { return .coreTooOld }
         if terminalLive { return .terminal }
         if session.waitingReason == .interrupted { return .interrupted }
         if asleep { return .asleep }
@@ -39,5 +42,6 @@ public enum DirectWording {
     public static let continueLabel = "Continue"
     public static let asleep = "Not used for 3 days."
     public static let start = "Start"
+    public static let coreTooOld = "This Switchyard Core is too old to run agents in this app. Update Switchyard, then open the app again."
     public static func answerInTerminal(_ agent: String) -> String { "\(agent) is asking something. Answer it in the terminal." }
 }

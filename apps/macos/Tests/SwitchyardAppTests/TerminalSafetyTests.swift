@@ -185,8 +185,9 @@ import SwitchyardKit
             await one.end(limit: .milliseconds(300))
             // Quit, with several open.
             let path = dir + "/yard"
-            let registry = TerminalRegistry { _ in TerminalProgram(arguments: [path], environment: ["PATH": "/usr/bin:/bin"]) }
-            for number in 0..<4 { _ = registry.terminal(for: "s\(number)") }
+            let registry = TerminalRegistry()
+            registry.locateYard = { path }
+            for number in 0..<4 { registry.start("s\(number)") }
             try await Task.sleep(for: .milliseconds(400))
             await registry.endAll()
             // Restarted, after a program that left much to read behind.

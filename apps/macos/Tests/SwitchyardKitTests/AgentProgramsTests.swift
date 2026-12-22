@@ -32,7 +32,7 @@ struct AgentProgramModelTests {
     }
 
     @Test func aFailureThatNamesAMissingProgramIsRecognised() {
-        func failed(_ reason: String?) -> Session { Session(id: "x", name: "x", agent: .claude, workspaceKind: .scratch, path: "/p", tmuxTarget: "t", state: .failed, createdAt: Date(), failureReason: reason) }
+        func failed(_ reason: String?) -> Session { Session(id: "x", name: "x", agent: .claude, workspaceKind: .scratch, path: "/p", state: .failed, createdAt: Date(), failureReason: reason) }
         #expect(failed("claude was not found. Install it or set its path in Settings.").failedForMissingProgram)
         #expect(failed("codex was not found on this computer").failedForMissingProgram)
         #expect(failed("The path set for codex in Settings is not an executable file.").failedForMissingProgram)

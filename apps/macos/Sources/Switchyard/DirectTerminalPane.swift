@@ -12,10 +12,11 @@ struct DirectTerminalPane: View {
         let terminal = model.terminals.existing(session.id)
         let state = DirectPaneState.of(session, terminalLive: terminal.map { !$0.exited && $0.failure == nil } ?? false,
                                        terminalExited: terminal?.exited ?? false,
-                                       queued: store.queuedTerminals.contains(session.id), asleep: store.asleepTerminals.contains(session.id))
+                                       queued: store.queuedTerminals.contains(session.id), asleep: store.asleepTerminals.contains(session.id),
+                                       coreOffers: store.directTerminal || !store.hasLoaded)
         switch state {
         case .terminal:
-            if let terminal { TerminalPane(terminal: terminal, session: session, direct: true) } else { Color.clear }
+            if let terminal { TerminalPane(terminal: terminal, session: session) } else { Color.clear }
         case .elsewhere:
             card(icon: "macwindow.on.rectangle", text: DirectWording.elsewhere, button: DirectWording.bringHere) { model.terminals.start(session.id, takeOver: true) }
         case .interrupted:
@@ -26,6 +27,8 @@ struct DirectTerminalPane: View {
             card(icon: "hourglass", text: DirectWording.waiting, button: nil) {}
         case .starting:
             StartingCard()
+        case .coreTooOld:
+            card(icon: "exclamationmark.triangle", text: DirectWording.coreTooOld, button: nil) {}
         case .idle:
             card(icon: "terminal", text: "This agent has no terminal.", button: nil) {}
         }

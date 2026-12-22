@@ -56,7 +56,7 @@ public struct Interruption: Codable, Sendable, Equatable, Hashable {
 }
 
 public enum Capabilities {
-    /// `system.ping` names it when Core offers launches and serves `runs.*` instead of tmux.
+    /// `system.ping` names it when Core offers launches and serves `runs.*`.
     public static let directTerminal = "direct_terminal"
 }
 public enum RuleMode: String, Codable, Sendable, CaseIterable, Hashable { case allow, ask, block }
@@ -311,7 +311,6 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var branch: String?
     public var baseBranch: String?
     public var graduatedTo: String?
-    public var tmuxTarget: String
     public var policy: String
     public var overrides: CapabilityMap<RuleMode> = .init()
     public var state: SessionState
@@ -354,7 +353,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     public init(id: String, name: String, sourceItemId: String? = nil, agent: AgentKind = .claude,
                 host: String = localHostName, workspaceKind: WorkspaceKind = .worktree, path: String = "",
                 repoPath: String? = nil, branch: String? = nil, baseBranch: String? = nil,
-                graduatedTo: String? = nil, tmuxTarget: String = "", policy: String = "balanced",
+                graduatedTo: String? = nil, policy: String = "balanced",
                 overrides: CapabilityMap<RuleMode> = .init(), state: SessionState = .running,
                 waitingReason: WaitingReason? = nil, prUrl: String? = nil, createdAt: Date = Date(),
                 endedAt: Date? = nil, usage: TokenUsage = .init(), failureReason: String? = nil, knownGaps: [String] = [],
@@ -367,7 +366,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         self.usesLfs = usesLfs; self.needsProjectConsent = needsProjectConsent
         self.id = id; self.name = name; self.sourceItemId = sourceItemId; self.agent = agent; self.host = host
         self.workspaceKind = workspaceKind; self.path = path; self.repoPath = repoPath; self.branch = branch
-        self.baseBranch = baseBranch; self.graduatedTo = graduatedTo; self.tmuxTarget = tmuxTarget
+        self.baseBranch = baseBranch; self.graduatedTo = graduatedTo
         self.policy = policy; self.overrides = overrides; self.state = state; self.waitingReason = waitingReason
         self.prUrl = prUrl; self.createdAt = createdAt; self.endedAt = endedAt; self.usage = usage
     }
@@ -375,7 +374,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, name, sourceItemId = "source_item_id", agent, host, workspaceKind = "workspace_kind", path
         case repoPath = "repo_path", branch, baseBranch = "base_branch", graduatedTo = "graduated_to"
-        case tmuxTarget = "tmux_target", policy, overrides, state, waitingReason = "waiting_reason"
+        case policy, overrides, state, waitingReason = "waiting_reason"
         case prUrl = "pr_url", createdAt = "created_at", endedAt = "ended_at", usage
         case failureReason = "failure_reason", knownGaps = "known_gaps", outsidePolicy = "outside_policy"
         case usesLfs = "uses_lfs", needsProjectConsent = "needs_project_consent"
@@ -390,7 +389,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         try c.encode(workspaceKind, forKey: .workspaceKind); try c.encode(path, forKey: .path)
         try c.encodeIfPresent(repoPath, forKey: .repoPath); try c.encodeIfPresent(branch, forKey: .branch)
         try c.encodeIfPresent(baseBranch, forKey: .baseBranch); try c.encodeIfPresent(graduatedTo, forKey: .graduatedTo)
-        try c.encode(tmuxTarget, forKey: .tmuxTarget); try c.encode(policy, forKey: .policy)
+        try c.encode(policy, forKey: .policy)
         try c.encode(overrides, forKey: .overrides); try c.encode(state, forKey: .state)
         try c.encodeIfPresent(waitingReason, forKey: .waitingReason); try c.encodeIfPresent(prUrl, forKey: .prUrl)
         try c.encode(createdAt, forKey: .createdAt); try c.encodeIfPresent(endedAt, forKey: .endedAt)
@@ -418,7 +417,6 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         branch = try c.decodeIfPresent(String.self, forKey: .branch)
         baseBranch = try c.decodeIfPresent(String.self, forKey: .baseBranch)
         graduatedTo = try c.decodeIfPresent(String.self, forKey: .graduatedTo)
-        tmuxTarget = try c.decode(String.self, forKey: .tmuxTarget)
         policy = try c.decode(String.self, forKey: .policy)
         overrides = try c.decodeIfPresent(CapabilityMap<RuleMode>.self, forKey: .overrides) ?? .init()
         state = try c.decode(SessionState.self, forKey: .state)

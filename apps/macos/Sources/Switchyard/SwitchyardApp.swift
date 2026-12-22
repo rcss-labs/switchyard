@@ -41,7 +41,6 @@ final class AppModel {
         terminals.onEnded = { [store] id in store.terminalEnded(id) }
         terminals.onLiveChange = { count in LiveRuns.set(count > 0) }
         store.relaunchHandler = { AppRelauncher.relaunch() }
-        store.onAgentRestart = { [terminals] id in terminals.existing(id)?.expectRestart() }
         store.start()
     }
 }

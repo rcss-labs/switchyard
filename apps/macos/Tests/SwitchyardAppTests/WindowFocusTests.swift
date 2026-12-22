@@ -16,8 +16,12 @@ import SwitchyardKit
         chmod(yard, 0o755)
         defer { try? FileManager.default.removeItem(atPath: yard) }
         // Injected, not set in this process's environment: Ghostty keeps a pointer to that.
+        server.state.enableDirectTerminals()
         let store = AppStore(client: CoreClient(socketPath: server.socketPath), authenticator: NoAuth(), notifier: NoNotifier())
-        let model = AppModel(store: store, terminals: TerminalRegistry { .attach(to: $0, yard: yard) })
+        let registry = TerminalRegistry()
+        registry.locateYard = { yard }
+        registry.clientId = "c"
+        let model = AppModel(store: store, terminals: registry)
         store.start(); defer { store.stop() }
         for _ in 0..<100 where !model.store.hasLoaded { try await Task.sleep(for: .milliseconds(50)) }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -37,7 +41,8 @@ import SwitchyardKit
             for round in 0..<6 {
                 let id = ids[round % 2]
                 model.store.open(agent: id, tab: .terminal)
-                let view = model.terminals.terminal(for: id).view
+                model.terminals.start(id)
+                let view = try #require(model.terminals.existing(id)).view
                 for _ in 0..<100 where window.firstResponder !== view { try await Task.sleep(for: .milliseconds(50)) }
                 // The sidebar must not take it back afterwards.
                 try await Task.sleep(for: .milliseconds(400))

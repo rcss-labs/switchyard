@@ -116,6 +116,10 @@ struct DirectPaneStateTests {
         #expect(pane(session(.done)) == .idle)
     }
     @Test func anEndedTerminalKeepsShowingItsLastOutput() { #expect(pane(session(.done), exited: true) == .terminal) }
+    @Test func aCoreWithoutDirectTerminalsGetsAClearMessageInsteadOfASecondWay() {
+        #expect(DirectPaneState.of(session(.running, terminal: .live), terminalLive: false, terminalExited: false, queued: false, asleep: false, coreOffers: false) == .coreTooOld)
+        #expect(DirectWording.coreTooOld.contains("too old"))
+    }
     @Test func theWordsAreTheSharedOnes() {
         #expect(DirectWording.answerInTerminal("Claude Code") == "Claude Code is asking something. Answer it in the terminal.")
         #expect(DirectWording.waiting == "Waiting to start. Other agents are starting first.")

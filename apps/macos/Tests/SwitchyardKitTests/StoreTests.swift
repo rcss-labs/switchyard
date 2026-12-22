@@ -136,7 +136,7 @@ func makeStore(server: FakeCoreServer, auth: CountingAuthenticator = CountingAut
 
         server.stop()
         #expect(await waitUntil { if case .disconnected = store.connection { return true }; return false })
-        server.state.upsert(Session(id: "s99", name: "New while away", tmuxTarget: "t", state: .running))
+        server.state.upsert(Session(id: "s99", name: "New while away", state: .running))
         try server.start(); defer { server.stop() }
         #expect(await waitUntil { store.connection == .connected && store.sessions.contains { $0.id == "s99" } })
     }

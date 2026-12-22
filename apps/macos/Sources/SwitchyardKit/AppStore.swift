@@ -186,7 +186,7 @@ public final class AppStore {
     // MARK: Direct terminals (docs/direct-terminal.md)
 
     /// Core offers launches and this app hosts the terminals (`yard run`); false for an older Core,
-    /// which keeps agents in tmux.
+    /// which this app no longer works with.
     public internal(set) var directTerminal = false
     /// Names this app to Core in `terminals.register`, and in the environment of its terminals.
     public let terminalClientId: String
@@ -712,17 +712,10 @@ public final class AppStore {
     @ObservationIgnored private var activity: [String: (at: Date?, message: String?)] = [:]
     public func lastActivity(of id: String) -> Date? { activity[id]?.at ?? session(id)?.lastEventAt }
     private func upsert(_ a: Approval) {
-        var restartsAgent = false
         if let i = approvals.firstIndex(where: { $0.id == a.id }) {
-            // A warned approval that goes from pending to approved restarts the agent in a new session.
-            restartsAgent = approvals[i].isPending && a.warning != nil && a.decision.map { $0 != .deny } == true
             approvals[i] = a
         } else { approvals.append(a) }
-        if restartsAgent { onAgentRestart?(a.sessionId) }
     }
-
-    /// Called when approving replaces an agent's tmux session with a restarted one, so terminals attach again.
-    public var onAgentRestart: ((String) -> Void)?
 
     /// Answers the first pending approval of an agent from a notification button. An approval with a
     /// warning is never approved from a notification, which cannot show the warning: the app opens
