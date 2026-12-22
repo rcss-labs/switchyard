@@ -578,3 +578,55 @@ fn an_agent_that_needs_consent_is_flagged_from_the_list_and_cleared_after_a_retr
         true
     );
 }
+
+#[test]
+fn trusting_a_project_with_unreviewable_files_is_refused_and_isolating_works() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    let err = blocking::<Session>(|d| {
+        r.controller.retry_agent(
+            "ag-unreviewable",
+            app_core::controller::RetryChoice::Trust,
+            d,
+        )
+    })
+    .unwrap_err();
+    assert!(matches!(err, RpcError::Rpc { .. }));
+    assert!(r.controller.snapshot().needs_consent("ag-unreviewable"));
+    blocking::<Session>(|d| {
+        r.controller.retry_agent(
+            "ag-unreviewable",
+            app_core::controller::RetryChoice::Isolate,
+            d,
+        )
+    })
+    .unwrap();
+    wait_for_state(&r.controller, "cleared", |s| {
+        !s.needs_consent("ag-unreviewable")
+    });
+    let state = r.controller.snapshot();
+    assert!(state.agents["ag-unreviewable"]
+        .unreviewable_files
+        .is_empty());
+}
+
+#[test]
+fn approving_the_plan_marks_it_approved_so_the_gate_closes() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    wait_for_state(&r.controller, "gated", |s| {
+        s.agents
+            .get("ag-certs")
+            .is_some_and(app_core::viewmodel::plan_approval_open)
+    });
+    blocking::<Session>(|d| {
+        r.controller
+            .request(method::SESSIONS_APPROVE_PLAN, json!({"id": "ag-certs"}), d)
+    })
+    .unwrap();
+    wait_for_state(&r.controller, "approved", |s| {
+        s.agents
+            .get("ag-certs")
+            .is_some_and(|a| !app_core::viewmodel::plan_approval_open(a))
+    });
+}

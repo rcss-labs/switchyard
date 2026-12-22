@@ -237,6 +237,7 @@ mod tests {
             decided_at: None,
             also: vec![],
             warning: None,
+            host: None,
         }
     }
 

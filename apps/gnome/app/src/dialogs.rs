@@ -706,33 +706,57 @@ fn watch_known_gaps(
     update();
 }
 
-/// The repository has Claude hooks or MCP servers that run outside the agent's policy. They are listed
-/// in full and the owner chooses. Nothing is the default, so Enter cannot allow them by accident.
+/// The repository has project settings that run outside the agent's policy (hooks, MCP servers, other
+/// risky settings), or files Core cannot show. They are listed in full and the owner chooses. Nothing
+/// is the default, so Enter cannot allow them by accident. Unreviewable files cannot be trusted.
 pub fn project_consent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
-    let dialog = adw::AlertDialog::new(
-        Some("This repository runs code outside the policy"),
-        Some(
-            "These run with your access to this computer, not inside the agent's sandbox. \
-             Starting without the repository's Claude settings also ignores its CLAUDE.md and its skills.",
-        ),
-    );
-    let list = gtk::Label::new(Some(&agent.outside_policy.join("\n")));
+    let trustable = app_core::viewmodel::can_trust_project(agent);
+    let (heading, body, lines) = if trustable {
+        (
+            "This repository runs code outside the policy",
+            "These project settings run with your access to this computer, not inside the agent's sandbox. \
+             Starting without the project's settings also ignores its CLAUDE.md, skills and .mcp.json.",
+            agent.outside_policy.clone(),
+        )
+    } else {
+        (
+            "Some project files cannot be reviewed",
+            "Switchyard cannot show these files, so they cannot be trusted. You can start the agent without \
+             the project's settings (this also ignores its CLAUDE.md, skills and .mcp.json), or discard it.",
+            agent
+                .unreviewable_files
+                .iter()
+                .chain(agent.outside_policy.iter())
+                .cloned()
+                .collect(),
+        )
+    };
+    let dialog = adw::AlertDialog::new(Some(heading), Some(body));
+    let list = gtk::Label::new(Some(&lines.join("\n\n")));
     list.set_selectable(true);
     list.set_wrap(true);
     list.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     list.set_xalign(0.0);
     list.add_css_class("sy-mono");
     list.set_margin_top(6);
-    list.select_region(0, 0);
-    dialog.set_extra_child(Some(&list));
-    dialog.add_responses(&[
-        ("cancel", "Cancel"),
-        ("discard", "Discard"),
-        ("isolate", "Start without the repository's Claude settings"),
-        ("allow", "Allow and start"),
-    ]);
+    // No focus on the text: it would select everything and scroll past the first lines.
+    list.set_focusable(false);
+    // Long values are shown in full: the list scrolls instead of cutting them.
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_child(Some(&list));
+    scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
+    scroller.set_propagate_natural_height(true);
+    scroller.set_max_content_height(260);
+    scroller.set_min_content_width(460);
+    dialog.set_extra_child(Some(&scroller));
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("discard", "Discard");
+    dialog.add_response("isolate", "Run without the project's settings");
+    if trustable {
+        dialog.add_response("allow", "Allow and start");
+    }
     dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
-    // No default response: a stray Enter must not allow the hooks.
+    // No default response: a stray Enter must not allow the settings.
     dialog.set_default_response(None);
     dialog.set_close_response("cancel");
     let (ctx, id) = (ctx.clone(), agent.id.clone());

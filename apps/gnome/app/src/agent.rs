@@ -70,6 +70,7 @@ pub struct AgentView {
     brief: MarkdownPane,
     plan: MarkdownPane,
     plan_actions: gtk::Box,
+    plan_actions_sig: RefCell<(String, bool)>,
     diff_summary: gtk::Label,
     diff_view: gtk::TextView,
     approvals: gtk::Box,
@@ -199,6 +200,7 @@ impl AgentView {
             brief,
             plan,
             plan_actions,
+            plan_actions_sig: RefCell::new((String::new(), false)),
             diff_summary,
             diff_view,
             approvals,
@@ -288,6 +290,7 @@ impl AgentView {
         self.refresh_banner(state, &session);
         self.refresh_tab_row(state, &session);
         self.refresh_approvals(state, &session);
+        self.refresh_plan_actions_if_changed(&session);
 
         let pending = state.pending_for(&session.id).count();
         if let Some(page) = self.stack.page(&self.approvals_widget()).into() {
@@ -559,14 +562,24 @@ impl AgentView {
                 });
                 self.banner.append(&open);
             }
-            Banner::NeedsConsent { hooks } => {
+            Banner::NeedsConsent {
+                settings,
+                unreviewable,
+            } => {
                 self.banner.add_css_class("error");
-                text.set_text(&format!(
-                    "This repository has {} hook{} or MCP server{} that run outside the policy. Choose before the agent starts.",
-                    hooks.len(),
-                    if hooks.len() == 1 { "" } else { "s" },
-                    if hooks.len() == 1 { "" } else { "s" },
-                ));
+                text.set_text(&if unreviewable.is_empty() {
+                    format!(
+                        "This repository has {} project setting{} that run outside the policy. Choose before the agent starts.",
+                        settings.len(),
+                        if settings.len() == 1 { "" } else { "s" },
+                    )
+                } else {
+                    format!(
+                        "{} project file{} cannot be reviewed, so they cannot be trusted. Choose before the agent starts.",
+                        unreviewable.len(),
+                        if unreviewable.len() == 1 { "" } else { "s" },
+                    )
+                });
                 self.banner.append(&text);
                 let review = button("Review and choose...");
                 let (ctx, session, root) = (ctx.clone(), session.clone(), self.root.clone());
@@ -784,15 +797,23 @@ impl AgentView {
         }
     }
 
+    /// Keeps the plan's buttons in step with the agent's state without rebuilding them on every event.
+    fn refresh_plan_actions_if_changed(self: &Rc<Self>, session: &Session) {
+        let open = app_core::viewmodel::plan_approval_open(session);
+        let sig = (session.id.clone(), open);
+        if *self.plan_actions_sig.borrow() != sig {
+            *self.plan_actions_sig.borrow_mut() = sig;
+            self.refresh_plan_actions();
+        }
+    }
+
     fn refresh_plan_actions(self: &Rc<Self>) {
         clear_box(&self.plan_actions);
         let state = self.ctx.controller.snapshot();
         let Some(session) = self.session(&state) else {
             return;
         };
-        if session.waiting_reason != Some(WaitingReason::PlanReady)
-            || session.state != SessionState::WaitingOnMe
-        {
+        if !app_core::viewmodel::plan_approval_open(&session) {
             return;
         }
         let changes = gtk::Button::with_label("Request changes...");
@@ -955,7 +976,7 @@ impl AgentView {
         if !session.outside_policy.is_empty() {
             let outside = group(
                 "Runs outside the policy",
-                "Repository hooks and MCP servers. They run with your access, not inside the sandbox.",
+                "Project settings that run with your access, not inside the sandbox: hooks, MCP servers and other risky settings.",
             );
             for item in &session.outside_policy {
                 let row = adw::ActionRow::new();

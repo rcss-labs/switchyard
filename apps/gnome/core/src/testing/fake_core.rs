@@ -319,7 +319,14 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 ));
             }
             let id = str_param(params, "id")?.to_string();
+            if trust && !session_mut(data, &id)?.unreviewable_files.is_empty() {
+                return Err((
+                    error_code::CONFLICT,
+                    "some project files cannot be reviewed, so they cannot be trusted".into(),
+                ));
+            }
             let s = session_mut(data, &id)?;
+            s.unreviewable_files.clear();
             s.needs_project_consent = false;
             s.state = SessionState::Running;
             s.failure_reason = None;
@@ -382,6 +389,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 conversation_id: None,
                 needs_project_consent: false,
                 agent_started: false,
+                plan_first: false,
+                plan_approved: false,
+                unreviewable_files: vec![],
                 consented_hooks: None,
                 known_gaps: vec![],
                 outside_policy: vec![],
@@ -408,6 +418,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         SESSIONS_APPROVE_PLAN | SESSIONS_RETRY | SESSIONS_REQUEST_PLAN_CHANGES => {
             let id = str_param(params, "id")?.to_string();
             let s = session_mut(data, &id)?;
+            if name == SESSIONS_APPROVE_PLAN {
+                s.plan_approved = true;
+            }
             s.state = SessionState::Running;
             s.waiting_reason = None;
             let s = s.clone();
