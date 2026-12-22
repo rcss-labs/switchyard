@@ -95,6 +95,7 @@ private struct BannerRow: View {
     var body: some View {
         if let approval = store.pendingApprovals(for: session.id).first {
             let more = store.pendingApprovals(for: session.id).count - 1
+            let choices = ApprovalChoices(approval)
             VStack(spacing: 0) {
             row(tint: Brand.signalOrange, icon: "hand.raised.fill") {
                 Text("Approval needed").fontWeight(.semibold)
@@ -102,13 +103,31 @@ private struct BannerRow: View {
                 if !approval.also.isEmpty { Text("+ \(approval.also.count) more gated \(approval.also.count == 1 ? "part" : "parts")").foregroundStyle(Brand.orangeText) }
                 if more > 0 { Text("+\(more) more").foregroundStyle(.secondary) }
             } actions: {
-                Button("Allow once") { Task { await store.decide(approvalId: approval.id, decision: .once) } }.buttonStyle(SignalButtonStyle(compact: true))
-                Button("Allow for this agent") { Task { await store.decide(approvalId: approval.id, decision: .session) } }
-                Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }
+                if choices.folder == nil {
+                    Button(choices.onceTitle) { Task { await store.decide(approvalId: approval.id, choice: choices.onceChoice) } }.buttonStyle(SignalButtonStyle(compact: true))
+                    if let title = choices.sessionTitle { Button(title) { Task { await store.decide(approvalId: approval.id, choice: choices.sessionChoice) } } }
+                    Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }
+                }
                 Button("Details") { store.tab = .approvals }
             }
             if let warning = approval.warning {
                 ApprovalWarning(text: warning).padding(.horizontal, 12).padding(.vertical, 4)
+            }
+            if let title = choices.folderTitle, let choice = choices.folderChoice {
+                // The folder's name can be long, so its buttons get a row of their own under what they open.
+                VStack(alignment: .leading, spacing: 6) {
+                    ApprovalFolderNote(choices: choices, compact: true)
+                    HStack(spacing: 8) {
+                        if let dirty = choices.dirtyNote { ApprovalDirtyNote(text: dirty).lineLimit(1) }
+                        Spacer(minLength: 0)
+                        Button(title) { Task { await store.decide(approvalId: approval.id, choice: choice) } }.buttonStyle(SignalButtonStyle(compact: true)).lineLimit(1)
+                        Button(choices.onceTitle) { Task { await store.decide(approvalId: approval.id, choice: choices.onceChoice) } }
+                        Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }
+                    }.controlSize(.small)
+                }
+                .font(.callout)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(Rectangle().fill(Brand.signalOrange.opacity(0.08)))
             }
             }
         } else if session.state == .waitingOnMe, session.waitingReason == .planReady {

@@ -66,6 +66,10 @@ extension FakeCoreState {
                 Session(id: "s11", name: "Check the module docs", agent: .codex, workspaceKind: .scratch, path: "~/switchyard/scratch/s11", tmuxTarget: "sy-s11",
                         state: .failed, createdAt: ago(5),
                         failureReason: "codex was not found. Install it, or choose it in Settings (Agents, Programs)."),
+                // Asked to write in a second repository: the approval carries the folder.
+                Session(id: "s12", name: "DO-4788 Share the VPC module between stacks", agent: .claude, workspaceKind: .worktree,
+                        path: "\(infra)-wt/DO-4788", repoPath: infra, branch: "DO-4788-shared-vpc", baseBranch: "main", tmuxTarget: "sy-s12",
+                        state: .waitingOnMe, waitingReason: .approval, createdAt: ago(18), extraFolders: ["/Users/me/IdeaProjects/ci-tools"]),
                 Session(id: "s10", name: "Plan the queue migration", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/s10", tmuxTarget: "sy-s10",
                         state: .running, createdAt: ago(20), planFirst: true, planApproved: false),
             ]
@@ -77,7 +81,11 @@ extension FakeCoreState {
                      warning: "Approving opens registry.example.org to everything this agent runs, scripts included, until it finishes. The agent restarts with its conversation, and the dialog now on screen is not answered."),
             Approval(id: "a0", sessionId: "s1", capability: .filesOutsideWorkspace, detail: "Read /Users/me/.aws/config", requestedAt: ago(40),
                      decision: .once, answeredFrom: .terminal, decidedAt: ago(39)),
-        ].filter { warnedApproval || $0.id != "a3" }
+            Approval(id: "a4", sessionId: "s12", capability: .filesOutsideWorkspace,
+                     detail: "Write /Users/me/IdeaProjects/terraform-modules-shared-networking-and-security/modules/vpc/main.tf", requestedAt: ago(1),
+                     folder: ApprovalFolder(path: "/Users/me/IdeaProjects/terraform-modules-shared-networking-and-security",
+                                            name: "terraform-modules-shared-networking-and-security", isRepo: true, dirty: true)),
+        ].filter { ($0.id != "a3" || warnedApproval) && ($0.id != "a4" || gatedCases) }
         let inbox = [
             SourceItem(id: "i1", source: .jira, externalId: "DO-4631", url: "https://acme.atlassian.net/browse/DO-4631", title: "Move dev Mongo to DocumentDB", body: "Dev uses a self-hosted Mongo on EC2. Replace it with DocumentDB.\n\nAcceptance: dev reads from DocumentDB; prod untouched.", status: "In Progress", seen: true, sessionId: "s1", updatedAt: ago(90)),
             SourceItem(id: "i2", source: .jira, externalId: "DO-4702", url: "https://acme.atlassian.net/browse/DO-4702", title: "Rotate Jenkins agent certificates", body: "Agent images embed the CA bundle. Rebuild with the new certificates.", status: "In Progress", seen: true, sessionId: "s2", updatedAt: ago(40)),
