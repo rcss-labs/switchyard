@@ -85,6 +85,10 @@ fn stylesheet(dark: bool) -> String {
 .sy-swatch.sy-m-codex {{ background: #2F7FE0; }}
 .sy-swatch.sy-m-sonnet {{ background: #1F9D8B; }}
 .sy-swatch.sy-m-haiku {{ background: #A869D6; }}
+.sy-swatch.sy-m-rose {{ background: #C2477F; }}
+.sy-swatch.sy-m-olive {{ background: #6B7A1F; }}
+progressbar.sy-m-rose > trough > progress {{ background: #C2477F; }}
+progressbar.sy-m-olive > trough > progress {{ background: #6B7A1F; }}
 progressbar.sy-m-opus > trough > progress {{ background: #D96500; }}
 progressbar.sy-m-codex > trough > progress {{ background: #2F7FE0; }}
 progressbar.sy-m-sonnet > trough > progress {{ background: #1F9D8B; }}
