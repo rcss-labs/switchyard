@@ -602,12 +602,15 @@ impl Runner {
         let mut restart = false;
         let natural = loop {
             if cause.is_none() {
-                if let Some(status) = poll_child(pid) {
-                    break Some(status);
-                }
+                let status = poll_child(pid);
+                // Looked at after the child: one that ended because its terminal closed (it reads
+                // the end of its input, or gets the hangup too) did not end by itself.
                 cause = stop_requested();
                 if cause.is_none() && terminal_hung_up() {
                     cause = Some(ExitCause::TerminalClosed);
+                }
+                if status.is_some() {
+                    break status;
                 }
             }
             if cause.is_some() {
@@ -674,14 +677,15 @@ impl Runner {
                 // The CLI ended by itself; what it started may still run.
                 clean_leftovers(&launch.stop, tracker.as_mut());
                 let ssh_lost = launch.kind == LaunchKind::Ssh && exit_code == Some(255);
+                let by_itself = if ssh_lost {
+                    ExitCause::Connection
+                } else {
+                    ExitCause::Exited
+                };
                 RunExit {
                     exit_code,
                     signal,
-                    cause: if ssh_lost {
-                        ExitCause::Connection
-                    } else {
-                        ExitCause::Exited
-                    },
+                    cause: cause.unwrap_or(by_itself),
                 }
             }
             None => {
