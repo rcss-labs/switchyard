@@ -125,6 +125,13 @@ pub enum Op {
     RecordGit {
         session: GitSession,
     },
+    /// Pushes the session's branch with this computer's own git access. `url` is the origin Core
+    /// wrote down when the session was made: another one than recorded here is refused.
+    PushBranch {
+        session_id: String,
+        url: String,
+        branch: String,
+    },
     /// What the sandbox may write of the session's repository; makes its layout safe for that.
     SessionGit {
         session: GitSession,
@@ -481,6 +488,22 @@ impl LocalBackend {
                 let record = GitRecord::capture(&self.facts.data_dir, &session);
                 json!(record.and_then(|r| r.push_url))
             }
+            Op::PushBranch {
+                session_id,
+                url,
+                branch,
+            } => {
+                let record = GitRecord::load(&self.facts.data_dir, &session_id)
+                    .ok_or_else(|| OpError("no git layout was recorded for this session".into()))?;
+                let recorded = record.remote().map_err(OpError)?;
+                if recorded.as_str() != url {
+                    return Err(OpError(
+                        "the repository recorded here for this session is another one".into(),
+                    ));
+                }
+                record.checkout.push(&recorded, &branch)?;
+                json!({})
+            }
             Op::SessionGit { session } => json!(gitrec::session_git(
                 &self.facts.data_dir,
                 &session,
@@ -751,6 +774,14 @@ impl Workspace {
     }
     pub async fn record_git(&self, session: GitSession) -> OpResult<Option<String>> {
         self.typed(Op::RecordGit { session }).await
+    }
+    pub async fn push_branch(&self, session_id: &str, url: &str, branch: &str) -> OpResult<()> {
+        let done = self.typed::<Value>(Op::PushBranch {
+            session_id: session_id.into(),
+            url: url.into(),
+            branch: branch.into(),
+        });
+        done.await.map(|_| ())
     }
     pub async fn session_git(&self, session: GitSession) -> OpResult<SessionGit> {
         self.typed(Op::SessionGit { session }).await

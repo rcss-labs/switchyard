@@ -22,7 +22,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `sessions.approve_plan` | `{id}` | `Session` (-32005 unless `waiting_on_me`/`plan_ready`) |
 | `sessions.request_plan_changes` | `{id, note}` | `Session` |
 | `sessions.retry` | `{id, start_over?, trust_project_hooks?, isolate_project?}` | `Session` (see "Agents keep their state" and "Repository hooks") |
-| `sessions.finish` | `{id, steps?: FinishSteps}` | `{session, warnings: string[]}` |
+| `sessions.finish` | `{id, steps?: FinishSteps}` | `{session, warnings: string[]}`. `open_draft_pr` works for an agent on a host too: the host pushes the branch with its own git access, Core opens the pull request; what fails is a warning |
 | `sessions.graduate` | `{id, destination?}` | `Session`; for a session on a host the folder moves on that host and `destination` (`~` too) is read there |
 | `sessions.discard` | `{id}` | `{}`. Scratch sessions; or any session whose agent never started (`needs_project_consent`, or failed while preparing): only the worktree and branch Core created are removed (refused if the worktree has changes), never a folder the owner supplied. A worktree or folder session whose agent ran needs `sessions.finish` (conflict error says so). |
 | `sessions.remove` | `{ids: string[]}` (1 to 1000) | `{removed: string[], kept: {id, reason}[]}`. Local socket only, never an agent's. Takes sessions off the list for good (see "Removing sessions"). |

@@ -286,8 +286,10 @@ impl HostCaller {
 #[async_trait::async_trait]
 impl switchyard_runner::ops::OpCaller for HostCaller {
     async fn exec(&self, op: &str, args: Value) -> Result<Value, RpcError> {
+        // The Runner gives a push ten minutes, as Core does on its own computer.
+        let limit = if op == "push_branch" { 610 } else { 60 };
         self.links
-            .exec(&self.host, op, args, Duration::from_secs(60))
+            .exec(&self.host, op, args, Duration::from_secs(limit))
             .await
     }
 }

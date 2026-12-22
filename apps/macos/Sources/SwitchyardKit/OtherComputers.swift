@@ -25,12 +25,3 @@ public enum OtherComputers {
         return runs ? notMeasured : nil
     }
 }
-
-extension FinishSteps {
-    /// The steps that can be done for an agent on `host`: Core opens no draft pull request for another computer yet.
-    public func possible(on host: String) -> FinishSteps {
-        var steps = self
-        if OtherComputers.notYet(host) != nil { steps.openDraftPr = false }
-        return steps
-    }
-}

@@ -202,7 +202,7 @@ The table is the same for every cause: the app quit (`app_quit`), the terminal o
 | Extra folders (`extra_folders`, `open_folder`) | As on this computer: the Runner resolves and checks them | Done (`check_folder`, `folder_to_offer`, `agents_in`, `usable_folders`). |
 | Links inside `~/.claude`/`~/.codex` protected | Yes, resolved on the host | Done (`sandbox_files`). |
 | Git layout pinned at start; diff against it | Recorded, judged and given back by the Runner | Done (`record_git`, `session_git`, `diff`, `release_git`). |
-| Draft pull request at finish | Skipped | Core opens it with the remote URL from the host's record. |
+| Draft pull request at finish | The host pushes the branch with its own git access; Core opens the pull request | Done (`push_branch`). |
 | Plan text from the transcript file | Payload text only | Runner op `read_transcript`, limited to the CLI's own folders. |
 | Usage history | The Runner sends totals per day | Done (`usage`). |
 | Global files, skills and plugins of the host | This computer's files | See the next section. |
@@ -211,7 +211,7 @@ The table is the same for every cause: the app quit (`app_quit`), the terminal o
 
 ### Agents on a remote computer: what works since 0.1.3, and what is still open
 
-Done in 0.1.3: extra folders (the Runner resolves them on the host and the immediate yes for Claude's own prompt is judged there, by the host's paths), turning a scratch agent into a project (the folder moves on the host, never over an existing one), `yard host remove NAME --drop-agents` for a host that never comes back (only while it is not connected), and a message to run `yard host add` again when it was interrupted. A host added with `--no-install` needs the Runner at `~/.local/bin/switchyard-runner`.
+Done in 0.1.3: extra folders (the Runner resolves them on the host and the immediate yes for Claude's own prompt is judged there, by the host's paths), turning a scratch agent into a project (the folder moves on the host, never over an existing one), the draft pull request at finish (the host needs its own git access to GitHub, see remote.md), `yard host remove NAME --drop-agents` for a host that never comes back (only while it is not connected), and a message to run `yard host add` again when it was interrupted. A host added with `--no-install` needs the Runner at `~/.local/bin/switchyard-runner`.
 
 The rest is not done. The apps say so where the function is; nothing fails without a word. In every case the rule stays: the Runner looks and acts on the host, Core decides, and an older Runner is reported as needing an update.
 
@@ -221,7 +221,6 @@ The rest is not done. The apps say so where the function is; nothing fails witho
 | Suggested repository for a new agent | `crates/core/src/engine/suggest.rs`: `discover` walks this computer's folders, `workspace_suggest` | An op `repo_candidates {seeds}` with the same limits runs `discover` on the host; the question to Claude Code or Codex stays on this computer. `workspace.suggest` takes `host`, and the apps ask again when the host changes. |
 | Skills, plugins and global files of the host | `crates/core/src/engine/ext.rs`, `crates/core/src/engine/tool_files/` | Both work on a home folder: run them in the Runner behind ops with the same checks, `host` on `extensions.*` and `tool_files.*`, a host picker on the two pages, the admin unlock for writing as today. |
 | Path of `claude` and `codex` for each host | Settings `claude_path`, `codex_path`; `crates/core/src/engine/programs.rs`, `crates/runner/src/check.rs` | A path for each host in `Host`, checked by the Runner when it is saved and passed with the launch. Until then the Runner finds the programs by itself. |
-| Draft pull request at finish | `sessions_finish` in `crates/core/src/engine/sessions.rs` skips it with a warning; `draft_pr_in_repo` in `crates/intake/src/finish.rs` needs the repository here | Core opens it from here with the origin, branch and base that were recorded on the host; the push goes through the host's git with the credential helper. No token goes to the host. |
 
 ## 8. Migration
 
