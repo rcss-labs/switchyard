@@ -758,9 +758,16 @@ fn a_link_in_the_place_of_git_or_codex_files_opens_nothing_outside_the_folder() 
     for name in [".git", ".codex", ".agents"] {
         std::os::unix::fs::symlink(&r.sibling, folder.join(name)).unwrap();
     }
-    let toml = codex(&r, &sandbox(&r, vec![opened(&folder)]));
-    for name in [".git", ".codex", ".agents"] {
-        assert!(!toml.contains(&format!("planted/{name}")), "{toml}");
+    // On Linux the places are resolved: a link would be listed as the folder it leads to.
+    for platform in [SandboxPlatform::Linux, SandboxPlatform::MacOs] {
+        let paths = sandbox(&r, vec![opened(&folder)]).with_platform(platform);
+        let toml = codex(&r, &paths);
+        assert!(toml.contains("planted\" = \"write\""), "{toml}");
+        for name in [".git", ".codex", ".agents"] {
+            assert!(!toml.contains(&format!("planted/{name}")), "{toml}");
+        }
+        let target = format!("\"{}\"", r.sibling.display());
+        assert!(!toml.contains(&target), "{platform:?}: {toml}");
     }
 }
 

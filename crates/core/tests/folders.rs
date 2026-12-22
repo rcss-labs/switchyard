@@ -1085,6 +1085,30 @@ async fn claude_refuses_outside_writes_again_when_no_opened_folder_is_left() {
     rig.ok("sessions.continue", json!({"id": id})).await;
     rig.yard(&id).await;
     assert!(refuses_outside_writes(&rig, &id));
+    // Core knows that Claude would refuse the one file, although the session still names a folder.
+    assert_eq!(rig.session(&id).await["extra_folders"], json!([repo]));
+    let other = make_repo(&rig.root.join("second-repo"));
+    let verdict = write_tool(&mut rig, &id, "Write", &other.join("a.txt")).await;
+    let approval = pending(&mut rig, &id, &verdict).await;
+    assert_eq!(approval["folder"]["only_whole_folder"], true, "{approval}");
+}
+
+/// The restart that opens one folder ends every other question too, also one no hook waits for:
+/// it is not refused, the agent has to make the call again.
+#[tokio::test]
+async fn a_question_about_another_folder_ends_with_the_restart_and_says_why() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root.join("other-repo"));
+    let second = make_repo(&rig.root.join("second-repo"));
+    let (id, yard) = working(&mut rig, json!({"first_prompt": "x"})).await;
+    let waiting = write_tool(&mut rig, &id, "Write", &repo.join("a.txt")).await;
+    pending(&mut rig, &id, &waiting).await;
+    open_through_an_approval(&mut rig, &id, &second).await;
+    yard.start_number(2).await;
+    let ended = pending(&mut rig, &id, &waiting).await;
+    assert_eq!(ended["decision"], "deny", "{ended}");
+    let note = ended["note"].as_str().unwrap();
+    assert!(note.contains("not refused"), "{note}");
 }
 
 /// What `yard hook permission` is told: "undecided" at once, or the owner's answer.
