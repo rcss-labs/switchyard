@@ -55,6 +55,9 @@ pub enum Floor {
     None,
     /// At least `ask`; only a grant for exactly this detail lifts it.
     Ask,
+    /// At least `ask`, every time: a decision for the session does not lift it, only a grant
+    /// that is used up by one call does.
+    AskAlways,
     /// Always `block`, whatever the profile, overrides or grants say.
     Block,
 }

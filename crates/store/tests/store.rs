@@ -56,6 +56,7 @@ fn session(id: &str, state: SessionState) -> Session {
         unreviewable_files: Vec::new(),
         uses_lfs: false,
         extra_folders: Vec::new(),
+        extra_folder_git: Default::default(),
         created_at: ts(),
         ended_at: None,
         usage: TokenUsage::default(),

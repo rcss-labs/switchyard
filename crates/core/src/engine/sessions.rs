@@ -126,6 +126,10 @@ impl Engine {
             outside_policy: Vec::new(),
             unreviewable_files: Vec::new(),
             uses_lfs: false,
+            extra_folder_git: extra_folders
+                .iter()
+                .map(|f| (f.clone(), super::folders::git_record(std::path::Path::new(f))))
+                .collect(),
             extra_folders,
             created_at: self.now(),
             ended_at: None,
@@ -504,12 +508,16 @@ impl Engine {
         // or is not allowed any more is left closed, and the owner is told.
         let sandbox_paths = if session.host == LOCAL_HOST && !session.extra_folders.is_empty() {
             let usable = self.usable_folders(session).await;
+            let recorded = session.extra_folder_git.clone();
             known_gaps.extend(usable.gaps);
             let folders = tokio::task::spawn_blocking(move || {
                 usable
                     .folders
                     .into_iter()
-                    .map(switchyard_policies::OpenedFolder::new)
+                    .map(|f| {
+                        let recorded = recorded.get(&f.to_string_lossy().into_owned()).cloned();
+                        switchyard_policies::OpenedFolder::new(f, recorded.as_deref())
+                    })
                     .collect::<Vec<_>>()
             })
             .await

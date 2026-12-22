@@ -111,59 +111,58 @@ pub struct SandboxPaths {
     pub opened_folders: Vec<OpenedFolder>,
 }
 
-/// A folder the owner opened for one session, with the shared `.git` of the repository around it
-/// (elsewhere when the folder is itself a git worktree).
+/// A folder the owner opened for one session, with the repository git confirmed for it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenedFolder {
     pub path: PathBuf,
-    pub git_common_dir: Option<PathBuf>,
+    /// The repository of this checkout ([`crate::own_git_dirs`], compared with what was recorded
+    /// when the folder was opened). `None` opens nothing outside the folder and makes `.git`
+    /// read-only: a folder without `.git`, a subfolder of a repository, a pointer to a
+    /// repository that does not know this folder.
+    pub git: Option<crate::gitfiles::GitDirs>,
 }
 
 impl OpenedFolder {
-    /// Reads the repository layout from the folder's own files; runs no git.
-    pub fn new(path: PathBuf) -> Self {
-        let git_common_dir = crate::gitfiles::common_dir(&path);
-        Self {
-            path,
-            git_common_dir,
+    /// `recorded` is the shared git directory seen when the folder was opened (`Some("")` for
+    /// none); a different answer now means the layout was changed and nothing outside the folder
+    /// is opened. Runs no git.
+    pub fn new(path: PathBuf, recorded: Option<&str>) -> Self {
+        let mut git = crate::gitplaces::own_git_dirs(&path);
+        if let (Some(recorded), Some(now)) = (recorded, &git) {
+            if Path::new(recorded) != now.common_dir {
+                git = None;
+            }
         }
+        if recorded == Some("") && git.is_some() {
+            git = None;
+        }
+        Self { path, git }
     }
 
     /// What a sandboxed command may write in the folder (Claude: `allowWrite`, Codex: `write`):
     /// the folder, and what a commit needs of a shared `.git` that lies outside it.
-    fn writable(&self) -> Vec<PathBuf> {
+    fn writable(&self, platform: SandboxPlatform) -> Vec<PathBuf> {
         let mut out = vec![self.path.clone()];
-        if let Some(common) = self.outside_common_dir() {
-            for needed in ["objects", "refs", "logs", "worktrees"] {
-                out.push(common.join(needed));
-            }
-        }
+        out.extend(
+            crate::gitplaces::git_places(&self.path, self.git.as_ref(), platform)
+                .writable
+                .into_iter()
+                .filter(|p| !p.starts_with(&self.path)),
+        );
         out
     }
 
     /// What stays read-only inside and around the folder: the tool configuration that runs code
-    /// later, and the hooks and configuration of its repository.
-    fn guarded(&self) -> Vec<PathBuf> {
+    /// later, and the hooks, configuration and pointers of its repository.
+    fn guarded(&self, platform: SandboxPlatform) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = [".claude", ".codex", ".switchyard", ".mcp.json"]
             .iter()
             .map(|g| self.path.join(g))
             .collect();
-        if let Some(common) = &self.git_common_dir {
-            for guarded in ["hooks", "config", "config.worktree", "modules"] {
-                out.push(common.join(guarded));
-            }
-            // a worktree's `.git` is a file that points at the main repository's directory
-            if !self.path.join(".git").starts_with(common) {
-                out.push(self.path.join(".git"));
-            }
-        }
+        out.extend(
+            crate::gitplaces::git_places(&self.path, self.git.as_ref(), platform).read_only,
+        );
         out
-    }
-
-    fn outside_common_dir(&self) -> Option<&PathBuf> {
-        self.git_common_dir
-            .as_ref()
-            .filter(|common| !common.starts_with(&self.path))
     }
 }
 
@@ -422,8 +421,8 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
         for env_file in [".env", ".env.local", ".env.production", ".env.development"] {
             deny_read.push(text(&folder.path.join(env_file)));
         }
-        allow_write.extend(folder.writable().iter().map(|p| text(p)));
-        deny_write.extend(folder.guarded().iter().map(|p| text(p)));
+        allow_write.extend(folder.writable(paths.platform).iter().map(|p| text(p)));
+        deny_write.extend(folder.guarded(paths.platform).iter().map(|p| text(p)));
     }
     let deny_read = dedupe(deny_read);
     let allow_write = dedupe(allow_write);
@@ -860,13 +859,13 @@ fn codex_config_mode(
     // above and before the sub-table below.
     if !read_only {
         for folder in &paths.opened_folders {
-            for writable in folder.writable() {
+            for writable in folder.writable(paths.platform) {
                 push_filesystem_entry(&mut toml, &writable, "write");
             }
             for env_file in [".env", ".env.local", ".env.production", ".env.development"] {
                 push_filesystem_entry(&mut toml, &folder.path.join(env_file), "deny");
             }
-            for guarded in folder.guarded() {
+            for guarded in folder.guarded(paths.platform) {
                 let value = if guarded.ends_with(".codex") || guarded.ends_with(".switchyard") {
                     "deny"
                 } else {

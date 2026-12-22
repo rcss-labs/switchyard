@@ -133,7 +133,7 @@ impl Engine {
                 armed
                     .iter()
                     .filter(|a| a.session_id == session.id)
-                    .map(|a| crate::policy::exact_grant(a.capability, &a.detail)),
+                    .map(|a| crate::policy::once_grant(a.capability, &a.detail)),
             );
             let eval = evaluate(&with_armed);
             if eval.verdict.mode == RuleMode::Allow

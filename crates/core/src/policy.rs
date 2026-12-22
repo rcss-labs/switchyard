@@ -48,6 +48,15 @@ pub fn exact_grant(capability: Capability, detail: &str) -> p::Grant {
     p::Grant {
         capability,
         detail: Some(detail.to_string()),
+        once: false,
+    }
+}
+
+/// A grant that one call uses up (Codex's armed retry).
+pub fn once_grant(capability: Capability, detail: &str) -> p::Grant {
+    p::Grant {
+        once: true,
+        ..exact_grant(capability, detail)
     }
 }
 

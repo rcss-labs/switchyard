@@ -244,6 +244,10 @@ pub struct Session {
     /// sessions only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_folders: Vec<String>,
+    /// For each opened folder, the shared git directory it had when it was opened (empty text:
+    /// none). A different answer at a later launch opens nothing outside the folder.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra_folder_git: std::collections::BTreeMap<String, String>,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub ended_at: Option<DateTime<Utc>>,

@@ -141,6 +141,7 @@ fn without_opening_the_folder_only_that_exact_file_is_meant() {
     let grant = Grant {
         capability: C::FilesOutsideWorkspace,
         detail: Some(detail),
+        once: false,
     };
     let v = evaluate(
         &check("Bash", json!({ "command": cmd }), &r.ws),
@@ -461,7 +462,7 @@ fn strings(v: &Value) -> Vec<String> {
 #[test]
 fn claude_may_write_exactly_the_opened_folder_and_keeps_its_guarded_files() {
     let r = rig();
-    let paths = sandbox(&r, vec![OpenedFolder::new(r.extra.clone())]);
+    let paths = sandbox(&r, vec![OpenedFolder::new(r.extra.clone(), None)]);
     let s = claude_settings("yard", "s1", &r.ws, &balanced_profile(), &paths, true);
     let allow = strings(&s["sandbox"]["filesystem"]["allowWrite"]);
     let deny = strings(&s["sandbox"]["filesystem"]["denyWrite"]);
@@ -505,9 +506,9 @@ fn an_opened_worktree_commits_into_its_main_repository_but_cannot_change_its_hoo
         &r.extra,
         &["worktree", "add", "-q", "-b", "x", wt.to_str().unwrap()],
     );
-    let folder = OpenedFolder::new(wt.clone());
+    let folder = OpenedFolder::new(wt.clone(), None);
     let common = r.extra.join(".git").canonicalize().unwrap();
-    assert_eq!(folder.git_common_dir.as_deref(), Some(common.as_path()));
+    assert_eq!(folder.git.as_ref().map(|g| g.common_dir.as_path()), Some(common.as_path()));
     let s = claude_settings(
         "yard",
         "s1",
@@ -518,13 +519,15 @@ fn an_opened_worktree_commits_into_its_main_repository_but_cannot_change_its_hoo
     );
     let allow = strings(&s["sandbox"]["filesystem"]["allowWrite"]);
     let deny = strings(&s["sandbox"]["filesystem"]["denyWrite"]);
-    for needed in ["objects", "refs", "logs", "worktrees"] {
+    for needed in ["objects", "refs", "logs", "worktrees/extra-wt"] {
         assert!(
             allow.contains(&format!("{}/{needed}", common.display())),
             "{allow:?}"
         );
     }
-    for guarded in ["hooks", "config", "modules"] {
+    // only this worktree's own directory, not the other worktrees' (nor the pointer files)
+    assert!(!allow.contains(&format!("{}/worktrees", common.display())));
+    for guarded in ["hooks", "config", "modules", "worktrees/extra-wt/commondir"] {
         assert!(
             deny.contains(&format!("{}/{guarded}", common.display())),
             "{deny:?}"
@@ -539,7 +542,7 @@ fn an_opened_worktree_commits_into_its_main_repository_but_cannot_change_its_hoo
 #[test]
 fn codex_gets_the_folder_as_writable_only_once_the_plan_is_approved() {
     let r = rig();
-    let paths = sandbox(&r, vec![OpenedFolder::new(r.extra.clone())]);
+    let paths = sandbox(&r, vec![OpenedFolder::new(r.extra.clone(), None)]);
     let home = r.base.join("home");
     let normal = codex_config("yard", "s1", &r.ws, &balanced_profile(), &home, &paths);
     let e = r.extra.display();
@@ -608,7 +611,7 @@ fn two_opened_folders_of_one_repository_do_not_repeat_a_key() {
         &r.extra,
         &["worktree", "add", "-q", "-b", "w2", wt2.to_str().unwrap()],
     );
-    let paths = sandbox(&r, vec![OpenedFolder::new(wt1), OpenedFolder::new(wt2)]);
+    let paths = sandbox(&r, vec![OpenedFolder::new(wt1, None), OpenedFolder::new(wt2, None)]);
     let normal = codex_config(
         "yard",
         "s1",
@@ -618,4 +621,77 @@ fn two_opened_folders_of_one_repository_do_not_repeat_a_key() {
         &paths,
     );
     toml_is_valid(&normal.config_toml);
+}
+
+// ---------- the repository behind an opened folder ----------
+
+fn claude_lists(r: &Rig, folder: OpenedFolder) -> (Vec<String>, Vec<String>) {
+    let s = claude_settings(
+        "yard",
+        "s1",
+        &r.ws,
+        &balanced_profile(),
+        &sandbox(r, vec![folder]),
+        true,
+    );
+    (
+        strings(&s["sandbox"]["filesystem"]["allowWrite"]),
+        strings(&s["sandbox"]["filesystem"]["denyWrite"]),
+    )
+}
+
+#[test]
+fn a_planted_git_pointer_opens_nothing_outside_the_folder() {
+    let r = rig();
+    let planted = r.base.join("planted");
+    std::fs::create_dir_all(&planted).unwrap();
+    let victim = r.sibling.join(".git");
+    std::fs::write(
+        planted.join(".git"),
+        format!("gitdir: {}\n", victim.display()),
+    )
+    .unwrap();
+    let folder = OpenedFolder::new(planted.clone(), None);
+    assert!(folder.git.is_none());
+    let (allow, deny) = claude_lists(&r, folder);
+    assert!(!allow.iter().any(|a| a.contains("sibling")), "{allow:?}");
+    assert!(deny.contains(&planted.join(".git").display().to_string()));
+}
+
+#[test]
+fn a_subfolder_of_a_repository_does_not_open_the_repository_around_it() {
+    let r = rig();
+    let sub = r.extra.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let folder = OpenedFolder::new(sub.clone(), None);
+    assert!(folder.git.is_none());
+    let (allow, deny) = claude_lists(&r, folder);
+    assert!(!allow.iter().any(|a| a.contains(".git")), "{allow:?}");
+    assert!(deny.contains(&sub.join(".git").display().to_string()));
+}
+
+#[test]
+fn a_folder_without_git_cannot_get_one_made_in_it() {
+    let r = rig();
+    let plain = r.base.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let (_, deny) = claude_lists(&r, OpenedFolder::new(plain.clone(), None));
+    assert!(deny.contains(&plain.join(".git").display().to_string()), "{deny:?}");
+}
+
+#[test]
+fn a_repository_that_changed_since_the_folder_was_opened_is_not_opened() {
+    let r = rig();
+    let wt = r.base.join("wt-rec");
+    git(
+        &r.extra,
+        &["worktree", "add", "-q", "-b", "rec", wt.to_str().unwrap()],
+    );
+    let same = r.extra.join(".git").canonicalize().unwrap();
+    let kept = OpenedFolder::new(wt.clone(), Some(&same.to_string_lossy()));
+    assert!(kept.git.is_some());
+    let changed = OpenedFolder::new(wt.clone(), Some("/somewhere/else/.git"));
+    assert!(changed.git.is_none());
+    let was_none = OpenedFolder::new(wt, Some(""));
+    assert!(was_none.git.is_none());
 }

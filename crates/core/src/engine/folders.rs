@@ -27,6 +27,13 @@ pub(crate) struct PlannedWorkspace {
     pub repo: Option<PathBuf>,
 }
 
+/// What is recorded about the repository of a folder at the moment it is opened.
+pub(crate) fn git_record(folder: &Path) -> String {
+    switchyard_policies::own_git_dirs(folder)
+        .map(|g| g.common_dir.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 impl Engine {
     /// Everything that must stay out of reach of a folder, as known on this computer now.
     async fn folder_limits(
@@ -203,11 +210,33 @@ impl Engine {
                 Ok(real) if !real.is_dir() => Err("it is no longer a folder".to_string()),
                 Ok(real) => match why_not_openable(real, &limits) {
                     Some(why) => Err(format!("it may not be opened any more: {why}")),
-                    None => Ok(real.clone()),
+                    None => match switchyard_policies::own_git_dirs(real) {
+                        // the repository behind a linked worktree is judged like a folder
+                        Some(git) if !git.common_dir.starts_with(real) => {
+                            match why_not_openable(&git.common_dir, &limits) {
+                                Some(why) => Err(format!(
+                                    "its repository in {} may not be opened: {why}",
+                                    git.common_dir.display()
+                                )),
+                                None => Ok(real.clone()),
+                            }
+                        }
+                        _ => Ok(real.clone()),
+                    },
                 },
             };
             match verdict {
-                Ok(real) => out.folders.push(real),
+                Ok(real) => {
+                    let recorded = session.extra_folder_git.get(stored);
+                    if recorded.is_some_and(|r| *r != git_record(&real)) {
+                        out.gaps.push(format!(
+                            "The git repository of {stored} is not the one it had when the folder \
+                             was opened. Only the folder itself is open for writing; its git \
+                             directory is not."
+                        ));
+                    }
+                    out.folders.push(real)
+                }
                 Err(why) => out.gaps.push(format!(
                     "The folder {stored} was opened for this session but is closed now: {why}."
                 )),

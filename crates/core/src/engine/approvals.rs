@@ -193,6 +193,8 @@ impl Engine {
                 return false;
             }
             s.extra_folders.push(text.clone());
+            s.extra_folder_git
+                .insert(text.clone(), super::folders::git_record(path));
             added = true;
             true
         })?;
@@ -204,6 +206,7 @@ impl Engine {
         let _ = self.update_session(id, |s| {
             let before = s.extra_folders.len();
             s.extra_folders.retain(|f| *f != text);
+            s.extra_folder_git.remove(&text);
             s.extra_folders.len() != before
         });
     }

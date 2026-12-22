@@ -193,6 +193,7 @@ mod tests {
             unreviewable_files: Vec::new(),
             uses_lfs: false,
             extra_folders: Vec::new(),
+            extra_folder_git: Default::default(),
             created_at: Utc.with_ymd_and_hms(2026, 3, 4, 10, 0, 0).unwrap(),
             ended_at: None,
             usage: TokenUsage::default(),
