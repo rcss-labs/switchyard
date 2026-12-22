@@ -41,6 +41,15 @@ import FakeCoreKit
         for key in ["terminal", "interruption", "last_message", "last_event_at"] { #expect(object[key] == nil, "\(key)") }
     }
 
+    @Test func aHostWhoseRunnerIsTooOldIsReadAndAnUnknownStateIsKept() throws {
+        func host(_ status: String) throws -> AgentHost {
+            try CoreJSON.decoder.decode(AgentHost.self, from: Data(#"{"name":"h","ssh_target":"u@h","status":"\#(status)"}"#.utf8))
+        }
+        #expect(try host("needs_update").status == .needsUpdate)
+        #expect(HostStatus.needsUpdate.label == "Update Switchyard on this computer")
+        #expect(try host("from_the_future").status == .unknown, "one new value does not hide the host")
+    }
+
     @Test func terminalWantedIsAnEvent() throws {
         let json = #"{"type":"terminal_wanted","data":{"session_id":"s9"}}"#
         #expect(try CoreJSON.decoder.decode(Event.self, from: Data(json.utf8)) == .terminalWanted(sessionId: "s9"))

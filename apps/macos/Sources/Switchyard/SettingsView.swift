@@ -605,7 +605,7 @@ struct HostsView: View {
                             Text(host.sshTarget.isEmpty ? "This Mac" : host.sshTarget).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text(host.status.label).foregroundStyle(.secondary)
+                        Text(host.status.label).foregroundStyle(.secondary).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 260, alignment: .trailing)
                         if let v = host.daemonVersion { Badge(text: "v\(v)") }
                         if host.name != localHostName { Button("Remove", role: .destructive) { removing = host } }
                     }

@@ -171,6 +171,13 @@ public enum CredentialVisibility: String, Codable, Sendable, CaseIterable, Hasha
 public enum HostStatus: String, Codable, Sendable, CaseIterable, Hashable {
     /// `needsUpdate`: the Runner on that computer is too old for this Core.
     case connected, connecting, disconnected, needsUpdate = "needs_update"
+    /// A state from a newer Core.
+    case unknown
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = HostStatus(rawValue: raw) ?? .unknown
+    }
 
     public var label: String {
         switch self {
@@ -178,6 +185,7 @@ public enum HostStatus: String, Codable, Sendable, CaseIterable, Hashable {
         case .connecting: "Connecting"
         case .disconnected: "Disconnected"
         case .needsUpdate: "Update Switchyard on this computer"
+        case .unknown: "Unknown"
         }
     }
 }
