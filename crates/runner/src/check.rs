@@ -21,9 +21,18 @@ struct Finished {
 
 /// Runs a program with a time limit; the process is killed when it is exceeded.
 fn run_limited(program: &Path, args: &[&str], path_var: &str, limit: Duration) -> Option<Finished> {
+    run_limited_in(program, args, &[("PATH", path_var)], limit)
+}
+
+fn run_limited_in(
+    program: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    limit: Duration,
+) -> Option<Finished> {
     let mut child = Command::new(program)
         .args(args)
-        .env("PATH", path_var)
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -127,6 +136,40 @@ pub fn check_cli(
     }
 }
 
+/// Whether `<agent> --help` names `flag`: `None` when that cannot be told (not found, no answer
+/// within `limit`, no help text), so a caller never takes a guess for a fact. `home` is the HOME
+/// the CLI sees; it only prints its help.
+pub fn help_names_flag(
+    agent: AgentKind,
+    chosen: Option<&Path>,
+    programs: &ProgramFinder,
+    home: &Path,
+    flag: &str,
+    limit: Duration,
+) -> Option<bool> {
+    let name = match agent {
+        AgentKind::Claude => "claude",
+        AgentKind::Codex => "codex",
+    };
+    let path = chosen
+        .map(Path::to_path_buf)
+        .or_else(|| programs.find(name))?;
+    let path_var = programs.path_for(&path);
+    let home = home.to_string_lossy();
+    let help = run_limited_in(
+        &path,
+        &["--help"],
+        &[("PATH", &path_var), ("HOME", &home)],
+        limit,
+    )
+    .filter(|f| f.status.success() && !f.stdout.trim().is_empty())?;
+    Some(help.stdout.split_whitespace().any(|w| {
+        w.trim_end_matches(',') == flag
+            || w.strip_prefix(flag)
+                .is_some_and(|rest| rest.starts_with('=') || rest.starts_with('['))
+    }))
+}
+
 /// Claude Code, then Codex.
 pub fn check_clis(programs: &ProgramFinder, limit: Duration) -> Vec<CliCheck> {
     vec![
@@ -148,6 +191,36 @@ mod tests {
 
     fn finder(dir: &Path) -> ProgramFinder {
         ProgramFinder::new(dir, None, format!("{}:/usr/bin:/bin", dir.display()).into())
+    }
+
+    #[test]
+    fn help_names_a_flag_only_when_it_is_really_listed_and_never_guesses() {
+        let d = tempfile::tempdir().unwrap();
+        let ask = |script: &str| {
+            tool(d.path(), "claude", script);
+            help_names_flag(
+                AgentKind::Claude,
+                None,
+                &finder(d.path()),
+                d.path(),
+                "--remote-control",
+                Duration::from_millis(500),
+            )
+        };
+        assert_eq!(
+            ask(r#"echo "  --remote-control [name]  Start""#),
+            Some(true)
+        );
+        // A flag with a longer name is another flag.
+        assert_eq!(
+            ask(r#"echo "  --remote-control-session-name-prefix <prefix>""#),
+            Some(false)
+        );
+        assert_eq!(ask("echo '  --model <m>'"), Some(false));
+        // No help text, a failure, or no answer in time: not known.
+        assert_eq!(ask("true"), None);
+        assert_eq!(ask("echo '--remote-control'; exit 2"), None);
+        assert_eq!(ask("sleep 5"), None);
     }
 
     #[test]

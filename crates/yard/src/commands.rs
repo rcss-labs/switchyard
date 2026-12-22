@@ -131,6 +131,12 @@ pub struct NewArgs {
     /// Skip the plan step
     #[arg(long)]
     pub no_plan_first: bool,
+    /// Claude: let the owner follow and steer this agent from claude.ai (default: the setting)
+    #[arg(long, conflicts_with = "no_remote_control")]
+    pub remote_control: bool,
+    /// Claude: start without Remote Control
+    #[arg(long)]
+    pub no_remote_control: bool,
     /// Claude: ignore the repository's own settings, CLAUDE.md and skills (so its hooks cannot run)
     #[arg(long)]
     pub isolate_project: bool,
@@ -466,7 +472,11 @@ fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Fail
             (_, true) => Some(false),
             _ => None,
         },
-        remote_control: None,
+        remote_control: match (args.remote_control, args.no_remote_control) {
+            (true, _) => Some(true),
+            (_, true) => Some(false),
+            _ => None,
+        },
         overrides: Default::default(),
         isolate_project: args.isolate_project.then_some(true),
         trust_project_hooks: args.trust_project_hooks.then_some(true),

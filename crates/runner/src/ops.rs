@@ -214,6 +214,13 @@ pub enum Op {
     },
     /// Claude Code and Codex on this host: found, version, logged in (`hosts.check`).
     CheckClis,
+    /// Whether the agent's `--help` names `flag`; null when that cannot be told. `executable` is
+    /// the owner's choice for this host, else the program is looked up.
+    HelpNamesFlag {
+        agent: AgentKind,
+        executable: Option<String>,
+        flag: String,
+    },
     /// The owner's Claude settings (`~/.claude/settings.json`, `settings.local.json`) and, when
     /// given, the project's own, to find the folders they open for writing.
     ClaudeSettings {
@@ -537,6 +544,24 @@ impl LocalBackend {
                     std::time::Duration::from_secs(8)
                 ))
             }
+            Op::HelpNamesFlag {
+                agent,
+                executable,
+                flag,
+            } => {
+                let programs = self.programs.clone().unwrap_or_else(|| {
+                    Arc::new(crate::programs::ProgramFinder::from_env(&self.home))
+                });
+                let chosen = executable.map(PathBuf::from).filter(|p| p.is_file());
+                json!(crate::check::help_names_flag(
+                    agent,
+                    chosen.as_deref(),
+                    &programs,
+                    &self.home,
+                    &flag,
+                    std::time::Duration::from_secs(3)
+                ))
+            }
             Op::SandboxFiles { request } => {
                 json!(host::sandbox_files(*request, &self.facts, &self.home))
             }
@@ -810,6 +835,22 @@ impl Workspace {
     }
     pub async fn check_clis(&self) -> OpResult<Vec<switchyard_proto::CliCheck>> {
         self.typed(Op::CheckClis).await
+    }
+    /// `None`: not known (not found, no answer, an older Runner without this op).
+    pub async fn help_names_flag(
+        &self,
+        agent: AgentKind,
+        executable: Option<&str>,
+        flag: &str,
+    ) -> Option<bool> {
+        self.typed::<Option<bool>>(Op::HelpNamesFlag {
+            agent,
+            executable: executable.map(str::to_string),
+            flag: flag.into(),
+        })
+        .await
+        .ok()
+        .flatten()
     }
     pub async fn rules(&self, agent: AgentKind, repo: &str, cwd: &str) -> OpResult<Vec<RuleFile>> {
         self.typed(Op::Rules {
