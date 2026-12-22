@@ -155,7 +155,7 @@ wait_screen() {  # wait_screen <session id> <text>
     grep -qF -- "$2" "$work/term/$1.out" 2>/dev/null && return 0
     sleep 0.1
   done
-  tail -40 "$work/term/$1.out" "$work/term/$1.err" "$work/core.log" >&2 || true
+  tail -n 40 "$work/term/$1.out" "$work/term/$1.err" "$work/core.log" >&2 || true
   fail "the terminal of $1 never showed: $2"
 }
 type_line() { printf '%s\r' "$2" >"$work/term/$1.in"; }
@@ -265,8 +265,14 @@ kill -9 "$core_pid"; wait "$core_pid" 2>/dev/null || true
 close_terminals
 rm -f "$work/term/$rid.out" "$work/term/$pid.out"
 start_core
-open_terminal "$rid"
-open_terminal "$pid"
+for id in "$rid" "$pid"; do
+  # An app is asked for a terminal once Core knows that the old run is over.
+  for _ in $(seq 1 150); do
+    [[ "$(field "$(rpc sessions.get "{\"id\":\"$id\"}")" 'x.get("terminal")')" == None ]] && break
+    sleep 0.1
+  done
+  open_terminal "$id"
+done
 wait_screen "$rid" "(resumed $rid)"
 wait_screen "$pid" "(resumed $pid)"
 plan_session="$(rpc sessions.get "{\"id\":\"$pid\"}")"
