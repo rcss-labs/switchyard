@@ -109,6 +109,14 @@ private struct BannerRow: View {
                 Button("Approve plan") { Task { await store.approvePlan(session.id) } }.buttonStyle(SignalButtonStyle(compact: true))
                 Button("View plan") { store.tab = .plan }
             }
+        } else if session.planNeedsApproval, session.state != .preparing, session.state != .failed, session.state != .waitingOnMe {
+            row(tint: .blue, icon: "lock.fill") {
+                Text("Plan not approved").fontWeight(.semibold)
+                Text("The agent can only read until you approve the plan.").foregroundStyle(.secondary)
+            } actions: {
+                Button("Approve plan") { Task { await store.approvePlan(session.id) } }.buttonStyle(SignalButtonStyle(compact: true))
+                Button("View plan") { store.tab = .plan }
+            }
         } else if session.state == .waitingOnMe {
             row(tint: Brand.signalOrange, icon: "questionmark.bubble.fill") {
                 Text(session.waitingReason?.label ?? "Waiting on me").fontWeight(.semibold)
