@@ -61,7 +61,21 @@ impl Engine {
         empty()
     }
 
-    pub(crate) fn settings_save(&self, settings: switchyard_proto::Settings) -> ApiResult {
+    pub(crate) fn settings_save(
+        &self,
+        sent: switchyard_proto::Settings,
+        keys: &[String],
+    ) -> ApiResult {
+        // What the request did not send stays as it is stored.
+        let mut merged = serde_json::to_value(self.settings()).map_err(internal)?;
+        let sent_json = serde_json::to_value(&sent).map_err(internal)?;
+        if let (Some(to), Some(from)) = (merged.as_object_mut(), sent_json.as_object()) {
+            for (key, value) in from.iter().filter(|(k, _)| keys.contains(k)) {
+                to.insert(key.clone(), value.clone());
+            }
+        }
+        let settings: switchyard_proto::Settings =
+            serde_json::from_value(merged).map_err(internal)?;
         if settings.poll_interval_seconds < 30 {
             return Err(invalid("poll_interval_seconds must be at least 30"));
         }
