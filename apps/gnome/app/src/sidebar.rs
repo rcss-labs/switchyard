@@ -15,6 +15,8 @@ pub enum Selection {
     Inbox,
     Agent(String),
     Extensions,
+    Usage,
+    Machine,
     Settings(SettingsPage),
 }
 
@@ -33,6 +35,8 @@ fn row_name(selection: &Selection) -> String {
         Selection::Inbox => "inbox".into(),
         Selection::Agent(id) => format!("agent:{id}"),
         Selection::Extensions => "extensions".into(),
+        Selection::Usage => "usage".into(),
+        Selection::Machine => "machine".into(),
         Selection::Settings(SettingsPage::Hosts) => "hosts".into(),
         Selection::Settings(_) => "settings".into(),
     }
@@ -85,6 +89,13 @@ impl Sidebar {
         footer.add_css_class("navigation-sidebar");
         footer.set_selection_mode(gtk::SelectionMode::Single);
         footer.append(&nav_row(
+            "usage",
+            "x-office-spreadsheet-symbolic",
+            "Usage",
+            0,
+        ));
+        footer.append(&nav_row("machine", "computer-symbolic", "Machine", 0));
+        footer.append(&nav_row(
             "extensions",
             "application-x-addon-symbolic",
             "Skills & Plugins",
@@ -136,6 +147,8 @@ impl Sidebar {
         let command = match name {
             "inbox" => UiCommand::OpenInbox,
             "extensions" => UiCommand::OpenExtensions,
+            "usage" => UiCommand::OpenUsage,
+            "machine" => UiCommand::OpenMachine,
             "hosts" => UiCommand::OpenSettings(SettingsPage::Hosts),
             "settings" => UiCommand::OpenSettings(SettingsPage::General),
             other => match other.strip_prefix("agent:") {

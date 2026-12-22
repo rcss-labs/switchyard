@@ -323,7 +323,7 @@ impl UsageReport {
             }
         }
         let all: f64 = rows.values().map(|r| r.0).sum();
-        let mut rows: Vec<(String, (f64, Option<AgentKind>, bool))> = rows.into_iter().collect();
+        let mut rows: Vec<_> = rows.into_iter().collect();
         rows.sort_by(|a, b| {
             b.1 .0
                 .partial_cmp(&a.1 .0)
@@ -406,19 +406,19 @@ pub fn format_axis(metric: Metric, value: f64) -> String {
 }
 
 /// The chart's top and its grid lines: a round number above the highest bar.
-pub fn chart_scale(days: &[DayBar], metric: Metric) -> (f64, Vec<f64>) {
+pub fn chart_scale(days: &[DayBar], metric: Metric) -> (f64, [f64; 3]) {
     let highest = days.iter().map(|d| d.total(metric)).fold(0.0, f64::max);
     let top = nice_ceiling(highest);
-    (top, vec![0.0, top / 3.0, top * 2.0 / 3.0, top])
+    (top, [0.0, top / 2.0, top])
 }
 
-/// 1, 2, 2.5, 5 or 10 times a power of ten, not below `value`; 1 when there is nothing to show.
+/// 1, 2, 4, 5 or 10 times a power of ten, not below `value`; 1 when there is nothing to show.
 pub fn nice_ceiling(value: f64) -> f64 {
     if value <= 0.0 || !value.is_finite() {
         return 1.0;
     }
     let power = 10f64.powf(value.log10().floor());
-    for step in [1.0, 2.0, 3.0, 5.0, 10.0] {
+    for step in [1.0, 2.0, 4.0, 5.0, 10.0] {
         if step * power >= value * 0.999_999 {
             return step * power;
         }
@@ -500,9 +500,10 @@ pub fn columns_for_width(width: i32) -> Vec<AgentColumn> {
     use AgentColumn::*;
     let all = [Agent, Tool, Repository, Model, Result, Worked, Waited, Cost];
     let keep = match width {
-        w if w >= 900 => 8,
-        w if w >= 760 => 7,
-        w if w >= 640 => 6,
+        w if w >= 1000 => 8,
+        w if w >= 880 => 7,
+        w if w >= 770 => 6,
+        w if w >= 640 => 5,
         w if w >= 520 => 4,
         _ => 3,
     };
@@ -702,7 +703,7 @@ mod tests {
     fn the_chart_scale_is_a_round_number_above_the_highest_day() {
         assert_eq!(nice_ceiling(14.1), 20.0);
         assert_eq!(nice_ceiling(7.2), 10.0);
-        assert_eq!(nice_ceiling(2.4), 3.0);
+        assert_eq!(nice_ceiling(2.4), 4.0);
         assert_eq!(nice_ceiling(0.0), 1.0);
         let r = report();
         let (top, ticks) = chart_scale(&r.days, Metric::Cost);
@@ -712,8 +713,7 @@ mod tests {
             .map(|d| d.total(Metric::Cost))
             .fold(0.0, f64::max);
         assert!(top >= highest);
-        assert_eq!(ticks.first(), Some(&0.0));
-        assert_eq!(ticks.last(), Some(&top));
+        assert_eq!(ticks, [0.0, top / 2.0, top]);
     }
 
     #[test]
@@ -744,7 +744,7 @@ mod tests {
         let narrow = columns_for_width(400);
         assert!(narrow.contains(&AgentColumn::Agent) && narrow.contains(&AgentColumn::Cost));
         assert!(narrow.len() < wide.len());
-        for width in [400, 560, 700, 800, 1000] {
+        for width in [400, 560, 700, 800, 1000, 1400] {
             let c = columns_for_width(width);
             assert!(c.len() >= columns_for_width(width - 50).len());
         }

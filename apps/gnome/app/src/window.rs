@@ -6,11 +6,13 @@ use crate::dialogs;
 use crate::disconnected::DisconnectedView;
 use crate::extensions::ExtensionsView;
 use crate::inbox::InboxView;
+use crate::machine::MachineView;
 use crate::settings::SettingsView;
 use crate::sidebar::{Selection, Sidebar};
 use crate::terminal::Terminals;
 use crate::tray::{TrayApproval, TrayCommand, TrayHandle};
 use crate::updates::UpdateBanner;
+use crate::usage::UsageView;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::controller::{Change, Controller};
@@ -36,6 +38,8 @@ pub struct MainWindow {
     actions_slot: gtk::Box,
     inbox: Rc<InboxView>,
     extensions: Rc<ExtensionsView>,
+    usage: Rc<UsageView>,
+    machine: Rc<MachineView>,
     sidebar_page: adw::NavigationPage,
     agent: Rc<AgentView>,
     settings: Rc<SettingsView>,
@@ -49,6 +53,8 @@ pub struct MainWindow {
     /// The fallback from "restarting" to the normal disconnected page is already scheduled.
     restart_fallback_armed: Cell<bool>,
     hold: RefCell<Option<gtk::gio::ApplicationHoldGuard>>,
+    /// The owner answered the question about unsaved edits: the window may close now.
+    closing: Cell<bool>,
 }
 
 impl MainWindow {
@@ -65,6 +71,7 @@ impl MainWindow {
             view_path,
         ));
         controller.set_relaunched_for(saved.relaunched_for.clone());
+        crate::theme::apply_choice(saved.theme());
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -109,11 +116,16 @@ impl MainWindow {
         let terminals = Terminals::new(ctx.clone());
         let inbox = InboxView::new(ctx.clone());
         let extensions = ExtensionsView::new(ctx.clone());
+        let usage = UsageView::new(ctx.clone());
+        let machine = MachineView::new(ctx.clone());
         let agent = AgentView::new(ctx.clone(), terminals);
         let settings = SettingsView::new(ctx.clone());
         let disconnected = DisconnectedView::new(controller.socket_path());
 
         let stack = gtk::Stack::new();
+        // Only the page on show sets the minimum width: another page's needs must not widen this one.
+        stack.set_hhomogeneous(false);
+        stack.set_vhomogeneous(false);
         stack.add_named(&disconnected.root, Some("disconnected"));
         stack.add_named(
             &spinner_page("Connecting to Switchyard Core"),
@@ -128,16 +140,32 @@ impl MainWindow {
         stack.add_named(&agent.root, Some("agent"));
         stack.add_named(&settings.root, Some("settings"));
         stack.add_named(&extensions.root, Some("extensions"));
+        stack.add_named(&usage.root, Some("usage"));
+        stack.add_named(&machine.root, Some("machine"));
 
         let window_title = adw::WindowTitle::new("Inbox", "");
         let title_stack = gtk::Stack::new();
+        title_stack.set_hhomogeneous(false);
         title_stack.add_named(&window_title, Some("plain"));
         title_stack.add_named(&agent.header, Some("agent"));
+        title_stack.add_named(&extensions.tabs, Some("extensions"));
         let content_header = adw::HeaderBar::new();
         content_header.set_title_widget(Some(&title_stack));
         let actions_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         actions_slot.append(&agent.actions);
         content_header.pack_end(&actions_slot);
+        // With the sidebar folded away there is no other way to start an agent: the same labelled button,
+        // which shrinks to the plus only when the window is too narrow for a word.
+        let new_agent_compact = gtk::Button::new();
+        let compact_content = adw::ButtonContent::new();
+        compact_content.set_icon_name("list-add-symbolic");
+        compact_content.set_label("New agent");
+        new_agent_compact.set_child(Some(&compact_content));
+        new_agent_compact.add_css_class("suggested-action");
+        new_agent_compact.set_action_name(Some("app.new-agent"));
+        new_agent_compact.set_tooltip_text(Some("Start an agent (Ctrl+Shift+N)"));
+        new_agent_compact.set_visible(false);
+        content_header.pack_start(&new_agent_compact);
         let content_view = adw::ToolbarView::new();
         content_view.add_top_bar(&content_header);
         content_view.set_content(Some(&stack));
@@ -168,7 +196,33 @@ impl MainWindow {
             adw::LengthUnit::Sp,
         ));
         breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
+        breakpoint.add_setter(&new_agent_compact, "visible", Some(&true.to_value()));
         window.add_breakpoint(breakpoint);
+        // Two panes inside a page (inbox, global files) stack earlier than the window's own sidebar does.
+        let panes = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            820.0,
+            adw::LengthUnit::Sp,
+        ));
+        panes.add_setter(&extensions.files.root, "collapsed", Some(&true.to_value()));
+        panes.add_setter(&inbox.split, "collapsed", Some(&true.to_value()));
+        window.add_breakpoint(panes);
+        // The agent header keeps the state and drops host and policy (still on the Info tab) to fit 960 px.
+        let header_fit = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            1100.0,
+            adw::LengthUnit::Sp,
+        ));
+        header_fit.add_setter(&agent.detail_chips, "visible", Some(&false.to_value()));
+        window.add_breakpoint(header_fit);
+        // Very narrow: the plus alone.
+        let tiny = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            480.0,
+            adw::LengthUnit::Sp,
+        ));
+        tiny.add_setter(&compact_content, "label", Some(&"".to_value()));
+        window.add_breakpoint(tiny);
 
         let win = Rc::new(MainWindow {
             window,
@@ -183,6 +237,8 @@ impl MainWindow {
             actions_slot,
             inbox,
             extensions,
+            usage,
+            machine,
             sidebar_page,
             agent,
             settings,
@@ -194,6 +250,7 @@ impl MainWindow {
             relaunching: Cell::new(false),
             restart_fallback_armed: Cell::new(false),
             hold: RefCell::new(None),
+            closing: Cell::new(false),
         });
 
         // Remember the window and sidebar size. Closing the window only detaches the terminals: the agents run
@@ -202,6 +259,18 @@ impl MainWindow {
         win.window.connect_close_request(move |window| {
             if let Some(win) = weak.upgrade() {
                 win.remember_window(window);
+                // Edits of a global file are asked about, not dropped with the window.
+                if win.extensions.files.has_unsaved_edits() && !win.closing.get() {
+                    let weak = Rc::downgrade(&win);
+                    let window = window.clone();
+                    win.extensions.files.confirm_leave(move || {
+                        if let Some(win) = weak.upgrade() {
+                            win.closing.set(true);
+                        }
+                        window.close();
+                    });
+                    return gtk::glib::Propagation::Stop;
+                }
             }
             gtk::glib::Propagation::Proceed
         });
@@ -267,6 +336,15 @@ impl MainWindow {
                 self.settings.show_page(page);
             }
             UiCommand::OpenExtensions => self.select(Selection::Extensions, None),
+            UiCommand::OpenGlobalFiles => {
+                self.select(Selection::Extensions, None);
+                self.extensions.show_files();
+            }
+            UiCommand::OpenUsage => self.select(Selection::Usage, None),
+            UiCommand::OpenMachine => self.select(Selection::Machine, None),
+            UiCommand::UsagePeriod(days) => self.usage.set_days(days),
+            UiCommand::UsageMetric(metric) => self.usage.set_metric(metric),
+            UiCommand::MachinePeriod(period) => self.machine.set_period(period),
             UiCommand::NewAgent => dialogs::new_agent(&self.ctx, &self.window),
             UiCommand::SendToAgent(item) => dialogs::send_to_agent(&self.ctx, &self.window, &item),
             UiCommand::FocusSearch => {
@@ -298,6 +376,8 @@ impl MainWindow {
             Selection::Inbox => SavedSelection::Inbox,
             Selection::Agent(id) => SavedSelection::Agent { id: id.clone() },
             Selection::Extensions => SavedSelection::Extensions,
+            Selection::Usage => SavedSelection::Usage,
+            Selection::Machine => SavedSelection::Machine,
             Selection::Settings(page) => SavedSelection::Settings {
                 page: page.name().to_string(),
             },
@@ -307,6 +387,22 @@ impl MainWindow {
     }
 
     pub fn select(self: &Rc<Self>, selection: Selection, tab: Option<Tab>) {
+        // Leaving Skills & Plugins with unsaved edits in a global file asks first.
+        if self.selected() == Selection::Extensions
+            && selection != Selection::Extensions
+            && self.extensions.files.has_unsaved_edits()
+        {
+            self.sidebar.set_selection(&Selection::Extensions);
+            let win = self.clone();
+            self.extensions.files.confirm_leave(move || {
+                win.go(selection, tab);
+            });
+            return;
+        }
+        self.go(selection, tab);
+    }
+
+    fn go(self: &Rc<Self>, selection: Selection, tab: Option<Tab>) {
         *self.selection.borrow_mut() = selection.clone();
         self.remember_selection(&selection);
         self.sidebar.set_selection(&selection);
@@ -325,6 +421,8 @@ impl MainWindow {
             SavedSelection::Inbox => Selection::Inbox,
             SavedSelection::Agent { id } => Selection::Agent(id),
             SavedSelection::Extensions => Selection::Extensions,
+            SavedSelection::Usage => Selection::Usage,
+            SavedSelection::Machine => Selection::Machine,
             SavedSelection::Settings { page } => {
                 Selection::Settings(SettingsPage::from_name(&page).unwrap_or(SettingsPage::General))
             }
@@ -376,6 +474,9 @@ impl MainWindow {
                     );
                 }
             }
+            Some("usage") => self.select(Selection::Usage, None),
+            Some("machine") => self.select(Selection::Machine, None),
+            Some("files") => self.handle(UiCommand::OpenGlobalFiles),
             Some("extensions") => {
                 self.select(Selection::Extensions, None);
                 // The id itself contains colons, so it is everything after "extensions:".
@@ -488,6 +589,14 @@ impl MainWindow {
                     &format!("{} installed", state.extensions.len()),
                 );
             }
+            Selection::Usage => {
+                self.usage.refresh(&state);
+                self.show_page("usage", "Usage", "");
+            }
+            Selection::Machine => {
+                self.machine.refresh(&state);
+                self.show_page("machine", "Machine", "");
+            }
             Selection::Settings(page) => {
                 self.settings.refresh(&state);
                 self.show_page("settings", "Settings", page.label());
@@ -509,6 +618,10 @@ impl MainWindow {
             self.title_stack.set_visible_child_name("agent");
             self.actions_slot.set_visible(true);
             self.content_page.set_title("Agent");
+        } else if page == "extensions" {
+            self.title_stack.set_visible_child_name("extensions");
+            self.actions_slot.set_visible(false);
+            self.content_page.set_title("Skills & Plugins");
         } else {
             self.title_stack.set_visible_child_name("plain");
             self.window_title.set_title(title);

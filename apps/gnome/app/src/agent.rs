@@ -61,6 +61,8 @@ type OverrideRows = Rc<RefCell<Vec<(Capability, RuleMode, Vec<RuleMode>, adw::Co
 pub struct AgentView {
     pub root: gtk::Box,
     pub header: gtk::Box,
+    /// Host and policy: on the Info tab too, so a narrow window may hide them here.
+    pub detail_chips: gtk::Box,
     pub actions: gtk::Box,
     ctx: Rc<Ctx>,
     terminals: Rc<Terminals>,
@@ -191,6 +193,7 @@ impl AgentView {
         let view = Rc::new(AgentView {
             root,
             header,
+            detail_chips: gtk::Box::new(gtk::Orientation::Horizontal, 8),
             actions,
             ctx,
             terminals,
@@ -376,10 +379,12 @@ impl AgentView {
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.set_max_width_chars(30);
         self.header.append(&title);
-        self.header
+        clear_box(&self.detail_chips);
+        self.detail_chips
             .append(&chip(agent_kind_label(session.agent), "agent"));
-        self.header.append(&chip(&session.host, ""));
-        self.header.append(&chip(&session.policy, ""));
+        self.detail_chips.append(&chip(&session.host, ""));
+        self.detail_chips.append(&chip(&session.policy, ""));
+        self.header.append(&self.detail_chips);
         let state_text = match (session.state, session.waiting_reason) {
             (SessionState::WaitingOnMe, Some(r)) => {
                 format!("Waiting on me: {}", waiting_reason_label(r))
@@ -428,6 +433,8 @@ impl AgentView {
         let links = agent_links(session, state);
         let text = dim_label(&source);
         text.add_css_class("caption");
+        text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        text.set_tooltip_text(Some(&source));
         self.source.append(&text);
         for link in [&links.source, &links.pull_request].into_iter().flatten() {
             let button = gtk::Button::with_label(&link.label);
@@ -466,6 +473,8 @@ impl AgentView {
             return;
         };
         self.banner.set_visible(true);
+        // Text above its buttons when there are many: a narrow window wraps them instead of cutting them.
+        self.banner.set_orientation(gtk::Orientation::Horizontal);
         let text = gtk::Label::new(None);
         text.set_xalign(0.0);
         text.set_hexpand(true);
@@ -492,6 +501,13 @@ impl AgentView {
                 warning,
             } => {
                 self.banner.add_css_class("approval");
+                self.banner.set_orientation(gtk::Orientation::Vertical);
+                let actions = gtk::FlowBox::new();
+                actions.set_selection_mode(gtk::SelectionMode::None);
+                actions.set_homogeneous(false);
+                actions.set_column_spacing(6);
+                actions.set_row_spacing(6);
+                actions.set_max_children_per_line(6);
                 let extra = if more > 0 {
                     format!("  (+{more} more)")
                 } else {
@@ -529,12 +545,13 @@ impl AgentView {
                     }
                     let (ctx, approval_id) = (ctx.clone(), approval_id.clone());
                     b.connect_clicked(move |_| dialogs::decide(&ctx, &approval_id, decision, None));
-                    self.banner.append(&b);
+                    actions.append(&b);
                 }
                 let deny = button("Deny...");
                 let (ctx, root) = (ctx.clone(), self.root.clone());
                 deny.connect_clicked(move |_| dialogs::deny(&ctx, &root, &approval_id));
-                self.banner.append(&deny);
+                actions.append(&deny);
+                self.banner.append(&actions);
             }
             Banner::PlanReady => {
                 self.banner.add_css_class("info");

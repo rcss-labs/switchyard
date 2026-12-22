@@ -340,6 +340,38 @@ pub fn session_lines(
     lines
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    Agent,
+    State,
+    Graph,
+    Now,
+    Memory,
+    Disk,
+    Folder,
+}
+
+/// Table columns that fit `width` pixels, so the table never scrolls sideways. The folder size goes first,
+/// then disk, state and memory; the agent, its graph and the current processor share stay.
+pub fn columns_for_width(width: i32) -> Vec<Column> {
+    use Column::*;
+    let keep = match width {
+        w if w >= 900 => 7,
+        w if w >= 790 => 6,
+        w if w >= 680 => 5,
+        w if w >= 550 => 4,
+        _ => 3,
+    };
+    let mut columns = vec![Agent, State, Graph, Now, Memory, Disk, Folder];
+    for drop in [Folder, Disk, State, Memory] {
+        if columns.len() <= keep {
+            break;
+        }
+        columns.retain(|c| *c != drop);
+    }
+    columns
+}
+
 /// Keeps the chosen agent while it is still listed, otherwise takes the first one.
 pub fn default_selection(lines: &[SessionLine], current: Option<&str>) -> Option<String> {
     current
@@ -828,6 +860,21 @@ mod tests {
         assert!(collecting_message(&s)
             .unwrap()
             .starts_with("Collecting data"));
+    }
+
+    #[test]
+    fn narrow_tables_keep_the_agent_its_graph_and_the_processor_share() {
+        assert_eq!(columns_for_width(1400).len(), 7);
+        for width in [300, 500, 600, 700, 800, 1000] {
+            let c = columns_for_width(width);
+            assert!(
+                c.contains(&Column::Agent)
+                    && c.contains(&Column::Graph)
+                    && c.contains(&Column::Now)
+            );
+            assert!(c.len() >= columns_for_width(width - 40).len());
+        }
+        assert!(!columns_for_width(600).contains(&Column::Folder));
     }
 
     #[test]

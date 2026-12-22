@@ -3,6 +3,7 @@
 //! unlock, and anything that runs code outside the sandbox is called out before it is confirmed.
 
 use crate::ctx::{signature, Ctx};
+use crate::files::FilesView;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::extensions::*;
@@ -33,6 +34,14 @@ type Reload = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
 pub struct ExtensionsView {
     pub root: gtk::Box,
+    /// "Skills & Plugins | Global files": shown in the header bar while this screen is open.
+    pub tabs: gtk::Box,
+    tab_buttons: Vec<gtk::ToggleButton>,
+    pages: gtk::Stack,
+    warnings: gtk::Box,
+    warnings_label: gtk::Label,
+    pub files: Rc<FilesView>,
+    switching: Cell<bool>,
     ctx: Rc<Ctx>,
     list_holder: gtk::Box,
     detail_holder: gtk::Box,
@@ -74,7 +83,7 @@ fn index_of<T: PartialEq + Copy>(choices: &[Option<T>], value: Option<T>) -> u32
 
 impl ExtensionsView {
     pub fn new(ctx: Rc<Ctx>) -> Rc<ExtensionsView> {
-        let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let plugins = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         let filter = filter_from_view(&ctx);
 
         let left = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -116,8 +125,8 @@ impl ExtensionsView {
         let list_scroller = scrolled(&list_holder);
         list_scroller.set_margin_bottom(8);
         left.append(&list_scroller);
-        root.append(&left);
-        root.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        plugins.append(&left);
+        plugins.append(&gtk::Separator::new(gtk::Orientation::Vertical));
 
         let detail_holder = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let stack = gtk::Stack::new();
@@ -125,10 +134,51 @@ impl ExtensionsView {
         stack.add_named(&scrolled(&clamped(&detail_holder, 760)), Some("detail"));
         let empty = adw::StatusPage::new();
         stack.add_named(&empty, Some("empty"));
-        root.append(&stack);
+        plugins.append(&stack);
+
+        // What Core could not read when it listed plugins, in its own words, above both tabs.
+        let warnings = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        warnings.add_css_class("sy-banner");
+        warnings.add_css_class("approval");
+        warnings.set_visible(false);
+        warnings.append(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+        let warnings_label = label("");
+        warnings_label.set_wrap(true);
+        warnings_label.set_hexpand(true);
+        warnings_label.set_selectable(true);
+        warnings.append(&warnings_label);
+
+        let files = FilesView::new(ctx.clone());
+        let pages = gtk::Stack::new();
+        pages.set_vexpand(true);
+        pages.add_named(&plugins, Some("plugins"));
+        pages.add_named(&files.root, Some("files"));
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&warnings);
+        root.append(&pages);
+
+        let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        tabs.add_css_class("linked");
+        let mut tab_buttons: Vec<gtk::ToggleButton> = vec![];
+        for text in ["Skills & Plugins", "Global files"] {
+            let button = gtk::ToggleButton::with_label(text);
+            if let Some(first) = tab_buttons.first() {
+                button.set_group(Some(first));
+            }
+            button.set_active(tab_buttons.is_empty());
+            tabs.append(&button);
+            tab_buttons.push(button);
+        }
 
         let view = Rc::new(ExtensionsView {
             root,
+            tabs,
+            tab_buttons,
+            pages,
+            warnings,
+            warnings_label,
+            files,
+            switching: Cell::new(false),
             ctx,
             list_holder,
             detail_holder,
@@ -183,6 +233,16 @@ impl ExtensionsView {
                 changed(&v);
             }
         });
+        for (index, button) in view.tab_buttons.iter().enumerate() {
+            let weak = Rc::downgrade(&view);
+            button.connect_toggled(move |b| {
+                if let Some(v) = weak.upgrade() {
+                    if b.is_active() && !v.switching.get() {
+                        v.switch_tab(index);
+                    }
+                }
+            });
+        }
         let ctx = view.ctx.clone();
         let root = view.root.clone();
         install.connect_clicked(move |_| install_dialog(&ctx, &root));
@@ -192,7 +252,35 @@ impl ExtensionsView {
         view
     }
 
+    /// The two tabs. Leaving "Global files" with unsaved edits asks first, and a "no" keeps the tab.
+    fn switch_tab(self: &Rc<Self>, index: usize) {
+        let (view, target) = (self.clone(), if index == 0 { "plugins" } else { "files" });
+        if index == 0 && self.files.has_unsaved_edits() {
+            self.set_buttons(1);
+        }
+        self.files.confirm_leave(move || {
+            view.set_buttons(index);
+            view.pages.set_visible_child_name(target);
+            view.refresh(&view.ctx.controller.snapshot());
+        });
+    }
+
+    fn set_buttons(&self, index: usize) {
+        self.switching.set(true);
+        self.tab_buttons[index].set_active(true);
+        self.switching.set(false);
+    }
+
+    pub fn show_files(self: &Rc<Self>) {
+        self.set_buttons(1);
+        self.pages.set_visible_child_name("files");
+    }
+
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
+        let warnings = state.extension_warnings.join(" ");
+        self.warnings_label.set_text(&warnings);
+        self.warnings.set_visible(!warnings.is_empty());
+        self.files.refresh(state);
         let filter = self.filter.borrow().clone();
         let selected = self.selected.borrow().clone();
         let load_error = state.load_errors.get(&Area::Extensions).cloned();
