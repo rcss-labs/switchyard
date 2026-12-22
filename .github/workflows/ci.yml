@@ -132,3 +132,20 @@ jobs:
       # No package comes out unless it installs and removes cleanly.
       - name: Build and install-test
         run: packaging/linux/build-deb-container.sh --desktop ${{ matrix.desktop }}
+
+  update:
+    name: Update an installed copy (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install, publish a newer version locally, update
+        run: packaging/release/test-update.sh

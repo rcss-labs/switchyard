@@ -11,6 +11,8 @@ Usage: build-deb-container.sh --desktop gnome|kde [--version X.Y.Z] [--arch amd6
 
 Writes switchyard-<desktop>_<version>_<arch>.deb to DIR (default: <repo>/target/deb).
 gnome is for Ubuntu 24.04+ and Debian 13+, kde for Kubuntu 26.04+.
+SWITCHYARD_UPDATE_URL and SWITCHYARD_UPDATE_PUBLIC_KEY, if set, replace the built-in place and key
+for updates (tests and forks).
 --arch defaults to this machine; another architecture is emulated and slow.
 
 Exit codes: 0 success, 1 build or install test failure, 2 usage error
@@ -44,5 +46,7 @@ docker build --platform "linux/$arch" --target toolchain --tag "$toolchain" \
     --file "$repo_root/apps/$desktop/Dockerfile.build" "$repo_root"
 docker build --platform "linux/$arch" --target "artifact-$desktop" \
     --build-arg "TOOLCHAIN=$toolchain" --build-arg "VERSION=$version" \
+    ${SWITCHYARD_UPDATE_URL:+--build-arg SWITCHYARD_UPDATE_URL} \
+    ${SWITCHYARD_UPDATE_PUBLIC_KEY:+--build-arg SWITCHYARD_UPDATE_PUBLIC_KEY} \
     --file "$repo_root/packaging/linux/Dockerfile.deb" --output "$output_dir" "$repo_root"
 ls -l "$output_dir"
