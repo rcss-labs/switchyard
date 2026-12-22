@@ -12,7 +12,7 @@ use switchyard_policies::{
     about_folder, classify, claude_settings, codex_config, codex_config_read_only,
     folder_candidates, is_own_place, known_gaps, leads_to, outside_git_record,
     protected_link_targets, visible, writes_only_in_opened, Classified, CodexLaunch, Context,
-    GitPlaces, OpenedFolder, SandboxPaths,
+    GitPlaces, OpenedFolder, SandboxPaths, SandboxPlatform,
 };
 use switchyard_proto::{AgentKind, HookCheck, PolicyProfile};
 use switchyard_workspace::safegit::{is_strictly_inside, same_file};
@@ -297,9 +297,55 @@ pub struct SandboxFiles {
     pub folder_gaps: Vec<String>,
 }
 
+/// Codex on Linux puts an empty file where a missing closed place in an opened folder would begin,
+/// and that file can stay behind (seen with 0.163.0). On a computer that was never a host this is
+/// where the Runner's folder would be, and an agent whose profile closes the sockets in that folder
+/// was seen not to start: "Can't mkdir parents", "Not a directory". So the folder is made here, for
+/// the owner alone. Where that fails, the opened folder stays closed: the agent works without it.
+///
+/// Only at `~/.local/state/switchyard-runner` a file is replaced, and only an empty one of this
+/// user; no link is followed.
+fn make_closed_places(usable: &mut UsableFolders, runner_dirs: &[PathBuf], home: &Path) {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    // SAFETY: geteuid has no preconditions.
+    let user = unsafe { libc::geteuid() };
+    let default_dir = home.join(".local/state/switchyard-runner");
+    let UsableFolders { folders, gaps } = usable;
+    for dir in runner_dirs {
+        let holds = |folder: &PathBuf| is_own_place(dir, std::slice::from_ref(folder));
+        let left_behind = *dir == default_dir
+            && std::fs::symlink_metadata(dir)
+                .is_ok_and(|m| m.is_file() && m.len() == 0 && m.uid() == user);
+        if left_behind {
+            let _ = std::fs::remove_file(dir);
+        } else if !folders.iter().any(holds) {
+            continue;
+        }
+        let made = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir);
+        let Err(e) = made else { continue };
+        folders.retain(|folder| {
+            if holds(folder) {
+                gaps.push(format!(
+                    "The folder {} was opened for this session but is closed now: Switchyard \
+                     could not make its own folder {} in it, which has to stay closed ({e}).",
+                    folder.display(),
+                    dir.display()
+                ));
+            }
+            !holds(folder)
+        });
+    }
+}
+
 /// `base` holds the facts of this computer: its system, sockets and Switchyard's own places.
 pub fn sandbox_files(request: SandboxRequest, base: &SandboxPaths, home: &Path) -> SandboxFiles {
-    let usable = usable_folders(&request.folders, &base.own_places);
+    let mut usable = usable_folders(&request.folders, &base.own_places);
+    if request.agent == AgentKind::Codex && base.platform == SandboxPlatform::Linux {
+        make_closed_places(&mut usable, &base.runner_dirs, home);
+    }
     let opened = usable.folders.iter().map(|folder| {
         let recorded = request
             .folders
@@ -366,4 +412,82 @@ pub fn runner_facts(home: &Path, run_dir: &Path) -> SandboxPaths {
         .with_runner_dirs(runner_dirs)
         .with_own_places(own)
         .with_home(home.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn opened(home: &Path) -> UsableFolders {
+        UsableFolders {
+            folders: vec![home.to_path_buf()],
+            gaps: vec![],
+        }
+    }
+
+    #[test]
+    fn the_runners_folder_is_made_in_an_opened_folder_and_nowhere_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let (inside, outside) = (home.join(".local/state/r"), dir.path().join("elsewhere/r"));
+        let mut usable = opened(&home);
+        make_closed_places(&mut usable, &[inside.clone(), outside.clone()], &home);
+        assert_eq!(usable.folders, [home]);
+        assert!(usable.gaps.is_empty());
+        let mode = std::fs::metadata(&inside).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert!(!outside.exists());
+    }
+
+    #[test]
+    fn only_an_empty_file_in_place_of_the_runners_own_folder_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let place = home.join(".local/state/switchyard-runner");
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        // without an opened folder: also such an agent did not start
+        let make = |dir: &PathBuf| {
+            let mut none = UsableFolders::default();
+            make_closed_places(&mut none, std::slice::from_ref(dir), home);
+        };
+        make(&place);
+        assert!(!place.exists(), "nothing is made without a reason");
+
+        std::fs::write(&place, "not ours").unwrap();
+        make(&place);
+        assert_eq!(std::fs::read_to_string(&place).unwrap(), "not ours");
+        std::fs::remove_file(&place).unwrap();
+
+        let elsewhere = home.join("empty");
+        std::fs::write(&elsewhere, "").unwrap();
+        make(&elsewhere);
+        std::os::unix::fs::symlink(&elsewhere, &place).unwrap();
+        make(&place);
+        assert!(elsewhere.is_file());
+        assert!(std::fs::symlink_metadata(&place).unwrap().is_symlink());
+        std::fs::remove_file(&place).unwrap();
+
+        std::fs::write(&place, "").unwrap();
+        make(&place);
+        let mode = std::fs::metadata(&place).unwrap().permissions().mode();
+        assert!(place.is_dir());
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn a_folder_stays_closed_and_the_owner_is_told_when_that_is_impossible() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::write(home.join(".local"), "a file").unwrap();
+        let mut usable = opened(&home);
+        make_closed_places(&mut usable, &[home.join(".local/state/r")], &home);
+        assert!(usable.folders.is_empty());
+        assert!(
+            usable.gaps[0].contains("is closed now"),
+            "{:?}",
+            usable.gaps
+        );
+    }
 }
