@@ -8,6 +8,7 @@ mod extensions;
 mod inbox;
 mod notify;
 mod polkit;
+mod programs;
 mod settings;
 mod sidebar;
 mod terminal;

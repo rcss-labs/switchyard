@@ -3,6 +3,7 @@
 //! change admin data ask the person to confirm with polkit before the first save.
 
 use crate::ctx::{signature, Ctx, SettingsPage};
+use crate::programs::ProgramsGroup;
 use crate::updates::UpdateGroup;
 use crate::util::*;
 use adw::prelude::*;
@@ -31,6 +32,9 @@ pub struct SettingsView {
     selected_policy: RefCell<Option<String>>,
     /// The updates group of the General page, kept so it follows the updater without a rebuild.
     update_group: RefCell<Option<Rc<UpdateGroup>>>,
+    /// The programs group of the Agents page; its lines follow Core without a rebuild, which would
+    /// lose what was typed.
+    programs_group: RefCell<Option<Rc<ProgramsGroup>>>,
 }
 
 fn names<T>(items: &[T], f: impl Fn(&T) -> String) -> Vec<String> {
@@ -129,6 +133,7 @@ impl SettingsView {
             page_signature: Cell::new(0),
             selected_policy: RefCell::new(None),
             update_group: RefCell::new(None),
+            programs_group: RefCell::new(None),
         });
         let weak = Rc::downgrade(&view);
         view.sections.connect_row_selected(move |_, row| {
@@ -145,6 +150,9 @@ impl SettingsView {
 
     pub fn show_page(self: &Rc<Self>, page: SettingsPage) {
         self.current.set(page);
+        if page == SettingsPage::Agents {
+            self.ctx.controller.load_programs();
+        }
         if let Some(row) = self.row_for(page) {
             self.sections.select_row(Some(&row));
         }
@@ -188,7 +196,9 @@ impl SettingsView {
     fn live_signature(&self, state: &AppState) -> u64 {
         match self.current.get() {
             SettingsPage::Hosts => signature(&state.hosts),
-            SettingsPage::Agents => signature(&(&state.repos, &state.policies)),
+            SettingsPage::Agents => {
+                signature(&(&state.repos, &state.policies, state.settings.is_some()))
+            }
             SettingsPage::Credentials => signature(&(&state.credentials, &state.connectors)),
             SettingsPage::Sources => {
                 signature(&(&state.connectors, &state.load_errors.get(&Area::Connectors)))
@@ -201,6 +211,11 @@ impl SettingsView {
         if self.current.get() == SettingsPage::General {
             if let Some(group) = self.update_group.borrow().as_ref() {
                 group.refresh(state);
+            }
+        }
+        if self.current.get() == SettingsPage::Agents {
+            if let Some(group) = self.programs_group.borrow().as_ref() {
+                group.refresh(&state.programs);
             }
         }
         let live = self.live_signature(state);
@@ -221,6 +236,10 @@ impl SettingsView {
         bar.set_halign(gtk::Align::End);
         let status = dim_label("");
         status.set_valign(gtk::Align::Center);
+        // Core's reason for refusing a value can be a whole sentence.
+        status.set_wrap(true);
+        status.set_max_width_chars(70);
+        status.set_xalign(1.0);
         let save = gtk::Button::with_label("Save");
         save.add_css_class("suggested-action");
         bar.append(&status);
@@ -501,6 +520,14 @@ impl SettingsView {
             repos.add(&row);
         }
         column.append(&repos);
+
+        if let Some(settings) = &state.settings {
+            let programs = ProgramsGroup::new(settings, &state.programs);
+            column.append(&programs.group);
+            let collected = programs.clone();
+            *self.programs_group.borrow_mut() = Some(programs);
+            self.save_settings_bar(&column, move |s| collected.collect(s));
+        }
         column
     }
 

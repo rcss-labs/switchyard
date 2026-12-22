@@ -3,7 +3,7 @@
 
 use app_core::testing::{sample_data, FakeCore, FakeData};
 use std::path::PathBuf;
-use switchyard_proto::{AvailableUpdate, UpdatePhase};
+use switchyard_proto::{AgentKind, AvailableUpdate, ProgramSource, UpdatePhase};
 
 /// A release on offer, for the update screens.
 fn offered() -> AvailableUpdate {
@@ -19,7 +19,7 @@ fn offered() -> AvailableUpdate {
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--fail METHOD] [--no-updates] [--update | --update-downloading | --update-failed | --update-blocked]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--fail METHOD] [--no-updates] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();
@@ -44,6 +44,24 @@ fn main() {
     if let Some(pos) = flags.iter().position(|f| f == "--fail") {
         if let Some(method) = flags.get(pos + 1) {
             data.failing_methods.push(method.clone());
+        }
+    }
+    if flags.iter().any(|f| f == "--no-programs") {
+        data.programs = None;
+    }
+    if flags.iter().any(|f| f == "--no-claude") {
+        for p in data.programs.iter_mut().flatten() {
+            if p.agent == AgentKind::Claude {
+                p.source = ProgramSource::Missing;
+                p.path = None;
+                p.problem = Some("Not found. Install it or choose it here.".into());
+            }
+        }
+    }
+    if flags.iter().any(|f| f == "--program-failure") {
+        for s in data.sessions.iter_mut().filter(|s| s.id == "ag-failed") {
+            s.failure_reason =
+                Some("claude was not found. Install it, or choose it in Settings.".into());
         }
     }
     if flags.iter().any(|f| f == "--no-updates") {

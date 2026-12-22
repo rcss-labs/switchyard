@@ -7,7 +7,7 @@ use crate::api_types::*;
 use crate::client::{Client, ClientConfig, ClientEvent};
 use crate::error::{RpcError, RpcResult};
 use crate::secret::Secret;
-use crate::state::{AppState, Area, Connection, Connectors, Notice};
+use crate::state::{AppState, Area, Connection, Connectors, Notice, Programs};
 use crate::updates;
 use chrono::{DateTime, Duration, Utc};
 use serde::de::DeserializeOwned;
@@ -271,6 +271,25 @@ impl Controller {
                     Err(e) => {
                         s.load_errors.insert(Area::Connectors, e.user_message());
                     }
+                });
+            },
+        );
+    }
+
+    /// Asks which `claude` and `codex` are used. The answer can take seconds, so the state says
+    /// `Loading` until it comes.
+    pub fn load_programs(&self) {
+        self.update(|s| s.programs = Programs::Loading);
+        let this = self.clone();
+        self.inner.client.call_typed(
+            method::AGENTS_PROGRAMS,
+            json!({}),
+            move |result: RpcResult<Vec<AgentProgram>>| {
+                this.update(|s| match result {
+                    Ok(list) => s.programs = Programs::Loaded(list),
+                    Err(e) if e.is_method_not_found() => s.programs = Programs::Unsupported,
+                    Err(RpcError::Disconnected) => s.programs = Programs::Unknown,
+                    Err(e) => s.programs = Programs::Failed(e.user_message()),
                 });
             },
         );
@@ -637,6 +656,10 @@ impl Controller {
             }
             _ => {}
         });
+        // A new path changes which program is in use.
+        if method_name == SETTINGS_SAVE {
+            self.load_programs();
+        }
     }
 
     // ----- typed helpers used by several screens -----
