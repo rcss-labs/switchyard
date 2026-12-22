@@ -390,6 +390,11 @@ pub fn format_tokens(count: u64) -> String {
     }
 }
 
+/// Said over figures that stay on screen after the newest request failed.
+pub fn stale_message(reason: &str) -> String {
+    format!("These figures are old: Switchyard Core could not be asked again. {reason}")
+}
+
 pub fn format_cost(usd: f64) -> String {
     format!("${usd:.2}")
 }
@@ -514,6 +519,13 @@ pub fn link_label(source: SourceKind) -> &'static str {
         SourceKind::Github => "Open in GitHub",
         SourceKind::Slack => "Open in Slack",
     }
+}
+
+/// Whether `uri` is a web address the app may hand to the browser. Schemes are case-insensitive
+/// (RFC 3986), so "HTTPS://x.test" opens like "https://x.test".
+pub fn has_web_scheme(uri: &str) -> bool {
+    let lower = uri.get(..8).unwrap_or(uri).to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
 }
 
 /// Whether the owner's machine may be sent to `url`. The text of an item comes from outside, so
@@ -1240,5 +1252,34 @@ mod tests {
         assert!(preparing.reason.unwrap().contains("not ready"));
         let done = folder_button(&local_agent(SessionState::Done), false, FolderTool::VsCode);
         assert!(done.reason.unwrap().contains("finished"));
+    }
+
+    #[test]
+    fn old_figures_say_that_they_are_old_and_why() {
+        let text = stale_message("Core did not answer in time.");
+        assert!(text.contains("old") && text.contains("Core did not answer in time."));
+    }
+
+    #[test]
+    fn a_web_address_opens_whatever_the_case_of_its_scheme() {
+        for ok in [
+            "https://x.test",
+            "HTTPS://x.test/a",
+            "Http://x.test",
+            "http://x.test",
+        ] {
+            assert!(has_web_scheme(ok), "{ok}");
+        }
+        for no in [
+            "file:///etc/passwd",
+            "ftp://x.test",
+            "javascript:alert(1)",
+            "https:/x",
+            "",
+            "ht",
+            "é",
+        ] {
+            assert!(!has_web_scheme(no), "{no}");
+        }
     }
 }

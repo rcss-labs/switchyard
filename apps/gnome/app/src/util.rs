@@ -61,7 +61,7 @@ pub fn clamped(child: &impl IsA<gtk::Widget>, max: i32) -> adw::Clamp {
 }
 
 pub fn open_uri(uri: &str) {
-    if uri.starts_with("https://") || uri.starts_with("http://") {
+    if app_core::viewmodel::has_web_scheme(uri) {
         let _ = gtk::gio::AppInfo::launch_default_for_uri(uri, gtk::gio::AppLaunchContext::NONE);
     }
 }

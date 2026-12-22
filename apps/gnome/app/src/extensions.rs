@@ -332,7 +332,8 @@ impl ExtensionsView {
     fn show_empty(&self, icon: &str, title: &str, description: &str) {
         self.empty.set_icon_name(Some(icon));
         self.empty.set_title(title);
-        self.empty.set_description(Some(description));
+        self.empty
+            .set_description(Some(&gtk::glib::markup_escape_text(description)));
         self.stack.set_visible_child_name("empty");
     }
 

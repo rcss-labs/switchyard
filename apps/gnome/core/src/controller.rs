@@ -3,8 +3,10 @@
 //!
 //! Callbacks and the listener run on the connection thread. The GTK app hops them onto the main loop.
 
-use crate::api_types::insight_method;
-use crate::api_types::*;
+use crate::api_types::{
+    insight_method, AdminUnlock, FinishResult, ToolFile, ToolFileContent, UsageHistory,
+    CONNECTOR_NAMES,
+};
 use crate::client::{Client, ClientConfig, ClientEvent};
 use crate::error::{RpcError, RpcResult};
 use crate::secret::Secret;
@@ -31,7 +33,16 @@ fn apply_remote<T>(slot: &mut Remote<T>, result: RpcResult<T>) {
         Ok(value) => *slot = Remote::Loaded(Arc::new(value)),
         Err(e) if e.is_method_not_found() => *slot = Remote::Unsupported,
         Err(RpcError::Disconnected) => {}
-        Err(e) => *slot = Remote::Failed(e.user_message()),
+        // One failed poll must not replace figures that were read: keep them and say why they are old.
+        Err(e) => {
+            let reason = e.user_message();
+            *slot = match slot {
+                Remote::Loaded(value) | Remote::Stale(value, _) => {
+                    Remote::Stale(value.clone(), reason)
+                }
+                _ => Remote::Failed(reason),
+            };
+        }
     }
 }
 

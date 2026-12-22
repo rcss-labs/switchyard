@@ -95,8 +95,9 @@ impl DisconnectedView {
         } else {
             format!("\nSocket: {path}")
         };
-        self.root.set_description(Some(&format!(
-            "Agents, the inbox and settings come from Core. {reason}{socket_line}"
-        )));
+        self.root
+            .set_description(Some(&gtk::glib::markup_escape_text(&format!(
+                "Agents, the inbox and settings come from Core. {reason}{socket_line}"
+            ))));
     }
 }

@@ -915,7 +915,7 @@ impl AgentView {
                 let page = adw::StatusPage::new();
                 page.set_icon_name(Some("dialog-warning-symbolic"));
                 page.set_title("Could not load the rules");
-                page.set_description(Some(&e.user_message()));
+                page.set_description(Some(&gtk::glib::markup_escape_text(&e.user_message())));
                 self.rules.append(&page);
                 return;
             }

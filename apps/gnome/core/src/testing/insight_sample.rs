@@ -1,6 +1,7 @@
 //! Sample usage history, machine load and tool files for the fake Core and for tests.
 //! Numbers are made up; nothing here is shipped in the product.
 
+use crate::api_types::{ToolFile, ToolFileKind, UsageHistory, UsageSession, UsageState};
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use std::collections::BTreeMap;
 use switchyard_proto::*;
@@ -232,11 +233,11 @@ pub fn usage_history_ending(today: NaiveDate) -> UsageHistory {
         }
         sessions.push(UsageSession {
             id: spec.id.into(),
-            name: spec.name.into(),
-            agent: spec.agent,
+            name: Some(spec.name.into()),
+            agent: Some(spec.agent),
             repo: spec.repo.map(str::to_string),
-            state: spec.state,
-            created_at: midnight(today - Duration::days(spec.start)),
+            state: spec.state.map_or(UsageState::Deleted, UsageState::Known),
+            created_at: Some(midnight(today - Duration::days(spec.start))),
             ended_at: matches!(spec.state, Some(SessionState::Done) | None)
                 .then(|| midnight(today - Duration::days((spec.start - spec.length).max(0)))),
             worked_seconds: spec.worked_hours.map(|h| (h * 3600.0) as u64),
@@ -528,7 +529,7 @@ fn tool_file(
     FakeToolFile {
         file: ToolFile {
             id: id.into(),
-            agent,
+            agent: Some(agent),
             kind,
             name: name.into(),
             path: path.into(),
@@ -546,20 +547,20 @@ pub fn sample_tool_files() -> Vec<FakeToolFile> {
     use AgentKind::*;
     use ToolFileKind::*;
     vec![
-        tool_file("claude:instructions", Claude, Instructions, "CLAUDE.md", "~/.claude/CLAUDE.md",
+        tool_file("claude/CLAUDE.md", Claude, Instructions, "CLAUDE.md", "~/.claude/CLAUDE.md",
             Some("# Rules for every project\n\n## Working with me\n- Be brief. Say what you ran.\n- When a choice is not obvious, say why in a sentence.\n\n## Code\n- Write a failing test before a fix.\n- Follow the names already used in the file.\n- No new dependency without asking.\n\n## Git\n- Conventional commits: feat, fix, chore, docs.\n- Never push to main.\n"), None),
-        tool_file("codex:instructions", Codex, Instructions, "AGENTS.md", "~/.codex/AGENTS.md", None, None),
-        tool_file("claude:agent:reviewer", Claude, Agent, "reviewer", "~/.claude/agents/reviewer.md",
+        tool_file("codex/AGENTS.md", Codex, Instructions, "AGENTS.md", "~/.codex/AGENTS.md", None, None),
+        tool_file("claude/agents/reviewer.md", Claude, Agent, "reviewer", "~/.claude/agents/reviewer.md",
             Some("---\nname: reviewer\ndescription: Reviews a diff for bugs and missing tests\n---\nRead the diff. Report only what is wrong and why.\n"), None),
-        tool_file("claude:agent:test-writer", Claude, Agent, "test-writer", "~/.claude/agents/test-writer.md",
+        tool_file("claude/agents/test-writer.md", Claude, Agent, "test-writer", "~/.claude/agents/test-writer.md",
             Some("---\nname: test-writer\ndescription: Writes the failing test first\n---\nWrite one focused test, run it, and show that it fails.\n"), None),
-        tool_file("claude:command:ship", Claude, Command, "ship", "~/.claude/commands/ship.md",
+        tool_file("claude/commands/ship.md", Claude, Command, "ship", "~/.claude/commands/ship.md",
             Some("Run the checks, commit with a conventional message, and open a pull request.\n"), None),
-        tool_file("claude:command:legacy", Claude, Command, "legacy", "~/.claude/commands/legacy.md",
+        tool_file("claude/commands/legacy.md", Claude, Command, "legacy", "~/.claude/commands/legacy.md",
             None, Some("This file is not UTF-8 text, so it cannot be shown or saved here.")),
-        tool_file("claude:settings", Claude, Settings, "settings.json", "~/.claude/settings.json",
+        tool_file("claude/settings.json", Claude, Settings, "settings.json", "~/.claude/settings.json",
             Some("{\n  \"model\": \"opus\",\n  \"permissions\": {\n    \"allow\": [\"Bash(git status)\"]\n  }\n}\n"), None),
-        tool_file("codex:settings", Codex, Settings, "config.toml", "~/.codex/config.toml",
+        tool_file("codex/config.toml", Codex, Settings, "config.toml", "~/.codex/config.toml",
             Some("model = \"gpt-5-codex\"\napproval_policy = \"on-request\"\n"), None),
     ]
 }
