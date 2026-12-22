@@ -9,3 +9,11 @@ state = {"hasCompletedOnboarding": True, "theme": "dark", "numStartups": 5,
 with open(path, "w") as f:
     json.dump(state, f)
 os.chmod(path, 0o600)
+
+# The launch gives the CLI exactly its own environment, so the stand-in is named in the user
+# settings of this made-up home, as an owner would name a proxy.
+base = os.environ.get("RR_API", "http://sy-rr-api:8080")
+os.makedirs(os.path.expanduser("~/.claude"), exist_ok=True)
+with open(os.path.expanduser("~/.claude/settings.json"), "w") as f:
+    json.dump({"env": {"ANTHROPIC_BASE_URL": base, "ANTHROPIC_API_KEY": key,
+                       "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}}, f)

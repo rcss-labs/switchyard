@@ -59,7 +59,9 @@ up() {
   ssh-keygen -q -t ed25519 -N '' -C 'remote-real test key' -f "$state/key/id_ed25519"
   chmod 644 "$state/key/id_ed25519"   # only this test's key; the container copies it with mode 600
   run_c sy-rr-api -v "$root/scripts/remote-real":/rr:ro "$image" python3 /rr/stub_api.py --port 8080
-  run_c sy-rr-host -v "$bin":/opt/sy:ro -v "$root/scripts/remote-real":/rr:ro \
+  # bubblewrap (the sandbox of both CLIs, docs/sandbox.md) needs user namespaces, which the default
+  # container profile forbids; a real host allows them.
+  run_c sy-rr-host --security-opt seccomp=unconfined --security-opt systempaths=unconfined -v "$bin":/opt/sy:ro -v "$root/scripts/remote-real":/rr:ro \
     -v "$state/key/id_ed25519.pub":/rr-key.pub:ro "$image" bash /rr/host-start.sh
   run_c sy-rr-core -v "$bin":/opt/sy:ro -v "$root/scripts/remote-real":/rr:ro \
     -v "$state/key":/rr-key:ro -v "$out":/out "$image" bash /rr/core-start.sh
@@ -83,7 +85,7 @@ down() {
 
 rows() {
   chmod 777 "$out"
-  d exec -u dev -e RR_OUT=/out sy-rr-core python3 /rr/rows.py "$@"
+  d exec -u dev -e RR_OUT=/out -e RR_AGENTS="${RR_AGENTS:-claude codex}" sy-rr-core python3 /rr/rows.py "$@"
 }
 
 case "$cmd" in

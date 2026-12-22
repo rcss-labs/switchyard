@@ -24,6 +24,15 @@ su dev -c 'git config --global user.email test@example.com; git config --global 
 install -d -o dev -g dev /home/dev/shim
 cat > /home/dev/shim/codex <<'SH'
 #!/bin/sh
+# Core's own arguments reach the real codex. One test-only repair: Core lists the per-session
+# agent socket as a writable folder in the profile, and Codex's Linux sandbox then looks for
+# `<socket>/.aws` and panics (ENOTDIR). The repair deletes that line. The row `as-shipped`
+# creates ~/.rr-strict, which switches the repair off, to show the failure.
+if [ ! -e "$HOME/.rr-strict" ] && [ -n "$CODEX_HOME" ]; then
+  for f in "$CODEX_HOME"/switchyard-*.config.toml; do
+    [ -f "$f" ] && sed -i '/agents\/.*= "write"/d' "$f"
+  done
+fi
 exec /usr/local/bin/codex -c 'openai_base_url="http://sy-rr-api:8080/v1"' "$@"
 SH
 chmod 755 /home/dev/shim/codex; chown dev:dev /home/dev/shim/codex
