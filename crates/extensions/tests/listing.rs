@@ -296,3 +296,124 @@ fn skills_come_from_the_folders_the_plugin_manifest_names() {
     names.sort();
     assert_eq!(names, vec!["a", "b", "c", "single"]);
 }
+
+fn quiet_clis(spec: &CommandSpec) -> Result<String, RunError> {
+    Ok(if spec.program == "codex" {
+        r#"{"installed":[]}"#.into()
+    } else {
+        "[]".into()
+    })
+}
+
+#[test]
+fn skills_inside_a_container_folder_are_listed_as_they_are_and_cannot_be_changed() {
+    let (home, _fake, ext) = setup(quiet_clis);
+    let skills = home.path().join(".claude/skills");
+    write(&skills.join("own/SKILL.md"), &skill_md("own"));
+    write(
+        &skills.join("synced/org/morning/SKILL.md"),
+        &skill_md("morning"),
+    );
+    write(&skills.join("synced/org/pdf/SKILL.md"), &skill_md("pdf"));
+    write(
+        &skills.join("synced/org/.staging/hidden/SKILL.md"),
+        &skill_md("hidden"),
+    );
+    write(&skills.join("synced/.bucket-x"), "");
+    fs::create_dir_all(skills.join("hollow/sub")).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    write(&outside.path().join("evil/SKILL.md"), &skill_md("evil"));
+    std::os::unix::fs::symlink(outside.path().join("evil"), skills.join("synced/org/link"))
+        .unwrap();
+    std::os::unix::fs::symlink(outside.path(), skills.join("synced/linked-container")).unwrap();
+    // Deeper than a container of containers is not searched.
+    write(
+        &skills.join("synced/a/b/c/d/SKILL.md"),
+        &skill_md("toodeep"),
+    );
+
+    let all = ext.list(&ListFilter::default()).unwrap();
+    let skill = |name: &str| {
+        all.iter().find(|e| {
+            e.kind == ExtensionKind::Skill && e.agent == AgentKind::Claude && e.name == name
+        })
+    };
+    for name in ["morning", "pdf"] {
+        let s = skill(name).unwrap_or_else(|| panic!("{name} missing"));
+        assert!(!s.can_remove && !s.can_toggle, "{name}");
+    }
+    assert!(skill("own").unwrap().can_remove);
+    assert!(skill("synced").is_none(), "the container itself is listed");
+    for name in ["hidden", "evil", "toodeep"] {
+        assert!(skill(name).is_none(), "{name} was listed");
+    }
+    let hollow = skill("hollow").expect("an empty folder stays listed as broken");
+    assert!(
+        hollow.description.starts_with('['),
+        "{}",
+        hollow.description
+    );
+
+    let pdf = skill("pdf").unwrap();
+    let err = ext.remove(&pdf.id).unwrap_err();
+    assert!(matches!(err, ExtensionsError::Unsupported(_)), "{err:?}");
+}
+
+const AVAILABLE_CLAUDE: &str = r#"{"installed":[],"available":[{"pluginId":"p@m","name":"p","marketplaceName":"m","version":"1"}]}"#;
+
+fn codex_hangs_claude_has_catalog(spec: &CommandSpec) -> Result<String, RunError> {
+    if spec.program == "codex" {
+        Err(RunError::Timeout)
+    } else if spec.args.get(1).map(String::as_str) == Some("marketplace") {
+        Ok(r#"[{"name":"m","source":"github","repo":"o/r"}]"#.into())
+    } else {
+        Ok(AVAILABLE_CLAUDE.into())
+    }
+}
+
+#[test]
+fn available_and_marketplaces_ask_both_at_once_and_a_codex_hang_is_only_a_warning() {
+    let (_home, fake, ext) = setup(codex_hangs_claude_has_catalog);
+    let started = Instant::now();
+    let found = ext.available(None, None).unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(ext.last_warnings()[0].contains("Codex did not answer"));
+
+    let marketplaces = ext.marketplaces().unwrap();
+    assert!(marketplaces.iter().all(|m| m.agent == AgentKind::Claude));
+    assert!(!marketplaces.is_empty());
+    assert!(ext.last_warnings()[0].contains("Codex did not answer"));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // One question was enough: the hang is remembered across all three kinds of listing.
+    assert_eq!(fake.count("codex"), 1, "{:?}", fake.calls.lock().unwrap());
+
+    // Asking only Codex has nothing else to give.
+    assert!(ext.available(Some(AgentKind::Codex), None).is_err());
+}
+
+#[test]
+fn available_asks_both_clis_at_the_same_time() {
+    let inflight = Arc::new(AtomicUsize::new(0));
+    let both_seen = Arc::new(AtomicUsize::new(0));
+    let (i, b) = (inflight.clone(), both_seen.clone());
+    let (_home, _fake, ext) = setup(move |spec| {
+        if spec.args.get(1).map(String::as_str) == Some("marketplace") {
+            return Ok(r#"{"marketplaces":[]}"#.into());
+        }
+        i.fetch_add(1, Ordering::SeqCst);
+        let start = Instant::now();
+        while i.load(Ordering::SeqCst) < 2 && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if i.load(Ordering::SeqCst) >= 2 {
+            b.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(r#"{"installed":[],"available":[]}"#.into())
+    });
+    ext.available(None, None).unwrap();
+    assert_eq!(
+        both_seen.load(Ordering::SeqCst),
+        2,
+        "asked one after the other"
+    );
+}

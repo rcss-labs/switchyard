@@ -326,6 +326,33 @@ impl Extensions {
 
     // ---------------------------------------------------------------- listing
 
+    /// A read-only listing command. Codex gets the short limit and is not asked at all while a
+    /// recent hang is remembered; a hang is `Timeout`.
+    fn list_json(&self, agent: AgentKind, args: &[&str]) -> Result<serde_json::Value> {
+        if agent != AgentKind::Codex {
+            return self.cli_json(agent, args, None);
+        }
+        if self.codex_hang_remembered() {
+            return Err(ExtensionsError::Timeout("codex".into()));
+        }
+        let result = self.cli_json_within(agent, args, None, self.codex_list_timeout);
+        if matches!(result, Err(ExtensionsError::Timeout(_))) {
+            self.shared().codex_hung_until = Some(Instant::now() + self.codex_hang_memory);
+        }
+        result
+    }
+
+    fn codex_hang_remembered(&self) -> bool {
+        self.shared()
+            .codex_hung_until
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    fn codex_did_not_answer() -> String {
+        "Codex did not answer, so its plugins and marketplaces are not shown. Something may be missing."
+            .into()
+    }
+
     pub fn list(&self, filter: &ListFilter) -> Result<Vec<Extension>> {
         let listing = self.list_with_warnings(filter);
         self.shared().warnings = listing.warnings.clone();
@@ -521,10 +548,7 @@ impl Extensions {
 
     fn codex_plugins(&self) -> Result<(Vec<Extension>, Vec<String>)> {
         let outdated = "so its plugins were read from its settings. Something may be out of date.";
-        let hung = self
-            .shared()
-            .codex_hung_until
-            .is_some_and(|until| Instant::now() < until);
+        let hung = self.codex_hang_remembered();
         let error = if hung {
             ExtensionsError::Timeout("codex".into())
         } else {
@@ -764,6 +788,7 @@ impl Extensions {
             }
         }
         let mut seen: HashSet<PathBuf> = HashSet::new();
+        let mut ids: HashSet<String> = HashSet::new();
         let mut out = vec![];
         for (root, scope, loc, removable) in roots {
             let tag = match scope {
@@ -779,8 +804,13 @@ impl Extensions {
                     }
                 }
                 let switched_off = agent == AgentKind::Claude && off.contains(&s.name);
+                let id = skill_id(agent, tag, &loc, &s.dir_name);
+                // Skills below a container can share a folder name with another skill.
+                if !ids.insert(id.clone()) {
+                    continue;
+                }
                 out.push(Extension {
-                    id: skill_id(agent, tag, &loc, &s.dir_name),
+                    id,
                     kind: ExtensionKind::Skill,
                     agent,
                     scope,
@@ -793,7 +823,7 @@ impl Extensions {
                     // Neither CLI has a command that switches one skill off; the settings
                     // files would have to be edited by hand.
                     can_toggle: false,
-                    can_remove: removable,
+                    can_remove: removable && !s.nested,
                     plugin_id: None,
                     runs_code: s.runs_code,
                 });
@@ -1088,21 +1118,47 @@ impl Extensions {
             Some(a) => vec![a],
             None => vec![AgentKind::Claude, AgentKind::Codex],
         };
+        let results: Vec<(AgentKind, Result<Vec<AvailablePlugin>>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = agents
+                .iter()
+                .map(|&a| {
+                    scope.spawn(move || {
+                        let args: &[&str] = match a {
+                            AgentKind::Claude => &["plugin", "list", "--json", "--available"],
+                            AgentKind::Codex => &["plugin", "list", "--available", "--json"],
+                        };
+                        let found = self.list_json(a, args).map(|json| {
+                            // A failed marketplace listing only costs the pre-install warning
+                            // (it becomes unknown).
+                            let catalogs = self.load_catalogs(a).unwrap_or_default();
+                            self.available_from(a, &json, &catalogs)
+                        });
+                        (a, found)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .zip(&agents)
+                .map(|(h, &a)| {
+                    h.join()
+                        .unwrap_or_else(|_| (a, Err(ExtensionsError::Io("listing failed".into()))))
+                })
+                .collect()
+        });
         let mut out: Vec<AvailablePlugin> = vec![];
-        for a in agents {
-            let args: &[&str] = match a {
-                AgentKind::Claude => &["plugin", "list", "--json", "--available"],
-                AgentKind::Codex => &["plugin", "list", "--available", "--json"],
-            };
-            let json = match self.cli_json(a, args, None) {
-                Ok(j) => j,
-                Err(ExtensionsError::CliUnavailable(_)) if agent.is_none() => continue,
+        let mut warnings = vec![];
+        for (a, found) in results {
+            match found {
+                Ok(list) => out.extend(list),
+                Err(ExtensionsError::CliUnavailable(_)) if agent.is_none() => {}
+                Err(ExtensionsError::Timeout(_)) if agent.is_none() && a == AgentKind::Codex => {
+                    warnings.push(Self::codex_did_not_answer());
+                }
                 Err(e) => return Err(e),
-            };
-            // A failed marketplace listing only costs the pre-install warning (it becomes unknown).
-            let catalogs = self.load_catalogs(a).unwrap_or_default();
-            out.extend(self.available_from(a, &json, &catalogs));
+            }
         }
+        self.shared().warnings = warnings;
         if let Some(q) = query.map(str::to_lowercase).filter(|q| !q.is_empty()) {
             out.retain(|p| {
                 p.name.to_lowercase().contains(&q)
@@ -1240,19 +1296,38 @@ impl Extensions {
     }
 
     pub fn marketplaces(&self) -> Result<Vec<Marketplace>> {
+        let agents = [AgentKind::Claude, AgentKind::Codex];
+        let results: Vec<Result<Vec<Marketplace>>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = agents
+                .iter()
+                .map(|&a| scope.spawn(move || self.marketplaces_for(a)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(ExtensionsError::Io("listing failed".into())))
+                })
+                .collect()
+        });
         let mut out = vec![];
-        for agent in [AgentKind::Claude, AgentKind::Codex] {
-            match self.marketplaces_for(agent) {
+        let mut warnings = vec![];
+        for (agent, found) in agents.into_iter().zip(results) {
+            match found {
                 Ok(m) => out.extend(m),
                 Err(ExtensionsError::CliUnavailable(_)) => {}
+                Err(ExtensionsError::Timeout(_)) if agent == AgentKind::Codex => {
+                    warnings.push(Self::codex_did_not_answer());
+                }
                 Err(e) => return Err(e),
             }
         }
+        self.shared().warnings = warnings;
         Ok(out)
     }
 
     fn marketplace_entries(&self, agent: AgentKind) -> Result<Vec<serde_json::Value>> {
-        let json = self.cli_json(agent, &["plugin", "marketplace", "list", "--json"], None)?;
+        let json = self.list_json(agent, &["plugin", "marketplace", "list", "--json"])?;
         let list = match agent {
             AgentKind::Claude => json,
             AgentKind::Codex => json.get("marketplaces").cloned().unwrap_or_default(),
