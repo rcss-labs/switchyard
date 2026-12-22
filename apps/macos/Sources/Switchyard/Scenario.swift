@@ -29,6 +29,19 @@ enum Scenario {
             AppQuit.request()
             await go("-again")
             AppQuit.request()
+        case "quit-confirmed":
+            // As if the owner had said yes to the question: the stopping is slow, and written down every time it starts.
+            guard let delegate = AppDelegate.current, let stop = delegate.stopAgents else { return }
+            delegate.mustAsk = { true }
+            delegate.askToStop = { true }
+            delegate.stopAgents = { cause in
+                if let file = FileHandle(forWritingAtPath: "\(dir)/stops") { file.seekToEndOfFile(); file.write(Data("\(cause)\n".utf8)); try? file.close() }
+                try? await Task.sleep(for: .seconds(3))
+                await stop(cause)
+            }
+            FileManager.default.createFile(atPath: "\(dir)/stops", contents: nil)
+            await go()
+            AppQuit.request()
         case "quit-hangs":
             await go()
             AppQuit.limit = 2

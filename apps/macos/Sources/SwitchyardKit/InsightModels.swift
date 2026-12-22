@@ -12,6 +12,11 @@ public enum InsightPhase: Equatable, Sendable {
 @MainActor @Observable
 public final class UsageModel {
     public private(set) var report: UsageReport?
+    /// The same period per model, with the one before it to compare with.
+    public private(set) var models: ModelReport?
+    /// Colour the chart by model; off: by tool.
+    public var splitByModel = true
+    public var selectedModel: String?
     public private(set) var phase: InsightPhase = .idle
     public var days = 30 { didSet { if days != oldValue { changed?() } } }
     public var metric = UsageMetric.cost { didSet { if metric != oldValue { changed?() } } }
@@ -29,13 +34,19 @@ public final class UsageModel {
         let mine = loadCount
         if report == nil { phase = .loading }
         do {
-            let history = try await client.usageHistory(days: days)
+            let wanted = days
+            // Two questions, not one: Core counts worked and waited time only inside the period asked for, so the
+            // figures of the screen come from `wanted` days, and only the models from twice as many (to compare).
+            async let wide = try? client.usageHistory(days: min(366, wanted * 2))
+            let history = try await client.usageHistory(days: wanted)
+            let both = await wide
             guard mine == loadCount else { return }
             report = UsageReport(history)
+            models = ModelReport(both ?? history, days: wanted)
             phase = .ready
         } catch let e as CoreError where e.isMethodNotFound {
             guard mine == loadCount else { return }
-            report = nil; phase = .unsupported
+            report = nil; models = nil; phase = .unsupported
         } catch {
             guard mine == loadCount else { return }
             phase = .failed(error.localizedDescription)
@@ -52,6 +63,10 @@ public final class MachineModel {
         didSet { if period != oldValue { changed?(); status = nil; board = nil; if poller != nil { Task { await refresh() } } } }
     }
     public var selectedId: String? { didSet { if selectedId != oldValue { rebuild() } } }
+    /// The container whose details are shown. It survives every refresh while the container runs, and is dropped when it stops.
+    public private(set) var selectedContainerId: String?
+    /// Docker as Core last reported it; nil from an older Core and until Core has looked.
+    public private(set) var docker: DockerStatus?
     public var pollInterval: Duration = .seconds(10)
     var changed: (@MainActor () -> Void)?
     private let client: CoreClient
@@ -69,6 +84,16 @@ public final class MachineModel {
         rebuild()
     }
 
+    /// Chooses a container; its agent becomes the chosen agent, so its processes and folder show beside it.
+    public func selectContainer(_ id: String) {
+        guard let container = docker?.containers.first(where: { $0.id == id }) else { return }
+        selectedContainerId = id
+        if let agent = container.agentId(knownAgents: Set(info.keys)) { selectedId = agent }
+    }
+    /// Chooses an agent and closes the details of a container.
+    public func selectAgent(_ id: String?) { selectedContainerId = nil; selectedId = id }
+    public func closeContainer() { selectedContainerId = nil }
+
     public func refresh() async {
         requestCount += 1
         let mine = requestCount
@@ -77,6 +102,8 @@ public final class MachineModel {
             let answer = try await client.machineStatus(period: period)
             guard mine == requestCount else { return }
             status = answer
+            docker = answer.docker
+            if let id = selectedContainerId, docker?.containers.contains(where: { $0.id == id }) != true { selectedContainerId = nil }
             phase = .ready
             rebuild()
         } catch let e as CoreError where e.isMethodNotFound {

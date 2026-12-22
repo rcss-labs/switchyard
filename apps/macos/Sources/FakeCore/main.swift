@@ -3,7 +3,7 @@ import Foundation
 import SwitchyardKit
 
 // Fake Switchyard Core for UI development. Usage: FakeCore [--socket PATH] [--empty]
-let usage = "usage: FakeCore [--socket PATH] [--empty] [--machine normal|collecting|sparse] [--no-insight] [--basic] [--many N] [--update none|available|blocked|cancelled] [--no-claude] [--no-codex] [--no-programs] [--direct]\n  Serves sample agents, inbox items, policies and hosts over the Core socket."
+let usage = "usage: FakeCore [--socket PATH] [--empty] [--machine normal|collecting|sparse] [--docker running|empty|not-installed|not-running|no-access|absent] [--no-remote-control] [--no-insight] [--basic] [--many N] [--update none|available|blocked|cancelled] [--no-claude] [--no-codex] [--no-programs] [--direct]\n  Serves sample agents, inbox items, policies and hosts over the Core socket."
 var socketPath = CoreClient.defaultSocketPath()
 var empty = false
 var missing: [AgentKind] = []
@@ -12,6 +12,8 @@ var machine = FakeCoreState.MachineScenario.normal
 var insight = true
 var basic = false
 var many = 0
+var docker = FakeCoreState.DockerScenario.running
+var remoteControlSetting: Bool? = true
 var direct = false
 var update = FakeCoreState.UpdateScenario.available
 var args = CommandLine.arguments.dropFirst()
@@ -34,6 +36,12 @@ while let arg = args.popFirst() {
         let scenarios: [String: FakeCoreState.MachineScenario] = ["normal": .normal, "collecting": .justStarted, "sparse": .sparse]
         guard let name = args.popFirst(), let chosen = scenarios[name] else { FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2) }
         machine = chosen
+    case "--docker":
+        let scenarios: [String: FakeCoreState.DockerScenario] = ["running": .running, "empty": .empty, "not-installed": .notInstalled, "not-running": .notRunning,
+                                                                 "no-access": .noAccess, "absent": .absent]
+        guard let name = args.popFirst(), let chosen = scenarios[name] else { FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2) }
+        docker = chosen
+    case "--no-remote-control": remoteControlSetting = nil   // a Core that does not know the setting
     case "--update":
         let scenarios: [String: FakeCoreState.UpdateScenario] = ["none": .none, "available": .available, "blocked": .blocked, "cancelled": .cancelsOnInstall]
         guard let name = args.popFirst(), let chosen = scenarios[name] else { FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2) }
@@ -51,6 +59,8 @@ server.state.insightEnabled = insight
 if direct { server.state.enableDirectTerminals() }
 if !empty { server.state.machineScenario = machine }
 server.state.extraInsightSessions = many
+server.state.dockerScenario = docker
+if !empty { server.state.setRemoteControlSetting(remoteControlSetting) }
 do { try server.start() } catch {
     FileHandle.standardError.write(Data("FakeCore: cannot listen on \(socketPath): \(error)\n".utf8))
     exit(1)

@@ -13,6 +13,8 @@ enum AppQuit {
         case ready
     }
     static var phase = Phase.running
+    /// Logout or shutdown came while a quit that the owner agreed to was stopping the agents: it is answered when that ends.
+    static var systemWaits = false
 
     /// Quits as Cmd+Q does. The run loop starts it, never the main queue: the answer "later" makes AppKit wait in
     /// a run loop of its own, and as long as a block or a task of the main queue is what waits there, no other one
@@ -22,8 +24,14 @@ enum AppQuit {
         CFRunLoopWakeUp(CFRunLoopGetMain())
     }
 
+    /// Everything is stopped: the logout that waited for it goes on, or else the app quits as asked.
+    static func finish() {
+        phase = .ready
+        if systemWaits { NSApp.reply(toApplicationShouldTerminate: true) } else { request() }
+    }
+
     /// Longer than stopping the agents and closing the terminals may take (`AppDelegate.stopAgents`).
-    static var limit: TimeInterval = 20
+    static var limit: TimeInterval = 22
     private static var ending = false
 
     /// Once the quit is agreed the app goes, even if something in it hangs. Its terminals close with it, and
@@ -76,11 +84,11 @@ enum AppRelauncher {
             } catch {
                 AppQuit.phase = .running
                 model.store.restartDidNotHappen()
+                if AppQuit.systemWaits { AppQuit.finish() }
                 return
             }
-            AppQuit.phase = .ready
             AppQuit.endAtTheLatest()
-            AppQuit.request()
+            AppQuit.finish()
         }
     }
 }
@@ -109,14 +117,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Asks, once, as a sheet of the window (shown if it was closed): whether the owner agreed.
     var askToStop: (@MainActor () async -> Bool)?
 
+    /// For the scenarios of the tests, which change what the owner would be asked.
+    @MainActor static weak var current: AppDelegate?
+
     @MainActor func connect(to model: AppModel) {
+        AppDelegate.current = self
         mustAsk = { model.store.quitQuestion(reason: .quit) != nil }
         askToStop = { await model.store.askToStop(for: .quit) }
         // Agents first stop the way their CLI expects (Core waits at most 10 s), then the terminals close.
-        // At logout and shutdown the whole wait is shorter than the 20 s the system gives.
+        // The terminals get the time `yard run` needs to stop its agent when Core could not do it. At logout and
+        // shutdown the whole wait is shorter than the 20 s the system gives.
         stopAgents = { cause in
+            let began = ContinuousClock.now
             await model.store.stopAllRuns(reason: .appQuit, limit: cause == .system ? .seconds(8) : .seconds(10))
-            await model.terminals.endAll(limit: cause == .system ? .seconds(2) : .seconds(5))
+            let left = Duration.seconds(10) - (ContinuousClock.now - began)
+            await model.terminals.endAll(limit: cause == .system ? max(.seconds(2), min(left, TerminalProcesses.stopLimit)) : TerminalProcesses.stopLimit)
         }
         UnsavedEdits.fileName = { model.store.toolFiles.isDirty ? model.store.toolFiles.current?.file.title : nil }
     }
@@ -131,6 +146,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard AppQuit.phase != .leaving, UnsavedEdits.mayQuit(verb: "Quit", gerund: "Quitting") else { return .terminateCancel }
             }
             guard let stopAgents else { return .terminateNow }
+            // The agents are already being stopped. Stopping them a second time at once would race the first, and
+            // refusing would cancel the logout: it joins the quit and goes on when that is done.
+            if cause == .system, AppQuit.phase == .leaving {
+                AppQuit.systemWaits = true
+                return .terminateLater
+            }
             if cause == .owner, mustAsk?() == true, let askToStop {
                 // Not "later": AppKit would hold the whole app until the answer. The quit goes on by itself afterwards.
                 Task {
@@ -138,8 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     AppQuit.phase = .leaving
                     AppQuit.endAtTheLatest()
                     await stopAgents(cause)
-                    AppQuit.phase = .ready
-                    AppQuit.request()
+                    AppQuit.finish()
                 }
                 return .terminateCancel
             }

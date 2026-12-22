@@ -334,6 +334,8 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     /// Started plan-first: nothing may be written until the owner approves the plan.
     public var planFirst = false
     public var planApproved = false
+    /// Claude Code was started so the owner can follow and steer it from claude.ai or the Claude app. False from an older Core.
+    public var remoteControl = false
     /// Who runs the agent's CLI. `none` from a Core that does not know the field.
     public var terminal: TerminalStatus = .none
     public var interruption: Interruption?
@@ -362,12 +364,12 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
                 waitingReason: WaitingReason? = nil, prUrl: String? = nil, createdAt: Date = Date(),
                 endedAt: Date? = nil, usage: TokenUsage = .init(), failureReason: String? = nil, knownGaps: [String] = [],
                 outsidePolicy: [String] = [], usesLfs: Bool = false, needsProjectConsent: Bool = false,
-                unreviewableFiles: [String] = [], planFirst: Bool = false, planApproved: Bool = false,
+                unreviewableFiles: [String] = [], planFirst: Bool = false, planApproved: Bool = false, remoteControl: Bool = false,
                 terminal: TerminalStatus = .none, interruption: Interruption? = nil, lastMessage: String? = nil, lastEventAt: Date? = nil,
                 extraFolders: [String] = [], otherAgents: [String] = []) {
         self.terminal = terminal; self.interruption = interruption; self.lastMessage = lastMessage; self.lastEventAt = lastEventAt
         self.extraFolders = extraFolders; self.otherAgents = otherAgents
-        self.unreviewableFiles = unreviewableFiles; self.planFirst = planFirst; self.planApproved = planApproved
+        self.unreviewableFiles = unreviewableFiles; self.planFirst = planFirst; self.planApproved = planApproved; self.remoteControl = remoteControl
         self.failureReason = failureReason; self.knownGaps = knownGaps; self.outsidePolicy = outsidePolicy
         self.usesLfs = usesLfs; self.needsProjectConsent = needsProjectConsent
         self.id = id; self.name = name; self.sourceItemId = sourceItemId; self.agent = agent; self.host = host
@@ -384,7 +386,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case prUrl = "pr_url", createdAt = "created_at", endedAt = "ended_at", usage
         case failureReason = "failure_reason", knownGaps = "known_gaps", outsidePolicy = "outside_policy"
         case usesLfs = "uses_lfs", needsProjectConsent = "needs_project_consent"
-        case unreviewableFiles = "unreviewable_files", planFirst = "plan_first", planApproved = "plan_approved"
+        case unreviewableFiles = "unreviewable_files", planFirst = "plan_first", planApproved = "plan_approved", remoteControl = "remote_control"
         case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
         case extraFolders = "extra_folders", otherAgents = "other_agents"
     }
@@ -406,6 +408,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         try c.encode(usesLfs, forKey: .usesLfs); try c.encode(needsProjectConsent, forKey: .needsProjectConsent)
         try c.encode(unreviewableFiles, forKey: .unreviewableFiles)
         try c.encode(planFirst, forKey: .planFirst); try c.encode(planApproved, forKey: .planApproved)
+        if remoteControl { try c.encode(remoteControl, forKey: .remoteControl) }
         if terminal != .none { try c.encode(terminal, forKey: .terminal) }
         try c.encodeIfPresent(interruption, forKey: .interruption)
         try c.encodeIfPresent(lastMessage, forKey: .lastMessage)
@@ -442,6 +445,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         unreviewableFiles = (try? c.decodeIfPresent([String].self, forKey: .unreviewableFiles)) ?? []
         planFirst = (try? c.decodeIfPresent(Bool.self, forKey: .planFirst)) ?? false
         planApproved = (try? c.decodeIfPresent(Bool.self, forKey: .planApproved)) ?? false
+        remoteControl = (try? c.decodeIfPresent(Bool.self, forKey: .remoteControl)) ?? false
         terminal = (try? c.decodeIfPresent(TerminalStatus.self, forKey: .terminal)) ?? .none
         interruption = (try? c.decodeIfPresent(Interruption.self, forKey: .interruption)) ?? nil
         lastMessage = (try? c.decodeIfPresent(String.self, forKey: .lastMessage)) ?? nil
@@ -718,6 +722,9 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var codexPath = ""
     /// Ask Claude Code or Codex which repository a new agent needs. Sends the ticket's text and the repositories' names, origins and short descriptions.
     public var suggestWorkspace = true
+    /// New Claude Code agents can be followed and steered from claude.ai and the Claude app. nil from an older Core,
+    /// which does not know the setting: the switch is then not shown and nothing is sent.
+    public var remoteControl: Bool?
     public init() {}
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
@@ -727,6 +734,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case scratchRoot = "scratch_root", graduateRoot = "graduate_root", finishDefaults = "finish_defaults"
         case obsidianExportDir = "obsidian_export_dir", sandboxAgents = "sandbox_agents", checkForUpdates = "check_for_updates"
         case claudePath = "claude_path", codexPath = "codex_path", suggestWorkspace = "suggest_workspace"
+        case remoteControl = "remote_control"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -750,6 +758,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         claudePath = try c.decodeIfPresent(String.self, forKey: .claudePath) ?? def.claudePath
         codexPath = try c.decodeIfPresent(String.self, forKey: .codexPath) ?? def.codexPath
         suggestWorkspace = (try? c.decodeIfPresent(Bool.self, forKey: .suggestWorkspace)) ?? def.suggestWorkspace
+        remoteControl = (try? c.decodeIfPresent(Bool.self, forKey: .remoteControl)) ?? nil
     }
 }
 
@@ -984,20 +993,23 @@ public struct CreateSession: Codable, Sendable, Equatable {
     public var host: String?
     public var firstPrompt: String?
     public var planFirst: Bool?
+    /// Claude only: follow and steer this agent from claude.ai or the Claude app. nil: Core uses its setting. Never sent for Codex.
+    public var remoteControl: Bool?
     public var overrides: CapabilityMap<RuleMode>
     /// Other folders the agent may write in. Sent only when there are some, so an older Core is not surprised.
     public var extraFolders: [String] = []
 
     public init(name: String? = nil, workspace: WorkspaceRequest, sourceItemId: String? = nil, agent: AgentKind? = nil,
                 policy: String? = nil, host: String? = nil, firstPrompt: String? = nil, planFirst: Bool? = nil,
-                overrides: CapabilityMap<RuleMode> = .init()) {
+                remoteControl: Bool? = nil, overrides: CapabilityMap<RuleMode> = .init()) {
         self.name = name; self.workspace = workspace; self.sourceItemId = sourceItemId; self.agent = agent
         self.policy = policy; self.host = host; self.firstPrompt = firstPrompt; self.planFirst = planFirst
+        self.remoteControl = agent == .codex ? nil : remoteControl
         self.overrides = overrides
     }
     enum CodingKeys: String, CodingKey {
         case name, workspace, sourceItemId = "source_item_id", agent, policy, host
-        case firstPrompt = "first_prompt", planFirst = "plan_first", overrides, extraFolders = "extra_folders"
+        case firstPrompt = "first_prompt", planFirst = "plan_first", remoteControl = "remote_control", overrides, extraFolders = "extra_folders"
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -1009,8 +1021,24 @@ public struct CreateSession: Codable, Sendable, Equatable {
         try c.encodeIfPresent(host, forKey: .host)
         try c.encodeIfPresent(firstPrompt, forKey: .firstPrompt)
         try c.encodeIfPresent(planFirst, forKey: .planFirst)
+        // Codex cannot do it for a single agent; nothing is sent, whatever the form held.
+        if agent != .codex { try c.encodeIfPresent(remoteControl, forKey: .remoteControl) }
         try c.encode(overrides, forKey: .overrides)
         if !extraFolders.isEmpty { try c.encode(extraFolders, forKey: .extraFolders) }
+    }
+}
+
+/// What a form does with the remote-control switch.
+public enum RemoteControlChoice {
+    /// Whether the switch is shown: only for a Core that has the setting.
+    public static func isShown(setting: Bool?) -> Bool { setting != nil }
+    /// What the switch shows. Off for Codex, whatever was chosen; else the owner's choice, else the setting of Core.
+    public static func isOn(agent: AgentKind, setting: Bool?, choice: Bool?) -> Bool {
+        agent == .claude && (choice ?? setting ?? false)
+    }
+    /// What the form sends. Nothing for Codex, and nothing to a Core that does not know the setting.
+    public static func toSend(agent: AgentKind, setting: Bool?, choice: Bool?) -> Bool? {
+        agent == .claude && setting != nil ? isOn(agent: agent, setting: setting, choice: choice) : nil
     }
 }
 

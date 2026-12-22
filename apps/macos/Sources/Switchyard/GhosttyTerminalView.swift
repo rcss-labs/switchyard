@@ -96,7 +96,7 @@ final class GhosttyTerminalView: NSView {
 
     /// Ends the program the way closing a Terminal window does (SIGHUP), by force after `limit`, and
     /// frees the terminal. Nothing it started in this terminal is left running.
-    func end(limit: Duration = .seconds(5)) async {
+    func end(limit: Duration = TerminalProcesses.stopLimit) async {
         // A program that was started just now has no process id yet.
         for _ in 0..<50 where surface != nil && !hasExited && processId == nil { try? await Task.sleep(for: .milliseconds(20)) }
         if let leader { await TerminalProcesses.end(session: leader, limit: limit) }

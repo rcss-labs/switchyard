@@ -217,6 +217,12 @@ private struct AgentsPane: View {
                     }
                     Toggle("Plan first for agents from tickets", isOn: draft.planFirstSourced)
                     Toggle("Plan first for blank agents", isOn: draft.planFirstBlank)
+                    // An older Core does not know the setting: the switch is not shown, and nothing is saved for it.
+                    if draft.wrappedValue.remoteControl != nil {
+                        Toggle("Remote control for new Claude Code agents", isOn: Binding(get: { draft.wrappedValue.remoteControl ?? true }, set: { draft.wrappedValue.remoteControl = $0 }))
+                        Text("Follow and steer an agent from claude.ai or the Claude app. While it is on, Anthropic also stores the conversation.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Section("Programs") {
                     ProgramRow(agent: .claude, path: draft.claudePath)

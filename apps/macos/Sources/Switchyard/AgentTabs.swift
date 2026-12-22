@@ -407,6 +407,10 @@ struct InfoTab: View {
             if let b = session.branch { row("Branch", b + (session.baseBranch.map { " (base \($0))" } ?? ""), mono: true) }
             if let g = session.graduatedTo { row("Graduated to", g, mono: true) }
             row("Policy", session.policy)
+            // Only for a Core that knows remote control; Codex has none for a single agent.
+            if session.agent == .claude, session.remoteControl || store.settings.remoteControl != nil {
+                row("Remote control", session.remoteControl ? "On: follow and steer it from claude.ai or the Claude app" : "Off")
+            }
             row("Source", store.sourceItem(session.sourceItemId).map { "\($0.source.label) \($0.externalId)" } ?? "Manual")
             row("Started", session.createdAt.formatted(date: .abbreviated, time: .shortened))
             if let e = session.endedAt { row("Ended", e.formatted(date: .abbreviated, time: .shortened)) }
