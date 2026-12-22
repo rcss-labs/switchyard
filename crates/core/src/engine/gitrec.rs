@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use switchyard_policies::{git_places, own_git_dirs, GitPlaces, SandboxPlatform};
 use switchyard_proto::WorkspaceKind;
-use switchyard_workspace::safegit::{Checkout, RemoteUrl};
+use switchyard_workspace::safegit::{same_file, Checkout, RemoteUrl};
+use switchyard_workspace::WorkspaceError;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct GitRecord {
@@ -171,7 +172,6 @@ pub(crate) fn settle_opened(folder: &Path, platform: SandboxPlatform) -> Result<
 /// works in it, as its workspace or as an opened folder. The same goes for each folder the agent
 /// had opened.
 pub(crate) fn release_git(session: &Session, others: &[Session]) {
-    use switchyard_workspace::safegit::same_file;
     let in_use = |path: &Path| {
         others.iter().any(|other| {
             other.id != session.id
@@ -194,6 +194,78 @@ pub(crate) fn release_git(session: &Session, others: &[Session]) {
         }
         if let Err(e) = Checkout::open_main(&path).and_then(|c| c.release_pointers()) {
             tracing::debug!(session = %session.id, "git layout not released: {e}");
+        }
+    }
+}
+
+impl Engine {
+    /// Core starts: a crash may have left a repository without an agent in the layout that
+    /// `session_git` made. Call after the sessions are recovered and before requests are served,
+    /// so that no agent starts meanwhile. Where it cannot be told whether an agent runs, nothing
+    /// changes.
+    pub(crate) async fn release_left_git(&self) {
+        let Ok(mut sessions) = self.store.list_sessions() else {
+            return;
+        };
+        sessions.retain(|s| s.host == switchyard_proto::LOCAL_HOST);
+        let data_dir = self.cfg.data_dir.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            let recorded = |s: Session| {
+                let record = GitRecord::load(&data_dir, &s.id).map(|r| r.checkout);
+                (s, record)
+            };
+            sessions.into_iter().map(recorded).collect::<Vec<_>>()
+        });
+        let Ok(sessions) = read.await else {
+            return;
+        };
+        let works_in = |(session, record): &(Session, Option<Checkout>), path: &Path| {
+            same_file(Path::new(&session.path), path)
+                || record.as_ref().is_some_and(|c| same_file(&c.path, path))
+        };
+        for (session, record) in &sessions {
+            // A scratch folder that became a project has moved away from its record.
+            let checkout = match (record, &session.graduated_to) {
+                (_, Some(_)) => Checkout::open_main(Path::new(&session.path)).ok(),
+                (Some(c), None) if c.verify().is_ok() => Checkout::open_main(&c.path).ok(),
+                _ => None,
+            };
+            let Some(checkout) = checkout.filter(|c| c.git_dir.join("commondir").exists()) else {
+                continue;
+            };
+            let mut in_use = false;
+            for other in sessions.iter().filter(|s| works_in(s, &checkout.path)) {
+                in_use = in_use || !super::is_over(other.0.state) || self.may_run(&other.0).await;
+            }
+            if in_use {
+                continue;
+            }
+            if let Err(e) = checkout.release_pointers() {
+                tracing::debug!(session = %session.id, "git layout not released: {e}");
+            }
+        }
+    }
+
+    /// False only when the session's agent process is known to be gone.
+    async fn may_run(&self, session: &Session) -> bool {
+        let Ok(ws) = self.workspace(&session.host) else {
+            return true;
+        };
+        match ws.tmux_status(&session.tmux_target).await {
+            Ok(Some(pane)) => !pane.dead,
+            Err(_) => true,
+            // This is also the answer when tmux could not be asked, so its own words decide.
+            Ok(None) => {
+                let binary = self.cfg.tmux_binary.as_deref();
+                let Some(Ok(tmux)) = binary.map(|b| self.local_tmux(b)) else {
+                    return true;
+                };
+                let name = session.tmux_target.clone();
+                let asked = tokio::task::spawn_blocking(move || tmux.capture_pane(&name, 0)).await;
+                !matches!(asked, Ok(Err(WorkspaceError::Command { message, .. }))
+                    if message.starts_with("can't find session")
+                        || message.starts_with("no server running"))
+            }
         }
     }
 }
