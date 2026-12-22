@@ -112,6 +112,8 @@ async fn rig(helper: &str, tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
     let files = Files::default();
     let key = base64::engine::general_purpose::STANDARD.encode(signer().public_key().as_ref());
     let mut cfg = CoreConfig {
+        direct_terminal: false,
+        adopt_window: Duration::from_secs(5),
         home: root.join("home"),
         data_dir: root.join("data"),
         socket_path: root.join("run/core.sock"),

@@ -40,6 +40,7 @@ impl Engine {
     pub(crate) async fn hook_check(&self, check: HookCheck) -> ApiResult {
         let mut session = self.session(&check.session_id)?;
         self.mark_started(&mut session);
+        self.note_hook_event(&session.id, "PreToolUse");
         if !live(session.state) {
             return block(Capability::LocalCommands, "this session is not running");
         }
@@ -248,6 +249,7 @@ impl Engine {
             .lock()
             .unwrap()
             .insert(session.id.clone(), event.event.clone());
+        self.note_hook_event(&session.id, &event.event);
         // Codex cannot ask: it is denied and told to wait, so it stops with the approval still
         // pending. Only Claude's events say anything about its pending prompts.
         if session.agent == AgentKind::Codex && session.conversation_id.is_none() {

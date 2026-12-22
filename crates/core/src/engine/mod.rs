@@ -13,6 +13,7 @@ mod machine;
 mod monitor;
 mod nethosts;
 mod programs;
+pub(crate) mod runs;
 mod sessions;
 mod tool_files;
 pub mod updates;

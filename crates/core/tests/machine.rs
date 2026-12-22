@@ -32,6 +32,8 @@ fn config(root: &std::path::Path, server: &str, machine_interval: Option<Duratio
     std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     std::fs::create_dir_all(root.join("home")).unwrap();
     CoreConfig {
+        direct_terminal: false,
+        adopt_window: Duration::from_secs(1),
         home: root.join("home"),
         data_dir: root.join("data"),
         socket_path: run.join("core.sock"),

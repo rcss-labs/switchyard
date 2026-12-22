@@ -108,6 +108,8 @@ fn config(root: &Path, server: &str) -> CoreConfig {
     )
     .unwrap();
     CoreConfig {
+        direct_terminal: false,
+        adopt_window: Duration::from_secs(1),
         home: root.join("home"),
         data_dir: root.join("data"),
         socket_path: sock_dir.join("core.sock"),
