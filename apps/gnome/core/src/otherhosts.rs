@@ -20,12 +20,13 @@ pub fn only_this_computer(hosts: &[Host]) -> Option<&'static str> {
 }
 
 /// The line for the Machine page, only while an agent runs on another computer.
-pub fn not_measured(sessions: &[Session]) -> Option<&'static str> {
+pub fn not_measured<'a>(sessions: impl IntoIterator<Item = &'a Session>) -> Option<&'static str> {
     let runs = |s: &Session| {
         !matches!(s.state, SessionState::Done | SessionState::Failed)
             && s.waiting_reason != Some(WaitingReason::Interrupted)
     };
-    let other = sessions.iter().any(|s| s.host != LOCAL_HOST && runs(s));
+    let mut sessions = sessions.into_iter();
+    let other = sessions.any(|s| s.host != LOCAL_HOST && runs(s));
     other.then_some(NOT_MEASURED)
 }
 

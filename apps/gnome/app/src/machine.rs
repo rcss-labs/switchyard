@@ -522,7 +522,7 @@ impl MachineView {
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
         self.set_stale(state.machine.stale_reason());
-        let note = app_core::otherhosts::not_measured(&state.sessions);
+        let note = app_core::otherhosts::not_measured(state.agents.values());
         self.others.set_visible(note.is_some());
         let status = match &state.machine {
             Remote::NotAsked => {
