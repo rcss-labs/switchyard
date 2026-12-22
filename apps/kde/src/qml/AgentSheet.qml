@@ -67,6 +67,22 @@ SyDialog {
         Kirigami.FormLayout {
             Layout.fillWidth: true
 
+            TextBlock {
+                visible: sheet.sourced
+                Kirigami.FormData.label: "What it is about:"
+                Layout.fillWidth: true
+                rows: 7
+                readOnly: true
+                text: sheet.sourced ? sheet.sourceItem.title + "\n" + sheet.sourceItem.url + "\n\n(source text, treated as untrusted)\n" + sheet.sourceItem.body : ""
+            }
+            TextBlock {
+                id: prompt
+                visible: !sheet.sourced
+                Kirigami.FormData.label: "What should it do?"
+                Layout.fillWidth: true
+                rows: 5
+                placeholderText: "Leave it empty to start at a blank terminal."
+            }
             QQC2.TextField {
                 id: name
                 Kirigami.FormData.label: "Name:"
@@ -135,22 +151,6 @@ SyDialog {
             QQC2.ComboBox { id: policyBox; Kirigami.FormData.label: "Policy:"; model: app.policyNames }
             QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: app.hostNames; onCurrentTextChanged: if (sheet.opened) sheet.refreshGaps() }
 
-            TextBlock {
-                visible: sheet.sourced
-                Kirigami.FormData.label: "Brief preview:"
-                Layout.fillWidth: true
-                rows: 7
-                readOnly: true
-                text: sheet.sourced ? sheet.sourceItem.title + "\n" + sheet.sourceItem.url + "\n\n(source text, treated as untrusted)\n" + sheet.sourceItem.body : ""
-            }
-            TextBlock {
-                id: prompt
-                visible: !sheet.sourced
-                Kirigami.FormData.label: "First prompt:"
-                Layout.fillWidth: true
-                rows: 5
-                placeholderText: "Optional. Empty starts the agent at a blank terminal."
-            }
             QQC2.CheckBox {
                 id: planFirst
                 Kirigami.FormData.label: "Plan first:"

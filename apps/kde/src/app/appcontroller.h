@@ -11,8 +11,10 @@
 #include <memory>
 
 #include "adminauth.h"
+#include "themeapplier.h"
 #include "client/coreclient.h"
 #include "client/links.h"
+#include "models/insightcontrollers.h"
 #include "models/listmodels.h"
 
 class AppController : public QObject {
@@ -45,6 +47,17 @@ class AppController : public QObject {
     Q_PROPERTY(QVariantList connectors READ connectors NOTIFY configChanged)
     Q_PROPERTY(bool connectorsSupported READ connectorsSupported NOTIFY configChanged)
     Q_PROPERTY(QVariantMap groupCounts READ groupCounts NOTIFY countsChanged)
+    // Usage history, machine load, the AI tools' files (docs/api.md). Each loads when its screen is shown.
+    Q_PROPERTY(sy::UsageController *usageHistory READ usageHistory CONSTANT)
+    Q_PROPERTY(sy::MachineController *machine READ machine CONSTANT)
+    Q_PROPERTY(sy::ToolFilesController *toolFiles READ toolFiles CONSTANT)
+    // What extensions.list could not read, in plain words (extensions.warnings); empty when everything was read.
+    Q_PROPERTY(QStringList extensionWarnings READ extensionWarnings NOTIFY extensionsChanged)
+    // "system", "light" or "dark": kept in the view state and applied at once.
+    // False while the main window is hidden or minimised: screens that poll Core stop.
+    Q_PROPERTY(bool windowShown READ windowShown NOTIFY windowShownChanged)
+    Q_PROPERTY(QString theme READ theme WRITE setTheme NOTIFY themeChanged)
+    Q_PROPERTY(QString themeError READ themeError NOTIFY themeChanged)
     Q_PROPERTY(bool coreStarting READ coreStarting NOTIFY coreStartChanged)
     Q_PROPERTY(QString coreStartError READ coreStartError NOTIFY coreStartChanged)
     // Restored view (see ViewState). Without a ViewState these still work, they just are not saved.
@@ -57,6 +70,8 @@ class AppController : public QObject {
     // Skills and plugins: JSON objects shaped like proto::Extension, Marketplace.
     Q_PROPERTY(QVariantList extensions READ extensions NOTIFY extensionsChanged)
     Q_PROPERTY(QVariantList marketplaces READ marketplaces NOTIFY extensionsChanged)
+    // False until the first answer of extensions.list: Core starts the claude and codex programs for it, which can take long.
+    Q_PROPERTY(bool extensionsLoaded READ extensionsLoaded NOTIFY extensionsChanged)
     Q_PROPERTY(bool extensionsSupported READ extensionsSupported NOTIFY extensionsChanged)
     // Where `claude` and `codex` are (agents.programs): [{agent, source, path, problem}]. State: idle, loading, ready,
     // unsupported (an older Core without the method: show no status line) or error.
@@ -75,6 +90,17 @@ public:
     ~AppController() override;
 
     void setAuthenticator(AdminAuthenticator *authenticator);
+    /// Not owned. Without one the Theme setting is only remembered.
+    void setThemeApplier(ThemeApplier *applier);
+    bool windowShown() const { return m_windowShown; }
+    void setWindowShown(bool shown) { if (shown != m_windowShown) { m_windowShown = shown; Q_EMIT windowShownChanged(); } }
+    QString theme() const { return m_theme; }
+    void setTheme(const QString &theme);
+    QString themeError() const { return m_themeError; }
+    sy::UsageController *usageHistory() { return &m_usageHistory; }
+    sy::MachineController *machine() { return &m_machine; }
+    sy::ToolFilesController *toolFiles() { return &m_toolFiles; }
+    QStringList extensionWarnings() const { return m_extensionWarnings; }
     /// Not owned. Replaces the system calls that open links and folders (tests).
     void setLinkOpener(sy::LinkOpener *opener) { m_opener = opener ? opener : m_systemOpener.get(); }
     sy::CoreClient *client() { return &m_client; }
@@ -96,6 +122,7 @@ public:
     void setSkillFilters(const QVariantMap &filters);
     QVariantList extensions() const { return m_extensions; }
     QVariantList marketplaces() const { return m_marketplaces; }
+    bool extensionsLoaded() const { return m_extensionsLoaded; }
     bool extensionsSupported() const { return m_extensionsSupported; }
     QVariantList programs() const { return m_programs; }
     QString programsState() const { return m_programsState; }
@@ -215,6 +242,8 @@ Q_SIGNALS:
     void extensionsChanged();
     void updateChanged();
     void programsChanged();
+    void themeChanged();
+    void windowShownChanged();
     /// The app should start the installed executable again and quit (Core is newer). Emitted once per version.
     void relaunchRequested(const QString &version);
     /// A native notification should be shown. `approvalId` is set for approval requests.
@@ -227,6 +256,7 @@ private:
     void onReady();
     void restoreView();
     void refreshUpdate();
+    void refreshExtensionWarnings();
     void applyUpdate(const sy::UpdateStatus &status);
     void evaluateVersions();
     void setRestarting(bool on);
@@ -252,6 +282,13 @@ private:
     sy::ApprovalModel m_approvals;
     sy::HostModel m_hosts;
     sy::ListFilterModel m_agentsFiltered, m_inboxFiltered, m_approvalsFiltered;
+    sy::UsageController m_usageHistory;
+    sy::MachineController m_machine;
+    sy::ToolFilesController m_toolFiles;
+    QStringList m_extensionWarnings;
+    ThemeApplier *m_themeApplier = nullptr;
+    bool m_windowShown = true;
+    QString m_theme = QStringLiteral("system"), m_themeError;
     sy::Settings m_settings;
     QMap<QString, sy::PolicyProfile> m_policies;
     QMap<QString, sy::RepoConfig> m_repos;
@@ -269,6 +306,7 @@ private:
     QVariantMap m_inboxFilterState, m_skillFilters;
     QVariantList m_extensions, m_marketplaces;
     bool m_extensionsSupported = true;
+    bool m_extensionsLoaded = false;
     QVariantList m_programs;
     QString m_programsState = QStringLiteral("idle");
     QMap<QString, QString> m_tabs; // used when no ViewState is set

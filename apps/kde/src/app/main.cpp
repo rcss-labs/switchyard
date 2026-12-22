@@ -7,6 +7,7 @@
 
 #include "adminauth.h"
 #include "appcontroller.h"
+#include "themeapplier.h"
 #include "mainwindow.h"
 #include "viewstate.h"
 #include "terminalslot.h"
@@ -46,6 +47,8 @@ int main(int argc, char **argv)
     controller.setAppVersion(QStringLiteral(SWITCHYARD_VERSION));
     controller.setAuthenticator(&authenticator);
     ViewState viewState(ViewState::defaultPath());
+    KColorSchemeApplier themeApplier;
+    controller.setThemeApplier(&themeApplier); // before the saved view state, which carries the Theme setting
     controller.setViewState(&viewState);
     MainWindow window(&controller, &authenticator);
     window.show();

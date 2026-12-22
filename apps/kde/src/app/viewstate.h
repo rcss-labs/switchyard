@@ -34,6 +34,9 @@ public:
     QString relaunchedFor() const;
     void setRelaunchedFor(const QString &version);
 
+    QString theme() const;                   // "system", "light" or "dark"
+    void setTheme(const QString &theme);
+
     int sidebarWidth() const;                // 0 when never set
     void setSidebarWidth(int width);
     QByteArray windowGeometry() const;
