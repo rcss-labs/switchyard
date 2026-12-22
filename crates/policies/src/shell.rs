@@ -71,6 +71,8 @@ pub struct Cmd {
     /// Every connector between the start of this `;`-separated chain and here is `&&`, so it
     /// runs only if everything before it in the chain succeeded.
     pub and_only: bool,
+    /// Part of a `$(...)` or `<(...)`: it runs apart, so its `cd` changes nothing for what follows.
+    pub in_subst: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -130,6 +132,8 @@ struct Parser {
     conditional: bool,
     pending_and: bool,
     pure_and: bool,
+    /// How many substitutions the parser is in.
+    substs: u32,
     depth: u32,
     discard_words: bool,
     in_dbl_bracket: bool,
@@ -166,6 +170,7 @@ impl Parser {
             conditional: false,
             pending_and: false,
             pure_and: true,
+            substs: 0,
             depth: 0,
             discard_words: false,
             in_dbl_bracket: false,
@@ -215,7 +220,8 @@ impl Parser {
             return;
         }
         cmd.after_and = std::mem::take(&mut self.pending_and);
-        cmd.and_only = self.pure_and;
+        cmd.and_only = self.pure_and && self.substs == 0;
+        cmd.in_subst = self.substs > 0;
         let name = cmd.words.first().map(|w| w.text.as_str()).unwrap_or("");
         if cmd.words.is_empty() {
             for (n, v) in &cmd.assigns {
@@ -246,6 +252,15 @@ impl Parser {
         } else {
             self.env.insert(name.to_string(), value.text.clone());
         }
+    }
+
+    /// The commands of a `$(...)` or `<(...)`, which leave the chain around them as it is.
+    fn parse_substitution(&mut self) {
+        let chain = (self.pending_and, self.pure_and);
+        self.substs += 1;
+        self.parse_commands(true);
+        self.substs -= 1;
+        (self.pending_and, self.pure_and) = chain;
     }
 
     pub fn parse_commands(&mut self, in_subst: bool) {
@@ -337,6 +352,8 @@ impl Parser {
                 ')' => {
                     self.i += 1;
                     self.finish_cmd();
+                    // a `cd` in the subshell ended with it
+                    self.pure_and = false;
                     if self.depth > 0 {
                         self.depth -= 1;
                     } else if in_subst {
@@ -352,7 +369,7 @@ impl Parser {
                         let saved_cur = std::mem::take(&mut self.cur);
                         let saved_discard = std::mem::replace(&mut self.discard_words, false);
                         let saved_bracket = std::mem::replace(&mut self.in_dbl_bracket, false);
-                        self.parse_commands(true);
+                        self.parse_substitution();
                         self.cur = saved_cur;
                         self.discard_words = saved_discard;
                         self.in_dbl_bracket = saved_bracket;
@@ -493,6 +510,10 @@ impl Parser {
                     return;
                 }
                 "fi" | "done" | "{" | "}" | "!" | "time" => {
+                    // what follows says nothing about a `cd` that may not have run, or failed
+                    if matches!(word.text.as_str(), "fi" | "done" | "}" | "!") {
+                        self.pure_and = false;
+                    }
                     return;
                 }
                 "for" | "select" => {
@@ -810,6 +831,7 @@ impl Parser {
         if self.err.is_none() {
             let mut sub = Parser::new(&inner, self.env.clone());
             sub.nesting = self.nesting;
+            sub.substs = self.substs + 1;
             sub.parse_commands(false);
             self.merge(sub);
         }
@@ -858,7 +880,7 @@ impl Parser {
                 // the substitution's own commands must not end the enclosing `for` list
                 let saved_for = self.for_capture.take();
                 let saved_substs = self.for_substs;
-                self.parse_commands(true);
+                self.parse_substitution();
                 self.for_capture = saved_for;
                 self.for_substs = saved_substs;
                 self.for_substs.0 += 1;

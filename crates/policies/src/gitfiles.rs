@@ -300,6 +300,18 @@ pub fn git_config(cwd: &Path) -> Option<GitConfig> {
     })
 }
 
+/// `core.worktree` of a git directory: how a submodule's names the folder it belongs to.
+pub(crate) fn configured_work_tree(git_dir: &Path) -> Option<PathBuf> {
+    let mut entries = Vec::new();
+    let src = Source {
+        dir: git_dir,
+        owner: false,
+        depth: 0,
+    };
+    parse_config(&read_small(&git_dir.join("config"))?, &mut entries, src)?;
+    config_value(&entries, "core.worktree").map(|w| git_dir.join(w))
+}
+
 /// The last value of a key.
 pub fn config_value<'a>(config: &'a [ConfigEntry], key: &str) -> Option<&'a str> {
     config

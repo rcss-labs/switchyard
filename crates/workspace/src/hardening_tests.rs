@@ -4,7 +4,6 @@
 
 use crate::git::*;
 use crate::safegit::{Checkout, RemoteUrl};
-use crate::tmux::{NewSession, Tmux};
 use crate::WorkspaceError;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -612,76 +611,6 @@ fn a_recorded_remote_url_comes_from_validated_config() {
         .checkout
         .push(&RemoteUrl::parse("https://h/o/r").unwrap(), "a:b")
         .is_err());
-}
-
-// ------------------------------------------------------------ tmux cwd
-
-fn tmux_fixture(tag: &str) -> Tmux {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .subsec_nanos();
-    let mut tmux = Tmux::new(format!("swy-test-{tag}-{}-{nanos}", std::process::id()));
-    if Path::new("/opt/homebrew/bin/tmux").exists() {
-        tmux = tmux.with_binary("/opt/homebrew/bin/tmux");
-    }
-    tmux
-}
-
-#[test]
-fn a_missing_or_non_directory_cwd_is_an_error_and_creates_no_session() {
-    let tmux = tmux_fixture("cwd");
-    let tmp = TempDir::new().unwrap();
-    let argv = vec!["sleep".to_string(), "30".to_string()];
-    let missing = tmp.path().join("does-not-exist");
-    assert!(tmux
-        .new_session(&NewSession::new("c1", &missing, argv.clone()))
-        .is_err());
-    let file = tmp.path().join("file");
-    fs::write(&file, "x").unwrap();
-    assert!(tmux
-        .new_session(&NewSession::new("c2", &file, argv.clone()))
-        .is_err());
-    let dangling = tmp.path().join("dangling");
-    std::os::unix::fs::symlink(&missing, &dangling).unwrap();
-    assert!(tmux
-        .new_session(&NewSession::new("c3", &dangling, argv))
-        .is_err());
-    for name in ["c1", "c2", "c3"] {
-        assert!(!tmux.exists(name).unwrap(), "{name}");
-    }
-    let _ = tmux.kill_server();
-}
-
-#[test]
-fn a_cwd_containing_tmux_format_syntax_is_used_literally() {
-    let tmux = tmux_fixture("fmt");
-    let tmp = TempDir::new().unwrap();
-    let cwd = tmp.path().join("a#{pane_id}b#(touch PWNED)c##d");
-    fs::create_dir(&cwd).unwrap();
-    let out = tmp.path().join("pwd.txt");
-    let spec = NewSession::new(
-        "f1",
-        &cwd,
-        vec![
-            "sh".into(),
-            "-c".into(),
-            format!("pwd > '{}'; sleep 30", out.display()),
-        ],
-    );
-    tmux.new_session(&spec).unwrap();
-    for _ in 0..100 {
-        if out.exists() && fs::metadata(&out).unwrap().len() > 0 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let got = fs::read_to_string(&out).unwrap();
-    assert_eq!(
-        fs::canonicalize(got.trim()).unwrap(),
-        fs::canonicalize(&cwd).unwrap()
-    );
-    let _ = tmux.kill_server();
 }
 
 // ------------------------------------------------------------ case-insensitive filesystems

@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use switchyard_proto::model::{Capability, PolicyProfile};
 use switchyard_proto::rpc::HookCheck;
@@ -23,6 +24,12 @@ pub struct Context {
     /// Real locations of links inside `~/.claude` and `~/.codex`, resolved by the caller
     /// (`protected_link_targets`). They are guarded like the lexical locations.
     pub protected_links: Vec<PathBuf>,
+    /// Folders the owner opened for this session (`Session.extra_folders`), already checked by
+    /// the caller. Everything in them is allowed, except in the workspace, which keeps its own
+    /// rules, and in `own_places`. A folder that is a link now is ignored.
+    pub opened_folders: Vec<PathBuf>,
+    /// Switchyard's own data and sockets ([`crate::is_own_place`]).
+    pub own_places: Vec<PathBuf>,
 }
 
 impl Context {
@@ -38,12 +45,15 @@ impl Context {
             extra_writable_roots: Vec::new(),
             origin_url: None,
             protected_links: Vec::new(),
+            opened_folders: Vec::new(),
+            own_places: Vec::new(),
         }
     }
 }
 
 /// A floor on the verdict that no rule or override can lower.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Floor {
     /// Only what the profile says.
     None,
@@ -53,7 +63,7 @@ pub enum Floor {
     Block,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Classified {
     pub capability: Capability,
     pub detail: String,
@@ -61,9 +71,16 @@ pub struct Classified {
     /// The one host this item would open, when it is a network request to a plain host name.
     /// Carried as data; approvals open exactly this and never parse it out of `detail`.
     pub host: Option<String>,
+    /// For the ask "write outside workspace": the resolved path that would be written. Carried as
+    /// data so the folder an approval could open is never parsed out of `detail`.
+    pub outside_write: Option<PathBuf>,
 }
 
 pub fn classify(check: &HookCheck, ctx: &Context) -> Vec<Classified> {
+    judged(check, ctx).finish()
+}
+
+fn judged<'a>(check: &HookCheck, ctx: &'a Context) -> Engine<'a> {
     let mut engine = Engine::new(ctx, check.cwd.as_deref());
     let input = &check.tool_input;
     let tool = check.tool_name.as_str();
@@ -124,7 +141,17 @@ pub fn classify(check: &HookCheck, ctx: &Context) -> Vec<Classified> {
         t if t.starts_with("mcp__") => engine.mcp_tool(t, input),
         other => engine.ask(Capability::LocalCommands, &format!("unknown tool {other}")),
     }
-    engine.finish()
+    engine
+}
+
+/// Everything the call writes, as far as the call shows it, really lies in folders the owner opened
+/// (not in the workspace, and not in Switchyard's own places). False when nothing is written, or
+/// when a place cannot be told from the call.
+pub fn writes_only_in_opened(check: &HookCheck, ctx: &Context) -> bool {
+    let engine = judged(check, ctx);
+    !engine.writes_unknown
+        && !engine.writes.is_empty()
+        && engine.writes.iter().all(|p| engine.is_free(p))
 }
 
 fn str_field(input: &Value, keys: &[&str]) -> Option<String> {

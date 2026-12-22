@@ -16,6 +16,7 @@ SettingsPane {
         scratch.text = app.settings.scratch_root || ""
         graduate.text = app.settings.graduate_root || ""
         checkUpdates.checked = app.settings.check_for_updates !== false
+        suggestWorkspace.checked = app.settings.suggest_workspace !== false
     }
     // Kept apart from load(): configChanged fires for unrelated loads and must not wipe a path being typed.
     function loadPrograms() {
@@ -29,7 +30,7 @@ SettingsPane {
     onSaveRequested: saveSettings({
         poll_interval_seconds: poll.value, default_agent: agent.currentIndex === 1 ? "codex" : "claude",
         default_policy: policy.currentText, plan_first_sourced: planSourced.checked, plan_first_blank: planBlank.checked,
-        scratch_root: scratch.text, graduate_root: graduate.text, check_for_updates: checkUpdates.checked,
+        scratch_root: scratch.text, graduate_root: graduate.text, check_for_updates: checkUpdates.checked, suggest_workspace: suggestWorkspace.checked,
         claude_path: claudeProgram.text.trim(), codex_path: codexProgram.text.trim() })
 
     // Two columns when there is room, one when there is not.
@@ -89,6 +90,21 @@ SettingsPane {
         QQC2.ComboBox { id: policy; Kirigami.FormData.label: "Default policy:"; model: app.policyNames }
         QQC2.CheckBox { id: planSourced; Kirigami.FormData.label: "Plan first:"; text: "For agents started from a ticket, PR or thread" }
         QQC2.CheckBox { id: planBlank; text: "For blank agents with a first prompt" }
+        QQC2.CheckBox {
+            id: suggestWorkspace
+            objectName: "suggestWorkspaceBox"
+            Kirigami.FormData.label: "New agents:"
+            text: "Suggest the repository an agent needs"
+            Accessible.description: "Sends the ticket's text and the names, origins and short descriptions of your repositories to Claude Code or Codex"
+        }
+        QQC2.Label {
+            objectName: "suggestWorkspaceNote"
+            textFormat: Text.PlainText
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 30
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: "Sends the ticket's text and the names, origins and short descriptions of your repositories to Claude Code or Codex"
+        }
         QQC2.TextField { id: scratch; Kirigami.FormData.label: "Scratch folders:"; Layout.fillWidth: true; font.family: "monospace" }
         QQC2.TextField { id: graduate; Kirigami.FormData.label: "Graduated repos go to:"; Layout.fillWidth: true; font.family: "monospace" }
                 }
@@ -100,6 +116,7 @@ SettingsPane {
                     Layout.fillWidth: true
         ProgramRow { id: claudeProgram; agent: "claude"; Kirigami.FormData.label: "Claude Code:"; Layout.fillWidth: true }
         ProgramRow { id: codexProgram; agent: "codex"; Kirigami.FormData.label: "Codex:"; Layout.fillWidth: true }
+        QQC2.Label { objectName: "programsThisComputer"; visible: text !== ""; text: app.thisComputerNote; opacity: 0.7; font: Kirigami.Theme.smallFont; Layout.fillWidth: true; wrapMode: Text.Wrap }
                 }
             }
         }

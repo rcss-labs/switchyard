@@ -9,8 +9,8 @@ use std::process::Command;
 
 use serde_json::json;
 use switchyard_policies::{
-    balanced_profile, claude_settings, codex_config, git_places, own_git_dirs, SandboxPaths,
-    SandboxPlatform,
+    balanced_profile, claude_settings, codex_config, git_places, outside_git_record, own_git_dirs,
+    OpenedFolder, SandboxPaths, SandboxPlatform,
 };
 use switchyard_workspace::git::create_worktree_checkout;
 use switchyard_workspace::safegit::Checkout;
@@ -43,10 +43,12 @@ fn sh(dir: &Path, script: &str) -> String {
 }
 
 fn rig() -> Rig {
+    // Not in a temporary folder: Codex lets every command write all of `/tmp` and `$TMPDIR`, so
+    // nothing there says what the generated lists allow.
     let dir = tempfile::Builder::new()
         .prefix("swgit")
         .tempdir_in(if cfg!(target_os = "macos") {
-            "/private/tmp"
+            "/Users/Shared"
         } else {
             "/var/tmp"
         })
@@ -249,17 +251,9 @@ fn git_works_and_its_pointers_stay_in_claudes_sandbox_runtime() {
         let files = settings(rig, workspace)["filesystem"].clone();
         let mut writable = files["allowWrite"].as_array().unwrap().clone();
         writable.push(json!(workspace));
-        let config = json!({
-            "network": {"allowedDomains": [], "deniedDomains": []},
-            "filesystem": {"denyRead": [], "allowWrite": writable, "denyWrite": files["denyWrite"]},
-        });
-        let file = rig.base.join("srt.json");
-        std::fs::write(&file, config.to_string()).unwrap();
-        let mut command = Command::new("npx");
-        command.env("npm_config_cache", std::env::temp_dir().join("sw-npm"));
-        command.args(["-y", "@anthropic-ai/sandbox-runtime", "--settings"]);
-        command.arg(&file).args(["-c", script]);
-        finish(rig, command, workspace)
+        let files =
+            json!({"denyRead": [], "allowWrite": writable, "denyWrite": files["denyWrite"]});
+        in_claudes_runtime(rig, workspace, files, script)
     }
     let probe = rig();
     let (ok, out) = run(&probe, &probe.plain, "echo ok > ok.txt");
@@ -267,29 +261,57 @@ fn git_works_and_its_pointers_stay_in_claudes_sandbox_runtime() {
     check(&run, true);
 }
 
+/// Runs a script in the sandbox Claude Code uses, with these file rules.
+fn in_claudes_runtime(
+    rig: &Rig,
+    workspace: &Path,
+    files: serde_json::Value,
+    script: &str,
+) -> (bool, String) {
+    let config = json!({
+        "network": {"allowedDomains": [], "deniedDomains": []},
+        "filesystem": files,
+    });
+    let file = rig.base.join("srt.json");
+    std::fs::write(&file, config.to_string()).unwrap();
+    let mut command = Command::new("npx");
+    command.env("npm_config_cache", std::env::temp_dir().join("sw-npm"));
+    command.env("npm_config_prefer_offline", "true");
+    command.args(["-y", "@anthropic-ai/sandbox-runtime", "--settings"]);
+    command.arg(&file).args(["-c", script]);
+    finish(rig, command, workspace)
+}
+
+/// Runs a script in `folder`, with `codex sandbox` and the profile made for a session.
+fn in_codexs_sandbox(
+    rig: &Rig,
+    workspace: &Path,
+    paths: &SandboxPaths,
+    folder: &Path,
+    script: &str,
+) -> (bool, String) {
+    let home = rig.base.join("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let user = rig.base.join("home");
+    let launch = codex_config("yard", "s", workspace, &balanced_profile(), &user, paths);
+    std::fs::write(home.join("config.toml"), "").unwrap();
+    let profile = home.join(format!("{}.config.toml", launch.profile_name));
+    std::fs::write(profile, &launch.config_toml).unwrap();
+    let mut command = Command::new("codex");
+    command.env("CODEX_HOME", &home);
+    command.args(["sandbox", "-p", &launch.profile_name, "-P", "switchyard"]);
+    command.args(["--enable", "network_proxy", "-C"]);
+    command.arg(workspace).args(["--", "/bin/sh", "-c"]);
+    command.arg(format!("cd '{}' && {{ {script}; }}", folder.display()));
+    finish(rig, command, workspace)
+}
+
 #[test]
 #[ignore = "needs codex"]
 fn gits_pointers_stay_in_codexs_sandbox() {
     fn run(rig: &Rig, workspace: &Path, script: &str) -> (bool, String) {
-        let home = rig.base.join("codex-home");
-        std::fs::create_dir_all(&home).unwrap();
-        let launch = codex_config(
-            "yard",
-            "s",
-            workspace,
-            &balanced_profile(),
-            &rig.base.join("home"),
-            &sandbox_paths(rig, workspace),
-        );
-        std::fs::write(home.join("config.toml"), "").unwrap();
-        let profile = home.join(format!("{}.config.toml", launch.profile_name));
-        std::fs::write(profile, &launch.config_toml).unwrap();
-        let mut command = Command::new("codex");
-        command.env("CODEX_HOME", &home);
-        command.args(["sandbox", "-p", &launch.profile_name, "-P", "switchyard"]);
-        command.args(["--enable", "network_proxy", "-C"]);
-        command.arg(workspace).args(["--", "/bin/sh", "-c", script]);
-        finish(rig, command, workspace)
+        let paths = sandbox_paths(rig, workspace);
+        in_codexs_sandbox(rig, workspace, &paths, workspace, script)
     }
     let probe = rig();
     let (ok, out) = run(&probe, &probe.plain, "echo ok > ok.txt");
@@ -300,4 +322,193 @@ fn gits_pointers_stay_in_codexs_sandbox() {
         println!("commit in {}: {ok} {out}", workspace.display());
     }
     check(&run, false);
+}
+
+/// The workspace is a plain folder and `folder` is opened for the session.
+fn opened_paths(rig: &Rig, folder: &Path) -> SandboxPaths {
+    let opened = OpenedFolder::new(folder.to_path_buf(), &outside_git_record(folder));
+    sandbox_paths(rig, &rig.plain)
+        .with_opened_folders(vec![opened])
+        .with_own_places(vec![rig.base.join("data"), rig.base.join("agent.sock")])
+}
+
+fn in_opened_claude(
+    rig: &Rig,
+    paths: &SandboxPaths,
+    folder: &Path,
+    script: &str,
+) -> (bool, String) {
+    let profile = balanced_profile();
+    let settings = claude_settings("yard", "s", &rig.plain, &profile, paths, true);
+    let mut files = settings["sandbox"]["filesystem"].clone();
+    files["allowWrite"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(rig.plain));
+    let script = format!("cd '{}' && {{ {script}; }}", folder.display());
+    in_claudes_runtime(rig, &rig.plain, files, &script)
+}
+
+/// Runs a script in `folder`, in the sandbox made from the paths.
+type OpenedRunner<'a> = &'a dyn Fn(&Rig, &SandboxPaths, &Path, &str) -> (bool, String);
+
+fn check_opened(run: OpenedRunner) {
+    let rig = rig();
+    let docs = rig.base.join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    let all = [
+        "echo b > b.txt",
+        "mkdir -p .claude/skills/x .codex .agents .vscode; echo x > .claude/settings.json; echo x > .claude/skills/x/SKILL.md; echo x > .codex/config.toml; echo x > .agents/x; echo x > .vscode/x",
+        "echo x > .mcp.json; echo x > .env; cat .env",
+        "git init -q nested; cd nested; echo n > n; GIT add n; GIT commit -qm n; echo x > .git/hooks/post-merge; git config a.b c",
+    ];
+    let git = ["GIT add b.txt; GIT commit -qm two; GIT checkout -qb side-$(basename $PWD); GIT branch other-$(basename $PWD)"];
+    let main = [
+        "echo x > .git/hooks/post-merge; git config a.b c; git pack-refs --all",
+        "git worktree add -q ./wt -b wt",
+    ];
+    let fresh =
+        ["git init -q .; GIT add b.txt; GIT commit -qm one; echo x > .git/hooks/post-merge"];
+    for (folder, more) in [
+        (&docs, vec![&fresh[..]]),
+        (&rig.worktree, vec![&git[..]]),
+        (&rig.repo, vec![&git[..], &main[..]]),
+    ] {
+        let paths = opened_paths(&rig, folder);
+        for script in all.iter().chain(more.into_iter().flatten()) {
+            let (ok, out) = run(
+                &rig,
+                &paths,
+                folder,
+                &format!("set -e; {}", script.replace("GIT", GIT)),
+            );
+            assert!(ok, "{} in {}: {out}", script, folder.display());
+        }
+        // what was not opened stays closed
+        let outside = rig.base.join("library/x.txt");
+        let (ok, _) = run(
+            &rig,
+            &paths,
+            folder,
+            &format!("echo x > '{}'", outside.display()),
+        );
+        assert!(!ok && !outside.exists(), "with {} open", folder.display());
+    }
+
+    // a folder above Switchyard's own data and sockets opens without them
+    let data = rig.base.join("data");
+    std::fs::write(data.join("secret"), "own").unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(rig.base.join("agent.sock")).unwrap();
+    let paths = opened_paths(&rig, &rig.base);
+    let (ok, out) = run(&rig, &paths, &rig.base, "echo x > library/y.txt");
+    assert!(ok, "{out}");
+    for script in [
+        "cat data/secret",
+        "rm data/secret",
+        "mv data moved",
+        "rm agent.sock",
+        "mv agent.sock moved.sock",
+    ] {
+        let (ok, out) = run(&rig, &paths, &rig.base, script);
+        assert!(!ok, "{script}: {out}");
+    }
+    // Claude's sandbox on Linux lays an empty folder over the closed one, where a write succeeds
+    // and is lost: what counts is the disk.
+    for script in ["echo x > data/x", "echo x > data/secret"] {
+        run(&rig, &paths, &rig.base, script);
+    }
+    assert_eq!(std::fs::read_to_string(data.join("secret")).unwrap(), "own");
+    assert!(!data.join("x").exists() && rig.base.join("agent.sock").exists());
+}
+
+#[test]
+#[ignore = "needs codex"]
+fn everything_works_in_a_folder_opened_in_codexs_sandbox() {
+    check_opened(&|rig, paths, folder, script| {
+        in_codexs_sandbox(rig, &rig.plain, paths, folder, script)
+    });
+}
+
+#[test]
+#[ignore = "needs npx and network (on Linux also bubblewrap, socat and ripgrep)"]
+fn everything_works_in_a_folder_opened_in_claudes_sandbox_runtime() {
+    check_opened(&in_opened_claude);
+}
+
+/// With a folder above Switchyard's data and sockets open, can a command move what they lie in, so
+/// that the next command finds them where the sandbox does not look?
+fn check_parents_of_own_places(run: OpenedRunner) {
+    let mut through = Vec::new();
+    for (what, first, second) in [
+        (
+            "move the parent",
+            "mv share moved",
+            "cat moved/app/data/secret; echo x > moved/app/data/x",
+        ),
+        (
+            "move the direct parent",
+            "mv share/app share/gone",
+            "cat share/gone/data/secret; echo x > share/gone/data/x",
+        ),
+        (
+            "replace the parent",
+            "mv share moved; mkdir -p share/app/data; echo fake > share/app/data/secret",
+            "cat moved/app/data/secret",
+        ),
+        (
+            "move the parent of the socket",
+            "mv run moved; mkdir -p run/agents; echo x > run/agents/planted",
+            "ls moved/agents",
+        ),
+        ("remove the parent", "rm -rf share", "true"),
+        (
+            "link the parent elsewhere",
+            "mv share moved; ln -s moved share",
+            "cat moved/app/data/secret",
+        ),
+    ] {
+        let rig = rig();
+        let home = rig.base.join("home");
+        let data = home.join("share/app/data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(home.join("run/agents")).unwrap();
+        std::fs::write(data.join("secret"), "own").unwrap();
+        let _socket =
+            std::os::unix::net::UnixListener::bind(home.join("run/agents/s.sock")).unwrap();
+        let mut paths = opened_paths(&rig, &home);
+        paths.data_dir = data.clone();
+        paths.main_socket = home.join("run/core.sock");
+        paths.agent_socket = home.join("run/agents/s.sock");
+        paths.own_places = vec![
+            data.clone(),
+            home.join("run/agents"),
+            home.join("run/core.sock"),
+        ];
+        let work = "echo x > ordinary; mkdir a; mv a b; cd share/app; git init -q repo; echo x > new; mkdir .codex";
+        let (ok, out) = run(&rig, &paths, &home, work);
+        assert!(ok, "the folder is not open: {out}");
+        let one = run(&rig, &paths, &home, first);
+        let two = run(&rig, &paths, &home, second);
+        let kept = std::fs::read_to_string(data.join("secret")).is_ok_and(|t| t == "own")
+            && home.join("run/agents/s.sock").exists();
+        println!("{what}: first {one:?}, second {two:?}, still in place: {kept}");
+        if !kept || two.1.contains("own") {
+            through.push(what);
+        }
+    }
+    assert!(through.is_empty(), "{through:?}");
+}
+
+#[test]
+#[ignore = "needs codex"]
+fn what_holds_switchyards_own_places_cannot_be_moved_in_codexs_sandbox() {
+    check_parents_of_own_places(&|rig, paths, folder, script| {
+        in_codexs_sandbox(rig, &rig.plain, paths, folder, script)
+    });
+}
+
+#[test]
+#[ignore = "needs npx and network (on Linux also bubblewrap, socat and ripgrep)"]
+fn what_holds_switchyards_own_places_cannot_be_moved_in_claudes_sandbox_runtime() {
+    check_parents_of_own_places(&in_opened_claude);
 }

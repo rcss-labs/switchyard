@@ -16,6 +16,7 @@
 using namespace sy;
 
 namespace {
+bool isLocalHost(const QString &host) { return host.isEmpty() || host == QLatin1String("local"); }
 QString wireString(const QVariantMap &m, const char *key) { return m.value(QLatin1String(key)).toString(); }
 RpcResult localFailure(const QString &message)
 {
@@ -31,7 +32,8 @@ AppController::AppController(QObject *parent)
       m_usageHistory([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_machine([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                 [this](const QString &id) { return m_agents.find(id); }),
-      m_toolFiles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
+      m_toolFiles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
+      m_suggest([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
 {
     m_agentsFiltered.setSourceModel(&m_agents);
     m_agentsFiltered.setSearchRoles({"name", "branch", "host"});
@@ -103,6 +105,7 @@ void AppController::load(const char *method, const QString &area, QJsonObject pa
 
 void AppController::onReady()
 {
+    registerTerminalHost();
     // A screen that is on show asks again after a reconnect; the others ask when they are opened.
     if (m_section == QLatin1String("usage")) m_usageHistory.refresh();
     if (m_machine.active()) m_machine.refresh();
@@ -337,11 +340,6 @@ void AppController::onEvent(const Event &event)
         break;
     }
     case Event::Type::ApprovalDecided:
-        { // also when it was answered in the terminal or by yard
-            Approval decided = event.approval;
-            if (decided.warning.isEmpty()) decided.warning = approvalWarning(decided.id);
-            expectRestart(decided);
-        }
         m_approvals.upsert(event.approval);
         emitCounts();
         if (event.approval.sessionId == m_selected) Q_EMIT selectedAgentChanged();
@@ -354,6 +352,9 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::UpdateChanged:
         applyUpdate(event.update);
+        break;
+    case Event::Type::TerminalWanted:
+        Q_EMIT terminalWanted(event.id);
         break;
     case Event::Type::HostChanged:
         m_hosts.upsert(event.host);
@@ -524,28 +525,21 @@ QString AppController::approvalWarning(const QString &approvalId) const
     return a ? a->warning : QString();
 }
 
-void AppController::expectRestart(const Approval &approval)
+QVariantMap AppController::approvalFolder(const QString &approvalId) const
 {
-    // Only a warned approval that was allowed restarts the agent (docs/api.md, "Approving a network host").
-    if (approval.warning.isEmpty() || approval.decision == ApprovalDecision::Deny) return;
-    m_restartExpectedUntil.insert(approval.sessionId, QDateTime::currentDateTimeUtc().addSecs(120));
+    const auto a = m_approvals.find(approvalId);
+    return a ? approvalFolderMap(*a) : QVariantMap();
 }
 
-bool AppController::restartExpected(const QString &sessionId) const
-{
-    const auto it = m_restartExpectedUntil.constFind(sessionId);
-    return it != m_restartExpectedUntil.constEnd() && *it > QDateTime::currentDateTimeUtc();
-}
-
-void AppController::decideApproval(const QString &approvalId, const QString &decision, const QString &note, const QJSValue &callback)
+void AppController::decideApproval(const QString &approvalId, const QString &decision, const QString &note, const QJSValue &callback, bool openFolder)
 {
     DecideApproval d;
     d.id = approvalId;
     d.decision = fromWire<ApprovalDecision>(decision).value_or(ApprovalDecision::Deny);
     d.answeredFrom = AnsweredFrom::App;
     d.note = note;
-    // The restart may begin before Core answers, so expect it as soon as the owner decides.
-    if (const auto a = m_approvals.find(approvalId)) { Approval decided = *a; decided.decision = d.decision; expectRestart(decided); }
+    const auto known = m_approvals.find(approvalId);
+    d.openFolder = openFolder && d.decision == ApprovalDecision::Session && known && known->folder;
     call(method::ApprovalsDecide, d.toJson().toVariantMap(), callback);
 }
 
@@ -563,6 +557,7 @@ void AppController::createAgent(const QVariantMap &r, const QJSValue &callback)
     req.policy = wireString(r, "policy");
     req.host = wireString(r, "host");
     req.firstPrompt = wireString(r, "firstPrompt");
+    req.extraFolders = r.value("extraFolders").toStringList();
     if (r.contains("planFirst")) req.planFirst = r.value("planFirst").toBool();
     call(method::SessionsCreate, req.toJson().toVariantMap(), callback);
 }
@@ -578,10 +573,22 @@ void AppController::unlockAdmin(const QJSValue &callback)
 
 // ---- selection and derived state ----------------------------------------------------------------------
 
+void AppController::registerTerminalHost()
+{
+    if (!directTerminal()) return;
+    // An app that is being replaced hosts nothing new: Core would offer it an agent that starts just before the restart.
+    if (m_installRequested || m_relaunching || !m_updatedTo.isEmpty()) return;
+    // Registering again only updates what is on screen; Core starts the one on screen first.
+    QJsonObject params{{"client_id", m_clientId}};
+    if (!m_selected.isEmpty()) params.insert("on_screen", m_selected);
+    m_client.call(QLatin1String(method::TerminalsRegister), params, this, [](const RpcResult &) {});
+}
+
 void AppController::selectAgent(const QString &id)
 {
     if (m_selected == id) return;
     m_selected = id;
+    if (m_client.state() == CoreClient::State::Connected) registerTerminalHost();
     if (m_view) m_view->setSelectedAgent(id);
     m_approvalsFiltered.setFilters({{"sessionId", id.isEmpty() ? QStringLiteral("\x01none") : id}});
     Q_EMIT selectedAgentChanged();
@@ -614,14 +621,17 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["name"] = s.name;
     m["agent"] = toWire(s.agent);
     m["host"] = s.host;
+    // Why something is off for this agent; empty for one on this computer.
+    m["notYetReason"] = isLocalHost(s.host) ? QString() : QStringLiteral("Not available for agents on %1 yet").arg(s.host);
     m["workspaceKind"] = toWire(s.workspaceKind);
     m["isScratch"] = s.workspaceKind == WorkspaceKind::Scratch;
     m["path"] = s.path;
+    m["extraFolders"] = s.extraFolders;
+    m["otherAgentsNote"] = sy::otherAgentsLine(s.otherAgents, true);
     m["repoPath"] = s.repoPath;
     m["branch"] = s.branch;
     m["baseBranch"] = s.baseBranch;
     m["graduatedTo"] = s.graduatedTo;
-    m["tmuxTarget"] = s.tmuxTarget;
     m["knownGaps"] = s.knownGaps;
     m["outsidePolicy"] = s.outsidePolicy;
     m["usesLfs"] = s.usesLfs;
@@ -636,6 +646,10 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["stateLabel"] = stateLabel(s.state);
     m["group"] = stateGroup(s.state);
     m["waitingReason"] = s.waitingReason ? toWire(*s.waitingReason) : QString();
+    m["terminal"] = toWire(s.terminal);
+    m["interruptedWhileWorking"] = s.interruption && s.interruption->wasWorking;
+    m["lastMessage"] = s.lastMessage;
+    m["unusedForDays"] = unusedForDays(s, QDateTime::currentDateTimeUtc());
     m["prUrl"] = s.prUrl;
     m["prLinkAllowed"] = !linkToOpen(s.prUrl, jiraBase()).isEmpty();
     const auto folder = folderActionFor(s);
@@ -669,7 +683,9 @@ QVariantMap AppController::agentMap(const Session &s) const
         m["firstApprovalDetail"] = pending.first().detail;
         m["firstApprovalAlso"] = approvalAlso(pending.first());
         m["firstApprovalWarning"] = pending.first().warning;
+        m["firstApprovalFolder"] = approvalFolderMap(pending.first());
     } else {
+        m["firstApprovalFolder"] = QVariantMap();
         m["firstApprovalWarning"] = QString();
         m["firstApprovalAlso"] = QVariantList();
         m["firstApprovalId"] = QString();
@@ -702,6 +718,17 @@ QVariantList AppController::credentials() const
     QVariantList out;
     for (const auto &c : m_credentials) out << c.toJson().toVariantMap();
     return out;
+}
+QString AppController::thisComputerNote() const
+{
+    return hostNames().size() > 1 ? QStringLiteral("For this computer only. Agents on other computers do not use it.") : QString();
+}
+QString AppController::notMeasuredNote() const
+{
+    for (const auto &s : m_agents.all())
+        if (!isLocalHost(s.host) && s.state != SessionState::Done && s.state != SessionState::Failed && s.waitingReason != WaitingReason::Interrupted)
+            return QStringLiteral("Agents on other computers are not measured yet");
+    return {};
 }
 QStringList AppController::hostNames() const
 {
@@ -1029,8 +1056,11 @@ void AppController::applyUpdate(const UpdateStatus &status)
     } else {
         m_installingWhileConnected = false;
     }
-    // A failed install ends the request; "Try Again" makes a new one.
-    if (m_installRequested && status.phase == UpdatePhase::Idle && !status.error.isEmpty()) m_installRequested = false;
+    // A failed install ends the request; "Try Again" makes a new one. This app stays, so it hosts terminals again.
+    if (m_installRequested && status.phase == UpdatePhase::Idle && !status.error.isEmpty()) {
+        m_installRequested = false;
+        if (m_client.state() == CoreClient::State::Connected) registerTerminalHost();
+    }
     evaluateVersions();
     Q_EMIT updateChanged();
 }
@@ -1055,6 +1085,7 @@ void AppController::evaluateVersions()
             m_installRequested = false;
             m_sawInstalling = false;
             if (m_update.error.isEmpty()) m_updateLocalError = QStringLiteral("The update was not installed.");
+            registerTerminalHost();
         }
         return;
     }
@@ -1081,6 +1112,7 @@ void AppController::relaunchFailed()
 {
     m_relaunching = false;
     m_installRequested = false;
+    if (m_client.state() == CoreClient::State::Connected) registerTerminalHost();
     evaluateVersions();
     Q_EMIT updateChanged();
 }
@@ -1104,6 +1136,59 @@ QString AppController::plainText(const QString &text)
         if ((text[i] == QLatin1Char('<') || text[i] == QLatin1Char('&')) && (i + 1 >= text.size() || text[i + 1] != QChar(0x200B))) out += QChar(0x200B);
     }
     return out;
+}
+
+QStringList AppController::workingAgentNames() const
+{
+    QStringList names;
+    for (const auto &a : m_agents.all())
+        if (a.state == SessionState::Running || a.state == SessionState::Planning || a.state == SessionState::Preparing) names << (a.name.isEmpty() ? a.id : a.name);
+    return names;
+}
+
+void AppController::askBeforeStopping(const QString &reason, std::function<void()> proceed, std::function<void()> cancelled)
+{
+    const auto names = workingAgentNames();
+    if (names.isEmpty()) { proceed(); return; }
+    if (m_quitProceed) { if (cancelled) cancelled(); return; } // already asking
+    m_quitProceed = std::move(proceed);
+    m_quitCancelled = std::move(cancelled);
+    m_quitReason = reason;
+    Q_EMIT quitAsked(names, reason);
+}
+
+void AppController::stopAllRuns(const QString &reason, std::function<void()> then, int limitMs)
+{
+    // Core answers when every run ended or after 10 s; the app does not wait longer than that either way.
+    auto done = std::make_shared<std::function<void()>>(std::move(then));
+    auto finish = [done] { if (auto f = std::exchange(*done, nullptr)) f(); };
+    QTimer::singleShot(limitMs >= 0 ? limitMs : m_quitWaitMs, this, finish);
+    m_client.call(QLatin1String(method::RunsStopAll), {{"reason", reason}}, this, [finish](const RpcResult &) { finish(); });
+}
+
+void AppController::askQuit(std::function<void()> proceed, std::function<void()> cancelled)
+{
+    if (!directTerminal()) { proceed(); return; }
+    askBeforeStopping(QStringLiteral("app_quit"), [this, proceed = std::move(proceed)]() mutable { stopAllRuns(QStringLiteral("app_quit"), std::move(proceed)); }, std::move(cancelled));
+}
+
+void AppController::confirmQuit()
+{
+    auto proceed = std::exchange(m_quitProceed, nullptr);
+    m_quitCancelled = nullptr;
+    if (proceed) proceed();
+}
+
+void AppController::cancelQuit()
+{
+    auto cancelled = std::exchange(m_quitCancelled, nullptr);
+    m_quitProceed = nullptr;
+    if (cancelled) cancelled();
+}
+
+void AppController::continueAgent(const QString &id, const QJSValue &callback)
+{
+    call(method::SessionsContinue, {{"id", id}}, callback);
 }
 
 void AppController::confirmLeave()
@@ -1175,15 +1260,27 @@ QVariantMap AppController::updateInfo() const
 void AppController::installUpdate()
 {
     if (!updateInfo().value("canInstall").toBool()) return;
+    // With the direct terminal an update stops the agents (Core refuses to install while runs are live unless told to):
+    // the owner is asked first when any of them is working.
+    if (!directTerminal()) { install(false); return; }
+    askBeforeStopping(QStringLiteral("update"), [this] { install(true); }, {});
+}
+
+void AppController::install(bool stopAgents)
+{
+    if (!m_update.available) return;
     const QString version = m_update.available->version;
     m_updateLocalError.clear();
-    callRpc(method::UpdatesInstall, {{"version", version}}, [this](const RpcResult &r) {
+    QJsonObject params{{"version", version}};
+    if (stopAgents) params.insert("stop_agents", true);
+    callRpc(method::UpdatesInstall, params, [this, stopAgents](const RpcResult &r) {
         if (r.ok) return;
         // Not on offer any more, or already running: show what Core has now instead of a stale offer.
         m_installRequested = false;
         m_updateLocalError = r.errorMessage;
         Q_EMIT updateChanged();
-        if (r.errorCode == error_code::Conflict) refreshUpdate();
+        // Core's own message stays on screen when it refused even though the owner agreed to stop the agents.
+        if (r.errorCode == error_code::Conflict && !stopAgents) refreshUpdate();
     });
 }
 

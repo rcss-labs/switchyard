@@ -16,14 +16,13 @@ ExecStart=%h/.local/bin/switchyard-runner serve
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Restart=on-failure
 RestartSec=5
-# tmux servers started by the runner must outlive a runner restart.
-KillMode=process
 
 [Install]
 WantedBy=default.target
 ";
 
 /// Where things come from; tests point these at fakes.
+#[derive(Clone)]
 pub struct InstallEnv {
     pub ssh: PathBuf,
     pub scp: PathBuf,
@@ -128,13 +127,70 @@ fn ssh(
     run(c, stdin, what)
 }
 
-/// Installs and starts the Runner on `target`. `say` reports progress.
+const RUNNER: &str = ".local/bin/switchyard-runner";
+const HASH: &str = ".local/share/switchyard/runner-link.hash";
+
+/// What an installation replaced on the host, so that a failure later on can put it back and the
+/// old Runner and key keep working together.
+pub struct Installed {
+    env: InstallEnv,
+    target: String,
+    had_runner: bool,
+    old_hash: Option<String>,
+}
+
+impl Installed {
+    /// Puts the earlier Runner and link key back and starts it. Best effort: what cannot be
+    /// undone is reported, not hidden.
+    pub fn undo(&self, say: &mut dyn FnMut(&str)) {
+        say("putting the earlier Runner and key back");
+        let mut steps: Vec<(String, Option<&str>)> = Vec::new();
+        if self.had_runner {
+            steps.push((format!("mv -f {RUNNER}.prev {RUNNER}"), None));
+        }
+        match &self.old_hash {
+            Some(hash) => steps.push((format!("umask 077 && cat > {HASH}"), Some(hash.as_str()))),
+            None => steps.push((format!("rm -f {HASH}"), None)),
+        }
+        if self.had_runner {
+            steps.push((
+                "systemctl --user restart switchyard-runner.service".to_string(),
+                None,
+            ));
+        }
+        for (command, stdin) in steps {
+            if let Err(e) = ssh(
+                &self.env,
+                &self.target,
+                &command,
+                stdin,
+                "undoing the update",
+            ) {
+                say(&format!("could not undo a step: {e}"));
+            }
+        }
+    }
+
+    /// The new Runner is in use: the copy of the earlier one is no longer needed.
+    pub fn finish(&self) {
+        let _ = ssh(
+            &self.env,
+            &self.target,
+            &format!("rm -f {RUNNER}.prev"),
+            None,
+            "cleaning up",
+        );
+    }
+}
+
+/// Installs and starts the Runner on `target`. `say` reports progress. If a step fails, the
+/// host is put back as it was; on success the caller may still `undo` (Core refused the host).
 pub fn install_runner(
     env: &InstallEnv,
     target: &str,
     link_key_hash: &str,
     say: &mut dyn FnMut(&str),
-) -> Result<(), String> {
+) -> Result<Installed, String> {
     if !valid_target(target) {
         return Err("the ssh target must look like user@host".into());
     }
@@ -149,11 +205,11 @@ pub fn install_runner(
     ssh(
         env,
         target,
-        "command -v tmux >/dev/null && command -v git >/dev/null",
+        "command -v git >/dev/null",
         None,
-        "checking for tmux and git",
+        "checking for git",
     )
-    .map_err(|_| "tmux and git must be installed on the remote host".to_string())?;
+    .map_err(|_| "git must be installed on the remote host".to_string())?;
 
     say("copying the runner");
     ssh(
@@ -163,47 +219,77 @@ pub fn install_runner(
         None,
         "ssh",
     )?;
-    let mut scp = Command::new(&env.scp);
-    let mut destination = OsString::from(target);
-    destination.push(":.local/bin/switchyard-runner.new");
-    scp.args(SSH_OPTIONS)
-        .arg("--")
-        .arg(Path::new(&local))
-        .arg(destination);
-    run(scp, None, "scp")?;
-    ssh(
+    // What is there now, kept until the new one works.
+    let old_hash = ssh(
         env,
         target,
-        "chmod 755 .local/bin/switchyard-runner.new && mv -f .local/bin/switchyard-runner.new .local/bin/switchyard-runner && ln -sf switchyard-runner .local/bin/yard",
+        &format!("cat {HASH} 2>/dev/null || true"),
         None,
-        "installing the runner",
+        "reading the earlier key",
     )?;
+    let had_runner = ssh(
+        env,
+        target,
+        &format!("if test -f {RUNNER}; then cp -p {RUNNER} {RUNNER}.prev && echo yes; fi"),
+        None,
+        "keeping the earlier runner",
+    )? == "yes";
+    let installed = Installed {
+        env: env.clone(),
+        target: target.to_string(),
+        had_runner,
+        old_hash: (!old_hash.is_empty()).then_some(old_hash),
+    };
+    let mut steps = || -> Result<(), String> {
+        let mut scp = Command::new(&env.scp);
+        let mut destination = OsString::from(target);
+        destination.push(format!(":{RUNNER}.new"));
+        scp.args(SSH_OPTIONS)
+            .arg("--")
+            .arg(Path::new(&local))
+            .arg(destination);
+        run(scp, None, "scp")?;
+        ssh(
+            env,
+            target,
+            &format!("chmod 755 {RUNNER}.new && mv -f {RUNNER}.new {RUNNER} && ln -sf switchyard-runner .local/bin/yard"),
+            None,
+            "installing the runner",
+        )?;
 
-    say("installing the link key");
-    // Only the key's hash goes on the host: reading it there does not let anyone connect.
-    ssh(
-        env,
-        target,
-        "umask 077 && mkdir -p .local/share/switchyard && chmod 700 .local/share/switchyard && cat > .local/share/switchyard/runner-link.hash",
-        Some(link_key_hash),
-        "installing the link key",
-    )?;
-    say("starting the service");
-    ssh(
-        env,
-        target,
-        "cat > .config/systemd/user/switchyard-runner.service",
-        Some(UNIT),
-        "installing the service",
-    )?;
-    ssh(
-        env,
-        target,
-        "systemctl --user daemon-reload && systemctl --user enable switchyard-runner.service && systemctl --user restart switchyard-runner.service",
-        None,
-        "starting the service",
-    )?;
-    Ok(())
+        say("installing the link key");
+        // Only the key's hash goes on the host: reading it there does not let anyone connect.
+        ssh(
+            env,
+            target,
+            &format!("umask 077 && mkdir -p .local/share/switchyard && chmod 700 .local/share/switchyard && cat > {HASH}"),
+            Some(link_key_hash),
+            "installing the link key",
+        )?;
+        say("starting the service");
+        ssh(
+            env,
+            target,
+            "cat > .config/systemd/user/switchyard-runner.service",
+            Some(UNIT),
+            "installing the service",
+        )?;
+        ssh(
+            env,
+            target,
+            "systemctl --user daemon-reload && systemctl --user enable switchyard-runner.service && systemctl --user restart switchyard-runner.service",
+            None,
+            "starting the service",
+        )?;
+        Ok(())
+    };
+    match steps() {
+        Ok(()) => Ok(installed),
+        Err(e) => {
+            installed.undo(say);
+            Err(e)
+        }
+    }
 }
 
 #[cfg(test)]

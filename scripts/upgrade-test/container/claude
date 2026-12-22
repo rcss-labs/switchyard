@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Stand-in for claude: the stand-in of the installed generation, keeping the transcript (usage) as it is.
+mode="$(cat /opt/up/mode)"
+conv=""; prev=""
+for a in "$@"; do case "$prev" in --session-id|--resume) conv="$a";; esac; prev="$a"; done
+t=""
+if [[ -n "$conv" ]]; then t="$(ls "$HOME"/.claude/projects/*/"$conv".jsonl 2>/dev/null | head -1 || true)"; fi
+if [[ -n "$t" ]]; then cp "$t" "$t.keep"; ( sleep 2; cp "$t.keep" "$t" ) & fi
+exec /opt/up/fake-$mode.sh "$@"

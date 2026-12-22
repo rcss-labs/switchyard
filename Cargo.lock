@@ -1399,6 +1399,7 @@ dependencies = [
  "serde",
  "serde_json",
  "switchyard-proto",
+ "switchyard-usage",
  "tempfile",
  "thiserror",
  "tokio",
@@ -1414,6 +1415,7 @@ dependencies = [
  "switchyard-proto",
  "tempfile",
  "thiserror",
+ "toml",
 ]
 
 [[package]]
@@ -1424,6 +1426,8 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]
@@ -1436,11 +1440,14 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "switchyard-policies",
  "switchyard-proto",
+ "switchyard-usage",
  "switchyard-workspace",
  "tempfile",
  "thiserror",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "yard",
@@ -1471,6 +1478,7 @@ dependencies = [
  "switchyard-proto",
  "tempfile",
  "thiserror",
+ "tracing",
  "uuid",
 ]
 
@@ -1486,6 +1494,17 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "switchyard-usage"
+version = "0.1.2"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "switchyard-proto",
+ "tempfile",
 ]
 
 [[package]]
@@ -1649,6 +1668,7 @@ dependencies = [
  "serde_spanned",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
@@ -1669,6 +1689,12 @@ checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tower"
@@ -2125,12 +2151,22 @@ name = "yard"
 version = "0.1.2"
 dependencies = [
  "anyhow",
+ "async-trait",
+ "chrono",
  "clap",
  "libc",
  "serde",
  "serde_json",
+ "switchyard-core",
+ "switchyard-intake",
+ "switchyard-policies",
  "switchyard-proto",
+ "switchyard-runner",
+ "switchyard-secrets",
+ "switchyard-store",
+ "switchyard-workspace",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -1,0 +1,38 @@
+#!/bin/sh
+# Fake agent CLI for directly run agents: records how it was started, leaves a conversation file
+# like the real ones, and runs as its own child whatever a test puts into .switchyard/do.
+dir="$PWD/.switchyard"
+mkdir -p "$dir"
+env | sort > "$dir/env.log"
+printf '%s\n' "$@" > "$dir/argv.log"
+# What an earlier run left behind (the test noted its pid) must be gone by now.
+[ -s "$dir/left" ] && kill -0 "$(cat "$dir/left")" 2>/dev/null && touch "$dir/not-alone"
+echo "$$" >> "$dir/pids.log"
+printf '%s\n--\n' "$*" >> "$dir/starts.log"
+conv=""
+prev=""
+for a in "$@"; do
+  case "$prev" in --session-id|--resume|resume) conv="$a" ;; esac
+  prev="$a"
+done
+if [ -n "$conv" ] && [ ! -f "$dir/no-conversation" ]; then
+  if [ -n "$CODEX_HOME" ]; then
+    mkdir -p "$CODEX_HOME/sessions/2026/01/02"
+    echo '{}' > "$CODEX_HOME/sessions/2026/01/02/rollout-2026-01-02T03-04-05-$conv.jsonl"
+  else
+    mkdir -p "$HOME/.claude/projects/fake"
+    echo '{}' > "$HOME/.claude/projects/fake/$conv.jsonl"
+  fi
+fi
+touch "$dir/ready"
+i=0
+while [ $i -lt 3000 ]; do
+  if [ -f "$dir/do" ]; then
+    mv "$dir/do" "$dir/doing"
+    sh "$dir/doing" > "$dir/did.tmp" 2>&1
+    mv "$dir/did.tmp" "$dir/did"
+  fi
+  [ -f "$dir/exit" ] && exit "$(cat "$dir/exit")"
+  sleep 0.1
+  i=$((i + 1))
+done

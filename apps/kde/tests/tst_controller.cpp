@@ -28,8 +28,9 @@ struct Env {
     FakeDaemon daemon{server};
     FakeAuthenticator auth;
     AppController controller;
-    Env()
+    explicit Env(bool olderCore = false)
     {
+        if (olderCore) daemon.capabilities.clear();
         daemon.seedDemo();
         QVERIFY(server.listen());
         controller.setAuthenticator(&auth);
@@ -220,7 +221,7 @@ private slots:
         QVERIFY(many.value("message").toString().contains("Their files are not deleted."));
     }
 
-    void anApprovalWarningReachesTheAgentMapAndAnApprovedWarningExpectsARestart()
+    void anApprovalWarningReachesTheAgentMap()
     {
         Env env;
         QVERIFY(env.connected());
@@ -234,9 +235,376 @@ private slots:
         QCOMPARE(env.controller.selectedAgent().value("firstApprovalWarning").toString(), a.warning);
         QCOMPARE(env.controller.approvalWarning("ap10"), a.warning);
         QCOMPARE(env.controller.approvalWarning("ap1"), QString()); // a plain approval has none
-        QVERIFY(!env.controller.restartExpected("s3"));
-        env.controller.decideApproval("ap10", "once", "");
-        QVERIFY(env.controller.restartExpected("s3")); // the agent is about to be replaced
+    }
+
+    // ---- direct terminal (docs/api.md "Direct terminal") ----
+
+    void theAppRegistersAsATerminalHostAndTellsWhichAgentIsOnScreen()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QVERIFY(env.controller.directTerminal());
+        QTRY_COMPARE(env.daemon.registered.size(), 1);
+        const QString clientId = env.daemon.registered.last().value("client_id").toString();
+        QVERIFY(!clientId.isEmpty());
+        QCOMPARE(clientId, env.controller.clientId());
+        env.controller.selectAgent("s3");
+        QTRY_COMPARE(env.daemon.registered.size(), 2); // registering again only updates what is on screen
+        QCOMPARE(env.daemon.registered.last().value("client_id").toString(), clientId);
+        QCOMPARE(env.daemon.registered.last().value("on_screen").toString(), QString("s3"));
+    }
+
+    void anOlderCoreWithoutTheCapabilityIsNeverAskedForTerminals()
+    {
+        Env env(true); // an older Core
+        QVERIFY(env.connected());
+        QVERIFY(!env.controller.directTerminal());
+        env.controller.selectAgent("s3");
+        QTest::qWait(150);
+        QCOMPARE(env.server.countOf("terminals.register"), 0);
+    }
+
+    // After the update Core comes back as the new version while this app still runs: it registers with that Core as a
+    // terminal host, Core offers it an agent, and the agent starts here just before the app restarts. Once the app knows
+    // it is being replaced it no longer registers.
+    void anAppThatIsBeingReplacedByAnUpdateDoesNotRegisterAsATerminalHostWithTheNewCore()
+    {
+        Env env;
+        env.controller.setAppVersion("0.1.0");
+        env.controller.setExecutablePath("/opt/switchyard/bin/switchyard");
+        env.daemon.offerUpdate("0.2.0");
+        env.daemon.updateStepMs = 60;
+        env.daemon.restartGapMs = 150;
+        QVERIFY(env.connected());
+        QTRY_COMPARE(env.daemon.registered.size(), 1);
+        QTRY_VERIFY(env.controller.updateInfo().value("canInstall").toBool());
+        QSignalSpy relaunch(&env.controller, &AppController::relaunchRequested);
+        env.controller.installUpdate();
+        env.controller.confirmQuit(); // working agents: the owner agrees that the update stops them
+        QVERIFY(QTest::qWaitFor([&] { return relaunch.count() == 1; }, 8000));
+        QTest::qWait(400); // the new Core has been connected for a while by now
+        QCOMPARE(env.daemon.registered.size(), 1);
+    }
+
+    void anInstallThatDidNotHappenGivesTheTerminalHostBackToThisApp()
+    {
+        Env env;
+        env.controller.setAppVersion("0.1.0");
+        env.controller.setExecutablePath("/opt/switchyard/bin/switchyard");
+        env.daemon.offerUpdate("0.2.0");
+        env.daemon.updateStepMs = 40;
+        env.daemon.installOutcome = "cancelled";
+        QVERIFY(env.connected());
+        QTRY_COMPARE(env.daemon.registered.size(), 1);
+        QTRY_VERIFY(env.controller.updateInfo().value("canInstall").toBool());
+        env.controller.installUpdate();
+        env.controller.confirmQuit();
+        QTRY_VERIFY2(!env.controller.updateInfo().value("error").toString().isEmpty(), "the install should have been refused");
+        // Core is still the old one and this app stays: it must be a host for the agents of this Core.
+        env.controller.selectAgent("s3");
+        QTRY_VERIFY(env.daemon.registered.size() >= 2);
+    }
+
+    void terminalWantedIsPassedOnPerSession()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QSignalSpy wanted(&env.controller, &AppController::terminalWanted);
+        env.daemon.wantTerminal("s3");
+        QTRY_COMPARE(wanted.size(), 1);
+        QCOMPARE(wanted.at(0).at(0).toString(), QString("s3"));
+        QCOMPARE(env.controller.agentModel()->find("s3")->terminal, TerminalStatus::Wanted);
+    }
+
+    void quitWithWorkingAgentsAsksAndNamesThem()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QSignalSpy asked(&env.controller, &AppController::quitAsked);
+        bool proceeded = false, cancelled = false;
+        env.controller.askQuit([&] { proceeded = true; }, [&] { cancelled = true; });
+        QCOMPARE(asked.size(), 1);
+        const auto names = asked.at(0).at(0).toStringList();
+        QVERIFY(names.contains("Jenkins agent image") && names.contains("Scratch: parse CloudTrail")); // the running agents of the demo
+        QVERIFY(!names.contains("Terraform state move")); // failed, not working
+        QVERIFY(!names.contains("Tune ALB health checks")); // waiting on the owner, not working
+        QVERIFY(!proceeded);
+        QCOMPARE(env.daemon.stopAllCalls.size(), 0); // nothing stops before the owner says so
+        env.controller.confirmQuit();
+        QTRY_VERIFY(proceeded);
+        QCOMPARE(env.daemon.stopAllCalls.size(), 1);
+        QCOMPARE(env.daemon.stopAllCalls.at(0).value("reason").toString(), QString("app_quit"));
+        QVERIFY(!cancelled);
+    }
+
+    void cancellingTheQuitStopsNothing()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        bool proceeded = false, cancelled = false;
+        env.controller.askQuit([&] { proceeded = true; }, [&] { cancelled = true; });
+        env.controller.cancelQuit();
+        QVERIFY(cancelled && !proceeded);
+        QTest::qWait(100);
+        QCOMPARE(env.daemon.stopAllCalls.size(), 0);
+        env.controller.confirmQuit(); // an answer with no question changes nothing
+        QTest::qWait(100);
+        QVERIFY(!proceeded);
+    }
+
+    void quitWithNobodyWorkingStopsTheRunsWithoutAskingAndThenGoes()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        for (const QString id : {"s3", "s4"}) env.daemon.setState(id, SessionState::Done);
+        QTRY_VERIFY(env.controller.agentModel()->find("s3")->state == SessionState::Done && env.controller.agentModel()->find("s4")->state == SessionState::Done);
+        QSignalSpy asked(&env.controller, &AppController::quitAsked);
+        bool proceeded = false;
+        env.controller.askQuit([&] { proceeded = true; });
+        QTRY_VERIFY(proceeded);
+        QCOMPARE(asked.size(), 0);
+        QCOMPARE(env.daemon.stopAllCalls.size(), 1);
+    }
+
+    void quitWaitsForStopAllAtMostTenSeconds()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.stopAllDefer = true; // Core never answers
+        env.controller.setQuitWaitMs(200); // the real limit is 10000
+        bool proceeded = false;
+        env.controller.askQuit([&] { proceeded = true; });
+        env.controller.confirmQuit();
+        QTest::qWait(100);
+        QVERIFY(!proceeded); // still waiting for Core
+        QTRY_VERIFY_WITH_TIMEOUT(proceeded, 2000);
+        QCOMPARE(AppController::kQuitWaitMs, 10000);
+    }
+
+    void anOlderCoreQuitsAsItAlwaysDid()
+    {
+        Env env(true); // an older Core
+        QVERIFY(env.connected());
+        QSignalSpy asked(&env.controller, &AppController::quitAsked);
+        bool proceeded = false;
+        env.controller.askQuit([&] { proceeded = true; });
+        QVERIFY(proceeded); // at once: no question, no call
+        QCOMPARE(asked.size(), 0);
+        QCOMPARE(env.server.countOf("runs.stop_all"), 0);
+    }
+
+    void updatingWithWorkingAgentsAsksFirstAndThenInstallsWithStopAgents()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.offerUpdate("0.2.0");
+        QTRY_VERIFY(env.controller.updateInfo().value("canInstall").toBool());
+        QSignalSpy asked(&env.controller, &AppController::quitAsked);
+        env.controller.installUpdate();
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(asked.at(0).at(1).toString(), QString("update"));
+        QCOMPARE(env.server.countOf("updates.install"), 0);
+        env.controller.cancelQuit();
+        QTest::qWait(100);
+        QCOMPARE(env.server.countOf("updates.install"), 0);
+        env.controller.installUpdate();
+        env.controller.confirmQuit();
+        QTRY_COMPARE(env.server.countOf("updates.install"), 1);
+        QCOMPARE(env.daemon.lastInstallParams.value("stop_agents").toBool(), true);
+    }
+
+    void coreRefusingTheInstallEvenWithStopAgentsIsShownAndTheAgentsAreLeftAlone()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.offerUpdate("0.2.0");
+        QTRY_VERIFY(env.controller.updateInfo().value("canInstall").toBool());
+        env.daemon.installRefusal = "An agent is still stopping.";
+        env.controller.installUpdate();
+        env.controller.confirmQuit();
+        QTRY_COMPARE(env.daemon.lastInstallParams.value("stop_agents").toBool(), true);
+        QTRY_COMPARE(env.controller.updateInfo().value("error").toString(), QString("An agent is still stopping."));
+        QCOMPARE(env.daemon.stopAllCalls.size(), 0); // nothing was stopped by the app
+        QVERIFY(env.controller.agentModel()->find("s3")->state != SessionState::Failed);
+    }
+
+    void updatingWithAnOlderCoreSendsTheInstallAsBefore()
+    {
+        Env env(true); // an older Core
+        QVERIFY(env.connected());
+        env.daemon.offerUpdate("0.2.0");
+        QTRY_VERIFY(env.controller.updateInfo().value("canInstall").toBool());
+        QSignalSpy asked(&env.controller, &AppController::quitAsked);
+        env.controller.installUpdate();
+        QTRY_COMPARE(env.server.countOf("updates.install"), 1);
+        QCOMPARE(asked.size(), 0);
+        QVERIFY(!env.daemon.lastInstallParams.contains("stop_agents"));
+    }
+
+    void interruptedAgentsShowAReasonAndContinueCallsCore()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto s = env.daemon.sessions.value("s3");
+        s.state = SessionState::WaitingOnMe;
+        s.waitingReason = WaitingReason::Interrupted;
+        s.interruption = Interruption{"app_quit", true, QDateTime::currentDateTimeUtc()};
+        env.daemon.pushSession(s);
+        env.controller.selectAgent("s3");
+        QTRY_COMPARE(env.controller.selectedAgent().value("waitingReason").toString(), QString("interrupted"));
+        QCOMPARE(env.controller.selectedAgent().value("interruptedWhileWorking").toBool(), true);
+        env.controller.continueAgent("s3", {});
+        QTRY_COMPARE(env.daemon.continueCalls.size(), 1);
+        QCOMPARE(env.daemon.continueCalls.at(0).value("id").toString(), QString("s3"));
+        QTRY_COMPARE(env.controller.agentModel()->find("s3")->state, SessionState::Running);
+    }
+
+    static Approval folderApproval(const QString &id, const QString &session, bool dirty = false)
+    {
+        Approval a;
+        a.id = id; a.sessionId = session; a.capability = Capability::FilesOutsideWorkspace; a.detail = "/home/sam/IdeaProjects/ci-tools/Jenkinsfile";
+        a.folder = ApprovalFolder{"/home/sam/IdeaProjects/ci-tools", "ci-tools", true, dirty};
+        a.requestedAt = QDateTime::currentDateTimeUtc();
+        return a;
+    }
+
+    void anApprovalWithAFolderSaysWhatItOpensAndAllowingTheFolderOpensIt()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.addApproval(folderApproval("ap20", "s3", true));
+        env.controller.selectAgent("s3");
+        QVERIFY(QTest::qWaitFor([&] { return !env.controller.selectedAgent().value("firstApprovalFolder").toMap().isEmpty(); }));
+        const auto folder = env.controller.selectedAgent().value("firstApprovalFolder").toMap();
+        QCOMPARE(folder.value("name").toString(), QString("ci-tools"));
+        QVERIFY(folder.value("text").toString().contains("/home/sam/IdeaProjects/ci-tools"));  // the full path
+        QVERIFY(folder.value("text").toString().contains("It has uncommitted changes"));
+        QVERIFY(env.controller.approvalFolder("ap20").value("dirty").toBool());
+        env.controller.decideApproval("ap20", "session", "", {}, true);
+        QTRY_VERIFY(env.daemon.approvals.value("ap20").decision.has_value());
+        QCOMPARE(env.daemon.lastDecide.value("decision").toString(), QString("session"));
+        QCOMPARE(env.daemon.lastDecide.value("open_folder").toBool(), true);
+        QTRY_COMPARE(env.controller.agentModel()->find("s3")->extraFolders, QStringList({"/home/sam/IdeaProjects/ci-tools"}));
+    }
+
+    void theFolderTextIsTheShownPathTheAccessWhatItIsWhatIsUncommittedAndWhoElseHasIt()
+    {
+        Approval a = folderApproval("ap30", "s3", true);
+        a.folder->path = "/real/\u202ehome";
+        a.folder->shownPath = "/real/\\u{202e}home";
+        a.folder->access = "The agent gets full access to this folder for this session.";
+        a.folder->about = "This is your home folder.";
+        a.folder->otherAgents = {"Fix lint"};
+        const auto folder = sy::approvalFolderMap(a);
+        QCOMPARE(folder.value("lines").toStringList(),
+                 QStringList({"/real/\\u{202e}home", "The agent gets full access to this folder for this session.", "This is your home folder.",
+                              "It has uncommitted changes", "Another agent has it open: Fix lint"}));
+        QVERIFY(!folder.value("text").toString().contains(QChar(0x202e))); // the real path is never shown when it differs
+        QCOMPARE(folder.value("allowsOnce").toBool(), true);
+        a.folder->onlyWholeFolder = true;
+        QCOMPARE(sy::approvalFolderMap(a).value("allowsOnce").toBool(), false);
+        // Without the newer fields (an older Core) there is just the path.
+        QCOMPARE(sy::approvalFolderMap(folderApproval("ap31", "s3")).value("lines").toStringList(), QStringList({"/home/sam/IdeaProjects/ci-tools"}));
+    }
+
+    void otherAgentsAreOnePlainLineAndALongListIsCut()
+    {
+        QCOMPARE(sy::otherAgentsLine({}, false), QString());
+        QCOMPARE(sy::otherAgentsLine({"A"}, false), QString("Another agent has it open: A"));
+        QCOMPARE(sy::otherAgentsLine({"A", "B"}, false), QString("Other agents have it open: A, B"));
+        QCOMPARE(sy::otherAgentsLine({"A", "B", "C", "D", "E"}, false), QString("Other agents have it open: A, B, C and 2 more"));
+        QCOMPARE(sy::otherAgentsLine({"A"}, true), QString("Another agent works in this folder too: A"));
+        QCOMPARE(sy::otherAgentsLine({"A", "B"}, true), QString("Other agents work in this folder too: A, B"));
+    }
+
+    void anAgentSaysWhenOthersWorkInItsFolderAndNothingIsBlocked()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto s = env.daemon.sessions.value("s3");
+        s.otherAgents = {"Rotate certificates"};
+        env.daemon.pushSession(s);
+        env.controller.selectAgent("s3");
+        QTRY_COMPARE(env.controller.selectedAgent().value("otherAgentsNote").toString(), QString("Another agent works in this folder too: Rotate certificates"));
+        env.controller.selectAgent("s1");
+        QTRY_COMPARE(env.controller.selectedAgent().value("otherAgentsNote").toString(), QString());
+    }
+
+    void aCleanFolderDoesNotClaimUncommittedChanges()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.addApproval(folderApproval("ap21", "s3", false));
+        QTRY_VERIFY(!env.controller.approvalFolder("ap21").isEmpty());
+        QVERIFY(!env.controller.approvalFolder("ap21").value("text").toString().contains("uncommitted"));
+    }
+
+    void onlyThisFileSendsOnceAndOpensNothing()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.addApproval(folderApproval("ap22", "s3"));
+        QTRY_VERIFY(!env.controller.approvalFolder("ap22").isEmpty());
+        env.controller.decideApproval("ap22", "once", "");
+        QTRY_VERIFY(env.daemon.approvals.value("ap22").decision.has_value());
+        QCOMPARE(env.daemon.lastDecide.value("decision").toString(), QString("once"));
+        QVERIFY(!env.daemon.lastDecide.contains("open_folder"));
+        QVERIFY(env.daemon.sessions.value("s3").extraFolders.isEmpty());
+    }
+
+    void openFolderIsNeverSentForAnApprovalWithoutOneOrForAnotherDecision()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.addApproval(folderApproval("ap23", "s3"));
+        QTRY_VERIFY(!env.controller.approvalFolder("ap23").isEmpty());
+        env.controller.decideApproval("ap23", "deny", "", {}, true); // asking for it with another decision is a mistake of the caller
+        QTRY_VERIFY(env.daemon.approvals.value("ap23").decision.has_value());
+        QVERIFY(!env.daemon.lastDecide.contains("open_folder"));
+        env.controller.decideApproval("ap1", "session", "", {}, true); // an approval without a folder
+        QTRY_VERIFY(env.daemon.approvals.value("ap1").decision.has_value());
+        QVERIFY(!env.daemon.lastDecide.contains("open_folder"));
+        QCOMPARE(env.controller.approvalFolder("ap1"), QVariantMap()); // unchanged card
+    }
+
+    void anAgentListsTheFoldersOpenedForIt()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QCOMPARE(env.controller.agentModel()->find("s3")->extraFolders, QStringList());
+        auto s = env.daemon.sessions.value("s3");
+        s.extraFolders = {"/home/sam/IdeaProjects/ci-tools"};
+        env.daemon.pushSession(s);
+        env.controller.selectAgent("s3");
+        QTRY_COMPARE(env.controller.selectedAgent().value("extraFolders").toStringList(), QStringList({"/home/sam/IdeaProjects/ci-tools"}));
+    }
+
+    void createAgentSendsTheExtraFoldersAndOnlyThose()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.controller.createAgent({{"name", "x"}, {"workspace", "scratch"}, {"extraFolders", QStringList{"/r/ci", "/r/docs"}}});
+        QTRY_VERIFY(!env.daemon.lastCreate.isEmpty());
+        QCOMPARE(env.daemon.lastCreate.value("extra_folders").toArray().size(), 2);
+        env.daemon.lastCreate = {};
+        env.controller.createAgent({{"name", "y"}, {"workspace", "scratch"}});
+        QTRY_VERIFY(!env.daemon.lastCreate.isEmpty());
+        QVERIFY(!env.daemon.lastCreate.contains("extra_folders"));
+    }
+
+    void theSuggestionComesFromCoreAndAnOlderCoreSaysNothing()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QSignalSpy filled(env.controller.suggest(), &WorkspaceSuggestController::repositorySuggested);
+        env.controller.suggest()->startForItem("i1", "claude");
+        QTRY_COMPARE(filled.size(), 1);
+        QCOMPARE(filled.at(0).at(0).toString(), QString("/home/sam/IdeaProjects/infra"));
+        QCOMPARE(env.controller.suggest()->also().size(), 2);
+        env.daemon.suggestMethod = false;
+        env.controller.suggest()->startForItem("i1", "claude");
+        QTRY_VERIFY(!env.controller.suggest()->looking());
+        QVERIFY(env.controller.suggest()->problem().isEmpty() && env.controller.suggest()->reason().isEmpty() && env.controller.suggest()->hint().isEmpty());
     }
 
     void thePlanGateAndUnreviewableFilesReachTheAgentMap()
@@ -263,20 +631,6 @@ private slots:
         QVERIFY(!trusted.ok);
         QCOMPARE(trusted.errorCode, error_code::Conflict); // Core: -32005, only isolate_project or discarding
         QVERIFY(call(env.controller, "sessions.retry", {{"id", "s3"}, {"isolate_project", true}}).ok);
-    }
-
-    void denyingAWarnedApprovalExpectsNoRestart()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        Approval a;
-        a.id = "ap11"; a.sessionId = "s3"; a.capability = Capability::NetworkOutsideAllowlist; a.detail = "curl https://e2e.example/x";
-        a.warning = "Opens e2e.example."; a.requestedAt = QDateTime::currentDateTimeUtc();
-        env.daemon.addApproval(a);
-        QVERIFY(QTest::qWaitFor([&] { return !env.controller.approvalWarning("ap11").isEmpty(); }));
-        env.controller.decideApproval("ap11", "deny", "");
-        QTest::qWait(300);
-        QVERIFY(!env.controller.restartExpected("s3"));
     }
 
     void approvalRequestsRaiseANotificationAndMoveTheAgentToWaiting()
@@ -692,7 +1046,7 @@ private slots:
 
     void updateNowShowsProgressThenRestartsTheAppOnceWhenCoreIsNewer()
     {
-        Env env;
+        Env env(true);
         startedOn(env, "0.1.0");
         env.daemon.offerUpdate("0.2.0");
         env.daemon.updateStepMs = 60;
@@ -715,7 +1069,7 @@ private slots:
     {
         QTemporaryDir dir;
         {
-            Env env;
+            Env env(true);
             ViewState view(dir.filePath("v.ini"));
             env.controller.setViewState(&view);
             startedOn(env, "0.1.0");
@@ -727,7 +1081,7 @@ private slots:
             view.sync();
         }
         // The relaunched app is still the old one (for example the files were not replaced) and the owner presses the button again.
-        Env env;
+        Env env(true);
         ViewState view(dir.filePath("v.ini"));
         env.controller.setViewState(&view);
         startedOn(env, "0.1.0");
@@ -771,7 +1125,7 @@ private slots:
 
     void losingTheConnectionWhileInstallingReadsAsRestartingThenFallsBack()
     {
-        Env env;
+        Env env(true);
         startedOn(env, "0.1.0");
         env.controller.setRestartingGrace(400);
         env.daemon.offerUpdate("0.2.0");
@@ -799,7 +1153,7 @@ private slots:
 
     void aCancelledInstallKeepsTheOfferWithTheErrorAndCanBeTriedAgain()
     {
-        Env env;
+        Env env(true);
         startedOn(env, "0.1.0");
         env.daemon.offerUpdate("0.2.0");
         env.daemon.installOutcome = "cancelled";
@@ -1025,6 +1379,33 @@ private slots:
         QCOMPARE(opener.started.first().first, QString("/usr/bin/code"));
         QCOMPARE(opener.started.first().second, QStringList({work.path()})); // an argument list, the path as one argument
         QVERIFY(opener.urls.isEmpty());
+    }
+
+    void whatAnotherComputerCannotDoYetIsSaidOnlyForItsAgents()
+    {
+        Env env;
+        for (auto &s : env.daemon.sessions) s.host = "local";
+        env.daemon.hosts.clear();
+        QVERIFY(env.connected());
+        env.controller.selectAgent("s1");
+        QCOMPARE(env.controller.selectedAgent().value("notYetReason").toString(), QString());
+        QCOMPARE(env.controller.thisComputerNote(), QString());
+        QCOMPARE(env.controller.notMeasuredNote(), QString());
+
+        Env far;
+        for (auto &s : far.daemon.sessions) s.host = "local";
+        auto &s = far.daemon.sessions["s1"];
+        s.host = "build-box";
+        s.state = SessionState::Running;
+        s.waitingReason.reset();
+        Host host;
+        host.name = "build-box";
+        far.daemon.hosts.insert(host.name, host);
+        QVERIFY(far.connected());
+        far.controller.selectAgent("s1");
+        QCOMPARE(far.controller.selectedAgent().value("notYetReason").toString(), QString("Not available for agents on build-box yet"));
+        QTRY_COMPARE(far.controller.thisComputerNote(), QString("For this computer only. Agents on other computers do not use it."));
+        QCOMPARE(far.controller.notMeasuredNote(), QString("Agents on other computers are not measured yet"));
     }
 
     void theFolderButtonIsOffForARemoteAgentAndForAFolderThatIsGone()

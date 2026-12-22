@@ -1,4 +1,4 @@
-//! Finding helper executables (`tmux`, `yard`, `ssh`, ...). The app bundle ships some of them
+//! Finding helper executables (`yard`, `ssh`, ...). The app bundle ships some of them
 //! in `Switchyard.app/Contents/Helpers` next to Core, so the directory of the running
 //! executable is searched first, then `$PATH`.
 
@@ -58,9 +58,9 @@ mod tests {
     fn the_directory_beside_the_executable_wins_over_path() {
         let helpers = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
-        let beside = tool(helpers.path(), "tmux");
-        tool(other.path(), "tmux");
-        let got = locate_in("tmux", Some(helpers.path()), Some(other.path().into()));
+        let beside = tool(helpers.path(), "yard");
+        tool(other.path(), "yard");
+        let got = locate_in("yard", Some(helpers.path()), Some(other.path().into()));
         assert_eq!(got, Some(beside));
     }
 
@@ -68,9 +68,9 @@ mod tests {
     fn falls_back_to_path_and_skips_non_executables() {
         let helpers = tempfile::tempdir().unwrap();
         let bin = tempfile::tempdir().unwrap();
-        fs::write(helpers.path().join("tmux"), "not executable").unwrap();
-        let on_path = tool(bin.path(), "tmux");
-        let got = locate_in("tmux", Some(helpers.path()), Some(bin.path().into()));
+        fs::write(helpers.path().join("yard"), "not executable").unwrap();
+        let on_path = tool(bin.path(), "yard");
+        let got = locate_in("yard", Some(helpers.path()), Some(bin.path().into()));
         assert_eq!(got, Some(on_path));
         assert_eq!(
             locate_in("absent", Some(helpers.path()), Some(bin.path().into())),
@@ -81,8 +81,8 @@ mod tests {
     #[test]
     fn path_like_names_and_relative_path_entries_are_refused() {
         let bin = tempfile::tempdir().unwrap();
-        tool(bin.path(), "tmux");
-        assert_eq!(locate_in("../tmux", None, Some(bin.path().into())), None);
-        assert_eq!(locate_in("tmux", None, Some(".".into())), None);
+        tool(bin.path(), "yard");
+        assert_eq!(locate_in("../yard", None, Some(bin.path().into())), None);
+        assert_eq!(locate_in("yard", None, Some(".".into())), None);
     }
 }

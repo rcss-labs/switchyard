@@ -248,7 +248,7 @@ impl Sidebar {
             state.inbox_unseen(),
         ));
 
-        let heading = label("AI agents");
+        let heading = label("AI Agents");
         heading.add_css_class("sy-group-header");
         let heading_row = gtk::ListBoxRow::new();
         heading_row.set_child(Some(&heading));

@@ -21,7 +21,8 @@ struct MenuBarLabel: View {
             if store.updatePresentation.kind == .available { Image(systemName: "arrow.up.circle.fill").accessibilityLabel("Update available") }
         }
         // Lets a notification click bring the window back even if it was closed.
-        .onAppear { store.onShowMainWindow = { NSApp.activate(); openWindow(id: "main") } }
+        // It appears even when it is not in the menu bar. A background run never shows a window.
+        .onAppear { if !BackgroundRun.isOn { store.onShowMainWindow = { NSApp.activate(); openWindow(id: "main") } } }
     }
 }
 
@@ -50,11 +51,17 @@ struct MenuBarView: View {
                     Text(store.session(approval.sessionId)?.name ?? approval.sessionId).font(.callout.weight(.semibold)).lineLimit(1)
                     Text("\(approval.capability.label): \(approval.detail)").font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     if let warning = approval.warning { ApprovalWarning(text: warning) }
+                    ApprovalFolderNote(choices: ApprovalChoices(approval))
                     if !approval.also.isEmpty {
                         Text("Also: " + approval.also.map { $0.capability.label }.joined(separator: ", ")).font(.caption).foregroundStyle(Brand.orangeText).lineLimit(2)
                     }
                     HStack {
-                        Button("Allow once") { Task { await store.decide(approvalId: approval.id, decision: .once) } }.buttonStyle(SignalButtonStyle(compact: true))
+                        // No room here for "Allow <name> for this session": that choice is on the card ("Open"). When only the whole folder
+                        // can be allowed there is no one-file button here either.
+                        let choices = ApprovalChoices(approval)
+                        if choices.allowsOnce {
+                            Button(choices.onceTitle) { Task { await store.decide(approvalId: approval.id, choice: choices.onceChoice) } }.buttonStyle(SignalButtonStyle(compact: true))
+                        }
                         Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }
                         Spacer()
                         Button("Open") { show(approval.sessionId, .approvals) }.buttonStyle(.link)
@@ -71,7 +78,7 @@ struct MenuBarView: View {
             HStack {
                 Button("Open Switchyard") { NSApp.activate(); openWindow(id: "main") }
                 Spacer()
-                Button("Quit") { NSApp.terminate(nil) }
+                Button("Quit") { AppQuit.request() }
             }
         }
         .padding(12)

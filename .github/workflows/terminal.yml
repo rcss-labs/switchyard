@@ -1,5 +1,8 @@
-# Builds the Mac app's terminal library once for every version of its script and patches. It needs
-# Xcode, which our own Mac runner does not have, so the jobs there restore what this keeps.
+# Keeps the Mac app's terminal library in the cache, once for every version of its script and
+# patches. Building it needs Xcode, which the virtual machines of our own Mac runner do not have:
+# with MAC_RUNNER set, the owner builds it on that Mac (scripts/mac-runner.sh library) and the job
+# only copies it into the cache. A GitHub Mac builds it only for a fork's pull request, or while
+# MAC_RUNNER is not set.
 name: terminal
 
 on:
@@ -9,12 +12,13 @@ permissions:
   contents: read
 
 jobs:
-  framework:
-    name: Terminal library
-    # GitHub's Apple silicon Macs are often not available for many minutes; its Intel Macs are, and
-    # the library is built for both processors on either.
-    runs-on: macos-26-intel
-    timeout-minutes: 45
+  # Waiting for a Mac just to find the built library took minutes.
+  look:
+    name: Look for the terminal library
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      kept: ${{ steps.kept.outputs.cache-hit }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,8 +33,44 @@ jobs:
           key: ghostty-${{ hashFiles('apps/macos/scripts/build-ghostty.sh', 'apps/macos/scripts/ghostty/*.patch') }}
           lookup-only: true
 
+  framework:
+    name: Terminal library
+    needs: look
+    # With nothing to keep any machine will do; the job is not skipped, because the jobs that need
+    # this workflow could then be skipped as well. Otherwise our own Mac, except for a fork's pull
+    # request, which must never run there; then an Intel Mac of GitHub, which builds the library
+    # for both processors.
+    runs-on: >-
+      ${{ needs.look.outputs.kept == 'true' && 'ubuntu-26.04'
+      || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER
+      || 'macos-26-intel' }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The cache only finds what was kept with the same compression, and GitHub's Macs have zstd.
+      - name: Install zstd (macOS)
+        if: runner.os == 'macOS'
+        run: command -v zstd || brew install --quiet zstd
+
+      - name: Look for the built library
+        id: kept
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/macos/.ghostty
+          key: ghostty-${{ hashFiles('apps/macos/scripts/build-ghostty.sh', 'apps/macos/scripts/ghostty/*.patch') }}
+          lookup-only: true
+
+      # Made on the owner's Mac from a commit of main; fails at once, naming the command, if missing.
+      - name: Take the library of our own Mac
+        if: steps.kept.outputs.cache-hit != 'true' && runner.environment == 'self-hosted'
+        run: apps/macos/scripts/take-ghostty.sh
+
       - name: Build it
-        if: steps.kept.outputs.cache-hit != 'true'
+        if: steps.kept.outputs.cache-hit != 'true' && runner.environment != 'self-hosted'
         run: apps/macos/scripts/build-ghostty.sh
 
       - name: Keep it

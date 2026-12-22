@@ -185,7 +185,10 @@ struct MachineView: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2), spacing: 12) {
                         ForEach(board.graphs) { ResourceGraph(graph: $0, selectedName: board.selectedName, height: graphHeight).equatable() }
                     }
-                    Panel("Sessions") { sessions(board, model) }
+                    Panel("Sessions") {
+                        sessions(board, model)
+                        if let note = OtherComputers.machineNote(store.sessions) { Text(note).font(.caption).foregroundStyle(.secondary).padding(.top, 6) }
+                    }
                 } right: {
                     if let row = board.row(board.selectedId) { selected(row, board) }
                     Panel("This Mac today") { ForEach(board.todayFacts, id: \.name) { FactRow(name: $0.name, value: $0.value) } }

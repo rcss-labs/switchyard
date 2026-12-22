@@ -23,6 +23,8 @@ enum McpClearance {
 pub(crate) struct Engine<'a> {
     pub ctx: &'a Context,
     pub roots: Vec<PathBuf>,
+    /// The folders the owner opened for this session, resolved (a subset of `roots`).
+    pub opened: Vec<PathBuf>,
     /// Directories the next command may run in; a relative path must be inside for all of them.
     pub cwds: Vec<PathBuf>,
     pub cwd_unknown: bool,
@@ -46,6 +48,10 @@ pub(crate) struct Engine<'a> {
     /// A virtualenv inside the workspace was activated earlier in the same script.
     pub venv_active: bool,
     pub items: Vec<Classified>,
+    /// Every place a command or tool writes, resolved, whatever is decided about it.
+    pub writes: Vec<PathBuf>,
+    /// Something is written to a place that cannot be told from the call.
+    pub writes_unknown: bool,
     pub depth: u32,
 }
 
@@ -104,6 +110,7 @@ pub(crate) fn short(text: &str) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
+    let flat = crate::folders::visible(&flat);
     if flat.chars().count() <= MAX {
         flat
     } else {
@@ -126,6 +133,15 @@ impl<'a> Engine<'a> {
     pub fn new(ctx: &'a Context, cwd: Option<&str>) -> Self {
         let mut roots = vec![paths::resolve(&ctx.workspace_root)];
         roots.extend(ctx.extra_writable_roots.iter().map(|p| paths::resolve(p)));
+        // A folder that has become a link since it was opened would resolve to somewhere else
+        // entirely: it is not a root any more.
+        let opened: Vec<PathBuf> = ctx
+            .opened_folders
+            .iter()
+            .filter(|p| p.is_absolute() && paths::resolve(p) == **p)
+            .cloned()
+            .collect();
+        roots.extend(opened.iter().cloned());
         let cwd = match cwd {
             Some(c) if !c.is_empty() => paths::resolve(std::path::Path::new(c)),
             _ => roots[0].clone(),
@@ -133,6 +149,7 @@ impl<'a> Engine<'a> {
         Engine {
             ctx,
             roots,
+            opened,
             cwds: vec![cwd],
             cwd_unknown: false,
             head_unknown: false,
@@ -144,6 +161,8 @@ impl<'a> Engine<'a> {
             head_hints: Vec::new(),
             venv_active: false,
             items: Vec::new(),
+            writes: Vec::new(),
+            writes_unknown: false,
             depth: 0,
         }
     }
@@ -158,6 +177,7 @@ impl<'a> Engine<'a> {
             detail: detail.to_string(),
             floor,
             host: None,
+            outside_write: None,
         });
     }
 
@@ -168,6 +188,7 @@ impl<'a> Engine<'a> {
             detail: detail.to_string(),
             floor,
             host: plain_host(host),
+            outside_write: None,
         });
     }
     pub fn allow(&mut self, capability: Capability, detail: &str) {
@@ -193,7 +214,71 @@ impl<'a> Engine<'a> {
     // ---------- paths ----------
 
     fn within_roots(&self, p: &std::path::Path) -> bool {
-        paths::is_within(p, &self.roots)
+        paths::is_within(p, &self.roots) || self.in_opened_folder(p)
+    }
+
+    /// Inside a folder the owner opened, also when the path is spelled in another letter case
+    /// or Unicode form than the disk keeps for it.
+    fn in_opened_folder(&self, p: &std::path::Path) -> bool {
+        !self.opened.is_empty()
+            && (paths::is_within(p, &self.opened)
+                || paths::is_within(&paths::on_disk(p), &self.opened))
+    }
+
+    /// In a folder the owner opened, where the agent has full access: not the session's own
+    /// workspace, which keeps its rules, and not one of Switchyard's own places.
+    pub fn is_free(&self, p: &std::path::Path) -> bool {
+        self.in_opened_folder(p)
+            && !paths::is_within(p, &self.roots[..1])
+            && !paths::is_within(&paths::on_disk(p), &self.roots[..1])
+            && !crate::folders::is_own_place(p, &self.ctx.own_places)
+    }
+
+    /// The next command runs in an opened folder, wherever that is; not knowing counts as no.
+    pub fn runs_in_opened(&self, dir: Option<&std::path::Path>) -> bool {
+        match dir {
+            Some(dir) => self.is_free(dir),
+            None => {
+                !self.cwd_unknown
+                    && !self.cwds.is_empty()
+                    && self.cwds.iter().all(|d| self.is_free(d))
+            }
+        }
+    }
+
+    /// Moving or removing a folder that holds one of Switchyard's own places reaches that place.
+    /// The sandbox refuses it too; this says why.
+    pub fn keep_own_places(&mut self, text: &str) {
+        let own = self.ctx.own_places.clone();
+        let holds = |p: &PathBuf| {
+            own.iter()
+                .any(|place| crate::folders::is_own_place(place, std::slice::from_ref(p)))
+        };
+        if self
+            .resolve_text(text)
+            .is_some_and(|paths| paths.iter().any(holds))
+        {
+            self.tamper(&format!(
+                "this folder holds Switchyard's own data or sockets, which are closed to agents: {}",
+                short(text)
+            ));
+        }
+    }
+
+    /// The path a command names lies in an opened folder.
+    pub fn is_in_opened(&self, text: &str) -> bool {
+        self.resolve_text(text)
+            .is_some_and(|paths| !paths.is_empty() && paths.iter().all(|p| self.is_free(p)))
+    }
+
+    /// The command runs somewhere that is not the session's own checkout. Not knowing counts as
+    /// yes.
+    pub fn runs_outside_own_checkout(&self) -> bool {
+        self.cwd_unknown
+            || self
+                .cwds
+                .iter()
+                .any(|c| !paths::is_within(c, &self.roots[..1]))
     }
 
     /// Real paths a path text can refer to (one per possible cwd). `None` if unknowable.
@@ -221,6 +306,7 @@ impl<'a> Engine<'a> {
             return;
         }
         if word.starts_unresolved() {
+            self.writes_unknown |= write;
             if strict {
                 self.ask(
                     Capability::FilesOutsideWorkspace,
@@ -232,6 +318,7 @@ impl<'a> Engine<'a> {
         // use the literal prefix when part of the word is unknown
         let mut candidate = text.to_string();
         if let Some(at) = word.first_unresolved {
+            self.writes_unknown |= write;
             candidate = text.chars().take(at).collect();
             if strict && !candidate.is_empty() {
                 // the unknown part may hold `..` or a whole new path
@@ -267,6 +354,19 @@ impl<'a> Engine<'a> {
     }
 
     pub fn check_resolved(&mut self, p: &std::path::Path, write: bool, shown: &str) {
+        if write {
+            self.writes.push(p.to_path_buf());
+        }
+        if self.is_free(p) {
+            return;
+        }
+        if crate::folders::is_own_place(p, &self.ctx.own_places) {
+            self.tamper(&format!(
+                "Switchyard's own data and sockets are closed to agents: {}",
+                short(shown)
+            ));
+            return;
+        }
         if let Some(why) = paths::secret_location(p) {
             self.block(&format!("{why}: {}", short(shown)));
             return;
@@ -293,8 +393,16 @@ impl<'a> Engine<'a> {
             let verb = if write { "write" } else { "read" };
             self.ask(
                 Capability::FilesOutsideWorkspace,
-                &format!("{verb} outside workspace: {}", p.display()),
+                &format!(
+                    "{verb} outside workspace: {}",
+                    crate::folders::visible(&p.to_string_lossy())
+                ),
             );
+            if write {
+                if let Some(item) = self.items.last_mut() {
+                    item.outside_write = Some(p.to_path_buf());
+                }
+            }
         }
     }
 
@@ -306,20 +414,16 @@ impl<'a> Engine<'a> {
         let word = Word::literal(path);
         self.check_path(&word, write, true);
         if write {
-            // Claude refuses its own write tools outside the workspace whatever is answered
-            // (blockWritesOutsideWorkingDirectories), so asking would be a pointless question
+            // Without a place there is no folder the owner could open, and nothing to show them
             for item in &mut self.items[before..] {
                 if item.capability == Capability::FilesOutsideWorkspace
                     && item.floor == Floor::Ask
-                    && (item.detail.starts_with("write outside workspace")
-                        || item.detail.starts_with("path cannot be resolved")
+                    && (item.detail.starts_with("path cannot be resolved")
                         || item.detail.starts_with("path not statically known"))
                 {
                     item.floor = Floor::Block;
-                    item.detail = format!(
-                        "this tool cannot change files outside the workspace; write inside the workspace instead ({})",
-                        item.detail
-                    );
+                    item.detail =
+                        format!("give this tool the full path of the file ({})", item.detail);
                 }
             }
         }
@@ -677,7 +781,7 @@ impl<'a> Engine<'a> {
 
     /// Text markers that identify attacks on the control surface, wherever they appear.
     pub fn scan_raw(&mut self, raw: &str) {
-        let lower = raw.to_ascii_lowercase().replace("\\ ", " ");
+        let mut lower = raw.to_ascii_lowercase().replace("\\ ", " ");
         if lower.contains("/proc/") && lower.contains("/envi") {
             self.block("reads another process's environment");
             return;
@@ -691,6 +795,14 @@ impl<'a> Engine<'a> {
         {
             self.tamper("may stop Switchyard's own services or processes");
             return;
+        }
+        // a `.switchyard` directly in a folder the owner opened is an ordinary folder; the ones
+        // that count are in the workspace and in Switchyard's own data
+        for folder in &self.opened {
+            if self.is_free(&folder.join(".switchyard")) {
+                let place = format!("{}/.switchyard/", folder.display()).to_ascii_lowercase();
+                lower = lower.replace(&place, " ");
+            }
         }
         for marker in [
             "switchyard_socket",
@@ -721,6 +833,8 @@ impl<'a> Engine<'a> {
         self.scan_raw(script);
         let parsed = shell::parse(script);
         self.consume(&parsed, script);
+        // where a script ends says nothing about the command after it
+        self.last_cd = None;
         self.depth -= 1;
     }
 
@@ -743,7 +857,11 @@ impl<'a> Engine<'a> {
 
     fn classify_cmd(&mut self, cmd: &Cmd, parsed: &Parsed) {
         let outer_env = self.env_now;
-        let prior_cd = self.last_cd.take();
+        let prior_cd = if cmd.in_subst {
+            None
+        } else {
+            self.last_cd.take()
+        };
         let before = self.cwds.clone();
         let outer_and_only = self.cur_and_only;
         self.cur_and_only = cmd.and_only;
@@ -754,8 +872,16 @@ impl<'a> Engine<'a> {
             }
             _ => false,
         };
+        let start = self.cwds.clone();
         self.classify_cmd_inner(cmd, parsed);
         if narrowed {
+            // the next step of the same chain runs where this one ran, unless this one went on
+            let may_move = cmd.words.first().is_some_and(|w| {
+                !w.is_literal() || matches!(w.text.as_str(), "." | "source" | "eval")
+            });
+            if self.last_cd.is_none() && !may_move && !self.cwd_unknown && self.cwds == start {
+                self.last_cd = Some(start);
+            }
             // later commands may run in the old directories or the new ones
             let mut union = before;
             for dir in std::mem::take(&mut self.cwds) {

@@ -1,0 +1,152 @@
+import AppKit
+import Foundation
+import Testing
+import FakeCoreKit
+import SwitchyardKit
+
+/// Quits that code starts, in the real program as a process of its own: only there can AppKit wait for an answer
+/// that never comes. It runs without a window, focus or sound, from a throwaway bundle, against a fake Core.
+@MainActor @Suite(.serialized, .timeLimit(.minutes(2))) struct QuitProcessTests {
+    @Test func aQuitFromATaskStopsTheAgentsAndEndsTheApp() async throws {
+        let app = try RunningApp(scenario: "quit"); defer { app.cleanUp() }
+        try await app.waitForAgents()
+        app.go()
+        #expect(await app.isGone(within: .seconds(8)))
+        #expect(app.core.state.stopAllReasons == ["app_quit"])
+        #expect(app.agents.count == 2 && app.agents.allSatisfy { !isRunning($0) })
+    }
+
+    @Test func anUpdateReplacesTheAppAndStopsItsAgentsOnce() async throws {
+        let app = try RunningApp(scenario: "update"); defer { app.cleanUp() }
+        try await app.waitForAgents()
+        let registered = app.core.state.registeredClients.count
+        try app.installNewVersion()
+        app.go()
+        #expect(await app.isGone(within: .seconds(20)))
+        #expect(await waitFor(.seconds(5)) { !app.newAppSaw.isEmpty })
+        #expect(app.newAppSaw == ["agents still running: 0"], "started once, and only after the agents had stopped")
+        #expect(app.core.state.stopAllReasons == ["update"])
+        #expect(app.core.state.registeredClients.count == registered, "the old app asks the new Core for no agent")
+        #expect(app.agents.count == 2, "no agent was started a second time")
+        #expect(app.agents.allSatisfy { !isRunning($0) })
+    }
+
+    /// Without a window nobody can be asked about the working agents. The app must go on, not wait for ever.
+    @Test func aQuitThatCannotAskIsCancelledAndTheNextOneWorks() async throws {
+        let app = try RunningApp(scenario: "quit-twice", state: .running); defer { app.cleanUp() }
+        try await app.waitForAgents()
+        app.go()
+        #expect(!(await app.isGone(within: .seconds(2))))
+        #expect(app.windowsOnScreen == 0)
+        #expect(!(await app.isGone(within: .seconds(5))))
+        #expect(app.core.state.stopAllReasons.isEmpty && app.agents.allSatisfy { isRunning($0) })
+        app.finishTheWork()
+        app.go(again: true)
+        #expect(await app.isGone(within: .seconds(8)))
+        #expect(app.agents.allSatisfy { !isRunning($0) })
+    }
+
+    @Test func anAppThatHangsWhileItQuitsEndsAnywayWithItsAgents() async throws {
+        let app = try RunningApp(scenario: "quit-hangs"); defer { app.cleanUp() }
+        try await app.waitForAgents()
+        app.go()
+        #expect(await app.isGone(within: .seconds(8)))
+        #expect(await waitFor(.seconds(5)) { app.agents.allSatisfy { !isRunning($0) } })
+    }
+}
+
+private func isRunning(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
+
+@MainActor private func waitFor(_ limit: Duration, _ condition: () -> Bool) async -> Bool {
+    let end = ContinuousClock.now + limit
+    while ContinuousClock.now < end { if condition() { return true }; try? await Task.sleep(for: .milliseconds(50)) }
+    return condition()
+}
+
+@MainActor private final class RunningApp {
+    let core: FakeCoreServer
+    private let folder: URL, bundle: URL, scenario: String, suite: String
+    private let process = Process()
+
+    init(scenario: String, state: SessionState = .waitingOnMe) throws {
+        self.scenario = scenario
+        folder = URL(fileURLWithPath: "/tmp/sy-quit-\(UUID().uuidString.prefix(8))")
+        bundle = folder.appendingPathComponent("Quit Test.app")
+        suite = "com.rcsslabs.switchyard.quit-test.\(UUID().uuidString)"
+        let programs = bundle.appendingPathComponent("Contents/MacOS"), files = FileManager.default
+        try files.createDirectory(at: programs, withIntermediateDirectories: true)
+        let built = Bundle(for: RunningApp.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Switchyard")
+        try files.copyItem(at: built, to: programs.appendingPathComponent("Switchyard"))
+        let info: [String: Any] = ["CFBundleExecutable": "Switchyard", "CFBundleIdentifier": suite, "CFBundlePackageType": "APPL",
+                                   "CFBundleShortVersionString": "0.1.0", "LSBackgroundOnly": true]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: bundle.appendingPathComponent("Contents/Info.plist"))
+        // Stands in for `yard run`: writes down its process and ends when its terminal closes.
+        let yard = folder.appendingPathComponent("yard")
+        try "#!/bin/sh\necho $$ >>'\(folder.path)/agents'\nexec sleep 100\n".write(to: yard, atomically: true, encoding: .utf8)
+        chmod(yard.path, 0o755)
+
+        let now = Date()
+        let sample = FakeCoreState.sample()
+        let sessions = ["a", "b"].map { Session(id: $0, name: $0, agent: .claude, workspaceKind: .scratch, path: "/tmp", state: state, createdAt: now, terminal: .wanted, lastEventAt: now) }
+        core = FakeCoreServer(socketPath: folder.path + "/core.sock", state: FakeCoreState(
+            sessions: sessions, approvals: [], inbox: [], policies: sample.policies, credentials: [], hosts: sample.hosts, repos: [], settings: sample.settings))
+        core.state.directTerminalEnabled = true
+        core.state.updateStepDelay = .milliseconds(50)
+        try core.start()
+
+        process.executableURL = programs.appendingPathComponent("Switchyard")
+        process.environment = [
+            "HOME": folder.path, "CFFIXED_USER_HOME": folder.path, "TMPDIR": NSTemporaryDirectory(), "PATH": "/usr/bin:/bin",
+            "SWITCHYARD_BACKGROUND": "1", "SWITCHYARD_SOCKET": core.socketPath, "SWITCHYARD_YARD": yard.path, "SWITCHYARD_DEFAULTS_SUITE": suite,
+            "SWITCHYARD_NO_AUTH": "1", "SWITCHYARD_NO_NOTIFICATIONS": "1", "SWITCHYARD_NO_SOUND": "1",
+            "SWITCHYARD_SNAPSHOT_DIR": folder.path, "SWITCHYARD_SCENARIO": scenario,
+        ]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+    }
+
+    private func lines(_ name: String) -> [String] {
+        ((try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+    /// The process of every terminal the app ever started.
+    var agents: [pid_t] { lines("agents").compactMap { pid_t($0) } }
+    var newAppSaw: [String] { lines("new-app") }
+
+    func waitForAgents() async throws { try #require(await waitFor(.seconds(30)) { agents.count == 2 }) }
+
+    func go(again: Bool = false) { FileManager.default.createFile(atPath: "\(folder.path)/\(scenario)\(again ? "-again" : "").go", contents: nil) }
+
+    func finishTheWork() {
+        for var s in core.state.sessions { s.state = .waitingOnMe; core.broadcast(.sessionChanged(s)) }
+    }
+
+    /// The owner may be working at this Mac.
+    var windowsOnScreen: Int {
+        let all = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return all.filter { $0[kCGWindowOwnerPID as String] as? pid_t == process.processIdentifier }.count
+    }
+
+    func isGone(within limit: Duration) async -> Bool { await waitFor(limit) { !process.isRunning } }
+
+    /// As the installer does: other files at the same place. The new "app" only writes down what still runs.
+    func installNewVersion() throws {
+        let program = bundle.appendingPathComponent("Contents/MacOS/Switchyard")
+        try FileManager.default.removeItem(at: program)
+        try """
+        #!/bin/sh
+        n=0
+        for pid in $(cat '\(folder.path)/agents'); do kill -0 "$pid" 2>/dev/null && n=$((n + 1)); done
+        echo "agents still running: $n" >>'\(folder.path)/new-app'
+
+        """.write(to: program, atomically: true, encoding: .utf8)
+        chmod(program.path, 0o755)
+    }
+
+    func cleanUp() {
+        if process.isRunning { kill(process.processIdentifier, SIGKILL); process.waitUntilExit() }
+        core.stop()
+        UserDefaults.standard.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: folder)
+    }
+}

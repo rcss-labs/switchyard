@@ -37,9 +37,14 @@ openssl genpkey -algorithm ed25519 -out "$work/key.pem"
 SWITCHYARD_UPDATE_PUBLIC_KEY="$(openssl pkey -in "$work/key.pem" -pubout -outform DER | tail -c 32 | base64)"
 export SWITCHYARD_UPDATE_PUBLIC_KEY SWITCHYARD_UPDATE_URL=http://127.0.0.1:8765
 
-# Only Core, yard and the helper take part in an update, and other checks build and install the
-# complete packages. The desktop app and the remote Runner are stand-ins, and the programs are
-# built without optimisation, which takes a fraction of the time.
+# Core, yard and the helper take part in an update, and on a Mac the app, which replaces itself;
+# other checks build and install the complete packages. The Linux app and the remote Runner are
+# stand-ins, and the programs are built without optimisation, which takes a fraction of the time.
+mac_app=apps/macos/.build/debug/Switchyard
+if $mac && [[ ! -x $mac_app ]]; then
+    echo "test-update.sh: $mac_app is missing: run apps/macos/scripts/test.sh first" >&2
+    exit 1
+fi
 mkdir -p "$work/runner"
 for arch in amd64 arm64; do cp /bin/ls "$work/runner/switchyard-runner-linux-$arch"; done
 export SWITCHYARD_RUNNER_SOURCE="$work/runner"
@@ -49,7 +54,7 @@ build() {
     if $mac; then
         local app="$work/Switchyard.app"
         mkdir -p "$app/Contents/MacOS"
-        cp target/debug/yard "$app/Contents/MacOS/Switchyard"
+        cp "$mac_app" "$app/Contents/MacOS/Switchyard"
         sed -e "s/@VERSION@/$1/g" -e 's/@BUNDLE_ID@/com.rcsslabs.switchyard/g' -e 's/@MIN_OS@/15.0/g' \
             apps/macos/Resources/Info.plist.in >"$app/Contents/Info.plist"
         SWITCHYARD_APP="$app" SWITCHYARD_BIN_SOURCE="$repo_root/target/debug" \
@@ -102,9 +107,8 @@ echo "the local release page answers after $SECONDS s"
 
 if $mac; then
     sudo installer -pkg "$work/old/Switchyard-$old.pkg" -target /
-    data="$HOME/Library/Application Support/Switchyard"
     helpers=/Applications/Switchyard.app/Contents/Helpers
-    socket="$data/core.sock" tmux="$helpers/tmux" helper="$helpers/switchyard-update-helper"
+    socket="$HOME/Library/Application Support/Switchyard/core.sock" helper="$helpers/switchyard-update-helper"
     launchctl print "gui/$(id -u)/com.rcsslabs.switchyard.core" >/dev/null
     package="$release/Switchyard-$new.pkg"
     update=(sudo "$helper" "$release/update.json" "$release/update.json.sig" "$package")
@@ -120,10 +124,24 @@ else
     sudo apt-get install -y -q "$work/old/switchyard-gnome_${old}_$(dpkg --print-architecture).deb"
     systemctl --user daemon-reload
     systemctl --user start switchyard-core.service
-    data="$HOME/.local/share/switchyard"
-    socket="$XDG_RUNTIME_DIR/switchyard.sock" tmux=/usr/bin/tmux helper=/usr/lib/switchyard/switchyard-update-helper
+    socket="$XDG_RUNTIME_DIR/switchyard.sock" helper=/usr/lib/switchyard/switchyard-update-helper
     package="$release/switchyard-gnome_${new}_$(dpkg --print-architecture).deb"
     update=()
+fi
+
+# Every process of the installed app, one per line.
+app_pids() { pgrep -x -u "$(id -u)" Switchyard || true; }
+if $mac; then
+    # Both packages hold the app of this source, so this is also how it leaves for the next release.
+    mkdir -p "$work/run"
+    open -n --env SWITCHYARD_SNAPSHOT_DIR="$work/run" --env SWITCHYARD_SCENARIO=restart-after-update \
+        --env SWITCHYARD_NO_NOTIFICATIONS=1 /Applications/Switchyard.app
+    for _ in $(seq 1 60); do [[ -n $(app_pids) ]] && break; sleep 0.5; done
+    old_app="$(app_pids)"
+    if [[ ! $old_app =~ ^[0-9]+$ ]]; then
+        echo "test-update.sh: expected one running app, found: ${old_app:-none}" >&2
+        exit 1
+    fi
 fi
 
 # A changed package must be refused before anything is installed.
@@ -133,6 +151,27 @@ if sudo "$helper" "$release/update.json" "$release/update.json.sig" "$work/chang
     echo "test-update.sh: the helper installed a changed package" >&2
     exit 1
 fi
-python3 packaging/release/test-update.py "$socket" "$tmux" "$data/tmux/server.sock" "$old" "$new" \
+python3 packaging/release/test-update.py "$socket" "$old" "$new" \
     ${update[@]+"${update[@]}"}
+if $mac; then
+    # The app is asked to restart itself, as "Restart Switchyard" does. The old one has to go.
+    touch "$work/run/restart-after-update.go"
+    new_app=
+    for _ in $(seq 1 120); do
+        new_app="$(app_pids)"
+        [[ $new_app =~ ^[0-9]+$ && $new_app != "$old_app" ]] && break
+        sleep 0.5
+    done
+    if [[ ! $new_app =~ ^[0-9]+$ || $new_app == "$old_app" ]]; then
+        echo "test-update.sh: the old app ($old_app) was not replaced; running now: ${new_app:-none}" >&2
+        exit 1
+    fi
+    # The new one stays, and does not restart itself again.
+    sleep 5
+    if [[ $(app_pids) != "$new_app" ]]; then
+        echo "test-update.sh: the new app ($new_app) did not stay; running now: $(app_pids)" >&2
+        exit 1
+    fi
+    echo "the app was replaced: process $old_app is gone, $new_app runs"
+fi
 echo "test-update.sh: passed"

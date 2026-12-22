@@ -87,6 +87,8 @@ pub enum Programs {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     pub connection: Connection,
+    /// What Core said it can do in `system.ping`; empty for an older Core.
+    pub capabilities: Vec<String>,
     pub agents: BTreeMap<String, Session>,
     pub approvals: Vec<Approval>,
     pub inbox: Vec<SourceItem>,
@@ -135,12 +137,15 @@ pub struct Notice {
     pub session_id: Option<String>,
     /// Set for approval requests, so the notification can carry Allow / Deny buttons.
     pub approval_id: Option<String>,
+    /// False when the approval can only be allowed for the whole folder: no "Allow once" button.
+    pub allows_once: bool,
 }
 
 impl Default for AppState {
     fn default() -> Self {
         AppState {
             connection: Connection::Connecting,
+            capabilities: vec![],
             agents: BTreeMap::new(),
             approvals: vec![],
             inbox: vec![],
@@ -181,10 +186,26 @@ impl AppState {
             .is_some_and(|a| a.warning.is_none())
     }
 
+    /// False when "Allow once" may not be offered or accepted for this approval (only the whole
+    /// folder can be allowed), or when there is no such approval.
+    pub fn answerable_once(&self, approval_id: &str) -> bool {
+        self.approvals
+            .iter()
+            .find(|a| a.id == approval_id)
+            .is_some_and(|a| crate::viewmodel::allows_once(a.folder.as_ref()))
+    }
+
     pub fn needs_consent(&self, session_id: &str) -> bool {
         self.agents
             .get(session_id)
             .is_some_and(|s| s.needs_project_consent)
+    }
+
+    /// Core runs agents in the app's own terminals . Without this the app can only say that the Core is too old.
+    pub fn direct_terminal(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|c| c == switchyard_proto::CAPABILITY_DIRECT_TERMINAL)
     }
 
     pub fn is_connected(&self) -> bool {
@@ -261,6 +282,16 @@ impl AppState {
         !self.is_connected() && updates::is_restarting(&self.update_ui, now)
     }
 
+    /// The owner started an update here, or Core already runs a newer version than this app: the app
+    /// is about to be replaced and takes on no new agents.
+    pub fn being_replaced(&self) -> bool {
+        self.update_ui.pressed_install
+            || self
+                .update
+                .as_ref()
+                .is_some_and(|u| self.update_ui.app_is_behind(u))
+    }
+
     /// The Core version this app has to restart for, if any.
     pub fn relaunch_target(&self) -> Option<String> {
         if self.updates_unsupported || !self.is_connected() {
@@ -326,6 +357,7 @@ impl AppState {
                     body,
                     session_id: Some(approval.session_id.clone()),
                     approval_id: approval.warning.is_none().then(|| approval.id.clone()),
+                    allows_once: crate::viewmodel::allows_once(approval.folder.as_ref()),
                 };
                 self.upsert_approval(approval);
                 Some(notice)
@@ -334,6 +366,8 @@ impl AppState {
                 self.upsert_approval(approval);
                 None
             }
+            // The controller hands this to the window, which owns the terminals.
+            Event::TerminalWanted { .. } => None,
             // The controller re-lists the inbox and the extensions.
             Event::InboxChanged { .. } | Event::ExtensionsChanged {} => None,
             Event::UpdateChanged(status) => {
@@ -355,6 +389,7 @@ impl AppState {
                 body,
                 session_id,
                 approval_id: None,
+                allows_once: true,
             }),
         }
     }
@@ -385,6 +420,7 @@ mod tests {
             also: vec![],
             warning: None,
             host: None,
+            folder: None,
         }
     }
 
@@ -405,6 +441,23 @@ mod tests {
         assert!(notice.body.contains("Open Switchyard"));
         assert!(!state.answerable_without_reading("a2"));
         assert!(!state.answerable_without_reading("missing"));
+    }
+
+    #[test]
+    fn a_whole_folder_only_approval_has_no_allow_once_in_its_notice_or_from_outside() {
+        let mut state = AppState::default();
+        let mut whole = approval("a1", "s1");
+        whole.folder = Some(crate::testing::whole_folder_only());
+        let notice = state.apply_event(Event::ApprovalRequested(whole)).unwrap();
+        assert!(!notice.allows_once);
+        assert_eq!(notice.approval_id.as_deref(), Some("a1"));
+        assert!(!state.answerable_once("a1"));
+        let notice = state
+            .apply_event(Event::ApprovalRequested(approval("a2", "s1")))
+            .unwrap();
+        assert!(notice.allows_once);
+        assert!(state.answerable_once("a2"));
+        assert!(!state.answerable_once("missing"));
     }
 
     #[test]
@@ -476,6 +529,7 @@ mod tests {
             ssh_target: "me@dev".into(),
             daemon_version: None,
             status: HostStatus::Connecting,
+            update_command: None,
         };
         state.apply_event(Event::HostChanged(host.clone()));
         host.status = HostStatus::Connected;

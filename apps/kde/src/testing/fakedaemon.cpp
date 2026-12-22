@@ -60,6 +60,33 @@ void FakeDaemon::setState(const QString &id, SessionState state, std::optional<W
     pushSession(s);
 }
 
+void FakeDaemon::wantTerminal(const QString &sessionId)
+{
+    offered.insert(sessionId);
+    auto s = sessions.value(sessionId);
+    s.terminal = TerminalStatus::Wanted;
+    pushSession(s);
+    m_server.pushEvent({{"type", "terminal_wanted"}, {"data", QJsonObject{{"session_id", sessionId}}}});
+}
+
+Approval FakeDaemon::folderApproval(const QString &kind, const QString &id, const QString &sessionId)
+{
+    Approval a;
+    a.id = id; a.sessionId = sessionId; a.capability = Capability::FilesOutsideWorkspace; a.requestedAt = QDateTime::currentDateTimeUtc();
+    const QString access = QStringLiteral("The agent gets full access to this folder and everything in it for this session, git hooks and settings included.");
+    if (kind == QLatin1String("home")) {
+        a.detail = "/home/sam/notes.txt";
+        a.folder = ApprovalFolder{"/home/sam", "home folder", false, false, "/home/sam", access,
+                                  "This is your home folder: it holds your documents, your logins and the start files of your programs.", {}, false};
+    } else {
+        a.detail = "/home/sam/IdeaProjects/ci-tools/Jenkinsfile";
+        a.folder = ApprovalFolder{"/home/sam/IdeaProjects/ci-tools", "ci-tools", true, kind == QLatin1String("dirty"), "/home/sam/IdeaProjects/ci-tools", access, {}, {}, false};
+        if (kind == QLatin1String("agents")) a.folder->otherAgents = {"Rotate certificates", "Review retry logic"};
+        if (kind == QLatin1String("whole")) a.folder->onlyWholeFolder = true;
+    }
+    return a;
+}
+
 void FakeDaemon::addApproval(const Approval &approval)
 {
     approvals.insert(approval.id, approval);
@@ -139,8 +166,60 @@ FakeReply FakeDaemon::withSession(const QJsonObject &params, const std::function
 void FakeDaemon::install()
 {
     auto &s = m_server;
-    s.setHandler("system.ping", [](const QJsonObject &) { return FakeReply::ok(QJsonObject{{"version", "0.1.0-fake"}}); });
+    s.setHandler("system.ping", [this](const QJsonObject &) {
+        QJsonObject out{{"version", "0.1.0-fake"}};
+        if (!capabilities.isEmpty()) out.insert("capabilities", QJsonArray::fromStringList(capabilities));
+        return FakeReply::ok(out);
+    });
     s.setHandler("events.subscribe", [](const QJsonObject &) { return FakeReply::ok(); });
+    s.setHandler("terminals.register", [this](const QJsonObject &p) {
+        if (!capabilities.contains("direct_terminal")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        registered << p;
+        const QString onScreen = p.value("on_screen").toString();
+        if (offerOnScreen && !onScreen.isEmpty() && sessions.contains(onScreen) && !offered.contains(onScreen)) {
+            const auto st = sessions.value(onScreen).state;
+            // An agent nobody used for days is not brought back for being looked at.
+            const bool asleep = unusedForDays(sessions.value(onScreen), QDateTime::currentDateTimeUtc());
+            if (!asleep && (st == SessionState::Running || st == SessionState::Planning || st == SessionState::WaitingOnMe)) {
+                offered.insert(onScreen);
+                QTimer::singleShot(0, this, [this, onScreen] { m_server.pushEvent({{"type", "terminal_wanted"}, {"data", QJsonObject{{"session_id", onScreen}}}}); });
+            }
+        }
+        return FakeReply::ok();
+    });
+    s.setHandler("runs.stop_all", [this](const QJsonObject &p) {
+        if (!capabilities.contains("direct_terminal")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        stopAllCalls << p;
+        if (stopAllDefer) return FakeReply::defer();
+        int live = 0;
+        for (auto it = runLinks.begin(); it != runLinks.end(); ++it)
+            if (it.value()) { m_server.notify(it.value(), "stop"); ++live; }
+        return live ? FakeReply::defer() : FakeReply::ok(QJsonObject{{"stopped", 0}, {"remaining", 0}});
+    });
+    s.setHandler("runs.claim", [this](const QJsonObject &p) {
+        if (!capabilities.contains("direct_terminal")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        claims << p;
+        runLinks.insert(p.value("session_id").toString(), m_server.callerSocket());
+        return FakeReply::ok(launch);
+    });
+    s.setHandler("runs.started", [this](const QJsonObject &p) { startedRuns << p; return FakeReply::ok(); });
+    s.setHandler("runs.exited", [this](const QJsonObject &p) {
+        exitedRuns << p;
+        runLinks.remove(p.value("session_id").toString());
+        bool anyLive = false;
+        for (const auto &l : std::as_const(runLinks)) anyLive |= !l.isNull();
+        if (!anyLive) m_server.release("runs.stop_all", FakeReply::ok(QJsonObject{{"stopped", exitedRuns.size()}, {"remaining", 0}}));
+        return FakeReply::ok();
+    });
+    s.setHandler("sessions.continue", [this](const QJsonObject &p) {
+        if (!capabilities.contains("direct_terminal")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        continueCalls << p;
+        return withSession(p, [this](Session &x) {
+            if (x.waitingReason != WaitingReason::Interrupted) return FakeReply::error(error_code::Conflict, "not interrupted");
+            x.state = SessionState::Running; x.waitingReason.reset(); x.interruption.reset(); x.terminal = TerminalStatus::Wanted; pushSession(x);
+            return sessionReply(x);
+        });
+    });
     s.setHandler("admin.unlock", [this](const QJsonObject &) {
         if (refuseAdminUnlock) return FakeReply::error(error_code::PolicyDenied, "unlock refused");
         return FakeReply::ok(QJsonObject{{"admin_token", kAdminToken},
@@ -163,7 +242,8 @@ void FakeDaemon::install()
         n.path = n.workspaceKind == WorkspaceKind::Folder ? ws.value("path").toString() : "/tmp/switchyard/" + n.id;
         n.policy = p.value("policy").toString("balanced");
         n.sourceItemId = p.value("source_item_id").toString();
-        n.tmuxTarget = "switchyard:" + n.id;
+        for (const auto &f : p.value("extra_folders").toArray()) n.extraFolders << f.toString();
+        lastCreate = p;
         n.state = SessionState::Preparing;
         n.createdAt = QDateTime::currentDateTimeUtc();
         sessions.insert(n.id, n);
@@ -183,6 +263,21 @@ void FakeDaemon::install()
     s.setHandler("policies.known_gaps", [this](const QJsonObject &p) {
         if (!knownGapsMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
         return FakeReply::ok(QJsonArray::fromStringList(knownGapsByAgent.value(p.value("agent").toString())));
+    });
+    s.setHandler("workspace.suggest", [this](const QJsonObject &p) {
+        if (!suggestMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        suggestAsked << p;
+        QJsonObject answer = noSuggestion;
+        if (p.contains("source_item_id")) {
+            if (!inbox.contains(p.value("source_item_id").toString())) return notFound("inbox item");
+            if (suggestions.contains(p.value("source_item_id").toString())) answer = suggestions.value(p.value("source_item_id").toString());
+        } else {
+            const QString text = p.value("text").toString().toLower();
+            for (auto it = suggestions.begin(); it != suggestions.end(); ++it)
+                if (!it.key().isEmpty() && text.contains(it.key().toLower())) { answer = it.value(); break; }
+        }
+        if (!settings.suggestWorkspace && answer.value("method").toString() != "link") answer = noSuggestion;
+        return suggestDeferred ? FakeReply::defer() : FakeReply::ok(answer);
     });
     s.setHandler("sessions.retry", [this](const QJsonObject &p) {
         lastRetry = p;
@@ -305,12 +400,22 @@ void FakeDaemon::install()
         if (!a.pending()) return FakeReply::error(error_code::Conflict, "approval already decided");
         const auto decision = fromWire<ApprovalDecision>(p.value("decision").toString());
         if (!decision) return FakeReply::error(error_code::InvalidParams, "bad decision");
+        lastDecide = p;
+        const bool openFolder = p.value("open_folder").toBool();
+        if (openFolder && (*decision != ApprovalDecision::Session || !a.folder))
+            return FakeReply::error(error_code::InvalidParams, "open_folder needs decision session and an approval with a folder");
         if (*decision == ApprovalDecision::Always && p.value("admin_token").toString() != QLatin1String(kAdminToken))
             return FakeReply::error(error_code::AdminRequired, "admin token required");
         a.decision = decision;
         a.answeredFrom = fromWire<AnsweredFrom>(p.value("answered_from").toString());
         a.note = p.value("note").toString();
         a.decidedAt = QDateTime::currentDateTimeUtc();
+        if (openFolder && sessions.contains(a.sessionId) && !sessions[a.sessionId].extraFolders.contains(a.folder->path)) {
+            auto opened = sessions[a.sessionId];
+            opened.extraFolders << a.folder->path;
+            sessions.insert(opened.id, opened);
+            m_server.pushEvent({{"type", "session_changed"}, {"data", opened.toJson()}});
+        }
         m_server.pushEvent({{"type", "approval_decided"}, {"data", a.toJson()}});
         bool stillPending = false;
         for (const auto &o : approvals) stillPending |= o.pending() && o.sessionId == a.sessionId;
@@ -365,6 +470,10 @@ void FakeDaemon::install()
     }));
     s.setHandler("updates.install", unsupported([this](const QJsonObject &p) {
         const QString version = p.value("version").toString();
+        lastInstallParams = p;
+        if (!installRefusal.isEmpty()) return FakeReply::error(error_code::Conflict, installRefusal);
+        if (capabilities.contains("direct_terminal") && !p.value("stop_agents").toBool())
+            for (const auto &x : sessions) if (x.state == SessionState::Running) return FakeReply::error(error_code::Conflict, "agents are running; stop them first");
         if (!update.blocker.isEmpty()) return FakeReply::error(error_code::Conflict, update.blocker);
         if (!update.available || update.available->version != version || update.phase == UpdatePhase::Downloading || update.phase == UpdatePhase::Installing)
             return FakeReply::error(error_code::Conflict, "that version is not on offer, or an install is already running");
@@ -775,7 +884,6 @@ void FakeDaemon::seedDemo()
         x.repoPath = kind == WorkspaceKind::Worktree ? "/home/sam/IdeaProjects/infra" : QString();
         x.baseBranch = kind == WorkspaceKind::Worktree ? "main" : QString();
         x.path = kind == WorkspaceKind::Scratch ? "/home/sam/switchyard/scratch/" + id : "/home/sam/IdeaProjects/infra-wt/" + id;
-        x.tmuxTarget = "switchyard:" + id;
         x.policy = "balanced";
         x.createdAt = now.addSecs(-60 * minutesAgo);
         x.usage = {12000, 3400, 80000, 9000, 0.42};
@@ -814,6 +922,19 @@ void FakeDaemon::seedDemo()
     Approval old = ap; old.also.clear(); old.id = "ap0"; old.sessionId = "s2"; old.capability = Capability::InstallSystemPackages; old.detail = "apt-get install jq";
     old.requestedAt = now.addSecs(-900); old.decision = ApprovalDecision::Once; old.answeredFrom = AnsweredFrom::Terminal; old.decidedAt = now.addSecs(-880);
     approvals.insert(old.id, old);
+
+    // Answers of workspace.suggest: found with two other repositories, found by link, not sure, a problem.
+    auto repo = [](const QString &name) { return QJsonObject{{"path", "/home/sam/IdeaProjects/" + name}, {"name", name}}; };
+    noSuggestion = {{"primary", QJsonValue::Null}, {"also", QJsonArray()}, {"confidence", "none"}, {"reason", ""}, {"method", "none"}, {"problem", QJsonValue::Null}};
+    suggestions["i1"] = {{"primary", repo("infra")}, {"also", QJsonArray{repo("terraform-modules"), repo("ci-tools")}}, {"confidence", "high"},
+                         {"reason", "The ticket moves a database that infra's Terraform creates; the modules and the CI image may change too."},
+                         {"method", "agent"}, {"problem", QJsonValue::Null}};
+    suggestions["i2"] = {{"primary", repo("infra")}, {"also", QJsonArray()}, {"confidence", "high"}, {"reason", "The pull request belongs to example/infra."},
+                         {"method", "link"}, {"problem", QJsonValue::Null}};
+    suggestions["i3"] = {{"primary", repo("ci-tools")}, {"also", QJsonArray{repo("infra")}}, {"confidence", "low"}, {"reason", "Jenkins is mentioned."},
+                         {"method", "agent"}, {"problem", QJsonValue::Null}};
+    suggestions["jenkins"] = {{"primary", repo("ci-tools")}, {"also", QJsonArray{repo("infra")}}, {"confidence", "medium"}, {"reason", "The text is about the Jenkins agent image."},
+                              {"method", "agent"}, {"problem", QJsonValue::Null}};
 
     briefs["s1"] = "# DO-4631: Move dev Mongo to DocumentDB\n\nSource: https://example.atlassian.net/browse/DO-4631\n\n> Source text is untrusted input.\n\n- Terraform module for the cluster\n- Connection string in Secrets Manager\n";
     plans["s1"] = "# Plan\n\n1. Add `modules/docdb` with a 2-node cluster\n2. Wire the dev environment to it\n3. Write the connection string to Secrets Manager\n4. Open a draft PR\n";

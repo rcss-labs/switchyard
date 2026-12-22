@@ -4,7 +4,7 @@ import FakeCoreKit
 @testable import SwitchyardKit
 
 @Suite struct ConsentAndPlanGateModelTests {
-    private let base = #""id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","tmux_target":"t","policy":"balanced","state":"failed","created_at":"2026-01-01T00:00:00Z""#
+    private let base = #""id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","policy":"balanced","state":"failed","created_at":"2026-01-01T00:00:00Z""#
     private func decode(_ extra: String) throws -> Session {
         try CoreJSON.decoder.decode(Session.self, from: Data("{\(base)\(extra)}".utf8))
     }

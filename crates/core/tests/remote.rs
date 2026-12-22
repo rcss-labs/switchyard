@@ -38,11 +38,9 @@ fn timings() -> LinkTimings {
 async fn setup() -> Remote {
     let h = start();
     let runner_dir = private_tempdir();
-    let runner = Runner::bind(
-        RunnerConfig::in_dir(runner_dir.path()),
-        Arc::new(NotIntegrated),
-    )
-    .unwrap();
+    let mut config = RunnerConfig::in_dir(runner_dir.path());
+    config.check_marker = false; // the calls come from this test, not from an agent
+    let runner = Runner::bind(config, Arc::new(NotIntegrated)).unwrap();
     let (stop, rx) = watch::channel(false);
     tokio::spawn(runner.run(rx));
     let dispatcher = {
@@ -181,6 +179,7 @@ async fn core_refuses_other_methods_even_if_the_runner_did_not() {
         "tool_files.list",
         "tool_files.read",
         "tool_files.save",
+        "workspace.suggest",
     ] {
         let err = handler.handle(method, json!({})).await.unwrap_err();
         assert_eq!(err.code, error_code::POLICY_DENIED, "{method}");
@@ -192,7 +191,7 @@ async fn core_can_run_operations_on_the_host_and_sees_disconnects() {
     let r = setup().await;
     let err = r
         .links
-        .exec("box", "tmux_new", json!({}), T)
+        .exec("box", "read_file", json!({}), T)
         .await
         .unwrap_err();
     assert!(err.message.contains("not integrated"), "{}", err.message);
@@ -208,8 +207,16 @@ async fn core_can_run_operations_on_the_host_and_sees_disconnects() {
     // Subscribers hear about status changes.
     let mut client = Client::connect(&r.h.socket).await;
     client.call(1, "events.subscribe", Value::Null).await;
-    // Another controller takes over the Runner, which drops Core's link.
-    let _usurper = UnixStream::connect(r.runner_dir.path().join("control.sock"))
+    // The same Core connecting again takes over the Runner, which drops Core's old link.
+    let mut usurper = UnixStream::connect(r.runner_dir.path().join("control.sock"))
+        .await
+        .unwrap();
+    let hello = format!(
+        "{}\n",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "runner.hello",
+               "params": {"protocol": 2, "core_id": switchyard_runner::link::process_core_id()}})
+    );
+    tokio::io::AsyncWriteExt::write_all(&mut usurper, hello.as_bytes())
         .await
         .unwrap();
     let mut saw_disconnect = false;

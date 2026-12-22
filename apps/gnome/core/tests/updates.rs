@@ -56,7 +56,7 @@ fn record_statuses(r: &Rig) -> Arc<Mutex<Vec<UpdateStatus>>> {
 }
 
 fn press_update_now(r: &Rig) -> UpdateStatus {
-    blocking(|done| r.controller.install_update("0.2.0", done)).expect("install accepted")
+    blocking(|done| r.controller.install_update("0.2.0", false, done)).expect("install accepted")
 }
 
 #[test]
@@ -176,7 +176,7 @@ fn an_update_available_notice_reaches_the_listener() {
             .expect("a notice")
         {
             Change::Notice(n) => break n,
-            Change::State => {}
+            Change::State | Change::TerminalWanted(_) => {}
         }
     };
     assert_eq!(notice.kind, NoticeKind::UpdateAvailable);
@@ -313,8 +313,8 @@ fn a_blocker_replaces_update_now() {
 fn installing_a_version_that_is_no_longer_offered_is_refused_and_forgotten() {
     let r = rig(data_with_update(succeeds()));
     start_and_load(&r);
-    let err =
-        blocking::<UpdateStatus>(|done| r.controller.install_update("0.9.9", done)).unwrap_err();
+    let err = blocking::<UpdateStatus>(|done| r.controller.install_update("0.9.9", false, done))
+        .unwrap_err();
     assert!(err.is_conflict(), "{err:?}");
     assert!(!r.controller.snapshot().update_ui.pressed_install);
 }
@@ -389,4 +389,66 @@ fn saving_settings_keeps_the_updates_switch() {
     })
     .unwrap();
     assert!(!r.core.data().settings.check_for_updates);
+}
+
+#[test]
+fn stop_agents_is_sent_only_when_the_owner_agreed() {
+    let r = rig(data_with_update(succeeds()));
+    start_and_load(&r);
+    blocking::<UpdateStatus>(|done| r.controller.install_update("0.2.0", true, done)).unwrap();
+    assert_eq!(
+        r.core.last_params("updates.install"),
+        Some(serde_json::json!({"version": "0.2.0", "stop_agents": true}))
+    );
+}
+
+fn registrations(r: &Rig) -> usize {
+    r.core
+        .methods_called()
+        .iter()
+        .filter(|m| *m == "terminals.register")
+        .count()
+}
+
+/// After an update Core comes back as the new version while the old app still runs for a moment. If it
+/// registered again as a terminal host, Core would offer it an agent that starts just before the restart.
+#[test]
+fn an_app_that_is_being_replaced_does_not_register_as_a_terminal_host_with_the_new_core() {
+    let mut data = data_with_update(succeeds());
+    data.direct_terminal = true;
+    let r = rig(data);
+    start_and_load(&r);
+    wait_until("the first registration", || registrations(&r) == 1);
+    wait_for_state(&r.controller, "the offer", |s| s.update_banner().is_some());
+
+    blocking::<UpdateStatus>(|done| r.controller.install_update("0.2.0", true, done)).unwrap();
+    wait_for_state(&r.controller, "the new Core", |s| {
+        s.is_connected()
+            && s.update
+                .as_ref()
+                .is_some_and(|u| u.current_version == "0.2.0")
+    });
+    // The new Core has been connected for a while by now.
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        registrations(&r),
+        1,
+        "registered with the Core that replaces it"
+    );
+}
+
+/// An install that did not happen leaves this app in place, so it hosts terminals again.
+#[test]
+fn an_install_that_did_not_happen_gives_the_terminal_host_back_to_this_app() {
+    let mut data = data_with_update(InstallOutcome::Cancelled);
+    data.direct_terminal = true;
+    let r = rig(data);
+    start_and_load(&r);
+    wait_until("the first registration", || registrations(&r) == 1);
+    wait_for_state(&r.controller, "the offer", |s| s.update_banner().is_some());
+    blocking::<UpdateStatus>(|done| r.controller.install_update("0.2.0", true, done)).unwrap();
+    wait_for_state(&r.controller, "the failure", |s| {
+        matches!(s.update_banner(), Some(Banner::Failed { .. }))
+    });
+    wait_until("registering again", || registrations(&r) >= 2);
 }

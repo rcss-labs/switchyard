@@ -187,7 +187,7 @@ private slots:
         QCOMPARE(view.tabFor("s3"), QString("diff"));
     }
 
-    void closingAndQuittingOnlyDetachTerminalsAndNeverEndAnAgent()
+    void closingToTheTrayEndsNoAgentAndTheAppEndingEndsOnlyItsTerminals()
     {
         FakeServer server(sock());
         FakeDaemon daemon(server);
@@ -199,6 +199,7 @@ private slots:
         {
             Run run(ini(), sock());
             MainWindow window(&run.controller, &run.auth);
+            window.setTrayAvailable([] { return true; }); // the container has no tray; with none, closing is quitting
             window.show();
             QVERIFY(run.loaded());
             run.controller.openAgent("s3", "terminal");
@@ -206,9 +207,9 @@ private slots:
             pid = window.terminalHost()->processId("s3");
             window.close(); // hides to the tray
             QVERIFY(!window.isVisible());
-            QVERIFY(window.terminalHost()->isProcessAlive("s3")); // still attached: closing is not quitting
+            QVERIFY(window.terminalHost()->isProcessAlive("s3")); // still running: closing is not quitting
         } // quitting: window, terminals and controller are destroyed
-        QVERIFY2(QTest::qWaitFor([&] { return ::kill(pid, 0) != 0; }, 4000), "the attach client should end when the app quits");
+        QVERIFY2(QTest::qWaitFor([&] { return ::kill(pid, 0) != 0; }, 4000), "the terminal's program should end when the app is gone");
         for (const auto &[method, params] : server.requests()) {
             // The app asks whether Core can remove agents with an empty list, which changes nothing.
             if (method == QLatin1String("sessions.remove") && params.value("ids").toArray().isEmpty()) continue;

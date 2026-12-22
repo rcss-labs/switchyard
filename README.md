@@ -23,7 +23,7 @@ A railway switchyard is where many trains are coordinated, routed, separated and
 
 Early version, in testing: see the [releases](https://github.com/rcss-labs/switchyard/releases). Not yet recommended for important accounts or repositories.
 
-Real Claude Code and Codex sessions have been run through Core on macOS (arm64): folder trust, approvals, plan first, and resuming the conversation after Core and tmux were killed. Not yet tested: the Jira, GitHub and Slack connectors with real accounts, AWS role credentials, 1Password and KWallet, a Runner on a real remote host, the packages on real desktops (the Linux ones were installed in clean containers, x86-64 under emulation; the macOS one was unpacked and its signature checked), Codex's sandbox on Linux, and any sandbox on a real Linux desktop (Claude's was checked in a container). The last independent security review was not completed. The macOS package is not signed or notarized with an Apple Developer ID.
+Real Claude Code and Codex sessions have been run through Core on macOS (arm64): folder trust, approvals, plan first, and resuming the conversation after Core and the agent were killed. Not yet tested: the Jira, GitHub and Slack connectors with real accounts, AWS role credentials, 1Password and KWallet, a Runner on a real remote host, the packages on real desktops (the Linux ones were installed in clean containers, x86-64 under emulation; the macOS one was unpacked and its signature checked), Codex's sandbox on Linux, and any sandbox on a real Linux desktop (Claude's was checked in a container). The last independent security review was not completed. The macOS package is not signed or notarized with an Apple Developer ID.
 
 ## Packages
 
@@ -35,13 +35,15 @@ Real Claude Code and Codex sessions have been run through Core on macOS (arm64):
 
 Claude Code or Codex must already be installed and signed in.
 
-An installed copy tells you when a new version is released here, and **Update Now** installs it. Agents keep running. Only packages signed with Switchyard's release key are accepted.
+An installed copy tells you when a new version is released here, and **Update Now** installs it. Running agents stop for the update and come back with their conversation. Only packages signed with Switchyard's release key are accepted.
 
 ## Documentation
 
 - [Core API](docs/api.md)
 - [Sandbox, and what it does not cover](docs/sandbox.md)
 - [Remote hosts](docs/remote.md)
+- [Workspaces and folders](docs/workspaces.md)
+- [How agents run in the app's terminals](docs/direct-terminal.md)
 - [Slack setup](docs/slack.md)
 - [Releasing](docs/releasing.md)
 - [Design document](docs/design.md) and [build plan](docs/plan.md)

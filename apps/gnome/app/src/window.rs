@@ -17,6 +17,9 @@ use crate::util::*;
 use adw::prelude::*;
 use app_core::controller::{Change, Controller};
 use app_core::state::{AppState, Connection};
+use app_core::terminalhost::{
+    close_action, quit_dialog, CloseAction, QuitAnswer, QuitReason, STOP_ALL_LIMIT,
+};
 use app_core::toolfiles::{QuitGate, QuitStep};
 use app_core::viewmodel::*;
 use app_core::viewstate::{self, SavedSelection, ViewState};
@@ -58,6 +61,10 @@ pub struct MainWindow {
     quit_gate: QuitGate,
     /// The question about unsaved edits was already asked for the automatic restart after an update.
     restart_asked: Cell<bool>,
+    /// The terminals of the agents. Core can ask for one while its page is not shown (direct terminal).
+    terminals: Rc<Terminals>,
+    /// Agents are being stopped for a quit: the question is answered, nothing else may start a quit.
+    stopping: Cell<bool>,
 }
 
 impl MainWindow {
@@ -92,7 +99,7 @@ impl MainWindow {
         let new_agent = gtk::Button::new();
         let new_content = adw::ButtonContent::new();
         new_content.set_icon_name("list-add-symbolic");
-        new_content.set_label("New agent");
+        new_content.set_label("New Agent");
         new_agent.set_child(Some(&new_content));
         new_agent.add_css_class("suggested-action");
         new_agent.set_action_name(Some("app.new-agent"));
@@ -121,7 +128,7 @@ impl MainWindow {
         let extensions = ExtensionsView::new(ctx.clone());
         let usage = UsageView::new(ctx.clone());
         let machine = MachineView::new(ctx.clone());
-        let agent = AgentView::new(ctx.clone(), terminals);
+        let agent = AgentView::new(ctx.clone(), terminals.clone());
         let settings = SettingsView::new(ctx.clone());
         let disconnected = DisconnectedView::new(controller.socket_path());
 
@@ -162,7 +169,7 @@ impl MainWindow {
         let new_agent_compact = gtk::Button::new();
         let compact_content = adw::ButtonContent::new();
         compact_content.set_icon_name("list-add-symbolic");
-        compact_content.set_label("New agent");
+        compact_content.set_label("New Agent");
         new_agent_compact.set_child(Some(&compact_content));
         new_agent_compact.add_css_class("suggested-action");
         new_agent_compact.set_action_name(Some("app.new-agent"));
@@ -251,14 +258,23 @@ impl MainWindow {
             hold: RefCell::new(None),
             quit_gate: QuitGate::default(),
             restart_asked: Cell::new(false),
+            terminals,
+            stopping: Cell::new(false),
         });
 
-        // Remember the window and sidebar size. Closing the window only detaches the terminals: the agents run
-        // in tmux under Core and are never touched from here.
+        // Remember the window and sidebar size. Closing the window hides it (see `close_action`): the agents
+        // run in the app's terminals, which keep running.
         let weak = Rc::downgrade(&win);
         win.window.connect_close_request(move |window| {
             if let Some(win) = weak.upgrade() {
                 win.remember_window(window);
+                // With the direct terminal the agents run in this app's terminals: closing the window
+                // only hides it. Quitting is the Quit action, and it asks first.
+                if close_action(&win.ctx.controller.snapshot()) == CloseAction::Hide {
+                    win.keep_running_without_a_window();
+                    window.set_visible(false);
+                    return gtk::glib::Propagation::Stop;
+                }
                 // Edits of a global file are asked about, not dropped with the window.
                 if win.quit_gate.request(win.extensions.files.leaving()) != QuitStep::Quit {
                     let weak = Rc::downgrade(&win);
@@ -298,6 +314,7 @@ impl MainWindow {
                 match change {
                     Change::State => win.refresh(),
                     Change::Notice(notice) => win.on_notice(&notice),
+                    Change::TerminalWanted(id) => win.terminals.wanted(&id),
                 }
             }
         });
@@ -514,6 +531,12 @@ impl MainWindow {
                     }
                 });
             }
+            Some("quit") => {
+                let win = self.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                    win.quit_app()
+                });
+            }
             Some("install") => {
                 self.select(Selection::Extensions, None);
                 crate::extensions::install_dialog(&self.ctx, &self.extensions.root);
@@ -572,6 +595,11 @@ impl MainWindow {
         }
 
         let mut selection = self.selected();
+        // Core resumes the agent the owner is looking at first.
+        self.ctx.controller.set_on_screen(match &selection {
+            Selection::Agent(id) => Some(id.clone()),
+            _ => None,
+        });
         if let Selection::Agent(id) = &selection {
             if !state.agents.contains_key(id) && state.loaded_once {
                 selection = Selection::Inbox;
@@ -672,7 +700,8 @@ impl MainWindow {
                         approval_id: a.id.clone(),
                         session_id: a.session_id.clone(),
                         text: format!("{}: {}", agent.name, capability_label(a.capability)),
-                        needs_reading: a.warning.is_some(),
+                        needs_reading: a.warning.is_some()
+                            || !app_core::viewmodel::allows_once(a.folder.as_ref()),
                     })
                 })
                 .collect();
@@ -697,10 +726,15 @@ impl MainWindow {
     }
 
     /// An answer from a notification or the tray, where the owner may not have read the whole request.
-    /// Allowing something that carries a warning opens the app on that agent's approvals instead.
+    /// Allowing something that carries a warning, or one file of an approval that can only be allowed
+    /// for the whole folder, opens the app on that agent's approvals instead.
     pub fn decide_from_outside(self: &Rc<Self>, approval_id: &str, decision: ApprovalDecision) {
         let state = self.ctx.controller.snapshot();
-        if decision != ApprovalDecision::Deny && !state.answerable_without_reading(approval_id) {
+        let unreadable =
+            decision != ApprovalDecision::Deny && !state.answerable_without_reading(approval_id);
+        let not_one_file =
+            decision == ApprovalDecision::Once && !state.answerable_once(approval_id);
+        if unreadable || not_one_file {
             if let Some(approval) = state.approvals.iter().find(|a| a.id == approval_id) {
                 self.handle(UiCommand::OpenAgent(
                     approval.session_id.clone(),
@@ -731,7 +765,64 @@ impl MainWindow {
     /// Quits the app, after asking about unsaved edits of a global file. The quit action, Ctrl+Shift+Q,
     /// the tray and the restart after an update all come through here or through the window's close.
     pub fn quit_app(self: &Rc<Self>) {
-        self.when_quit_allowed(None, |win| win.app.quit());
+        self.when_quit_allowed(None, QuitReason::Quit, |win| win.app.quit());
+    }
+
+    /// The app has no window to keep it alive: hold it, so the terminals and their agents run on.
+    fn keep_running_without_a_window(&self) {
+        if self.hold.borrow().is_none() {
+            *self.hold.borrow_mut() = Some(self.app.hold());
+        }
+    }
+
+    /// Runs `then` once the agents are stopped. With the direct terminal, quitting stops them: when
+    /// some are working the owner is asked first (Quit or Cancel), then Core is told to stop every
+    /// run and the app goes on after its answer, or after 10 seconds. A Core without the direct
+    /// terminal runs no agents: nothing is asked or stopped.
+    fn stop_agents_then(
+        self: &Rc<Self>,
+        reason: QuitReason,
+        then: impl FnOnce(&Rc<Self>) + 'static,
+    ) {
+        let state = self.ctx.controller.snapshot();
+        if !state.direct_terminal() || !state.is_connected() {
+            then(self);
+            return;
+        }
+        if self.stopping.get() {
+            return;
+        }
+        let win = self.clone();
+        let stop = move || {
+            let win_done = win.clone();
+            win.stopping.set(true);
+            win.ctx.toast("Stopping the agents...");
+            let (tx, rx) = async_channel::bounded(1);
+            win.ctx
+                .controller
+                .stop_all_runs(reason, STOP_ALL_LIMIT, move |answer| {
+                    let _ = tx.send_blocking(answer);
+                });
+            glib::spawn_future_local(async move {
+                // Whatever Core answered, or did not, the app goes on: the terminals closing
+                // stops what is left.
+                let _ = rx.recv().await;
+                win_done.stopping.set(false);
+                then(&win_done);
+            });
+        };
+        match quit_dialog(&state, reason) {
+            None => stop(),
+            Some(dialog) => {
+                self.window.present();
+                let win = self.clone();
+                crate::quit::present(&self.window, &dialog, move |answer| match answer {
+                    QuitAnswer::Quit => stop(),
+                    // Not quitting after all: the next quit asks about unsaved edits again.
+                    QuitAnswer::Cancel => win.quit_gate.reset(),
+                });
+            }
+        }
     }
 
     /// Runs `then` at once when nothing would be lost, otherwise after the owner has answered the
@@ -739,8 +830,11 @@ impl MainWindow {
     fn when_quit_allowed(
         self: &Rc<Self>,
         on_ask: Option<&Cell<bool>>,
+        reason: QuitReason,
         then: impl FnOnce(&Rc<Self>) + 'static,
     ) {
+        // Whatever the owner answered about the edits, the agents are dealt with before `then`.
+        let then = move |win: &Rc<Self>| win.stop_agents_then(reason, then);
         if self.quit_gate.request(self.extensions.files.leaving()) == QuitStep::Quit {
             then(self);
             return;
@@ -766,7 +860,9 @@ impl MainWindow {
         }
         // An automatic restart asks only once: after "Keep Editing" the owner restarts it from the banner.
         let asked = version.is_some().then_some(&self.restart_asked);
-        self.when_quit_allowed(asked, move |win| win.restart_now(version));
+        self.when_quit_allowed(asked, QuitReason::Update, move |win| {
+            win.restart_now(version)
+        });
     }
 
     fn restart_now(self: &Rc<Self>, version: Option<String>) {

@@ -3,7 +3,7 @@
 #   make app VERSION=1.2.3   sets CFBundleShortVersionString and CFBundleVersion
 #   make run-fake            builds, then runs the app against the fake Core
 #   make test | clean | help
-# The pkg step copies yard, switchyard-core and tmux into Contents/Helpers and re-signs.
+# The pkg step copies yard and switchyard-core into Contents/Helpers and re-signs.
 # The app finds yard in Contents/Helpers first, then on PATH, and runs without Helpers.
 
 VERSION   ?= $(shell sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' ../../Cargo.toml)
@@ -13,12 +13,12 @@ BUILD     := build
 APP       := $(BUILD)/Switchyard.app
 BRANDING  := ../../branding
 
-.PHONY: app test run-fake clean help
+.PHONY: app test run-fake clean help ghostty
 
 help:
 	@sed -n '2,6p' Makefile | sed 's/^# \{0,1\}//'
 
-app: $(BUILD)/Switchyard.icns .ghostty/ghostty-LICENSE
+app: $(BUILD)/Switchyard.icns ghostty
 	swift build -c release --product Switchyard
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources/Licenses"
 	cp "$$(swift build -c release --show-bin-path)/Switchyard" "$(APP)/Contents/MacOS/Switchyard"
@@ -32,16 +32,16 @@ app: $(BUILD)/Switchyard.icns .ghostty/ghostty-LICENSE
 	codesign --verify --deep --strict "$(APP)"
 	@echo "Built $(APP) (version $(VERSION), bundle id $(BUNDLE_ID))"
 
-# Ghostty's terminal library, once: needs Xcode and takes a few minutes.
-.ghostty/ghostty-LICENSE:
-	scripts/build-ghostty.sh
+# Ghostty's terminal library, again when its script or a patch changed: needs Xcode and takes a few minutes.
+ghostty:
+	scripts/build-ghostty.sh --if-changed
 
 $(BUILD)/Switchyard.icns: $(BRANDING)/switchyard-icon.svg $(BRANDING)/switchyard-favicon.svg scripts/make-icon.swift
 	mkdir -p $(BUILD)
 	swift scripts/make-icon.swift $(BRANDING)/switchyard-icon.svg $(BRANDING)/switchyard-favicon.svg $(BUILD)/Switchyard.iconset
 	iconutil -c icns $(BUILD)/Switchyard.iconset -o $@
 
-test: .ghostty/ghostty-LICENSE
+test: ghostty
 	swift test
 
 run-fake: app

@@ -1,6 +1,6 @@
 //! What the app remembers between runs (docs/api.md, "Agents keep their state"): the selected agent or
 //! page, the tab of each agent, filters, and the window and sidebar size. Nothing here is an agent's
-//! state: agents live in tmux and Core, so closing the app only detaches the terminals.
+//! state: agents run in the app's own terminals, and quitting stops them (they are resumed next time).
 
 use crate::state::AppState;
 use crate::viewmodel::sidebar_groups;

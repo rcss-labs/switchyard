@@ -5,9 +5,9 @@ use crate::{hook, install, paths, secret_input};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{json, Value};
 use std::io::{IsTerminal, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::time::Duration;
+use switchyard_proto::clock::Moment;
 use switchyard_proto::{
     method, AgentKind, AnsweredFrom, ApprovalDecision, CreateSession, DecideApproval, Session,
     WorkspaceRequest,
@@ -36,10 +36,24 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Attach this terminal to an agent's tmux session (locally or through the SSH link)
+    /// Move an agent to this terminal (resumes it here)
     Attach {
         /// Session id
         session: String,
+    },
+    /// Run an agent's CLI in this terminal. Started by Switchyard's terminals, not by hand
+    Run {
+        /// Session id
+        session: String,
+        /// On a remote host: claim the launch from the Runner instead of Core
+        #[arg(long)]
+        host: bool,
+        /// Stop the agent where it runs now and resume it here
+        #[arg(long)]
+        take_over: bool,
+        /// The window this terminal belongs to (default: SWITCHYARD_CLIENT_ID)
+        #[arg(long)]
+        client_id: Option<String>,
     },
     /// Start a new agent session
     New(NewArgs),
@@ -214,6 +228,23 @@ pub enum HookCommand {
         /// Calling agent: claude (default) or codex. Codex cannot ask, and every error exits 2.
         #[arg(long, value_parser = parse_agent)]
         agent: Option<AgentKind>,
+        /// Codex: wait this many seconds for the owner's decision on an `ask` (set in the
+        /// settings of an agent that runs directly in a terminal) instead of denying to retry
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3540))]
+        wait_seconds: Option<u64>,
+    },
+    /// PermissionRequest hook: waits for the owner's answer in the app. Prints the answer, or
+    /// nothing when the wait ended (the CLI's own dialog decides). Denies if anything goes wrong.
+    Permission {
+        /// Switchyard session id (default: $SWITCHYARD_SESSION_ID)
+        #[arg(long)]
+        session: Option<String>,
+        /// Seconds to wait for the owner (the CLI's hook timeout is an hour)
+        #[arg(long, default_value_t = 3540, value_parser = clap::value_parser!(u64).range(1..=3540))]
+        wait_seconds: u64,
+        /// Calling agent (accepted for symmetry with `check`)
+        #[arg(long, value_parser = parse_agent)]
+        agent: Option<AgentKind>,
     },
     /// Report an agent event (Stop, PostToolUse, ...) with the CLI's JSON on stdin. Never fails the agent.
     Event {
@@ -255,7 +286,7 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn new(message: impl Into<String>) -> Self {
+    pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             code: EXIT_FAILURE,
@@ -277,8 +308,8 @@ impl From<CallError> for Failure {
     }
 }
 
-struct Ctx {
-    socket: PathBuf,
+pub struct Ctx {
+    pub socket: PathBuf,
 }
 
 impl Ctx {
@@ -309,15 +340,37 @@ fn require_session(flag: Option<String>) -> Result<String, Failure> {
 
 /// Runs one command, writing normal output to `out`. `Hook check` handles its own failures.
 pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
+    // On a host the launch comes from the Runner, never from Core: no Core socket is needed, and
+    // a plain ssh login often has none to find.
+    if let Command::Run {
+        session,
+        host: true,
+        take_over,
+        client_id,
+    } = &cli.command
+    {
+        let ctx = Ctx {
+            socket: paths::socket_path(cli.socket.clone()).unwrap_or_default(),
+        };
+        let code = crate::run::run(&ctx, session, *take_over, true, client_id.clone())?;
+        let _ = out.flush();
+        std::process::exit(code)
+    }
     let Some(socket) = paths::socket_path(cli.socket.clone()) else {
         // Hook check must still produce a decision.
-        if let Command::Hook(HookCommand::Check {
-            session,
-            timeout_secs,
-            agent,
-        }) = cli.command
-        {
-            return hook_check(None, session, timeout_secs, agent, out);
+        match cli.command {
+            Command::Hook(HookCommand::Check {
+                session,
+                timeout_secs,
+                agent,
+                wait_seconds,
+            }) => return hook_check(None, session, timeout_secs, agent, wait_seconds, out),
+            Command::Hook(HookCommand::Permission {
+                session,
+                wait_seconds,
+                ..
+            }) => return hook_permission(None, session, wait_seconds, out),
+            _ => {}
         }
         return Err(Failure::new(
             "cannot locate the Core socket: set SWITCHYARD_SOCKET",
@@ -326,6 +379,16 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
     let ctx = Ctx { socket };
     match cli.command {
         Command::Attach { session } => attach(&ctx, &session),
+        Command::Run {
+            session,
+            host,
+            take_over,
+            client_id,
+        } => {
+            let code = crate::run::run(&ctx, &session, take_over, host, client_id)?;
+            let _ = out.flush();
+            std::process::exit(code)
+        }
         Command::New(args) => new_session(&ctx, args, out),
         Command::List { json } => list(&ctx, json, out),
         Command::Approve(args) => approve(&ctx, args, out),
@@ -344,9 +407,22 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
             session,
             timeout_secs,
             agent,
-        }) => hook_check(Some(ctx.socket), session, timeout_secs, agent, out),
+            wait_seconds,
+        }) => hook_check(
+            Some(ctx.socket),
+            session,
+            timeout_secs,
+            agent,
+            wait_seconds,
+            out,
+        ),
+        Command::Hook(HookCommand::Permission {
+            session,
+            wait_seconds,
+            ..
+        }) => hook_permission(Some(ctx.socket), session, wait_seconds, out),
         Command::Hook(HookCommand::Event { event, session, .. }) => {
-            hook_event(&ctx, event, session)
+            hook_event(&ctx, event, session, out)
         }
         Command::Creds(CredsCommand::Aws { session, binding }) => {
             creds_aws(&ctx, session, binding, out)
@@ -361,37 +437,10 @@ fn io_failure(e: std::io::Error) -> Failure {
     Failure::new(format!("write failed: {e}"))
 }
 
-/// Extracts and validates the argv from `sessions.attach_command`.
-pub fn attach_argv(result: &Value) -> Result<Vec<String>, Failure> {
-    let argv: Vec<String> = result
-        .get("argv")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let declared = result
-        .get("argv")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
-    if argv.is_empty()
-        || argv.len() != declared
-        || argv[0].is_empty()
-        || argv.iter().any(|a| a.contains('\0'))
-    {
-        return Err(Failure::new("Core returned an invalid attach command"));
-    }
-    Ok(argv)
-}
-
 fn attach(ctx: &Ctx, session: &str) -> Result<(), Failure> {
-    let result = ctx.call(method::SESSIONS_ATTACH_COMMAND, json!({"id": session}))?;
-    let argv = attach_argv(&result)?;
-    // exec replaces this process; it only returns on failure.
-    let err = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
-    Err(Failure::new(format!("could not run {}: {err}", argv[0])))
+    // The agent moves to this terminal: stop it where it runs, resume it here.
+    let code = crate::run::run(ctx, session, true, false, None)?;
+    std::process::exit(code);
 }
 
 fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Failure> {
@@ -420,6 +469,7 @@ fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Fail
         overrides: Default::default(),
         isolate_project: args.isolate_project.then_some(true),
         trust_project_hooks: args.trust_project_hooks.then_some(true),
+        extra_folders: Vec::new(),
     };
     let result = ctx.call(
         method::SESSIONS_CREATE,
@@ -523,6 +573,7 @@ fn decide(
         answered_from: AnsweredFrom::Terminal,
         note,
         admin_token,
+        open_folder: false,
     };
     ctx.call(
         method::APPROVALS_DECIDE,
@@ -542,31 +593,70 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
             ssh_target,
             no_install,
         } => {
+            if !install::valid_target(&ssh_target) {
+                return Err(Failure::new("the ssh target must look like user@host"));
+            }
+            // Everything that can be refused is asked before the host is touched.
+            let known = ctx.call(method::HOSTS_LIST, Value::Null)?;
+            let existing = known
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|h| h.get("name").and_then(Value::as_str) == Some(name.as_str()));
+            let updating = match existing {
+                Some(h) if h.get("ssh_target").and_then(Value::as_str) == Some(ssh_target.as_str()) => true,
+                Some(h) => {
+                    return Err(Failure::new(format!(
+                        "the name {name} belongs to {}, not {ssh_target}: choose another name, or remove it first with `yard host remove {name}`",
+                        h.get("ssh_target").and_then(Value::as_str).unwrap_or("another host")
+                    )))
+                }
+                None => false,
+            };
+            let token = ctx.admin_token()?;
             // Core presents this key to the host's Runner; the host keeps only its hash.
+            let mut installed = None;
             let link_key = if no_install {
                 None
             } else {
                 let key = switchyard_proto::linkkey::generate()
                     .map_err(|e| Failure::new(format!("no random numbers: {e}")))?;
                 let env = install::InstallEnv::from_env().map_err(Failure::new)?;
-                install::install_runner(
-                    &env,
-                    &ssh_target,
-                    &switchyard_proto::linkkey::sha256_hex(key.as_bytes()),
-                    &mut |m| eprintln!("yard: {m}"),
-                )
-                .map_err(Failure::new)?;
+                if updating {
+                    eprintln!("yard: {name} is known: updating its Runner");
+                }
+                installed = Some(
+                    install::install_runner(
+                        &env,
+                        &ssh_target,
+                        &switchyard_proto::linkkey::sha256_hex(key.as_bytes()),
+                        &mut |m| eprintln!("yard: {m}"),
+                    )
+                    .map_err(Failure::new)?,
+                );
                 Some(key)
             };
-            let token = ctx.admin_token()?;
             let mut params = json!({"name": name, "ssh_target": ssh_target, "admin_token": token});
             if let Some(key) = link_key {
                 params["link_key"] = json!(key);
             }
-            let host = ctx.call(method::HOSTS_ADD, params)?;
+            let host = match ctx.call(method::HOSTS_ADD, params) {
+                Ok(host) => host,
+                Err(e) => {
+                    // Core still holds the old key: the host must keep the old Runner and key too.
+                    if let Some(done) = &installed {
+                        done.undo(&mut |m| eprintln!("yard: {m}"));
+                    }
+                    return Err(e);
+                }
+            };
+            if let Some(done) = &installed {
+                done.finish();
+            }
             writeln!(
                 out,
-                "added {}",
+                "{} {}",
+                if updating { "updated" } else { "added" },
                 host.get("name").and_then(Value::as_str).unwrap_or(&name)
             )
             .map_err(io_failure)
@@ -685,26 +775,44 @@ fn connector(ctx: &Ctx, command: ConnectorCommand, out: &mut dyn Write) -> Resul
     }
 }
 
+/// How long after its wait for the owner a hook ends at the latest, whatever Core does.
+const HELD_MARGIN: Duration = Duration::from_secs(10);
+
 fn hook_check(
     socket: Option<PathBuf>,
     session: Option<String>,
     timeout_secs: u64,
     agent: Option<AgentKind>,
+    wait_seconds: Option<u64>,
     out: &mut dyn Write,
 ) -> Result<(), Failure> {
     let timeout = Duration::from_secs(timeout_secs);
     let session = paths::session_id(session);
-    // The whole decision runs against one deadline, stdin included.
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let stdin = hook::read_stdin_capped(std::io::stdin());
-        let _ = tx.send(hook::decide(stdin, session, socket.as_deref(), timeout));
-    });
-    let decision = rx
-        .recv_timeout(timeout + Duration::from_secs(1))
-        .unwrap_or_else(|_| Err("hook check did not finish in time".to_string()));
     if agent == Some(AgentKind::Codex) {
-        let outcome = hook::codex_outcome(decision);
+        // The whole decision runs against one deadline, stdin, the check and the wait included. A
+        // hook that is cut off by Codex lets the call go on, so this one always ends first, by
+        // blocking: 50 s before the hour of a hook that waits.
+        let started = Moment::now();
+        let wait = wait_seconds.map(Duration::from_secs);
+        let limit = wait.map_or(timeout + Duration::from_secs(15), |w| w + HELD_MARGIN);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let stdin = hook::read_stdin_capped(std::io::stdin());
+            let _ = tx.send(hook::codex_check(
+                stdin,
+                session,
+                socket.as_deref(),
+                timeout,
+                wait.map(|w| (started, w)),
+            ));
+        });
+        let outcome = hook::receive_within(&rx, started, limit).unwrap_or_else(|| {
+            eprintln!("Switchyard policy check failed: hook check did not finish in time");
+            hook::CodexOutcome {
+                stdout: None,
+                exit_code: 2,
+            }
+        });
         if let Some(value) = &outcome.stdout {
             if writeln!(out, "{value}").and_then(|_| out.flush()).is_err() {
                 std::process::exit(2);
@@ -715,6 +823,15 @@ fn hook_check(
         }
         return Ok(());
     }
+    // The whole decision runs against one deadline, stdin included.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let stdin = hook::read_stdin_capped(std::io::stdin());
+        let _ = tx.send(hook::decide(stdin, session, socket.as_deref(), timeout));
+    });
+    let decision = rx
+        .recv_timeout(timeout + Duration::from_secs(1))
+        .unwrap_or_else(|_| Err("hook check did not finish in time".to_string()));
     let decision = match decision {
         Ok(v) => hook::verdict_output(&v),
         Err(e) => hook::deny_output(&e),
@@ -728,9 +845,47 @@ fn hook_check(
     Ok(())
 }
 
-fn hook_event(ctx: &Ctx, event: Option<String>, session: Option<String>) -> Result<(), Failure> {
+/// The `PermissionRequest` hook. Prints the owner's answer, nothing when the wait ended, and a
+/// denial when anything at all went wrong (including a Core that stopped answering).
+fn hook_permission(
+    socket: Option<PathBuf>,
+    session: Option<String>,
+    wait_seconds: u64,
+    out: &mut dyn Write,
+) -> Result<(), Failure> {
+    let started = Moment::now();
+    let wait = Duration::from_secs(wait_seconds);
+    let session = paths::session_id(session);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let stdin = hook::read_stdin_capped(std::io::stdin());
+        let _ = tx.send(hook::permission(
+            stdin,
+            session,
+            socket.as_deref(),
+            (started, wait),
+        ));
+    });
+    let printed = hook::receive_within(&rx, started, wait + HELD_MARGIN)
+        .unwrap_or_else(|| Some(hook::permission_deny_output("Core did not answer in time")));
+    if let Some(value) = printed {
+        if let Err(e) = writeln!(out, "{value}").and_then(|_| out.flush()) {
+            eprintln!("yard: cannot write the hook decision: {e}");
+            std::process::exit(2);
+        }
+    }
+    Ok(())
+}
+
+/// Prints nothing, unless Core holds the owner's message back.
+fn hook_event(
+    ctx: &Ctx,
+    event: Option<String>,
+    session: Option<String>,
+    out: &mut dyn Write,
+) -> Result<(), Failure> {
     // Event reporting is best effort and must never fail or slow the agent.
-    let report = || -> Result<(), String> {
+    let report = || -> Result<Value, String> {
         let session_id = paths::session_id(session).ok_or("no session id")?;
         let bytes = hook::read_stdin_capped(std::io::stdin())?;
         let payload: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -743,19 +898,24 @@ fn hook_event(ctx: &Ctx, event: Option<String>, session: Option<String>) -> Resu
             })
             .filter(|e| !e.is_empty())
             .ok_or("no event name")?;
+        // Codex ends these two hooks after 3 s. Core has the event once it is sent, and its answer
+        // says nothing here.
+        let limit = match event.as_str() {
+            "SessionEnd" | "Interrupt" => Duration::from_secs(2),
+            _ => Duration::from_secs(5),
+        };
         let params = json!({"session_id": session_id, "event": event, "payload": payload});
-        client::call(
-            &ctx.socket,
-            method::HOOK_EVENT,
-            params,
-            Duration::from_secs(5),
-            1 << 20,
-        )
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        client::call(&ctx.socket, method::HOOK_EVENT, params, limit, 1 << 20)
+            .map_err(|e| e.to_string())
     };
-    if let Err(e) = report() {
-        eprintln!("yard: hook event not delivered: {e}");
+    match report() {
+        Ok(result) => {
+            if let Some(reason) = result.get("block").and_then(Value::as_str) {
+                let _ = writeln!(out, "{}", json!({"decision": "block", "reason": reason}))
+                    .and_then(|_| out.flush());
+            }
+        }
+        Err(e) => eprintln!("yard: hook event not delivered: {e}"),
     }
     Ok(())
 }

@@ -2,6 +2,7 @@
 //! host scoping; an [`Api`] implementation answers typed calls.
 
 use crate::call::Call;
+use crate::dispatch::Conn;
 use async_trait::async_trait;
 use serde_json::Value;
 use switchyard_proto::{error_code, RpcError};
@@ -27,6 +28,31 @@ pub trait Api: Send + Sync + 'static {
     /// remote caller to its own host's sessions.
     async fn session_host(&self, session_id: &str) -> Option<String>;
 
+    /// Is the process at the other end of this connection an agent, or something one started? One
+    /// that cannot be looked up counts.
+    async fn is_agent(&self, conn: &Conn) -> bool;
+
+    /// May the process at the other end of this connection speak for the agent of `session_id`?
+    async fn speaks_for(&self, conn: &Conn, session_id: &str) -> bool;
+
+    /// Calls that belong to the connection they arrive on (`runs.*`, `terminals.register`). Only
+    /// connections on Core's own socket get here.
+    async fn connection_call(&self, _conn: &Conn, call: Call) -> Result<Value, RpcError> {
+        Err(RpcError {
+            code: error_code::METHOD_NOT_FOUND,
+            message: format!("unknown method {}", call.method()),
+        })
+    }
+
+    /// A connection on Core's own socket ended, by itself or because Core is stopping. Calls
+    /// that arrived on it may still be running.
+    fn disconnected(&self, _conn: &Conn, _core_is_stopping: bool) {}
+
+    /// The optional features `system.ping` names.
+    fn capabilities(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Called once after the server stops accepting connections.
     async fn shutdown(&self) {}
 }
@@ -46,5 +72,13 @@ impl Api for NotIntegrated {
 
     async fn session_host(&self, _session_id: &str) -> Option<String> {
         None
+    }
+
+    async fn is_agent(&self, _conn: &Conn) -> bool {
+        true
+    }
+
+    async fn speaks_for(&self, _conn: &Conn, _session_id: &str) -> bool {
+        false
     }
 }

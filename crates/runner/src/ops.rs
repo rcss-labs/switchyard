@@ -1,20 +1,23 @@
-//! Workspace operations Core asks a host to perform: git worktrees and scratch folders, tmux,
+//! Workspace operations Core asks a host to perform: git worktrees and scratch folders,
 //! small files under `.switchyard/`, rule discovery. The same [`Op`] values run in-process for
 //! the local host ([`LocalBackend`]) and travel over the link for remote hosts, where the
 //! Runner executes them with [`OpExecutor`].
 
+use crate::gitrec::{self, GitRecord, GitSession, SessionGit};
+use crate::host::{
+    self, AgentFolders, CallToClassify, CheckedFolder, ClassifiedCall, FolderToOffer, SandboxFiles,
+    SandboxRequest, StoredFolder, UsableFolders,
+};
 use crate::server::Executor;
+use crate::usage::{self, UsageAsk, UsageRead};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use switchyard_proto::{error_code, AgentKind, ApprovalDecision, RpcError, RuleFile};
-use switchyard_workspace::state::{
-    detect_trust_prompt, plan_answer, AnswerPlan, TrustPrompt, TrustYes,
-};
-use switchyard_workspace::tmux::{Key, NewSession, Tmux};
+use switchyard_policies::SandboxPaths;
+use switchyard_proto::{error_code, AgentKind, RpcError, RuleFile};
+use switchyard_usage::DayTable;
 use switchyard_workspace::{git, rules};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,15 +48,6 @@ impl From<RpcError> for OpError {
 
 pub type OpResult<T> = Result<T, OpError>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TmuxNew {
-    pub name: String,
-    pub cwd: String,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-    pub argv: Vec<String>,
-}
-
 /// One Claude settings file as read on a host.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SettingsFile {
@@ -62,29 +56,6 @@ pub struct SettingsFile {
     pub text: Option<String>,
     /// Why it exists but could not be read.
     pub error: Option<String>,
-}
-
-/// The agent's input box: idle with nothing typed, and whatever the owner typed and did not send.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BoxState {
-    pub idle: bool,
-    /// Working, or a hook is running: nothing may restart it.
-    pub busy: bool,
-    pub typed: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PaneInfo {
-    pub dead: bool,
-    pub exit_code: Option<i32>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub enum Answered {
-    Sent { label: String },
-    NoPrompt,
-    DetailMismatch,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,9 +115,44 @@ pub enum Op {
         graduate_root: String,
         name: String,
     },
+    /// Against the repository recorded for the session, when there is one.
     Diff {
+        session_id: String,
         path: String,
         base: String,
+    },
+    /// Pins the git layout and push URL of a new workspace; returns the URL.
+    RecordGit {
+        session: GitSession,
+    },
+    /// What the sandbox may write of the session's repository; makes its layout safe for that.
+    SessionGit {
+        session: GitSession,
+    },
+    /// An agent ended: its repository gets its layout back unless others work in it.
+    ReleaseGit {
+        session: GitSession,
+        in_use: Vec<String>,
+    },
+    /// The same for what a crash or a lost connection left; each with whether an agent may run.
+    ReleaseLeftGit {
+        sessions: Vec<(GitSession, bool)>,
+    },
+    /// Does Codex have this conversation in the session's private `CODEX_HOME`?
+    HasCodexConversation {
+        session_id: String,
+        id: String,
+    },
+    /// Token totals per day of these sessions, from the CLIs' own logs. `days` is the calendar of
+    /// Core's computer, `zone` its name in the marks.
+    Usage {
+        sessions: Vec<UsageAsk>,
+        zone: String,
+        days: DayTable,
+    },
+    /// Removes the private directory of a session that is over.
+    ForgetSession {
+        session_id: String,
     },
     WriteFile {
         path: String,
@@ -161,11 +167,6 @@ pub enum Op {
     },
     /// Hooks, MCP servers and LFS use of a repository.
     ProjectScan {
-        path: String,
-    },
-    /// `remote.origin.url` of a checkout, read without running git (the config is parsed from a
-    /// private copy); `null` when there is none.
-    OriginUrl {
         path: String,
     },
     /// Does Claude have a transcript for this conversation under `~/.claude/projects`?
@@ -186,54 +187,37 @@ pub enum Op {
         repo: String,
         cwd: String,
     },
-    TmuxNew(TmuxNew),
-    TmuxKill {
-        name: String,
+    /// The files of an agent's sandbox, made from the facts of this computer.
+    SandboxFiles {
+        request: Box<SandboxRequest>,
     },
-    TmuxExists {
-        name: String,
+    /// What a tool call would touch, as this computer's disk shows it.
+    ClassifyCall {
+        call: Box<CallToClassify>,
     },
-    TmuxList,
-    TmuxCapture {
-        name: String,
-        history: u32,
+    /// Opened folders, looked at again.
+    UsableFolders {
+        folders: Vec<StoredFolder>,
     },
-    /// Is the agent idle at an empty input box, and what is typed there unsent?
-    TmuxBox {
-        name: String,
+    /// A folder the owner named, resolved.
+    CheckFolder {
+        folder: String,
     },
+    /// The folder an approval for writing `path` could open.
+    FolderToOffer {
+        path: String,
+    },
+    /// Which of these agents work in one of `folders`.
+    AgentsIn {
+        folders: Vec<String>,
+        agents: Vec<AgentFolders>,
+    },
+    /// Claude Code and Codex on this host: found, version, logged in (`hosts.check`).
+    CheckClis,
     /// The owner's Claude settings (`~/.claude/settings.json`, `settings.local.json`) and, when
     /// given, the project's own, to find the folders they open for writing.
     ClaudeSettings {
         project: Option<String>,
-    },
-    TmuxStatus {
-        name: String,
-    },
-    TmuxSendText {
-        name: String,
-        text: String,
-    },
-    TmuxSendKey {
-        name: String,
-        key: String,
-    },
-    TmuxAnswer {
-        name: String,
-        decision: ApprovalDecision,
-        detail: Option<String>,
-    },
-    /// Answers Claude's trust dialog with "Yes", but only when the screen shows exactly that
-    /// dialog naming exactly `path`. Returns whether a key was sent.
-    TmuxTrustFolder {
-        name: String,
-        path: String,
-    },
-    /// Like `TmuxAnswer` but sends nothing: `Sent` means the answer would be sent.
-    TmuxCheckPrompt {
-        name: String,
-        decision: ApprovalDecision,
-        detail: Option<String>,
     },
 }
 
@@ -273,13 +257,25 @@ pub trait OpCaller: Send + Sync + 'static {
     async fn exec(&self, op: &str, args: Value) -> Result<Value, RpcError>;
 }
 
+/// A Runner that does not know an operation. Core never makes up for it with what its own
+/// computer says.
+pub const NEEDS_UPDATE: &str = "the Switchyard Runner on this host is older than this version of \
+                                Switchyard and needs an update";
+
 pub struct RemoteBackend(pub Arc<dyn OpCaller>);
 
 #[async_trait]
 impl Backend for RemoteBackend {
     async fn run(&self, op: Op) -> OpResult<Value> {
         let (name, args) = op.to_exec();
-        Ok(self.0.exec(&name, args).await?)
+        self.0.exec(&name, args).await.map_err(|e| {
+            if e.message
+                .starts_with(&format!("bad op {name}: unknown variant"))
+            {
+                return OpError(NEEDS_UPDATE.into());
+            }
+            e.into()
+        })
     }
 }
 
@@ -305,74 +301,25 @@ fn checked_state_path(raw: &str) -> OpResult<PathBuf> {
 
 #[derive(Clone)]
 pub struct LocalBackend {
-    tmux: Tmux,
     home: PathBuf,
     agent_socket: PathBuf,
     sockets: Option<Arc<crate::agents::AgentSockets>>,
     yard: PathBuf,
     programs: Option<Arc<crate::programs::ProgramFinder>>,
+    facts: SandboxPaths,
 }
 
 impl LocalBackend {
-    /// Selects "Yes" in the trust dialog. "No, exit" is preselected, so Enter is sent only once
-    /// the screen shows the cursor on "Yes" for the same folder.
-    fn choose_trust(&self, name: &str, prompt: &TrustPrompt) -> OpResult<bool> {
-        let arrow = match &prompt.yes {
-            TrustYes::Key(digit) => {
-                self.tmux.send_text(name, digit)?;
-                return Ok(true);
-            }
-            TrustYes::Selected => {
-                self.tmux.send_key(name, Key::Enter)?;
-                return Ok(true);
-            }
-            TrustYes::Above => Key::Up,
-            TrustYes::Below => Key::Down,
-        };
-        self.tmux.send_key(name, arrow)?;
-        for _ in 0..20 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            let now = detect_trust_prompt(&self.tmux.capture_pane(name, 0)?);
-            if now.is_some_and(|p| p.path == prompt.path && p.yes == TrustYes::Selected) {
-                self.tmux.send_key(name, Key::Enter)?;
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     /// Agents get the owner's own `PATH`, and a program given by name is looked up there.
     pub fn with_programs(mut self, programs: Arc<crate::programs::ProgramFinder>) -> Self {
         self.programs = Some(programs);
         self
     }
 
-    /// The tmux server may have been started by an older Core with another `PATH`, so every agent
-    /// is given its own.
-    fn resolve_program(&self, new: &mut NewSession) -> OpResult<()> {
-        let (Some(programs), Some(name)) = (&self.programs, new.argv.first().cloned()) else {
-            return Ok(());
-        };
-        let program = if name.contains('/') {
-            PathBuf::from(&name)
-        } else {
-            programs.find(&name).ok_or_else(|| {
-                OpError(format!(
-                    "{name} was not found. Install it, then retry. For this computer you can also set its path in Settings."
-                ))
-            })?
-        };
-        new.env
-            .entry("PATH".into())
-            .or_insert_with(|| programs.path_for(&program));
-        new.argv[0] = program.to_string_lossy().into_owned();
-        Ok(())
-    }
-
-    pub fn new(tmux: Tmux, home: PathBuf) -> Self {
+    pub fn new(home: PathBuf) -> Self {
         Self {
             programs: None,
-            tmux,
+            facts: host::runner_facts(&home, &home.join(".local/state/switchyard-runner")),
             home,
             agent_socket: PathBuf::new(),
             sockets: None,
@@ -387,6 +334,13 @@ impl LocalBackend {
 
     pub fn with_agent_sockets(mut self, sockets: Arc<crate::agents::AgentSockets>) -> Self {
         self.sockets = Some(sockets);
+        self
+    }
+
+    /// What the sandboxes of this computer's agents are made from: its system, sockets and
+    /// Switchyard's own places.
+    pub fn with_facts(mut self, facts: SandboxPaths) -> Self {
+        self.facts = facts;
         self
     }
 
@@ -462,8 +416,15 @@ impl LocalBackend {
                 git::graduate(&p(&scratch_root), &p(&path), &p(&graduate_root), &name)?
                     .to_string_lossy()
             ),
-            Op::Diff { path, base } => {
-                let d = git::diff_vs_base(&p(&path), &base)?;
+            Op::Diff {
+                session_id,
+                path,
+                base,
+            } => {
+                let d = match GitRecord::load(&self.facts.data_dir, &session_id) {
+                    Some(record) => git::diff_checkout_vs_base(&record.checkout, &base)?,
+                    None => git::diff_vs_base(&p(&path), &base)?,
+                };
                 json!(DiffResult {
                     base: d.base,
                     patch: d.patch
@@ -509,15 +470,43 @@ impl LocalBackend {
                 json!(linked)
             }
             Op::ProjectScan { path } => json!(switchyard_workspace::project::scan(&p(&path))),
-            Op::OriginUrl { path } => {
-                use switchyard_workspace::safegit::Checkout;
-                let path = p(&path);
-                let checkout = Checkout::open_main(&path)
-                    .or_else(|_| Checkout::open_standalone(&path))
-                    .ok();
-                json!(checkout
-                    .and_then(|c| c.read_remote_url("origin").ok())
-                    .map(|u| u.as_str().to_string()))
+            Op::RecordGit { session } => {
+                let record = GitRecord::capture(&self.facts.data_dir, &session);
+                json!(record.and_then(|r| r.push_url))
+            }
+            Op::SessionGit { session } => json!(gitrec::session_git(
+                &self.facts.data_dir,
+                &session,
+                self.facts.platform
+            )),
+            Op::ReleaseGit { session, in_use } => {
+                gitrec::release_git(&session, &in_use);
+                json!({})
+            }
+            Op::ReleaseLeftGit { sessions } => {
+                let (git, runs): (Vec<GitSession>, Vec<bool>) = sessions.into_iter().unzip();
+                gitrec::release_left_git(&self.facts.data_dir, &git, |at| runs[at]);
+                json!({})
+            }
+            Op::HasCodexConversation { session_id, id } => {
+                let dir = gitrec::session_dir(&self.facts.data_dir, &session_id);
+                json!(dir.is_some_and(|dir| crate::usage::has_conversation(&dir, &id)))
+            }
+            Op::Usage {
+                sessions,
+                zone,
+                days,
+            } => {
+                let read = |ask| usage::read(&self.home, &self.facts.data_dir, ask, &zone, &days);
+                json!(sessions.iter().filter_map(read).collect::<Vec<_>>())
+            }
+            Op::ForgetSession { session_id } => {
+                let dir = gitrec::session_dir(&self.facts.data_dir, &session_id)
+                    .ok_or_else(|| OpError("that is not the id of a session".into()))?;
+                match std::fs::remove_dir_all(dir) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => json!({}),
+                }
             }
             Op::HasTranscript { id } => {
                 let projects = self.home.join(".claude/projects");
@@ -539,20 +528,40 @@ impl LocalBackend {
             Op::Rules { agent, repo, cwd } => {
                 json!(rules::discover(agent, &self.home, &p(&repo), &p(&cwd)))
             }
-            Op::TmuxNew(spec) => {
-                let mut new = NewSession::new(spec.name, spec.cwd, spec.argv);
-                new.env = spec.env;
-                self.resolve_program(&mut new)?;
-                self.tmux.new_session(&new)?;
-                json!({})
+            Op::CheckClis => {
+                let programs = self.programs.clone().unwrap_or_else(|| {
+                    Arc::new(crate::programs::ProgramFinder::from_env(&self.home))
+                });
+                json!(crate::check::check_clis(
+                    &programs,
+                    std::time::Duration::from_secs(8)
+                ))
             }
-            Op::TmuxKill { name } => {
-                self.tmux.kill(&name)?;
-                json!({})
+            Op::SandboxFiles { request } => {
+                json!(host::sandbox_files(*request, &self.facts, &self.home))
             }
-            Op::TmuxExists { name } => json!(self.tmux.exists(&name)?),
-            Op::TmuxList => json!(self.tmux.list_sessions()?),
-            Op::TmuxCapture { name, history } => json!(self.tmux.capture_pane(&name, history)?),
+            Op::ClassifyCall { call } => {
+                json!(host::classify_call(*call, &self.facts, &self.home))
+            }
+            Op::UsableFolders { folders } => {
+                json!(host::usable_folders(&folders, &self.facts.own_places))
+            }
+            Op::CheckFolder { folder } => {
+                json!(host::check_folder(
+                    &folder,
+                    &self.facts.own_places,
+                    &self.home
+                ))
+            }
+            Op::FolderToOffer { path } => json!(host::folder_to_offer(
+                &p(&path),
+                &self.facts.own_places,
+                &self.home,
+                self.programs.clone()
+            )),
+            Op::AgentsIn { folders, agents } => {
+                json!(host::agents_in(&folders, agents, &self.home))
+            }
             Op::ClaudeSettings { project } => {
                 let mut files = vec![
                     self.home.join(".claude/settings.json"),
@@ -566,87 +575,6 @@ impl LocalBackend {
                     .into_iter()
                     .map(|path| read_settings_file(&path))
                     .collect::<Vec<_>>())
-            }
-            Op::TmuxBox { name } => {
-                let styled = self.tmux.capture_pane_styled(&name)?;
-                json!(BoxState {
-                    idle: switchyard_workspace::state::agent_idle_at_empty_box(&styled),
-                    busy: switchyard_workspace::state::agent_busy(&styled),
-                    typed: switchyard_workspace::state::input_box_text(&styled),
-                })
-            }
-            Op::TmuxStatus { name } => {
-                if !self.tmux.exists(&name)? {
-                    Value::Null
-                } else {
-                    let s = self.tmux.pane_status(&name)?;
-                    json!(PaneInfo {
-                        dead: s.dead,
-                        exit_code: s.exit_code
-                    })
-                }
-            }
-            Op::TmuxSendText { name, text } => {
-                self.tmux.send_text(&name, &text)?;
-                json!({})
-            }
-            Op::TmuxSendKey { name, key } => {
-                let key = match key.as_str() {
-                    "enter" => Key::Enter,
-                    "escape" => Key::Escape,
-                    "ctrl_c" => Key::CtrlC,
-                    "tab" => Key::Tab,
-                    "up" => Key::Up,
-                    "down" => Key::Down,
-                    other => return Err(OpError(format!("unknown key {other}"))),
-                };
-                self.tmux.send_key(&name, key)?;
-                json!({})
-            }
-            Op::TmuxCheckPrompt {
-                name,
-                decision,
-                detail,
-            } => {
-                let screen = self.tmux.capture_pane(&name, 0)?;
-                json!(match plan_answer(&screen, decision, detail.as_deref()) {
-                    AnswerPlan::Send { label, .. } => Answered::Sent { label },
-                    AnswerPlan::NoPrompt => Answered::NoPrompt,
-                    AnswerPlan::DetailMismatch => Answered::DetailMismatch,
-                })
-            }
-            Op::TmuxTrustFolder { name, path } => {
-                let screen = self.tmux.capture_pane(&name, 0)?;
-                let sent = match detect_trust_prompt(&screen) {
-                    Some(prompt) => {
-                        let wanted = std::path::Path::new(&path);
-                        let shown = std::path::Path::new(&prompt.path);
-                        let same = shown == wanted
-                            || match (std::fs::canonicalize(shown), std::fs::canonicalize(wanted)) {
-                                (Ok(a), Ok(b)) => a == b,
-                                _ => false,
-                            };
-                        same && self.choose_trust(&name, &prompt)?
-                    }
-                    None => false,
-                };
-                json!(sent)
-            }
-            Op::TmuxAnswer {
-                name,
-                decision,
-                detail,
-            } => {
-                let screen = self.tmux.capture_pane(&name, 0)?;
-                let out = match plan_answer(&screen, decision, detail.as_deref()) {
-                    AnswerPlan::Send { key, label } => {
-                        self.tmux.send_text(&name, &key)?;
-                        Answered::Sent { label }
-                    }
-                    AnswerPlan::NoPrompt => Answered::NoPrompt,
-                    AnswerPlan::DetailMismatch => Answered::DetailMismatch,
-                };
-                json!(out)
             }
         })
     }
@@ -796,8 +724,49 @@ impl Workspace {
         })
         .await
     }
-    pub async fn diff(&self, path: &str, base: &str) -> OpResult<DiffResult> {
+    pub async fn record_git(&self, session: GitSession) -> OpResult<Option<String>> {
+        self.typed(Op::RecordGit { session }).await
+    }
+    pub async fn session_git(&self, session: GitSession) -> OpResult<SessionGit> {
+        self.typed(Op::SessionGit { session }).await
+    }
+    pub async fn release_git(&self, session: GitSession, in_use: Vec<String>) -> OpResult<()> {
+        let done = self.typed::<Value>(Op::ReleaseGit { session, in_use });
+        done.await.map(|_| ())
+    }
+    pub async fn release_left_git(&self, sessions: Vec<(GitSession, bool)>) -> OpResult<()> {
+        let done = self.typed::<Value>(Op::ReleaseLeftGit { sessions });
+        done.await.map(|_| ())
+    }
+    pub async fn has_codex_conversation(&self, session_id: &str, id: &str) -> OpResult<bool> {
+        self.typed(Op::HasCodexConversation {
+            session_id: session_id.into(),
+            id: id.into(),
+        })
+        .await
+    }
+    pub async fn usage(
+        &self,
+        sessions: Vec<UsageAsk>,
+        zone: String,
+        days: DayTable,
+    ) -> OpResult<Vec<UsageRead>> {
+        self.typed(Op::Usage {
+            sessions,
+            zone,
+            days,
+        })
+        .await
+    }
+    pub async fn forget_session(&self, session_id: &str) -> OpResult<()> {
+        let done = self.typed::<Value>(Op::ForgetSession {
+            session_id: session_id.into(),
+        });
+        done.await.map(|_| ())
+    }
+    pub async fn diff(&self, session_id: &str, path: &str, base: &str) -> OpResult<DiffResult> {
         self.typed(Op::Diff {
+            session_id: session_id.into(),
             path: path.into(),
             base: base.into(),
         })
@@ -828,9 +797,6 @@ impl Workspace {
     ) -> OpResult<switchyard_workspace::project::ProjectScan> {
         self.typed(Op::ProjectScan { path: path.into() }).await
     }
-    pub async fn origin_url(&self, path: &str) -> OpResult<Option<String>> {
-        self.typed(Op::OriginUrl { path: path.into() }).await
-    }
     pub async fn has_transcript(&self, id: &str) -> OpResult<bool> {
         self.typed(Op::HasTranscript { id: id.into() }).await
     }
@@ -842,6 +808,9 @@ impl Workspace {
     pub async fn is_dir(&self, path: &str) -> OpResult<bool> {
         self.typed(Op::IsDir { path: path.into() }).await
     }
+    pub async fn check_clis(&self) -> OpResult<Vec<switchyard_proto::CliCheck>> {
+        self.typed(Op::CheckClis).await
+    }
     pub async fn rules(&self, agent: AgentKind, repo: &str, cwd: &str) -> OpResult<Vec<RuleFile>> {
         self.typed(Op::Rules {
             agent,
@@ -850,85 +819,44 @@ impl Workspace {
         })
         .await
     }
-    pub async fn tmux_new(&self, spec: TmuxNew) -> OpResult<()> {
-        self.typed::<Value>(Op::TmuxNew(spec)).await.map(|_| ())
-    }
-    pub async fn tmux_kill(&self, name: &str) -> OpResult<()> {
-        self.typed::<Value>(Op::TmuxKill { name: name.into() })
-            .await
-            .map(|_| ())
-    }
-    pub async fn tmux_exists(&self, name: &str) -> OpResult<bool> {
-        self.typed(Op::TmuxExists { name: name.into() }).await
-    }
-    pub async fn tmux_list(&self) -> OpResult<Vec<String>> {
-        self.typed(Op::TmuxList).await
-    }
-    pub async fn tmux_capture(&self, name: &str, history: u32) -> OpResult<String> {
-        self.typed(Op::TmuxCapture {
-            name: name.into(),
-            history,
+    pub async fn sandbox_files(&self, request: SandboxRequest) -> OpResult<SandboxFiles> {
+        self.typed(Op::SandboxFiles {
+            request: Box::new(request),
         })
         .await
+    }
+    pub async fn classify_call(&self, call: CallToClassify) -> OpResult<ClassifiedCall> {
+        self.typed(Op::ClassifyCall {
+            call: Box::new(call.without_contents()),
+        })
+        .await
+    }
+    pub async fn usable_folders(&self, folders: Vec<StoredFolder>) -> OpResult<UsableFolders> {
+        self.typed(Op::UsableFolders { folders }).await
+    }
+    /// The inner error is a refusal, in words for the owner.
+    pub async fn check_folder(&self, folder: &str) -> OpResult<Result<CheckedFolder, String>> {
+        self.typed(Op::CheckFolder {
+            folder: folder.into(),
+        })
+        .await
+    }
+    pub async fn folder_to_offer(&self, path: &Path) -> OpResult<Option<FolderToOffer>> {
+        self.typed(Op::FolderToOffer {
+            path: path.to_string_lossy().into_owned(),
+        })
+        .await
+    }
+    pub async fn agents_in(
+        &self,
+        folders: Vec<String>,
+        agents: Vec<AgentFolders>,
+    ) -> OpResult<Vec<String>> {
+        self.typed(Op::AgentsIn { folders, agents }).await
     }
     pub async fn claude_settings(&self, project: Option<&str>) -> OpResult<Vec<SettingsFile>> {
         self.typed(Op::ClaudeSettings {
             project: project.map(String::from),
-        })
-        .await
-    }
-    pub async fn tmux_box(&self, name: &str) -> OpResult<BoxState> {
-        self.typed(Op::TmuxBox { name: name.into() }).await
-    }
-    pub async fn tmux_status(&self, name: &str) -> OpResult<Option<PaneInfo>> {
-        self.typed(Op::TmuxStatus { name: name.into() }).await
-    }
-    pub async fn tmux_send_text(&self, name: &str, text: &str) -> OpResult<()> {
-        self.typed::<Value>(Op::TmuxSendText {
-            name: name.into(),
-            text: text.into(),
-        })
-        .await
-        .map(|_| ())
-    }
-    pub async fn tmux_send_key(&self, name: &str, key: &str) -> OpResult<()> {
-        self.typed::<Value>(Op::TmuxSendKey {
-            name: name.into(),
-            key: key.into(),
-        })
-        .await
-        .map(|_| ())
-    }
-    pub async fn tmux_trust_folder(&self, name: &str, path: &str) -> OpResult<bool> {
-        self.typed(Op::TmuxTrustFolder {
-            name: name.into(),
-            path: path.into(),
-        })
-        .await
-    }
-    pub async fn tmux_check_prompt(
-        &self,
-        name: &str,
-        decision: ApprovalDecision,
-        detail: Option<&str>,
-    ) -> OpResult<Answered> {
-        self.typed(Op::TmuxCheckPrompt {
-            name: name.into(),
-            decision,
-            detail: detail.map(str::to_string),
-        })
-        .await
-    }
-    pub async fn tmux_answer(
-        &self,
-        name: &str,
-        decision: ApprovalDecision,
-        detail: Option<&str>,
-    ) -> OpResult<Answered> {
-        self.typed(Op::TmuxAnswer {
-            name: name.into(),
-            decision,
-            detail: detail.map(str::to_string),
         })
         .await
     }

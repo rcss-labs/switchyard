@@ -5,8 +5,7 @@ Covers M1 to M7 of [design.md](design.md). [api.md](api.md) and `crates/proto` a
 ## Rules for every task
 
 - Edit only the directories you own. If the contract is wrong, report it instead of changing it.
-- Tests first for behaviour. Use fakes for networks and secret stores; use real git and tmux in temp dirs.
-- tmux tests use a unique `-L` server name and kill only that server.
+- Tests first for behaviour. Use fakes for networks and secret stores; use real git in temp dirs.
 - No secret values in logs, errors, test output or command-line arguments.
 - Pass subprocess arguments as argv. Never build a shell string from ticket, branch or path text.
 - Rust gate: `cargo fmt --check`, `cargo clippy -p <crate> --all-targets -- -D warnings`, `cargo test -p <crate>`.
@@ -30,9 +29,7 @@ Covers M1 to M7 of [design.md](design.md). [api.md](api.md) and `crates/proto` a
 
 ### T3 `crates/workspace`
 - `git`: create/remove worktree, branch naming (`DO-4631-dev-mongo-to-docdb`, `scratch/<date>-<n>`), diff vs base including untracked files, scratch `git init`, graduate (move, keep history, import commit), discard. Removal refuses paths outside the configured root, and dirty worktrees unless forced. `.switchyard/` is ignored via `git rev-parse --git-path info/exclude` resolution.
-- `tmux`: `Tmux::new(server_name)`: new session with cwd/env/argv, attach argv, exists, kill, capture pane, send keys, pane-dead status.
 - `launch`: argv and env for `claude` and `codex` from a `LaunchSpec`.
-- `state`: `infer_state(pane_text, last_event, pane_dead) -> Option<(SessionState, Option<WaitingReason>)>`, pure.
 - `rules`: `discover(agent, home, repo, cwd) -> Vec<RuleFile>`.
 
 ### T4 `crates/secrets`
@@ -81,7 +78,7 @@ Covers M1 to M7 of [design.md](design.md). [api.md](api.md) and `crates/proto` a
 ## Acceptance
 
 1. `cargo test --workspace` and clippy pass on macOS and Linux.
-2. End to end with a fake agent binary, real tmux and real git: create scratch, gated call, approve, finish, discard; create worktree, diff, finish; restart Core and recover.
+2. End to end with a fake agent binary in real terminals and real git: create scratch, gated call, approve, finish, discard; create worktree, diff, finish; restart Core and recover.
 3. The macOS app builds, launches and shows live sessions from a running Core.
 4. The KDE app builds and its tests pass in the container.
 5. The GNOME app builds and its tests pass in the container; the package installs on Ubuntu 24.04, Ubuntu 26.04 and Debian 13.

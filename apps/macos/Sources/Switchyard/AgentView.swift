@@ -5,20 +5,26 @@ import SwitchyardKit
 /// context), then the terminal or the selected tab fills everything else.
 struct AgentView: View {
     @Environment(AppStore.self) private var store
-    @Environment(AppModel.self) private var model
     let session: Session
     private var showsConsent: Bool { session.needsProjectConsent && session.state == .failed && store.tab != .info }
 
     var body: some View {
         VStack(spacing: 0) {
             HeaderRow(session: session)
-            if !showsConsent { BannerRow(session: session) }
+            if let line = OtherAgentsNote.sessionLine(session.otherAgents) {
+                // Nothing is blocked: a quiet line, for as long as the agent is here.
+                Text(verbatim: line).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
+                    .accessibilityLabel(line)
+            }
+            // Its text is read in full before the page below gets its share of a small window.
+            if !showsConsent { BannerRow(session: session).layoutPriority(1) }
             TabRow(session: session)
             Divider()
             Group {
                 if showsConsent { ProjectConsentPane(session: session) } else {
                 switch store.tab {
-                case .terminal: TerminalPane(terminal: model.terminals.terminal(for: session.id), session: session)
+                case .terminal: DirectTerminalPane(session: session)
                 case .brief: BriefTab(session: session)
                 case .plan: PlanTab(session: session)
                 case .diff: DiffTab(session: session)
@@ -31,11 +37,6 @@ struct AgentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle(session.name)
-        .task(id: session.id) { _ = model.terminals.terminal(for: session.id) }
-        // Preparing agents have no tmux session yet, and a failed one may have been resumed: attach again.
-        .onChange(of: session.state) { _, new in
-            if new == .running || new == .planning || new == .waitingOnMe { model.terminals.terminal(for: session.id).relaunchIfDetached() }
-        }
     }
 }
 
@@ -68,6 +69,8 @@ private struct HeaderRow: View {
             .disabled(!folder.isEnabled).help(folder.disabledReason ?? "Open this agent's folder")
             if session.workspaceKind == .scratch {
                 Button("Graduate to repo…") { showGraduate = true }
+                    .disabled(OtherComputers.notYet(session.host) != nil)
+                    .help(OtherComputers.notYet(session.host) ?? "Moves the scratch folder to a new repository")
                 Button("Finish & discard", role: .destructive) { confirmDiscard = true }
             } else if session.state != .done {
                 Button("Finish…") { showFinish = true }
@@ -94,11 +97,14 @@ private struct HeaderRow: View {
 private struct BannerRow: View {
     @Environment(AppStore.self) private var store
     @AppStorage("settings.pane") private var settingsPane = "General"
+    @Environment(AppModel.self) private var model
     let session: Session
+    private var pane: DirectPaneState? { store.tab == .terminal ? .of(session, in: store, model: model) : nil }
 
     var body: some View {
         if let approval = store.pendingApprovals(for: session.id).first {
             let more = store.pendingApprovals(for: session.id).count - 1
+            let choices = ApprovalChoices(approval)
             VStack(spacing: 0) {
             row(tint: Brand.signalOrange, icon: "hand.raised.fill") {
                 Text("Approval needed").fontWeight(.semibold)
@@ -106,13 +112,31 @@ private struct BannerRow: View {
                 if !approval.also.isEmpty { Text("+ \(approval.also.count) more gated \(approval.also.count == 1 ? "part" : "parts")").foregroundStyle(Brand.orangeText) }
                 if more > 0 { Text("+\(more) more").foregroundStyle(.secondary) }
             } actions: {
-                Button("Allow once") { Task { await store.decide(approvalId: approval.id, decision: .once) } }.buttonStyle(SignalButtonStyle(compact: true))
-                Button("Allow for this agent") { Task { await store.decide(approvalId: approval.id, decision: .session) } }
-                Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }
+                if choices.folder == nil {
+                    Button(choices.onceTitle) { Task { await store.decide(approvalId: approval.id, choice: choices.onceChoice) } }.buttonStyle(SignalButtonStyle(compact: true))
+                    if let title = choices.sessionTitle { Button(title) { Task { await store.decide(approvalId: approval.id, choice: choices.sessionChoice) } } }
+                    Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }
+                }
                 Button("Details") { store.tab = .approvals }
             }
             if let warning = approval.warning {
                 ApprovalWarning(text: warning).padding(.horizontal, 12).padding(.vertical, 4)
+            }
+            if let title = choices.folderTitle, let choice = choices.folderChoice {
+                // The folder's name can be long, so its buttons get a row of their own under what they open.
+                VStack(alignment: .leading, spacing: 6) {
+                    ApprovalFolderNote(choices: choices, compact: true)
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        Button(title) { Task { await store.decide(approvalId: approval.id, choice: choice) } }.buttonStyle(SignalButtonStyle(compact: true)).lineLimit(1)
+                            .accessibilityLabel(choices.folderAccessibilityLabel ?? title)
+                        if choices.allowsOnce { Button(choices.onceTitle) { Task { await store.decide(approvalId: approval.id, choice: choices.onceChoice) } } }
+                        Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }
+                    }.controlSize(.small)
+                }
+                .font(.callout)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(Rectangle().fill(Brand.signalOrange.opacity(0.08)))
             }
             }
         } else if session.state == .waitingOnMe, session.waitingReason == .planReady {
@@ -131,12 +155,20 @@ private struct BannerRow: View {
                 Button("Approve plan") { Task { await store.approvePlan(session.id) } }.buttonStyle(SignalButtonStyle(compact: true))
                 Button("View plan") { store.tab = .plan }
             }
+        } else if session.waitingReason == .interrupted, !DirectPaneState.bannerOffersContinue(session, pane: pane) {
+            // The terminal tab says it itself, with the same button.
+            EmptyView()
         } else if session.state == .waitingOnMe {
             row(tint: Brand.signalOrange, icon: "questionmark.bubble.fill") {
                 Text(session.waitingReason?.label ?? "Waiting on me").fontWeight(.semibold)
-                Text(session.waitingReason == .credentialsUnavailable ? "Sign in again (for example aws sso login), then continue in the terminal." : "Answer in the terminal.")
-                    .foregroundStyle(.secondary)
+                Text(session.waitingReason == .credentialsUnavailable ? "Sign in again (for example aws sso login), then continue in the terminal."
+                     : session.waitingReason == .terminal ? DirectWording.answerInTerminal(session.agent.label)
+                     : session.waitingReason == .interrupted ? DirectWording.interrupted : "Answer in the terminal.")
+                    .foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             } actions: {
+                if DirectPaneState.bannerOffersContinue(session, pane: pane) {
+                    Button(DirectWording.continueLabel) { Task { await store.continueSession(session.id) } }.buttonStyle(SignalButtonStyle(compact: true))
+                }
                 if store.tab != .terminal { Button("Open terminal") { store.tab = .terminal } }
             }
         } else if session.state == .failed {
@@ -145,8 +177,9 @@ private struct BannerRow: View {
                 Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Agent failed").fontWeight(.semibold)
-                    Text(session.failureReason ?? "Look at the terminal for the cause, then retry.").foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    let reason = Text(session.failureReason ?? "Look at the terminal for the cause, then retry.").foregroundStyle(.secondary)
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    ViewThatFits(in: .vertical) { reason; ScrollView { reason } }.frame(maxHeight: 160)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)
@@ -284,7 +317,10 @@ struct FinishSheet: View {
                 ForEach(warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").font(.callout) }
                 HStack { Spacer(); Button("Close") { dismiss() }.buttonStyle(SignalButtonStyle()).keyboardShortcut(.defaultAction) }
             } else {
-                Toggle("Open a draft pull request", isOn: $steps.openDraftPr)
+                let notYet = OtherComputers.notYet(session.host)
+                Toggle("Open a draft pull request", isOn: Binding(get: { steps.possible(on: session.host).openDraftPr }, set: { steps.openDraftPr = $0 }))
+                    .disabled(notYet != nil)
+                if let notYet { Text(verbatim: notYet).font(.caption).foregroundStyle(.secondary) }
                 Toggle("Comment on the source ticket with a summary", isOn: $steps.commentBack)
                     .disabled(session.sourceItemId == nil)
                 if session.sourceItemId == nil { Text("Link a ticket first to enable comment-back.").font(.caption).foregroundStyle(.secondary) }
@@ -296,7 +332,7 @@ struct FinishSheet: View {
                     Button {
                         Task {
                             working = true
-                            if let result = await store.finish(session.id, steps: steps) {
+                            if let result = await store.finish(session.id, steps: steps.possible(on: session.host)) {
                                 warnings = result.warnings
                                 if warnings.isEmpty { dismiss() } else { finished = true }
                             }

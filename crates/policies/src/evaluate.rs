@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use switchyard_proto::model::{Capability, GatedPart, RuleMode};
+use switchyard_proto::model::{Capability, GatedPart, PolicyProfile, RuleMode};
 use switchyard_proto::rpc::{HookCheck, HookVerdict};
 
 use crate::classify::{classify, Classified, Context, Floor};
@@ -17,14 +17,14 @@ pub struct Grant {
 
 fn item_mode(
     item: &Classified,
-    ctx: &Context,
+    profile: &PolicyProfile,
     overrides: &BTreeMap<Capability, RuleMode>,
     grants: &[Grant],
 ) -> RuleMode {
     if item.floor == Floor::Block {
         return RuleMode::Block;
     }
-    let (mut mode, approvable) = effective_rule_mode(&ctx.profile, item.capability, overrides);
+    let (mut mode, approvable) = effective_rule_mode(profile, item.capability, overrides);
     let covers = |g: &&Grant| {
         g.capability == item.capability && g.detail.as_deref().is_none_or(|d| d == item.detail)
     };
@@ -49,7 +49,21 @@ pub fn evaluate(
     overrides: &BTreeMap<Capability, RuleMode>,
     session_grants: &[Grant],
 ) -> HookVerdict {
-    let items = classify(check, ctx);
+    decide(
+        &classify(check, ctx),
+        &ctx.profile,
+        overrides,
+        session_grants,
+    )
+}
+
+/// The verdict on a call that was classified, here or on the computer its agent runs on.
+pub fn decide(
+    items: &[Classified],
+    profile: &PolicyProfile,
+    overrides: &BTreeMap<Capability, RuleMode>,
+    session_grants: &[Grant],
+) -> HookVerdict {
     if items.is_empty() {
         return HookVerdict {
             mode: RuleMode::Allow,
@@ -57,11 +71,12 @@ pub fn evaluate(
             reason: "nothing to check".into(),
             approval_id: None,
             also: Vec::new(),
+            no_dialog: false,
         };
     }
     let modes: Vec<RuleMode> = items
         .iter()
-        .map(|item| item_mode(item, ctx, overrides, session_grants))
+        .map(|item| item_mode(item, profile, overrides, session_grants))
         .collect();
     let mut best = 0;
     for (i, mode) in modes.iter().enumerate() {
@@ -118,5 +133,6 @@ pub fn evaluate(
         reason: format!("{}: {}", item.capability.label(), item.detail),
         approval_id: None,
         also,
+        no_dialog: false,
     }
 }

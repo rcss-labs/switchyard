@@ -12,6 +12,11 @@ public struct AdminGrant: Codable, Sendable, Equatable {
     public var expiresAt: Date
     enum CodingKeys: String, CodingKey { case adminToken = "admin_token", expiresAt = "expires_at" }
 }
+public enum StopReason: String, Codable, Sendable { case appQuit = "app_quit", update }
+public struct StopAllResult: Codable, Sendable, Equatable {
+    public var stopped: Int
+    public var remaining: Int
+}
 public struct InboxRefreshResult: Codable, Sendable, Equatable { public var errors: [String] }
 public struct UsageSummary: Codable, Sendable, Equatable {
     public var total: TokenUsage
@@ -108,16 +113,28 @@ extension CoreClient {
     }
 
     public func ping() async throws -> String { (try await call("system.ping") as VersionResult).version }
+    /// What this Core offers beyond the basics (`system.ping`); empty for an older Core.
+    public func capabilities() async throws -> [String] {
+        struct R: Codable { var capabilities: [String]? }
+        return (try await call("system.ping") as R).capabilities ?? []
+    }
+    /// This connection can host agent terminals; Core then sends `terminal_wanted` to it.
+    public func registerTerminal(clientId: String, onScreen: String?) async throws {
+        var p: [String: JSONValue] = ["client_id": .string(clientId)]
+        if let onScreen { p["on_screen"] = .string(onScreen) }
+        try await call("terminals.register", params: .object(p))
+    }
+    /// Asks Core to stop every run and waits until they ended (Core answers after 10 s at the latest).
+    public func stopAllRuns(reason: StopReason) async throws -> StopAllResult {
+        try await call("runs.stop_all", params: ["reason": .string(reason.rawValue)])
+    }
+    public func continueSession(_ id: String) async throws -> Session { try await call("sessions.continue", params: idParams(id)) }
     public func adminUnlock() async throws -> AdminGrant { try await call("admin.unlock") }
 
     public func listSessions() async throws -> [Session] { try await lossyList("sessions.list") }
     public func getSession(_ id: String) async throws -> Session { try await call("sessions.get", params: idParams(id)) }
     public func createSession(_ request: CreateSession) async throws -> Session {
         try await call("sessions.create", params: try JSONValue(encoding: request))
-    }
-    public func attachCommand(_ id: String) async throws -> [String] {
-        struct R: Codable { var argv: [String] }
-        return (try await call("sessions.attach_command", params: idParams(id)) as R).argv
     }
     public func approvePlan(_ id: String) async throws -> Session { try await call("sessions.approve_plan", params: idParams(id)) }
     public func requestPlanChanges(_ id: String, note: String) async throws -> Session {
@@ -198,8 +215,9 @@ extension CoreClient {
 
     public func updateStatus() async throws -> UpdateStatus { try await call("updates.status") }
     public func checkForUpdates() async throws -> UpdateStatus { try await call("updates.check") }
-    public func installUpdate(version: String) async throws -> UpdateStatus {
-        try await call("updates.install", params: ["version": .string(version)])
+    /// `stopAgents`: the owner agreed that Core stops the agents, which it does after the download.
+    public func installUpdate(version: String, stopAgents: Bool) async throws -> UpdateStatus {
+        try await call("updates.install", params: stopAgents ? ["version": .string(version), "stop_agents": true] : ["version": .string(version)])
     }
 
     public func listCredentials() async throws -> [CredentialBinding] { try await lossyList("credentials.list") }

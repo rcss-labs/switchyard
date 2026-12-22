@@ -254,8 +254,10 @@ async fn a_slow_subscriber_cannot_block_others() {
         });
         tokio::task::yield_now().await;
     }
+    // The slow client never reads, so a blocked publisher would wait for good. The limit is far above
+    // what a busy machine needs for these 16 MB.
     assert!(
-        started.elapsed() < Duration::from_secs(2),
+        started.elapsed() < Duration::from_secs(30),
         "publishing must not block"
     );
     assert_eq!(

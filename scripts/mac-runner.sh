@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Runs Switchyard's Mac CI jobs on a Mac you own, each in its own virtual machine that is deleted
-# after the job. GitHub's Apple silicon Macs are often not available for 15 minutes or more.
+# after the job, so that no job of ours needs one of GitHub's Macs, which are often not available
+# for 15 minutes or more.
 
 set -euo pipefail
 
@@ -12,6 +13,8 @@ readonly BASE=ghcr.io/cirruslabs/macos-tahoe-base@sha256:f747a1980f560701c3f91ea
 readonly IMAGE=switchyard-ci
 readonly RUST=1.94.1
 readonly HOME_DIR="$HOME/.switchyard-ci"
+# The terminal library of the Mac app, one folder for each version of its script and patches.
+readonly LIBRARY_DIR="$HOME_DIR/library"
 readonly SERVICE=com.rcsslabs.switchyard.ci-runner
 readonly PLIST="$HOME/Library/LaunchAgents/$SERVICE.plist"
 readonly JOB_MINUTES=45
@@ -33,6 +36,12 @@ Usage: mac-runner.sh COMMAND
   install    Keep "run" going in the background, also after a restart
   uninstall  Stop it and send the jobs back to GitHub's Macs
   status     Show whether it runs, and what is waiting
+  library [COMMIT]
+             Build the terminal library of the Mac app with this Mac's Xcode, for the jobs
+             (about 16 minutes). Without COMMIT it is the newest commit of main; a COMMIT is
+             the full id of a commit you have looked at. Do this after every change of
+             apps/macos/scripts/build-ghostty.sh or its patches reaches main, before the jobs
+             that need it: they fail at once, naming this command, while it is missing.
 
 Needs tart (brew install openai/tools/tart), jq, and gh signed in as an admin of the repository, and
 softnet, which keeps a job away from this Mac and its network. After every update of softnet:
@@ -42,8 +51,14 @@ softnet, which keeps a job away from this Mac and its network. After every updat
 Only jobs of branches in the repository itself are taken, never those of a fork. The virtual machine
 gets no credentials except a registration that is good for one job.
 
-While it runs, the repository variable MAC_RUNNER tells the workflows to use it. Without the variable
-they use GitHub's Macs. If this Mac is lost or stays off, delete the variable, or jobs wait for it:
+The image has only the command line tools, and the terminal library needs Xcode. So the library is
+built here, by "library", never by a job: from a clean checkout of main, and kept in
+~/.switchyard-ci/library. Every virtual machine gets that folder read-only; the job that has to
+fill GitHub's cache only copies from it, so nothing a job runs can decide what the library is.
+
+While it runs, the repository variable MAC_RUNNER tells the workflows to use it, and then no job of
+ours runs on a Mac of GitHub. Without the variable, and always for pull requests of forks, they use
+GitHub's Macs. If this Mac is lost or stays off, delete the variable, or jobs wait for it:
   gh variable delete MAC_RUNNER
 
 Environment:
@@ -164,6 +179,35 @@ GUEST
     log "image $IMAGE is ready"
 }
 
+# Builds the terminal library from a clean checkout and keeps it under the hash of what it was made
+# from (build-ghostty.sh writes the hash itself). Jobs never write here: they get the folder read-only.
+build_library() {
+    local commit=${1:-} work built
+    command -v git >/dev/null || die 3 "git is not installed"
+    if [[ -z $commit ]]; then
+        commit="$(git ls-remote "https://github.com/$REPO.git" refs/heads/main | cut -f 1)"
+    fi
+    [[ $commit =~ ^[0-9a-f]{40}$ ]] || die 2 "COMMIT must be the full id of a commit (40 characters)"
+    xcodebuild -version >/dev/null 2>&1 || die 3 "Xcode is not ready on this Mac (open it once, or xcode-select -s)"
+    work="$(mktemp -d)"
+    # shellcheck disable=SC2064 # the value of now
+    trap "rm -rf '$work'" EXIT
+    log "building the terminal library of $commit"
+    git init --quiet "$work/source"
+    git -C "$work/source" fetch --quiet --depth 1 "https://github.com/$REPO.git" "$commit"
+    git -C "$work/source" checkout --quiet --detach FETCH_HEAD
+    [[ $(git -C "$work/source" rev-parse HEAD) == "$commit" ]] || die 1 "got another commit than $commit"
+    "$work/source/apps/macos/scripts/build-ghostty.sh" --work "$work/build" "$work/out"
+    built="$(cat "$work/out/built-from")"
+    [[ $built =~ ^[0-9a-f]{64}$ ]] || die 1 "the library has no valid stamp"
+    mkdir -p "$LIBRARY_DIR"
+    rm -rf "${LIBRARY_DIR:?}/$built.new" "${LIBRARY_DIR:?}/$built"
+    ditto "$work/out" "$LIBRARY_DIR/$built.new"
+    # Only a complete library has its final name; a job may be reading the folder at any time.
+    mv "$LIBRARY_DIR/$built.new" "$LIBRARY_DIR/$built"
+    log "kept as $built; jobs for this version of the script and patches can run now"
+}
+
 # Prints how many jobs of our own branches wait for this runner.
 waiting_jobs() {
     local state run
@@ -197,8 +241,10 @@ run_job() (
     tart clone "$IMAGE" "$vm"
     tart set "$vm" --cpu "$cpus" --memory "$memory_mb" --random-mac
     # The Mac must not fall asleep during a job.
+    mkdir -p "$LIBRARY_DIR"
     # shellcheck disable=SC2046 # nothing or one option
-    caffeinate -i tart run --no-graphics --no-audio --no-clipboard $(network_options) "$vm" >"$logfile" 2>&1 &
+    caffeinate -i tart run --no-graphics --no-audio --no-clipboard "--dir=library:$LIBRARY_DIR:ro" \
+        $(network_options) "$vm" >"$logfile" 2>&1 &
     pid=$!
     wait_for_vm "$vm"
     # Without the guard a fork's job that asks for this runner by name would be run.
@@ -264,7 +310,8 @@ run_loop() {
     log "waiting for jobs ($vms at a time, $cpus processors, $memory_mb MB)"
     local waiting running free
     while true; do
-        waiting="$(waiting_jobs 2>/dev/null || echo 0)"
+        # Not "|| echo 0" inside: the count has printed a 0 by then, and two of them end the script.
+        waiting="$(waiting_jobs 2>/dev/null)" || waiting=0
         # A machine that has not taken its job yet is the answer to one of the waiting jobs.
         free="$(ls "$HOME_DIR/free")"
         waiting=$((waiting - $(count "$free")))
@@ -332,6 +379,7 @@ show_status() {
     echo "MAC_RUNNER: $(gh variable get MAC_RUNNER --repo "$REPO" 2>/dev/null || echo 'not set, GitHub runs the jobs')"
     echo "waiting jobs: $(waiting_jobs)"
     tart list --source local | grep -E "^Source|$IMAGE" || true
+    echo "terminal libraries kept: $(find "$LIBRARY_DIR" -mindepth 1 -maxdepth 1 -not -name '*.new' 2>/dev/null | wc -l | tr -d ' ')"
     tail -5 "$HOME_DIR/logs/service.txt" 2>/dev/null || true
 }
 
@@ -342,5 +390,6 @@ case "${1:-}" in
     install) need; install_service ;;
     uninstall) need; uninstall_service ;;
     status) need; show_status ;;
+    library) if (($# > 2)); then usage >&2; exit 2; fi; build_library "${2:-}" ;;
     *) usage >&2; exit 2 ;;
 esac

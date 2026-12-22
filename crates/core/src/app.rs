@@ -56,7 +56,8 @@ pub async fn start(
     engine.set_dispatcher(server.dispatcher());
     engine.set_links(Arc::new(
         HostLinks::new(server.dispatcher(), LinkTimings::default(), ssh)
-            .with_key_dir(config.data_dir.join("hosts")),
+            .with_key_dir(config.data_dir.join("hosts"))
+            .with_core_id(crate::remote::stored_core_id(&config.data_dir)),
     ));
     engine.start().await.map_err(|e| e.message)?;
     let shutdown = server.shutdown_handle();

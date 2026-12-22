@@ -132,6 +132,12 @@ QJsonObject SourceItem::toJson() const
     return o;
 }
 
+bool unusedForDays(const Session &session, const QDateTime &now)
+{
+    const QDateTime used = session.lastEventAt.isValid() ? qMax(session.lastEventAt, session.createdAt) : session.createdAt;
+    return used.isValid() && used.msecsTo(now) > 3 * 24 * 3600 * 1000LL;
+}
+
 std::optional<Session> Session::fromJson(const QJsonObject &o)
 {
     if (str(o, "id").isEmpty()) return std::nullopt;
@@ -147,7 +153,6 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.branch = str(o, "branch");
     s.baseBranch = str(o, "base_branch");
     s.graduatedTo = str(o, "graduated_to");
-    s.tmuxTarget = str(o, "tmux_target");
     s.policy = str(o, "policy");
     s.overrides = overridesFromJson(o.value("overrides").toObject());
     s.state = enumField(o, "state", SessionState::Running);
@@ -164,12 +169,20 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.unreviewableFiles = stringList(o, "unreviewable_files");
     s.planFirst = flag(o, "plan_first", false);
     s.planApproved = flag(o, "plan_approved", false);
+    s.extraFolders = stringList(o, "extra_folders");
+    s.terminal = enumField(o, "terminal", TerminalStatus::None);
+    const auto interruption = o.value("interruption").toObject();
+    if (!str(interruption, "cause").isEmpty())
+        s.interruption = Interruption{str(interruption, "cause"), flag(interruption, "was_working", false), parseTime(interruption.value("at"))};
+    s.lastMessage = str(o, "last_message");
+    s.lastEventAt = parseTime(o.value("last_event_at"));
+    s.otherAgents = stringList(o, "other_agents");
     return s;
 }
 QJsonObject Session::toJson() const
 {
     QJsonObject o{{"id", id}, {"name", name}, {"agent", toWire(agent)}, {"host", host},
-                  {"workspace_kind", toWire(workspaceKind)}, {"path", path}, {"tmux_target", tmuxTarget},
+                  {"workspace_kind", toWire(workspaceKind)}, {"path", path},
                   {"policy", policy}, {"overrides", overridesToJson(overrides)}, {"state", toWire(state)},
                   {"usage", usage.toJson()}};
     putIf(o, "source_item_id", sourceItemId);
@@ -189,6 +202,12 @@ QJsonObject Session::toJson() const
     if (!unreviewableFiles.isEmpty()) o.insert("unreviewable_files", QJsonArray::fromStringList(unreviewableFiles));
     if (planFirst) o.insert("plan_first", true);
     if (planApproved) o.insert("plan_approved", true);
+    if (!extraFolders.isEmpty()) o.insert("extra_folders", QJsonArray::fromStringList(extraFolders));
+    if (terminal != TerminalStatus::None) o.insert("terminal", toWire(terminal));
+    if (interruption) o.insert("interruption", QJsonObject{{"cause", interruption->cause}, {"was_working", interruption->wasWorking}, {"at", formatTime(interruption->at)}});
+    putIf(o, "last_message", lastMessage);
+    putTime(o, "last_event_at", lastEventAt);
+    if (!otherAgents.isEmpty()) o.insert("other_agents", QJsonArray::fromStringList(otherAgents));
     return o;
 }
 
@@ -241,6 +260,13 @@ std::optional<Approval> Approval::fromJson(const QJsonObject &o)
     a.answeredFrom = fromWire<AnsweredFrom>(str(o, "answered_from"));
     a.note = str(o, "note");
     a.warning = str(o, "warning");
+    const auto folder = o.value("folder").toObject(); // absent, null or without a path: there is no folder to open
+    if (!str(folder, "path").isEmpty()) {
+        const QString shown = str(folder, "shown_path"); // an older Core has none: the path is shown
+        a.folder = ApprovalFolder{str(folder, "path"), str(folder, "name"), flag(folder, "is_repo", false), flag(folder, "dirty", false),
+                                  shown.isEmpty() ? str(folder, "path") : shown, str(folder, "access"), str(folder, "about"),
+                                  stringList(folder, "other_agents"), flag(folder, "only_whole_folder", false)};
+    }
     a.decidedAt = parseTime(o.value("decided_at"));
     return a;
 }
@@ -258,6 +284,15 @@ QJsonObject Approval::toJson() const
     putIf(o, "note", note);
     putTime(o, "decided_at", decidedAt);
     putIf(o, "warning", warning);
+    if (folder) {
+        QJsonObject f{{"path", folder->path}, {"shown_path", folder->shownPath.isEmpty() ? folder->path : folder->shownPath}, {"name", folder->name},
+                      {"is_repo", folder->isRepo}, {"dirty", folder->dirty}};
+        putIf(f, "access", folder->access);
+        putIf(f, "about", folder->about);
+        if (!folder->otherAgents.isEmpty()) f.insert("other_agents", QJsonArray::fromStringList(folder->otherAgents));
+        if (folder->onlyWholeFolder) f.insert("only_whole_folder", true);
+        o.insert("folder", f);
+    }
     return o;
 }
 
@@ -292,6 +327,7 @@ std::optional<Host> Host::fromJson(const QJsonObject &o)
     h.name = str(o, "name");
     h.sshTarget = str(o, "ssh_target");
     h.daemonVersion = str(o, "daemon_version");
+    h.updateCommand = str(o, "update_command");
     h.status = enumField(o, "status", HostStatus::Disconnected);
     return h;
 }
@@ -299,6 +335,7 @@ QJsonObject Host::toJson() const
 {
     QJsonObject o{{"name", name}, {"ssh_target", sshTarget}, {"status", toWire(status)}};
     putIf(o, "daemon_version", daemonVersion);
+    putIf(o, "update_command", updateCommand);
     return o;
 }
 
@@ -388,6 +425,7 @@ Settings Settings::fromJson(const QJsonObject &o)
     s.finishDefaults = FinishSteps::fromJson(o.value("finish_defaults").toObject());
     text("obsidian_export_dir", s.obsidianExportDir);
     s.checkForUpdates = flag(o, "check_for_updates", s.checkForUpdates);
+    s.suggestWorkspace = flag(o, "suggest_workspace", s.suggestWorkspace);
     s.received = o;
     return s;
 }
@@ -401,7 +439,8 @@ QJsonObject Settings::toJson() const
             {"enabled_sources", sources}, {"default_agent", toWire(defaultAgent)}, {"default_policy", defaultPolicy},
             {"plan_first_sourced", planFirstSourced}, {"plan_first_blank", planFirstBlank},
             {"scratch_root", scratchRoot}, {"graduate_root", graduateRoot}, {"finish_defaults", finishDefaults.toJson()},
-            {"obsidian_export_dir", obsidianExportDir}, {"check_for_updates", checkForUpdates}};
+            {"obsidian_export_dir", obsidianExportDir}, {"check_for_updates", checkForUpdates},
+            {"suggest_workspace", suggestWorkspace}};
     for (auto it = known.begin(); it != known.end(); ++it) out.insert(it.key(), it.value());
     return out;
 }
@@ -472,6 +511,10 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
         if (!h) return std::nullopt;
         e.type = Type::HostChanged;
         e.host = *h;
+    } else if (type == QLatin1String("terminal_wanted")) {
+        e.type = Type::TerminalWanted;
+        e.id = str(data, "session_id");
+        if (e.id.isEmpty()) return std::nullopt; // nothing to start
     } else if (type == QLatin1String("extensions_changed")) {
         e.type = Type::ExtensionsChanged;
     } else if (type == QLatin1String("update_changed")) {
@@ -492,11 +535,28 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
     return e;
 }
 
+WorkspaceSuggestion WorkspaceSuggestion::fromJson(const QJsonObject &o)
+{
+    auto candidate = [](const QJsonObject &c) -> std::optional<RepoCandidate> {
+        if (str(c, "path").isEmpty()) return std::nullopt; // without a path there is nothing to fill in
+        return RepoCandidate{str(c, "path"), str(c, "name")};
+    };
+    WorkspaceSuggestion s;
+    s.primary = candidate(o.value("primary").toObject());
+    for (const auto &v : o.value("also").toArray()) if (const auto c = candidate(v.toObject())) s.also.append(*c);
+    s.confidence = enumField(o, "confidence", SuggestConfidence::None);
+    s.reason = str(o, "reason");
+    s.method = str(o, "method");
+    s.problem = str(o, "problem");
+    return s;
+}
+
 QJsonObject DecideApproval::toJson() const
 {
     QJsonObject o{{"id", id}, {"decision", toWire(decision)}, {"answered_from", toWire(answeredFrom)}};
     putIf(o, "note", note);
     putIf(o, "admin_token", adminToken);
+    if (openFolder) o.insert("open_folder", true);
     return o;
 }
 
@@ -517,6 +577,7 @@ QJsonObject CreateSessionRequest::toJson() const
     putIf(o, "policy", policy);
     putIf(o, "host", host);
     putIf(o, "first_prompt", firstPrompt);
+    if (!extraFolders.isEmpty()) o.insert("extra_folders", QJsonArray::fromStringList(extraFolders));
     if (planFirst) o.insert("plan_first", *planFirst);
     if (!overrides.isEmpty()) o.insert("overrides", overridesToJson(overrides));
     return o;

@@ -4,7 +4,7 @@ import FakeCoreKit
 @testable import SwitchyardKit
 
 @Suite struct SessionSafetyModelTests {
-    private let base = #""id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","tmux_target":"t","policy":"balanced","state":"failed","created_at":"2026-01-01T00:00:00Z""#
+    private let base = #""id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","policy":"balanced","state":"failed","created_at":"2026-01-01T00:00:00Z""#
     private func decode(_ extra: String) throws -> Session {
         try CoreJSON.decoder.decode(Session.self, from: Data("{\(base)\(extra)}".utf8))
     }
@@ -17,9 +17,9 @@ import FakeCoreKit
     }
 
     @Test func newSessionFieldsDecode() throws {
-        let s = try decode(#","known_gaps":["a"],"outside_policy":["hook: make"],"uses_lfs":true,"failure_reason":"no tmux","needs_project_consent":true"#)
+        let s = try decode(#","known_gaps":["a"],"outside_policy":["hook: make"],"uses_lfs":true,"failure_reason":"no git","needs_project_consent":true"#)
         #expect(s.knownGaps == ["a"] && s.outsidePolicy == ["hook: make"])
-        #expect(s.usesLfs && s.needsProjectConsent && s.failureReason == "no tmux")
+        #expect(s.usesLfs && s.needsProjectConsent && s.failureReason == "no git")
     }
 
     @Test func wrongTypesAreIgnoredNotFatal() throws {

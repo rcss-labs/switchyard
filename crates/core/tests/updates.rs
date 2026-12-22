@@ -112,12 +112,11 @@ async fn rig(helper: &str, tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
     let files = Files::default();
     let key = base64::engine::general_purpose::STANDARD.encode(signer().public_key().as_ref());
     let mut cfg = CoreConfig {
+        adopt_window: Duration::from_secs(5),
+        offer_fresh: Duration::from_secs(30),
         home: root.join("home"),
         data_dir: root.join("data"),
         socket_path: root.join("run/core.sock"),
-        tmux_server: "swy-updates-unused".into(),
-        tmux_socket: root.join("tmux/server.sock"),
-        tmux_binary: None,
         yard_binary: "/usr/bin/true".into(),
         ssh_binary: "/usr/bin/ssh".into(),
         claude_executable: None,
@@ -130,8 +129,6 @@ async fn rig(helper: &str, tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
         user: "tester".into(),
         agent_socket_dir: root.join("agents"),
         secret_timeout: Duration::from_secs(1),
-        prompt_wait: Duration::from_secs(1),
-        close_idle_limit: Duration::from_secs(1),
         once_retry_ttl: Duration::from_secs(1),
         monitor_interval: Duration::from_secs(3600),
         usage_interval: Duration::from_secs(3600),
@@ -378,4 +375,122 @@ async fn background_checks_announce_a_version_once_and_can_be_turned_off() {
     // remembered on disk, so a restart does not announce it again
     let seen = std::fs::read_to_string(rig.cfg.data_dir.join("update-announced"));
     assert_eq!(seen.unwrap(), "0.3.0");
+}
+
+// ---- agents that run directly (docs/api.md, "Updates") ----
+
+#[tokio::test]
+async fn an_update_asks_before_it_stops_agents_and_gives_them_back_when_it_fails() {
+    use common::direct::{until, App};
+    // Notes whether the agent still ran when the installer started, then is cancelled.
+    let helper = r#"d="$(dirname "$0")/run"; touch "$d/ran"
+kill -0 "$(cat "$d/pid")" 2>/dev/null && touch "$d/agent-was-there"
+echo 'switchyard-update-helper: disk full' >&2; exit 1"#;
+    let mut rig = rig(helper, |cfg| {
+        cfg.claude_executable = common::direct::config(&cfg.home).claude_executable;
+    })
+    .await;
+    publish(&rig.files, "0.2.0", PACKAGE);
+    rig.ok("updates.check", Value::Null).await;
+    let app = App::open(&rig.cfg, "app", None).await;
+    let mut ids = Vec::new();
+    for name in ["Busy one", "Idle one"] {
+        let s = rig
+            .ok(
+                "sessions.create",
+                json!({"workspace": {"kind": "scratch"}, "name": name, "first_prompt": "x"}),
+            )
+            .await;
+        let id = s["id"].as_str().unwrap().to_string();
+        app.hosts(&id).await;
+        rig.ok(
+            "hook.event",
+            json!({"session_id": id, "event": "UserPromptSubmit", "payload": {"prompt": "x"}}),
+        )
+        .await;
+        ids.push(id);
+    }
+    rig.ok(
+        "hook.event",
+        json!({"session_id": ids[1], "event": "Stop", "payload": {}}),
+    )
+    .await;
+    let pid = app.with_yard(&ids[0], |y| *y.pid.lock().unwrap());
+    std::fs::write(rig.root.join("run/pid"), pid.to_string()).unwrap();
+
+    for params in [
+        json!({"version": "0.2.0"}),
+        json!({"version": "0.2.0", "stop_agents": false}),
+    ] {
+        let r = rig.client.call(2, "updates.install", params).await;
+        assert_eq!(r["error"]["code"], -32005, "{r}");
+        let why = r["error"]["message"].as_str().unwrap();
+        assert!(
+            why.contains("Busy one") && !why.contains("Idle one"),
+            "{why}"
+        );
+    }
+    assert_eq!(rig.ok("updates.status", Value::Null).await["phase"], "idle");
+
+    rig.ok("events.subscribe", Value::Null).await;
+    rig.ok(
+        "updates.install",
+        json!({"version": "0.2.0", "stop_agents": true}),
+    )
+    .await;
+    let mut causes = Vec::new();
+    let mut error = String::new();
+    while error.is_empty() {
+        let line = rig.client.recv().await.unwrap();
+        let data = &line["params"]["data"];
+        match line["params"]["type"].as_str() {
+            Some("session_changed") => causes.push(data["interruption"]["cause"].clone()),
+            Some("update_changed") if data["phase"] == "idle" => {
+                error = data["error"].as_str().unwrap().to_string()
+            }
+            _ => {}
+        }
+    }
+    assert!(error.ends_with("disk full"), "{error}");
+    assert!(causes.contains(&json!("update")), "{causes:?}");
+    assert!(rig.root.join("run/ran").exists());
+    assert!(!rig.root.join("run/agent-was-there").exists());
+    for id in &ids {
+        assert_eq!(app.with_yard(id, |y| y.starts()), 1);
+        until("the agent is given back", || {
+            app.wanted().iter().filter(|w| *w == id).count() == 2
+        })
+        .await;
+    }
+
+    // An app may also stop the agents itself and install then. They are given back as well, when
+    // the install fails and when it is refused at once.
+    for (version, times) in [("0.2.0", 3), ("9.9.9", 4)] {
+        for id in &ids {
+            until("it runs again", || {
+                let yards = app.yards.lock().unwrap();
+                yards.iter().any(|(of, y)| of == id && y.is_live())
+            })
+            .await;
+        }
+        app.stop_for_update();
+        for id in &ids {
+            until("it is stopped", || {
+                let yards = app.yards.lock().unwrap();
+                !yards.iter().any(|(of, y)| of == id && y.is_live())
+            })
+            .await;
+        }
+        let r = rig
+            .client
+            .call(3, "updates.install", json!({"version": version}))
+            .await;
+        assert_eq!(r.get("error").is_some(), version == "9.9.9", "{r}");
+        for id in &ids {
+            until("the agent is given back", || {
+                app.wanted().iter().filter(|w| *w == id).count() == times
+            })
+            .await;
+        }
+    }
 }

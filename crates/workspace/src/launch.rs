@@ -1,8 +1,7 @@
-//! Argv and environment for starting `claude` and `codex` in a tmux pane.
+//! Argv and environment for starting `claude` and `codex` in a terminal.
 //!
 //! Flags were checked against `claude --help` (2.1.353) and `codex --help`
-//! (0.163.0). The result feeds [`crate::tmux::NewSession`]; nothing here runs a
-//! process or builds a shell string.
+//! (0.163.0). Nothing here runs a process or builds a shell string.
 
 use crate::{Result, WorkspaceError};
 use std::collections::BTreeMap;
@@ -56,11 +55,22 @@ impl LaunchSpec {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Launch {
     pub argv: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub cwd: PathBuf,
+}
+
+/// Names only: the prompt is in `argv` and secrets are in `env`.
+impl std::fmt::Debug for Launch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Launch")
+            .field("program", &self.argv.first())
+            .field("env_names", &self.env.keys().collect::<Vec<_>>())
+            .field("cwd", &self.cwd)
+            .finish_non_exhaustive()
+    }
 }
 
 pub fn build(spec: &LaunchSpec) -> Result<Launch> {

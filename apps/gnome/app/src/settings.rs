@@ -407,6 +407,15 @@ impl SettingsView {
         plan.add(&blank);
         main.append(&plan);
 
+        let suggestion = group("Repository", "");
+        let suggest_workspace = switch_row(
+            "Suggest the repository for a new agent",
+            app_core::suggest::SUGGEST_SETTING_NOTE,
+            s.suggest_workspace,
+        );
+        suggestion.add(&suggest_workspace);
+        main.append(&suggestion);
+
         let folders = group("Folders", "");
         let scratch = entry_row("Scratch agents live in", &s.scratch_root);
         add_folder_button(&scratch, &self.root);
@@ -425,6 +434,7 @@ impl SettingsView {
             s.poll_interval_seconds = poll.value() as u64;
             s.plan_first_sourced = sourced.is_active();
             s.plan_first_blank = blank.is_active();
+            s.suggest_workspace = suggest_workspace.is_active();
             s.scratch_root = scratch.text().to_string();
             s.graduate_root = graduate.text().to_string();
             s.check_for_updates = check_for_updates.is_active();
@@ -582,7 +592,7 @@ impl SettingsView {
         column.append(&repos);
 
         if let Some(settings) = &state.settings {
-            let programs = ProgramsGroup::new(settings, &state.programs);
+            let programs = ProgramsGroup::new(settings, &state.programs, &state.hosts);
             column.append(&programs.group);
             let collected = programs.clone();
             *self.programs_group.borrow_mut() = Some(programs);
@@ -921,7 +931,7 @@ impl SettingsView {
             let css = match host.status {
                 HostStatus::Connected => "state-review",
                 HostStatus::Connecting => "state-running",
-                HostStatus::Disconnected => "state-failed",
+                HostStatus::Disconnected | HostStatus::NeedsUpdate => "state-failed",
             };
             row.add_suffix(&chip(host_status_label(host.status), css));
             if host.name != LOCAL_HOST {
@@ -938,6 +948,15 @@ impl SettingsView {
                 row.add_suffix(&remove);
             }
             list.add(&row);
+            if let Some(text) = host_update_text(host) {
+                // The command can be selected and copied as it is.
+                let hint = adw::ActionRow::new();
+                hint.set_title("Update the Runner on this host");
+                hint.set_subtitle(&escape(&text));
+                hint.set_subtitle_selectable(true);
+                hint.add_css_class("monospace");
+                list.add(&hint);
+            }
         }
         column.append(&list);
         column

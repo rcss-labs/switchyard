@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stand-in for codex: no hooks; prints a ready line and reads input lines; "exit" quits.
+echo "fake codex ready args: $*"
+while IFS= read -r line; do
+  case "$line" in exit) exit 0;; *) echo "codex got: $line";; esac
+done

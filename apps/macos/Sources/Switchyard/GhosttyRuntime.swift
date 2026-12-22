@@ -4,7 +4,8 @@ import os
 
 /// The app's single instance of Ghostty's terminal library, with Switchyard's own settings.
 /// The owner's Ghostty configuration is never read. What a terminal shows comes from an agent and is
-/// not trusted: it cannot read the clipboard, notify, run anything or open a link by itself.
+/// not trusted: it cannot read the clipboard, notify, run anything or open a link by itself. It can put
+/// text on the clipboard only right after the owner used that terminal (`GhosttyTerminalView.allowsCopying`).
 @MainActor
 final class GhosttyRuntime {
     static let shared = GhosttyRuntime()
@@ -14,6 +15,8 @@ final class GhosttyRuntime {
     /// Where copied text goes. Tests use their own.
     var pasteboard = NSPasteboard.general
     var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// The bell of every terminal. Tests count its rings instead of hearing them.
+    let bell = Bell()
 
     /// What does not depend on the look.
     private static let settings = [
@@ -105,8 +108,8 @@ final class GhosttyRuntime {
             read_clipboard_cb: { _, _, _, _, _, _ in GHOSTTY_CLIPBOARD_READ_UNSUPPORTED },
             // Asked only about reads that were started, and none is.
             confirm_read_clipboard_cb: { _, _, _, _ in },
-            write_clipboard_cb: { _, clipboard, contents, count, needsConsent in
-                GhosttyRuntime.write(contents, count: count, to: clipboard, needsConsent: needsConsent)
+            write_clipboard_cb: { userdata, clipboard, contents, count, needsConsent in
+                GhosttyRuntime.write(contents, count: count, to: clipboard, needsConsent: needsConsent, from: GhosttyRuntime.view(userdata))
             },
             close_surface_cb: { _, _ in }
         )
@@ -151,7 +154,7 @@ final class GhosttyRuntime {
             onMain { view?.pointer = shape }
             return true
         case GHOSTTY_ACTION_RING_BELL:
-            onMain { NSSound.beep() }
+            onMain { GhosttyRuntime.shared.bell.ring() }
             return true
         default:
             return false
@@ -170,16 +173,49 @@ final class GhosttyRuntime {
     }
 
     private nonisolated static func write(_ contents: UnsafePointer<ghostty_clipboard_content_s>?, count: Int,
-                                          to clipboard: ghostty_clipboard_e, needsConsent: Bool) {
+                                          to clipboard: ghostty_clipboard_e, needsConsent: Bool, from view: GhosttyTerminalView?) {
         guard clipboard == GHOSTTY_CLIPBOARD_STANDARD, !needsConsent, let contents else { return }
         for index in 0..<count where contents[index].mime.map({ String(cString: $0) }) == "text/plain" {
             guard let data = contents[index].data else { return }
             let text = String(decoding: UnsafeRawBufferPointer(start: data, count: contents[index].len), as: UTF8.self)
             onMain {
+                guard view?.allowsCopying == true else { return }
                 shared.pasteboard.clearContents()
                 shared.pasteboard.setString(text, forType: .string)
             }
             return
         }
+    }
+}
+
+
+/// The sound of a terminal's bell, a few times a second at most as in a terminal: an agent that prints
+/// bells in a loop must not make a noise without end. `play` is replaceable; it is silent while tests
+/// or a screenshot run (SWITCHYARD_NO_SOUND=1, a test bundle, a snapshot directory), whatever a test replaces.
+@MainActor
+final class Bell {
+    var maxPerSecond = 3
+    var now: () -> ContinuousClock.Instant = { .now }
+    var play: () -> Void = { if !Bell.isQuiet { NSSound.beep() } }
+
+    static var isQuiet: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return env["SWITCHYARD_NO_SOUND"] == "1" || env["SWITCHYARD_SNAPSHOT_DIR"] != nil
+            || env["XCTestConfigurationFilePath"] != nil || env["XCTestBundlePath"] != nil || NSClassFromString("XCTestCase") != nil
+            || Bundle.main.bundlePath.hasSuffix(".xctest") || Bundle.main.bundlePath.contains("swiftpm-testing")
+            // With Xcode the test runner lies in a folder that says nothing; its own name does.
+            || ProcessInfo.processInfo.processName.hasPrefix("swiftpm-testing") || ProcessInfo.processInfo.processName == "xctest"
+    }
+    private var recent: [ContinuousClock.Instant] = []
+
+    /// A bell arrived. Returns whether it made a sound.
+    @discardableResult
+    func ring() -> Bool {
+        let time = now()
+        recent.removeAll { time - $0 >= .seconds(1) }
+        guard recent.count < maxPerSecond else { return false }
+        recent.append(time)
+        play()
+        return true
     }
 }

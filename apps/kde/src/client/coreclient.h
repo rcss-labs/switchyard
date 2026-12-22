@@ -5,6 +5,7 @@
 #include <QJsonValue>
 #include <QLocalSocket>
 #include <QObject>
+#include <QStringList>
 #include <QPointer>
 #include <QTimer>
 #include <functional>
@@ -39,6 +40,8 @@ public:
 
     State state() const { return m_state; }
     QString coreVersion() const { return m_version; }
+    /// What Core said it can do in its last ping ("direct_terminal", ...). Empty for an older Core; unknown names are ignored.
+    bool hasCapability(const QString &name) const { return m_capabilities.contains(name); }
     /// Why the last connection attempt failed, for the disconnected screen. Empty while connected.
     QString lastError() const { return m_lastError; }
 
@@ -79,6 +82,7 @@ private:
     quint64 m_nextId = 1;
     int m_initialDelay = 500, m_maxDelay = 5000, m_delay = 500;
     QString m_version, m_lastError;
+    QStringList m_capabilities;
 };
 
 } // namespace sy

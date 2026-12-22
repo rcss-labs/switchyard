@@ -39,6 +39,8 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
     private let enabled: Bool
     private let handler: @Sendable (NotificationAction) -> Void
     private static let approvalCategory = "switchyard.approval"
+    /// For an approval that can only be allowed for the whole folder: Deny only, the rest is answered in the app.
+    private static let wholeFolderCategory = "switchyard.approval.whole-folder"
 
     init(handler: @escaping @Sendable (NotificationAction) -> Void) {
         let env = ProcessInfo.processInfo.environment
@@ -54,16 +56,23 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
         center.delegate = self
         let allow = UNNotificationAction(identifier: "allow", title: "Allow once")
         let deny = UNNotificationAction(identifier: "deny", title: "Deny", options: [.destructive])
-        center.setNotificationCategories([UNNotificationCategory(identifier: Self.approvalCategory, actions: [allow, deny], intentIdentifiers: [])])
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier: Self.approvalCategory, actions: [allow, deny], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Self.wholeFolderCategory, actions: [deny], intentIdentifiers: []),
+        ])
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
     func post(kind: NoticeKind, title: String, body: String, sessionId: String?) {
+        post(kind: kind, title: title, body: body, sessionId: sessionId, allowsOnce: true)
+    }
+
+    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, allowsOnce: Bool) {
         guard enabled else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
-        if kind == .approvalNeeded { content.categoryIdentifier = Self.approvalCategory }
+        if kind == .approvalNeeded { content.categoryIdentifier = allowsOnce ? Self.approvalCategory : Self.wholeFolderCategory }
         content.userInfo = ["kind": kind.rawValue, "session_id": sessionId ?? ""]
         let id = UUID().uuidString
         let center = UNUserNotificationCenter.current()
@@ -93,13 +102,28 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
 enum CoreLauncher {
     static let label = "com.rcsslabs.switchyard.core"
 
-    /// Returns nil on success, otherwise the error text from launchctl.
+    static let plist = "/Library/LaunchAgents/\(label).plist"
+
+    /// Returns nil on success, otherwise the error text from launchctl. An update that could not
+    /// register the job again (the old one was still going away) leaves it missing: it is registered
+    /// first, which also starts it.
     static func kickstart() async -> String? {
+        guard CoreStartPolicy.mayStartInstalledCore(environment: ProcessInfo.processInfo.environment) else {
+            return "This app uses a Core of its own (SWITCHYARD_SOCKET); the installed one is not started."
+        }
+        if await run(["print", "gui/\(getuid())/\(label)"]) != nil,
+           FileManager.default.fileExists(atPath: plist) {
+            return await run(["bootstrap", "gui/\(getuid())", plist])
+        }
+        return await run(["kickstart", "gui/\(getuid())/\(label)"])
+    }
+
+    private static func run(_ arguments: [String]) async -> String? {
         await withCheckedContinuation { cont in
             DispatchQueue.global().async {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-                p.arguments = ["kickstart", "gui/\(getuid())/\(label)"]
+                p.arguments = arguments
                 let pipe = Pipe()
                 p.standardError = pipe
                 p.standardOutput = pipe

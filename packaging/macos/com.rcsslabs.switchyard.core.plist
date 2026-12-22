@@ -29,10 +29,6 @@
     <key>ThrottleInterval</key>
     <integer>10</integer>
 
-    <!-- Do not kill the process group when the daemon exits: tmux servers started by Core must survive a restart. -->
-    <key>AbandonProcessGroup</key>
-    <true/>
-
     <key>ProcessType</key>
     <string>Background</string>
 

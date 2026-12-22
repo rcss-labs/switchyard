@@ -18,6 +18,7 @@ SettingsPane {
             required property string sshTarget
             required property string daemonVersion
             required property string status
+            required property string updateCommand
             Layout.fillWidth: true
             implicitHeight: hr.implicitHeight + Kirigami.Units.largeSpacing * 2
             radius: Kirigami.Units.cornerRadius
@@ -25,14 +26,17 @@ SettingsPane {
             RowLayout {
                 id: hr
                 anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: Kirigami.Units.largeSpacing }
-                Rectangle { implicitWidth: Kirigami.Units.gridUnit * 0.7; implicitHeight: implicitWidth; radius: width / 2; color: status === "connected" ? Kirigami.Theme.positiveTextColor : status === "connecting" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.negativeTextColor }
+                Rectangle { implicitWidth: Kirigami.Units.gridUnit * 0.7; implicitHeight: implicitWidth; radius: width / 2; color: status === "connected" ? Kirigami.Theme.positiveTextColor : status === "connecting" || status === "needs_update" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.negativeTextColor }
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 0
                     QQC2.Label { textFormat: Text.PlainText; text: name; font.bold: true }
                     QQC2.Label { textFormat: Text.PlainText; text: (name === "local" ? "This machine" : sshTarget) + (daemonVersion !== "" ? ", Core " + daemonVersion : ""); opacity: 0.75; elide: Text.ElideRight; Layout.fillWidth: true }
+                    QQC2.Label { visible: updateCommand !== ""; textFormat: Text.PlainText; text: "Run this on this computer:"; opacity: 0.75 }
+                    // Read-only but selectable: the owner copies the command as it is.
+                    TextEdit { visible: updateCommand !== ""; text: updateCommand; readOnly: true; selectByMouse: true; font.family: "monospace"; color: Kirigami.Theme.textColor; selectedTextColor: Kirigami.Theme.highlightedTextColor; selectionColor: Kirigami.Theme.highlightColor; wrapMode: TextEdit.Wrap; Layout.fillWidth: true }
                 }
-                QQC2.Label { textFormat: Text.PlainText; text: status === "connected" ? "Connected" : status === "connecting" ? "Connecting" : "Disconnected" }
+                QQC2.Label { textFormat: Text.PlainText; text: status === "connected" ? "Connected" : status === "connecting" ? "Connecting" : status === "needs_update" ? "Update Switchyard on this computer" : "Disconnected" }
                 QQC2.Button { visible: name !== "local"; text: "Remove..."; icon.name: "edit-delete"; onClicked: { pane.removeName = name; confirm.open() } }
             }
         }

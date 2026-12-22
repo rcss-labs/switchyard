@@ -25,14 +25,18 @@ public enum ConfirmationResponse: Equatable, Sendable {
     public let message: String
     public let buttons: [ConfirmationButton]
     private var answered = false
+    /// Runs instead of a button's action when the question went away without an answer.
+    private let onClosed: @MainActor () -> Void
+    /// A window shows it. One that is never shown gets no answer from the owner.
+    public var isShown = false
 
-    public init(title: String, message: String, buttons: [ConfirmationButton]) {
-        self.title = title; self.message = message; self.buttons = buttons
+    public init(title: String, message: String, buttons: [ConfirmationButton], onClosed: @escaping @MainActor () -> Void = {}) {
+        self.title = title; self.message = message; self.buttons = buttons; self.onClosed = onClosed
     }
 
     public func resolve(_ response: ConfirmationResponse) {
         guard !answered else { return }
         answered = true
-        if case .button(let index) = response, buttons.indices.contains(index) { buttons[index].action() }
+        if case .button(let index) = response, buttons.indices.contains(index) { buttons[index].action() } else { onClosed() }
     }
 }

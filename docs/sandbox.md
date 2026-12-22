@@ -41,9 +41,15 @@ passed in as `SandboxPaths::agent_socket`; keep it outside the data directory if
   macOS-only. The block therefore sets `allowAllUnixSockets: true`, and the sockets that matter are
   hidden with `denyRead`: Core's main socket and data dir, `/var/run/docker.sock`,
   `/run/docker.sock`, `~/.docker/run/docker.sock`, `/run/podman/podman.sock`, Colima and Rancher
-  Desktop sockets. Not hidden: `SSH_AUTH_SOCK` and other sockets at paths Switchyard cannot know.
+  Desktop sockets, `SSH_AUTH_SOCK`, and the folder with the sockets of all agents except the session's own one, also
+  when the owner opened the home folder. Not hidden: sockets at other paths, which Switchyard cannot know.
   Hiding relies on bubblewrap masking denied paths; the owner has not confirmed it on a Linux host
   (see "What has been observed") and needs a live check (connect to the main socket from a sandboxed command, expect failure).
+- **Codex on Linux:** its sandbox lets an agent connect to every socket it can see and does not
+  enforce the `unix_sockets` list there (seen with 0.163.0). Denying the folder with the agents'
+  sockets would cut off the agent's own socket as well, and opening a folder for writing would let
+  it replace that socket and answer its own hooks. So the folder stays visible, and only Core's and
+  the Runner's check of who connects keeps one agent from speaking for another (`docs/api.md`).
 
 ## TLS for Go tools on macOS (`gh`, `terraform`)
 
@@ -87,10 +93,29 @@ Check with `/sandbox` in Claude Code, or `/status` ("Sandbox not running").
 ## Codex
 
 The generated profile reaches the same bar with Codex's own filesystem table: credential paths,
-Core's data dir and main socket, and container sockets are `deny`. The agent socket is `write`
-and is listed after the data directory entry. The git places (see "Git") are `write` and `read`. Open point:
-if Codex lets a `deny` on a directory win over a `write` on a path inside it, keep the agent socket
-outside the data directory.
+Core's data dir and main socket, and container sockets are `deny`. The agent socket is
+only in `network.unix_sockets`, never a `write` entry: on Linux Codex takes every `write` entry for a
+folder and does not start when one is a file. It therefore has to lie outside the data directory,
+which is `deny`. The git places (see "Git") are `write` and `read`.
+
+On Linux Codex mounts something over every entry. A mount on a link (`~/.ssh` that leads into a
+dotfiles folder), a second one on the same file (`/bin/pass` and `/usr/bin/pass`,
+`/var/run/docker.sock` and `/run/docker.sock`) or one inside a closed folder fails, and then no
+command starts. So the profile names every place by its real path, once, and leaves out what lies in
+a closed folder (`mountable_places`). Closing the real path closes every link to it.
+
+Codex on Linux runs without its shell snapshot (`features.shell_snapshot = false`). The snapshot lies in the session's private Codex home, which the sandbox closes; with `sh` (dash) as login shell every command then ended with exit code 2 and no output. Codex takes the shell from the user's account, not from `$SHELL`. What the owner misses by it: aliases, shell functions, and variables or options that only an interactive shell's file sets (`~/.bashrc`, `~/.zshrc`) are not there in Codex's commands. They were not there before either, because the closed snapshot could not be read. Codex starts a login shell for its commands, so what the login files set still counts.
+
+Known limit there: in a folder the agent may write, Codex puts a file where an absent closed place would begin. Two such places with the same missing parent cannot both be mounted, and Codex does not start. This happens when `XDG_RUNTIME_DIR` is set to a folder below `/tmp`; systemd's `/run/user/<uid>` is not affected.
+
+From the owner's own `~/.codex/config.toml` the profile takes four values by name, so that an agent
+starts as the owner is used to: `tui.theme`, `tui.status_line`, `model` and
+`model_reasoning_effort`. None of them changes the provider, the sandbox or an approval (Codex
+0.163.0). Left out: themes that Codex does not ship (it would read a file), the status line items
+`git-branch`, `pull-request-number` and `branch-changes` (they run `git` or `gh` outside the
+sandbox), and the model when the file names another provider or a `profile`. A file that is missing,
+broken or larger than 1 MiB changes nothing. An agent on another computer takes over nothing: it
+starts with Codex's defaults there.
 
 ## Git
 
@@ -101,7 +126,7 @@ and the configuration themselves.
 
 | Workspace | Writable in the repository | Read-only |
 | --- | --- | --- |
-| Its own worktree (or a linked worktree opened as a folder) | the shared `.git`'s `objects`, `refs`, `logs`; this worktree's own directory in `worktrees` | the `.git` file; the shared `hooks`, `config`, `config.worktree`, `modules`; `commondir`, `gitdir` and `config.worktree` in the worktree's own directory. Other worktrees are not writable. |
+| Its own worktree | the shared `.git`'s `objects`, `refs`, `logs`; this worktree's own directory in `worktrees` | the `.git` file; the shared `hooks`, `config`, `config.worktree`, `modules`; `commondir`, `gitdir` and `config.worktree` in the worktree's own directory. Other worktrees are not writable. |
 | A repository (existing or scratch) | everything in `.git` that is not listed on the right | `hooks`, `config`, `config.worktree`, `modules`, `commondir`, `worktrees` |
 | A folder without a repository of its own, also a folder inside a repository | nothing | `.git`, which can be neither made nor changed |
 
@@ -114,7 +139,14 @@ and the configuration themselves.
   directory there, and an empty `config.worktree` when the repository uses
   `extensions.worktreeConfig`. Git, libgit2, gitoxide, JGit and dulwich read such a repository as
   before. One visible difference: `git rev-parse --git-common-dir` prints an absolute path.
-  `commondir` is removed when the last agent in the repository ends.
+  `commondir` is removed when the last agent in the repository ends. If Core stopped before it could
+  do that, it does so at its next start: only a file with exactly the content Core writes, only in a
+  recorded main checkout, and only when no agent process runs there. If that cannot be told, the
+  file stays.
+- `worktrees` and `config.worktree` stay, also when they are empty. Core does not record that it made
+  them, so it cannot prove that they are not the owner's. Git ignores an empty one of either, and
+  the owner's own git may start to use them at any moment. Git itself removes an empty `worktrees`
+  when it removes the last worktree.
 - A `commondir` that leads elsewhere is replaced in a scratch repository. In the owner's repository
   it is left alone, made read-only and named in `known_gaps`.
 - **Codex** keeps a repository's own `.git` read-only by itself; on Linux a commit from the sandbox
@@ -128,8 +160,8 @@ and the configuration themselves.
   the configuration, which is read-only. Submodule repositories inside a linked worktree's own
   directory, and nested repositories in the workspace, keep their own hooks and configuration
   writable.
-- Remote hosts: Core cannot read the layout there, so none of this is generated. Claude's sandbox
-  itself protects `.git/hooks`, `.git/config` and a worktree's `.git` file.
+- Remote hosts: the same. The Runner records the layout there, judges it at every launch and gives it
+  back; after a lost connection it does so when the host is connected again.
 - Tests: `crates/core/tests/git_sandbox.rs` runs real git in a macOS sandbox made from the generated
   lists; with `--ignored` also in Claude's sandbox runtime and in `codex sandbox`.
 
@@ -149,13 +181,17 @@ and the configuration themselves.
   `permissions.deny` patterns ignore letter case: checked live with 2.1.353, where `Read(**/.env)`
   also refused `.ENV`.
 
-## Secret tools, sockets and tmux (configured)
+## Secret tools, sockets and terminals (configured)
 
 - `denyRead` / Codex `deny`: `security`, `pbpaste`, `op`, `pass`, `bw` and friends (macOS), and
   `secret-tool`, `kwallet-query`, `xclip`, `wl-paste` and friends (Linux); the session bus,
   keyring, gnupg and ssh-agent sockets under the real `XDG_RUNTIME_DIR`; `SSH_AUTH_SOCK`;
-  `/Library/Keychains`; the tmux socket directories (`/tmp/tmux-UID`, `/private/tmp/tmux-UID`,
-  `$TMUX_TMPDIR/tmux-UID`).
+  `/Library/Keychains`; the owner's tmux socket directories (`/tmp/tmux-UID`,
+  `/private/tmp/tmux-UID`, `$TMUX_TMPDIR/tmux-UID`): whoever reaches such a socket can type into a
+  shell outside the sandbox. Switchyard itself does not use tmux.
+- Terminals: what an agent prints reaches the terminal that shows it, outside the sandbox. KDE's
+  Konsole part lets printed text replace the clipboard, as Konsole itself does; Switchyard does not
+  change that.
 
 ## What has been observed, and what is only configured
 
@@ -261,9 +297,11 @@ managed settings; lists and objects merge across files (official docs). The gene
 `sandbox.enabled/failIfUnavailable/allowUnsandboxedCommands/autoAllowBashIfSandboxed/
 enableWeakerNestedSandbox`, and `statusLine`, `fileSuggestion`, `otelHeadersHelper` set to a no-op
 command (they run a command from any file). When the owner's own user settings have a `statusLine`,
-that value is pinned instead, read at every launch: it runs outside the sandbox, as in the owner's
-terminal, and a project's still cannot take its place. A command that looks for a program in the
-current folder first (`npx x`, `./x`) can be given one by the project there, also as in a terminal.
+that value is pinned instead, read at every launch.
+
+The owner's own status line runs outside the sandbox, as in their terminal, and in the agent's current
+folder. When agents work on untrusted code, it should not run git or programs from the current folder.
+A project cannot supply or change the `statusLine` command.
 
 Cannot be pinned (`UNPINNABLE_CLAUDE_KEYS`): `hooks` (a repository's hooks run too), `permissions.allow`
 and `additionalDirectories`, `sandbox.excludedCommands`, `sandbox.network.allowedDomains` and
@@ -278,15 +316,14 @@ hide a weakness that a trusted one has (unproven for the sandbox keys).
 
 The sandbox rules name `~/.claude` and `~/.codex`, but a sandbox and the file tools see the real path. When the owner keeps these in a
 dotfiles repository and links them, the lexical name protects nothing. At every launch and resume
-(and at every hook check) Core resolves, on this computer, the two directories if they are links,
+(and at every hook check) the two directories are resolved on the computer the agent runs on (by the Runner on a remote host) if they are links, and so are
 their guarded sub-folders (`hooks`, `skills`, `agents`, `commands`, `plugins`; Codex: `skills`,
 `prompts`, `rules`, `hooks`) and the entries inside those that are links, one level (`policies::protected_link_targets`). Each real
 target is added next to `~/.claude` to Claude's `sandbox.filesystem.denyWrite`, written as `"<real>" = "read"` in
 Codex's profile, and the hook guardrail treats it like the lexical location, for file tools and
 shell commands. Only the targets are protected, never the rest of the repository. A target that holds
 the workspace is left out (it would deny the workspace), but the existing settings files and guarded folders inside a linked directory stay denied one by one; a link that leads nowhere is ignored.
-**Remote hosts are not covered:** no Runner operation resolves paths, so a session on a remote host gets a
-known gap instead. Tested with temporary homes only; not run against a live sandbox.
+Tested with temporary homes only; not run against a live sandbox.
 
 ## Extra directories from the owner's own Claude settings
 
@@ -300,10 +337,11 @@ grant the same thing: `permissions.allow` entries like `Edit(<dir>/**)` or `Writ
 workspace or the profile's `files_outside_workspace` mode is `allow`. Reading stays possible: only writes
 are denied. Codex does not read Claude's settings, so nothing is generated for it.
 
-Write, Edit, MultiEdit and NotebookEdit outside the workspace are a hard block from the hook, with a
-reason that tells the agent to write inside the workspace: Claude refuses them anyway
-(`blockWritesOutsideWorkingDirectories`), so an approval could never take effect. Shell commands that
-write outside still ask, because the sandbox bounds them.
+Write, Edit, MultiEdit and NotebookEdit outside the workspace raise an approval that can only open the
+whole folder (`only_whole_folder`): Claude refuses the one file whatever is answered
+(`blockWritesOutsideWorkingDirectories`). The same holds for every shell command of Claude and Codex,
+also while a folder is open: the hook could allow the one file, but the sandbox around the command
+still refuses the write. See "Folders the owner opened for a session".
 
 ## Skills, plugins and the rest of the repository-settings family
 
@@ -337,3 +375,19 @@ still create a `.claude` folder in a subfolder; the workspace root is denied by 
 
 A skill folder with `.claude-plugin` is a plugin with its own hooks and servers. It counts as
 unreviewable: run without the project's settings, or discard.
+
+## Folders the owner opened for a session
+
+`SandboxPaths::with_opened_folders` takes the folders of `Session.extra_folders` (not `extra_dirs`, which are folders to protect). An opened folder is writable with everything in it. The lists above that protect places (logins, `~/.claude`, `~/.codex`, link targets, the owner's other folders) leave out what lies in an opened folder; the session's own workspace and Switchyard's own places (`with_own_places`, from `Engine::own_places`) stay closed also there. Core builds the list at every launch and resume from folders that still resolve to themselves.
+
+**An agent can change git hooks and git settings in an opened folder, and your own git then runs them, outside any sandbox.** Core's own git calls do not: they use the hardened view.
+
+Git data outside the folder: a linked worktree gets its repository's `objects`, `refs`, `logs` and its own `worktrees/<name>` directory, a submodule its git directory. Only when that side names this folder in turn and is the one recorded when the folder was opened; else nothing outside opens and `known_gaps` says so.
+
+- **Claude:** `allowWrite` gets the folder and the git data outside it. `denyWrite` beats `allowWrite`, so an entry of `denyWrite` that holds an opened folder is replaced by its other children, as they are at the launch. In `denyRead` it stays and the folder is added to `allowRead`. A `permissions.deny` rule for such a place is left out, and the hook decides there. `--add-dir` / `additionalDirectories` is **not** used: besides file access it makes Claude load that folder's `.claude/skills`, `commands` and `agents` (with live reload) and the `enabledPlugins` and `extraKnownMarketplaces` of its settings (docs: "Additional directories grant file access, not configuration"), which would run code from a repository the owner never reviewed. No allow rule is written to the settings either: a static rule would skip the re-check on every call (a folder that became a link, the plan gate). The sandbox keys are the documented ones and the tests read the generated file.
+- **Claude's file tools: what changes for a session with an opened folder.** With `blockWritesOutsideWorkingDirectories` Claude refuses Write, Edit, MultiEdit and NotebookEdit outside the workspace whatever the hook answers, `allow` included, and shows no dialog. The lock has no exception for one folder that would open all of it: listed as a working directory, a folder keeps its `.claude` and `.mcp.json` closed to the shell and its settings files to every tool (Claude Code 2.1.355). So the lock is **left out while a session has an opened folder**, and is back at the next launch without one. In such a session only the PreToolUse hook stands between the file tools and the rest of the disk (Claude's sandbox covers shell commands, not these tools). It refuses or asks for every place that is not open, and `onFailure: "block"` refuses when it is missing, does not answer in time, or Core is gone. Shell commands stay in the sandbox as before.
+- **Claude's own questions.** Claude asks before it writes what it calls protected (`.git`, `.vscode`, `.idea`, `.husky`, `.claude`, `.mcp.json`, `.bashrc`, ...), even when the PreToolUse hook says `allow`. The `PermissionRequest` hook (`yard hook permission`) otherwise waits for the owner; Core answers it with yes at once when `hook.check` has just allowed this very call and everything it writes really lies in an opened folder and not in the workspace or one of Switchyard's own places. That yes counts for one call. When Core does not answer, the call is denied. A call whose places cannot all be told, such as `cp` from the workspace, keeps the question.
+- **Codex:** `"<folder>" = "write"`, and the same for the git data outside it, before the `:workspace_roots` sub-table. Codex keeps `.git`, `.codex` and `.agents` of every writable folder read-only unless they are named, so each opened folder has a `write` entry for them as well (not where one is a link: that would open the place it leads to). A `deny` or `read` entry that holds an opened folder is replaced by its other children. No `[projects]` trust entry is written, so Codex loads no `.codex` configuration from there. While the plan is not approved the read-only profile carries no opened folder.
+- **A folder above Switchyard's own places** (the home folder) opens without them. Claude's sandbox and Codex on macOS also refuse to rename the folders that hold a closed place. Codex on Linux does not: after a rename the next command would find the place under a name that its profile does not close (seen with 0.163.0). So the Codex profile lists every folder between the opened one and an own place as `write`: on Linux each is then a mount, which cannot be renamed, and everything in it stays as open as before.
+- **Codex on Linux** cannot mount anything inside a closed folder, and then starts no command. A `deny` inside a denied folder is therefore left out there; for a link that leads out of it, the place it leads to is closed (`mountable_places`). For an absent denied place it puts a file where the place would begin, so nobody can make that folder and two commands at a time stop each other: in an opened folder such an entry is left out too, except for Switchyard's own places. The Runner's folder (`~/.local/state/switchyard-runner`) is missing on a computer that was never a host; there such a file can stay behind, and an agent whose profile closes the sockets below it was seen not to start ("Not a directory"). So the folder is made (0700) before a Codex profile when an opened folder holds it, and also in the place of an empty file of this user at exactly that path; nothing else is replaced. If it cannot be made, the opened folder stays closed and `known_gaps` says so.
+- **Codex's own question** before commands it calls dangerous (`rm -rf ...`) stays, also in an opened folder. The owner answers it in the terminal: Core does not answer that hook by itself, because the same yes would let a command run without the sandbox.

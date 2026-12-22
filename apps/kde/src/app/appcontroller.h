@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QProcess>
 #include <QTimer>
+#include <QUuid>
 #include <QVariantMap>
 #include <memory>
 
@@ -16,10 +17,14 @@
 #include "client/links.h"
 #include "models/insightcontrollers.h"
 #include "models/listmodels.h"
+#include "models/suggest.h"
 
 class AppController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString connectionState READ connectionState NOTIFY connectionStateChanged)
+    Q_PROPERTY(bool directTerminal READ directTerminal NOTIFY connectionStateChanged)
+    /// Connected to a Core that cannot run agents in this app's terminals (no `direct_terminal`): the app says to update.
+    Q_PROPERTY(bool coreTooOld READ coreTooOld NOTIFY connectionStateChanged)
     Q_PROPERTY(QString connectionError READ connectionError NOTIFY connectionStateChanged)
     Q_PROPERTY(QString socketPath READ socketPath CONSTANT)
     Q_PROPERTY(QString coreVersion READ coreVersion NOTIFY connectionStateChanged)
@@ -40,6 +45,10 @@ class AppController : public QObject {
     Q_PROPERTY(QVariantList repos READ repos NOTIFY configChanged)
     Q_PROPERTY(QVariantList credentials READ credentials NOTIFY configChanged)
     Q_PROPERTY(QStringList hostNames READ hostNames NOTIFY configChanged)
+    /// Said on the pages about this computer when there is another host, and on the Machine page while an agent runs
+    /// on one. Empty otherwise.
+    Q_PROPERTY(QString thisComputerNote READ thisComputerNote NOTIFY configChanged)
+    Q_PROPERTY(QString notMeasuredNote READ notMeasuredNote NOTIFY countsChanged)
     Q_PROPERTY(QVariantMap loadErrors READ loadErrors NOTIFY loadErrorsChanged)
     Q_PROPERTY(bool adminUnlocked READ adminUnlocked NOTIFY adminChanged)
     Q_PROPERTY(QVariantMap usageToday READ usageToday NOTIFY configChanged)
@@ -53,6 +62,8 @@ class AppController : public QObject {
     Q_PROPERTY(sy::UsageController *usageHistory READ usageHistory CONSTANT)
     Q_PROPERTY(sy::MachineController *machine READ machine CONSTANT)
     Q_PROPERTY(sy::ToolFilesController *toolFiles READ toolFiles CONSTANT)
+    // The repository suggested for a new agent (workspace.suggest) and the extra folders of its request.
+    Q_PROPERTY(sy::WorkspaceSuggestController *suggest READ suggest CONSTANT)
     // What extensions.list could not read, in plain words (extensions.warnings); empty when everything was read.
     Q_PROPERTY(QStringList extensionWarnings READ extensionWarnings NOTIFY extensionsChanged)
     // "system", "light" or "dark": kept in the view state and applied at once.
@@ -102,6 +113,7 @@ public:
     sy::UsageController *usageHistory() { return &m_usageHistory; }
     sy::MachineController *machine() { return &m_machine; }
     sy::ToolFilesController *toolFiles() { return &m_toolFiles; }
+    sy::WorkspaceSuggestController *suggest() { return &m_suggest; }
     QStringList extensionWarnings() const { return m_extensionWarnings; }
     /// Not owned. Replaces the system calls that open links and folders (tests).
     void setLinkOpener(sy::LinkOpener *opener) { m_opener = opener ? opener : m_systemOpener.get(); }
@@ -150,6 +162,28 @@ public:
     /// question) and runs `proceed` only after they saved or gave the edits up, or `cancelled` when they stay.
     /// Every way out of the app goes through here, so an edit is never lost by quitting.
     void requestLeave(std::function<void()> proceed, std::function<void()> cancelled = {});
+
+    // ---- direct terminal (docs/api.md "Direct terminal"); all of it is off for a Core without the capability ----
+    /// Core runs agents in terminals of the clients, and asks this app for them (`terminal_wanted`).
+    bool coreTooOld() const { return connectionState() == QLatin1String("connected") && !directTerminal(); }
+    bool directTerminal() const { return m_client.hasCapability(QStringLiteral("direct_terminal")); }
+    /// The id this app gives `terminals.register`; yard run is told it with `--client-id`.
+    QString clientId() const { return m_clientId; }
+    /// Names of the agents that are working now (planning or running): the ones quitting stops in the middle of a turn.
+    QStringList workingAgentNames() const;
+    /// Quitting: with the capability, asks first when agents are working (`quitAsked`, answered by confirmQuit() or
+    /// cancelQuit()), then stops every run (`runs.stop_all`, waiting at most kQuitWaitMs) and calls `proceed`. Without
+    /// the capability `proceed` runs at once, as it always did. `cancelled` runs when the owner chose Cancel.
+    void askQuit(std::function<void()> proceed, std::function<void()> cancelled = {});
+    /// Stops every run, no question (the update restart, after the owner was asked when installing).
+    /// Asks Core to stop every run and calls `then` when it answered or after `limitMs` (default: kQuitWaitMs), once.
+    void stopAllRuns(const QString &reason, std::function<void()> then, int limitMs = -1);
+    Q_INVOKABLE void confirmQuit();
+    Q_INVOKABLE void cancelQuit();
+    void setQuitWaitMs(int ms) { m_quitWaitMs = ms; }
+    static constexpr int kQuitWaitMs = 10000;
+    /// `sessions.continue`: restart an interrupted agent with its conversation.
+    Q_INVOKABLE void continueAgent(const QString &id, const QJSValue &callback = {});
     /// `text` that Qt Quick shows as it is even in a control that has no text-format setting (tooltips, messages): text
     /// from outside that begins like markup (`<b>`, `&lt;`) would otherwise be drawn as rich text. Adds invisible characters.
     Q_INVOKABLE static QString plainText(const QString &text);
@@ -167,6 +201,8 @@ public:
     sy::AgentModel *agentModel() { return &m_agents; }
     sy::ApprovalModel *approvalModel() { return &m_approvals; }
     sy::InboxModel *inboxModel() { return &m_inbox; }
+    QString thisComputerNote() const;
+    QString notMeasuredNote() const;
     int waitingCount() const { return m_agents.waitingCount(); }
     int inboxUnseen() const { return m_inbox.unseenCount(); }
     int agentCount() const { return m_agents.rowCount(); }
@@ -210,11 +246,11 @@ public:
     Q_INVOKABLE void showInbox();
     /// What approving this request really opens, or empty. Notifications use it: a warning cannot be shown there.
     Q_INVOKABLE QString approvalWarning(const QString &approvalId) const;
-    /// True shortly after the owner approved a request whose warning says the agent restarts: its terminal session is
-    /// about to be replaced, so the terminal view attaches again by itself.
-    Q_INVOKABLE bool restartExpected(const QString &sessionId) const;
-    void forgetRestart(const QString &sessionId) { m_restartExpectedUntil.remove(sessionId); }
-    Q_INVOKABLE void decideApproval(const QString &approvalId, const QString &decision, const QString &note, const QJSValue &callback = {});
+    /// What allowing this request for the session would open ({path, name, buttonName, isRepo, dirty, opens}), or empty.
+    Q_INVOKABLE QVariantMap approvalFolder(const QString &approvalId) const;
+    /// `openFolder` (only with "session", and only for an approval that has a folder) also opens that folder for the
+    /// rest of the agent's session; otherwise it is ignored and the decision means what it always meant.
+    Q_INVOKABLE void decideApproval(const QString &approvalId, const QString &decision, const QString &note, const QJSValue &callback = {}, bool openFolder = false);
     Q_INVOKABLE void createAgent(const QVariantMap &request, const QJSValue &callback = {});
     Q_INVOKABLE void unlockAdmin(const QJSValue &callback = {});
     Q_INVOKABLE void refreshAll();
@@ -269,6 +305,11 @@ Q_SIGNALS:
     void relaunchRequested(const QString &version);
     /// The app is about to close with unsaved edits: the screen asks, then calls confirmLeave() or cancelLeave().
     void leaveAsked();
+    /// Agents are working and the owner is about to stop them (`reason` is "app_quit" or "update"): ask, then call
+    /// confirmQuit() or cancelQuit().
+    void quitAsked(const QStringList &agentNames, const QString &reason);
+    /// Core asks this app for a terminal for the session (`terminal_wanted`); make one, shown or not.
+    void terminalWanted(const QString &sessionId);
     /// A native notification should be shown. `approvalId` is set for approval requests.
     void notify(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &approvalId);
     void agentRemoved(const QString &id);
@@ -310,7 +351,15 @@ private:
     sy::UsageController m_usageHistory;
     sy::MachineController m_machine;
     sy::ToolFilesController m_toolFiles;
+    sy::WorkspaceSuggestController m_suggest;
     std::function<void()> m_leaveProceed, m_leaveCancelled;
+    QString m_clientId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    std::function<void()> m_quitProceed, m_quitCancelled;
+    QString m_quitReason;
+    int m_quitWaitMs = kQuitWaitMs;
+    void registerTerminalHost();
+    void askBeforeStopping(const QString &reason, std::function<void()> proceed, std::function<void()> cancelled);
+    void install(bool stopAgents);
     QStringList m_extensionWarnings;
     ThemeApplier *m_themeApplier = nullptr;
     bool m_windowShown = true;
@@ -325,8 +374,6 @@ private:
     bool m_removeSupported = true;
     QSet<QString> m_removing; // being removed: never picked as the next agent to show
     QString m_selected, m_requestedTab;
-    QHash<QString, QDateTime> m_restartExpectedUntil;
-    void expectRestart(const sy::Approval &approval);
     ViewState *m_view = nullptr;
     bool m_restored = false;
     QString m_section = QStringLiteral("inbox"), m_settingsSection = QStringLiteral("general"), m_agentSearch;

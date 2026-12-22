@@ -1,48 +1,23 @@
-//! Workspace operations against real git and a private tmux server.
+//! Workspace operations against real git.
 
 use serde_json::{json, Value};
 use std::sync::Arc;
-use switchyard_runner::ops::{LocalBackend, Op, OpExecutor, TmuxNew, Workspace};
+use switchyard_runner::gitrec::GitSession;
+use switchyard_runner::ops::{LocalBackend, Op, OpExecutor, Workspace};
 use switchyard_runner::server::Executor;
-use switchyard_workspace::tmux::Tmux;
-
-fn tmux() -> Tmux {
-    let name = format!("swy-ops-{}-{}", std::process::id(), rand());
-    let mut t = Tmux::new(name);
-    if let Some(p) = switchyard_runner::tools::locate("tmux") {
-        t = t.with_binary(p.to_string_lossy());
-    }
-    t
-}
-
-fn rand() -> u32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .subsec_nanos()
-}
 
 struct Fixture {
     ws: Workspace,
     executor: OpExecutor,
-    tmux: Tmux,
     dir: tempfile::TempDir,
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = self.tmux.kill_server();
-    }
 }
 
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let tmux = tmux();
-    let backend = Arc::new(LocalBackend::new(tmux.clone(), dir.path().join("home")));
+    let backend = Arc::new(LocalBackend::new(dir.path().join("home")));
     Fixture {
         ws: Workspace(backend.clone()),
         executor: OpExecutor(backend),
-        tmux,
         dir,
     }
 }
@@ -112,40 +87,6 @@ async fn files_are_only_written_inside_a_switchyard_directory() {
 }
 
 #[tokio::test]
-async fn tmux_sessions_run_report_and_die() {
-    let f = fixture();
-    let spec = TmuxNew {
-        name: "sy-t1".into(),
-        cwd: f.dir.path().to_string_lossy().into(),
-        env: [("SY_TEST".to_string(), "hello".to_string())].into(),
-        argv: vec!["sh".into(), "-c".into(), "echo $SY_TEST; sleep 30".into()],
-    };
-    f.ws.tmux_new(spec).await.unwrap();
-    assert!(f.ws.tmux_exists("sy-t1").await.unwrap());
-    let mut screen = String::new();
-    for _ in 0..50 {
-        screen = f.ws.tmux_capture("sy-t1", 0).await.unwrap();
-        if screen.contains("hello") {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(screen.contains("hello"), "{screen}");
-    assert_eq!(
-        f.ws.tmux_status("sy-t1").await.unwrap().map(|s| s.dead),
-        Some(false)
-    );
-    assert!(f
-        .ws
-        .tmux_list()
-        .await
-        .unwrap()
-        .contains(&"sy-t1".to_string()));
-    f.ws.tmux_kill("sy-t1").await.unwrap();
-    assert_eq!(f.ws.tmux_status("sy-t1").await.unwrap(), None);
-}
-
-#[tokio::test]
 async fn the_runner_executor_runs_ops_by_name() {
     let f = fixture();
     let (name, args) = Op::Home.to_exec();
@@ -155,11 +96,7 @@ async fn the_runner_executor_runs_ops_by_name() {
 
     let err = f.executor.execute("rm_rf", json!({})).await.unwrap_err();
     assert_eq!(err.code, switchyard_proto::error_code::INVALID_PARAMS);
-    let err = f
-        .executor
-        .execute("tmux_kill", Value::Null)
-        .await
-        .unwrap_err();
+    let err = f.executor.execute("is_dir", Value::Null).await.unwrap_err();
     assert_eq!(
         err.code,
         switchyard_proto::error_code::INVALID_PARAMS,
@@ -169,32 +106,38 @@ async fn the_runner_executor_runs_ops_by_name() {
 
 #[test]
 fn ops_round_trip_through_the_exec_shape() {
-    let op = Op::TmuxAnswer {
-        name: "n".into(),
-        decision: switchyard_proto::ApprovalDecision::Once,
-        detail: Some("d".into()),
+    let op = Op::DeleteBranch {
+        repo: "r".into(),
+        branch: "b".into(),
+        base: "main".into(),
     };
     let (name, args) = op.to_exec();
-    assert_eq!(name, "tmux_answer");
+    assert_eq!(name, "delete_branch");
     assert!(args.get("op").is_none());
     match Op::from_exec(&name, args).unwrap() {
-        Op::TmuxAnswer { name, detail, .. } => {
-            assert_eq!(name, "n");
-            assert_eq!(detail.as_deref(), Some("d"));
+        Op::DeleteBranch { repo, branch, base } => {
+            assert_eq!((&*repo, &*branch, &*base), ("r", "b", "main"));
         }
         other => panic!("{other:?}"),
     }
 }
 
 #[tokio::test]
-async fn the_origin_url_of_a_checkout_is_read_for_remote_sessions() {
+async fn recording_a_checkout_pins_its_origin_and_forgetting_the_session_removes_the_record() {
     let f = fixture();
     let root = f.dir.path().join("scratch");
     let path =
         f.ws.init_scratch(root.to_str().unwrap(), "o1")
             .await
             .unwrap();
-    assert_eq!(f.ws.origin_url(&path).await.unwrap(), None);
+    let session = GitSession {
+        id: "o1".into(),
+        path: path.clone(),
+        kind: switchyard_proto::WorkspaceKind::Scratch,
+        repo: None,
+        graduated: false,
+    };
+    assert_eq!(f.ws.record_git(session.clone()).await.unwrap(), None);
     let git = |args: &[&str]| {
         assert!(std::process::Command::new("git")
             .args(args)
@@ -205,7 +148,40 @@ async fn the_origin_url_of_a_checkout_is_read_for_remote_sessions() {
     };
     git(&["remote", "add", "origin", "https://github.com/acme/app.git"]);
     assert_eq!(
-        f.ws.origin_url(&path).await.unwrap().as_deref(),
+        f.ws.record_git(session).await.unwrap().as_deref(),
         Some("https://github.com/acme/app.git")
     );
+    f.ws.forget_session("o1").await.unwrap();
+    f.ws.forget_session("o1").await.unwrap(); // gone is fine
+    for id in ["", "..", "../o1", "a/b"] {
+        assert!(f.ws.forget_session(id).await.is_err(), "{id:?}");
+    }
+    assert!(std::path::Path::new(&path).is_dir(), "the work stays");
+}
+
+/// A Runner from before an operation was added.
+struct OlderRunner;
+
+#[async_trait::async_trait]
+impl switchyard_runner::ops::OpCaller for OlderRunner {
+    async fn exec(
+        &self,
+        op: &str,
+        _args: serde_json::Value,
+    ) -> Result<serde_json::Value, switchyard_proto::RpcError> {
+        let e = Op::from_exec(&format!("no_{op}"), serde_json::json!({})).unwrap_err();
+        Err(switchyard_proto::RpcError {
+            code: switchyard_proto::error_code::INVALID_PARAMS,
+            message: e.0.replace("no_", ""),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_runner_that_does_not_know_an_operation_needs_an_update() {
+    let ws = Workspace(Arc::new(switchyard_runner::ops::RemoteBackend(Arc::new(
+        OlderRunner,
+    ))));
+    let e = ws.usable_folders(Vec::new()).await.unwrap_err();
+    assert!(e.0.contains("needs an update"), "{e}");
 }

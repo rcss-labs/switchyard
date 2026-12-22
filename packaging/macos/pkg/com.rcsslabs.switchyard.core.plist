@@ -28,9 +28,6 @@
     </dict>
     <key>ThrottleInterval</key>
     <integer>10</integer>
-    <!-- Agents' tmux servers must survive a Core restart or upgrade. -->
-    <key>AbandonProcessGroup</key>
-    <true/>
     <key>ProcessType</key>
     <string>Background</string>
 </dict>

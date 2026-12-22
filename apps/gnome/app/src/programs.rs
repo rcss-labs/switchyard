@@ -8,7 +8,7 @@ use app_core::state::Programs;
 use app_core::viewmodel::{agent_kind_label, program_line, ProgramLine};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use switchyard_proto::{AgentKind, Settings};
+use switchyard_proto::{AgentKind, Host, Settings};
 
 const AGENTS: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Codex];
 
@@ -76,11 +76,14 @@ fn choose_program(entry: &adw::EntryRow, title: &str) {
 }
 
 impl ProgramsGroup {
-    pub fn new(settings: &Settings, programs: &Programs) -> Rc<ProgramsGroup> {
-        let group = group(
-            "Programs",
-            "Which claude and codex agents start. Leave a path empty to find it automatically.",
-        );
+    pub fn new(settings: &Settings, programs: &Programs, hosts: &[Host]) -> Rc<ProgramsGroup> {
+        let mut text =
+            "Which claude and codex agents start. Leave a path empty to find it automatically."
+                .to_string();
+        if let Some(note) = app_core::otherhosts::only_this_computer(hosts) {
+            text = format!("{text} {note}");
+        }
+        let group = group("Programs", &text);
         let rows = AGENTS
             .into_iter()
             .map(|agent| {

@@ -18,7 +18,7 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(AppController *controller, AdminAuthenticator *authenticator = nullptr, QWidget *parent = nullptr);
     ~MainWindow() override;
-    /// Writes window geometry to the saved view. Closing or quitting only detaches terminals; agents live in tmux.
+    /// Writes window geometry to the saved view. Closing the window to the tray keeps every terminal and agent running.
     void saveGeometryNow();
     QQuickWidget *quickWidget() const { return m_quick; }
     TerminalHost *terminalHost() const { return m_host; }
@@ -27,6 +27,10 @@ public:
     /// Number of notifications shown so far (for tests).
     /// False for an approval with a warning: the buttons of a notification would approve what the text cannot explain.
     bool canAnswerFromNotification(const QString &approvalId) const;
+    /// False when only the whole folder can be allowed: a notification then has no "Allow once".
+    bool canAllowOnceFromNotification(const QString &approvalId) const;
+    /// The tray menu, for the tests.
+    QMenu *trayMenu() const { return m_trayMenu; }
     int shownNotifications() const { return m_shownNotifications; }
     void showAgent(const QString &id, const QString &tab);
     /// Brings the window back from the tray and in front: what activating a notification or the tray entry does.
@@ -39,6 +43,11 @@ public:
     void relaunch(const QString &version);
     /// Quits the app, after asking when a global file has unsaved edits. The tray entry and the window all come here.
     void requestQuit();
+    /// Whether a system tray exists to hold the app when the window is closed. Without one, closing the window is Quit.
+    /// Replaced in tests.
+    void setTrayAvailable(std::function<bool()> available) { m_trayAvailable = std::move(available); }
+    /// Whether the desktop is ending the session (logout, shutdown). Replaced in tests.
+    void setSessionEnding(std::function<bool()> ending) { m_sessionEnding = std::move(ending); }
     /// What actually ends the app. Replaced in tests.
     void setQuitter(std::function<void()> quitter) { m_quitter = std::move(quitter); }
 
@@ -52,6 +61,7 @@ protected:
 
 private:
     void quitNow();
+    void stopAgentsForSessionEnd();
     void relaunchNow(const QString &version);
     void placeTerminal();
     void updateTray();
@@ -69,8 +79,11 @@ private:
     bool m_slotVisible = false;
     int m_shownNotifications = 0;
     bool m_quitting = false;
+    bool m_relaunchStopped = false;
     Launcher m_launcher;
     std::function<void()> m_quitter;
+    std::function<bool()> m_trayAvailable;
+    std::function<bool()> m_sessionEnding;
     QStringList m_arguments; // the command line this run started with, passed on to the new one
     QTimer m_geometryTimer;
 };

@@ -2,7 +2,7 @@ mod common;
 use app_core::api_types::CONNECTOR_NAMES;
 use app_core::controller::Change;
 use app_core::state::{Area, Connectors, Programs};
-use app_core::testing::{sample_data, FakeData};
+use app_core::testing::{add_special_folder_approval, sample_data, FakeData};
 use app_core::{RpcError, Secret};
 use common::*;
 use serde_json::{json, Value};
@@ -72,7 +72,7 @@ fn pushed_session_events_reach_the_state_and_approvals_make_notices() {
             .expect("a change")
         {
             Change::Notice(n) => break n,
-            Change::State => continue,
+            Change::State | Change::TerminalWanted(_) => continue,
         }
     };
     assert_eq!(notice.approval_id.as_deref(), Some("appr-1"));
@@ -502,6 +502,7 @@ fn closing_the_app_only_reads_and_never_ends_an_agent() {
             || m.ends_with(".get")
             || m == "system.ping"
             || m == "events.subscribe"
+            || m == "terminals.register"
             || m == "usage.summary"
             || m == "extensions.warnings"
             || m == "updates.status"
@@ -838,4 +839,196 @@ fn a_path_core_refuses_comes_back_as_its_own_words() {
         err.user_message()
     );
     assert_eq!(r.core.data().settings.codex_path, "");
+}
+
+fn found_suggestion() -> WorkspaceSuggestion {
+    WorkspaceSuggestion {
+        primary: Some(RepoCandidate {
+            path: "/home/dev/billing".into(),
+            name: "billing".into(),
+        }),
+        also: vec![RepoCandidate {
+            path: "/home/dev/docs".into(),
+            name: "docs".into(),
+        }],
+        confidence: SuggestConfidence::High,
+        reason: "The ticket names the billing service.".into(),
+        method: SuggestMethod::Agent,
+        problem: None,
+    }
+}
+
+#[test]
+fn suggesting_a_repository_sends_the_item_or_the_text_and_the_agent() {
+    let mut data = sample_data();
+    data.suggest = app_core::testing::FakeSuggest::Answer(found_suggestion());
+    let r = rig(data);
+    start_and_load(&r);
+    let answer = blocking::<WorkspaceSuggestion>(|d| {
+        r.controller
+            .suggest_workspace(Some("item-1".into()), None, Some(AgentKind::Codex), d)
+    })
+    .unwrap();
+    assert_eq!(answer.primary.unwrap().name, "billing");
+    let sent = r.core.last_params("workspace.suggest").unwrap();
+    assert_eq!(sent["source_item_id"], "item-1");
+    assert_eq!(sent["agent"], "codex");
+    assert!(sent.get("text").is_none());
+    blocking::<WorkspaceSuggestion>(|d| {
+        r.controller
+            .suggest_workspace(None, Some("Fix the rounding of invoices".into()), None, d)
+    })
+    .unwrap();
+    let sent = r.core.last_params("workspace.suggest").unwrap();
+    assert_eq!(sent["text"], "Fix the rounding of invoices");
+    assert!(sent.get("source_item_id").is_none() && sent.get("agent").is_none());
+}
+
+#[test]
+fn a_core_without_workspace_suggest_answers_method_not_found() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    let err = blocking::<WorkspaceSuggestion>(|d| {
+        r.controller
+            .suggest_workspace(Some("item-1".into()), None, None, d)
+    })
+    .unwrap_err();
+    assert!(err.is_method_not_found());
+}
+
+#[test]
+fn allowing_a_folder_sends_open_folder_and_the_agent_lists_it_afterwards() {
+    let mut data = sample_data();
+    data.approvals[0].folder = Some(ApprovalFolder {
+        path: "/home/dev/code/infra".into(),
+        name: "infra".into(),
+        shown_path: "/home/dev/code/infra".into(),
+        access: "Full access.".into(),
+        about: None,
+        is_repo: true,
+        dirty: false,
+        other_agents: vec![],
+        only_whole_folder: false,
+        no_dialog: false,
+    });
+    let r = rig(data);
+    start_and_load(&r);
+    blocking::<Approval>(|d| {
+        r.controller.decide_approval_opening(
+            "appr-1",
+            ApprovalDecision::Session,
+            AnsweredFrom::App,
+            None,
+            true,
+            d,
+        )
+    })
+    .unwrap();
+    let sent = r.core.last_params("approvals.decide").unwrap();
+    assert_eq!(sent["decision"], "session");
+    assert_eq!(sent["open_folder"], true);
+    wait_for_state(&r.controller, "folder listed", |s| {
+        s.agents["ag-docdb"].extra_folders == vec!["/home/dev/code/infra".to_string()]
+    });
+}
+
+#[test]
+fn the_folder_of_an_approval_arrives_with_everything_the_owner_must_read() {
+    let mut data = sample_data();
+    add_special_folder_approval(&mut data, "whole");
+    let r = rig(data);
+    start_and_load(&r);
+    let state = r.controller.snapshot();
+    let folder = state
+        .approvals
+        .iter()
+        .find(|a| a.id == "appr-folder")
+        .and_then(|a| a.folder.clone())
+        .expect("folder");
+    assert!(folder.only_whole_folder);
+    assert!(!folder.access.is_empty());
+    assert!(!state.answerable_once("appr-folder"));
+
+    let mut data = sample_data();
+    add_special_folder_approval(&mut data, "agents");
+    let r = rig(data);
+    start_and_load(&r);
+    let state = r.controller.snapshot();
+    let folder = state
+        .approvals
+        .iter()
+        .find(|a| a.id == "appr-folder")
+        .and_then(|a| a.folder.clone())
+        .unwrap();
+    assert!(folder.other_agents.len() > 1, "{folder:?}");
+    assert!(!state.agents["ag-flaky"].other_agents.is_empty());
+}
+
+#[test]
+fn the_home_folder_says_what_it_is() {
+    let mut data = sample_data();
+    add_special_folder_approval(&mut data, "home");
+    let r = rig(data);
+    start_and_load(&r);
+    let state = r.controller.snapshot();
+    let folder = state
+        .approvals
+        .iter()
+        .find(|a| a.id == "appr-folder")
+        .and_then(|a| a.folder.clone())
+        .unwrap();
+    assert!(folder.about.is_some());
+    assert!(state.answerable_once("appr-folder"));
+}
+
+#[test]
+fn every_other_decision_sends_no_open_folder() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    blocking::<Approval>(|d| {
+        r.controller
+            .decide_approval("appr-1", ApprovalDecision::Once, AnsweredFrom::App, None, d)
+    })
+    .unwrap();
+    assert!(r
+        .core
+        .last_params("approvals.decide")
+        .unwrap()
+        .get("open_folder")
+        .is_none());
+}
+
+#[test]
+fn the_suggestion_setting_is_kept_when_settings_are_saved() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    let mut settings = r.controller.snapshot().settings.unwrap();
+    assert!(settings.suggest_workspace, "on by default");
+    settings.suggest_workspace = false;
+    blocking::<Settings>(|d| {
+        r.controller
+            .request_admin(method::SETTINGS_SAVE, json!({"settings": settings}), d)
+    })
+    .unwrap();
+    assert!(!r.core.data().settings.suggest_workspace);
+}
+
+#[test]
+fn extra_folders_reach_core_when_an_agent_is_created() {
+    let r = rig(FakeData::default());
+    start_and_load(&r);
+    let form = app_core::forms::NewAgentForm {
+        repo_path: "/home/dev/billing".into(),
+        extra_folders: vec!["/home/dev/docs".into()],
+        ..app_core::forms::NewAgentForm::new(&Settings::default())
+    };
+    let created = blocking::<Session>(|done| {
+        r.controller.request(
+            method::SESSIONS_CREATE,
+            serde_json::to_value(form.to_request().unwrap()).unwrap(),
+            done,
+        )
+    })
+    .unwrap();
+    assert_eq!(created.extra_folders, vec!["/home/dev/docs".to_string()]);
 }

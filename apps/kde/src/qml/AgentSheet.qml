@@ -40,7 +40,27 @@ SyDialog {
         const p = policyBox.find(r.default_policy)
         if (p >= 0) policyBox.currentIndex = p
     }
+    readonly property string agentName: agentBox.currentIndex === 1 ? "codex" : "claude"
+    /// What the owner has on screen as the main folder; extra folders never repeat it.
+    readonly property string mainPath: workspace.current === "worktree" ? repo.editText.trim() : workspace.current === "folder" ? folder.text.trim() : ""
+    /// A remote host runs on another computer: no other folder can be opened there yet, so none is offered.
+    readonly property bool remoteHost: hostBox.currentText !== "" && hostBox.currentText !== "local"
+    function localPath(url) { return decodeURIComponent(url.toString().replace(/^file:\/\//, "")) }
+    /// The suggestion for the repository arrived and the owner has chosen nothing since: put it in the field.
+    function fillRepository(path) {
+        if (!sheet.opened || sheet.busy || workspace.current !== "worktree") return
+        const index = repo.find(path)
+        if (index >= 0) repo.currentIndex = index
+        else repo.editText = path
+        base.text = ""
+        applyRepoDefaults()
+    }
+    Connections { target: app.suggest; function onRepositorySuggested(path) { sheet.fillRepository(path) } }
+    Connections { target: prompt.area; function onTextChanged() { if (sheet.opened && !sheet.sourced) app.suggest.textEdited(prompt.text, sheet.agentName) } }
+    Connections { target: repo.contentItem; function onTextEdited() { app.suggest.ownerChose() } }
+    onClosed: app.suggest.reset()
     onOpened: {
+        app.suggest.reset()
         busy = false; error.text = ""; knownGaps = []
         name.text = sourced ? sourceItem.title : ""
         branch.text = ""
@@ -54,9 +74,11 @@ SyDialog {
         const p = policyBox.find(app.settings.default_policy || "balanced")
         policyBox.currentIndex = p >= 0 ? p : 0
         hostBox.currentIndex = 0
+        app.suggest.setHost("local")
         planFirst.checked = sourced ? app.settings.plan_first_sourced !== false : app.settings.plan_first_blank === true
         applyRepoDefaults()
         refreshGaps()
+        if (sourced) app.suggest.startForItem(String(sourceItem.id), sheet.agentName)
     }
 
     QtObject { id: workspace; property string current: "worktree" }
@@ -77,6 +99,7 @@ SyDialog {
             }
             TextBlock {
                 id: prompt
+                objectName: "promptField"
                 visible: !sheet.sourced
                 Kirigami.FormData.label: "What should it do?"
                 Layout.fillWidth: true
@@ -94,20 +117,38 @@ SyDialog {
                 visible: !sheet.sourced
                 Kirigami.FormData.label: "Workspace:"
                 Kirigami.FormData.buddyFor: wsRepo
-                QQC2.RadioButton { id: wsRepo; text: "Repo + new worktree"; checked: workspace.current === "worktree"; onToggled: workspace.current = "worktree" }
-                QQC2.RadioButton { text: "Existing folder (no worktree)"; checked: workspace.current === "folder"; onToggled: workspace.current = "folder" }
-                QQC2.RadioButton { text: "Empty scratch folder"; checked: workspace.current === "scratch"; onToggled: workspace.current = "scratch" }
+                QQC2.RadioButton { id: wsRepo; text: "Repo + new worktree"; checked: workspace.current === "worktree"; onToggled: { workspace.current = "worktree"; app.suggest.ownerChose() } }
+                QQC2.RadioButton { text: "Existing folder (no worktree)"; checked: workspace.current === "folder"; onToggled: { workspace.current = "folder"; app.suggest.ownerChose() } }
+                QQC2.RadioButton { text: "Empty scratch folder"; checked: workspace.current === "scratch"; onToggled: { workspace.current = "scratch"; app.suggest.ownerChose() } }
             }
 
             QQC2.ComboBox {
                 id: repo
+                objectName: "repoBox"
                 visible: workspace.current === "worktree"
                 Kirigami.FormData.label: "Repo:"
                 Layout.fillWidth: true
                 editable: true
+                implicitWidth: Kirigami.Units.gridUnit * 20 // a long path fills the field, it does not widen the sheet
                 model: app.repos.map(r => r.path)
-                onActivated: { base.text = ""; sheet.applyRepoDefaults() }
+                onActivated: { app.suggest.ownerChose(); base.text = ""; sheet.applyRepoDefaults() }
                 onAccepted: sheet.applyRepoDefaults()
+            }
+            // What the suggestion says about the field above: quiet lines, never an error.
+            ColumnLayout {
+                objectName: "suggestStatus"
+                visible: workspace.current === "worktree" && (app.suggest.looking || app.suggest.reason !== "" || app.suggest.hint !== "" || app.suggest.problem !== "")
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                RowLayout {
+                    visible: app.suggest.looking
+                    spacing: Kirigami.Units.smallSpacing
+                    QQC2.BusyIndicator { running: parent.visible; implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth }
+                    QQC2.Label { objectName: "suggestLooking"; text: "Finding the right repository\u2026"; opacity: 0.8 }
+                }
+                QQC2.Label { objectName: "suggestReason"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 20; wrapMode: Text.Wrap; opacity: 0.8; textFormat: Text.PlainText; text: app.suggest.reason }
+                QQC2.Label { objectName: "suggestHint"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 20; wrapMode: Text.Wrap; opacity: 0.8; textFormat: Text.PlainText; text: app.suggest.hint }
+                QQC2.Label { objectName: "suggestProblem"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 20; wrapMode: Text.Wrap; opacity: 0.8; textFormat: Text.PlainText; text: app.suggest.problem }
             }
             QQC2.TextField {
                 id: branch
@@ -148,9 +189,49 @@ SyDialog {
                 text: (app.settings.scratch_root || "~/switchyard/scratch") + "/<id>, created with git init so the Diff tab works"
             }
 
+            // Other repositories and folders this agent may change. They are offered, never ticked for the owner.
+            ColumnLayout {
+                objectName: "alsoAllow"
+                visible: !sheet.remoteHost // no folder can be opened on another computer yet
+                Kirigami.FormData.label: "Also allow changes in:"
+                Kirigami.FormData.labelAlignment: Qt.AlignTop
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                Repeater {
+                    model: app.suggest.also
+                    QQC2.CheckBox {
+                        required property int index
+                        required property var modelData
+                        objectName: "alsoRepo" + index
+                        visible: modelData.path !== sheet.mainPath
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                        text: app.plainText(modelData.name)
+                        checked: modelData.checked
+                        onToggled: app.suggest.setAlsoChecked(index, checked)
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.text: app.plainText(modelData.path)
+                        Accessible.description: modelData.path
+                    }
+                }
+                Repeater {
+                    model: app.suggest.added
+                    RowLayout {
+                        required property int index
+                        required property var modelData
+                        objectName: "addedFolder" + index
+                        Layout.fillWidth: true
+                        QQC2.Label { textFormat: Text.PlainText; text: modelData.path; font.family: "monospace"; elide: Text.ElideMiddle; Layout.fillWidth: true; Layout.maximumWidth: Kirigami.Units.gridUnit * 24 }
+                        QQC2.ToolButton { icon.name: "edit-delete"; text: "Remove"; display: QQC2.AbstractButton.IconOnly; onClicked: app.suggest.removeAdded(index)
+                            QQC2.ToolTip.visible: hovered; QQC2.ToolTip.text: "Remove " + app.plainText(modelData.path) }
+                    }
+                }
+                QQC2.Button { objectName: "addFolderButton"; text: "Add folder\u2026"; icon.name: "folder-new"; onClicked: addFolderDialog.open() }
+            }
+
             QQC2.ComboBox { id: agentBox; objectName: "agentBox"; Kirigami.FormData.label: "Agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code"; onCurrentIndexChanged: if (sheet.opened) sheet.refreshGaps() }
             QQC2.ComboBox { id: policyBox; Kirigami.FormData.label: "Policy:"; model: app.policyNames }
-            QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: app.hostNames; onCurrentTextChanged: if (sheet.opened) sheet.refreshGaps() }
+            QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: app.hostNames; onCurrentTextChanged: if (sheet.opened) { app.suggest.setHost(currentText); sheet.refreshGaps() } }
 
             QQC2.CheckBox {
                 id: planFirst
@@ -163,41 +244,47 @@ SyDialog {
         KnownGaps { objectName: "sheetKnownGaps"; Layout.fillWidth: true; gaps: sheet.knownGaps }
 
         Kirigami.InlineMessage { id: error; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
+    }
 
-        DialogButtons {
-            acceptText: sheet.sourced ? "Send to agent" : "Start agent"
-            busy: sheet.busy
-            acceptEnabled: (workspace.current !== "worktree" || repo.editText.trim() !== "")
-                           && (workspace.current !== "folder" || folder.text.trim() !== "")
-            onRejected: sheet.close()
-            onAccepted: {
-                const kind = sheet.sourced ? "worktree" : workspace.current
-                const request = {
-                    name: name.text.trim() !== "" ? name.text.trim() : (sheet.sourced ? sheet.sourceItem.title : "Untitled agent"),
-                    workspace: kind,
-                    agent: agentBox.currentIndex === 1 ? "codex" : "claude",
-                    policy: policyBox.currentText,
-                    host: hostBox.currentText,
-                    planFirst: planFirst.enabled && planFirst.checked
-                }
-                if (kind === "worktree") {
-                    request.repoPath = repo.editText.trim()
-                    request.branch = branch.text.trim() !== "" ? branch.text.trim() : branch.placeholderText
-                    request.baseBranch = base.text.trim()
-                }
-                if (kind === "folder") request.folderPath = folder.text.trim()
-                if (sheet.sourced) request.sourceItemId = sheet.sourceItem.id
-                else request.firstPrompt = prompt.text
-                sheet.busy = true
-                app.createAgent(request, function(ok, r, m) {
-                    sheet.busy = false
-                    if (!ok) { error.text = m; return }
-                    sheet.close()
-                    sheet.created(r.id)
-                })
+    // Always in view: the form scrolls, the buttons do not.
+    footer: DialogButtons {
+        objectName: "sheetButtons"
+        acceptText: sheet.sourced ? "Send to agent" : "Start agent"
+        busy: sheet.busy
+        acceptEnabled: (workspace.current !== "worktree" || repo.editText.trim() !== "")
+                       && (workspace.current !== "folder" || folder.text.trim() !== "")
+        onRejected: sheet.close()
+        onAccepted: {
+            const kind = sheet.sourced ? "worktree" : workspace.current
+            const request = {
+                name: name.text.trim() !== "" ? name.text.trim() : (sheet.sourced ? sheet.sourceItem.title : "Untitled agent"),
+                workspace: kind,
+                agent: agentBox.currentIndex === 1 ? "codex" : "claude",
+                policy: policyBox.currentText,
+                host: hostBox.currentText,
+                planFirst: planFirst.enabled && planFirst.checked
             }
+            if (kind === "worktree") {
+                request.repoPath = repo.editText.trim()
+                request.branch = branch.text.trim() !== "" ? branch.text.trim() : branch.placeholderText
+                request.baseBranch = base.text.trim()
+            }
+            if (kind === "folder") request.folderPath = folder.text.trim()
+            const extra = app.suggest.extraFolders(sheet.mainPath)
+            if (extra.length > 0) request.extraFolders = extra
+            app.suggest.ownerChose() // the request is what is on screen; a late answer must not change it
+            if (sheet.sourced) request.sourceItemId = sheet.sourceItem.id
+            else request.firstPrompt = prompt.text
+            sheet.busy = true
+            app.createAgent(request, function(ok, r, m) {
+                sheet.busy = false
+                if (!ok) { error.text = m; return }
+                sheet.close()
+                sheet.created(r.id)
+            })
         }
     }
 
+    FolderDialog { id: addFolderDialog; onAccepted: app.suggest.addFolder(sheet.localPath(selectedFolder)) }
     FolderDialog { id: folderDialog; onAccepted: folder.text = selectedFolder.toString().replace("file://", "") }
 }

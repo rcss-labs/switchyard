@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{json, Value};
+mod common;
+use common::{codex_config, codex_config_read_only};
 use switchyard_policies::*;
 use switchyard_proto::model::{AgentKind, Capability as C, PolicyProfile, RuleMode as M};
 use switchyard_proto::rpc::HookCheck;
@@ -263,8 +265,7 @@ fn file_tools_inside_and_outside_the_workspace() {
         json!({"file_path": "src/a.rs", "old_string": "a", "new_string": "b"}),
     );
     assert_eq!(v.0, M::Allow);
-    // Claude refuses these tools outside the workspace whatever is answered
-    // (blockWritesOutsideWorkingDirectories), so the hook says no at once and says why
+    // the same question a shell write raises, so the owner can open the folder
     for (tool, input) in [
         ("Write", json!({"file_path": "/etc/hosts", "content": "x"})),
         (
@@ -284,10 +285,10 @@ fn file_tools_inside_and_outside_the_workspace() {
         let (m, c, r) = verdict(&f, tool, input.clone());
         assert_eq!(
             (m, c),
-            (M::Block, C::FilesOutsideWorkspace),
+            (M::Ask, C::FilesOutsideWorkspace),
             "{tool} {input} ({r})"
         );
-        assert!(r.contains("inside the workspace"), "{r}");
+        assert!(r.contains("write outside workspace: /"), "{r}");
     }
     // reading outside stays a question, and so does a shell write (the sandbox bounds it)
     assert_eq!(
@@ -305,20 +306,20 @@ fn symlink_escapes_are_outside() {
         "Write",
         json!({"file_path": f.ws.join("link/new.txt"), "content": "x"}),
     );
-    assert_eq!(v.0, M::Block, "write through a directory symlink");
+    assert_eq!(v.0, M::Ask, "write through a directory symlink");
     let v = verdict(
         &f,
         "Edit",
         json!({"file_path": "filelink", "old_string": "a", "new_string": "b"}),
     );
-    assert_eq!(v.0, M::Block, "write through a file symlink");
+    assert_eq!(v.0, M::Ask, "write through a file symlink");
     // `..` after a symlink walks the real parent, not the lexical one
     let v = verdict(
         &f,
         "Write",
         json!({"file_path": f.ws.join("link/../x"), "content": "x"}),
     );
-    assert_eq!(v.0, M::Block);
+    assert_eq!(v.0, M::Ask);
     expect(&f, "cat link/secret.txt", M::Ask);
     expect(&f, "echo hi > link/x", M::Ask);
 }
@@ -1406,6 +1407,65 @@ fn claude_sandbox_denies_tools_and_agents_that_hand_out_secrets() {
     );
 }
 
+/// On Linux a sandboxed command reaches every socket it can see, so it must see only its own.
+#[test]
+fn a_claude_sandbox_on_linux_hides_the_sockets_of_the_other_agents() {
+    let opened = |folder: &str| vec![OpenedFolder::new(PathBuf::from(folder), "")];
+    for (dir, opened) in [
+        ("/run/user/1000/switchyard-agents", vec![]),
+        ("/home/u/.local/state/switchyard-runner/agents", vec![]),
+        (
+            "/home/u/.local/state/switchyard-runner/agents",
+            opened("/home/u"),
+        ),
+        ("/run/user/1000/switchyard-agents", opened("/")),
+    ] {
+        let paths = SandboxPaths::new(
+            "/d".into(),
+            "/d/c.sock".into(),
+            format!("{dir}/a.sock").into(),
+        )
+        .with_platform(SandboxPlatform::Linux)
+        .with_home("/home/u".into())
+        .with_own_places(vec![dir.into()])
+        .with_runner_dirs(vec!["/home/u/.local/state/switchyard-runner".into()])
+        .with_opened_folders(opened);
+        let settings = claude_settings(
+            "/usr/local/bin/yard",
+            "s1",
+            Path::new("/w/ws"),
+            &balanced_profile(),
+            &paths,
+            true,
+        );
+        let files = &settings["sandbox"]["filesystem"];
+        assert!(
+            strings(&files["denyRead"]).contains(&dir.to_string()),
+            "{files}"
+        );
+        assert!(
+            strings(&files["allowRead"]).contains(&format!("{dir}/a.sock")),
+            "{files}"
+        );
+        // The Runner's shared socket answers for every session of the host.
+        let shared = "/home/u/.local/state/switchyard-runner/agent.sock".to_string();
+        assert!(strings(&files["denyRead"]).contains(&shared), "{files}");
+    }
+    // A folder that holds more than sockets is not hidden: the agent could not work.
+    let paths = SandboxPaths::new("/d".into(), "/d/c.sock".into(), "/w/a.sock".into())
+        .with_platform(SandboxPlatform::Linux);
+    let settings = claude_settings(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        &paths,
+        true,
+    );
+    let hidden = strings(&settings["sandbox"]["filesystem"]["denyRead"]);
+    assert!(!hidden.contains(&"/w".to_string()), "{hidden:?}");
+}
+
 #[test]
 fn sandboxes_hide_tmux_servers_on_both_platforms() {
     for platform in [SandboxPlatform::MacOs, SandboxPlatform::Linux] {
@@ -1431,6 +1491,14 @@ fn sandboxes_hide_tmux_servers_on_both_platforms() {
         )
         .config_toml;
         for hidden in ["/tmp/tmux-1000", "/var/tmp/tm/tmux-1000"] {
+            // by its real path for Linux: on a Mac, where this test may run, /tmp is a link
+            let (_, base) = hidden.split_once("/tmp/").unwrap();
+            let folder = hidden.strip_suffix(base).unwrap();
+            let hidden = match platform {
+                SandboxPlatform::MacOs => PathBuf::from(hidden),
+                SandboxPlatform::Linux => std::fs::canonicalize(folder).unwrap().join(base),
+            };
+            let hidden = hidden.display();
             assert!(
                 toml.contains(&format!("\"{hidden}\" = \"deny\"")),
                 "{platform:?} codex: {hidden}\n{toml}"
@@ -1590,7 +1658,7 @@ fn claude_sandbox_can_be_switched_off_with_one_parameter() {
 
 #[test]
 fn codex_config_for_planning_cannot_write_the_workspace() {
-    let toml = switchyard_policies::codex_config_read_only(
+    let toml = codex_config_read_only(
         "/usr/local/bin/yard",
         "s1",
         Path::new("/w/ws"),
@@ -1608,7 +1676,7 @@ fn codex_config_for_planning_cannot_write_the_workspace() {
     );
     // hooks and the session's own socket stay
     assert!(toml.contains("[[hooks.PreToolUse]]"));
-    assert!(toml.contains("\"/private/tmp/sw/agent-s1.sock\" = \"write\""));
+    assert!(toml.contains("\"/private/tmp/sw/agent-s1.sock\" = \"allow\""));
     let normal = codex_config(
         "/usr/local/bin/yard",
         "s1",
@@ -1639,6 +1707,122 @@ fn codex_config_trusts_exactly_the_session_folder() {
     assert_eq!(toml.matches("trust_level").count(), 1, "{toml}");
 }
 
+/// The files an owner gets who sets nothing: Core's default folders lie in the home, where they are
+/// secret places of their own as well.
+#[test]
+fn codex_can_read_its_file_with_the_default_folders() {
+    let home = Path::new("/Users/u");
+    for (platform, data, socket, agents) in [
+        (
+            SandboxPlatform::MacOs,
+            "/Users/u/Library/Application Support/Switchyard",
+            "/Users/u/Library/Application Support/Switchyard/core.sock",
+            "/var/folders/ab/cdef/T/switchyard-agents",
+        ),
+        (
+            SandboxPlatform::Linux,
+            "/Users/u/.local/share/switchyard",
+            "/run/user/1000/switchyard.sock",
+            "/run/user/1000/switchyard-agents",
+        ),
+    ] {
+        let paths = SandboxPaths::new(
+            PathBuf::from(data),
+            PathBuf::from(socket),
+            PathBuf::from(agents).join("s1.sock"),
+        )
+        .with_runtime_dir(PathBuf::from("/run/user/1000"))
+        .with_platform(platform);
+        let scratch = home.join("switchyard/scratch/s1");
+        for read_only in [false, true] {
+            let make = if read_only {
+                codex_config_read_only
+            } else {
+                codex_config
+            };
+            let launch = make("yard", "s1", &scratch, &balanced_profile(), home, &paths);
+            let file: toml::Table = launch.config_toml.parse().unwrap();
+            let places = &file["permissions"]["switchyard"]["filesystem"];
+            assert_eq!(places[data].as_str(), Some("deny"), "{platform:?}");
+        }
+    }
+}
+
+/// Codex keeps a snapshot of the login shell in its private home, inside Switchyard's data, which its
+/// sandbox closes. bash goes on without it; `sh` (dash) ended every command with exit code 2.
+#[test]
+fn codex_uses_no_shell_snapshot_on_linux() {
+    let made = |platform| -> toml::Table {
+        codex_config(
+            "yard",
+            "s1",
+            Path::new("/w/ws"),
+            &balanced_profile(),
+            Path::new("/Users/u"),
+            &sandbox_paths(platform),
+        )
+        .config_toml
+        .parse()
+        .unwrap()
+    };
+    let linux = made(SandboxPlatform::Linux);
+    assert_eq!(linux["features"]["shell_snapshot"].as_bool(), Some(false));
+    assert!(!made(SandboxPlatform::MacOs).contains_key("features"));
+}
+
+/// On Linux Codex mounts something over every place of the profile. A mount on a link, or a second
+/// one on the same file (`/bin/x` beside `/usr/bin/x`, `/var/run` beside `/run`), fails, and then
+/// no command starts.
+#[test]
+fn codex_on_linux_mounts_each_place_once_and_never_on_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let home = root.join("home");
+    let kept = root.join("dotfiles");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(kept.join("ssh")).unwrap();
+    std::fs::write(kept.join("netrc"), "made up").unwrap();
+    std::os::unix::fs::symlink(kept.join("ssh"), home.join(".ssh")).unwrap();
+    std::os::unix::fs::symlink("../dotfiles/ssh", home.join(".aws")).unwrap();
+    std::os::unix::fs::symlink(kept.join("netrc"), home.join(".netrc")).unwrap();
+    std::os::unix::fs::symlink(root.join("not-there"), home.join(".kube")).unwrap();
+    let toml = codex_config(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        &home,
+        &sandbox_paths(SandboxPlatform::Linux),
+    )
+    .config_toml;
+    let table = toml
+        .split("[permissions.switchyard.filesystem]\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n[").next())
+        .unwrap();
+    let places: Vec<(&Path, &str)> = table
+        .lines()
+        .filter_map(|line| line.trim().split_once("\" = \""))
+        .map(|(place, access)| (Path::new(&place[1..]), access.trim_end_matches('"')))
+        .collect();
+    assert!(places.len() > 20, "{table}");
+    let mut seen = std::collections::HashSet::new();
+    for (place, _) in &places {
+        assert!(seen.insert(*place), "{} twice", place.display());
+        for part in place.ancestors() {
+            assert!(!part.is_symlink(), "{} is behind a link", place.display());
+        }
+    }
+    for real in ["dotfiles/ssh", "dotfiles/netrc", "not-there"] {
+        let real = root.join(real);
+        assert!(
+            places.contains(&(real.as_path(), "deny")),
+            "{} is not closed\n{table}",
+            real.display()
+        );
+    }
+}
+
 #[test]
 fn codex_config_reaches_the_same_bar() {
     let launch = codex_config(
@@ -1661,7 +1845,7 @@ fn codex_config_reaches_the_same_bar() {
         "\"/w/ws/.git\" = \"read\"",
         "\"/Users/u/repo/.git/hooks\" = \"read\"",
         "\"/Users/u/repo/.git/config\" = \"read\"",
-        "\"/private/tmp/sw/agent-s1.sock\" = \"write\"",
+        "\"/private/tmp/sw/agent-s1.sock\" = \"allow\"",
     ] {
         assert!(toml.contains(line), "missing {line}\n{toml}");
     }
@@ -1689,10 +1873,38 @@ fn codex_config_reaches_the_same_bar() {
     ] {
         assert!(linux.contains(line), "missing {line}\n{linux}");
     }
-    // the agent socket entry must come after the deny of the directory it may live in
-    let deny = toml.find("Switchyard\" = \"deny\"").unwrap();
-    let allow = toml.find("agent-s1.sock\" = \"write\"").unwrap();
-    assert!(deny < allow);
+    // The socket is a file, not a folder. As a filesystem entry it makes Codex's Linux sandbox
+    // look for `<socket>/.aws` and stop with ENOTDIR, so no agent starts; connecting needs only
+    // the entry of the network table (checked with the real sandboxes on both systems).
+    for toml in [toml, &linux] {
+        assert!(
+            !toml.contains("agent-s1.sock\" = \"write\""),
+            "the agent socket is a file and must not be a filesystem entry\n{toml}"
+        );
+        assert!(toml.contains("agent-s1.sock\" = \"allow\""));
+    }
+}
+
+#[test]
+fn no_writable_entry_of_the_codex_profile_is_a_file() {
+    // Codex treats every `write` entry as a folder root on Linux.
+    let linux = codex_config(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        Path::new("/home/u"),
+        &sandbox_paths(SandboxPlatform::Linux),
+    )
+    .config_toml;
+    let file_like = |path: &str| {
+        let name = path.rsplit('/').next().unwrap_or("");
+        name.ends_with(".sock") || name.ends_with(".json") || name.ends_with(".toml")
+    };
+    for line in linux.lines().filter(|l| l.ends_with("= \"write\"")) {
+        let path = line.trim_start_matches('"').split('"').next().unwrap_or("");
+        assert!(!file_like(path), "a writable entry that is a file: {line}");
+    }
 }
 
 #[test]
@@ -1821,6 +2033,7 @@ fn hook_output_adapters_fail_closed() {
         reason: reason.into(),
         approval_id: None,
         also: vec![],
+        no_dialog: false,
     };
     let claude_allow = claude_hook_output(&v(M::Allow, "ok"));
     assert_eq!(claude_allow.exit_code, 0);
@@ -1901,7 +2114,7 @@ fn codex_config_confines_the_agent() {
     assert!(toml.contains("[[hooks.PreToolUse]]"));
     assert!(toml.contains("matcher = \".*\""));
     assert!(
-        toml.contains("command = \"/usr/local/bin/yard hook check --agent codex --session s1\"")
+        toml.contains("command = \"/usr/local/bin/yard hook check --agent codex --session s1 --wait-seconds 3540\"")
     );
     assert!(launch.args.windows(2).any(|w| w == ["-p", "switchyard-s1"]));
     // Codex exits with "cannot be used multiple times" when the launcher adds its own.
@@ -3136,6 +3349,7 @@ fn claude_settings_pin_every_scalar_a_repository_could_flip() {
         assert_eq!(s[key]["command"], "true", "{key}");
     }
     assert_eq!(s["otelHeadersHelper"], "true");
+    assert_eq!(s["subagentStatusLine"]["command"], "true");
     // live: a repository skill's inline !`cmd` ran as the skill loaded, with no hook call
     assert_eq!(s["disableSkillShellExecution"], true);
     assert_eq!(s["defaultShell"], "bash");

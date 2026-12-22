@@ -3,7 +3,6 @@
 
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
 use switchyard_policies as p;
 use switchyard_proto::{
     Approval, ApprovalDecision, Capability, HookCheck, HookVerdict, PolicyProfile, RuleMode,
@@ -19,6 +18,12 @@ pub struct Evaluation {
     pub detail: String,
     /// The host the deciding item would open, from the classification.
     pub host: Option<String>,
+    /// The path an outside write would touch, when that write is the one thing the verdict asks
+    /// about (no other gated part): what an approval could open a folder for.
+    pub outside_write: Option<std::path::PathBuf>,
+    /// The file outside the workspace that one of the agent's own file tools (not a shell command)
+    /// would write, whatever is decided about it.
+    pub file_tool_outside: Option<std::path::PathBuf>,
 }
 
 /// Grants from stored approvals decided `session` or `always`, so they survive restarts. Each
@@ -48,29 +53,16 @@ pub fn exact_grant(capability: Capability, detail: &str) -> p::Grant {
     }
 }
 
-/// What the policy needs to know about the computer, resolved by the caller.
-pub struct Surroundings {
-    /// The push URL Core recorded when it created the workspace.
-    pub origin_url: Option<String>,
-    /// Real targets of links in `~/.claude` and `~/.codex` (`protected_link_targets`).
-    pub protected_links: Vec<std::path::PathBuf>,
-}
-
+/// `items` is the call as its agent's computer classified it.
 pub fn evaluate(
     check: &HookCheck,
-    workspace: &Path,
-    branch: Option<String>,
-    profile: PolicyProfile,
+    items: &[p::Classified],
+    profile: &PolicyProfile,
     overrides: &BTreeMap<Capability, RuleMode>,
     grants: &[p::Grant],
-    around: Surroundings,
 ) -> Evaluation {
-    let mut ctx = p::Context::new(workspace.to_path_buf(), branch, profile);
-    ctx.origin_url = around.origin_url;
-    ctx.protected_links = around.protected_links;
-    let verdict = p::evaluate(check, &ctx, overrides, grants);
+    let verdict = p::decide(items, profile, overrides, grants);
     // The verdict's reason names the item that decided it; its detail is what a grant must match.
-    let items = p::classify(check, &ctx);
     let chosen = items
         .iter()
         .find(|c| verdict.reason == format!("{}: {}", c.capability.label(), c.detail))
@@ -81,6 +73,17 @@ pub fn evaluate(
         })
         .cloned();
     let host = chosen.as_ref().and_then(|c| c.host.clone());
+    let outside_write = chosen
+        .as_ref()
+        .filter(|c| {
+            verdict.mode == RuleMode::Ask
+                && verdict.also.is_empty()
+                && c.capability == Capability::FilesOutsideWorkspace
+        })
+        .and_then(|c| c.outside_write.clone());
+    let file_tool_outside = is_file_tool(&check.tool_name)
+        .then(|| items.iter().find_map(|i| i.outside_write.clone()))
+        .flatten();
     let detail = chosen
         .map(|c| c.detail)
         .unwrap_or_else(|| fallback_detail(check));
@@ -88,21 +91,14 @@ pub fn evaluate(
         verdict,
         detail,
         host,
+        outside_write,
+        file_tool_outside,
     }
 }
 
-/// Every gated part of a check as (capability, exact detail), for using up approved-once grants.
-pub fn parts_of(
-    check: &HookCheck,
-    workspace: &Path,
-    branch: Option<String>,
-    profile: PolicyProfile,
-) -> Vec<(Capability, String)> {
-    let ctx = p::Context::new(workspace.to_path_buf(), branch, profile);
-    p::classify(check, &ctx)
-        .into_iter()
-        .map(|c| (c.capability, c.detail))
-        .collect()
+/// Claude's tools that write files by themselves, outside its sandbox.
+pub(crate) fn is_file_tool(name: &str) -> bool {
+    matches!(name, "Write" | "Edit" | "MultiEdit" | "NotebookEdit")
 }
 
 /// Used when the classifier has no detail: the command, path or URL in the tool input.
@@ -120,48 +116,6 @@ pub fn validate_overrides(
     overrides: &BTreeMap<Capability, RuleMode>,
 ) -> Result<(), String> {
     p::validate_overrides(profile, overrides).map_err(|e| format!("{e:?}"))
-}
-
-pub use p::SandboxPaths;
-
-/// Claude Code's settings for one session. The OS sandbox is on unless `sandbox` is false.
-pub fn claude_settings(
-    yard: &str,
-    session_id: &str,
-    profile: &PolicyProfile,
-    workspace: &Path,
-    paths: &SandboxPaths,
-    sandbox: bool,
-) -> Value {
-    p::claude_settings(yard, session_id, workspace, profile, paths, sandbox)
-}
-
-pub struct CodexFiles {
-    pub args: Vec<String>,
-    pub config_toml: String,
-    pub profile_name: String,
-}
-
-pub fn codex_config(
-    yard: &str,
-    session_id: &str,
-    profile: &PolicyProfile,
-    workspace: &Path,
-    home: &Path,
-    paths: &SandboxPaths,
-    read_only: bool,
-) -> CodexFiles {
-    let make = if read_only {
-        p::codex_config_read_only
-    } else {
-        p::codex_config
-    };
-    let launch = make(yard, session_id, workspace, profile, home, paths);
-    CodexFiles {
-        args: launch.args,
-        config_toml: launch.config_toml,
-        profile_name: launch.profile_name,
-    }
 }
 
 #[cfg(test)]
@@ -185,6 +139,7 @@ mod tests {
             decided_at: None,
             also: vec![],
             warning: None,
+            folder: None,
         };
         let grants = grants_from(&[approval]);
         assert_eq!(grants.len(), 1, "{grants:?}");
@@ -213,6 +168,7 @@ mod tests {
                 host: None,
             }],
             warning: None,
+            folder: None,
         };
         let details: Vec<Option<String>> = grants_from(&[approval])
             .into_iter()

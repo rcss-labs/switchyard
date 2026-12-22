@@ -17,7 +17,7 @@ const GUARDED: &[&str] = &["hooks", "config", "config.worktree", "modules"];
 
 /// Absolute paths for the generated sandboxes. A read-only place wins over a writable one that
 /// holds it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GitPlaces {
     pub writable: Vec<PathBuf>,
     pub read_only: Vec<PathBuf>,
@@ -57,6 +57,48 @@ pub fn own_git_dirs(checkout: &Path) -> Option<GitDirs> {
         git_dir,
         common_dir,
     })
+}
+
+/// The git directory outside `folder` that the folder's `.git` file leads to, and that knows this
+/// folder in turn: a linked worktree's, or a submodule's. A pointer the other side does not confirm
+/// could name any repository of the owner and counts for nothing.
+fn outside_git(folder: &Path) -> Option<GitDirs> {
+    if let Some(dirs) = own_git_dirs(folder) {
+        return (dirs.git_dir != dirs.common_dir).then_some(dirs);
+    }
+    let work = std::fs::canonicalize(folder).ok()?;
+    let text = read_small(&work.join(".git"))?;
+    let target = text.trim().strip_prefix("gitdir:")?.trim();
+    let git_dir = std::fs::canonicalize(work.join(target)).ok()?;
+    let named = crate::gitfiles::configured_work_tree(&git_dir)?;
+    (is_git_directory(&git_dir) && std::fs::canonicalize(named).ok()? == work).then(|| GitDirs {
+        common_dir: git_dir.clone(),
+        git_dir,
+    })
+}
+
+/// What is recorded when a folder is opened: the git directory outside it that belongs to it, or
+/// empty text.
+pub fn outside_git_record(folder: &Path) -> String {
+    outside_git(folder)
+        .map(|dirs| dirs.git_dir.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// What an opened folder needs of the repository it belongs to, when that lies outside: a commit's
+/// places and the worktree's own directory, or the whole git directory of a submodule. Only while
+/// it is the one `recorded` when the folder was opened.
+pub(crate) fn outside_places(folder: &Path, recorded: &str) -> Vec<PathBuf> {
+    match outside_git(folder) {
+        Some(dirs) if dirs.git_dir == Path::new(recorded) => {
+            if dirs.git_dir == dirs.common_dir {
+                return vec![dirs.git_dir];
+            }
+            let platform = SandboxPlatform::host();
+            git_places(folder, Some(&dirs), platform).writable
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The git places of `checkout`. `git` is its confirmed repository ([`own_git_dirs`], compared

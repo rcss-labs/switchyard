@@ -12,12 +12,17 @@ import SwitchyardKit
     /// The sheet currently on screen, for tests that press its buttons the way the owner does.
     static weak var current: NSAlert?
 
-    func present(_ confirmation: ConfirmationQuestion, onEnded: @escaping () -> Void) {
+    /// The view that asks. Its question belongs on its own window, not on the key window, which can be the menu bar's.
+    weak var view: NSView?
+
+    func present(_ confirmation: ConfirmationQuestion, onEnded: @escaping () -> Void) async {
         if shown === confirmation { return }
         closeByCode()
-        guard let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.toolbar != nil }) else {
-            confirmation.resolve(.closedByCode); onEnded(); return
-        }
+        if let window = view?.window, window.isMiniaturized { window.deminiaturize(nil) }
+        // A window that was just opened for the question takes a moment to appear.
+        for _ in 0..<40 where view?.window?.isVisible != true && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+        if Task.isCancelled { return }
+        guard let window = view?.window, window.isVisible else { confirmation.resolve(.closedByCode); onEnded(); return }
         let alert = NSAlert()
         alert.messageText = confirmation.title
         alert.informativeText = confirmation.message
@@ -28,6 +33,7 @@ import SwitchyardKit
             if index == 0 && confirmation.buttons.count > 1 && button.role == .cancel { added.keyEquivalent = "\u{1b}" }
         }
         self.alert = alert; shown = confirmation; Self.current = alert
+        confirmation.isShown = true
         alert.beginSheetModal(for: window) { [weak self] response in
             MainActor.assumeIsolated {
                 let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
@@ -50,6 +56,13 @@ import SwitchyardKit
     }
 }
 
+/// Tells which view, and so which window, this place is in.
+private struct ViewFinder: NSViewRepresentable {
+    let found: (NSView) -> Void
+    func makeNSView(context: Context) -> NSView { let view = NSView(); found(view); return view }
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
 private struct ConfirmationHost: ViewModifier {
     let current: ConfirmationQuestion?
     let onEnded: () -> Void
@@ -57,8 +70,9 @@ private struct ConfirmationHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .background(ViewFinder { presenter.view = $0 })
             .task(id: current.map(ObjectIdentifier.init)) {
-                if let current { presenter.present(current, onEnded: onEnded) } else { presenter.closeByCode() }
+                if let current { await presenter.present(current, onEnded: onEnded) } else { presenter.closeByCode() }
             }
             .onDisappear { presenter.closeByCode() }
     }
@@ -86,7 +100,7 @@ extension View {
 
     /// The same for a question shown while `isPresented` is true. What the buttons act on is fixed when it opens.
     func confirmation(isPresented: Binding<Bool>, title: @autoclosure @escaping () -> String, message: @autoclosure @escaping () -> String = "",
-                      buttons: @escaping () -> [ConfirmationButton]) -> some View {
-        modifier(BoolConfirmation(isPresented: isPresented, make: { ConfirmationQuestion(title: title(), message: message(), buttons: buttons()) }))
+                      onClosed: @escaping @MainActor () -> Void = {}, buttons: @escaping () -> [ConfirmationButton]) -> some View {
+        modifier(BoolConfirmation(isPresented: isPresented, make: { ConfirmationQuestion(title: title(), message: message(), buttons: buttons(), onClosed: onClosed) }))
     }
 }

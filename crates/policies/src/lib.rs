@@ -9,6 +9,7 @@ mod classify;
 mod commands;
 mod engine;
 mod evaluate;
+mod folders;
 mod gitfiles;
 mod gitplaces;
 mod paths;
@@ -18,12 +19,13 @@ mod shell;
 pub use agents::{
     claude_hook_output, claude_launch_args, claude_settings, claude_unavailable_output,
     codex_config, codex_config_read_only, codex_hook_output, codex_unavailable_output,
-    git_common_dir, known_gaps, ClaudeLaunchOptions, CodexLaunch, HookOutput, ProjectConfig,
-    SandboxPaths, SandboxPlatform, UNPINNABLE_CLAUDE_KEYS,
+    git_common_dir, known_gaps, runner_dirs, ClaudeLaunchOptions, CodexLaunch, HookOutput,
+    OpenedFolder, ProjectConfig, SandboxPaths, SandboxPlatform, UNPINNABLE_CLAUDE_KEYS,
 };
-pub use classify::{classify, Classified, Context, Floor};
-pub use evaluate::{evaluate, Grant};
+pub use classify::{classify, writes_only_in_opened, Classified, Context, Floor};
+pub use evaluate::{decide, evaluate, Grant};
+pub use folders::{about_folder, folder_candidates, is_own_place, leads_to, visible};
 pub use gitfiles::GitDirs;
-pub use gitplaces::{git_places, own_git_dirs, GitPlaces};
-pub use paths::protected_link_targets;
+pub use gitplaces::{git_places, outside_git_record, own_git_dirs, GitPlaces};
+pub use paths::{mountable_places, protected_link_targets, Access};
 pub use profile::{balanced_profile, validate_overrides, PolicyError};

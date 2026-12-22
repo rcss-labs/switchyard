@@ -6,11 +6,11 @@ use std::collections::BTreeMap;
 
 /// Declares a snake_case string enum that is comparable, hashable and serializable.
 macro_rules! wire_enum {
-    ($(#[$meta:meta])* $name:ident { $($variant:ident),+ $(,)? }) => {
+    ($(#[$meta:meta])* $name:ident { $($(#[$vmeta:meta])* $variant:ident),+ $(,)? }) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
         #[serde(rename_all = "snake_case")]
-        pub enum $name { $($variant),+ }
+        pub enum $name { $($(#[$vmeta])* $variant),+ }
         impl $name {
             pub const ALL: &'static [$name] = &[$($name::$variant),+];
         }
@@ -39,8 +39,82 @@ wire_enum!(SessionState {
 });
 wire_enum!(
     /// Why a session is in `WaitingOnMe`.
-    WaitingReason { PlanReady, Approval, Question, CredentialsUnavailable }
+    ///
+    /// `Terminal`: the CLI is asking something Core cannot see (its trust dialog, a login, an
+    /// update notice, the sandbox's network prompt); the owner answers it in the terminal.
+    /// `Interrupted`: the agent was stopped in the middle of a turn and waits for Continue.
+    WaitingReason { PlanReady, Approval, Question, CredentialsUnavailable, Terminal, Interrupted }
 );
+wire_enum!(
+    /// What is running the agent's CLI (docs/direct-terminal.md, section 2).
+    TerminalStatus {
+        /// No run, and none is wanted (ended, failed, finished, or not started yet).
+        None,
+        /// A launch is offered and waits for a terminal to claim it.
+        Wanted,
+        /// A run is live in the terminal of a registered host client (`terminals.register`).
+        Live,
+        /// A run is live in a terminal that is not a registered client's: `yard run` or
+        /// `yard attach` in the owner's own terminal.
+        Elsewhere
+    }
+);
+#[allow(clippy::derivable_impls)] // the enum is declared by `wire_enum!`, which cannot mark a default
+impl Default for TerminalStatus {
+    fn default() -> Self {
+        TerminalStatus::None
+    }
+}
+wire_enum!(
+    /// How the process started by a `Launch` is reached.
+    LaunchKind {
+        /// `argv` is the agent CLI, started with `env` in `cwd`.
+        Local,
+        /// `argv` is an `ssh -tt` command to the host; it carries no secret.
+        Ssh
+    }
+);
+wire_enum!(
+    /// Why a run ended, as reported by `yard run`.
+    ExitCause {
+        /// The CLI ended by itself (exit code or signal).
+        Exited,
+        /// The terminal went away (SIGHUP) and `yard run` stopped the CLI.
+        TerminalClosed,
+        /// Core asked `yard run` to stop (`stop`), or it got SIGTERM.
+        Stopped,
+        /// Core asked for a restart: `yard run` claims the next launch in the same terminal.
+        Restart,
+        /// The ssh connection to a remote host ended.
+        Connection
+    }
+);
+wire_enum!(
+    /// Why an agent's run ended without the agent being finished (`Session.interruption`).
+    InterruptionCause {
+        AppQuit,
+        TerminalClosed,
+        Connection,
+        CoreLost,
+        Update,
+        Unknown
+    }
+);
+wire_enum!(
+    /// Why `runs.stop_all` is asked.
+    StopReason { AppQuit, Update }
+);
+
+wire_enum!(
+    /// The answer of `hook.permission`.
+    PermissionAnswer {
+        Allow,
+        Deny,
+        /// Nobody decided in time (or there is nothing to decide): leave it to the CLI's own dialog.
+        Undecided
+    }
+);
+
 wire_enum!(RuleMode { Allow, Ask, Block });
 wire_enum!(
     /// One variant per row of the capability table in design section 8.1.
@@ -113,11 +187,10 @@ wire_enum!(CredentialVisibility {
     HelperOnly,
     EnvVisible
 });
-wire_enum!(HostStatus {
-    Connected,
-    Connecting,
-    Disconnected
-});
+wire_enum!(
+    /// `NeedsUpdate`: the Runner there is too old for this Core; nothing is sent to it.
+    HostStatus { Connected, Connecting, Disconnected, NeedsUpdate }
+);
 wire_enum!(ExtensionKind { Plugin, Skill });
 wire_enum!(
     /// Where an extension comes from. `Plugin` means it is part of a plugin.
@@ -200,7 +273,7 @@ pub struct Session {
     /// Why the session is `failed`; absent otherwise.
     #[serde(default)]
     pub failure_reason: Option<String>,
-    /// The agent CLI's own conversation id, used to resume it after tmux is lost. Claude: the
+    /// The agent CLI's own conversation id, used to resume it after its run ended. Claude: the
     /// session id; Codex: captured from its first hook payload.
     #[serde(default)]
     pub conversation_id: Option<String>,
@@ -239,11 +312,121 @@ pub struct Session {
     /// The repository uses Git LFS: files come as pointer files, because no filter runs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub uses_lfs: bool,
+    /// Who runs the agent's CLI right now. Absent (`none`) for an old Core.
+    #[serde(default, skip_serializing_if = "TerminalStatus::is_none")]
+    pub terminal: TerminalStatus,
+    /// How the last run ended without the agent being finished; cleared by the next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interruption: Option<Interruption>,
+    /// The last message of the agent's most recent turn (`Stop`'s `last_assistant_message`),
+    /// kept after the agent has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message: Option<String>,
+    /// When the last hook event of the agent arrived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event_at: Option<DateTime<Utc>>,
+    /// Folders the owner opened for this session, as resolved paths: writes there count as
+    /// inside the workspace. Kept across resume and reboot, gone with the session. Local
+    /// sessions only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_folders: Vec<String>,
+    /// For each opened folder, the git directory outside it that belonged to it when it was opened
+    /// (a linked worktree's or a submodule's; empty text: none). A different answer at a later
+    /// launch opens nothing outside the folder.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra_folder_git: std::collections::BTreeMap<String, String>,
+    /// Names of other running agents that had this session's folder or an opened folder when the
+    /// session was created. Said once, to the owner; nothing is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_agents: Vec<String>,
+    /// The opened folders the running agent was started with: its sandbox holds exactly these.
+    /// A folder in `extra_folders` that is not here yet needs a restart of the agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders_in_agent: Vec<String>,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub ended_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub usage: TokenUsage,
+}
+
+impl TerminalStatus {
+    pub fn is_none(&self) -> bool {
+        *self == TerminalStatus::None
+    }
+}
+
+/// How an agent's last run ended without the agent being finished.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Interruption {
+    pub cause: InterruptionCause,
+    /// The last turn event was not `Stop`, `Interrupt` or `StopFailure`: a step may be half done.
+    pub was_working: bool,
+    pub at: DateTime<Utc>,
+}
+
+/// How long `yard run` waits while stopping its CLI (section 5 of the design).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopPlan {
+    /// After SIGTERM to the CLI: wait this long before SIGKILL to it.
+    pub term_wait_ms: u64,
+    /// After SIGTERM to what the CLI left behind: wait this long before SIGKILL to the rest.
+    pub kill_wait_ms: u64,
+}
+
+impl Default for StopPlan {
+    fn default() -> Self {
+        Self {
+            term_wait_ms: 5000,
+            kill_wait_ms: 2000,
+        }
+    }
+}
+
+/// What `yard run` needs to start one CLI. The environment holds secrets: it is sent only to the
+/// process that claimed the run, goes into `execve` and nowhere else, and `Debug` shows names only.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Launch {
+    pub run_id: String,
+    /// Grows with every offer for the session; a run holds one generation.
+    pub generation: u64,
+    pub kind: LaunchKind,
+    pub argv: Vec<String>,
+    /// Exactly the environment of the CLI, apart from the terminal variables `yard run` adds.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub stop: StopPlan,
+}
+
+impl std::fmt::Debug for Launch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The prompt is in argv and the secrets are in env: show the program, the count and the
+        // variable names, never values.
+        f.debug_struct("Launch")
+            .field("run_id", &self.run_id)
+            .field("generation", &self.generation)
+            .field("kind", &self.kind)
+            .field("program", &self.argv.first())
+            .field("argc", &self.argv.len())
+            .field("env_names", &self.env.keys().collect::<Vec<_>>())
+            .field("cwd", &self.cwd)
+            .field("stop", &self.stop)
+            .finish()
+    }
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunExit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// The signal that ended the CLI, when it did not exit by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<i32>,
+    pub cause: ExitCause,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -311,6 +494,45 @@ pub struct Approval {
     /// What approving really opens, in words for the owner (network approvals).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// The folder `approvals.decide` could open for the rest of the session (`open_folder`), set
+    /// by Core from the policy decision when the only thing asked is writing outside the
+    /// workspace of a local session, and never for a place that may not be opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<ApprovalFolder>,
+}
+
+/// The folder an approval could open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalFolder {
+    /// The real path, links followed: exactly what is opened.
+    pub path: String,
+    /// The last part of the path, for display: hidden and direction-changing characters are
+    /// written out. "home folder" for the owner's home, "whole computer" for `/`.
+    pub name: String,
+    /// `path` for display, written out like `name`.
+    #[serde(default)]
+    pub shown_path: String,
+    /// What opening it means, in plain words for the owner.
+    #[serde(default)]
+    pub access: String,
+    /// What a special folder is (logins, start files, programs, the home folder), in one
+    /// sentence. Information, not a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    pub is_repo: bool,
+    /// The repository has uncommitted changes.
+    pub dirty: bool,
+    /// Names of other running agents that work in this folder or have it open. Only said, never
+    /// a reason to refuse.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_agents: Vec<String>,
+    /// One file cannot be allowed, because something else than the hook would still refuse the
+    /// write: the answers are to open the folder (`session` with `open_folder`) or to deny.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_whole_folder: bool,
+    /// The agent shows no dialog and no hook waits: the question stays open when the turn ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_dialog: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -338,6 +560,25 @@ pub struct Host {
     #[serde(default)]
     pub daemon_version: Option<String>,
     pub status: HostStatus,
+    /// Only when `status` is `needs_update`: the exact command that updates the Runner there. The
+    /// owner runs it on the computer Core runs on; clients only show it, as text to copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_command: Option<String>,
+}
+
+impl Host {
+    /// `yard host add <name> <target>`, quoted for a shell where a word needs it.
+    pub fn update_command_for(name: &str, ssh_target: &str) -> String {
+        fn word(text: &str) -> String {
+            let plain = |c: char| c.is_ascii_alphanumeric() || "@._:/+%=-".contains(c);
+            if !text.is_empty() && text.chars().all(plain) {
+                text.to_string()
+            } else {
+                format!("'{}'", text.replace('\'', "'\\''"))
+            }
+        }
+        format!("yard host add {} {}", word(name), word(ssh_target))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -491,6 +732,9 @@ pub struct Settings {
     pub claude_path: String,
     /// Full path of `codex` on this computer (`~/` allowed). Empty: found automatically.
     pub codex_path: String,
+    /// Ask a headless Claude Code or Codex which repository a new agent needs (see
+    /// `workspace.suggest`). Off: only a link in the text can name it, and nothing is sent.
+    pub suggest_workspace: bool,
 }
 
 impl Default for Settings {
@@ -514,6 +758,7 @@ impl Default for Settings {
             check_for_updates: true,
             claude_path: String::new(),
             codex_path: String::new(),
+            suggest_workspace: true,
         }
     }
 }
@@ -609,4 +854,181 @@ pub struct UsageSummary {
     /// Union of the unpriced models of all sessions in the summary.
     #[serde(default)]
     pub unpriced_models: Vec<String>,
+}
+
+#[cfg(test)]
+mod direct_terminal_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn launch() -> Launch {
+        Launch {
+            run_id: "run-1".into(),
+            generation: 3,
+            kind: LaunchKind::Local,
+            argv: vec!["/usr/bin/claude".into(), "--resume".into(), "abc".into()],
+            env: BTreeMap::from([
+                ("ANTHROPIC_API_KEY".into(), "sk-very-secret-value".into()),
+                ("SWITCHYARD_SESSION_ID".into(), "s1".into()),
+            ]),
+            cwd: "/work/tree".into(),
+            stop: StopPlan {
+                term_wait_ms: 5000,
+                kill_wait_ms: 2000,
+            },
+        }
+    }
+
+    #[test]
+    fn launch_round_trips_and_debug_hides_env() {
+        let original = launch();
+        let wire = serde_json::to_value(&original).unwrap();
+        assert_eq!(wire["kind"], "local");
+        assert_eq!(wire["env"]["ANTHROPIC_API_KEY"], "sk-very-secret-value");
+        assert_eq!(
+            serde_json::from_value::<Launch>(wire).unwrap(),
+            original,
+            "round trip"
+        );
+        let shown = format!("{:?} {:#?}", original, original);
+        assert!(!shown.contains("sk-very-secret-value"), "{shown}");
+        assert!(shown.contains("ANTHROPIC_API_KEY"), "names stay visible");
+        assert!(shown.contains("SWITCHYARD_SESSION_ID"));
+    }
+
+    #[test]
+    fn an_ssh_launch_needs_only_the_argv() {
+        let parsed: Launch = serde_json::from_value(json!({
+            "run_id": "r", "generation": 1, "kind": "ssh", "argv": ["ssh", "-tt", "--", "h"]
+        }))
+        .unwrap();
+        assert_eq!(parsed.kind, LaunchKind::Ssh);
+        assert!(parsed.env.is_empty());
+        assert_eq!(parsed.stop, StopPlan::default());
+        assert_eq!(parsed.stop.term_wait_ms, 5000);
+        assert_eq!(parsed.stop.kill_wait_ms, 2000);
+    }
+
+    #[test]
+    fn old_session_json_without_new_fields_parses() {
+        let old = json!({
+            "id": "s1", "name": "n", "agent": "claude", "host": "local",
+            "workspace_kind": "scratch", "path": "/p", "tmux_target": "t", "policy": "balanced",
+            "state": "running", "created_at": "2026-03-04T10:00:00Z"
+        });
+        let s: Session = serde_json::from_value(old).unwrap();
+        assert_eq!(s.terminal, TerminalStatus::None);
+        assert!(s.interruption.is_none());
+        assert!(s.last_message.is_none());
+        assert!(s.last_event_at.is_none());
+        // and nothing new is written while it is empty
+        let back = serde_json::to_value(&s).unwrap();
+        for key in ["terminal", "interruption", "last_message", "last_event_at"] {
+            assert!(back.get(key).is_none(), "{key} should be omitted");
+        }
+    }
+
+    #[test]
+    fn new_session_fields_use_snake_case_names() {
+        let mut s: Session = serde_json::from_value(json!({
+            "id": "s1", "name": "n", "agent": "codex", "host": "local",
+            "workspace_kind": "scratch", "path": "/p", "tmux_target": "",
+            "policy": "balanced", "state": "waiting_on_me", "waiting_reason": "interrupted",
+            "created_at": "2026-03-04T10:00:00Z",
+            "terminal": "elsewhere",
+            "interruption": {"cause": "core_lost", "was_working": true, "at": "2026-03-04T10:05:00Z"},
+            "last_message": "done", "last_event_at": "2026-03-04T10:04:00Z"
+        }))
+        .unwrap();
+        assert_eq!(s.waiting_reason, Some(WaitingReason::Interrupted));
+        assert_eq!(s.terminal, TerminalStatus::Elsewhere);
+        assert_eq!(
+            s.interruption.as_ref().unwrap().cause,
+            InterruptionCause::CoreLost
+        );
+        assert!(s.interruption.as_ref().unwrap().was_working);
+        s.waiting_reason = Some(WaitingReason::Terminal);
+        assert_eq!(
+            serde_json::to_value(&s).unwrap()["waiting_reason"],
+            "terminal"
+        );
+    }
+
+    #[test]
+    fn exit_and_cause_names_are_stable() {
+        let causes: Vec<String> = ExitCause::ALL
+            .iter()
+            .map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().into())
+            .collect();
+        assert_eq!(
+            causes,
+            [
+                "exited",
+                "terminal_closed",
+                "stopped",
+                "restart",
+                "connection"
+            ]
+        );
+        let causes: Vec<String> = InterruptionCause::ALL
+            .iter()
+            .map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().into())
+            .collect();
+        assert_eq!(
+            causes,
+            [
+                "app_quit",
+                "terminal_closed",
+                "connection",
+                "core_lost",
+                "update",
+                "unknown"
+            ]
+        );
+        let exit: RunExit =
+            serde_json::from_value(json!({"signal": 15, "cause": "stopped"})).unwrap();
+        assert_eq!(exit.exit_code, None);
+        assert_eq!(exit.signal, Some(15));
+    }
+}
+
+/// A git repository on this computer that a new agent could work in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoCandidate {
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestConfidence {
+    High,
+    Medium,
+    Low,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestMethod {
+    /// The text names a pull request, issue or repository URL of exactly one candidate.
+    Link,
+    /// A headless Claude Code or Codex chose among the candidates.
+    Agent,
+    None,
+}
+
+/// Answer of `workspace.suggest`. Never an error for a failed suggestion: `method: none` and a
+/// `problem` in words.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceSuggestion {
+    pub primary: Option<RepoCandidate>,
+    #[serde(default)]
+    pub also: Vec<RepoCandidate>,
+    pub confidence: SuggestConfidence,
+    /// One plain line, 200 characters at most. Untrusted: show it as text.
+    pub reason: String,
+    pub method: SuggestMethod,
+    #[serde(default)]
+    pub problem: Option<String>,
 }

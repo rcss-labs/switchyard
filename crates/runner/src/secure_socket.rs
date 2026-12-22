@@ -39,6 +39,12 @@ pub fn peer_uid_matches(stream: &UnixStream, expected_uid: u32) -> bool {
     matches!(stream.peer_cred(), Ok(cred) if cred.uid() == expected_uid)
 }
 
+/// The process that opened the connection, as the kernel reports it.
+pub fn peer_pid(stream: &UnixStream) -> Option<u32> {
+    let pid = stream.peer_cred().ok()?.pid()?;
+    u32::try_from(pid).ok()
+}
+
 /// Sockets this process holds. A POSIX lock only separates processes, so this separates two
 /// daemons started inside one process (tests, embedding).
 fn held_here() -> &'static std::sync::Mutex<std::collections::HashSet<PathBuf>> {

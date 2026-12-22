@@ -40,6 +40,8 @@ pub struct ExtensionsView {
     pages: gtk::Stack,
     warnings: gtk::Box,
     warnings_label: gtk::Label,
+    /// Said only when there is another host.
+    this_computer: gtk::Label,
     pub files: Rc<FilesView>,
     switching: Cell<bool>,
     ctx: Rc<Ctx>,
@@ -155,6 +157,13 @@ impl ExtensionsView {
         pages.add_named(&files.root, Some("files"));
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&warnings);
+        let this_computer = dim_label("");
+        this_computer.add_css_class("caption");
+        this_computer.set_wrap(true);
+        this_computer.set_margin_top(6);
+        this_computer.set_margin_bottom(6);
+        this_computer.set_margin_start(12);
+        root.append(&this_computer);
         root.append(&pages);
 
         let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -177,6 +186,7 @@ impl ExtensionsView {
             pages,
             warnings,
             warnings_label,
+            this_computer,
             files,
             switching: Cell::new(false),
             ctx,
@@ -280,6 +290,9 @@ impl ExtensionsView {
         let warnings = state.extension_warnings.join(" ");
         self.warnings_label.set_text(&warnings);
         self.warnings.set_visible(!warnings.is_empty());
+        let note = app_core::otherhosts::only_this_computer(&state.hosts);
+        self.this_computer.set_visible(note.is_some());
+        self.this_computer.set_text(note.unwrap_or_default());
         self.files.refresh(state);
         let filter = self.filter.borrow().clone();
         let selected = self.selected.borrow().clone();

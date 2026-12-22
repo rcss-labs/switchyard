@@ -24,6 +24,7 @@ struct ExtensionsView: View {
                 ForEach(ToolsSection.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.vertical, 8)
+            if let note = OtherComputers.pageNote(store.hosts) { Text(note).font(.caption).foregroundStyle(.secondary).padding(.bottom, 6) }
             Divider()
             if store.toolsSection == .files { ToolFilesView() } else { list }
         }
