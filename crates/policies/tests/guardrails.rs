@@ -1608,7 +1608,7 @@ fn codex_config_for_planning_cannot_write_the_workspace() {
     );
     // hooks and the session's own socket stay
     assert!(toml.contains("[[hooks.PreToolUse]]"));
-    assert!(toml.contains("\"/private/tmp/sw/agent-s1.sock\" = \"write\""));
+    assert!(toml.contains("\"/private/tmp/sw/agent-s1.sock\" = \"allow\""));
     let normal = codex_config(
         "/usr/local/bin/yard",
         "s1",
@@ -1661,7 +1661,7 @@ fn codex_config_reaches_the_same_bar() {
         "\"/w/ws/.git\" = \"read\"",
         "\"/Users/u/repo/.git/hooks\" = \"read\"",
         "\"/Users/u/repo/.git/config\" = \"read\"",
-        "\"/private/tmp/sw/agent-s1.sock\" = \"write\"",
+        "\"/private/tmp/sw/agent-s1.sock\" = \"allow\"",
     ] {
         assert!(toml.contains(line), "missing {line}\n{toml}");
     }
@@ -1689,10 +1689,38 @@ fn codex_config_reaches_the_same_bar() {
     ] {
         assert!(linux.contains(line), "missing {line}\n{linux}");
     }
-    // the agent socket entry must come after the deny of the directory it may live in
-    let deny = toml.find("Switchyard\" = \"deny\"").unwrap();
-    let allow = toml.find("agent-s1.sock\" = \"write\"").unwrap();
-    assert!(deny < allow);
+    // The socket is a file, not a folder. As a filesystem entry it makes Codex's Linux sandbox
+    // look for `<socket>/.aws` and stop with ENOTDIR, so no agent starts; connecting needs only
+    // the entry of the network table (checked with the real sandboxes on both systems).
+    for toml in [toml, &linux] {
+        assert!(
+            !toml.contains("agent-s1.sock\" = \"write\""),
+            "the agent socket is a file and must not be a filesystem entry\n{toml}"
+        );
+        assert!(toml.contains("agent-s1.sock\" = \"allow\""));
+    }
+}
+
+#[test]
+fn no_writable_entry_of_the_codex_profile_is_a_file() {
+    // Codex treats every `write` entry as a folder root on Linux.
+    let linux = codex_config(
+        "/usr/local/bin/yard",
+        "s1",
+        Path::new("/w/ws"),
+        &balanced_profile(),
+        Path::new("/home/u"),
+        &sandbox_paths(SandboxPlatform::Linux),
+    )
+    .config_toml;
+    let file_like = |path: &str| {
+        let name = path.rsplit('/').next().unwrap_or("");
+        name.ends_with(".sock") || name.ends_with(".json") || name.ends_with(".toml")
+    };
+    for line in linux.lines().filter(|l| l.ends_with("= \"write\"")) {
+        let path = line.trim_start_matches('"').split('"').next().unwrap_or("");
+        assert!(!file_like(path), "a writable entry that is a file: {line}");
+    }
 }
 
 #[test]
