@@ -23,6 +23,8 @@ pub struct NewAgentForm {
     pub host: String,
     pub first_prompt: String,
     pub plan_first: bool,
+    /// Ticked repositories and added folders, as on screen; `to_request` cleans them.
+    pub extra_folders: Vec<String>,
 }
 
 impl NewAgentForm {
@@ -39,6 +41,7 @@ impl NewAgentForm {
             host: LOCAL_HOST.into(),
             first_prompt: String::new(),
             plan_first: settings.plan_first_blank,
+            extra_folders: vec![],
         }
     }
 
@@ -78,6 +81,11 @@ impl NewAgentForm {
             },
             WorkspaceChoice::EmptyScratch => WorkspaceRequest::Scratch,
         };
+        let main = match self.workspace {
+            WorkspaceChoice::RepoWorktree => self.repo_path.as_str(),
+            WorkspaceChoice::ExistingFolder => self.folder_path.as_str(),
+            WorkspaceChoice::EmptyScratch => "",
+        };
         let first_prompt = non_empty(&self.first_prompt);
         Ok(CreateSession {
             name: Some(non_empty(&self.name).unwrap_or_else(|| "Untitled agent".into())),
@@ -92,6 +100,7 @@ impl NewAgentForm {
             overrides: Default::default(),
             isolate_project: None,
             trust_project_hooks: None,
+            extra_folders: clean_extra_folders(&self.extra_folders, main, &self.host),
         })
     }
 }
@@ -105,6 +114,7 @@ pub struct SendToAgentForm {
     pub agent: AgentKind,
     pub policy: String,
     pub host: String,
+    pub extra_folders: Vec<String>,
 }
 
 impl SendToAgentForm {
@@ -122,6 +132,7 @@ impl SendToAgentForm {
                 .map(|r| r.default_policy.clone())
                 .unwrap_or_else(|| settings.default_policy.clone()),
             host: LOCAL_HOST.into(),
+            extra_folders: vec![],
         }
     }
 
@@ -153,8 +164,27 @@ impl SendToAgentForm {
             overrides: Default::default(),
             isolate_project: None,
             trust_project_hooks: None,
+            extra_folders: clean_extra_folders(&self.extra_folders, &self.repo_path, &self.host),
         })
     }
+}
+
+/// Folders for `extra_folders` as the owner sees them, without the main folder, empty entries and
+/// repeats. A remote host gets none: Core refuses them there.
+pub fn clean_extra_folders(chosen: &[String], main: &str, host: &str) -> Vec<String> {
+    if host != LOCAL_HOST {
+        return vec![];
+    }
+    let plain = |path: &str| path.trim().trim_end_matches('/').to_string();
+    let main = plain(main);
+    let mut kept: Vec<String> = vec![];
+    for path in chosen {
+        let path = plain(path);
+        if !path.is_empty() && path != main && !kept.contains(&path) {
+            kept.push(path);
+        }
+    }
+    kept
 }
 
 /// Host names are used as identifiers: lowercase letters, digits and hyphens.
@@ -356,6 +386,49 @@ mod tests {
         assert_eq!(request.policy.as_deref(), Some("strict"));
         let empty = SendToAgentForm::new(&item, &Settings::default(), &[]);
         assert!(empty.to_request().is_err());
+    }
+
+    #[test]
+    fn extra_folders_go_into_the_request_without_the_main_repository_or_repeats() {
+        let mut f = form();
+        f.repo_path = "/home/u/code/app/".into();
+        f.extra_folders = vec![
+            "/home/u/code/infra".into(),
+            "/home/u/code/app".into(),
+            " /home/u/code/infra ".into(),
+            "".into(),
+            "/srv/shared".into(),
+        ];
+        let request = f.to_request().unwrap();
+        assert_eq!(request.extra_folders, vec!["/home/u/code/infra", "/srv/shared"]);
+    }
+
+    #[test]
+    fn a_scratch_folder_and_an_existing_folder_may_have_extra_folders_too() {
+        let mut f = form();
+        f.workspace = WorkspaceChoice::EmptyScratch;
+        f.extra_folders = vec!["/home/u/code/infra".into()];
+        assert_eq!(f.to_request().unwrap().extra_folders, vec!["/home/u/code/infra"]);
+        f.workspace = WorkspaceChoice::ExistingFolder;
+        f.folder_path = "/home/u/notes".into();
+        f.extra_folders = vec!["/home/u/notes".into(), "/home/u/code/infra".into()];
+        assert_eq!(f.to_request().unwrap().extra_folders, vec!["/home/u/code/infra"]);
+    }
+
+    #[test]
+    fn a_remote_host_sends_no_extra_folders() {
+        let mut f = form();
+        f.repo_path = "/home/u/code/app".into();
+        f.host = "build-box".into();
+        f.extra_folders = vec!["/home/u/code/infra".into()];
+        assert!(f.to_request().unwrap().extra_folders.is_empty());
+        let item = crate::testing::sample_data().inbox.remove(0);
+        let mut send = SendToAgentForm::new(&item, &Settings::default(), &[]);
+        send.repo_path = "/home/u/code/app".into();
+        send.extra_folders = vec!["/home/u/code/infra".into(), "/home/u/code/app".into()];
+        assert_eq!(send.to_request().unwrap().extra_folders, vec!["/home/u/code/infra"]);
+        send.host = "build-box".into();
+        assert!(send.to_request().unwrap().extra_folders.is_empty());
     }
 
     #[test]

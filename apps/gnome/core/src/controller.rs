@@ -793,6 +793,28 @@ impl Controller {
         );
     }
 
+    /// Which repository a new agent needs. The caller treats -32601 (an older Core) and any other
+    /// failure as "no suggestion", never as an error to show.
+    pub fn suggest_workspace(
+        &self,
+        source_item_id: Option<String>,
+        text: Option<String>,
+        agent: Option<AgentKind>,
+        done: impl FnOnce(RpcResult<WorkspaceSuggestion>) + Send + 'static,
+    ) {
+        let mut params = json!({});
+        if let Some(id) = source_item_id {
+            params["source_item_id"] = json!(id);
+        }
+        if let Some(text) = text {
+            params["text"] = json!(text);
+        }
+        if let Some(agent) = agent {
+            params["agent"] = json!(agent);
+        }
+        self.request(method::WORKSPACE_SUGGEST, params, done);
+    }
+
     /// Starts a stopped agent again. `RetryChoice` answers the repository-hooks question when asked.
     pub fn retry_agent(
         &self,
@@ -817,12 +839,29 @@ impl Controller {
         note: Option<String>,
         done: impl FnOnce(RpcResult<Approval>) + Send + 'static,
     ) {
-        let params = json!({
+        self.decide_approval_opening(approval_id, decision, answered_from, note, false, done);
+    }
+
+    /// `open_folder` opens the approval's folder for the rest of the session. It is only sent when
+    /// true, so a Core that predates it, and every other decision, see exactly what they always saw.
+    pub fn decide_approval_opening(
+        &self,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        answered_from: AnsweredFrom,
+        note: Option<String>,
+        open_folder: bool,
+        done: impl FnOnce(RpcResult<Approval>) + Send + 'static,
+    ) {
+        let mut params = json!({
             "id": approval_id,
             "decision": decision,
             "answered_from": answered_from,
             "note": note,
         });
+        if open_folder {
+            params["open_folder"] = json!(true);
+        }
         // "Always" changes the policy, so it needs the admin token (design 8.3).
         if decision == ApprovalDecision::Always {
             self.request_admin(method::APPROVALS_DECIDE, params, done);
