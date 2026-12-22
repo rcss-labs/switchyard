@@ -11,6 +11,14 @@ use switchyard_policies::visible;
 use switchyard_proto::{ApprovalFolder, CreateSession, LOCAL_HOST};
 use switchyard_runner::host::{AgentFolders, CheckedFolder, UsableFolders};
 
+/// Whether the owner can open folders for agents on this host. The one switch: what is behind it for
+/// other computers is written, but not finished (docs/direct-terminal.md, planned for 0.1.3).
+pub(crate) fn may_open_folders(host: &str) -> bool {
+    host == LOCAL_HOST
+}
+
+pub(crate) const NOT_ON_HOSTS: &str = "Agents on other computers can't open other folders yet";
+
 /// The agent of this session may be running.
 fn runs_an_agent(session: &Session) -> bool {
     matches!(
@@ -72,6 +80,9 @@ impl Engine {
         host: &str,
         folder: &str,
     ) -> Result<CheckedFolder, RpcError> {
+        if !may_open_folders(host) {
+            return Err(invalid(NOT_ON_HOSTS));
+        }
         let looked = self.workspace(host)?.check_folder(folder).await;
         looked
             .map_err(|e| conflict(format!("the folder could not be looked at: {}", e.0)))?
@@ -111,7 +122,7 @@ impl Engine {
         session: &Session,
         path: &Path,
     ) -> Option<ApprovalFolder> {
-        if session.path.is_empty() {
+        if session.path.is_empty() || !may_open_folders(&session.host) {
             return None;
         }
         let ws = self.workspace(&session.host).ok()?;

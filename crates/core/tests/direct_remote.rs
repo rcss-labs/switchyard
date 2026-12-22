@@ -749,6 +749,7 @@ async fn an_agent_that_points_its_folder_at_another_repository_does_not_get_that
 /// Claude asks about some files even where the owner opened the folder. Whether a call writes only
 /// there is what the agent's computer says.
 #[tokio::test]
+#[ignore = "opening folders on another computer is switched off until 0.1.3"]
 async fn claudes_own_prompt_on_a_host_is_answered_at_once_only_for_folders_opened_there() {
     let (mut rig, host) = remote().await;
     repo_there(&host, "second");

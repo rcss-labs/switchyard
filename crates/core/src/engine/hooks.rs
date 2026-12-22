@@ -7,9 +7,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use switchyard_proto::clock::Moment;
 use switchyard_proto::{
-    AgentKind, AnsweredFrom, Approval, ApprovalDecision, Capability, HookCheck, HookEvent,
-    HookPermission, HookPermissionVerdict, HookVerdict, NoticeKind, PermissionAnswer, RuleMode,
-    SessionState, TerminalStatus, WaitingReason,
+    AgentKind, AnsweredFrom, Approval, ApprovalDecision, ApprovalFolder, Capability, HookCheck,
+    HookEvent, HookPermission, HookPermissionVerdict, HookVerdict, NoticeKind, PermissionAnswer,
+    RuleMode, SessionState, TerminalStatus, WaitingReason,
 };
 use switchyard_runner::host::{CallToClassify, ClassifiedCall};
 
@@ -141,6 +141,18 @@ impl Engine {
             }
         };
         let items = &classified.items;
+        // Nothing the owner could answer would let it through, whatever the policy says.
+        if !super::folders::may_open_folders(&session.host)
+            && items.iter().any(|i| i.outside_write.is_some())
+        {
+            return block(
+                Capability::FilesOutsideWorkspace,
+                format!(
+                    "{}. Write inside the workspace instead.",
+                    super::folders::NOT_ON_HOSTS
+                ),
+            );
+        }
         let evaluate = |grants: &[switchyard_policies::Grant]| {
             crate::policy::evaluate(&check, items, &profile, &session.overrides, grants)
         };

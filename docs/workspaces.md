@@ -24,7 +24,7 @@ Owner's request: when an agent is created from a ticket, message or text, Switch
 - One question per folder and session: later writes there are not asked about.
 - Owner's decision: once the owner approves a folder, the agent has full access to it, without limits. Any folder can be approved. The approval shows the real path, says that the access is full, and says in one sentence what a special folder is (logins, start files, programs, the home folder).
 - One exception: Switchyard's own data folder and sockets, because an agent that can write there could approve further folders without the owner. A folder above them opens without them.
-- Agents on another host: the same, with the folders of that host. The Runner resolves and checks them, the approval says which computer it is, and its own data folder and sockets there are the exception. Without an answer from the host nothing is offered or opened.
+- Agents on another host: switched off until 0.1.3, a write outside the workspace is refused there. Designed as the same, with the folders of that host. The Runner resolves and checks them, the approval says which computer it is, and its own data folder and sockets there are the exception. Without an answer from the host nothing is offered or opened.
 - A folder is resolved again at every launch: one that has since become a link elsewhere is not opened, and `known_gaps` says so.
 - Nothing in an opened folder is read-only and nothing there asks again, destructive commands included. An agent can change git hooks there, and your own git then runs them. The session's own workspace keeps its rules.
 - Pushing from an extra repository stays `ask` (the session owns no branch there). Force pushes and default branches stay as they are.

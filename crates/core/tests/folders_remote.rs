@@ -68,6 +68,7 @@ fn open(approval: &Value) -> Value {
 }
 
 #[tokio::test]
+#[ignore = "opening folders on another computer is switched off until 0.1.3"]
 async fn an_approval_opens_a_folder_on_the_agents_computer_and_says_which_one_it_is() {
     let (mut rig, host) = remote().await;
     let repo = make_repo(&host.home.join("other-repo"));
@@ -115,6 +116,7 @@ async fn an_approval_opens_a_folder_on_the_agents_computer_and_says_which_one_it
 }
 
 #[tokio::test]
+#[ignore = "opening folders on another computer is switched off until 0.1.3"]
 async fn special_folders_of_the_agents_computer_are_named_and_the_runners_own_stay_closed() {
     let (mut rig, host) = remote().await;
     let id = working(&mut rig, &host, json!({})).await;
@@ -166,6 +168,7 @@ async fn special_folders_of_the_agents_computer_are_named_and_the_runners_own_st
 }
 
 #[tokio::test]
+#[ignore = "opening folders on another computer is switched off until 0.1.3"]
 async fn folders_named_at_creation_are_resolved_on_the_agents_computer() {
     let (mut rig, host) = remote().await;
     let repo = make_repo(&host.home.join("second"));
@@ -189,6 +192,7 @@ async fn folders_named_at_creation_are_resolved_on_the_agents_computer() {
 }
 
 #[tokio::test]
+#[ignore = "opening folders on another computer is switched off until 0.1.3"]
 async fn a_folder_nobody_opened_stays_closed_next_to_an_opened_one() {
     let (mut rig, host) = remote().await;
     let opened = make_repo(&host.home.join("second"));
@@ -207,6 +211,7 @@ async fn a_folder_nobody_opened_stays_closed_next_to_an_opened_one() {
 }
 
 #[tokio::test]
+#[ignore = "opening folders on another computer is switched off until 0.1.3"]
 async fn a_folder_that_became_a_link_there_is_not_opened() {
     let (mut rig, host) = remote().await;
     let repo = make_repo(&host.home.join("other-repo"));
@@ -231,6 +236,7 @@ async fn a_folder_that_became_a_link_there_is_not_opened() {
 }
 
 #[tokio::test]
+#[ignore = "opening folders on another computer is switched off until 0.1.3"]
 async fn only_agents_on_the_same_computer_count_as_others_in_a_folder() {
     let (mut rig, host) = remote().await;
     let repo = make_repo(&host.home.join("shared"));
@@ -255,6 +261,7 @@ async fn only_agents_on_the_same_computer_count_as_others_in_a_folder() {
 }
 
 #[tokio::test]
+#[ignore = "opening folders on another computer is switched off until 0.1.3"]
 async fn a_folder_on_a_computer_that_cannot_be_asked_is_refused() {
     let (mut rig, mut host) = remote().await;
     host.stop_runner().await;
@@ -270,4 +277,47 @@ async fn a_folder_on_a_computer_that_cannot_be_asked_is_refused() {
             .contains("could not be looked at"),
         "{r}"
     );
+}
+
+/// Until 0.1.3. Closed on every way in: named at creation, asked for by a write, and left over in
+/// a session that is stored already.
+#[tokio::test]
+async fn nothing_outside_the_workspace_can_be_opened_or_written_on_another_computer() {
+    let (mut rig, host) = remote().await;
+    let repo = make_repo(&host.home.join("second"));
+    let says_so = |r: &Value| {
+        r.to_string()
+            .contains("Agents on other computers can't open other folders yet")
+    };
+    let request = json!({"workspace": {"kind": "scratch"}, "host": "box", "extra_folders": [repo]});
+    let r = rig.client.call(2, "sessions.create", request).await;
+    assert_eq!(r["error"]["code"], error_code::INVALID_PARAMS, "{r}");
+    assert!(says_so(&r), "{r}");
+
+    let id = working(&mut rig, &host, json!({})).await;
+    let inside = rig.bash(&id, "touch here.txt").await;
+    assert_eq!(inside["mode"], "allow", "{inside}");
+    // As an earlier build may have stored it.
+    rig.stop_core().await;
+    let store = rig.store();
+    let mut session = store.get_session(&id).unwrap().unwrap();
+    session.extra_folders = vec![repo.display().to_string()];
+    store.upsert_session(&session).unwrap();
+    drop(store);
+    rig.start_core().await;
+    rig.wait_host("box", "connected").await;
+    let write = json!({"session_id": id, "tool_name": "Write",
+        "tool_input": {"file_path": repo.join("a.txt"), "content": "x"}});
+    for verdict in [
+        rig.bash(&id, &format!("touch {}/a.txt", repo.display()))
+            .await,
+        rig.bash(&id, &format!("ls; echo x > {}/a.txt", repo.display()))
+            .await,
+        rig.ok("hook.check", write).await,
+    ] {
+        assert_eq!(verdict["mode"], "block", "{verdict}");
+        assert!(says_so(&verdict), "{verdict}");
+    }
+    let asked = rig.ok("approvals.list", json!({"session_id": id})).await;
+    assert_eq!(asked, json!([]), "nothing is offered");
 }
