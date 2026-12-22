@@ -526,4 +526,46 @@ mod tests {
         ];
         assert_eq!(got, want.map(|(p, a)| (PathBuf::from(p), a)));
     }
+
+    #[test]
+    fn mountable_places_close_what_lies_in_an_opened_folder_and_nothing_twice() {
+        use Access::*;
+        let real = |p: &Path| match p.to_str().unwrap() {
+            "/data/link" => PathBuf::from("/elsewhere"),
+            _ => p.to_path_buf(),
+        };
+        let mountable = |places: &[(&str, Access)]| {
+            let places = places.iter().map(|(p, a)| (PathBuf::from(p), *a));
+            let out = mountable_places(places.collect(), real);
+            let shown = |(p, a): (PathBuf, Access)| (p.display().to_string(), a);
+            out.into_iter().map(shown).collect::<Vec<_>>()
+        };
+        let list = |places: &[(&str, Access)]| -> Vec<(String, Access)> {
+            places.iter().map(|(p, a)| (p.to_string(), *a)).collect()
+        };
+        // closed places inside each other: the outer one is enough
+        assert_eq!(
+            mountable(&[("/data/a/b", Deny), ("/data", Deny), ("/data/a", Deny)]),
+            list(&[("/data", Deny)])
+        );
+        // a link in a closed folder that leads out of it
+        assert_eq!(
+            mountable(&[("/data", Deny), ("/data/link", Deny)]),
+            list(&[("/data", Deny), ("/elsewhere", Deny)])
+        );
+        // an opened folder with closed places in it, also when it lies in a closed one itself
+        let opened = [
+            ("/data", Deny),
+            ("/data/kept", Write),
+            ("/data/kept/s", Deny),
+        ];
+        assert_eq!(mountable(&opened), list(&opened));
+        let home = [("/home", Write), ("/home/data", Deny), ("/home/lib", Write)];
+        assert_eq!(mountable(&home), list(&home));
+        // opened and closed at once: it stays closed
+        assert_eq!(
+            mountable(&[("/data", Write), ("/data", Deny)]),
+            list(&[("/data", Deny)])
+        );
+    }
 }

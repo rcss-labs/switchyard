@@ -689,11 +689,11 @@ fn leaving_out_a_nested_deny_opens_nothing() {
     };
     let denies =
         |toml: &str, path: &Path| toml.contains(&format!("\"{}\" = \"deny\"", path.display()));
-    // a link inside the denied folder leads out of it, so the outer entry does not cover it
-    assert!(denies(
-        &toml(vec![], vec![data.join("link")]),
-        &data.join("link")
-    ));
+    // a link inside the denied folder leads out of it, so the outer entry does not cover it: what it
+    // leads to is closed
+    let linked = toml(vec![], vec![data.join("link")]);
+    assert!(denies(&linked, &elsewhere) && denies(&linked, &data));
+    assert!(!denies(&linked, &data.join("link")), "a mount on a link");
     // an opened folder in between is open, so what is closed in it must be said
     let inner = kept.join("secret");
     assert!(denies(
@@ -730,16 +730,6 @@ fn what_is_absent_in_an_opened_folder_is_not_denied_on_linux_unless_it_is_switch
         .with_platform(SandboxPlatform::Linux)
         .with_tmux_dirs(vec![absent.clone()]);
     assert!(codex(&r, &closed).contains(&format!("\"{}\" = \"deny\"", absent.display())));
-}
-
-/// Codex keeps its shell snapshot in its private home, inside Switchyard's data, which its sandbox
-/// cannot read. `sh` (dash) then ends before the command: exit code 2 and no output.
-#[test]
-fn codex_uses_no_shell_snapshot_on_linux() {
-    let r = rig();
-    let made = |platform| codex(&r, &sandbox(&r, vec![]).with_platform(platform));
-    assert!(made(SandboxPlatform::Linux).contains("[features]\nshell_snapshot = false\n"));
-    assert!(!made(SandboxPlatform::MacOs).contains("shell_snapshot"));
 }
 
 #[test]

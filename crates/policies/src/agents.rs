@@ -1055,12 +1055,10 @@ fn codex_config_mode(
     }
     if paths.platform == SandboxPlatform::Linux {
         places = mountable_places(places, crate::paths::resolve);
+        places.retain(|(place, access)| *access != Access::Deny || !absent_in_opened(place, paths));
     }
     for (place, access) in &places {
         push_filesystem_entry(&mut toml, place, access);
-    }
-    if paths.platform == SandboxPlatform::Linux {
-        toml = without_unmountable_denies(&toml, paths);
     }
     toml.push_str("\n[permissions.switchyard.filesystem.\":workspace_roots\"]\n");
     for pattern in [
@@ -1150,41 +1148,20 @@ fn codex_config_mode(
     }
 }
 
-/// Leaves out each `deny` that adds nothing and that Codex's Linux sandbox stumbles over (seen with
-/// 0.163.0):
-/// - one whose nearest listed parent is a `deny` as well. It cannot be mounted in the closed folder,
-///   and no command would start.
-/// - an absent place in an opened folder. A file is put where it would begin, so nobody can make that
-///   folder, and two commands at a time stop each other. Switchyard's own places keep theirs.
-fn without_unmountable_denies(toml: &str, paths: &SandboxPaths) -> String {
-    let entry = |line: &str| {
-        let (key, access) = line.rsplit_once(" = ")?;
-        let path: String = serde_json::from_str(key).ok()?;
-        path.starts_with('/')
-            .then(|| (PathBuf::from(path), access == "\"deny\""))
-    };
-    let listed: std::collections::HashMap<PathBuf, bool> = toml.lines().filter_map(entry).collect();
-    let nested = |path: &Path| {
-        let mut above = path.ancestors().skip(1);
-        let parent = above.find_map(|p| listed.get(p).map(|deny| (p, *deny)));
-        // a link in the closed folder may lead out of it, to a place the parent does not cover
-        let covered = |p| crate::paths::on_disk(path).starts_with(crate::paths::on_disk(p));
-        parent.is_some_and(|(p, deny)| deny && covered(p))
-    };
-    let absent_in_opened = |path: &Path| {
-        std::fs::symlink_metadata(path).is_err()
-            && paths
-                .opened_folders
-                .iter()
-                .any(|f| path.starts_with(&f.path))
-            && !crate::folders::is_own_place(path, &paths.own_places)
-            && !path.starts_with(&paths.data_dir)
-            && path != paths.main_socket
-    };
-    let kept = toml.lines().filter(|line| {
-        !entry(line).is_some_and(|(path, deny)| deny && (nested(&path) || absent_in_opened(&path)))
-    });
-    kept.map(|line| format!("{line}\n")).collect()
+/// Nothing is at this place in an opened folder, and it is not Switchyard's own. Codex on Linux puts
+/// a file where an absent closed place would begin: nobody could make that folder, and two commands
+/// at a time stop each other (seen with 0.163.0).
+fn absent_in_opened(place: &Path, paths: &SandboxPaths) -> bool {
+    let own = [&paths.data_dir, &paths.main_socket];
+    std::fs::symlink_metadata(place).is_err()
+        && paths
+            .opened_folders
+            .iter()
+            .any(|f| place.starts_with(&f.path))
+        && !crate::folders::is_own_place(place, &paths.own_places)
+        && !own
+            .iter()
+            .any(|o| !o.as_os_str().is_empty() && place.starts_with(crate::paths::resolve(o)))
 }
 
 /// A folder that Codex may write with everything in it.
