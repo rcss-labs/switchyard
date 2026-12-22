@@ -157,13 +157,13 @@ pub(crate) fn session_git(
 }
 
 /// An agent ended: the owner's repository gets back the layout it had, unless another agent still
-/// works in it.
-pub(crate) fn release_git(session: &Session, others: &[Session]) {
+/// works in it or `starts` there (its state may still say that it failed).
+fn release_git(session: &Session, others: &[Session], starts: impl Fn(&str) -> bool) {
     let path = Path::new(&session.path);
     let in_use = others.iter().any(|other| {
         other.id != session.id
             && other.host == session.host
-            && !super::is_over(other.state)
+            && (!super::is_over(other.state) || starts(&other.id))
             && same_file(Path::new(&other.path), path)
     });
     if session.workspace_kind == WorkspaceKind::Worktree || in_use {
@@ -174,7 +174,42 @@ pub(crate) fn release_git(session: &Session, others: &[Session]) {
     }
 }
 
+/// A session whose agent is being started, whatever its stored state says.
+pub(crate) struct Starting<'a> {
+    engine: &'a Engine,
+    id: String,
+}
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        let mut starting = self.engine.starting.lock().unwrap();
+        if let Some(at) = starting.iter().position(|id| *id == self.id) {
+            starting.swap_remove(at);
+        }
+    }
+}
+
 impl Engine {
+    /// Hold it from before the layout is made until the state says that the agent runs.
+    pub(crate) fn mark_starting(&self, id: &str) -> Starting<'_> {
+        self.starting.lock().unwrap().push(id.to_string());
+        Starting {
+            engine: self,
+            id: id.to_string(),
+        }
+    }
+
+    pub(crate) fn release_git_of(&self, session: &Session) {
+        // Without this an agent could start between the look and the removal.
+        let _settling = self.git_layout.lock().unwrap();
+        // Without the list nobody knows who else works there; the next start releases it.
+        if let Ok(others) = self.store.list_sessions() {
+            release_git(session, &others, |id| {
+                self.starting.lock().unwrap().iter().any(|s| s == id)
+            });
+        }
+    }
+
     /// Core starts: a crash may have left a repository without an agent in the layout that
     /// `session_git` made. Call after the sessions are recovered and before requests are served,
     /// so that no agent starts meanwhile. Where it cannot be told whether an agent runs, nothing
@@ -224,6 +259,12 @@ impl Engine {
 
     /// False only when the session's agent process is known to be gone.
     async fn may_run(&self, session: &Session) -> bool {
+        if self.direct() {
+            // An agent of an earlier Core that used tmux has no record, and tmux is not asked.
+            return self
+                .run_may_remain(&session.id)
+                .unwrap_or(!session.tmux_target.is_empty());
+        }
         let Ok(ws) = self.workspace(&session.host) else {
             return true;
         };

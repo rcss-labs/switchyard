@@ -6,7 +6,7 @@ mod common;
 use common::direct::*;
 use common::{private_tempdir, Client};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -655,6 +655,130 @@ async fn a_renamed_data_folder_keeps_its_agents() {
         "{:?}",
         again.argv
     );
+}
+
+// ---- the layout of the owner's repository ----
+
+/// An agent in a repository of the owner's, and the file its layout is told by. Core makes the
+/// file only on Linux, so the test puts it there.
+async fn repo_agents(rig: &mut Rig, n: usize) -> (PathBuf, Vec<String>) {
+    let repo = rig.root.join("home/repo");
+    if !repo.exists() {
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "one",
+            ],
+        ] {
+            let done = Command::new("git").arg("-C").arg(&repo).args(args).status();
+            assert!(done.unwrap().success());
+        }
+    }
+    let mut ids = Vec::new();
+    for _ in 0..n {
+        let s = rig
+            .create(
+                json!({"kind": "folder", "path": repo}),
+                json!({"first_prompt": "x"}),
+            )
+            .await;
+        ids.push(id_of(&s));
+    }
+    (repo.join(".git/commondir"), ids)
+}
+
+fn set_failed(rig: &Rig, id: &str) {
+    let store = rig.store();
+    let mut s = store.get_session(id).unwrap().unwrap();
+    s.state = switchyard_proto::SessionState::Failed;
+    store.upsert_session(&s).unwrap();
+}
+
+#[tokio::test]
+async fn the_layout_stays_while_a_run_may_still_go_on() {
+    let mut rig = rig().await;
+    let (commondir, ids) = repo_agents(&mut rig, 1).await;
+    let id = &ids[0];
+    let yard = rig.yard(id).await;
+    let mut cli = yard.vanish().await;
+    rig.stop_core().await;
+    // Core crashed after it had written the session off and before the agent had ended.
+    set_failed(&rig, id);
+    std::fs::write(&commondir, "./\n").unwrap();
+    rig.start_core().await;
+    assert!(commondir.exists(), "its agent still runs");
+    let kept = rig.ok("sessions.remove", json!({"ids": [id]})).await;
+    assert_eq!(kept["kept"][0]["id"], **id, "{kept}");
+
+    rig.stop_core().await;
+    cli.end();
+    let record = rig.cfg.data_dir.join(format!("runs/{id}.json"));
+    let known = std::fs::read(&record).unwrap();
+    std::fs::write(&record, "{").unwrap();
+    rig.start_core().await;
+    assert!(commondir.exists(), "nobody can tell");
+    rig.stop_core().await;
+    std::fs::write(&record, known).unwrap();
+    rig.start_core().await;
+    assert!(!commondir.exists(), "it is known to be gone");
+    let removed = rig.ok("sessions.remove", json!({"ids": [id]})).await;
+    assert_eq!(removed["removed"][0], **id, "{removed}");
+}
+
+#[tokio::test]
+async fn an_agent_that_ends_leaves_the_layout_to_one_that_is_starting() {
+    let mut rig = rig().await;
+    let (commondir, ids) = repo_agents(&mut rig, 2).await;
+    rig.stop_core().await;
+    set_failed(&rig, &ids[1]);
+    // Its start waits for the owner's shell, after the layout was made.
+    let (asked, answer) = (rig.root.join("asked"), rig.root.join("answer"));
+    let shell = rig.root.join("shell");
+    std::fs::write(
+        &shell,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n\
+             for last; do :; done\neval \"$last\"\n",
+            asked.display(),
+            answer.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shell, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    rig.cfg.programs = Arc::new(
+        switchyard_runner::programs::ProgramFinder::new(
+            rig.root.join("home"),
+            Some(shell),
+            "/usr/bin:/bin".into(),
+        )
+        .with_timeout(Duration::from_secs(20)),
+    );
+    rig.start_core().await;
+    let mut other = Client::connect(&rig.cfg.socket_path).await;
+    other.send(7, "sessions.retry", json!({"id": ids[1]})).await;
+    until("it is starting", || asked.exists()).await;
+    assert_eq!(rig.session(&ids[1]).await["state"], "failed");
+    std::fs::write(&commondir, "./\n").unwrap();
+    let steps = json!({"open_draft_pr": false, "comment_back": false,
+                       "export_to_obsidian": false, "remove_worktree": false});
+    rig.ok("sessions.finish", json!({"id": ids[0], "steps": steps}))
+        .await;
+    assert!(commondir.exists(), "the other one is starting");
+    std::fs::write(&answer, "").unwrap();
+    let started = other.recv().await.unwrap();
+    assert!(started.get("error").is_none(), "{started}");
+    rig.ok("sessions.finish", json!({"id": ids[1], "steps": steps}))
+        .await;
+    assert!(!commondir.exists(), "nobody works there any more");
 }
 
 // ---- restarts with a prompt ----
