@@ -71,12 +71,19 @@ pub fn relate(
         .filter(|p| p.as_path() != Path::new("/") && p.as_path() != home)
     {
         for agent in agents {
-            let (relation, depth) = if path.starts_with(&agent.folder) {
+            // a folder that holds the home folder holds every project: it ties nothing
+            let holds_home = |folder: &Path| home.starts_with(folder);
+            let (relation, depth) = if !holds_home(&agent.folder) && path.starts_with(&agent.folder)
+            {
                 (
                     ContainerRelation::OwnFolder,
                     agent.folder.components().count(),
                 )
-            } else if let Some(repo) = agent.repository.as_ref().filter(|r| path.starts_with(r)) {
+            } else if let Some(repo) = agent
+                .repository
+                .as_ref()
+                .filter(|r| !holds_home(r) && path.starts_with(r))
+            {
                 (ContainerRelation::Repository, repo.components().count())
             } else {
                 continue;
@@ -167,10 +174,15 @@ mod tests {
         let a = [agent("a", "/Users/me/x", Some("/Users/me"), true, 1)];
         assert_eq!(rel(&["/Users/me"], &a), None);
         assert_eq!(rel(&["/"], &a), None);
-        assert_eq!(
-            rel(&["/Users/me/other"], &a),
-            Some(("a".into(), Repository))
-        );
+        // a repository that is the home folder holds every project: not a relation either
+        assert_eq!(rel(&["/Users/me/other"], &a), None);
+        assert_eq!(rel(&["/Users/me/x/api"], &a), Some(("a".into(), OwnFolder)));
+        // nor does an agent that works in the home folder, or above it
+        let b = [agent("dotfiles", "/Users/me", None, false, 1)];
+        assert_eq!(rel(&["/Users/me/work/shop"], &b), None);
+        assert_eq!(rel(&["/Users/me/.config/grafana"], &b), None);
+        let c = [agent("root", "/", Some("/Users"), true, 1)];
+        assert_eq!(rel(&["/Users/me/work/shop"], &c), None);
     }
 
     #[test]
