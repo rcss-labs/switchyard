@@ -468,6 +468,20 @@ pub struct RuleFile {
     pub content: String,
 }
 
+/// A session `sessions.remove` left on the list, and why, in plain words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptSession {
+    pub id: String,
+    pub reason: String,
+}
+
+/// The answer of `sessions.remove`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveSessionsResult {
+    pub removed: Vec<String>,
+    pub kept: Vec<KeptSession>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FinishSteps {

@@ -128,6 +128,8 @@ pub enum UiCommand {
     UsageMetric(app_core::usage::Metric),
     MachinePeriod(switchyard_proto::MachinePeriod),
     NewAgent,
+    /// Ask, then take these finished agents off the list (files are never deleted).
+    RemoveAgents(Vec<String>),
     SendToAgent(String),
     FocusSearch,
     Refresh,

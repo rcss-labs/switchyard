@@ -19,6 +19,10 @@ Rectangle {
     Kirigami.Theme.colorSet: Kirigami.Theme.View
     Kirigami.Theme.inherit: false
 
+    // Asked once; the dialog says the files stay. Delete on a finished agent and the menus below both come here.
+    function askRemove(ids) { if (ids.length > 0) removeDialog.ask(ids) }
+    RemoveDialog { id: removeDialog }
+
     readonly property var groupOrder: ["Waiting on me", "Running", "Review", "Done"]
 
     ColumnLayout {
@@ -74,6 +78,12 @@ Rectangle {
             section.delegate: RowLayout {
                 width: ListView.view ? ListView.view.width : 0
                 height: Kirigami.Units.gridUnit * 1.6
+                // The Done group: right click offers to remove every finished agent shown.
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    enabled: section === "Done" && app.removeSupported
+                    onTapped: groupMenu.popup()
+                }
                 QQC2.Label {
                     textFormat: Text.PlainText
                     Layout.leftMargin: Kirigami.Units.smallSpacing
@@ -81,6 +91,16 @@ Rectangle {
                     font: { const f = Kirigami.Theme.smallFont; f.bold = true; return f }
                     color: section === "Waiting on me" ? (Kirigami.Theme.backgroundColor.hslLightness < 0.5 ? Brand.signalOrange : Brand.orangeText)
                          : section === "Failed" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+                }
+            }
+            QQC2.Menu {
+                id: groupMenu
+                QQC2.MenuItem {
+                    objectName: "removeAllFinished"
+                    text: "Remove all finished"
+                    icon.name: "list-remove"
+                    enabled: app.finishedAgentIds().length > 0
+                    onTriggered: sidebar.askRemove(app.finishedAgentIds())
                 }
             }
             delegate: QQC2.ItemDelegate {
@@ -96,8 +116,23 @@ Rectangle {
                 required property string waitingReason
                 width: ListView.view.width
                 highlighted: app.selectedAgentId === agentId
-                onClicked: sidebar.agentRequested(agentId)
+                onClicked: { forceActiveFocus(); sidebar.agentRequested(agentId) }
                 Accessible.name: name + ", " + stateLabel
+                Keys.onDeletePressed: if (app.canRemove(agentId)) sidebar.askRemove([agentId])
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    enabled: app.canRemove(row.agentId)
+                    onTapped: rowMenu.popup()
+                }
+                QQC2.Menu {
+                    id: rowMenu
+                    QQC2.MenuItem {
+                        objectName: "removeFromList"
+                        text: "Remove from list"
+                        icon.name: "list-remove"
+                        onTriggered: sidebar.askRemove([row.agentId])
+                    }
+                }
                 contentItem: RowLayout {
                     spacing: Kirigami.Units.smallSpacing
                     Rectangle {

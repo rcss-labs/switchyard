@@ -24,6 +24,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `sessions.finish` | `{id, steps?: FinishSteps}` | `{session, warnings: string[]}` |
 | `sessions.graduate` | `{id, destination?}` | `Session` |
 | `sessions.discard` | `{id}` | `{}`. Scratch sessions; or any session whose agent never started (`needs_project_consent`, or failed while preparing): only the worktree and branch Core created are removed (refused if the worktree has changes), never a folder the owner supplied. A worktree or folder session whose agent ran needs `sessions.finish` (conflict error says so). |
+| `sessions.remove` | `{ids: string[]}` (1 to 1000) | `{removed: string[], kept: {id, reason}[]}`. Local socket only, never an agent's. Takes sessions off the list for good (see "Removing sessions"). |
 | `sessions.link_source` | `{id, source_item_id}` | `Session` |
 | `sessions.set_overrides` | `{id, overrides}` | `Session` |
 | `sessions.brief`, `sessions.plan` | `{id}` | `{markdown: string or null}` |
@@ -267,3 +268,15 @@ The hook is not the agent's network proxy. Claude's sandbox proxy and Codex's pr
 - **Hosts.** The host an approval opens is data from the policy decision (`Approval.host`, `GatedPart.host`), never parsed from the command text. Only Bash-style tools carry one: a WebFetch approval opens nothing, is answered on screen, and its `warning` says only this fetch is allowed. "Allow for this session" of a network call covers exactly that call (host and tool). A `once` host closes: after the turn (see above), at the grant's expiry (`once_retry_ttl`, a timer) even if the agent never retried, and on any resume that is not the deliberate restart of an approval (reboot, crash, retry), and a live agent found at Core start. When Core cannot answer a dialog (`DetailMismatch`, `NoPrompt`) the error tells the owner to answer in the terminal.
 - **AWS.** At launch and resume the profile's `aws_regions` are united with the `aws_region` of the `aws_role` bindings it uses; only then are `sts`, `iam` and `*.<region>.amazonaws.com` opened. A git or keychain binding opens no AWS host.
 - **Folders the owner opened.** At every launch and resume Core reads `~/.claude/settings.json`, `~/.claude/settings.local.json` and, unless the session is isolated, the project's `.claude/settings.json` and `settings.local.json` on the session's host (through the Runner for a remote host; a symlink is never followed) and passes the folders they open for writing (`permissions.additionalDirectories`, `permissions.allow` entries `Edit(<dir>/**)`, `Write(<dir>/**)`, `sandbox.filesystem.allowWrite`; `~`, `//abs` and relative forms expanded as Claude does) to the sandbox as write-protected. A file that cannot be read or parsed does not stop the agent; it appears in the session's `known_gaps`.
+
+## Removing sessions
+
+`sessions.finish` and `sessions.discard` end a session (`done`); the session stays on the list until the owner removes it with `sessions.remove`. The call answers for every id: `removed` are gone, `kept` stay with a `reason` in plain words (a client may show it as it is).
+
+- Only `done` or `failed` sessions are removed. Anything else, and an unknown id, is kept with a reason. Repeated ids count once.
+- Nothing of the owner's work is touched: no worktree, branch, folder or scratch folder is deleted or changed. A folder that still exists is not an error; the client says that it stays, and where (`path` of the session it already has). Deleting files remains the job of `sessions.finish` and `sessions.discard`.
+- Nothing that runs is stopped: a session whose agent process is still alive (for example a `failed` one) is kept, with the reason. On a remote host that cannot be asked, the session is kept too.
+- Core's own files of the session are deleted: its private directory (settings, scrollback, approvals, the agent's own Codex home), its agent socket and its stored request. Before that, the last of its usage is read.
+- The usage history stays complete: every figure of `usage.history` and `usage.summary` is the same before and after. Only `state` of the session in `UsageHistory.sessions` becomes null, as for a discarded one. Undecided approvals of the session are dropped; decided ones stay for the history.
+- An inbox item linked to the session is unlinked (`session_id` null), so it can be sent again; `inbox_changed` is sent.
+- Subscribers receive `{"type":"session_removed","data":{"id"}}` for each removed session. The session does not come back after a Core restart or a reconnect (clients re-list). A client that gets -32601 talks to an older Core: it hides the feature.

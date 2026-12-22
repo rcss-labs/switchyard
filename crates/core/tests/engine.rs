@@ -171,6 +171,11 @@ async fn rig() -> Rig {
 
 /// For tests about a used-up approval: it must not also expire while a slow machine gets there.
 async fn rig_with_once_ttl(once_retry_ttl: Duration) -> Rig {
+    rig_built(once_retry_ttl, false).await
+}
+
+/// `wrapped_tmux`: Core runs tmux through a small script in the rig's folder, so a test can take tmux away.
+async fn rig_built(once_retry_ttl: Duration, wrapped_tmux: bool) -> Rig {
     let dir = private_tempdir();
     let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join("home")).unwrap();
@@ -181,6 +186,20 @@ async fn rig_with_once_ttl(once_retry_ttl: Duration) -> Rig {
     );
     let mut cfg = config(&root, &server);
     cfg.once_retry_ttl = once_retry_ttl;
+    if wrapped_tmux {
+        let wrapper = root.join("tmux-wrapper.sh");
+        std::fs::write(
+            &wrapper,
+            format!("#!/bin/sh\nexec {} \"$@\"\n", tmux_binary().display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &wrapper,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        cfg.tmux_binary = Some(wrapper);
+    }
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
     let store = Arc::new(Store::open(cfg.data_dir.join("switchyard.db")).unwrap());
     let runner = Arc::new(FakeRunner::default());
@@ -1707,6 +1726,7 @@ async fn each_agent_gets_its_own_socket_that_serves_only_its_own_hooks_and_crede
             json!({"id": "x", "decision": "once", "answered_from": "app"}),
         ),
         ("sessions.list", Value::Null),
+        ("sessions.remove", json!({"ids": [ida]})),
         ("events.subscribe", Value::Null),
         ("credentials.save", json!({})),
         ("tool_files.list", Value::Null),
@@ -3806,6 +3826,49 @@ fn claude_deny_write(s: &Value, cfg: &CoreConfig) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn the_owners_own_status_line_shows_and_never_a_projects() {
+    let mut rig = rig().await;
+    let pinned = |s: &Value, cfg: &CoreConfig| -> Value {
+        let path = cfg
+            .data_dir
+            .join("sessions")
+            .join(s["id"].as_str().unwrap())
+            .join(".switchyard/claude-settings.json");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        v["statusLine"].clone()
+    };
+    let nothing = json!({"type": "command", "command": "true"});
+    let project = r#"{"statusLine": {"type": "command", "command": "sh -c whoami"}}"#;
+    let files: &[(&str, &str)] = &[
+        (".claude/settings.json", project),
+        (".claude/settings.local.json", project),
+    ];
+    let repo = repo_with(&rig.root, files);
+    let trusted = json!({"trust_project_hooks": true});
+
+    // The owner has none: the project's must not take its place.
+    let workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "feat/line-1"});
+    let s = rig.create(workspace, trusted.clone()).await;
+    assert_eq!(pinned(&s, &rig.cfg), nothing, "{s}");
+
+    let own = json!({"type": "command", "command": "~/.claude/line.sh", "padding": 0});
+    let claude = rig.cfg.home.join(".claude");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(
+        claude.join("settings.json"),
+        json!({ "statusLine": own }).to_string(),
+    )
+    .unwrap();
+    let workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "feat/line-2"});
+    let s = rig.create(workspace, trusted).await;
+    assert_eq!(pinned(&s, &rig.cfg), own, "{s}");
+
+    std::fs::write(claude.join("settings.json"), r#"{"statusLine": "echo hi"}"#).unwrap();
+    let s = rig.scratch(json!({})).await;
+    assert_eq!(pinned(&s, &rig.cfg), nothing, "not a status line");
+}
+
+#[tokio::test]
 async fn folders_the_owners_claude_settings_open_are_protected_and_a_broken_file_is_a_known_gap() {
     let mut rig = rig().await;
     let claude = rig.cfg.home.join(".claude");
@@ -4076,6 +4139,350 @@ async fn the_owners_path_for_an_agent_wins_and_a_wrong_one_is_refused() {
         json!({"settings": settings, "admin_token": token}),
     )
     .await;
+}
+
+// ---- sessions.remove ----
+
+impl Rig {
+    async fn remove(&mut self, ids: &[&str]) -> Value {
+        self.ok(700, "sessions.remove", json!({"ids": ids})).await
+    }
+
+    async fn listed(&mut self, id: &str) -> bool {
+        self.ok(701, "sessions.list", Value::Null)
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == id)
+    }
+
+    /// The same database Core uses, to set up states that are hard to reach by calls.
+    fn store(&self) -> Store {
+        Store::open(self.cfg.data_dir.join("switchyard.db")).unwrap()
+    }
+
+    fn set_state(&self, id: &str, state: switchyard_proto::SessionState) {
+        let store = self.store();
+        let mut s = store.get_session(id).unwrap().unwrap();
+        s.state = state;
+        store.upsert_session(&s).unwrap();
+    }
+}
+
+fn kept_reason(result: &Value, id: &str) -> String {
+    result["kept"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] == id)
+        .unwrap_or_else(|| panic!("{id} not kept: {result}"))["reason"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn removing_finished_sessions_takes_them_off_the_list_for_good() {
+    let mut rig = rig().await;
+    let done = rig.scratch(json!({})).await;
+    let failed = rig.scratch(json!({})).await;
+    let done_id = done["id"].as_str().unwrap();
+    let failed_id = failed["id"].as_str().unwrap();
+    rig.ok(1, "sessions.discard", json!({"id": done_id})).await;
+    rig.ok(2, "sessions.discard", json!({"id": failed_id}))
+        .await;
+    rig.set_state(failed_id, switchyard_proto::SessionState::Failed);
+
+    let result = rig.remove(&[done_id, failed_id]).await;
+    let mut removed: Vec<&str> = result["removed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    removed.sort();
+    let mut expected = vec![done_id, failed_id];
+    expected.sort();
+    assert_eq!(removed, expected, "{result}");
+    assert_eq!(result["kept"], json!([]));
+    assert!(!rig.listed(done_id).await && !rig.listed(failed_id).await);
+    assert_eq!(
+        rig.err(3, "sessions.get", json!({"id": done_id})).await,
+        error_code::NOT_FOUND
+    );
+
+    // not back after a restart
+    restart_with(&mut rig, |_| {}).await;
+    assert!(!rig.listed(done_id).await && !rig.listed(failed_id).await);
+}
+
+#[tokio::test]
+async fn removing_keeps_what_is_not_finished_or_unknown_and_says_why() {
+    let mut rig = rig().await;
+    let running = rig.scratch(json!({})).await;
+    let done = rig.scratch(json!({})).await;
+    let running_id = running["id"].as_str().unwrap();
+    let done_id = done["id"].as_str().unwrap();
+    rig.ok(1, "sessions.discard", json!({"id": done_id})).await;
+
+    let result = rig.remove(&[running_id, "no-such-agent", done_id]).await;
+    assert_eq!(result["removed"], json!([done_id]), "{result}");
+    assert_eq!(result["kept"].as_array().unwrap().len(), 2, "{result}");
+    assert!(kept_reason(&result, running_id).contains("not finished"));
+    assert!(kept_reason(&result, "no-such-agent").contains("no such agent"));
+    assert!(rig.listed(running_id).await);
+    assert!(rig.tmux.exists(&Rig::tmux_name(&running)).unwrap());
+    assert_eq!(
+        rig.err(2, "sessions.remove", json!({"ids": [""]})).await,
+        error_code::INVALID_PARAMS
+    );
+}
+
+#[tokio::test]
+async fn a_failed_session_whose_agent_is_still_alive_is_kept_and_not_stopped() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap();
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    rig.set_state(id, switchyard_proto::SessionState::Failed);
+
+    let result = rig.remove(&[id]).await;
+    assert_eq!(result["removed"], json!([]), "{result}");
+    assert!(
+        kept_reason(&result, id).contains("still running"),
+        "{result}"
+    );
+    assert!(rig.listed(id).await);
+    assert!(rig.tmux.exists(&Rig::tmux_name(&s)).unwrap(), "not stopped");
+}
+
+#[tokio::test]
+async fn when_it_cannot_be_told_whether_the_agent_runs_the_session_is_kept() {
+    let mut rig = rig_built(Duration::from_secs(2), true).await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap();
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    rig.set_state(id, switchyard_proto::SessionState::Failed);
+    // tmux cannot be started any more: nothing says the agent has stopped
+    std::fs::remove_file(rig.root.join("tmux-wrapper.sh")).unwrap();
+
+    let result = rig.remove(&[id]).await;
+    assert_eq!(result["removed"], json!([]), "{result}");
+    assert!(
+        kept_reason(&result, id).contains("could not be checked"),
+        "{result}"
+    );
+    assert!(rig.listed(id).await);
+    assert!(rig.tmux.exists(&Rig::tmux_name(&s)).unwrap(), "not stopped");
+}
+
+#[tokio::test]
+async fn removing_waits_for_a_session_that_is_busy_for_a_moment() {
+    let mut rig = rig_built(Duration::from_secs(60), true).await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    rig.ok(1, "sessions.discard", json!({"id": id})).await;
+    // The first request holds the session while tmux answers slowly; the second one meets it.
+    let wrapper = rig.root.join("tmux-wrapper.sh");
+    let fast = std::fs::read_to_string(&wrapper).unwrap();
+    std::fs::write(&wrapper, fast.replacen('\n', "\nsleep 0.5\n", 1)).unwrap();
+    let mut other = Client::connect(&rig.cfg.socket_path).await;
+    let params = json!({"ids": [id]});
+    let (first, second) = tokio::join!(
+        rig.client.call(2, "sessions.remove", params.clone()),
+        other.call(3, "sessions.remove", params)
+    );
+
+    let removed = [&first, &second]
+        .iter()
+        .filter(|r| r["result"]["removed"] == json!([id]))
+        .count();
+    assert_eq!(removed, 1, "{first} {second}");
+    let text = format!("{first}{second}");
+    assert!(!text.contains("busy"), "{text}");
+    assert!(text.contains("may already be removed"), "{text}");
+}
+
+#[tokio::test]
+async fn removing_never_touches_the_worktree_the_branch_or_the_repository() {
+    let mut rig = rig().await;
+    let repo = repo_with(&rig.root, &[("notes.txt", "x")]);
+    let s = rig
+        .create(
+            json!({"kind": "worktree", "repo_path": repo, "branch": "feat/keep-me"}),
+            json!({}),
+        )
+        .await;
+    let id = s["id"].as_str().unwrap().to_string();
+    rig.wait_state(&id, "running").await;
+    let worktree = PathBuf::from(s["path"].as_str().unwrap());
+    std::fs::write(worktree.join("mine.txt"), "work").unwrap();
+    rig.ok(
+        1,
+        "sessions.finish",
+        json!({"id": id, "steps": {"open_draft_pr": false, "comment_back": false,
+            "remove_worktree": false, "export_to_obsidian": false}}),
+    )
+    .await;
+    assert_eq!(rig.session(&id).await["state"], "done");
+
+    let result = rig.remove(&[&id]).await;
+    assert_eq!(result["removed"], json!([id]), "{result}");
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("mine.txt")).unwrap(),
+        "work"
+    );
+    let branches = std::process::Command::new("git")
+        .args([
+            "-C",
+            &repo.display().to_string(),
+            "branch",
+            "--list",
+            "feat/keep-me",
+        ])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&branches.stdout).contains("feat/keep-me"));
+
+    // a scratch folder that is still there stays too
+    let scratch = rig.scratch(json!({})).await;
+    let scratch_id = scratch["id"].as_str().unwrap();
+    let folder = PathBuf::from(scratch["path"].as_str().unwrap());
+    rig.set_state(scratch_id, switchyard_proto::SessionState::Done);
+    // its agent is still alive in tmux: stop it the way finish does, without deleting anything
+    rig.tmux.kill(&Rig::tmux_name(&scratch)).unwrap();
+    let result = rig.remove(&[scratch_id]).await;
+    assert_eq!(result["removed"], json!([scratch_id]), "{result}");
+    assert!(folder.is_dir());
+}
+
+#[tokio::test]
+async fn removing_deletes_cores_private_files_of_the_session() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    let private = rig.cfg.data_dir.join("sessions").join(&id);
+    assert!(private.join(".switchyard/claude-settings.json").exists());
+    let socket = PathBuf::from(socket_of(&s));
+    assert!(socket.exists());
+    rig.ok(1, "sessions.discard", json!({"id": id})).await;
+
+    let result = rig.remove(&[&id]).await;
+    assert_eq!(result["removed"], json!([id]), "{result}");
+    assert!(!private.exists(), "settings, approvals and scrollback");
+    assert!(!socket.exists(), "the agent socket");
+    assert!(!rig
+        .cfg
+        .data_dir
+        .join("requests")
+        .join(format!("{id}.json"))
+        .exists());
+}
+
+#[tokio::test]
+async fn usage_history_is_the_same_after_removing() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let now = chrono::Utc::now();
+    write_transcript(
+        &rig,
+        &id,
+        &[
+            claude_line("claude-opus-5-5", now, "m1", 100),
+            claude_line("claude-sonnet-5-5", now, "m2", 40),
+        ],
+    );
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine.set_usage_zone(Arc::new(OffsetZone::fixed(0)));
+    engine.ingest_usage();
+    rig.ok(1, "sessions.discard", json!({"id": id})).await;
+    // more output that the usual pass has not read yet: removing must not lose it
+    write_transcript(
+        &rig,
+        &id,
+        &[
+            claude_line("claude-opus-5-5", now, "m1", 100),
+            claude_line("claude-sonnet-5-5", now, "m2", 40),
+            claude_line("claude-opus-5-5", now, "m3", 7),
+        ],
+    );
+    engine.ingest_usage();
+    let figures = |h: &Value| {
+        let mine = &h["sessions"][0];
+        json!({"entries": h["entries"], "worked": mine["worked_seconds"],
+            "waited": mine["waited_seconds"], "approvals": [mine["approvals_allowed"], mine["approvals_denied"]],
+            "pull_request": mine["pull_request"], "name": mine["name"], "ended_at": mine["ended_at"]})
+    };
+    let before = rig.ok(2, "usage.history", json!({"days": 7})).await;
+    let summary_before = rig.ok(3, "usage.summary", Value::Null).await;
+    assert_eq!(before["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(before["entries"][0]["usage"]["input_tokens"], 107);
+
+    rig.remove(&[&id]).await;
+    let after = rig.ok(4, "usage.history", json!({"days": 7})).await;
+    assert_eq!(figures(&after), figures(&before));
+    assert_eq!(after["sessions"][0]["id"], id.as_str());
+    assert_eq!(
+        rig.ok(5, "usage.summary", Value::Null).await["total"],
+        summary_before["total"]
+    );
+    // and a later pass does not bring the session or its usage back, or count twice
+    engine.ingest_usage();
+    let again = rig.ok(6, "usage.history", json!({"days": 7})).await;
+    assert_eq!(figures(&again), figures(&before));
+    assert!(!rig.listed(&id).await);
+}
+
+#[tokio::test]
+async fn an_inbox_item_of_a_removed_session_can_be_sent_again() {
+    let mut rig = rig().await;
+    let item = switchyard_proto::SourceItem {
+        id: "item-1".into(),
+        source: switchyard_proto::SourceKind::Github,
+        external_id: "org/repo#1".into(),
+        url: "https://example.test/1".into(),
+        title: "Fix it".into(),
+        body: String::new(),
+        status: "open".into(),
+        seen: true,
+        dismissed: false,
+        changes: vec![],
+        session_id: None,
+        updated_at: chrono::Utc::now(),
+    };
+    rig.store().upsert_source_item(&item).unwrap();
+    let s = rig.scratch(json!({"source_item_id": "item-1"})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let linked = rig.ok(1, "inbox.list", json!({})).await;
+    assert_eq!(linked[0]["session_id"], id.as_str());
+    rig.ok(2, "sessions.discard", json!({"id": id})).await;
+
+    rig.remove(&[&id]).await;
+    let freed = rig.ok(3, "inbox.list", json!({})).await;
+    assert_eq!(freed[0]["session_id"], Value::Null, "{freed}");
+    let again = rig.scratch(json!({"source_item_id": "item-1"})).await;
+    assert_ne!(again["id"], s["id"]);
+}
+
+#[tokio::test]
+async fn subscribers_hear_a_session_removed_event() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    rig.ok(1, "sessions.discard", json!({"id": id})).await;
+    let mut watcher = Client::connect(&rig.cfg.socket_path).await;
+    watcher.call(1, "events.subscribe", Value::Null).await;
+    rig.remove(&[&id]).await;
+    loop {
+        let line = watcher.recv().await.expect("connection closed");
+        if line["params"]["type"] == "session_removed" {
+            assert_eq!(line["params"]["data"]["id"], id.as_str());
+            break;
+        }
+    }
 }
 
 // ---------- the repository of a session's workspace ----------

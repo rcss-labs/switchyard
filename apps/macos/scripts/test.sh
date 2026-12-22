@@ -13,6 +13,11 @@ fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+if [[ ! -d .ghostty/GhosttyKit.xcframework ]]; then
+    echo "test.sh: the terminal library is missing: run apps/macos/scripts/build-ghostty.sh first" >&2
+    exit 3
+fi
+
 # Swift finds the Testing module of Xcode by itself, but not the one of the command line tools.
 options=()
 developer="$(xcode-select -p)"
@@ -28,4 +33,5 @@ fi
 
 # ${options[@]+...}: the bash of macOS takes an empty list for an unset variable.
 swift build --build-tests ${options[@]+"${options[@]}"}
-swift test --skip-build ${options[@]+"${options[@]}"}
+# Freed memory is overwritten, so that using it afterwards fails here and not on somebody's Mac.
+MallocScribble=1 swift test --skip-build ${options[@]+"${options[@]}"}

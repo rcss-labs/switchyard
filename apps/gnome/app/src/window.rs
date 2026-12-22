@@ -346,6 +346,13 @@ impl MainWindow {
             UiCommand::UsageMetric(metric) => self.usage.set_metric(metric),
             UiCommand::MachinePeriod(period) => self.machine.set_period(period),
             UiCommand::NewAgent => dialogs::new_agent(&self.ctx, &self.window),
+            UiCommand::RemoveAgents(ids) => {
+                let selected = match self.selected() {
+                    Selection::Agent(id) => Some(id),
+                    _ => None,
+                };
+                dialogs::remove_agents(&self.ctx, &self.window, ids, selected)
+            }
             UiCommand::SendToAgent(item) => dialogs::send_to_agent(&self.ctx, &self.window, &item),
             UiCommand::FocusSearch => {
                 self.split.set_show_content(false);

@@ -4,12 +4,12 @@
 //! own: all typing goes straight to the agent's own CLI.
 
 use crate::ctx::Ctx;
-use crate::theme::{CARBON_BLACK, OFF_WHITE, SIGNAL_ORANGE};
+use crate::terminal_look::{self, Blink, Look, Scrollbar, Shape, SystemStore, TextBlink};
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::AttachCommand;
 use app_core::viewmodel::reattach_delay;
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, gio, glib, pango};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -42,32 +42,121 @@ pub struct Terminals {
     pub root: gtk::Stack,
     pages: RefCell<HashMap<String, Rc<TermPage>>>,
     ctx: Rc<Ctx>,
+    /// The look of the desktop's own terminal, and the settings that are watched for changes to it.
+    look: RefCell<Look>,
+    watchers: RefCell<Vec<gio::Settings>>,
+    reload_pending: Cell<bool>,
 }
 
-fn rgba(hex: &str) -> gdk::RGBA {
-    gdk::RGBA::parse(hex).unwrap_or(gdk::RGBA::BLACK)
+fn rgba(css: &str) -> Option<gdk::RGBA> {
+    gdk::RGBA::parse(css).ok()
 }
 
-fn style(terminal: &vte::Terminal) {
-    let palette: Vec<gdk::RGBA> = [
-        "#1a1a1a", "#e5484d", "#46a758", "#f5a524", "#3584e4", "#a26bd1", "#2ab4c0", "#d8d6d1",
-        "#5c5c5c", "#ff6369", "#6cc17d", "#ffc53d", "#62a0ea", "#c093e8", "#5ed1d9", OFF_WHITE,
-    ]
-    .iter()
-    .map(|c| rgba(c))
-    .collect();
+/// Puts the look of the desktop's own terminal on `terminal`. Nothing of the app's own design is applied:
+/// whatever the look leaves out stays at VTE's default.
+fn apply(terminal: &vte::Terminal, look: &Look, holder: Option<&gtk::ScrolledWindow>) {
+    let colour = |css: &Option<String>| css.as_deref().and_then(rgba);
+    let palette: Vec<gdk::RGBA> = look.palette.iter().filter_map(|c| rgba(c)).collect();
+    let palette = if palette.len() == look.palette.len() {
+        palette
+    } else {
+        vec![]
+    };
     let refs: Vec<&gdk::RGBA> = palette.iter().collect();
-    terminal.set_colors(Some(&rgba(OFF_WHITE)), Some(&rgba(CARBON_BLACK)), &refs);
-    terminal.set_color_cursor(Some(&rgba(SIGNAL_ORANGE)));
-    terminal.set_color_cursor_foreground(Some(&rgba(CARBON_BLACK)));
-    terminal.set_color_highlight(Some(&rgba(SIGNAL_ORANGE)));
-    terminal.set_color_highlight_foreground(Some(&rgba(CARBON_BLACK)));
-    terminal.set_scrollback_lines(20_000);
-    terminal.set_allow_hyperlink(true);
-    terminal.set_cursor_blink_mode(vte::CursorBlinkMode::On);
+    terminal.set_colors(
+        colour(&look.foreground).as_ref(),
+        colour(&look.background).as_ref(),
+        &refs,
+    );
+    terminal.set_color_bold(colour(&look.bold).as_ref());
+    terminal.set_color_cursor(colour(&look.cursor_background).as_ref());
+    terminal.set_color_cursor_foreground(colour(&look.cursor_foreground).as_ref());
+    terminal.set_color_highlight(colour(&look.highlight_background).as_ref());
+    terminal.set_color_highlight_foreground(colour(&look.highlight_foreground).as_ref());
+    terminal.set_font(
+        look.font
+            .as_deref()
+            .map(pango::FontDescription::from_string)
+            .as_ref(),
+    );
+    terminal.set_cursor_shape(match look.cursor_shape {
+        Shape::Block => vte::CursorShape::Block,
+        Shape::IBeam => vte::CursorShape::Ibeam,
+        Shape::Underline => vte::CursorShape::Underline,
+    });
+    terminal.set_cursor_blink_mode(match look.cursor_blink {
+        Blink::System => vte::CursorBlinkMode::System,
+        Blink::On => vte::CursorBlinkMode::On,
+        Blink::Off => vte::CursorBlinkMode::Off,
+    });
+    terminal.set_text_blink_mode(match look.text_blink {
+        TextBlink::Never => vte::TextBlinkMode::Never,
+        TextBlink::Focused => vte::TextBlinkMode::Focused,
+        TextBlink::Unfocused => vte::TextBlinkMode::Unfocused,
+        TextBlink::Always => vte::TextBlinkMode::Always,
+    });
+    terminal.set_bold_is_bright(look.bold_is_bright);
+    terminal.set_cell_height_scale(look.cell_height_scale);
+    terminal.set_cell_width_scale(look.cell_width_scale);
+    if let Some(lines) = look.scrollback_lines {
+        terminal.set_scrollback_lines(lines as _);
+    }
+    terminal.set_scroll_on_output(look.scroll_on_output);
+    terminal.set_scroll_on_keystroke(look.scroll_on_keystroke);
+    terminal.set_audible_bell(look.audible_bell);
+    terminal.set_word_char_exceptions(look.word_char_exceptions.as_deref().unwrap_or(""));
+    if let Some(holder) = holder {
+        holder.set_vscrollbar_policy(match look.scrollbar {
+            Scrollbar::System => gtk::PolicyType::Automatic,
+            Scrollbar::Always => gtk::PolicyType::Always,
+            Scrollbar::Never => gtk::PolicyType::Never,
+        });
+    }
+}
+
+fn scrolled_window_of(terminal: &vte::Terminal) -> Option<gtk::ScrolledWindow> {
+    terminal.parent().and_downcast::<gtk::ScrolledWindow>()
+}
+
+/// What does not depend on the desktop's terminal: size in the layout, and links. A link is only ever
+/// followed by the user's own Ctrl+click, as in GNOME Terminal and Ptyxis, and only if it is a web or mail
+/// address; nothing a program prints opens anything by itself.
+fn prepare(terminal: &vte::Terminal) {
     terminal.set_hexpand(true);
     terminal.set_vexpand(true);
-    terminal.set_audible_bell(false);
+    terminal.set_allow_hyperlink(true);
+    // PCRE2_MULTILINE, which VTE requires of its match expressions.
+    if let Ok(url) =
+        vte::Regex::for_match(r#"https?://[^\s<>"'`]*[^\s<>"'`.,;:!?)\]]"#, 0x0000_0400)
+    {
+        let tag = terminal.match_add_regex(&url, 0);
+        terminal.match_set_cursor_name(tag, "pointer");
+    }
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_PRIMARY);
+    let target = terminal.clone();
+    click.connect_released(move |gesture, _, x, y| {
+        if !gesture
+            .current_event_state()
+            .contains(gdk::ModifierType::CONTROL_MASK)
+        {
+            return;
+        }
+        let link = target
+            .check_hyperlink_at(x, y)
+            .map(|l| l.to_string())
+            .or_else(|| target.check_match_at(x, y).0.map(|m| m.to_string()));
+        if let Some(uri) = link.filter(|u| openable(u)) {
+            let window = target.root().and_downcast::<gtk::Window>();
+            gtk::UriLauncher::new(&uri).launch(window.as_ref(), gio::Cancellable::NONE, |_| {});
+        }
+    });
+    terminal.add_controller(click);
+}
+
+fn openable(uri: &str) -> bool {
+    let lower = uri.to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
 }
 
 /// Ctrl+Shift+C and Ctrl+Shift+V, as in every GNOME terminal. Plain Ctrl+C goes to the agent.
@@ -112,11 +201,52 @@ impl Terminals {
         none.set_icon_name(Some("utilities-terminal-symbolic"));
         none.set_title("No agent selected");
         root.add_named(&none, Some("none"));
-        Rc::new(Terminals {
+        let this = Rc::new(Terminals {
             root,
             pages: RefCell::new(HashMap::new()),
             ctx,
-        })
+            look: RefCell::new(terminal_look::load(&SystemStore)),
+            watchers: RefCell::new(vec![]),
+            reload_pending: Cell::new(false),
+        });
+        this.watch();
+        this
+    }
+
+    /// Follows the desktop's terminal while the app runs: its profile, its light or dark choice, the system font.
+    fn watch(self: &Rc<Self>) {
+        let mut watchers = vec![];
+        for (schema, path) in terminal_look::watched(&SystemStore) {
+            let Some(settings) = terminal_look::open(schema, path.as_deref()) else {
+                continue;
+            };
+            let weak = Rc::downgrade(self);
+            settings.connect_changed(None, move |_, _| {
+                let Some(this) = weak.upgrade() else { return };
+                // One reload for a burst of changes (a palette change writes several keys).
+                if this.reload_pending.replace(true) {
+                    return;
+                }
+                glib::idle_add_local_once(move || {
+                    this.reload_pending.set(false);
+                    this.reload();
+                });
+            });
+            watchers.push(settings);
+        }
+        *self.watchers.borrow_mut() = watchers;
+    }
+
+    fn reload(self: &Rc<Self>) {
+        let look = terminal_look::load(&SystemStore);
+        for page in self.pages.borrow().values() {
+            if let Some(terminal) = page.terminal.borrow().as_ref() {
+                apply(terminal, &look, scrolled_window_of(terminal).as_ref());
+            }
+        }
+        *self.look.borrow_mut() = look;
+        // The default profile may be another one now.
+        self.watch();
     }
 
     fn page_for(self: &Rc<Self>, id: &str) -> Rc<TermPage> {
@@ -266,11 +396,12 @@ impl Terminals {
             return self.fail(page, "Core returned an empty attach command.");
         }
         let terminal = vte::Terminal::new();
-        style(&terminal);
+        prepare(&terminal);
         clipboard_keys(&terminal);
         let holder = gtk::ScrolledWindow::new();
         holder.set_child(Some(&terminal));
         holder.set_hscrollbar_policy(gtk::PolicyType::Never);
+        apply(&terminal, &self.look.borrow(), Some(&holder));
         page.stack.add_named(&holder, Some("terminal"));
 
         let exit_page = page.clone();

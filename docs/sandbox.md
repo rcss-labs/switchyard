@@ -260,7 +260,10 @@ managed settings; lists and objects merge across files (official docs). The gene
 `defaultMode`, `disableBypassPermissionsMode`, `disableAutoMode`, `enableAllProjectMcpServers`,
 `sandbox.enabled/failIfUnavailable/allowUnsandboxedCommands/autoAllowBashIfSandboxed/
 enableWeakerNestedSandbox`, and `statusLine`, `fileSuggestion`, `otelHeadersHelper` set to a no-op
-command (they run a command from any file). This replaces the owner's own status line for the session.
+command (they run a command from any file). When the owner's own user settings have a `statusLine`,
+that value is pinned instead, read at every launch: it runs outside the sandbox, as in the owner's
+terminal, and a project's still cannot take its place. A command that looks for a program in the
+current folder first (`npx x`, `./x`) can be given one by the project there, also as in a terminal.
 
 Cannot be pinned (`UNPINNABLE_CLAUDE_KEYS`): `hooks` (a repository's hooks run too), `permissions.allow`
 and `additionalDirectories`, `sandbox.excludedCommands`, `sandbox.network.allowedDomains` and

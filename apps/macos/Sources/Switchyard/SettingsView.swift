@@ -405,8 +405,10 @@ private struct PoliciesPane: View {
             }
             Button("Cancel", role: .cancel) { newName = "" }
         } message: { Text("Starts as a copy of the selected profile.") }
-        .confirmationDialog("Delete profile \(selected ?? "")?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { if let s = selected { Task { await store.deletePolicy(s); selected = store.policies.first?.name } } }
+        .confirmation(isPresented: $confirmDelete, title: "Delete profile \(selected ?? "")?") {
+            let name = selected
+            return [ConfirmationButton(title: "Delete", role: .destructive) { if let name { Task { await store.deletePolicy(name); selected = store.policies.first?.name } } },
+                    ConfirmationButton(title: "Cancel", role: .cancel) {}]
         }
     }
 
@@ -512,9 +514,12 @@ private struct CredentialsPane: View {
             }
         }
         .sheet(item: $editing) { CredentialEditor(binding: $0) }
-        .confirmationDialog("Delete binding \(deleting?.name ?? "")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { if let d = deleting { Task { await store.deleteCredential(d.name) } } }
-        } message: { Text("Policy profiles that grant it will fail to hand it out. Needs Touch ID.") }
+        .confirmation(isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), title: "Delete binding \(deleting?.name ?? "")?",
+                      message: "Policy profiles that grant it will fail to hand it out. Needs Touch ID.") {
+            let name = deleting?.name
+            return [ConfirmationButton(title: "Delete", role: .destructive) { if let name { Task { await store.deleteCredential(name) } } },
+                    ConfirmationButton(title: "Cancel", role: .cancel) {}]
+        }
     }
 }
 
@@ -610,9 +615,12 @@ struct HostsView: View {
         }
         .navigationTitle(embedded ? "Settings" : "Hosts")
         .sheet(isPresented: $showAdd) { AddHostSheet() }
-        .confirmationDialog("Remove host \(removing?.name ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-            Button("Remove", role: .destructive) { if let r = removing { Task { await store.removeHost(r.name) } } }
-        } message: { Text("Agents already running on it are not stopped. Needs Touch ID.") }
+        .confirmation(isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), title: "Remove host \(removing?.name ?? "")?",
+                      message: "Agents already running on it are not stopped. Needs Touch ID.") {
+            let name = removing?.name
+            return [ConfirmationButton(title: "Remove", role: .destructive) { if let name { Task { await store.removeHost(name) } } },
+                    ConfirmationButton(title: "Cancel", role: .cancel) {}]
+        }
     }
 
     private func color(_ s: HostStatus) -> Color { s == .connected ? .green : s == .connecting ? .yellow : .red }
