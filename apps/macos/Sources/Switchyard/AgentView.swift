@@ -45,15 +45,18 @@ private struct HeaderRow: View {
     @State private var showGraduate = false
     @State private var showFinish = false
     @State private var confirmDiscard = false
+    @State private var width: CGFloat = 1000
 
     var body: some View {
         HStack(spacing: 8) {
             Text(store.key(for: session)).font(.system(.callout, design: .monospaced).weight(.semibold)).foregroundStyle(.secondary)
             Text(store.title(for: session)).font(.headline).lineLimit(1).truncationMode(.tail)
-            Badge(text: session.agent.label, systemImage: "sparkle")
-            Badge(text: session.host, systemImage: session.host == localHostName ? "laptopcomputer" : "server.rack")
-            Badge(text: session.policy, systemImage: "shield")
-            StateChip(session: session)
+            if width > 860 {
+                Badge(text: session.agent.label, systemImage: "sparkle")
+                Badge(text: session.host, systemImage: session.host == localHostName ? "laptopcomputer" : "server.rack")
+                Badge(text: session.policy, systemImage: "shield")
+            }
+            StateChip(session: session).fixedSize()
             Spacer(minLength: 8)
             ForEach(ExternalLinks.links(for: session, items: store.inbox, jiraBaseUrl: store.settings.jiraBaseUrl), id: \.url) { link in
                 Link(destination: link.url) { Label(link.label, systemImage: "arrow.up.right.square") }.font(.callout)
@@ -72,6 +75,7 @@ private struct HeaderRow: View {
         }
         .controlSize(.small)
         .padding(.horizontal, 12).padding(.vertical, 6)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .sheet(isPresented: $showGraduate) { GraduateSheet(session: session) }
         .sheet(isPresented: $showFinish) { FinishSheet(session: session) }
         .confirmationDialog("Discard \"\(session.name)\"?", isPresented: $confirmDiscard, titleVisibility: .visible) {
@@ -165,7 +169,7 @@ private struct BannerRow: View {
             Image(systemName: icon).foregroundStyle(tint)
             label()
             Spacer(minLength: 8)
-            actions()
+            HStack(spacing: 8) { actions() }.fixedSize()
         }
         .font(.callout)
         .controlSize(.small)
@@ -179,6 +183,7 @@ private struct TabRow: View {
     @Environment(AppStore.self) private var store
     let session: Session
     @State private var showLink = false
+    @State private var width: CGFloat = 1200
 
     var body: some View {
         @Bindable var store = store
@@ -190,11 +195,11 @@ private struct TabRow: View {
                     } else { Text(tab.title).tag(tab) }
                 }
             }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 730)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 0)
 
-            if let branch = session.branch {
+            if width < 1000 { EmptyView() } else if let branch = session.branch {
                 Label(branch, systemImage: "arrow.triangle.branch").font(.system(.caption, design: .monospaced)).lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(.secondary).help("Branch" + (session.baseBranch.map { " (base \($0))" } ?? ""))
             } else if session.workspaceKind == .scratch {
@@ -202,7 +207,7 @@ private struct TabRow: View {
             } else if session.workspaceKind == .folder {
                 Label(session.path, systemImage: "folder").font(.caption).lineLimit(1).truncationMode(.head).foregroundStyle(.secondary)
             }
-            if let item = store.sourceItem(session.sourceItemId) {
+            if width < 1000 { EmptyView() } else if let item = store.sourceItem(session.sourceItemId) {
                 if let url = URL(string: item.url) {
                     Link(destination: url) { Label(item.externalId, systemImage: item.source.symbol) }.font(.caption)
                 }
@@ -214,6 +219,7 @@ private struct TabRow: View {
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 5)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .sheet(isPresented: $showLink) { LinkTicketSheet(session: session) }
     }
 }

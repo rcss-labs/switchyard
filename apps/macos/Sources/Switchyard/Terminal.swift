@@ -23,6 +23,8 @@ final class AgentTerminal: NSObject, LocalProcessTerminalViewDelegate {
         view = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         super.init()
         view.processDelegate = self
+        // The terminal stays dark whatever the theme is: its scroller and selection follow this too.
+        view.appearance = NSAppearance(named: .darkAqua)
         view.nativeBackgroundColor = Brand.nsCarbon
         view.nativeForegroundColor = Brand.nsOffWhite
         view.caretColor = Brand.nsOrange
@@ -146,6 +148,7 @@ struct TerminalHost: NSViewRepresentable {
     func makeNSView(context: Context) -> TerminalContainerView {
         let container = TerminalContainerView()
         container.wantsLayer = true
+        container.appearance = NSAppearance(named: .darkAqua)
         container.layer?.backgroundColor = Brand.nsCarbon.cgColor
         return container
     }

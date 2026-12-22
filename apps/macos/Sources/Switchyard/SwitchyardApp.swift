@@ -54,6 +54,21 @@ extension AppStore {
     }
 }
 
+/// The client's own defaults. A scenario or snapshot run names its own throwaway suite.
+enum ClientDefaults {
+    static var current: UserDefaults {
+        ProcessInfo.processInfo.environment["SWITCHYARD_DEFAULTS_SUITE"].flatMap { UserDefaults(suiteName: $0) } ?? .standard
+    }
+    static var theme: ThemePreference { ThemePreference.load(from: current) }
+}
+
+extension ThemePreference {
+    /// The whole app follows: windows, sheets and the menu bar popover. The terminal keeps its own dark colours.
+    @MainActor func apply() {
+        NSApp.appearance = self == .system ? nil : NSAppearance(named: self == .dark ? .darkAqua : .aqua)
+    }
+}
+
 /// Starts a second instance of this app bundle and quits the running one. The new instance restores
 /// the open tabs; agents keep running in Core. Does nothing when not running from a .app bundle.
 @MainActor
@@ -78,6 +93,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     /// Quitting only detaches: the attach clients end, the agents keep running in their own sessions.
     var onTerminate: (@MainActor () -> Void)?
+    /// The name of a file with unsaved edits, if any. Quitting asks before such edits are lost.
+    var unsavedFileName: (@MainActor () -> String?)?
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let name = MainActor.assumeIsolated({ unsavedFileName?() }) else { return .terminateNow }
+        return MainActor.assumeIsolated {
+            let alert = NSAlert()
+            alert.messageText = "Quit with unsaved changes?"
+            alert.informativeText = "\(name) has edits that are not saved. Quitting now loses them."
+            alert.addButton(withTitle: "Keep Editing")
+            alert.addButton(withTitle: "Quit and Discard")
+            return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        }
+    }
     func applicationWillTerminate(_ notification: Notification) { MainActor.assumeIsolated { onTerminate?() } }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
@@ -95,8 +123,10 @@ struct SwitchyardApp: App {
                 .environment(model.store)
                 .frame(minWidth: 960, minHeight: 600)
                 .onAppear {
+                    ClientDefaults.theme.apply()
                     model.notifier.activate()
                     delegate.onTerminate = { model.terminals.detachAll() }
+                    delegate.unsavedFileName = { model.store.toolFiles.isDirty ? model.store.toolFiles.current?.file.title : nil }
                 }
                 .task { await Snapshotter.run(model: model) }
         }

@@ -24,12 +24,16 @@ public final class SocketConnection: @unchecked Sendable {
             while true {
                 let n = read(fd, &chunk, chunk.count)
                 if n <= 0 { break }
+                // Only the new bytes can hold a newline: scanning the whole buffer again for every chunk
+                // made a multi-megabyte answer (machine.status with many sessions) take seconds to arrive.
+                let scanFrom = buffer.count
                 buffer.append(chunk, count: n)
-                while let nl = buffer.firstIndex(of: 0x0A) {
-                    let line = buffer[buffer.startIndex..<nl]
-                    buffer.removeSubrange(buffer.startIndex...nl)
-                    if !line.isEmpty { continuation.yield(Data(line)) }
+                var lineStart = 0
+                for offset in scanFrom..<buffer.count where buffer[buffer.startIndex + offset] == 0x0A {
+                    if offset > lineStart { continuation.yield(buffer.subdata(in: (buffer.startIndex + lineStart)..<(buffer.startIndex + offset))) }
+                    lineStart = offset + 1
                 }
+                if lineStart > 0 { buffer.removeSubrange(buffer.startIndex..<(buffer.startIndex + lineStart)) }
             }
             continuation.finish()
         }

@@ -18,6 +18,10 @@ enum Snapshotter {
         if ProcessInfo.processInfo.environment["SWITCHYARD_SNAPSHOT_DARK"] == "1" { NSApp.appearance = NSAppearance(named: .darkAqua) }
         else { NSApp.appearance = NSAppearance(named: .aqua) }
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        // SWITCHYARD_SNAPSHOT_SIZE=2500x1300 sets the size of the window's content before the tour.
+        if let size = ProcessInfo.processInfo.environment["SWITCHYARD_SNAPSHOT_SIZE"]?.split(separator: "x").compactMap({ Double($0) }), size.count == 2 {
+            NSApp.windows.first { $0.title != "" }?.setContentSize(NSSize(width: size[0], height: size[1]))
+        }
         // Wait for the first load (or give up and capture the disconnected state).
         for _ in 0..<50 where !store.hasLoaded { try? await Task.sleep(for: .milliseconds(100)) }
         try? await Task.sleep(for: .seconds(1))
@@ -44,7 +48,25 @@ enum Snapshotter {
                 Step(name: "project-consent") { store.open(agent: "s8") },
                 Step(name: "agent-info-gaps") { store.open(agent: "s1", tab: .info) },
                 Step(name: "agent-terminal-revisit") { store.open(agent: "s1") },
-                Step(name: "skills-plugins") { store.route = .extensions },
+                Step(name: "usage") { store.route = .usage },
+                Step(name: "usage-tokens") { store.usage.metric = .tokens; store.usage.grouping = .model },
+                Step(name: "usage-reset") { store.usage.metric = .cost; store.usage.grouping = .agent; store.route = .usage },
+                Step(name: "machine") { store.machine.period = .hour; store.route = .machine },
+                Step(name: "machine-today") { store.machine.period = .day },
+                Step(name: "machine-reset") { store.machine.period = .hour; store.machine.selectedId = nil },
+                Step(name: "tool-files") { store.toolsSection = .files; store.route = .extensions },
+                Step(name: "tool-files-unsaved") { store.toolFiles.text += "\n- A new rule\n" },
+                Step(name: "tool-files-conflict") {
+                    // Another program changes the file (a second save with the revision that was read), then the open editor saves.
+                    Task {
+                        if let c = store.toolFiles.current { _ = try? await store.withAdmin(reason: "Snapshot") { try await store.client.saveToolFile(c.file.id, content: "# Edited elsewhere\n", revision: c.revision, adminToken: $0) } }
+                        _ = await store.toolFiles.save()
+                    }
+                },
+                Step(name: "tool-files-settings") { Task { await store.toolFiles.reloadAfterConflict(); await store.toolFiles.select("claude-settings"); store.toolFiles.text = "{ broken"; _ = await store.toolFiles.save() } },
+                Step(name: "tool-files-reset") { store.toolFiles.revert(); Task { await store.toolFiles.select("claude-memory") } },
+                Step(name: "tool-list") { store.toolsSection = .skills; store.route = .extensions; store.showSkillsSelection = "claude-plugin-typesafe" },
+                Step(name: "skills-plugins") { store.showSkillsSelection = nil; store.route = .extensions },
                 Step(name: "skills-plugin-detail") { store.route = .extensions; store.showSkillsSelection = "claude-plugin-typesafe" },
                 // Skills & Plugins changes, in the order an owner would make them.
                 Step(name: "ext-marketplaces-sheet") { store.route = .extensions; store.showMarketplacesSheet = true },
@@ -105,6 +127,10 @@ enum Snapshotter {
         for step in steps {
             step.apply()
             try? await Task.sleep(for: .milliseconds(1800))
+            // A very large answer takes longer to read than the fixed pause; wait for it, and say how long it took.
+            let began = Date()
+            while store.machine.phase == .loading, Date().timeIntervalSince(began) < 30 { try? await Task.sleep(for: .milliseconds(100)) }
+            if Date().timeIntervalSince(began) > 0.2 { FileHandle.standardError.write(Data("step \(step.name) waited \(Date().timeIntervalSince(began))s for data\n".utf8)) }
             capture(name: step.name, into: dir)
             if case .agent(let id) = store.route, store.tab == .terminal {
                 let v = model.terminals.terminal(for: id).view
@@ -126,6 +152,7 @@ enum Snapshotter {
             try? await Task.sleep(for: .milliseconds(500))
             write(host, to: "\(dir)/menubar-popover.png")
         }
+        store.toolFiles.revert()   // quitting asks about unsaved edits
         NSApp.terminate(nil)
     }
 
@@ -215,8 +242,16 @@ enum Snapshotter {
 
     static func capture(name: String, into dir: String) {
         guard let window = NSApp.windows.first(where: { $0.contentView != nil && $0.isVisible && !($0 is NSPanel) && $0.title != "" }) else { return }
-        write(window.contentView!, to: "\(dir)/\(name).png")
+        shoot(window, to: "\(dir)/\(name).png")
         if let sheet = window.attachedSheet?.contentView { write(sheet, to: "\(dir)/\(name)-sheet.png") }
+    }
+
+    /// This app's own window as the window server draws it, so it shows the current system look.
+    private static func shoot(_ window: NSWindow, to path: String) {
+        typealias F = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { print("no symbol"); return }
+        guard let image = unsafeBitCast(sym, to: F.self)(.null, 8, UInt32(window.windowNumber), 1)?.takeRetainedValue() else { print("no image"); return }
+        if let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) { try? data.write(to: URL(fileURLWithPath: path)) }
     }
 
     private static func write(_ view: NSView, to path: String) {
