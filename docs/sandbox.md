@@ -261,3 +261,15 @@ objects, or would break the owner's setup): `hooks`, `enabledPlugins`, `extraKno
 `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`. User-or-managed-only keys
 (`customHeadersHelper`, `processWrapper`, `pluginConfigs`, `sshHostCommands`, `sandbox.ripgrep`, `autoMode`)
 are not read from a repository file.
+
+**No new skills while a session runs.** Claude loads new and changed skills, agents and commands
+from a running session, and hooks in their frontmatter run outside the sandbox, while consent is
+only asked at the start. So the agent may not write below `.claude/skills`, `.claude/agents` or
+`.claude/commands` at any depth: the policy check blocks it (owner approval does not lift it), and
+`Edit(**/.claude/...)` deny rules cover the file tools and, on macOS, the Bash sandbox. Live
+(Claude 2.1.354, macOS): a script and the Write tool were both refused, in the workspace root and in
+a subfolder. **Linux: not verified.** Its sandbox may not honour patterns, so a script there might
+still create a `.claude` folder in a subfolder; the workspace root is denied by path.
+
+A skill folder with `.claude-plugin` is a plugin with its own hooks and servers. It counts as
+unreviewable: run without the project's settings, or discard.
