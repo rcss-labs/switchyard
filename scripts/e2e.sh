@@ -159,7 +159,15 @@ wait_screen() {  # wait_screen <session id> <text>
   fail "the terminal of $1 never showed: $2"
 }
 type_line() { printf '%s\r' "$2" >"$work/term/$1.in"; }
-new_session() { "$yard_bin" new --json "$@" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'; }
+new_session() {  # prints the id once the agent is prepared
+  local id
+  id="$("$yard_bin" new --json "$@" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+  for _ in $(seq 1 150); do
+    [[ "$(field "$(rpc sessions.get "{\"id\":\"$id\"}")" 'x["state"]')" != preparing ]] && { echo "$id"; return 0; }
+    sleep 0.1
+  done
+  fail "session $id is still being prepared"
+}
 
 step "start core"
 start_core
@@ -243,11 +251,8 @@ start_core
 type_line "$rid" "run ls"
 wait_screen "$rid" "ran: ls"
 if grep -qF "(resumed" "$work/term/$rid.out"; then fail "the agent was started again"; fi
-for _ in $(seq 1 100); do
-  [[ "$(field "$(rpc sessions.get "{\"id\":\"$rid\"}")" 'x.get("terminal")')" == "live" ]] && break
-  sleep 0.1
-done
-[[ "$(field "$(rpc sessions.get "{\"id\":\"$rid\"}")" 'x.get("terminal")')" == "live" ]] || fail "the live agent was not adopted"
+sleep 6 # longer than Core waits for an agent to be adopted
+[[ "$(field "$(rpc sessions.get "{\"id\":\"$rid\"}")" 'x.get("terminal")')" == "elsewhere" ]] || fail "the live agent was not adopted"
 argv="$(rpc sessions.attach_command "{\"id\":\"$rid\"}")"
 [[ "$(field "$argv" 'x["argv"][0].startswith("/")')" == "True" ]] || fail "attach command does not use an absolute path"
 
