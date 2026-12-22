@@ -552,7 +552,7 @@ impl Api for Engine {
             Call::PoliciesSave(p) => self.policies_save(p.profile),
             Call::PoliciesDelete(p) => self.policies_delete(&p.name),
             Call::SettingsGet => to_value(&self.settings()),
-            Call::SettingsSave(p) => self.settings_save(p.settings),
+            Call::SettingsSave(p) => self.settings_save(p.settings, &p.sent),
             Call::CredentialsList => to_value(&self.store.list_credentials().map_err(store_err)?),
             Call::CredentialsSave(p) => self.credentials_save(p.binding),
             Call::CredentialsDelete(p) => self.credentials_delete(&p.name),

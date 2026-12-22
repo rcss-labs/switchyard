@@ -20,6 +20,10 @@ pub const MAX_CONTAINERS: usize = 200;
 pub const MAX_TEXT: usize = 300;
 const MAX_LIST_ITEMS: usize = 20;
 const WORKERS: usize = 8;
+/// How many looks in a row may fail before the last status is given up.
+const KEEP_AFTER_FAILED_LOOKS: u32 = 3;
+/// What reading the details of containers may use, after their stats were read.
+const INSPECT_BUDGET: Duration = Duration::from_secs(3);
 /// A cycle does not start new reads after this, so one that hangs does not hold up the rest.
 const CYCLE_BUDGET: Duration = Duration::from_secs(8);
 /// A counter older than this tells nothing about now.
@@ -43,6 +47,8 @@ pub struct DiskUsageCache {
     pub volumes_bytes: Option<u64>,
     pub read_at: Option<Instant>,
     pub running: bool,
+    /// Reads that failed in a row.
+    pub failures: u32,
 }
 
 /// What a cycle publishes and the status call reads.
@@ -94,9 +100,12 @@ pub struct Collector {
     shared: Arc<Mutex<Shared>>,
     clock: Clock,
     pub limits: Limits,
+    pub budget: Duration,
+    pub inspect_budget: Duration,
     previous: HashMap<String, Previous>,
     known: HashMap<String, Known>,
     engine: Option<Engine>,
+    failed_looks: u32,
     seen: HashMap<String, Instant>,
 }
 
@@ -106,9 +115,12 @@ impl Collector {
             shared,
             clock,
             limits: Limits::QUICK,
+            budget: CYCLE_BUDGET,
+            inspect_budget: INSPECT_BUDGET,
             previous: HashMap::new(),
             known: HashMap::new(),
             engine: None,
+            failed_looks: 0,
             seen: HashMap::new(),
         }
     }
@@ -121,8 +133,31 @@ impl Collector {
         };
         let (now, _) = (self.clock)();
         let mut items = match self.list(&socket) {
-            Ok(items) => items,
-            Err(state) => return self.publish_state(state),
+            Ok(items) => {
+                self.failed_looks = 0;
+                items
+            }
+            Err(Failed::Hard(state)) => {
+                self.failed_looks = 0;
+                return self.publish_state(state);
+            }
+            // one slow or broken answer is not "not running": the last look stands for a while
+            Err(Failed::Soft) => {
+                self.failed_looks += 1;
+                let was_running = self
+                    .shared
+                    .lock()
+                    .unwrap()
+                    .status
+                    .as_ref()
+                    .is_some_and(|s| s.state == DockerState::Running);
+                if was_running && self.failed_looks <= KEEP_AFTER_FAILED_LOOKS {
+                    return Cycle {
+                        read_again_soon: false,
+                    };
+                }
+                return self.publish_state(DockerState::NotRunning);
+            }
         };
         if !input.light
             && self
@@ -140,10 +175,30 @@ impl Collector {
 
         items.sort_by(|a, b| (name_of(a), &a.id).cmp(&(name_of(b), &b.id)));
         items.truncate(MAX_CONTAINERS);
-        let budget = Instant::now() + CYCLE_BUDGET;
+        let budget = Instant::now() + self.budget;
         let limits = self.limits;
 
         let mut gone: Vec<String> = Vec::new();
+        let clock = self.clock.clone();
+        let stats_of: Vec<&str> = items
+            .iter()
+            .filter(|i| !gone.contains(&i.id))
+            .map(|i| i.id.as_str())
+            .collect();
+        let answers = par_map(&stats_of, budget, |id| {
+            let got = socket.get(Endpoint::Stats(id), limits);
+            let (at, wall) = clock();
+            match got {
+                Ok(body) => match serde_json::from_slice::<read::Stats>(&body) {
+                    Ok(stats) => Reading::Got(Box::new(stats), at, wall),
+                    Err(_) => Reading::Failed,
+                },
+                Err(GetError::Status(404)) => Reading::Gone,
+                Err(_) => Reading::Failed,
+            }
+        });
+
+        let inspect_until = Instant::now() + self.inspect_budget;
         if !input.light {
             let wanted: Vec<&str> = items
                 .iter()
@@ -154,7 +209,7 @@ impl Collector {
                 })
                 .map(|i| i.id.as_str())
                 .collect();
-            let answers = par_map(&wanted, budget, |id| {
+            let answers = par_map(&wanted, inspect_until, |id| {
                 match socket.get(Endpoint::Inspect(id), limits) {
                     Ok(body) => serde_json::from_slice::<read::Inspected>(&body)
                         .map(Some)
@@ -187,25 +242,6 @@ impl Collector {
                 }
             }
         }
-
-        let clock = self.clock.clone();
-        let stats_of: Vec<&str> = items
-            .iter()
-            .filter(|i| !gone.contains(&i.id))
-            .map(|i| i.id.as_str())
-            .collect();
-        let answers = par_map(&stats_of, budget, |id| {
-            let got = socket.get(Endpoint::Stats(id), limits);
-            let (at, wall) = clock();
-            match got {
-                Ok(body) => match serde_json::from_slice::<read::Stats>(&body) {
-                    Ok(stats) => Reading::Got(Box::new(stats), at, wall),
-                    Err(_) => Reading::Failed,
-                },
-                Err(GetError::Status(404)) => Reading::Gone,
-                Err(_) => Reading::Failed,
-            }
-        });
 
         let mut read_again_soon = false;
         let mut containers = Vec::new();
@@ -326,17 +362,19 @@ impl Collector {
         }
     }
 
-    fn list(&self, socket: &DockerSocket) -> Result<Vec<read::ListItem>, DockerState> {
+    fn list(&self, socket: &DockerSocket) -> Result<Vec<read::ListItem>, Failed> {
         let body = socket.get(Endpoint::Containers, self.limits).map_err(|e| {
             tracing::debug!(error = ?e, "docker: the list of containers was not read");
             match e {
-                GetError::Denied => DockerState::NoAccess,
-                _ => DockerState::NotRunning,
+                GetError::Denied => Failed::Hard(DockerState::NoAccess),
+                // nothing there, or nothing that takes a connection
+                GetError::Missing | GetError::Refused => Failed::Hard(DockerState::NotRunning),
+                _ => Failed::Soft,
             }
         })?;
         let mut items: Vec<read::ListItem> = serde_json::from_slice(&body).map_err(|e| {
             tracing::debug!(error = %e, "docker: the list of containers is not understood");
-            DockerState::NotRunning
+            Failed::Soft
         })?;
         items.retain(|i| {
             i.state == "running" && !i.id.is_empty() && i.id.bytes().all(|b| b.is_ascii_hexdigit())
@@ -492,12 +530,25 @@ impl Collector {
                     usage.images_bytes = df.images_bytes();
                     usage.volumes_bytes = df.volumes_bytes();
                     usage.read_at = Some(at);
+                    usage.failures = 0;
                 }
-                // try again in a minute rather than in ten
-                None => usage.read_at = Some(at + Duration::from_secs(60) - DISK_USAGE_EVERY),
+                // try again later each time, 2 minutes at first and never later than ten
+                None => {
+                    usage.failures = usage.failures.saturating_add(1);
+                    let wait =
+                        Duration::from_secs(60 << usage.failures.min(4)).min(DISK_USAGE_EVERY);
+                    usage.read_at = Some(at + wait - DISK_USAGE_EVERY);
+                }
             }
         });
     }
+}
+
+enum Failed {
+    /// The socket is not there or refuses: it is so now.
+    Hard(DockerState),
+    /// No answer in time, an error or something not understood: it may pass.
+    Soft,
 }
 
 enum Reading {
@@ -969,5 +1020,89 @@ mod tests {
                 ("a", ContainerHealth::Unhealthy)
             ]
         );
+    }
+
+    #[test]
+    fn one_slow_or_broken_answer_does_not_say_not_running() {
+        let mut r = rig();
+        r.c.limits.time = Duration::from_millis(150);
+        r.list(vec![item(1, "a")]);
+        r.inspect(1);
+        r.stats(1, 1.0, 10.0, 1, 1);
+        assert_eq!(r.run(false).0.state, DockerState::Running);
+        let body = Value::Array(vec![item(1, "a")]).to_string();
+        for broken in [
+            Answer::json(&body).after(Duration::from_millis(400)),
+            Answer::status(503),
+            Answer::json("<html>"),
+        ] {
+            r.d.route("/containers/json", broken);
+            let (s, _) = r.run(true);
+            assert_eq!((s.state, s.containers.len()), (DockerState::Running, 1));
+        }
+        // the fourth look in a row that fails is an answer
+        r.d.route("/containers/json", Answer::status(500));
+        assert_eq!(r.run(true).0.state, DockerState::NotRunning);
+        // one that works starts the count again
+        r.d.route("/containers/json", Answer::json(&body));
+        assert_eq!(r.run(true).0.state, DockerState::Running);
+        r.d.route("/containers/json", Answer::status(500));
+        assert_eq!(r.run(true).0.state, DockerState::Running);
+    }
+
+    #[test]
+    fn hung_inspects_do_not_use_up_the_time_of_the_stats() {
+        let mut r = rig();
+        r.c.limits.time = Duration::from_millis(400);
+        r.c.budget = Duration::from_millis(1000);
+        r.c.inspect_budget = Duration::from_millis(600);
+        r.list((1..=60).map(|n| item(n, &format!("c{n:02}"))).collect());
+        for n in 1..=60 {
+            r.stats(n, 1.0, 10.0, 10, 10);
+            r.d.route(
+                &format!("/containers/{}/json", id(n)),
+                Answer::json("{}").after(Duration::from_secs(3)),
+            );
+        }
+        let (s, _) = r.run(false);
+        assert_eq!(s.containers.len(), 60);
+        let read = s
+            .containers
+            .iter()
+            .filter(|c| c.load.memory_bytes.is_some())
+            .count();
+        assert_eq!(read, 60, "every container has its stats");
+    }
+
+    #[test]
+    fn a_failing_disk_usage_read_is_repeated_less_and_less_often() {
+        let mut r = rig();
+        r.list(vec![item(1, "a")]);
+        r.inspect(1);
+        r.stats(1, 1.0, 10.0, 1, 1);
+        r.d.route("/system/df", Answer::status(500));
+        let reads = |r: &Rig| {
+            r.d.asked()
+                .iter()
+                .filter(|l| l.contains("/system/df"))
+                .count()
+        };
+        let mut seen = vec![];
+        let mut waited = 0u64;
+        // look every 30 s for an hour and note when a read was made
+        for _ in 0..120 {
+            r.run(false);
+            std::thread::sleep(Duration::from_millis(40));
+            if reads(&r) > seen.len() {
+                seen.push(waited);
+            }
+            r.tick(30);
+            waited += 30;
+        }
+        let gaps: Vec<u64> = seen.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(gaps.len() >= 3, "{seen:?}");
+        assert!(gaps.windows(2).all(|g| g[1] >= g[0]), "{gaps:?}");
+        assert!(gaps[2] > gaps[0], "{gaps:?}");
+        assert!(gaps.iter().all(|g| *g <= 600), "{gaps:?}");
     }
 }

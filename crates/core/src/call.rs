@@ -100,9 +100,30 @@ pub struct InboxListParams {
 pub struct SaveProfileParams {
     pub profile: PolicyProfile,
 }
-#[derive(Debug, Clone, Deserialize)]
+/// The settings of a save. A key the request does not have keeps its stored value (an older app
+/// does not know the newer settings and must not reset them), so the keys it did send are kept.
+#[derive(Debug, Clone)]
 pub struct SaveSettingsParams {
     pub settings: Settings,
+    pub sent: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for SaveSettingsParams {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            settings: Value,
+        }
+        let raw = Raw::deserialize(d)?;
+        let settings: Settings =
+            serde_json::from_value(raw.settings.clone()).map_err(serde::de::Error::custom)?;
+        let sent = raw
+            .settings
+            .as_object()
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default();
+        Ok(Self { settings, sent })
+    }
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct SaveBindingParams {

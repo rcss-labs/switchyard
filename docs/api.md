@@ -51,7 +51,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `policies.save` (admin) | `{profile}` | `PolicyProfile` |
 | `policies.delete` (admin) | `{name}` | `{}` |
 | `settings.get` | none | `Settings` |
-| `settings.save` (admin) | `{settings}` | `Settings` |
+| `settings.save` (admin) | `{settings}`; a key that is missing keeps its stored value | `Settings` |
 | `extensions.warnings` | none | `string[]`: what the most recent `extensions.list`, `extensions.available` or `marketplaces.list` could not read, in plain words (see "Skills and plugins") |
 | `agents.programs` | none | `AgentProgram[]`, Claude Code then Codex; this computer only (see "Finding the agent programs") |
 | `credentials.list` | none | `CredentialBinding[]` |
