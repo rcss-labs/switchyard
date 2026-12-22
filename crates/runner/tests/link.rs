@@ -1329,3 +1329,238 @@ async fn protocol_1_runner_is_reported_as_needing_update() {
         .unwrap_err();
     assert!(err.message.contains("disconnected"), "{}", err.message);
 }
+
+// ---------------------------------------------------------------------------------------------
+// End to end with the real `yard run --host` (the runner binary called as `yard`, as on a host),
+// a fake ssh that only runs the remote command, and a fake CLI. The pty is what sshd would make.
+// ---------------------------------------------------------------------------------------------
+
+struct HostTerminal {
+    child: std::process::Child,
+    master: i32,
+    output: Arc<Mutex<Vec<u8>>>,
+}
+
+impl HostTerminal {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned()
+    }
+}
+
+impl Drop for HostTerminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        // SAFETY: closing the master this struct opened.
+        unsafe { libc::close(self.master) };
+    }
+}
+
+/// Starts `program args` with a new pty as its controlling terminal.
+fn on_a_pty(program: &Path, args: &[String], env: &[(&str, String)]) -> HostTerminal {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::process::CommandExt;
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: out-pointers are valid; null termios and winsize are allowed.
+    let rc = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut::<u8>() as _,
+            std::ptr::null_mut::<u8>() as _,
+        )
+    };
+    assert_eq!(rc, 0);
+    // SAFETY: duplicates of a descriptor we own, wrapped once each.
+    let dup =
+        |fd| unsafe { std::process::Stdio::from(std::os::fd::OwnedFd::from_raw_fd(libc::dup(fd))) };
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args).env_clear();
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.stdin(dup(slave)).stdout(dup(slave)).stderr(dup(slave));
+    // SAFETY: only async-signal-safe calls.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+            Ok(())
+        });
+    }
+    let child = cmd.spawn().unwrap();
+    // SAFETY: the parent does not need the slave.
+    unsafe { libc::close(slave) };
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let sink = output.clone();
+    // SAFETY: duplicate of the master for the reader thread, which closes it.
+    let reader = unsafe { libc::dup(master) };
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            // SAFETY: valid buffer.
+            let n = unsafe { libc::read(reader, buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                break;
+            }
+            sink.lock().unwrap().extend_from_slice(&buf[..n as usize]);
+        }
+        // SAFETY: closing our duplicate.
+        unsafe { libc::close(reader) };
+    });
+    HostTerminal {
+        child,
+        master,
+        output,
+    }
+}
+
+struct HostKit {
+    tools: tempfile::TempDir,
+}
+
+impl HostKit {
+    fn new() -> Self {
+        let tools = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(
+            env!("CARGO_BIN_EXE_switchyard-runner"),
+            tools.path().join("yard"),
+        )
+        .unwrap();
+        // The remote command is what follows the target; options before `--` are ssh's own.
+        let ssh = tools.path().join("ssh");
+        std::fs::write(
+            &ssh,
+            "#!/bin/sh\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nshift\nexec \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Self { tools }
+    }
+
+    fn cli(&self, name: &str, body: &str) -> String {
+        let p = self.tools.path().join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p.display().to_string()
+    }
+
+    /// What the local `yard run` would start for a host session: ssh, then `yard run --host`.
+    fn host_terminal(&self, runner_dir: &Path, session: &str) -> HostTerminal {
+        let args = [
+            "-tt".to_string(),
+            "--".into(),
+            "user@box".into(),
+            self.tools.path().join("yard").display().to_string(),
+            "run".into(),
+            "--host".into(),
+            session.into(),
+        ];
+        on_a_pty(
+            &self.tools.path().join("ssh"),
+            &args,
+            &[
+                ("PATH", "/usr/bin:/bin".into()),
+                ("HOME", self.tools.path().display().to_string()),
+                ("TERM", "xterm".into()),
+                ("SWITCHYARD_RUNNER_DIR", runner_dir.display().to_string()),
+            ],
+        )
+    }
+}
+
+async fn wait_for(what: &str, cond: impl FnMut() -> bool) {
+    wait_for_showing(what, "", cond).await
+}
+
+async fn wait_for_showing(what: &str, shown: &str, mut cond: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if cond() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for {what} {shown}");
+}
+
+#[tokio::test]
+async fn the_real_yard_run_host_runs_the_cli_and_reports_through_the_runner() {
+    let f = start_runner_with(|c| {
+        fast()(c);
+        // Starting the real program takes a moment.
+        c.timings.offer_ttl = Duration::from_secs(20);
+    });
+    let kit = HostKit::new();
+    let link = linked(&f, CORE_A).await;
+    let out = kit.tools.path().join("cli-saw");
+    let cli = kit.cli(
+        "fake-claude",
+        &format!("printf '%s' \"$API_TOKEN\" > '{}'\nexit 3", out.display()),
+    );
+    let mut launch = launch_json("r1", 1, "e2e-secret-token");
+    launch["argv"] = json!([cli]);
+    offer_with(&link, "s1", launch, 1).await.unwrap();
+
+    let term = kit.host_terminal(f.dir.path(), "s1");
+    wait_for("the exit report", || !seen(&f, "runs.exited").is_empty()).await;
+    let started = seen(&f, "runs.started");
+    let exited = seen(&f, "runs.exited");
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert!(started[0]["pid"].as_u64().unwrap() > 1);
+    assert_eq!(
+        (
+            exited[0]["session_id"].as_str(),
+            exited[0]["exit_code"].as_i64()
+        ),
+        (Some("s1"), Some(3))
+    );
+    assert_eq!(exited[0]["cause"], "exited");
+    // The CLI got the environment Core sent; the terminal and the logs never showed it.
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "e2e-secret-token");
+    assert!(!term.text().contains("e2e-secret-token"), "{}", term.text());
+    // The offer was used up: the same claim again finds nothing.
+    let mut again = FakeRun::connect(f.dir.path()).await;
+    assert_eq!(
+        again.claim("s1").await.unwrap_err().code,
+        error_code::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn the_real_yard_run_host_is_stopped_when_the_link_is_gone_for_good() {
+    let f = start_runner_with(|c| {
+        fast()(c);
+        // Starting the real program takes a moment.
+        c.timings.offer_ttl = Duration::from_secs(20);
+    });
+    let kit = HostKit::new();
+    let link = linked(&f, CORE_A).await;
+    let cli = kit.cli("fake-codex", "exec sleep 60");
+    let mut launch = launch_json("r1", 1, "x");
+    launch["argv"] = json!([cli]);
+    offer_with(&link, "s1", launch, 1).await.unwrap();
+    let mut term = kit.host_terminal(f.dir.path(), "s1");
+    wait_for("the start report", || !seen(&f, "runs.started").is_empty()).await;
+
+    drop(link); // the link goes; the Runner waits 0.6 s (60 s in production) and stops the run
+    let started = std::time::Instant::now();
+    loop {
+        if term.child.try_wait().unwrap().is_some() {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "yard run was not stopped: {}",
+            term.text()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        started.elapsed() >= Duration::from_millis(400),
+        "not before the time"
+    );
+    let _back = linked(&f, CORE_A).await;
+    wait_for("the exit report", || !seen(&f, "runs.exited").is_empty()).await;
+    assert_eq!(seen(&f, "runs.exited")[0]["cause"], "connection");
+}

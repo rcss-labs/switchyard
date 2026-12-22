@@ -7,6 +7,7 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -774,6 +775,47 @@ fn ssh_kind_255_waits_for_host_and_claims_again() {
     assert_eq!(yard.wait(30).code(), Some(0));
     assert!(yard.pty.text().contains("connected-again"));
     assert_eq!(rig.core.requests("runs.exited")[1]["cause"], "exited");
+}
+
+/// A `yard run` that lost its ssh and waits for the host must still obey the terminal and the
+/// system: SIGTERM and SIGHUP end it, with no CLI left and nothing claimed afterwards.
+fn waiting_for_the_host(rig: &Rig) -> Yard {
+    let lost = rig.cli("ssh-lost", "exit 255");
+    rig.core
+        .queue(json!({"run_id": "r1", "generation": 1, "kind": "ssh",
+        "argv": [lost, "-tt", "--", "user@box", "yard run --host s1"]}));
+    let yard = rig.run("s1");
+    wait_until("another claim", 20, || {
+        rig.core.requests("runs.claim").len() >= 2
+    });
+    yard
+}
+
+#[test]
+fn sigterm_ends_a_yard_that_waits_for_the_host() {
+    let rig = Rig::new();
+    let mut yard = waiting_for_the_host(&rig);
+    // SAFETY: signalling the child this test started.
+    unsafe { libc::kill(yard.pid(), libc::SIGTERM) };
+    let status = yard.wait(10);
+    assert!(status.code().is_some() || status.signal().is_some());
+    let claims = rig.core.requests("runs.claim").len();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        rig.core.requests("runs.claim").len(),
+        claims,
+        "no claim after it ended"
+    );
+}
+
+#[test]
+fn sighup_ends_a_yard_that_waits_for_the_host() {
+    let rig = Rig::new();
+    let mut yard = waiting_for_the_host(&rig);
+    // SAFETY: signalling the child this test started.
+    unsafe { libc::kill(yard.pid(), libc::SIGHUP) };
+    let status = yard.wait(10);
+    assert!(status.code().is_some() || status.signal().is_some());
 }
 
 #[test]

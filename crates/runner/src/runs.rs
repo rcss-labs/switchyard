@@ -43,7 +43,30 @@ pub trait Sweeper: Send + Sync + 'static {
     fn sweep_all(&self, live: &HashSet<String>) -> usize;
 }
 
-/// Sweeps nothing. The default until `switchyard_proto::sweep` is wired in.
+/// The real sweep: processes that carry a session's marker and belong to no live run.
+pub struct MarkerSweeper;
+
+fn run_keys(live: &HashSet<String>) -> HashSet<switchyard_proto::sweep::RunKey> {
+    live.iter()
+        .map(|session_id| switchyard_proto::sweep::RunKey {
+            session_id: session_id.clone(),
+        })
+        .collect()
+}
+
+impl Sweeper for MarkerSweeper {
+    fn sweep_session(&self, session_id: &str, live: &HashSet<String>) -> usize {
+        // An id that is not a session id is refused by the sweep, and nothing is touched.
+        switchyard_proto::sweep::sweep_session(session_id, &run_keys(live))
+            .map(|killed| killed.len())
+            .unwrap_or(0)
+    }
+    fn sweep_all(&self, live: &HashSet<String>) -> usize {
+        switchyard_proto::sweep::sweep(&run_keys(live)).len()
+    }
+}
+
+/// Sweeps nothing. The default of a Runner built without a sweeper (tests).
 pub struct NoSweeper;
 
 impl Sweeper for NoSweeper {
