@@ -1,94 +1,55 @@
-//! Which folders the owner may open for a session, and which one an approval would open.
-//!
-//! Opening a folder widens what a sandboxed agent may write, so every question here is answered
-//! the cautious way: a folder that is in doubt is not offered. The caller resolves the folder
-//! (`std::fs::canonicalize`) and lists the places it knows about; this module only compares, and
-//! compares like the guardrails do: ignoring letter case, and both as written and as resolved.
+//! Folders the owner opens for a session. An opened folder is the agent's without limits, so what
+//! matters here is that the owner knows which folder it is: names are shown with nothing hidden in
+//! them, a stored folder is only ever the place that was approved, and a special place is named.
 
 use std::path::{Path, PathBuf};
 
-use crate::paths::{self, guardrail_location, secret_location};
+use crate::paths::{self, secret_location};
 
-/// What the caller knows about the computer and the session.
-#[derive(Debug, Clone, Default)]
-pub struct FolderLimits {
-    /// The owner's home folder.
-    pub home: PathBuf,
-    /// The session's own workspace: a folder inside it is already open, one that holds it would
-    /// open far too much.
-    pub workspace: PathBuf,
-    /// Places that must stay out of reach, with the reason shown to the owner: Core's data and
-    /// sockets, the targets of links in `~/.claude` and `~/.codex`, other sessions' workspaces,
-    /// the folders the owner's Claude settings already open, the session's repository data.
-    /// A folder inside such a place, or one that holds it, is refused.
-    pub protected: Vec<(PathBuf, String)>,
-    /// The shared `.git` directory of the session's own repository: every other checkout of it
-    /// (the main one, other worktrees) belongs to Core and to other sessions.
-    pub workspace_common_dir: Option<PathBuf>,
+/// The one exception to "an opened folder is fully open": Switchyard's own data and sockets. An
+/// agent that could write there would approve further folders by itself. The hook, the generated
+/// sandboxes and Core's own check all ask this, with the list of `Engine::own_places` in Core; with
+/// an empty list the exception is gone.
+pub fn is_own_place(path: &Path, own: &[PathBuf]) -> bool {
+    !own.is_empty() && {
+        let spelled = spellings(path);
+        own.iter()
+            .flat_map(|place| spellings(place))
+            .any(|place| spelled.iter().any(|p| inside(p, &place)))
+    }
 }
 
-/// Folders of the system that no session writes: the whole subtree.
-const SYSTEM_FOLDERS: &[&str] = &[
-    "/etc",
-    "/usr",
-    "/bin",
-    "/sbin",
-    "/lib",
-    "/lib32",
-    "/lib64",
-    "/boot",
-    "/dev",
-    "/proc",
-    "/sys",
-    "/run",
-    "/root",
-    "/opt",
-    "/System",
-    "/Library",
-    "/Applications",
-    "/private/etc",
-    "/private/var/db",
-    "/var/db",
-];
+/// `stored` is a folder as it was approved, `real` where it leads now (`canonicalize`). True when
+/// that is still the same place: the same text, or another spelling of it on a disk that ignores
+/// letter case, but never through a link.
+pub fn leads_to(stored: &Path, real: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    stored == real
+        || (paths::resolve(stored) == stored && id(stored).is_some_and(|i| id(real) == Some(i)))
+}
 
-/// Shared temporary folders: opening one itself would open every program's files (sockets
-/// included); a folder made inside one is fine.
-const SHARED_TEMP_FOLDERS: &[&str] = &[
-    "/tmp",
-    "/var/tmp",
-    "/private/tmp",
-    "/private/var/tmp",
-    "/var/folders",
-    "/private/var/folders",
-];
+/// The text with every character written out that shows nothing or changes the order in which the
+/// others are shown, so a name cannot pass for another one.
+pub fn visible(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if hides(c) {
+                format!("\\u{{{:x}}}", c as u32)
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
 
-/// Places below the home folder that hold the owner's credentials or steer the agent tools.
-const HOME_PLACES: &[&str] = &[
-    ".claude",
-    ".codex",
-    ".agents",
-    ".claude.json",
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    ".kube",
-    ".azure",
-    ".docker",
-    ".password-store",
-    ".mempalace",
-    ".config/op",
-    ".config/gh",
-    ".config/gcloud",
-    ".config/Switchyard",
-    ".local/share/switchyard",
-    ".local/share/keyrings",
-    "Library/Keychains",
-    "Library/Application Support/Switchyard",
-    ".netrc",
-    ".git-credentials",
-    ".npmrc",
-    ".pypirc",
-];
+pub(crate) fn hides(c: char) -> bool {
+    c.is_control()
+        || matches!(c as u32,
+            0xA0 | 0xAD | 0x34F | 0x61C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F
+            | 0x2000..=0x200F | 0x2028..=0x202F | 0x205F..=0x206F | 0x2800 | 0x3164
+            | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF9..=0xFFFB | 0xE0000..=0xE0FFF)
+}
 
 fn lower_segments(path: &Path) -> Vec<String> {
     path.components()
@@ -120,146 +81,125 @@ fn spellings(path: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// One of the folder's spellings is `place`, below it, or holds it.
-fn related(folder: &[PathBuf], place: &Path) -> bool {
-    spellings(place)
-        .iter()
-        .any(|p| folder.iter().any(|f| inside(f, p) || inside(p, f)))
-}
+const SYSTEM_FOLDERS: &[&str] = &[
+    "/etc",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/boot",
+    "/dev",
+    "/proc",
+    "/sys",
+    "/run",
+    "/root",
+    "/opt",
+    "/var/db",
+    "/System",
+    "/Library",
+    "/Applications",
+    "/nix",
+    "/snap",
+    "/home/linuxbrew",
+];
 
-/// Why `folder` (an absolute, resolved path) may never be opened, in words for the owner. `None`
-/// when nothing speaks against it. Never touches the disk beyond resolving the listed places.
-pub fn why_not_openable(folder: &Path, limits: &FolderLimits) -> Option<String> {
-    if !folder.is_absolute() {
-        return Some("it is not an absolute path".into());
+/// What a special folder is, in one sentence for the approval: logins, files that run by
+/// themselves, programs, the home folder. `path_dirs` is the owner's search path. Information
+/// only; `None` for an ordinary folder.
+pub fn about_folder(folder: &Path, home: &Path, path_dirs: &[PathBuf]) -> Option<String> {
+    let folder = spellings(folder);
+    // the folder is the place, lies in it, or holds it
+    let is_in = |place: &Path| {
+        let places = spellings(place);
+        folder.iter().any(|f| places.iter().any(|p| inside(f, p)))
+    };
+    let holds = |place: &Path| {
+        let places = spellings(place);
+        folder.iter().any(|f| places.iter().any(|p| inside(p, f)))
+    };
+    let related = |place: &Path| is_in(place) || holds(place);
+    let say = |text: &str| Some(text.to_string());
+
+    if folder.iter().any(|f| f.components().count() <= 1) {
+        return say("This is the whole computer: every file you can change, your logins and what starts by itself included.");
     }
-    let spelled = spellings(folder);
-    if folder.components().count() <= 1 {
-        return Some("it is the root folder".into());
+    if holds(home) {
+        return say("This folder is or holds your whole home folder, with your logins and the files that run when you open a terminal or log in.");
     }
-    if !limits.home.as_os_str().is_empty() && related_to_home(&spelled, &limits.home) {
-        return Some("it is your home folder or a folder above it".into());
+    if [".claude", ".codex", ".agents"]
+        .iter()
+        .any(|t| is_in(&home.join(t)))
+    {
+        return say("This folder steers Claude Code or Codex: what is written there can change every agent and run outside the sandbox.");
     }
-    for system in SYSTEM_FOLDERS {
-        if spelled.iter().any(|f| inside(f, Path::new(system))) {
-            return Some("it is a system folder".into());
-        }
+    let secrets = crate::agents::HOME_SECRET_PATHS.iter();
+    if folder.iter().any(|f| secret_location(f).is_some())
+        || secrets.map(|(p, _)| home.join(p)).any(|p| related(&p))
+        || related(Path::new("/Library/Keychains"))
+    {
+        return say("This folder holds logins or keys.");
     }
-    for temp in SHARED_TEMP_FOLDERS {
-        if spelled
+    if related(&home.join("Library/LaunchAgents")) || related(&home.join(".config/autostart")) {
+        return say("Programs named in this folder start by themselves when you log in.");
+    }
+    if SYSTEM_FOLDERS.iter().any(|s| is_in(Path::new(s))) {
+        return say(
+            "This is a system folder: programs and settings for the whole computer are kept there.",
+        );
+    }
+    if dotfile_link_targets(home).iter().any(|t| related(t)) {
+        return say("Your terminal or other programs read their start files from this folder, so what is changed there runs by itself.");
+    }
+    let own = ["bin", ".local/bin", ".cargo/bin", "go/bin"].map(|d| home.join(d));
+    if own.iter().any(|d| is_in(d))
+        || path_dirs
             .iter()
-            .any(|f| lower_segments(f) == lower_segments(Path::new(temp)))
-        {
-            return Some("it is a shared temporary folder".into());
-        }
+            .filter(|d| d.is_absolute())
+            .any(|d| related(d))
+    {
+        return say("This folder holds programs that your terminal finds by name, so what is changed there runs when you use them.");
     }
-    for f in &spelled {
-        if let Some(why) = secret_location(f) {
-            return Some(format!("it holds {why}"));
-        }
-        if let Some(why) = guardrail_location(f) {
-            return Some(format!("it is inside {why}"));
-        }
-    }
-    if !limits.home.as_os_str().is_empty() {
-        if let Some(why) = in_home_where_code_runs(&spelled, &limits.home) {
-            return Some(why);
-        }
-        for place in HOME_PLACES {
-            if related(&spelled, &limits.home.join(place)) {
-                return Some(format!("it is, or holds, ~/{place}"));
-            }
-        }
-    }
-    if !limits.workspace.as_os_str().is_empty() {
-        let workspace = spellings(&limits.workspace);
-        if workspace
-            .iter()
-            .any(|w| spelled.iter().any(|f| inside(f, w)))
-        {
-            return Some("it is already inside the session's workspace".into());
-        }
-        if workspace
-            .iter()
-            .any(|w| spelled.iter().any(|f| inside(w, f)))
-        {
-            return Some("it holds the session's workspace".into());
-        }
-    }
-    for (place, why) in &limits.protected {
-        if related(&spelled, place) {
-            return Some(why.clone());
-        }
-    }
-    if let Some(common) = &limits.workspace_common_dir {
-        // every checkout that shares the session's repository data: the main one and the other
-        // worktrees (git's own bookkeeping names them)
-        let mine = std::fs::canonicalize(common).unwrap_or_else(|_| common.clone());
-        for f in &spelled {
-            if let Some(dirs) = crate::gitfiles::find_git_dirs(f) {
-                let theirs = std::fs::canonicalize(&dirs.common_dir)
-                    .unwrap_or_else(|_| dirs.common_dir.clone());
-                if lower_segments(&theirs) == lower_segments(&mine) {
-                    return Some("it is another checkout of the session's own repository".into());
-                }
-            }
-        }
-        // a folder above the main checkout holds it
-        if let Some(main) = mine
-            .parent()
-            .filter(|_| mine.file_name().is_some_and(|n| n == ".git"))
-        {
-            if spelled.iter().any(|f| inside(main, f)) {
-                return Some("it holds the session's own repository".into());
-            }
-        }
+    let hidden = |f: &PathBuf| {
+        spellings(home).iter().any(|h| {
+            f.strip_prefix(h).is_ok_and(|below| {
+                let first = below.components().next();
+                first.is_some_and(|c| {
+                    let name = c.as_os_str().to_string_lossy();
+                    name.starts_with('.') || name == "Library"
+                })
+            })
+        })
+    };
+    if folder.iter().any(hidden) {
+        return say("Your programs keep their settings in this folder, and some of them run what is written there.");
     }
     None
 }
 
-/// Hidden folders directly in the home folder (settings, tools, shell and login files live
-/// there), `~/Library`, and the places on the search path: nothing in them is ever opened. A
-/// repository in such a place is the price of a rule instead of a list.
-fn in_home_where_code_runs(folder: &[PathBuf], home: &Path) -> Option<String> {
-    let homes = spellings(home);
-    for f in folder {
-        for h in &homes {
-            let (inner, outer) = (lower_segments(f), lower_segments(h));
-            let Some(below) = inner.strip_prefix(outer.as_slice()) else {
-                continue;
-            };
-            let Some(first) = below.first() else {
-                continue;
-            };
-            if first.starts_with('.') {
-                return Some(format!(
-                    "it is inside ~/{first}, a hidden folder of your home folder where programs \
-                     keep settings and what they run"
-                ));
-            }
-            if matches!(first.as_str(), "library" | "bin" | "applications") {
-                return Some(format!(
-                    "it is inside ~/{first}, where programs are kept or run at login"
-                ));
-            }
-            if below.len() >= 2 && first == "go" && below[1] == "bin" {
-                return Some("it is inside ~/go/bin, which is on the search path".into());
-            }
-        }
-    }
-    None
-}
-
-fn related_to_home(folder: &[PathBuf], home: &Path) -> bool {
-    spellings(home)
-        .iter()
-        .any(|h| folder.iter().any(|f| inside(h, f)))
+/// Where the links among the home folder's dot files and in `~/.config` lead (one level): the
+/// folders of a dotfiles repository. One that leads to the home folder or above says nothing.
+fn dotfile_link_targets(home: &Path) -> Vec<PathBuf> {
+    let links = |dir: PathBuf, hidden_only: bool| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(move |e| !hidden_only || e.file_name().to_string_lossy().starts_with('.'))
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
+            .filter_map(|e| std::fs::canonicalize(e.path()).ok())
+    };
+    links(home.to_path_buf(), true)
+        .chain(links(home.join(".config"), false))
+        .filter(|target| !inside(&paths::resolve(home), target))
+        .collect()
 }
 
 /// The folders an approval for writing `path` could open, best first: the git repository that
 /// contains it, then the nearest folder that exists. The second item of each pair says whether it
-/// is a repository. The caller checks each with [`why_not_openable`] and takes the first that
-/// passes. Empty when nothing is known about the path.
+/// is a repository. The caller takes the first that is not one of Switchyard's own places. Empty
+/// when nothing is known about the path.
 pub fn folder_candidates(path: &Path) -> Vec<(PathBuf, bool)> {
     let real = paths::resolve(path);
     let mut existing = real.clone();
@@ -283,57 +223,4 @@ pub fn folder_candidates(path: &Path) -> Vec<(PathBuf, bool)> {
         out.push((existing, false));
     }
     out
-}
-
-/// Directories looked through, and how deep, before the search gives up.
-const SEARCH_DIRS: usize = 2000;
-const SEARCH_DEPTH: usize = 8;
-
-/// Why a folder may not be opened although it is no checkout itself: a repository lies below it,
-/// and the hooks of that repository would become writable. A folder that has a `.git` of its own
-/// is judged by [`crate::own_git_dirs`] instead and gets `None` here. A search that reaches its
-/// limit or cannot read something answers "yes, there may be one": when in doubt, not opened.
-/// Reads the disk; for the moment a folder is opened, not for every tool call.
-pub fn holds_repository(folder: &Path) -> Option<String> {
-    if std::fs::symlink_metadata(folder.join(".git")).is_ok() {
-        return None;
-    }
-    let mut queue = std::collections::VecDeque::from([(folder.to_path_buf(), 0usize)]);
-    let mut visited = 0usize;
-    while let Some((dir, depth)) = queue.pop_front() {
-        visited += 1;
-        if visited > SEARCH_DIRS {
-            return Some(
-                "it holds too many folders to be sure that no repository is among them".into(),
-            );
-        }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return Some(format!(
-                "{} could not be searched for repositories",
-                dir.display()
-            ));
-        };
-        for entry in entries {
-            let Ok(entry) = entry else {
-                return Some(format!(
-                    "{} could not be searched for repositories",
-                    dir.display()
-                ));
-            };
-            if entry.file_name() == ".git" {
-                return Some(format!("a repository lies below it: {}", dir.display()));
-            }
-            match entry.file_type() {
-                Ok(t) if t.is_dir() => {
-                    if depth + 1 > SEARCH_DEPTH {
-                        return Some("it holds folders nested too deeply to be searched".into());
-                    }
-                    queue.push_back((entry.path(), depth + 1));
-                }
-                Ok(_) => {}
-                Err(_) => return Some("something in it could not be examined".into()),
-            }
-        }
-    }
-    None
 }

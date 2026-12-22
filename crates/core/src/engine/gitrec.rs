@@ -156,45 +156,21 @@ pub(crate) fn session_git(
     }
 }
 
-/// Makes an opened folder's repository ready for the sandbox (on Linux the `commondir` that its
-/// sandboxes need). `Err` says why the repository must stay closed to the agent: it is the
-/// owner's, so a `commondir` that leads elsewhere is never replaced.
-pub(crate) fn settle_opened(folder: &Path, platform: SandboxPlatform) -> Result<(), String> {
-    if std::fs::symlink_metadata(folder.join(".git")).is_err() {
-        return Ok(());
-    }
-    Checkout::open_standalone(folder)
-        .and_then(|checkout| checkout.settle_pointers(platform == SandboxPlatform::Linux, false))
-        .map_err(|e| e.to_string())
-}
-
 /// An agent ended: the owner's repository gets back the layout it had, unless another agent still
-/// works in it, as its workspace or as an opened folder. The same goes for each folder the agent
-/// had opened.
+/// works in it.
 pub(crate) fn release_git(session: &Session, others: &[Session]) {
-    let in_use = |path: &Path| {
-        others.iter().any(|other| {
-            other.id != session.id
-                && other.host == session.host
-                && !super::is_over(other.state)
-                && (same_file(Path::new(&other.path), path)
-                    || other
-                        .extra_folders
-                        .iter()
-                        .any(|folder| same_file(Path::new(folder), path)))
-        })
-    };
-    let mut places: Vec<PathBuf> = session.extra_folders.iter().map(PathBuf::from).collect();
-    if session.workspace_kind != WorkspaceKind::Worktree {
-        places.push(PathBuf::from(&session.path));
+    let path = Path::new(&session.path);
+    let in_use = others.iter().any(|other| {
+        other.id != session.id
+            && other.host == session.host
+            && !super::is_over(other.state)
+            && same_file(Path::new(&other.path), path)
+    });
+    if session.workspace_kind == WorkspaceKind::Worktree || in_use {
+        return;
     }
-    for path in places {
-        if in_use(&path) {
-            continue;
-        }
-        if let Err(e) = Checkout::open_main(&path).and_then(|c| c.release_pointers()) {
-            tracing::debug!(session = %session.id, "git layout not released: {e}");
-        }
+    if let Err(e) = Checkout::open_main(path).and_then(|c| c.release_pointers()) {
+        tracing::debug!(session = %session.id, "git layout not released: {e}");
     }
 }
 

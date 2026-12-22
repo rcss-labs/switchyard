@@ -244,8 +244,9 @@ pub struct Session {
     /// sessions only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_folders: Vec<String>,
-    /// For each opened folder, the shared git directory it had when it was opened (empty text:
-    /// none). A different answer at a later launch opens nothing outside the folder.
+    /// For each opened folder, the git directory outside it that belonged to it when it was opened
+    /// (a linked worktree's or a submodule's; empty text: none). A different answer at a later
+    /// launch opens nothing outside the folder.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extra_folder_git: std::collections::BTreeMap<String, String>,
     /// Names of other running agents that had this session's folder or an opened folder when the
@@ -338,8 +339,21 @@ pub struct Approval {
 /// The folder an approval could open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalFolder {
+    /// The real path, links followed: exactly what is opened.
     pub path: String,
+    /// The last part of the path, for display: hidden and direction-changing characters are
+    /// written out.
     pub name: String,
+    /// `path` for display, written out like `name`.
+    #[serde(default)]
+    pub shown_path: String,
+    /// What opening it means, in plain words for the owner.
+    #[serde(default)]
+    pub access: String,
+    /// What a special folder is (logins, start files, programs, the home folder), in one
+    /// sentence. Information, not a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     pub is_repo: bool,
     /// The repository has uncommitted changes.
     pub dirty: bool,
