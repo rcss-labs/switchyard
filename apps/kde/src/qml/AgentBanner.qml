@@ -96,7 +96,7 @@ Rectangle {
                 case "plan": return "Plan ready for review"
                 case "credentials": return "Credentials unavailable: the agent is paused until credentials can be issued again"
                 case "question": return "The agent has a question. Answer it in the terminal."
-                case "consent": return "This repository has its own hooks. Decide before the agent starts."
+                case "consent": return banner.agent.unreviewableFiles && banner.agent.unreviewableFiles.length > 0 ? "Some of this project's files cannot be reviewed. Decide before the agent starts." : "This project has settings that run outside the policy. Decide before the agent starts."
                 case "failed": return "This agent failed. Retry it or check the terminal output."
                 case "preparing": return "Preparing the workspace..."
                 case "review": return "Draft pull request is open and waiting for review"

@@ -89,9 +89,20 @@ QQC2.ScrollView {
             Layout.rightMargin: Kirigami.Units.largeSpacing
             iconName: "dialog-warning"
             heading: "Runs outside the policy"
-            hint: "This repository's own hooks and MCP servers run with your access. The policy does not gate them."
+            hint: "This project's hooks, MCP servers and settings run with your access. The policy does not gate them."
             mono: true
             gaps: tab.agent.outsidePolicy
+        }
+        KnownGaps {
+            objectName: "infoUnreviewable"
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
+            iconName: "dialog-error"
+            heading: "Files that cannot be reviewed"
+            hint: "Switchyard cannot show these project files, so it does not trust them."
+            mono: true
+            gaps: tab.agent.unreviewableFiles
         }
         RowLayout {
             objectName: "infoLfsRow"

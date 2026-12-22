@@ -493,6 +493,9 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["usesLfs"] = s.usesLfs;
     m["failureReason"] = s.failureReason;
     m["needsProjectConsent"] = s.needsProjectConsent;
+    m["unreviewableFiles"] = s.unreviewableFiles;
+    m["planFirst"] = s.planFirst;
+    m["planApproved"] = s.planApproved;
     m["policy"] = s.policy;
     m["overrides"] = overridesToJson(s.overrides).toVariantMap();
     m["state"] = toWire(s.state);

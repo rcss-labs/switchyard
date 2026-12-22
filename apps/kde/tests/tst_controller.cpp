@@ -103,6 +103,32 @@ private slots:
         QVERIFY(env.controller.restartExpected("s3")); // the agent is about to be replaced
     }
 
+    void thePlanGateAndUnreviewableFilesReachTheAgentMap()
+    {
+        Env env;
+        auto &s = env.daemon.sessions["s3"];
+        s.planFirst = true;
+        s.unreviewableFiles = {".claude/settings.json: is a symlink"};
+        QVERIFY(env.connected());
+        env.controller.selectAgent("s3");
+        const auto m = env.controller.selectedAgent();
+        QVERIFY(m.value("planFirst").toBool() && !m.value("planApproved").toBool());
+        QCOMPARE(m.value("unreviewableFiles").toStringList(), QStringList({".claude/settings.json: is a symlink"}));
+    }
+
+    void trustIsRefusedWhenFilesCannotBeReviewed()
+    {
+        Env env;
+        auto &s = env.daemon.sessions["s3"];
+        s.needsProjectConsent = true;
+        s.unreviewableFiles = {".claude/settings.json: is a symlink"};
+        QVERIFY(env.connected());
+        const auto trusted = call(env.controller, "sessions.retry", {{"id", "s3"}, {"trust_project_hooks", true}});
+        QVERIFY(!trusted.ok);
+        QCOMPARE(trusted.errorCode, error_code::Conflict); // Core: -32005, only isolate_project or discarding
+        QVERIFY(call(env.controller, "sessions.retry", {{"id", "s3"}, {"isolate_project", true}}).ok);
+    }
+
     void denyingAWarnedApprovalExpectsNoRestart()
     {
         Env env;

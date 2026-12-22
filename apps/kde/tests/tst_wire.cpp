@@ -146,6 +146,20 @@ private slots:
         QCOMPARE(s->toJson().value("known_gaps").toArray().size(), 1); // kept when saving or echoing
     }
 
+    void unreviewableFilesAndThePlanGateAreReadLeniently()
+    {
+        const QByteArray base = R"({"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"worktree","path":"/p","tmux_target":"t",
+            "policy":"balanced","overrides":{},"state":"planning","usage":{})";
+        const auto bare = Session::fromJson(obj((base + "}").constData()));
+        QVERIFY(bare->unreviewableFiles.isEmpty() && !bare->planFirst && !bare->planApproved);
+        const auto odd = Session::fromJson(obj((base + R"(,"unreviewable_files":null,"plan_first":"yes","plan_approved":null})").constData()));
+        QVERIFY(odd->unreviewableFiles.isEmpty() && !odd->planFirst && !odd->planApproved);
+        const auto s = Session::fromJson(obj((base + R"(,"unreviewable_files":[".claude/settings.json: is a symlink"],"plan_first":true,"plan_approved":false})").constData()));
+        QCOMPARE(s->unreviewableFiles, QStringList({".claude/settings.json: is a symlink"}));
+        QVERIFY(s->planFirst && !s->planApproved);
+        QCOMPARE(Session::fromJson(s->toJson())->unreviewableFiles, s->unreviewableFiles);
+    }
+
     void anApprovalWarningIsOptional()
     {
         const auto plain = Approval::fromJson(obj(R"({"id":"a","session_id":"s","capability":"network_outside_allowlist","detail":"x","requested_at":"2026-05-01T10:00:00Z"})"));
