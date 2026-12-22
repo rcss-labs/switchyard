@@ -64,6 +64,7 @@ up() {
   down >/dev/null 2>&1 || true
   [[ -x "$bin/switchyard-core" ]] || { echo "run build first" >&2; exit 1; }
   # Internal: the containers reach each other and nothing else, so no CLI can reach a real API.
+  mkdir -p "$bin/old"
   d network create --internal "$net" >/dev/null
   /bin/rm -rf "$state/key"; mkdir -p "$state/key"
   ssh-keygen -q -t ed25519 -N '' -C 'remote-real test key' -f "$state/key/id_ed25519"
@@ -71,7 +72,7 @@ up() {
   run_c sy-rr-api -v "$root/scripts/remote-real":/rr:ro "$image" python3 /rr/stub_api.py --port 8080
   # bubblewrap (the sandbox of both CLIs, docs/sandbox.md) needs user namespaces, which the default
   # container profile forbids; a real host allows them.
-  run_c sy-rr-host --security-opt seccomp=unconfined --security-opt systempaths=unconfined -v "$bin":/opt/sy:ro -v "$root/scripts/remote-real":/rr:ro \
+  run_c sy-rr-host --security-opt seccomp=unconfined --security-opt systempaths=unconfined -v "$bin":/opt/sy:ro -v "$bin/old":/opt/sy-old:ro -v "$root/scripts/remote-real":/rr:ro \
     -v "$state/key/id_ed25519.pub":/rr-key.pub:ro "$image" bash /rr/host-start.sh
   run_c sy-rr-core -v "$bin":/opt/sy:ro -v "$root/scripts/remote-real":/rr:ro \
     -v "$state/key":/rr-key:ro -v "$out":/out "$image" bash /rr/core-start.sh
