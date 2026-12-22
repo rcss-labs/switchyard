@@ -248,6 +248,7 @@ impl Engine {
     /// background loops. Call once, after `set_links`.
     pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
         self.seed().map_err(store_err)?;
+        self.suggest.clear_leftovers();
         if let Some(links) = self.links.get() {
             for host in self.store.list_hosts().map_err(store_err)? {
                 if let Err(e) = links.add(&host.name, &host.ssh_target) {
@@ -511,6 +512,7 @@ impl Api for Engine {
     }
 
     async fn shutdown(&self) {
+        self.suggest.stop();
         self.stop_background();
     }
 }

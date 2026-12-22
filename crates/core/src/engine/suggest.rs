@@ -10,7 +10,10 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Condvar;
 use std::time::Duration;
+use std::time::Instant;
 use switchyard_extensions::{CommandSpec, RunError, SystemRunner};
 use switchyard_proto::{
     AgentKind, RepoCandidate, SuggestConfidence, SuggestMethod, WorkspaceSuggestion,
@@ -26,6 +29,9 @@ const DESCRIPTION_LIMIT: usize = 200;
 const README_READ_LIMIT: u64 = 16 * 1024;
 const GIT_CONFIG_LIMIT: u64 = 256 * 1024;
 const CACHE_LIMIT: usize = 128;
+/// What `urls_in` keeps of a text: this many URLs, each with this many leading path segments.
+const MAX_URLS: usize = 50;
+const MAX_SEGMENTS: usize = 6;
 
 /// Where a repository was cloned from, without credentials.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,11 +92,44 @@ pub(crate) struct Ask<'a> {
     pub user: &'a str,
 }
 
+/// Programs that may run at the same time.
+const SLOTS: usize = 2;
+/// How often a waiting call looks again whether it was replaced or Core is stopping.
+const WAKE: Duration = Duration::from_millis(100);
+
+/// A copy of Codex: its program and when it last changed.
+type CodexCopy = (String, Option<std::time::SystemTime>);
+
+/// One run in progress; later callers for the same item wait for its answer.
+struct Flight {
+    answer: Mutex<Option<WorkspaceSuggestion>>,
+    done: Condvar,
+}
+
 pub(crate) struct Suggester {
     dir: PathBuf,
+    /// The limit for a whole call: waiting for a place and running together.
     timeout: Duration,
     cache: Mutex<HashMap<String, WorkspaceSuggestion>>,
-    locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    flights: Mutex<HashMap<String, Arc<Flight>>>,
+    free_slots: Mutex<usize>,
+    slot_freed: Condvar,
+    /// Counts questions typed into a form (no inbox item): only the newest is answered.
+    typed: AtomicU64,
+    stopping: AtomicBool,
+    /// Process groups of the runs in progress.
+    groups: Mutex<HashSet<i32>>,
+    /// Extra Codex features that exist in a given copy of Codex (program and its change time).
+    features: Mutex<HashMap<CodexCopy, Vec<String>>>,
+}
+
+struct Slot<'a>(&'a Suggester);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        *self.0.free_slots.lock().unwrap() += 1;
+        self.0.slot_freed.notify_all();
+    }
 }
 
 fn who(agent: AgentKind) -> &'static str {
@@ -132,12 +171,19 @@ impl Suggester {
             dir,
             timeout,
             cache: Mutex::new(HashMap::new()),
-            locks: Mutex::new(HashMap::new()),
+            flights: Mutex::new(HashMap::new()),
+            free_slots: Mutex::new(SLOTS),
+            slot_freed: Condvar::new(),
+            typed: AtomicU64::new(0),
+            stopping: AtomicBool::new(false),
+            groups: Mutex::new(HashSet::new()),
+            features: Mutex::new(HashMap::new()),
         }
     }
 
     /// Blocks while a program runs. Never fails: a failure is an answer with a `problem`.
     pub(crate) fn suggest(&self, ask: &Ask) -> WorkspaceSuggestion {
+        let deadline = Instant::now() + self.timeout;
         if let Some(i) = link_match(ask.item_url, ask.text, ask.candidates) {
             return WorkspaceSuggestion {
                 primary: Some(repo_candidate(&ask.candidates[i])),
@@ -158,44 +204,174 @@ impl Suggester {
         if ask.candidates.is_empty() {
             return no_answer("No repositories were found on this computer.");
         }
-        let lock = {
-            let mut locks = self.locks.lock().unwrap();
-            if locks.len() > 256 {
-                locks.retain(|_, l| Arc::strong_count(l) > 1);
-            }
-            locks.entry(ask.item_key.clone()).or_default().clone()
-        };
-        // One at a time per item: a second caller waits and then finds the answer in memory.
-        let _one_at_a_time = lock.lock().unwrap();
-        let known = ask
+        if self.stopping.load(Ordering::SeqCst) {
+            return no_answer("Core is stopping.");
+        }
+        let typed = ask
+            .item_key
+            .starts_with("text:")
+            .then(|| self.typed.fetch_add(1, Ordering::SeqCst) + 1);
+        // Sorted: a repository used more recently moves in the list but is not another question.
+        let mut known: Vec<String> = ask
             .candidates
             .iter()
             .map(|c| format!("{}|{:?}|{}", c.path.display(), c.origin, c.description))
-            .collect::<Vec<_>>()
-            .join("\n");
+            .collect();
+        known.sort();
         let key = format!(
             "{}|{}|{:x}|{:x}",
             who(ask.agent),
             ask.item_key,
             hash_of(ask.text),
-            hash_of(&known)
+            hash_of(&known.join("\n"))
         );
         if let Some(answer) = self.cache.lock().unwrap().get(&key) {
             return answer.clone();
         }
-        let answer = match self.ask_program(ask) {
-            Ok(raw) => resolve(raw, ask.candidates),
-            Err(problem) => return no_answer(problem),
+        let (flight, leader) = {
+            let mut flights = self.flights.lock().unwrap();
+            match flights.get(&key) {
+                Some(f) => (f.clone(), false),
+                None => {
+                    let f = Arc::new(Flight {
+                        answer: Mutex::new(None),
+                        done: Condvar::new(),
+                    });
+                    flights.insert(key.clone(), f.clone());
+                    (f, true)
+                }
+            }
         };
-        let mut cache = self.cache.lock().unwrap();
-        if cache.len() >= CACHE_LIMIT {
-            cache.clear();
+        if !leader {
+            return self.wait_for(&flight, deadline, typed);
         }
-        cache.insert(key, answer.clone());
+        let answer = self.lead(ask, deadline, typed);
+        if answer.method == SuggestMethod::Agent {
+            let mut cache = self.cache.lock().unwrap();
+            if cache.len() >= CACHE_LIMIT {
+                cache.clear();
+            }
+            cache.insert(key.clone(), answer.clone());
+        }
+        self.flights.lock().unwrap().remove(&key);
+        *flight.answer.lock().unwrap() = Some(answer.clone());
+        flight.done.notify_all();
         answer
     }
 
-    fn ask_program(&self, ask: &Ask) -> Result<RawAnswer, String> {
+    /// A call that was replaced or is out of time or Core stopping, as an answer.
+    fn give_up(&self, deadline: Instant, typed: Option<u64>) -> Option<WorkspaceSuggestion> {
+        if self.stopping.load(Ordering::SeqCst) {
+            return Some(no_answer("Core is stopping."));
+        }
+        if typed.is_some_and(|n| self.typed.load(Ordering::SeqCst) != n) {
+            return Some(no_answer("Replaced by a newer question."));
+        }
+        (Instant::now() >= deadline)
+            .then(|| no_answer("Other suggestions are still running; try again in a moment."))
+    }
+
+    fn wait_for(
+        &self,
+        flight: &Flight,
+        deadline: Instant,
+        typed: Option<u64>,
+    ) -> WorkspaceSuggestion {
+        let mut answer = flight.answer.lock().unwrap();
+        loop {
+            if let Some(done) = &*answer {
+                return done.clone();
+            }
+            if let Some(stop) = self.give_up(deadline, typed) {
+                return stop;
+            }
+            let wait = deadline.saturating_duration_since(Instant::now()).min(WAKE);
+            answer = flight.done.wait_timeout(answer, wait).unwrap().0;
+        }
+    }
+
+    fn lead(&self, ask: &Ask, deadline: Instant, typed: Option<u64>) -> WorkspaceSuggestion {
+        let _slot = {
+            let mut free = self.free_slots.lock().unwrap();
+            loop {
+                if *free > 0 {
+                    *free -= 1;
+                    break Slot(self);
+                }
+                if let Some(stop) = self.give_up(deadline, typed) {
+                    return stop;
+                }
+                let wait = deadline.saturating_duration_since(Instant::now()).min(WAKE);
+                free = self.slot_freed.wait_timeout(free, wait).unwrap().0;
+            }
+        };
+        if let Some(stop) = self.give_up(deadline, typed) {
+            return stop;
+        }
+        match self.ask_program(ask, deadline.saturating_duration_since(Instant::now())) {
+            Ok(raw) => resolve(raw, ask.candidates),
+            Err(problem) => no_answer(problem),
+        }
+    }
+
+    /// Ends the runs in progress and refuses new ones (Core is stopping).
+    pub(crate) fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        for group in self.groups.lock().unwrap().iter() {
+            kill_group(*group);
+        }
+        self.slot_freed.notify_all();
+    }
+
+    /// Removes what an earlier Core left in the private folders.
+    pub(crate) fn clear_leftovers(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            let _ = if is_dir {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+        }
+    }
+
+    /// The optional features to turn off that this copy of Codex has. A name it does not know is
+    /// a hard error for `--disable`, so only what its own list shows is passed; if it cannot list,
+    /// none (the fixed set is still turned off).
+    fn codex_extras(
+        &self,
+        launch: &Launch,
+        env: &[(String, String)],
+        cwd: &Path,
+        left: Duration,
+    ) -> Vec<String> {
+        let changed = std::fs::metadata(&launch.program)
+            .and_then(|m| m.modified())
+            .ok();
+        let key = (launch.program.clone(), changed);
+        if let Some(known) = self.features.lock().unwrap().get(&key) {
+            return known.clone();
+        }
+        let spec = CommandSpec {
+            program: launch.program.clone(),
+            args: vec!["features".into(), "list".into()],
+            env: env.to_vec(),
+            cwd: Some(cwd.to_path_buf()),
+            timeout: left.min(Duration::from_secs(5)),
+        };
+        let listed = match SystemRunner.run_isolated(&spec, None, true, None) {
+            Ok(out) if out.status == 0 => known_features(&out.stdout),
+            _ => return Vec::new(),
+        };
+        self.features.lock().unwrap().insert(key, listed.clone());
+        listed
+    }
+
+    fn ask_program(&self, ask: &Ask, left: Duration) -> Result<RawAnswer, String> {
         let name = who(ask.agent);
         let launch = (ask.launch)()?;
         let prompt = build_prompt(ask.text, ask.candidates);
@@ -211,24 +387,54 @@ impl Suggester {
             .create(&cwd)
             .map_err(|e| format!("{name}: cannot make a private folder: {e}"))?;
         let schema_file = self.dir.join(format!("{id}.schema.json"));
-        let _cleanup = Cleanup(cwd.clone(), schema_file.clone());
+        let codex_home = self.dir.join(format!("{id}.codex"));
+        let _cleanup = Cleanup(cwd.clone(), schema_file.clone(), codex_home.clone());
         let schema = answer_schema().to_string();
+        let mut env = ai_env(ask.home, &launch.path_env, ask.user);
         let args = match ask.agent {
             AgentKind::Claude => claude_args(&schema),
             AgentKind::Codex => {
                 std::fs::write(&schema_file, &schema)
                     .map_err(|e| format!("{name}: cannot write its schema: {e}"))?;
-                codex_args(&schema_file)
+                // A private CODEX_HOME holding only the login: the owner's own AGENTS.md, skills
+                // and settings are not read, and nothing is written into their folder.
+                std::fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&codex_home)
+                    .map_err(|e| format!("{name}: cannot make a private folder: {e}"))?;
+                let login = ask.home.join(".codex/auth.json");
+                if login.exists() {
+                    let _ = std::os::unix::fs::symlink(&login, codex_home.join("auth.json"));
+                }
+                env.push((
+                    "CODEX_HOME".into(),
+                    codex_home.to_string_lossy().into_owned(),
+                ));
+                let extras = self.codex_extras(&launch, &env, &cwd, left);
+                codex_args(&schema_file, &extras)
             }
         };
         let spec = CommandSpec {
             program: launch.program,
             args,
-            env: ai_env(ask.home, &launch.path_env, ask.user),
+            env,
             cwd: Some(cwd),
-            timeout: self.timeout,
+            timeout: left,
         };
-        let out = match SystemRunner.run_isolated(&spec, Some(&prompt), true) {
+        let group = std::cell::Cell::new(0);
+        let started = |pid: i32| {
+            group.set(pid);
+            self.groups.lock().unwrap().insert(pid);
+            if self.stopping.load(Ordering::SeqCst) {
+                kill_group(pid);
+            }
+        };
+        let ran = SystemRunner.run_isolated(&spec, Some(&prompt), true, Some(&started));
+        self.groups.lock().unwrap().remove(&group.get());
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err("Core is stopping.".into());
+        }
+        let out = match ran {
             Ok(out) => out,
             Err(RunError::Timeout) => {
                 return Err(format!(
@@ -239,6 +445,14 @@ impl Suggester {
             Err(RunError::Spawn(_)) => return Err(format!("{name}: could not be started")),
         };
         if out.status != 0 {
+            // Claude reports its own errors (not logged in, no quota) as JSON on stdout.
+            if ask.agent == AgentKind::Claude {
+                if let Err(e) = parse_claude_output(&out.stdout) {
+                    if e.starts_with("reported an error") {
+                        return Err(format!("{name}: {e}"));
+                    }
+                }
+            }
             let line = out.stderr.lines().find(|l| !l.trim().is_empty());
             return Err(match line {
                 Some(l) => format!(
@@ -257,13 +471,21 @@ impl Suggester {
     }
 }
 
+fn kill_group(pid: i32) {
+    // SAFETY: a plain signal to the process group made for one of our own runs.
+    unsafe {
+        libc::killpg(pid, libc::SIGKILL);
+    }
+}
+
 /// Removes the private folder of a run, whatever way it ends.
-struct Cleanup(PathBuf, PathBuf);
+struct Cleanup(PathBuf, PathBuf, PathBuf);
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
         let _ = std::fs::remove_file(&self.1);
+        let _ = std::fs::remove_dir_all(&self.2);
     }
 }
 
@@ -303,8 +525,31 @@ pub(crate) fn claude_args(schema: &str) -> Vec<String> {
     .into()
 }
 
+/// Features that newer Codex versions have and older ones do not; each is turned off only when
+/// the installed Codex lists it.
+const EXTRA_FEATURES: [&str; 4] = [
+    "goals",
+    "tool_suggest",
+    "browser_use_external",
+    "in_app_browser",
+];
+
+/// The names of `codex features list` that are in `EXTRA_FEATURES`.
+pub(crate) fn known_features(listing: &str) -> Vec<String> {
+    let names: HashSet<&str> = listing
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    EXTRA_FEATURES
+        .iter()
+        .filter(|f| names.contains(*f))
+        .map(|f| f.to_string())
+        .collect()
+}
+
 /// An older Codex that refuses one of these options fails; it is never started with fewer limits.
-pub(crate) fn codex_args(schema_file: &Path) -> Vec<String> {
+/// `extras` are the optional features to turn off as well (see `known_features`).
+pub(crate) fn codex_args(schema_file: &Path, extras: &[String]) -> Vec<String> {
     let mut args: Vec<String> = [
         "exec",
         "--ephemeral",
@@ -331,12 +576,25 @@ pub(crate) fn codex_args(schema_file: &Path) -> Vec<String> {
         args.push("--disable".into());
         args.push(feature.into());
     }
+    for feature in extras {
+        args.push("--disable".into());
+        args.push(feature.clone());
+    }
     args.extend(
         [
             "-c",
             r#"web_search="disabled""#,
             "-c",
             r#"model_reasoning_effort="low""#,
+            // The owner's global AGENTS.md, skill list, folder and time zone are not for this call.
+            "-c",
+            "project_doc_max_bytes=0",
+            "-c",
+            "include_environment_context=false",
+            "-c",
+            "include_apps_instructions=false",
+            "-c",
+            "skills.include_instructions=false",
             "--output-schema",
         ]
         .map(String::from),
@@ -393,14 +651,7 @@ pub(crate) fn parse_codex_output(output: &str) -> Result<RawAnswer, String> {
 }
 
 pub(crate) fn build_prompt(text: &str, candidates: &[Candidate]) -> String {
-    let mut text = text;
-    if text.len() > TEXT_LIMIT {
-        let mut end = TEXT_LIMIT;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text = &text[..end];
-    }
+    let text = cut(text, TEXT_LIMIT);
     let mut prompt = String::from(
         "Choose which git repository on the owner's computer an AI coding agent should work in.\n\
          The repositories are listed with ids. Reply with the JSON object of the schema: \
@@ -414,7 +665,8 @@ pub(crate) fn build_prompt(text: &str, candidates: &[Candidate]) -> String {
     for (i, c) in candidates.iter().enumerate() {
         prompt.push_str(&format!("r{}: {}", i + 1, one_line(&c.name, 80)));
         if let Some(origin) = &c.origin {
-            prompt.push_str(&format!("; origin {}", origin.slug));
+            let tail: Vec<&str> = origin.slug.rsplit('/').take(2).collect();
+            prompt.push_str(&format!("; origin {}/{}", tail[1], tail[0]));
         }
         if !c.description.is_empty() {
             prompt.push_str(&format!(
@@ -478,8 +730,14 @@ pub(crate) fn resolve(raw: RawAnswer, candidates: &[Candidate]) -> WorkspaceSugg
 /// One plain line: control characters and runs of spaces become one space; cut to `limit`
 /// characters.
 pub(crate) fn one_line(text: &str, limit: usize) -> String {
+    // Text-direction and zero-width characters could make a line read differently from what it is.
+    let hidden = |c: char| {
+        matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}' | '\u{061C}' | '\u{FEFF}' | '\u{00AD}' | '\u{180E}')
+    };
     let joined = text
         .chars()
+        .filter(|c| !hidden(*c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
         .split_whitespace()
@@ -498,6 +756,15 @@ pub(crate) fn one_line(text: &str, limit: usize) -> String {
 fn segments(path: &str) -> Vec<String> {
     path.split('/')
         .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches(".git").to_ascii_lowercase())
+        .collect()
+}
+
+/// Only the first few segments of a URL's path: enough to name a repository.
+fn leading_segments(path: &str) -> Vec<String> {
+    path.split('/')
+        .filter(|s| !s.is_empty())
+        .take(MAX_SEGMENTS)
         .map(|s| s.trim_end_matches(".git").to_ascii_lowercase())
         .collect()
 }
@@ -530,29 +797,51 @@ pub(crate) fn parse_origin(url: &str) -> Option<Origin> {
     };
     let path = path.split(['?', '#']).next().unwrap_or("");
     let parts = segments(path);
-    (!host.is_empty() && parts.len() >= 2).then(|| Origin {
+    // Something with a user, a password or a port in the path is not an `owner/name`.
+    let clean = parts.iter().all(|p| !p.contains(['@', ':']));
+    (!host.is_empty() && parts.len() >= 2 && clean).then(|| Origin {
         host,
         slug: parts.join("/"),
     })
 }
 
-/// Host and path segments of every http(s) URL in `text`.
+/// Host and leading path segments of the first URLs in `text`, found in one pass.
 fn urls_in(text: &str) -> Vec<(String, Vec<String>)> {
-    let mut found = Vec::new();
     let lower = text.to_ascii_lowercase();
-    for scheme in ["https://", "http://"] {
-        for (at, _) in lower.match_indices(scheme) {
-            let rest = &text[at + scheme.len()..];
-            let end = rest
-                .find(|c: char| c.is_whitespace() || "<>()[]{}\"'`,".contains(c))
-                .unwrap_or(rest.len());
-            let url = &rest[..end];
-            let url = url.split(['?', '#']).next().unwrap_or("");
-            let (authority, path) = url.split_once('/').unwrap_or((url, ""));
-            found.push((host_of(authority), segments(path)));
-        }
+    let mut found = Vec::new();
+    let mut at = 0;
+    while found.len() < MAX_URLS {
+        let Some(offset) = lower[at..].find("http") else {
+            break;
+        };
+        let start = at + offset;
+        let scheme = if lower[start..].starts_with("https://") {
+            8
+        } else if lower[start..].starts_with("http://") {
+            7
+        } else {
+            at = start + 4;
+            continue;
+        };
+        let body = &text[start + scheme..];
+        let end = body
+            .find(|c: char| c.is_whitespace() || "<>()[]{}\"'`,".contains(c))
+            .unwrap_or(body.len());
+        let url = body[..end].split(['?', '#']).next().unwrap_or("");
+        let (authority, path) = url.split_once('/').unwrap_or((url, ""));
+        found.push((host_of(authority), leading_segments(path)));
+        // The next URL is looked for after the end of this one, so a long run of text is read once.
+        at = start + scheme + end;
     }
     found
+}
+
+fn cut(text: &str, limit: usize) -> &str {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// Candidates a URL names: those whose origin host and `owner/name` start its path.
@@ -575,7 +864,7 @@ fn named_by(url: &(String, Vec<String>), candidates: &[Candidate]) -> Vec<usize>
 /// The one candidate that the item's URL, else its text, names. Two candidates with the same
 /// origin, or several different repositories in the text, are not a match.
 pub(crate) fn link_match(item_url: &str, text: &str, candidates: &[Candidate]) -> Option<usize> {
-    for url in urls_in(item_url) {
+    for url in urls_in(cut(item_url, 2048)) {
         match named_by(&url, candidates).as_slice() {
             [] => {}
             [one] => return Some(*one),
@@ -583,7 +872,7 @@ pub(crate) fn link_match(item_url: &str, text: &str, candidates: &[Candidate]) -
         }
     }
     let mut named = HashSet::new();
-    for url in urls_in(text) {
+    for url in urls_in(cut(text, TEXT_LIMIT)) {
         match named_by(&url, candidates).as_slice() {
             [] => {}
             [one] => {
@@ -603,17 +892,20 @@ fn is_repo(path: &Path) -> bool {
     is_real_dir(path) && is_real_dir(&path.join(".git"))
 }
 
+/// Reads a plain file. It is opened without following a link and without waiting for a writer
+/// (a FIFO would block), and checked after it is open, so nothing can change between the two.
 fn read_text(path: &Path, limit: u64) -> Option<String> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_file() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.file_type().is_file() {
         return None;
     }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(limit)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    file.take(limit).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -696,10 +988,12 @@ fn worth_listing(dir: &Path, home: &Path, canonical_home: Option<&Path>) -> bool
 pub(crate) fn discover(seeds: &Seeds) -> Vec<Candidate> {
     let canonical_home = seeds.home.canonicalize().ok();
     let mut paths: Vec<PathBuf> = Vec::new();
+    // By real path: a repository reached through a linked folder is the same repository.
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut folders: Vec<PathBuf> = Vec::new();
     for seed in seeds.earlier.iter().chain(&seeds.saved) {
-        if is_repo(seed) && seen.insert(seed.clone()) {
+        if is_repo(seed) && seen.insert(real(seed)) {
             paths.push(seed.clone());
             if let Some(parent) = seed.parent() {
                 if !folders.iter().any(|f| f == parent) {
@@ -736,7 +1030,7 @@ pub(crate) fn discover(seeds: &Seeds) -> Vec<Candidate> {
     }
     siblings.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     for (_, path) in siblings {
-        if seen.insert(path.clone()) {
+        if seen.insert(real(&path)) {
             paths.push(path);
         }
     }
@@ -753,6 +1047,23 @@ pub(crate) fn discover(seeds: &Seeds) -> Vec<Candidate> {
             path,
         })
         .collect()
+}
+
+/// Repositories of the local sessions, most recent first. A session on another computer names a
+/// folder there, not here.
+pub(crate) fn earlier_repos(sessions: &[switchyard_proto::Session]) -> Vec<PathBuf> {
+    let mut earlier = Vec::new();
+    for s in sessions.iter().rev() {
+        if s.host != switchyard_proto::LOCAL_HOST {
+            continue;
+        }
+        match (&s.repo_path, s.workspace_kind) {
+            (Some(repo), _) => earlier.push(PathBuf::from(repo)),
+            (None, switchyard_proto::WorkspaceKind::Folder) => earlier.push(PathBuf::from(&s.path)),
+            _ => {}
+        }
+    }
+    earlier
 }
 
 // --- the method ----------------------------------------------------------------------------
@@ -785,19 +1096,7 @@ impl Engine {
         let item_url = item.map(|i| i.url).unwrap_or_default();
         let agent = p.agent.unwrap_or(settings.default_agent);
 
-        let mut earlier = Vec::new();
-        for s in self.store.list_sessions().map_err(store_err)?.iter().rev() {
-            if s.host != switchyard_proto::LOCAL_HOST {
-                continue;
-            }
-            match (&s.repo_path, s.workspace_kind) {
-                (Some(repo), _) => earlier.push(PathBuf::from(repo)),
-                (None, switchyard_proto::WorkspaceKind::Folder) => {
-                    earlier.push(PathBuf::from(&s.path))
-                }
-                _ => {}
-            }
-        }
+        let earlier = earlier_repos(&self.store.list_sessions().map_err(store_err)?);
         let saved = self
             .store
             .list_repos()

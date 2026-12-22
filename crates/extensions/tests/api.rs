@@ -811,9 +811,34 @@ fn isolated_run_gives_the_program_its_input_and_only_the_given_environment() {
         timeout: Duration::from_secs(5),
     };
     let out = SystemRunner
-        .run_isolated(&spec, Some("hello\n"), true)
+        .run_isolated(&spec, Some("hello\n"), true, None)
         .unwrap();
     assert_eq!(out.stdout, "hello\ncanary=unset own=yes\n");
-    let out = SystemRunner.run_isolated(&spec, None, false).unwrap();
+    let out = SystemRunner.run_isolated(&spec, None, false, None).unwrap();
     assert_eq!(out.stdout, "canary=leaked own=yes\n");
+}
+
+#[test]
+fn a_child_in_its_own_session_does_not_keep_the_run_past_its_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pidfile = tmp.path().join("pid");
+    // The shell ends at once; the sleeper left its process group and holds the output pipe.
+    let script = format!(
+        "perl -MPOSIX -e 'POSIX::setsid(); open F, \">$ARGV[0]\"; print F $$; close F; exec \"sleep\", \"30\"' '{0}' &\nwhile [ ! -s '{0}' ]; do sleep 0.05; done",
+        pidfile.display()
+    );
+    let started = std::time::Instant::now();
+    let r = SystemRunner.run(&CommandSpec {
+        program: "sh".into(),
+        args: vec!["-c".into(), script],
+        env: vec![],
+        cwd: None,
+        timeout: Duration::from_millis(700),
+    });
+    let took = started.elapsed();
+    if let Ok(pid) = fs::read_to_string(&pidfile) {
+        let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+    }
+    assert!(matches!(r, Err(RunError::Timeout)), "{r:?}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
 }
