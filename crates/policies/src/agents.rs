@@ -625,6 +625,7 @@ pub fn claude_settings(
         // each of these runs a command from any settings file, outside the sandbox
         "statusLine": { "type": "command", "command": "true" },
         "fileSuggestion": { "type": "command", "command": "true" },
+        "subagentStatusLine": { "type": "command", "command": "true" },
         "otelHeadersHelper": "true",
         // a skill's inline !`command` ran as the skill loaded, without a PreToolUse call (live)
         "disableSkillShellExecution": true,
