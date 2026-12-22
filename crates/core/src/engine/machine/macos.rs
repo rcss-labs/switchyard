@@ -220,6 +220,11 @@ impl Probe for MacProbe {
     }
 
     fn usage(&mut self, pids: &[u32]) -> HashMap<u32, ProcUsage> {
+        if pids.is_empty() {
+            // nobody to ask about: nettop is not run for nothing (dropping it stops it)
+            self.nettop = None;
+            return HashMap::new();
+        }
         let feed = self.nettop.get_or_insert_with(NettopFeed::start);
         let net = feed.latest.lock().unwrap().clone();
         let mut out = HashMap::new();
@@ -539,6 +544,18 @@ mod tests {
         assert_eq!(sleeps, 2, "{tree:?}");
         assert_eq!(tree.len(), 3);
         assert!(tree.iter().any(|p| p.pid == shell.id()));
+    }
+
+    #[test]
+    fn nettop_runs_only_while_there_are_processes_to_ask_about() {
+        use super::Probe;
+        let mut probe = super::MacProbe::new();
+        probe.usage(&[]);
+        assert!(probe.nettop.is_none());
+        probe.usage(&[std::process::id()]);
+        assert!(probe.nettop.is_some());
+        probe.usage(&[]);
+        assert!(probe.nettop.is_none());
     }
 
     #[test]

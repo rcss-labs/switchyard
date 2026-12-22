@@ -154,6 +154,9 @@ impl Probe for LinuxProbe {
     }
 
     fn usage(&mut self, pids: &[u32]) -> HashMap<u32, ProcUsage> {
+        if pids.is_empty() {
+            return HashMap::new();
+        }
         let sockets = tcp_bytes_by_inode();
         let at = Instant::now();
         let mut out = HashMap::new();

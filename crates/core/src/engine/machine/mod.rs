@@ -100,7 +100,12 @@ fn collect_reading(
     let totals = whole.then(|| probe.totals());
     let taken = Instant::now();
     let roots: Vec<u32> = panes.iter().map(|(_, pid)| *pid).collect();
-    let table = probe.tree(&roots);
+    // nothing to ask about: do not read the process table
+    let table = if roots.is_empty() {
+        Vec::new()
+    } else {
+        probe.tree(&roots)
+    };
     let sessions: Vec<(String, Vec<u32>)> = panes
         .iter()
         .map(|(id, root)| (id.clone(), descendants(&table, &[*root])))
@@ -112,6 +117,7 @@ fn collect_reading(
         .collect();
     wanted.sort_unstable();
     wanted.dedup();
+    // also asked with nothing, so a probe can stop what it runs for the answer (nettop)
     let usage = probe.usage(&wanted);
     (
         Reading {
@@ -184,6 +190,9 @@ impl Engine {
             self.machine.inner.lock().unwrap().panes = panes;
         }
         let panes = self.machine.inner.lock().unwrap().panes.clone();
+        if panes.is_empty() && !whole {
+            return;
+        }
         let (reading, _taken) = collect_reading(probe, &panes, whole);
         let wall = Utc::now();
         let tick = Tick {
@@ -340,6 +349,53 @@ mod tests {
             collect_reading(&mut fake, &[("s1".into(), 100), ("gone".into(), 999)], true);
         assert_eq!(fake.asked, vec![100, 101]);
         assert_eq!(reading.sessions, vec![("s1".to_string(), vec![100, 101])]);
+    }
+
+    /// Counts how often each part of the platform is read.
+    struct Counting {
+        inner: Fake,
+        calls: Vec<&'static str>,
+    }
+
+    impl Probe for Counting {
+        fn totals(&mut self) -> Totals {
+            self.calls.push("totals");
+            self.inner.totals()
+        }
+        fn processes(&mut self) -> Vec<ProcInfo> {
+            self.calls.push("processes");
+            self.inner.processes()
+        }
+        fn tree(&mut self, roots: &[u32]) -> Vec<ProcInfo> {
+            self.calls.push("tree");
+            self.inner.tree(roots)
+        }
+        fn usage(&mut self, pids: &[u32]) -> HashMap<u32, ProcUsage> {
+            self.calls.push(if pids.is_empty() {
+                "usage-of-nothing"
+            } else {
+                "usage"
+            });
+            self.inner.usage(pids)
+        }
+    }
+
+    #[test]
+    fn with_no_agent_panes_only_the_whole_computer_is_read_and_only_at_a_point() {
+        let mut probe = Counting {
+            inner: Fake {
+                asked: vec![],
+                step: 0,
+            },
+            calls: vec![],
+        };
+        let (reading, _) = collect_reading(&mut probe, &[], true);
+        assert_eq!(probe.calls, ["totals", "usage-of-nothing"]);
+        assert!(reading.totals.is_some() && reading.table.is_empty());
+        probe.calls.clear();
+        // between points there is nothing to read at all
+        collect_reading(&mut probe, &[], false);
+        assert_eq!(probe.calls, ["usage-of-nothing"]);
     }
 
     #[test]
