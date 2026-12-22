@@ -5,6 +5,9 @@
 #include "terminalslot.h"
 #include <QAction>
 #include <QCloseEvent>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QGuiApplication>
 #include <QMenu>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -20,6 +23,7 @@ MainWindow::MainWindow(AppController *controller, AdminAuthenticator *authentica
 {
     m_launcher = [](const QString &exe, const QStringList &arguments) { return QProcess::startDetached(exe, arguments); };
     m_quitter = [] { QApplication::quit(); };
+    m_sessionEnding = [] { return qGuiApp && qGuiApp->isSavingSession(); };
     // A tray exists when something answers for org.kde.StatusNotifierWatcher on the session bus (Plasma does).
     m_trayAvailable = [] {
         const auto bus = QDBusConnection::sessionBus();
@@ -181,6 +185,14 @@ void MainWindow::relaunchNow(const QString &version)
 void MainWindow::closeEvent(QCloseEvent *event)
 {
     saveGeometryNow();
+    // The desktop ends the session (logout, shutdown): a window that ignores the close holds the logout up. Nobody is asked
+    // anything; the agents are stopped correctly in the short time there is, then the window closes.
+    if (m_sessionEnding && m_sessionEnding()) {
+        if (!m_quitting) stopAgentsForSessionEnd();
+        m_quitting = true;
+        QMainWindow::closeEvent(event);
+        return;
+    }
     // Closing the window keeps the app (and every agent terminal) alive in the tray.
     if (m_tray && !m_quitting && QApplication::instance()->property("switchyardQuitOnClose").toBool() == false && m_trayAvailable()) {
         hide();
@@ -194,6 +206,17 @@ void MainWindow::closeEvent(QCloseEvent *event)
         return;
     }
     QMainWindow::closeEvent(event);
+}
+
+void MainWindow::stopAgentsForSessionEnd()
+{
+    if (!m_controller->directTerminal()) return;
+    // What the desktop waits for is short; yard run also stops its agent by itself when the terminal closes.
+    constexpr int kSessionEndLimitMs = 3000;
+    bool finished = false;
+    QEventLoop loop;
+    m_controller->stopAllRuns(QStringLiteral("app_quit"), [&] { finished = true; loop.quit(); }, kSessionEndLimitMs);
+    if (!finished) loop.exec();
 }
 
 void MainWindow::updateTray()

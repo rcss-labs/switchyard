@@ -172,7 +172,8 @@ public:
     /// the capability `proceed` runs at once, as it always did. `cancelled` runs when the owner chose Cancel.
     void askQuit(std::function<void()> proceed, std::function<void()> cancelled = {});
     /// Stops every run, no question (the update restart, after the owner was asked when installing).
-    void stopAllRuns(const QString &reason, std::function<void()> then);
+    /// Asks Core to stop every run and calls `then` when it answered or after `limitMs` (default: kQuitWaitMs), once.
+    void stopAllRuns(const QString &reason, std::function<void()> then, int limitMs = -1);
     Q_INVOKABLE void confirmQuit();
     Q_INVOKABLE void cancelQuit();
     void setQuitWaitMs(int ms) { m_quitWaitMs = ms; }

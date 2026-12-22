@@ -1124,6 +1124,40 @@ private slots:
         QVERIFY(s.window->terminalHost()->isProcessAlive("s3"));
     }
 
+    // The desktop ends the session: a window that ignores the close holds the logout up. It closes, after asking Core to stop
+    // the agents correctly, for as long as the short time there is allows.
+    void closingBecauseTheDesktopEndsTheSessionIsNeverHeldBackAndStopsTheAgents()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        bool ending = false;
+        s.window->setTrayAvailable([] { return true; }); // a tray would hold the app on an ordinary close
+        s.window->setSessionEnding([&] { return ending; });
+        s.window->show();
+        {
+            QCloseEvent ordinary;
+            QApplication::sendEvent(s.window.get(), &ordinary);
+            QVERIFY2(!ordinary.isAccepted(), "an ordinary close keeps the app in the tray");
+            QCOMPARE(s.daemon.stopAllCalls.size(), 0);
+        }
+        ending = true;
+        {
+            QCloseEvent event;
+            QApplication::sendEvent(s.window.get(), &event);
+            QVERIFY2(event.isAccepted(), "the close was held back while the desktop ends the session");
+            QCOMPARE(s.daemon.stopAllCalls.size(), 1);
+            QCOMPARE(s.daemon.stopAllCalls.at(0).value("reason").toString(), QString("app_quit"));
+        }
+        // Core does not answer: the logout is still not held up for long.
+        s.daemon.stopAllDefer = true;
+        QElapsedTimer waited;
+        waited.start();
+        QCloseEvent again;
+        QApplication::sendEvent(s.window.get(), &again);
+        QVERIFY(again.isAccepted());
+        QVERIFY2(waited.elapsed() < 5000, qPrintable(QString("waited %1 ms").arg(waited.elapsed())));
+    }
+
     void disconnectedStateOffersAWorkingStartCoreButton()
     {
         Harness s(false, false); // no daemon listening

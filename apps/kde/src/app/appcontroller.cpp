@@ -1143,12 +1143,12 @@ void AppController::askBeforeStopping(const QString &reason, std::function<void(
     Q_EMIT quitAsked(names, reason);
 }
 
-void AppController::stopAllRuns(const QString &reason, std::function<void()> then)
+void AppController::stopAllRuns(const QString &reason, std::function<void()> then, int limitMs)
 {
     // Core answers when every run ended or after 10 s; the app does not wait longer than that either way.
     auto done = std::make_shared<std::function<void()>>(std::move(then));
     auto finish = [done] { if (auto f = std::exchange(*done, nullptr)) f(); };
-    QTimer::singleShot(m_quitWaitMs, this, finish);
+    QTimer::singleShot(limitMs >= 0 ? limitMs : m_quitWaitMs, this, finish);
     m_client.call(QLatin1String(method::RunsStopAll), {{"reason", reason}}, this, [finish](const RpcResult &) { finish(); });
 }
 
