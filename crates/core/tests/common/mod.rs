@@ -92,6 +92,10 @@ pub fn start_with(tweak: impl FnOnce(&mut ServerConfig)) -> Harness {
     }
 }
 
+/// How long a test waits for something that has to happen. A wait ends as soon as it did, so a long
+/// limit costs a fast machine nothing, and a slow one (GitHub's Intel Macs) needs it.
+pub const PATIENCE: Duration = Duration::from_secs(40);
+
 pub struct Client {
     reader: BufReader<tokio::net::unix::OwnedReadHalf>,
     writer: tokio::net::unix::OwnedWriteHalf,
@@ -116,7 +120,7 @@ impl Client {
     }
     pub async fn recv(&mut self) -> Option<Value> {
         let mut line = String::new();
-        let n = tokio::time::timeout(Duration::from_secs(3), self.reader.read_line(&mut line))
+        let n = tokio::time::timeout(PATIENCE, self.reader.read_line(&mut line))
             .await
             .expect("timed out waiting for a line")
             .unwrap_or(0);
