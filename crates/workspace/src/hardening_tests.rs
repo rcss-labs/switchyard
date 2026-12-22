@@ -1109,9 +1109,10 @@ fn a_timed_out_or_over_cap_status_is_never_reported_clean() {
         crate::view::DEFAULT_MAX_OUTPUT,
         std::time::Duration::from_millis(1),
     );
+    // A fast git answers within the limit, and then the answer must be the right one.
     assert!(
-        timed_out.is_err(),
-        "a timeout must be unknown, got {timed_out:?}"
+        !matches!(timed_out, Ok(false)),
+        "a timeout must never read as clean"
     );
     let capped = is_dirty_with_limits(&w.checkout, 1, std::time::Duration::from_secs(30));
     assert!(

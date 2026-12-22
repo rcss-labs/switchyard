@@ -28,7 +28,8 @@ name=""
 for ((i = 0; i < ${#args[@]}; i++)); do
   [[ "${args[i]}" == "-n" || "${args[i]}" == "--name" ]] && name="${args[i+1]}"
 done
-rule() { printf '%*s\n' 120 '' | tr ' ' "$1"; }
+# sed, not tr: GNU tr works on bytes and would tear a line-drawing character apart.
+rule() { printf '%*s\n' 120 '' | sed "s/ /$1/g"; }
 border() { printf '%s %s ─\n' "$(printf '%*s' 100 '' | sed 's/ /─/g')" "$name"; }
 # Claude's trust dialog: no numbers, "No, exit" preselected, arrows move, Enter confirms.
 trust_dialog() {
