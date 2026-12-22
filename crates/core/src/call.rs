@@ -30,6 +30,13 @@ pub struct NameParams {
     pub name: String,
 }
 #[derive(Debug, Clone, Deserialize)]
+pub struct HostsRemoveParams {
+    pub name: String,
+    /// Also forget the agents of a host that is not connected and does not come back.
+    #[serde(default)]
+    pub drop_agents: bool,
+}
+#[derive(Debug, Clone, Deserialize)]
 pub struct PlanChangesParams {
     pub id: String,
     pub note: String,
@@ -323,7 +330,7 @@ calls! {
         CredentialsSave(SaveBindingParams) = "credentials.save",
         CredentialsDelete(NameParams) = "credentials.delete",
         HostsAdd(HostsAddParams) = "hosts.add",
-        HostsRemove(NameParams) = "hosts.remove",
+        HostsRemove(HostsRemoveParams) = "hosts.remove",
         HostsCheck(NameParams) = "hosts.check",
         ReposSave(SaveRepoParams) = "repos.save",
         NotesList(SessionIdParams) = "notes.list",

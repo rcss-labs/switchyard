@@ -882,6 +882,49 @@ fn host_add_no_install_only_registers() {
 }
 
 #[test]
+fn host_remove_drops_the_agents_only_when_asked_to() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let core = fake_core(move |req| match req["method"].as_str().unwrap() {
+        "admin.unlock" => Reply::Result(json!({"admin_token": "adm"})),
+        "hosts.remove" => {
+            log.lock().unwrap().push(req["params"].clone());
+            Reply::Result(json!({}))
+        }
+        _ => Reply::Error(-32603, "unexpected"),
+    });
+    let plain = yard(&core.socket, &["host", "remove", "dev"], "", &[]);
+    assert!(plain.status.success());
+    let lost = yard(
+        &core.socket,
+        &["host", "remove", "dev", "--drop-agents"],
+        "",
+        &[],
+    );
+    assert!(lost.status.success());
+    let text = String::from_utf8_lossy(&lost.stdout);
+    assert!(
+        text.contains("removed dev") && text.contains("agents"),
+        "{text}"
+    );
+    let calls = seen.lock().unwrap();
+    assert_ne!(calls[0]["drop_agents"], json!(true), "{calls:?}");
+    assert_eq!(calls[1]["drop_agents"], json!(true), "{calls:?}");
+}
+
+#[test]
+fn host_add_says_what_to_do_when_it_is_interrupted_and_where_no_install_looks() {
+    let fake = fake_ssh("x86_64");
+    let core = host_core();
+    let out = host_add(&core, &fake, &["host", "add", "dev", "me@dev"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("run the same command again"), "{said}");
+    let help = yard(&core.socket, &["host", "add", "--help"], "", &[]);
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(help.contains("~/.local/bin/switchyard-runner"), "{help}");
+}
+
+#[test]
 fn plugins_and_skills_list_filter_by_kind_and_mark_code_running_parts() {
     let core = fake_core(|req| {
         assert_eq!(req["method"], "extensions.list");

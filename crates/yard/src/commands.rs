@@ -201,7 +201,8 @@ pub enum HostCommand {
         name: String,
         /// ssh destination, for example user@host
         ssh_target: String,
-        /// Only register the host; the Runner is already installed
+        /// Only register the host. The Runner must already be installed there, as
+        /// ~/.local/bin/switchyard-runner; nothing is copied or started
         #[arg(long)]
         no_install: bool,
     },
@@ -211,7 +212,13 @@ pub enum HostCommand {
         json: bool,
     },
     /// Remove a remote host (needs admin unlock)
-    Remove { name: String },
+    Remove {
+        name: String,
+        /// Also forget the agents of a host that never comes back. Only while it is not
+        /// connected; nothing is touched on that computer
+        #[arg(long)]
+        drop_agents: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -626,6 +633,9 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
                 if updating {
                     eprintln!("yard: {name} is known: updating its Runner");
                 }
+                eprintln!(
+                    "yard: if this stops half way, run the same command again: it puts the host right"
+                );
                 installed = Some(
                     install::install_runner(
                         &env,
@@ -681,13 +691,18 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
             }
             Ok(())
         }
-        HostCommand::Remove { name } => {
+        HostCommand::Remove { name, drop_agents } => {
             let token = ctx.admin_token()?;
-            ctx.call(
-                method::HOSTS_REMOVE,
-                json!({"name": name, "admin_token": token}),
-            )?;
-            writeln!(out, "removed {name}").map_err(io_failure)
+            let mut params = json!({"name": name, "admin_token": token});
+            if drop_agents {
+                params["drop_agents"] = json!(true);
+            }
+            ctx.call(method::HOSTS_REMOVE, params)?;
+            match drop_agents {
+                true => writeln!(out, "removed {name} and forgot its agents"),
+                false => writeln!(out, "removed {name}"),
+            }
+            .map_err(io_failure)
         }
     }
 }

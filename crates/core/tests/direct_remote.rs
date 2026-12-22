@@ -951,3 +951,30 @@ async fn a_name_that_belongs_to_another_target_is_refused_and_keeps_its_key() {
     );
     assert_eq!(key_of(&rig), before, "the old host still works");
 }
+
+/// A host that never comes back must not keep its agents on the list for good.
+#[tokio::test]
+async fn a_lost_host_is_removed_with_its_agents_only_while_it_is_not_connected() {
+    let (mut rig, mut host) = remote().await;
+    let id = id_of(
+        &rig.scratch(json!({"host": "box", "first_prompt": "x"}))
+            .await,
+    );
+    rig.make_it(&id, "working").await;
+    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"].clone();
+    let remove = |drop: bool| json!({"name": "box", "admin_token": token, "drop_agents": drop});
+
+    // Connected: the agents are not dropped from under a computer that still has them.
+    let r = rig.client.call(2, "hosts.remove", remove(true)).await;
+    assert_eq!(r["error"]["code"], error_code::CONFLICT, "{r}");
+    assert!(rig.session(&id).await["id"] == id.as_str());
+
+    host.stop_runner().await;
+    rig.wait_host("box", "connecting").await;
+    // Without the flag nothing changes: its agent still counts as running.
+    let r = rig.client.call(2, "hosts.remove", remove(false)).await;
+    assert_eq!(r["error"]["code"], error_code::CONFLICT, "{r}");
+    rig.ok("hosts.remove", remove(true)).await;
+    assert_eq!(rig.ok("sessions.list", Value::Null).await, json!([]));
+    assert_eq!(rig.ok("hosts.list", Value::Null).await, json!([]));
+}
