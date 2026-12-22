@@ -51,6 +51,8 @@ jobs:
 
       - name: Cache Cargo build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Homebrew builds tmux from source on Intel, which takes two minutes. This is the one the app ships.
       - name: Keep the built tmux (macOS)
@@ -168,6 +170,8 @@ jobs:
 
       - name: Cache Cargo build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Keep the built tmux (macOS)
         id: tmux
@@ -182,9 +186,12 @@ jobs:
         if: steps.tmux.outputs.cache-hit == 'true'
         run: touch target/macos-tmux/tmux
 
+      # Saved below, by main only: the upload takes longer than the build, and pull requests start
+      # from main's anyway.
       - name: Cache the Mac app's build
+        id: swift
         if: runner.os == 'macOS'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/macos/.build
           key: swift-${{ runner.arch }}-${{ hashFiles('apps/macos/Package.*', 'apps/macos/**/*.swift') }}
@@ -196,3 +203,10 @@ jobs:
 
       - name: Install, publish a newer version locally, update
         run: packaging/release/test-update.sh
+
+      - name: Keep the Mac app's build
+        if: runner.os == 'macOS' && github.ref == 'refs/heads/main' && steps.swift.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/macos/.build
+          key: ${{ steps.swift.outputs.cache-primary-key }}
