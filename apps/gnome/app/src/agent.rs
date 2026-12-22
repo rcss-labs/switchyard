@@ -63,6 +63,8 @@ pub struct AgentView {
     pub header: gtk::Box,
     /// Host and policy: on the Info tab too, so a narrow window may hide them here.
     pub detail_chips: gtk::Box,
+    /// The ticket or agent number, which the tab row repeats. The window hides it when it is narrow.
+    pub key: gtk::Label,
     pub actions: gtk::Box,
     ctx: Rc<Ctx>,
     terminals: Rc<Terminals>,
@@ -101,6 +103,8 @@ impl AgentView {
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         header.set_halign(gtk::Align::Fill);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let key = label("");
+        key.add_css_class("sy-key");
 
         let banner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         banner.add_css_class("sy-banner");
@@ -194,6 +198,7 @@ impl AgentView {
             root,
             header,
             detail_chips: gtk::Box::new(gtk::Orientation::Horizontal, 8),
+            key,
             actions,
             ctx,
             terminals,
@@ -371,9 +376,8 @@ impl AgentView {
         }
         self.header_sig.set(sig);
         clear_box(&self.header);
-        let key = label(&agent_key(session, state));
-        key.add_css_class("sy-key");
-        self.header.append(&key);
+        self.key.set_label(&agent_key(session, state));
+        self.header.append(&self.key);
         let title = label(&session.name);
         title.add_css_class("sy-title");
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -391,8 +395,10 @@ impl AgentView {
             }
             (s, _) => state_label(s).to_string(),
         };
-        self.header
-            .append(&chip(&state_text, state_css(session.state)));
+        let state_chip = chip(&state_text, state_css(session.state));
+        state_chip.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        state_chip.set_tooltip_text(Some(&state_text));
+        self.header.append(&state_chip);
 
         clear_box(&self.actions);
         let opener = FolderOpener::detect();
@@ -406,6 +412,7 @@ impl AgentView {
             let window = root.root().and_then(|r| r.downcast::<gtk::Window>().ok());
             opener.open(&folder, window.as_ref());
         });
+        open_folder.set_can_shrink(true);
         self.actions.append(&open_folder);
         let finished = matches!(session.state, SessionState::Done);
         if session.workspace_kind == WorkspaceKind::Scratch && !finished {
@@ -416,6 +423,8 @@ impl AgentView {
             discard.add_css_class("destructive-action");
             let (ctx, s, root) = (self.ctx.clone(), session.clone(), self.root.clone());
             discard.connect_clicked(move |_| dialogs::discard(&ctx, &root, &s));
+            graduate.set_can_shrink(true);
+            discard.set_can_shrink(true);
             self.actions.append(&graduate);
             self.actions.append(&discard);
         } else if !finished {
@@ -441,6 +450,7 @@ impl AgentView {
             button.add_css_class("flat");
             button.add_css_class("caption");
             button.set_tooltip_text(Some(&link.url));
+            button.set_can_shrink(true);
             let url = link.url.clone();
             button.connect_clicked(move |_| open_uri(&url));
             self.source.append(&button);

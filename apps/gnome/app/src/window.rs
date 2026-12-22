@@ -190,39 +190,35 @@ impl MainWindow {
         toasts.set_child(Some(&outer));
         window.set_content(Some(&toasts));
 
-        let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            700.0,
-            adw::LengthUnit::Sp,
-        ));
-        breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
-        breakpoint.add_setter(&new_agent_compact, "visible", Some(&true.to_value()));
-        window.add_breakpoint(breakpoint);
-        // Two panes inside a page (inbox, global files) stack earlier than the window's own sidebar does.
-        let panes = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            820.0,
-            adw::LengthUnit::Sp,
-        ));
-        panes.add_setter(&extensions.files.root, "collapsed", Some(&true.to_value()));
-        panes.add_setter(&inbox.split, "collapsed", Some(&true.to_value()));
-        window.add_breakpoint(panes);
-        // The agent header keeps the state and drops host and policy (still on the Info tab) to fit 960 px.
-        let header_fit = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            1100.0,
-            adw::LengthUnit::Sp,
-        ));
-        header_fit.add_setter(&agent.detail_chips, "visible", Some(&false.to_value()));
-        window.add_breakpoint(header_fit);
-        // Very narrow: the plus alone.
-        let tiny = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            480.0,
-            adw::LengthUnit::Sp,
-        ));
-        tiny.add_setter(&compact_content, "label", Some(&"".to_value()));
-        window.add_breakpoint(tiny);
+        // libadwaita applies only the last rule that matches, so the rules go from wide to narrow and each one
+        // repeats what the wider ones set.
+        for max_width in [1100.0, 1000.0, 880.0, 480.0] {
+            let rule = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+                adw::BreakpointConditionLengthType::MaxWidth,
+                max_width,
+                adw::LengthUnit::Sp,
+            ));
+            // The agent header keeps the state and drops host and policy, which are still on the Info tab.
+            rule.add_setter(&agent.detail_chips, "visible", Some(&false.to_value()));
+            if max_width <= 1000.0 {
+                // A slim side menu leaves the room to the terminal.
+                rule.add_setter(&split, "min-sidebar-width", Some(&200.0.to_value()));
+                rule.add_setter(&split, "max-sidebar-width", Some(&200.0.to_value()));
+            }
+            if max_width <= 880.0 {
+                // Beside the side menu there is no room left for an agent, or for two panes inside a page.
+                rule.add_setter(&extensions.files.root, "collapsed", Some(&true.to_value()));
+                rule.add_setter(&inbox.split, "collapsed", Some(&true.to_value()));
+                rule.add_setter(&agent.key, "visible", Some(&false.to_value()));
+                rule.add_setter(&split, "collapsed", Some(&true.to_value()));
+                rule.add_setter(&new_agent_compact, "visible", Some(&true.to_value()));
+            }
+            if max_width <= 480.0 {
+                // The plus alone.
+                rule.add_setter(&compact_content, "label", Some(&"".to_value()));
+            }
+            window.add_breakpoint(rule);
+        }
 
         let win = Rc::new(MainWindow {
             window,
