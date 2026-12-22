@@ -121,6 +121,12 @@ struct TerminalLook: Equatable {
         return NSColor(cgColor: moved)?.usingColorSpace(.sRGB) ?? colour
     }
 
+    /// nil for a value that would be read as something else: a second line, or quotes, which are taken off.
+    static func setting(_ name: String, _ value: String) -> String? {
+        let unsafe = CharacterSet.controlCharacters.union(.newlines).union(CharacterSet(charactersIn: "\""))
+        return value.isEmpty || value.rangeOfCharacter(from: unsafe) != nil ? nil : "\(name) = \(value)"
+    }
+
     /// The same look in Ghostty's words, for a display with this many pixels per point.
     func settings(scale: Double) -> [String] {
         // Ghostty makes a cell of the font's own size in pixels; the difference is added.
@@ -134,14 +140,14 @@ struct TerminalLook: Equatable {
             "foreground = #\(foreground)", "background = #\(background)",
             "cursor-color = #\(cursor)", "cursor-text = cell-foreground",
             "selection-background = #\(selection)", "selection-foreground = cell-foreground",
-            "font-family = \(font.familyName ?? "Menlo")", "font-size = \(font.pointSize)",
+            Self.setting("font-family", font.familyName ?? "") ?? "font-family = Menlo", "font-size = \(font.pointSize)",
             "adjust-cell-width = \(Int(cell.width * scale - advance.width.rounded()))",
             "adjust-cell-height = \(Int(cell.height * scale - lineHeight.rounded()))",
             "cursor-style = \(cursorStyle)", "cursor-style-blink = \(cursorBlinks)",
             "macos-option-as-alt = \(optionIsMeta)",
         ]
         if boldIsBright { lines.append("bold-color = bright") } else if bold != foreground { lines.append("bold-color = #\(bold)") }
-        if let style = font.fontDescriptor.object(forKey: .face) as? String, style != "Regular" { lines.append("font-style = \(style)") }
+        if let style = font.fontDescriptor.object(forKey: .face) as? String, style != "Regular", let setting = Self.setting("font-style", style) { lines.append(setting) }
         return lines
     }
 }

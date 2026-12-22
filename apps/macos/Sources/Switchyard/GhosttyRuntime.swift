@@ -4,7 +4,8 @@ import os
 
 /// The app's single instance of Ghostty's terminal library, with Switchyard's own settings.
 /// The owner's Ghostty configuration is never read. What a terminal shows comes from an agent and is
-/// not trusted: it cannot read the clipboard, notify, run anything or open a link by itself.
+/// not trusted: it cannot read the clipboard, notify, run anything or open a link by itself. It can put
+/// text on the clipboard only right after the owner used that terminal (`GhosttyTerminalView.allowsCopying`).
 @MainActor
 final class GhosttyRuntime {
     static let shared = GhosttyRuntime()
@@ -105,8 +106,8 @@ final class GhosttyRuntime {
             read_clipboard_cb: { _, _, _, _, _, _ in GHOSTTY_CLIPBOARD_READ_UNSUPPORTED },
             // Asked only about reads that were started, and none is.
             confirm_read_clipboard_cb: { _, _, _, _ in },
-            write_clipboard_cb: { _, clipboard, contents, count, needsConsent in
-                GhosttyRuntime.write(contents, count: count, to: clipboard, needsConsent: needsConsent)
+            write_clipboard_cb: { userdata, clipboard, contents, count, needsConsent in
+                GhosttyRuntime.write(contents, count: count, to: clipboard, needsConsent: needsConsent, from: GhosttyRuntime.view(userdata))
             },
             close_surface_cb: { _, _ in }
         )
@@ -170,12 +171,13 @@ final class GhosttyRuntime {
     }
 
     private nonisolated static func write(_ contents: UnsafePointer<ghostty_clipboard_content_s>?, count: Int,
-                                          to clipboard: ghostty_clipboard_e, needsConsent: Bool) {
+                                          to clipboard: ghostty_clipboard_e, needsConsent: Bool, from view: GhosttyTerminalView?) {
         guard clipboard == GHOSTTY_CLIPBOARD_STANDARD, !needsConsent, let contents else { return }
         for index in 0..<count where contents[index].mime.map({ String(cString: $0) }) == "text/plain" {
             guard let data = contents[index].data else { return }
             let text = String(decoding: UnsafeRawBufferPointer(start: data, count: contents[index].len), as: UTF8.self)
             onMain {
+                guard view?.allowsCopying == true else { return }
                 shared.pasteboard.clearContents()
                 shared.pasteboard.setString(text, forType: .string)
             }

@@ -2860,6 +2860,23 @@ async fn codex_starts_in_a_folder_its_profile_already_trusts() {
 }
 
 #[tokio::test]
+async fn codex_starts_with_the_owners_look_and_model_under_our_rules() {
+    let mut rig = rig().await;
+    let own = rig.root.join("home/.codex");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(
+        own.join("config.toml"),
+        "model = 'gpt-6.1-sol'\napproval_policy = 'never'\n[tui]\nstatus_line = ['current-dir']\n",
+    )
+    .unwrap();
+    let s = rig.scratch(json!({"agent": "codex"})).await;
+    wait_profile(&s, "gpt-6.1-sol", true).await;
+    wait_profile(&s, "current-dir", true).await;
+    wait_profile(&s, "approval_policy = \"on-request\"", true).await;
+    wait_profile(&s, "never", false).await;
+}
+
+#[tokio::test]
 async fn trusting_a_folder_for_codex_needs_consent_when_it_carries_codex_project_files() {
     let mut rig = rig().await;
     let repo = repo_with(&rig.root, &[(".codex/config.toml", "model = \"x\"\n")]);

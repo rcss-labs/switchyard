@@ -35,7 +35,11 @@ final class AgentTerminal {
     private var launchedAt = Date.distantPast
     private var quickExits = 0
 
+    /// Set for good when the terminal is closed. A start that was due then does not happen.
+    private var closed = false
+
     func launch() {
+        guard !closed else { return }
         launchedAt = Date()
         exited = false; exitCode = nil; failure = nil
         guard let program = program() else {
@@ -63,6 +67,7 @@ final class AgentTerminal {
 
     /// Closes the terminal. Returns when the program and everything it started here has ended.
     func end(limit: Duration = .seconds(5)) async {
+        closed = true
         view.onExit = nil
         await view.end(limit: limit)
     }

@@ -127,6 +127,17 @@ fn a_direct_codex_registers_the_state_events_and_its_policy_check_waits() {
     assert!(toml.contains("timeout = 3600"), "{toml}");
 }
 
+/// Codex allows these two no more than 3 s, and shows a warning when a profile asks for more.
+#[test]
+fn the_hooks_of_an_ending_codex_ask_for_no_more_time_than_codex_allows() {
+    let toml = codex(true);
+    for (event, limit) in [("SessionEnd", 3), ("Interrupt", 3), ("Stop", 30)] {
+        let hook = toml.split(&format!("[[hooks.{event}.hooks]]")).nth(1);
+        let timeout = hook.unwrap().lines().find(|l| l.starts_with("timeout"));
+        assert_eq!(timeout, Some(&*format!("timeout = {limit}")), "{event}");
+    }
+}
+
 #[test]
 fn a_codex_that_is_not_run_directly_neither_waits_nor_registers_more() {
     let toml = codex(false);
