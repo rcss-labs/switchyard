@@ -4,6 +4,8 @@
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QLabel>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -110,6 +112,43 @@ private slots:
             for (int i = 0; i < 150; ++i) { host.isProcessAlive(id); QTest::qWait(5); }
             QVERIFY(host.processId(id) > 0);
         }
+    }
+
+    // The last screen of a program that ended stays in view: the owner reads what the agent said before it stopped.
+    void theLastScreenOfAProgramThatEndedStaysInView()
+    {
+        TerminalHost host;
+        host.resize(700, 400);
+        host.show();
+        QSignalSpy exited(&host, &TerminalHost::terminalExited);
+        QCOMPARE(host.ensureTerminal("a", {"sh", "-c", "echo the-last-words; sleep 2"}), QString());
+        QVERIFY(QTest::qWaitFor([&] { return exited.count() == 1; }, 10000));
+        QVERIFY(host.hasLastScreen("a"));
+        QVERIFY(host.hasTerminal("a")); // the page is still there, until the owner opens it again or the agent goes
+        QTest::qWait(300);
+        const QImage shot = host.grab().toImage().convertToFormat(QImage::Format_RGB32);
+        const QRgb owners = qRgb(12, 34, 56);
+        bool text = false; // something other than the background is drawn: the text of the last screen
+        for (int y = 0; y < shot.height() / 4 && !text; ++y)
+            for (int x = 0; x < shot.width() / 2 && !text; ++x) text = shot.pixel(x, y) != owners;
+        QVERIFY(text);
+        host.dropTerminal("a");
+        QVERIFY(!host.hasLastScreen("a"));
+    }
+
+    // Konsole tells the size of the window ("Size: 96 x 40") for a moment after every resize; this window is not a
+    // terminal emulator, and the figure says nothing to its owner.
+    void theSizeHintOfKonsoleIsNotShown()
+    {
+        TerminalHost host;
+        host.resize(700, 400);
+        host.show();
+        QCOMPARE(host.ensureTerminal("a", {"sleep", "30"}), QString());
+        QVERIFY(QTest::qWaitFor([&] { return host.processId("a") > 0; }, 5000));
+        QTest::qWait(400);
+        for (int w = 640; w <= 800; w += 40) { host.resize(w, 400 + (w - 640) / 4); QTest::qWait(150); }
+        for (auto *label : host.findChildren<QLabel *>())
+            if (label->isVisible()) QVERIFY2(!label->text().contains(QRegularExpression("^\\D{0,24}\\d+\\s*[x\u00d7]\\s*\\d+\\s*$")), qPrintable(label->text()));
     }
 
     void emptyAttachCommandIsAnError()

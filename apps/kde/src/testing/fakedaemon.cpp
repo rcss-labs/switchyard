@@ -857,6 +857,19 @@ MachineStatus FakeDaemon::machineStatus(const QString &period) const
         if (w.id != "s2") ms.folderBytes = quint64((1.4 + (w.id.back().unicode() % 5) * 0.7) * 1e9);
         m.sessions << ms;
     }
+    if (docker) {
+        auto d = *docker;
+        for (auto &c : d.containers) {
+            if (!c.cpuHistory.isEmpty() || !c.load.cpuPercent) continue;
+            Noise n(c.name);
+            const qint64 running = c.startedAt.isValid() ? c.startedAt.secsTo(now) / stepSeconds : count; // no line from before it started
+            for (int i = 0; i < count; ++i) {
+                const double wave = 0.7 + 0.55 * std::sin(i * 0.13 + double(c.name.size())) * std::sin(i * 0.041) + 0.1 * n.next();
+                c.cpuHistory << (count - i > running ? std::nullopt : std::optional<double>(i == count - 1 ? *c.load.cpuPercent : qMax(0.0, *c.load.cpuPercent * wave)));
+            }
+        }
+        m.docker = d;
+    }
     MachineDay d;
     d.since = now.addSecs(-6 * 3600);
     d.busiestAt = now.addSecs(-3 * 3600);
@@ -958,6 +971,9 @@ void FakeDaemon::seedDemo()
             {"s6", "Rotate Packer base AMI", AgentKind::Codex, "infra", SessionState::Done, 20, 8, 21.02, 19, 2.8, "gpt-5-codex", true},
             {"s7", "Terraform state move", AgentKind::Claude, "ci-tools", SessionState::Failed, 26, 5, 7.50, 5.6, 2.0, "claude-sonnet-5-5", false},
             {"s8", "Move CI cache to S3", AgentKind::Codex, "ci-tools", SessionState::Done, 58, 14, 28.40, 22, std::nullopt, "gpt-5-codex", true},
+            // The month before the last one, so that a comparison with it reads like real life (a little less than now).
+            {"s10", "Rework the runner image", AgentKind::Claude, "ci-tools", SessionState::Done, 36, 10, 44.00, 21, 6.0, "claude-opus-5-5", true},
+            {"s11", "Tidy the Terraform variables", AgentKind::Claude, "infra", SessionState::Done, 52, 9, 28.00, 14, 3.5, "claude-sonnet-5-5", true},
             {"s9", "Split the network module", AgentKind::Claude, "infra", std::nullopt, 80, 17, 41.10, 27, std::nullopt, "", false}};
         for (const auto &x : list) {
             UsageSession us;
@@ -983,11 +999,44 @@ void FakeDaemon::seedDemo()
                 e.usage.estimatedCostUsd = x.cost * weights[i] / total;
                 e.usage.inputTokens = quint64(e.usage.estimatedCostUsd * 160000);
                 e.usage.outputTokens = quint64(e.usage.estimatedCostUsd * 30000);
+                // What is read from the cache is most of what a model reads; Claude also writes to it.
+                e.usage.cacheReadTokens = e.usage.inputTokens * (x.model.contains("opus") ? 10 : x.model.contains("sonnet") ? 7 : 4);
+                e.usage.cacheWriteTokens = x.agent == AgentKind::Claude ? e.usage.inputTokens * 9 / 10 : 0;
                 usageEntries << e;
             }
         }
     }
     warnings = {};
+
+    // ---- Docker: containers of three agents and two that belong to none ----
+    {
+        DockerStatus d;
+        d.state = DockerState::Running;
+        d.name = "Docker Desktop"; d.version = "29.1";
+        d.imagesBytes = 24'600'000'000ull; d.volumesBytes = 8'100'000'000ull;
+        auto add = [&](const QString &id, const QString &name, const QString &image, const QString &project, const QString &service, const QString &session,
+                       ContainerRelation relation, ContainerHealth health, double cpu, double memoryGb, std::optional<double> limitGb, double diskKb, double networkKb,
+                       const QStringList &ports, const QString &folder, const QStringList &mounts, const QStringList &volumes, int minutes, int restarts) {
+            MachineContainer c;
+            c.id = id; c.name = name; c.image = image; c.project = project; c.service = service; c.sessionId = session; c.relation = relation; c.health = health;
+            c.load.cpuPercent = cpu; c.load.memoryBytes = quint64(memoryGb * 1e9); c.load.diskBytesPerSecond = diskKb * 1e3; c.load.networkBytesPerSecond = networkKb * 1e3;
+            if (limitGb) c.memoryLimitBytes = quint64(*limitGb * 1.073741824e9);
+            c.ports = ports; c.folder = folder; c.mounts = mounts; c.volumes = volumes;
+            c.startedAt = now.addSecs(-60 * minutes); c.restarts = quint32(restarts);
+            d.containers << c;
+        };
+        const QString retry = "/home/sam/switchyard/worktrees/infra/jenkins-agent-image";
+        add("3f9c1a7be204", "retry-postgres-1", "postgres:18-alpine", "retry", "postgres", "s3", ContainerRelation::OwnFolder, ContainerHealth::Healthy, 4.2, 0.65, 2, 3100, 200, {"5433 -> 5432"}, retry, {}, {"retry_pgdata"}, 42, 0);
+        add("a81d55e0c9f2", "retry-api-1", "retry-api:dev", "retry", "api", "s3", ContainerRelation::OwnFolder, ContainerHealth::Unhealthy, 3.1, 0.41, 1, 200, 400, {"8081 -> 8080"}, retry, {"./services/api -> /app"}, {}, 41, 3);
+        add("77b0de91f3aa", "retry-valkey-1", "valkey/valkey:9-alpine", "retry", "valkey", "s3", ContainerRelation::OwnFolder, ContainerHealth::Healthy, 0.4, 0.05, 1, 0, 100, {"6380 -> 6379"}, retry, {}, {}, 42, 0);
+        add("c2e4471d08b6", "docdb-mongo-1", "mongo:8.2", "docdb", "mongo", "s1", ContainerRelation::OwnFolder, ContainerHealth::Healthy, 1.3, 1.5, 4, 600, 0, {"27018 -> 27017"}, "/home/sam/switchyard/worktrees/infra/mongo-to-documentdb", {}, {"docdb_data"}, 380, 0);
+        add("e90a3bc6157d", "docdb-localstack-1", "localstack/localstack:4", "docdb", "localstack", "s1", ContainerRelation::OwnFolder, ContainerHealth::None, 0.8, 0.8, std::nullopt, 100, 0, {"4566 -> 4566"}, "/home/sam/switchyard/worktrees/infra/mongo-to-documentdb", {"./localstack -> /etc/localstack"}, {}, 380, 0);
+        add("51f7c08e2b9d", "ci-tools-jenkins-1", "jenkins/jenkins:2.541-lts", "ci-tools", "jenkins", "s2", ContainerRelation::Repository, ContainerHealth::Healthy, 2.2, 2.0, 4, 400, 0, {"8090 -> 8080", "50000 -> 50000"}, "/home/sam/IdeaProjects/infra", {"./casc -> /var/jenkins_home/casc"}, {"jenkins_home"}, 1560, 0);
+        add("08d2ba6e94c1", "monitoring-grafana-1", "grafana/grafana:12.3.1", "monitoring", "grafana", "", ContainerRelation::None, ContainerHealth::Healthy, 0.5, 0.23, std::nullopt, 0, 0, {"3000 -> 3000"}, "/home/sam/homelab/monitoring", {}, {"grafana_data"}, 5760, 0);
+        add("bd6613f0a75e", "monitoring-prometheus-1", "prom/prometheus:v3.8.0", "monitoring", "prometheus", "", ContainerRelation::None, ContainerHealth::None, 1.1, 0.5, std::nullopt, 800, 100, {"9090 -> 9090"}, "/home/sam/homelab/monitoring", {"./prometheus.yml -> /etc/prometheus/prometheus.yml"}, {"prometheus_data"}, 5760, 0);
+        docker = d;
+    }
+    settings.remoteControl = true; // a Core that has the setting
 
     // ---- the AI tools' own files ----
     {

@@ -1546,7 +1546,7 @@ private slots:
         QVERIFY(env.connected());
         env.controller.usageHistory()->setDays(7);
         QTRY_COMPARE(env.controller.usageHistory()->state(), QString("ready"));
-        QCOMPARE(env.daemon.usageCalls, 1);
+        QTRY_COMPARE(env.daemon.usageCalls, 2); // the 7 days, and 14 for the comparison with the 7 before
         env.daemon.usageHistoryMethod = false;
         env.controller.usageHistory()->refresh();
         QTRY_COMPARE(env.controller.usageHistory()->state(), QString("unsupported"));

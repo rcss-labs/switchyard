@@ -559,6 +559,7 @@ void AppController::createAgent(const QVariantMap &r, const QJSValue &callback)
     req.firstPrompt = wireString(r, "firstPrompt");
     req.extraFolders = r.value("extraFolders").toStringList();
     if (r.contains("planFirst")) req.planFirst = r.value("planFirst").toBool();
+    if (r.contains("remoteControl")) req.remoteControl = r.value("remoteControl").toBool();
     call(method::SessionsCreate, req.toJson().toVariantMap(), callback);
 }
 

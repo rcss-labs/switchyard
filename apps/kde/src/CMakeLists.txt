@@ -98,6 +98,8 @@ qt_add_qml_module(switchyard_ui
         qml/UsagePage.qml
         qml/MachineGraphCard.qml
         qml/MachinePage.qml
+        qml/ModelDetail.qml
+        qml/ContainerDetail.qml
         qml/UnsavedDialog.qml
         qml/QuitDialog.qml
         qml/UnsavedGuard.qml
@@ -120,6 +122,7 @@ qt_add_qml_module(switchyard_ui
         qml/Sidebar.qml
         qml/SourcesPane.qml
         qml/StateChip.qml
+        qml/Swatch.qml
         qml/SyDialog.qml
         qml/TerminalTab.qml
         qml/UpdateBanner.qml

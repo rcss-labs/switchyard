@@ -4,6 +4,7 @@
 
 #include <QMap>
 #include <QSet>
+#include <algorithm>
 #include <cmath>
 
 namespace sy {
@@ -57,19 +58,37 @@ QString formatPercent(std::optional<double> percent)
 QString modelLabel(const QString &id)
 {
     if (id.isEmpty()) return notAvailable();
-    if (!id.startsWith(QLatin1String("claude-"))) return id;
-    const QStringList parts = id.mid(7).split('-', Qt::SkipEmptyParts);
-    if (parts.isEmpty()) return id;
-    QStringList version;
-    for (int i = 1; i < parts.size(); ++i) {
-        bool numeric = false;
-        parts[i].toInt(&numeric);
-        if (!numeric || parts[i].size() >= 6) break; // a date suffix such as 20251101 is not a version
-        version << parts[i];
-    }
-    QString family = parts[0];
-    family[0] = family[0].toUpper();
-    return version.isEmpty() ? family : family + QLatin1Char(' ') + version.join('.');
+    const auto isDate = [](const QString &p) { return p.size() == 8 && std::all_of(p.begin(), p.end(), [](QChar c) { return c.isDigit(); }); };
+    const auto isNumber = [](const QString &p) { return !p.isEmpty() && std::all_of(p.begin(), p.end(), [](QChar c) { return c.isDigit(); }); };
+    const auto words = [&](const QStringList &parts) {
+        QStringList out, numbers;
+        const auto flush = [&] { if (!numbers.isEmpty()) out << numbers.join('.'); numbers.clear(); };
+        for (const QString &p : parts) {
+            if (isDate(p)) continue;
+            if (isNumber(p)) { numbers << p; continue; }
+            flush();
+            out << p.left(1).toUpper() + p.mid(1);
+        }
+        flush();
+        return out.join(' ');
+    };
+    const QStringList parts = id.split('-', Qt::SkipEmptyParts);
+    if (id.startsWith(QLatin1String("claude-")) && parts.size() > 1) return words(parts.mid(1));
+    if (id.startsWith(QLatin1String("gpt-")) && parts.size() > 1) return QLatin1String("GPT-") + words(parts.mid(1));
+    return id;
+}
+
+QString percentText(std::optional<double> fraction)
+{
+    return fraction ? QString::number(qint64(std::llround(*fraction * 100))) + QLatin1String("%") : notAvailable();
+}
+
+QString comparisonText(std::optional<double> now, std::optional<double> before, int)
+{
+    if (!now || !before || !(*before > 0)) return {};
+    const qint64 change = std::llround((*now - *before) / *before * 100);
+    if (change == 0) return QStringLiteral("same as before");
+    return QStringLiteral("%1% %2 than before").arg(qAbs(change)).arg(change > 0 ? "more" : "less");
 }
 
 QString agentLabel(AgentKind agent) { return agent == AgentKind::Codex ? QStringLiteral("Codex") : QStringLiteral("Claude Code"); }
@@ -227,7 +246,196 @@ QList<UsageGroup> groupUsage(const UsageHistory &history, UsageDimension dimensi
     return out;
 }
 
+// ---- usage per model ----------------------------------------------------------------------------------
+
+const ModelUsage *ModelReport::model(const QString &name) const
+{
+    for (const auto &m : models)
+        if (m.name == name) return &m;
+    return nullptr;
+}
+
+std::optional<double> ModelReport::cacheShare() const
+{
+    double read = 0, cached = 0;
+    for (const auto &m : models) { read += double(m.input + m.cacheRead + m.cacheWrite); cached += double(m.cacheRead); }
+    return read > 0 ? std::optional<double>(cached / read) : std::nullopt;
+}
+
+// One colour per model, as on the Mac: a model has the colour of its family when that is free (the costliest of the
+// family first, the list being in order of cost), a second of one family and any other take a spare one, then grey.
+static void giveModelsColours(QList<ModelUsage> &models)
+{
+    static const QList<QPair<QString, QString>> families{{"opus", "#D96500"}, {"gpt", "#2F7FE0"}, {"sonnet", "#1F9D8B"}, {"haiku", "#A869D6"}};
+    static const QStringList spare{"#C2477F", "#6B7A1F"};
+    QSet<int> used;
+    int spareUsed = 0;
+    for (auto &m : models) {
+        m.color = QStringLiteral("#7D8790"); // grey
+        if (m.name == notAvailable()) continue;
+        const QString lower = m.name.toLower();
+        int family = -1;
+        for (int i = 0; i < families.size(); ++i)
+            if (lower.contains(families[i].first)) { family = i; break; }
+        if (family >= 0 && !used.contains(family)) { used.insert(family); m.color = families[family].second; }
+        else if (spareUsed < spare.size()) m.color = spare[spareUsed++];
+    }
+}
+
+ModelReport buildModelReport(const UsageHistory &history, const QList<UsageEntry> &earlier)
+{
+    ModelReport report;
+    const auto sessions = sessionsById(history);
+    QList<QDate> allDays;
+    if (history.from.isValid() && history.to.isValid())
+        for (QDate d = history.from; d <= history.to; d = d.addDays(1)) allDays << d;
+
+    // An entry that names no model is listed as "Not available", so the rows add up to the total.
+    const auto key = [](const QString &model) { return model.isEmpty() ? notAvailable() : modelLabel(model); };
+    const auto tokensOf = [](const TokenUsage &u) { return u.inputTokens + u.outputTokens; };
+    // The cost of some entries: only the ones that have a price count, and none of them means no figure.
+    const auto costOf = [](const QList<const UsageEntry *> &entries) {
+        std::optional<double> cost;
+        for (const auto *e : entries)
+            if (!costIsUnknown(e->usage)) cost = cost.value_or(0) + e->usage.estimatedCostUsd;
+        return cost;
+    };
+    // The period before counts only when all of it had a price and something was spent.
+    QMap<QString, QList<const UsageEntry *>> beforeByModel;
+    QList<const UsageEntry *> beforeAll;
+    for (const auto &e : earlier) { beforeByModel[key(e.model)] << &e; beforeAll << &e; }
+    const auto earlierCost = [](const QList<const UsageEntry *> &entries) -> std::optional<double> {
+        if (entries.isEmpty()) return std::nullopt;
+        double total = 0;
+        for (const auto *e : entries) { if (costIsUnknown(e->usage)) return std::nullopt; total += e->usage.estimatedCostUsd; }
+        return total > 0 ? std::optional<double>(total) : std::nullopt;
+    };
+
+    QMap<QString, QList<const UsageEntry *>> byModel;
+    for (const auto &e : history.entries) byModel[key(e.model)] << &e;
+
+    for (auto it = byModel.cbegin(); it != byModel.cend(); ++it) {
+        ModelUsage m;
+        m.name = it.key();
+        QMap<QDate, QList<const UsageEntry *>> byDay;
+        QMap<QString, QList<const UsageEntry *>> byAgent;
+        QSet<int> tools;
+        for (const UsageEntry *e : it.value()) {
+            const auto &u = e->usage;
+            m.input += u.inputTokens; m.output += u.outputTokens; m.cacheRead += u.cacheReadTokens; m.cacheWrite += u.cacheWriteTokens;
+            byDay[e->day] << e;
+            byAgent[e->sessionId] << e;
+            const auto *session = sessions.value(e->sessionId, nullptr);
+            if (session && session->agent) tools.insert(int(*session->agent));
+        }
+        m.cost = costOf(it.value());
+        int known = 0;
+        for (const auto *e : it.value()) if (!costIsUnknown(e->usage)) ++known;
+        m.costIsLowerBound = known > 0 && known < it.value().size();
+        if (tools.size() == 1) m.tool = AgentKind(*tools.cbegin());
+        m.usedByBothTools = tools.size() > 1;
+        for (auto a = byAgent.cbegin(); a != byAgent.cend(); ++a) {
+            ModelAgentShare share;
+            share.id = a.key();
+            share.cost = costOf(a.value());
+            for (const auto *e : a.value()) share.tokens += tokensOf(e->usage);
+            const auto *session = sessions.value(share.id, nullptr);
+            share.name = session && !session->name.isEmpty() ? session->name : deletedAgentLabel();
+            m.agents << share;
+        }
+        std::sort(m.agents.begin(), m.agents.end(), [](const ModelAgentShare &x, const ModelAgentShare &y) {
+            const double a = x.cost.value_or(0), b = y.cost.value_or(0);
+            return a != b ? a > b : x.id < y.id;
+        });
+        for (const QDate &d : allDays) {
+            ModelDay day;
+            day.day = d;
+            const auto entries = byDay.value(d);
+            day.cost = costOf(entries).value_or(0); // 0 on a day without entries, and for a model without a price
+            for (const auto *e : entries) day.tokens += tokensOf(e->usage);
+            m.days << day;
+        }
+        if (!earlier.isEmpty()) m.previousCost = earlierCost(beforeByModel.value(m.name));
+        report.models << m;
+    }
+    std::sort(report.models.begin(), report.models.end(), [](const ModelUsage &x, const ModelUsage &y) {
+        const double a = x.cost.value_or(0), b = y.cost.value_or(0);
+        if (a != b) return a > b;
+        return x.tokens() != y.tokens() ? x.tokens() > y.tokens() : x.name < y.name;
+    });
+    giveModelsColours(report.models);
+    if (!earlier.isEmpty()) report.previousCost = earlierCost(beforeAll);
+    for (const auto &m : report.models) { report.totalCost += m.cost.value_or(0); report.totalTokens += m.tokens(); }
+    return report;
+}
+
 // ---- machine ------------------------------------------------------------------------------------------
+
+QList<ContainerGroup> groupContainers(const QList<MachineContainer> &containers, ContainerFilter filter)
+{
+    QList<ContainerGroup> groups;
+    for (const auto &c : containers) {
+        const bool fromAgent = !c.sessionId.isEmpty();
+        if ((filter == ContainerFilter::Agents && !fromAgent) || (filter == ContainerFilter::Others && fromAgent)) continue;
+        auto it = std::find_if(groups.begin(), groups.end(), [&](const ContainerGroup &g) { return g.sessionId == c.sessionId; });
+        if (it == groups.end()) { groups.append({c.sessionId, {}}); it = groups.end() - 1; }
+        it->items << c;
+    }
+    std::stable_sort(groups.begin(), groups.end(), [](const ContainerGroup &a, const ContainerGroup &b) { return a.sessionId.isEmpty() < b.sessionId.isEmpty(); });
+    for (auto &g : groups)
+        std::stable_sort(g.items.begin(), g.items.end(), [](const MachineContainer &a, const MachineContainer &b) { return a.load.cpuPercent.value_or(0) > b.load.cpuPercent.value_or(0); });
+    return groups;
+}
+
+QString containerSummary(const QList<MachineContainer> &items)
+{
+    // Containers without a reading add nothing; when none has one, the sum is not known, not "0%".
+    std::optional<double> cpu;
+    std::optional<quint64> memory;
+    for (const auto &c : items) {
+        if (c.load.cpuPercent) cpu = cpu.value_or(0) + *c.load.cpuPercent;
+        if (c.load.memoryBytes) memory = memory.value_or(0) + *c.load.memoryBytes;
+    }
+    return QStringLiteral("%1 container%2 \u00b7 %3 \u00b7 %4").arg(items.size()).arg(items.size() == 1 ? "" : "s").arg(formatLoadPercent(cpu), formatBytes(memory));
+}
+
+QString upFor(const QDateTime &started, const QDateTime &now)
+{
+    if (!started.isValid()) return notAvailable();
+    const qint64 minutes = qMax<qint64>(0, started.secsTo(now) / 60);
+    if (minutes < 60) return QStringLiteral("%1 min").arg(minutes);
+    if (minutes < 48 * 60) return QStringLiteral("%1 h").arg(minutes / 60);
+    return QStringLiteral("%1 days").arg(minutes / 1440);
+}
+
+QString formatLoadPercent(std::optional<double> percent)
+{
+    if (!percent) return notAvailable();
+    return *percent == 0 || *percent >= 1 ? QString::number(qint64(std::llround(*percent))) + QLatin1String("%") : QString::number(*percent, 'f', 1) + QLatin1String("%");
+}
+
+QString containerWhy(ContainerRelation relation, const QString &repository)
+{
+    switch (relation) {
+    case ContainerRelation::OwnFolder: return QStringLiteral("Started from this agent's own folder.");
+    case ContainerRelation::Repository:
+        return QStringLiteral("Started from %1, where this agent works, but not from its own folder. You may have started it yourself.")
+            .arg(repository.isEmpty() ? QStringLiteral("the repository this agent works in") : QStringLiteral("the %1 repository").arg(repository));
+    case ContainerRelation::None: break;
+    }
+    return QStringLiteral("No agent's folder or repository is behind it.");
+}
+
+QString healthLabel(ContainerHealth health)
+{
+    switch (health) {
+    case ContainerHealth::Healthy: return QStringLiteral("Healthy");
+    case ContainerHealth::Starting: return QStringLiteral("Starting");
+    case ContainerHealth::Unhealthy: return QStringLiteral("Unhealthy");
+    case ContainerHealth::None: break;
+    }
+    return QStringLiteral("Running");
+}
 
 QString resourceTitle(Resource r)
 {

@@ -4,6 +4,10 @@
 #include <KParts/ReadOnlyPart>
 #include <kde_terminal_interface.h>
 #include <KPluginMetaData>
+#include <QCoreApplication>
+#include <QEvent>
+#include <QLabel>
+#include <QRegularExpression>
 #include <QVBoxLayout>
 #include <csignal>
 #include <cerrno>
@@ -21,11 +25,60 @@ TerminalHost::TerminalHost(QWidget *parent) : QStackedWidget(parent)
     m_poll.setInterval(1000);
     connect(&m_poll, &QTimer::timeout, this, &TerminalHost::pollProcesses);
     m_poll.start();
+    m_snapshot.setInterval(300);
+    connect(&m_snapshot, &QTimer::timeout, this, &TerminalHost::rememberScreen);
+    m_snapshot.start();
+    qApp->installEventFilter(this); // to keep Konsole's size hint from showing
 }
 
 TerminalHost::~TerminalHost()
 {
     m_poll.stop();
+    m_snapshot.stop();
+}
+
+void TerminalHost::rememberScreen()
+{
+    const auto it = m_terminals.find(m_current);
+    if (it == m_terminals.end() || it->exited || !it->part || !isVisible()) return;
+    QWidget *view = it->part->widget();
+    if (!view || !view->isVisible() || view->width() < 20 || view->height() < 20) return;
+    it->lastScreen = view->grab();
+}
+
+void TerminalHost::showLastScreen(const QString &agentId)
+{
+    const auto it = m_terminals.find(agentId);
+    if (it == m_terminals.end() || it->lastScreen.isNull() || !it->page) return;
+    // The picture goes where the terminal was; the page keeps its size whatever the picture is.
+    auto *label = new QLabel(it->page);
+    label->setObjectName(QStringLiteral("lastScreen"));
+    label->setPixmap(it->lastScreen);
+    label->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    label->setMinimumSize(1, 1);
+    if (it->part && it->part->widget()) it->part->widget()->hide();
+    it->page->layout()->addWidget(label);
+    label->show();
+}
+
+bool TerminalHost::eventFilter(QObject *watched, QEvent *event)
+{
+    // Konsole shows "Size: 96 x 40" for a moment after each resize. It is a label (in a box of its own) made by the
+    // terminal's view; this window is not a terminal emulator, so it is hidden as it appears.
+    if (event->type() == QEvent::Show) {
+        auto *label = qobject_cast<QLabel *>(watched);
+        if (label && isAncestorOf(label) && label->objectName() != QLatin1String("lastScreen")) {
+            static const QRegularExpression hint(QStringLiteral("^\\D{0,24}\\d+\\s*[x\u00d7]\\s*\\d+\\s*$"));
+            if (hint.match(label->text()).hasMatch()) {
+                QWidget *box = label->parentWidget();
+                const bool ownBox = box && box != this && box->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly).size() == 1
+                                    && !QByteArray(box->metaObject()->className()).contains("Display");
+                QTimer::singleShot(0, label, [label, box, ownBox] { label->hide(); if (ownBox) box->hide(); });
+            }
+        }
+    }
+    return QStackedWidget::eventFilter(watched, event);
 }
 
 QString TerminalHost::unavailableReason()
@@ -113,6 +166,7 @@ void TerminalHost::pollProcesses()
         if (pid <= 0 && !partGone) continue; // not started yet
         if (partGone || (::kill(pid, 0) != 0 && errno == ESRCH)) {
             it->exited = true;
+            showLastScreen(it.key());
             Q_EMIT terminalExited(it.key());
         }
     }

@@ -10,6 +10,10 @@ SyDialog {
     property var sourceItem: null
     readonly property bool sourced: sourceItem !== null && sourceItem !== undefined
     property bool busy: false
+    /// Whether a new agent is followed and steered from claude.ai and the Claude app; starts as Core's setting says.
+    property bool remoteOn: true
+    /// An older Core has no such setting, and then there is no switch.
+    readonly property bool remoteAvailable: app.settings.remote_control !== undefined
     /// What the sandbox cannot cover for the chosen agent and host (policies.known_gaps). Empty when Core cannot say.
     property var knownGaps: []
     property int gapsRequest: 0
@@ -76,6 +80,7 @@ SyDialog {
         hostBox.currentIndex = 0
         app.suggest.setHost("local")
         planFirst.checked = sourced ? app.settings.plan_first_sourced !== false : app.settings.plan_first_blank === true
+        remoteOn = app.settings.remote_control !== false
         applyRepoDefaults()
         refreshGaps()
         if (sourced) app.suggest.startForItem(String(sourceItem.id), sheet.agentName)
@@ -239,6 +244,36 @@ SyDialog {
                 text: "Agent proposes a plan before it works"
                 enabled: sheet.sourced || prompt.text.trim() !== ""
             }
+
+            ColumnLayout {
+                objectName: "remoteControl"
+                visible: sheet.remoteAvailable
+                Kirigami.FormData.label: "Remote control:"
+                Kirigami.FormData.buddyFor: remoteSwitch
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                QQC2.Switch {
+                    id: remoteSwitch
+                    objectName: "remoteControlSwitch"
+                    enabled: sheet.agentName === "claude"
+                    checked: sheet.agentName === "claude" && sheet.remoteOn // Codex cannot do it for one agent: off, and not asked
+                    onToggled: sheet.remoteOn = checked
+                    Accessible.name: "Remote control"
+                    Accessible.description: remoteHelp.text
+                }
+                QQC2.Label {
+                    id: remoteHelp
+                    objectName: "remoteControlHelp"
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 20
+                    wrapMode: Text.Wrap
+                    opacity: 0.8
+                    font: Kirigami.Theme.smallFont
+                    text: sheet.agentName === "claude" ? "Follow and steer this agent from claude.ai or the Claude app. While it is on, Anthropic also stores the conversation."
+                                                       : "Codex cannot do this for a single agent yet."
+                }
+            }
         }
 
         KnownGaps { objectName: "sheetKnownGaps"; Layout.fillWidth: true; gaps: sheet.knownGaps }
@@ -270,6 +305,7 @@ SyDialog {
                 request.baseBranch = base.text.trim()
             }
             if (kind === "folder") request.folderPath = folder.text.trim()
+            if (sheet.remoteAvailable && sheet.agentName === "claude") request.remoteControl = remoteSwitch.checked
             const extra = app.suggest.extraFolders(sheet.mainPath)
             if (extra.length > 0) request.extraFolders = extra
             app.suggest.ownerChose() // the request is what is on screen; a late answer must not change it

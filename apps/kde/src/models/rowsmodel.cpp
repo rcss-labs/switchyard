@@ -9,10 +9,12 @@ RowsModel::RowsModel(QObject *parent) : QAbstractTableModel(parent) {}
 
 void RowsModel::setColumns(const QStringList &titles, int graphColumn)
 {
+    if (titles == m_titles && graphColumn == m_graphColumn) return; // nothing to rebuild: the table keeps its place
     beginResetModel();
     m_titles = titles;
     m_graphColumn = graphColumn;
     endResetModel();
+    emit titlesChanged();
 }
 
 void RowsModel::setDefaultSort(int column, bool descending)
@@ -89,6 +91,7 @@ QVariant RowsModel::data(const QModelIndex &index, int role) const
     case SamplesRole: return index.column() == m_graphColumn ? r.samples : QVariantList();
     case AccentRole: return r.accents.value(index.column(), false);
     case IdRole: return r.id;
+    case MarkRole: return r.marks.value(index.column());
     }
     return {};
 }
@@ -102,7 +105,7 @@ QVariant RowsModel::headerData(int section, Qt::Orientation orientation, int rol
 QHash<int, QByteArray> RowsModel::roleNames() const
 {
     return {{Qt::DisplayRole, "display"}, {TextRole, "text"}, {SortKeyRole, "sortKey"}, {SamplesRole, "samples"},
-            {AccentRole, "accent"}, {IdRole, "rowId"}};
+            {AccentRole, "accent"}, {IdRole, "rowId"}, {MarkRole, "mark"}};
 }
 
 } // namespace sy

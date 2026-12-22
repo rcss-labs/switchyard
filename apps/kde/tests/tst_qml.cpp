@@ -86,6 +86,17 @@ struct Harness {
     void settle(int ms = 250) { QTest::qWait(ms); }
     /// The smallest window the app is made for, whatever SY_WINDOW_SIZE says.
     void smallestWindow() { window->resize(960, 640); settle(300); }
+    /// Scrolls the page of the open screen so that the named item is at the top; a picture of a narrow window then shows it.
+    void scrollTo(const QString &item)
+    {
+        auto *target = itemNamed(item);
+        QQuickItem *flick = target ? target->parentItem() : nullptr;
+        while (flick && flick->metaObject()->indexOfProperty("contentY") < 0) flick = flick->parentItem();
+        if (!flick) return;
+        const double y = flick->property("contentItem").value<QQuickItem *>()->mapFromItem(target, QPointF(0, 0)).y();
+        flick->setProperty("contentY", qMax(0.0, y - 8));
+        settle(150);
+    }
     void shot(const QString &name)
     {
         const QString dir = qEnvironmentVariable("SY_SCREENSHOT_DIR");
@@ -1028,6 +1039,38 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("endedBar") && s.itemNamed("endedBar")->isVisible(); }, 8000));
         QTest::qWait(1500);
         QVERIFY(s.itemNamed("endedBar")->isVisible()); // still waiting for the owner's click
+        QVERIFY(shown(s, "reopenButton")); // a running agent can be opened again
+    }
+
+    // A finished agent is not run again from the terminal tab: nothing is offered, only the words.
+    void aFinishedAgentIsNotOfferedAnotherRunAndAnIdleOneSaysItHasNoTerminal()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s6", "terminal"); // done
+        s.settle(600);
+        QVERIFY(shown(s, "terminalIdle"));
+        QCOMPARE(textOf(s.itemNamed("terminalIdle")), QString("This agent has no terminal."));
+        QVERIFY(!shown(s, "startButton"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aTerminalThatEndedOnAFinishedAgentKeepsItsScreenAndOffersNothing()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 8000));
+        s.settle(900);
+        s.daemon.sessions["s3"].state = SessionState::Done; // the agent finished with its program
+        s.controller.refreshAll();
+        ::kill(s.window->terminalHost()->processId("s3"), SIGKILL);
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("endedBar") && s.itemNamed("endedBar")->isVisible(); }, 8000));
+        s.settle(600);
+        QVERIFY(!shown(s, "reopenButton"));
+        QVERIFY(s.window->terminalHost()->hasLastScreen("s3"));
+        QVERIFY(s.window->terminalHost()->isVisible()); // the last screen is still on show
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
     void aFailedAgentThatNeverStartedCanBeDiscardedFromTheFailureNotice()
@@ -1693,6 +1736,171 @@ private slots:
         s.controller.machine()->setPollInterval(40);
         QTest::qWait(400);
         QCOMPARE(s.daemon.machineCalls, stopped); // left the screen: polling stops
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // ---- Docker containers, models and remote control (v0.13) ----------------------------------------------
+
+    void machineShowsContainersGroupedAndASelectedContainerReplacesTheAgentPanels()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openMachine();
+        QVERIFY(shown(s, "containersPanel"));
+        QVERIFY(shown(s, "containerTable0"));
+        QVERIFY(shown(s, "dockerPanel"));
+        QVERIFY(!shown(s, "containerDetail"));
+        s.scrollTo("containersPanel");
+        s.shot("90-machine-containers");
+        s.controller.machine()->selectContainer("a81d55e0c9f2");
+        s.settle(500);
+        QVERIFY(shown(s, "containerDetail"));
+        QVERIFY(textOf(s.itemNamed("containerWhy")).startsWith("Started from this agent"));
+        s.scrollTo("containerDetail");
+        s.shot("91-machine-container-selected");
+        // A container that stops goes from the table and from the panel, without a trace.
+        QList<MachineContainer> left;
+        for (auto c : s.daemon.docker->containers) if (c.id != "a81d55e0c9f2") left << c;
+        s.daemon.docker->containers = left;
+        s.controller.machine()->refresh();
+        QVERIFY(QTest::qWaitFor([&] { return !shown(s, "containerDetail"); }, 3000));
+        QCOMPARE(s.controller.machine()->selectedContainerId(), QString());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void dockerThatIsMissingOrNotRunningOrForbiddenSaysOnlyWhatIsTrue()
+    {
+        for (const auto &[state, shownPanel, wording] : std::initializer_list<std::tuple<DockerState, bool, QString>>{
+                 {DockerState::NotInstalled, false, ""},
+                 {DockerState::NotRunning, true, "Docker is not running."},
+                 {DockerState::NoAccess, true, "docker group"}}) {
+            Harness s;
+            s.daemon.docker->state = state;
+            s.daemon.docker->containers.clear();
+            QVERIFY(s.waitConnected());
+            s.openMachine();
+            QCOMPARE(shown(s, "containersPanel"), shownPanel);
+            QVERIFY(!shown(s, "dockerPanel"));
+            if (shownPanel) QVERIFY(textOf(s.itemNamed("containersMessage")).contains(wording));
+        }
+        Harness old; // a Core that does not know Docker
+        old.daemon.docker.reset();
+        QVERIFY(old.waitConnected());
+        old.openMachine();
+        QVERIFY(!shown(old, "containersPanel"));
+        QVERIFY(!shown(old, "dockerPanel"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void usageShowsModelsAndTheChosenModelAndSplitsByToolOnRequest()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openUsage();
+        QVERIFY(shown(s, "modelsTable"));
+        QVERIFY(shown(s, "modelDetail"));
+        QVERIFY(!textOf(s.itemNamed("modelSummary")).isEmpty());
+        s.shot("93-usage-by-model");
+        s.scrollTo("modelDetail");
+        s.shot("94-usage-model-detail");
+        s.controller.usageHistory()->setSplitByModel(false);
+        s.settle(300);
+        QVERIFY(s.controller.usageHistory()->legend().size() <= 3);
+        s.controller.usageHistory()->setSplitByModel(true);
+        s.settle(300);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // No heading of a table is cut, at the widths a laptop gives: a column that does not fit goes instead.
+    void noHeadingOfTheNewTablesIsCutAt1440Or1280()
+    {
+        for (const QSize size : {QSize(1440, 900), QSize(1280, 800)}) {
+            Harness s;
+            s.window->resize(size);
+            QVERIFY(s.waitConnected());
+            s.openUsage();
+            s.settle(500);
+            auto cutHeadings = [&](const char *table) {
+                QStringList cut;
+                auto *root = s.itemNamed(table);
+                if (!root) return QStringList{QString("no %1").arg(table)};
+                for (auto *item : visualItems(root))
+                    if (item->isVisible() && item->parentItem() && item->parentItem()->width() > 1 && item->property("truncated").toBool() && item->property("font").value<QFont>().bold()) // a column that is left out has no width
+                        cut << item->property("text").toString();
+                return cut;
+            };
+            QVERIFY2(cutHeadings("modelsTable").isEmpty(), qPrintable(QString("%1x%2 models: %3").arg(size.width()).arg(size.height()).arg(cutHeadings("modelsTable").join(", "))));
+            QVERIFY2(cutHeadings("usageTable").isEmpty(), qPrintable(QString("%1x%2 agents: %3").arg(size.width()).arg(size.height()).arg(cutHeadings("usageTable").join(", "))));
+            s.openMachine();
+            s.settle(500);
+            QVERIFY2(cutHeadings("containerTitles").isEmpty(), qPrintable(QString("%1x%2 containers: %3").arg(size.width()).arg(size.height()).arg(cutHeadings("containerTitles").join(", "))));
+            QVERIFY2(cutHeadings("sessionsTable").isEmpty(), qPrintable(QString("%1x%2 sessions: %3").arg(size.width()).arg(size.height()).arg(cutHeadings("sessionsTable").join(", "))));
+            QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+        }
+    }
+
+    void remoteControlIsOnForClaudeOffForCodexAndLeftOutByAnOlderCore()
+    {
+        {
+            Harness s;
+            QVERIFY(s.waitConnected());
+            s.openInbox();
+            s.newAgent();
+            auto *sw = s.itemNamed("remoteControlSwitch");
+            QVERIFY(sw && sw->isVisible());
+            QVERIFY(sw->property("checked").toBool()); // Core's setting says on
+            QVERIFY(textOf(s.itemNamed("remoteControlHelp")).startsWith("Follow and steer this agent from claude.ai"));
+            s.shot("92-new-agent-remote-control");
+            s.itemNamed("agentBox")->setProperty("currentIndex", 1);
+            s.settle(300);
+            QVERIFY(!s.itemNamed("remoteControlSwitch")->property("enabled").toBool());
+            QCOMPARE(textOf(s.itemNamed("remoteControlHelp")), QString("Codex cannot do this for a single agent yet."));
+            s.itemNamed("agentBox")->setProperty("currentIndex", 0);
+            s.settle(300);
+            QMetaObject::invokeMethod(s.itemNamed("remoteControlSwitch"), "toggle");
+            s.settle(100);
+            QVERIFY(!s.itemNamed("remoteControlSwitch")->property("checked").toBool());
+            pressCreate(s);
+            QVERIFY(QTest::qWaitFor([&] { return !s.daemon.lastCreate.isEmpty(); }, 3000));
+            QCOMPARE(s.daemon.lastCreate.value("remote_control").toBool(true), false);
+        }
+        {
+            Harness s;
+            QVERIFY(s.waitConnected());
+            s.openInbox();
+            s.newAgent();
+            s.itemNamed("agentBox")->setProperty("currentIndex", 1);
+            s.settle(300);
+            pressCreate(s);
+            QVERIFY(QTest::qWaitFor([&] { return !s.daemon.lastCreate.isEmpty(); }, 3000));
+            QVERIFY(!s.daemon.lastCreate.contains("remote_control")); // never asked of Codex
+        }
+        Harness old;
+        old.daemon.settings.remoteControl.reset();
+        QVERIFY(old.waitConnected());
+        old.openInbox();
+        old.newAgent();
+        QVERIFY(!shown(old, "remoteControlSwitch"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theRemoteControlSettingSitsNextToPlanFirstAndSurvivesASave()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        auto *box = s.itemNamed("remoteControlSetting");
+        QVERIFY(box && box->isVisible());
+        QCOMPARE(textOf(box), QString("Remote control for new Claude Code agents"));
+        QVERIFY(box->property("checked").toBool());
+        box->setProperty("checked", false);
+        pressSave(s);
+        QVERIFY(QTest::qWaitFor([&] { return s.daemon.settings.remoteControl == std::optional<bool>(false); }, 3000));
+        // Saving something else does not drop it.
+        s.itemNamed("checkUpdatesBox")->setProperty("checked", false);
+        pressSave(s);
+        QVERIFY(QTest::qWaitFor([&] { return !s.daemon.settings.checkForUpdates; }, 3000));
+        QCOMPARE(s.daemon.settings.remoteControl, std::optional<bool>(false));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
