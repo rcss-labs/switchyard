@@ -35,13 +35,15 @@ Real Claude Code and Codex sessions have been run through Core on macOS (arm64):
 
 Claude Code or Codex must already be installed and signed in.
 
-An installed copy tells you when a new version is released here, and **Update Now** installs it. Agents keep running. Only packages signed with Switchyard's release key are accepted.
+An installed copy tells you when a new version is released here, and **Update Now** installs it. Running agents stop for the update and come back with their conversation. Only packages signed with Switchyard's release key are accepted.
 
 ## Documentation
 
 - [Core API](docs/api.md)
 - [Sandbox, and what it does not cover](docs/sandbox.md)
 - [Remote hosts](docs/remote.md)
+- [Workspaces and folders](docs/workspaces.md)
+- [How agents run in the app's terminals](docs/direct-terminal.md)
 - [Slack setup](docs/slack.md)
 - [Releasing](docs/releasing.md)
 - [Design document](docs/design.md) and [build plan](docs/plan.md)

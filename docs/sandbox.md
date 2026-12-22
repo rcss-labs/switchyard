@@ -41,7 +41,7 @@ passed in as `SandboxPaths::agent_socket`; keep it outside the data directory if
   macOS-only. The block therefore sets `allowAllUnixSockets: true`, and the sockets that matter are
   hidden with `denyRead`: Core's main socket and data dir, `/var/run/docker.sock`,
   `/run/docker.sock`, `~/.docker/run/docker.sock`, `/run/podman/podman.sock`, Colima and Rancher
-  Desktop sockets. Not hidden: `SSH_AUTH_SOCK` and other sockets at paths Switchyard cannot know.
+  Desktop sockets. `SSH_AUTH_SOCK` is hidden too. Not hidden: sockets at other paths, which Switchyard cannot know.
   Hiding relies on bubblewrap masking denied paths; the owner has not confirmed it on a Linux host
   (see "What has been observed") and needs a live check (connect to the main socket from a sandboxed command, expect failure).
 
@@ -144,8 +144,8 @@ and the configuration themselves.
   the configuration, which is read-only. Submodule repositories inside a linked worktree's own
   directory, and nested repositories in the workspace, keep their own hooks and configuration
   writable.
-- Remote hosts: Core cannot read the layout there, so none of this is generated. Claude's sandbox
-  itself protects `.git/hooks`, `.git/config` and a worktree's `.git` file.
+- Remote hosts: the same. The Runner records the layout there, judges it at every launch and gives it
+  back; after a lost connection it does so when the host is connected again.
 - Tests: `crates/core/tests/git_sandbox.rs` runs real git in a macOS sandbox made from the generated
   lists; with `--ignored` also in Claude's sandbox runtime and in `codex sandbox`.
 
