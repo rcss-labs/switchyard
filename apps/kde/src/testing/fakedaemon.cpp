@@ -864,7 +864,7 @@ MachineStatus FakeDaemon::machineStatus(const QString &period) const
             Noise n(c.name);
             const qint64 running = c.startedAt.isValid() ? c.startedAt.secsTo(now) / stepSeconds : count; // no line from before it started
             for (int i = 0; i < count; ++i) {
-                const double wave = 0.85 + 0.2 * std::sin(i * 0.17 + double(c.name.size())) + 0.05 * n.next();
+                const double wave = 0.7 + 0.55 * std::sin(i * 0.13 + double(c.name.size())) * std::sin(i * 0.041) + 0.1 * n.next();
                 c.cpuHistory << (count - i > running ? std::nullopt : std::optional<double>(i == count - 1 ? *c.load.cpuPercent : qMax(0.0, *c.load.cpuPercent * wave)));
             }
         }
@@ -971,6 +971,9 @@ void FakeDaemon::seedDemo()
             {"s6", "Rotate Packer base AMI", AgentKind::Codex, "infra", SessionState::Done, 20, 8, 21.02, 19, 2.8, "gpt-5-codex", true},
             {"s7", "Terraform state move", AgentKind::Claude, "ci-tools", SessionState::Failed, 26, 5, 7.50, 5.6, 2.0, "claude-sonnet-5-5", false},
             {"s8", "Move CI cache to S3", AgentKind::Codex, "ci-tools", SessionState::Done, 58, 14, 28.40, 22, std::nullopt, "gpt-5-codex", true},
+            // The month before the last one, so that a comparison with it reads like real life (a little less than now).
+            {"s10", "Rework the runner image", AgentKind::Claude, "ci-tools", SessionState::Done, 36, 10, 44.00, 21, 6.0, "claude-opus-5-5", true},
+            {"s11", "Tidy the Terraform variables", AgentKind::Claude, "infra", SessionState::Done, 52, 9, 28.00, 14, 3.5, "claude-sonnet-5-5", true},
             {"s9", "Split the network module", AgentKind::Claude, "infra", std::nullopt, 80, 17, 41.10, 27, std::nullopt, "", false}};
         for (const auto &x : list) {
             UsageSession us;

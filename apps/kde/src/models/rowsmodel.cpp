@@ -14,6 +14,7 @@ void RowsModel::setColumns(const QStringList &titles, int graphColumn)
     m_titles = titles;
     m_graphColumn = graphColumn;
     endResetModel();
+    emit titlesChanged();
 }
 
 void RowsModel::setDefaultSort(int column, bool descending)

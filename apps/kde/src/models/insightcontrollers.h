@@ -2,6 +2,7 @@
 // Core through an `RpcFunction` (the app passes AppController::callRpc, tests pass a stub), and expose plain
 // properties for QML. A Core without the method (-32601) is a plain message, never an error dump.
 #pragma once
+#include <algorithm>
 
 #include <QObject>
 #include <QTimer>
@@ -68,7 +69,8 @@ public:
     RowsModel *rows() { return &m_rows; }
     bool splitByModel() const { return m_splitByModel; }
     void setSplitByModel(bool on);
-    bool showModels() const { return m_splitByModel && !m_models.models.isEmpty(); }
+    // Only entries that name no model (an older Core): there is nothing to split by, and the tools are drawn instead.
+    bool showModels() const { return m_splitByModel && std::any_of(m_models.models.cbegin(), m_models.models.cend(), [](const ModelUsage &m) { return m.name != notAvailable(); }); }
     RowsModel *modelRows() { return &m_modelRows; }
     QString selectedModel() const { return m_selectedModel; }
     void setSelectedModel(const QString &name);

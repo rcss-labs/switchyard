@@ -167,7 +167,7 @@ void UsageController::rebuild()
         if (modelsShown) {
             for (const auto &m : m_models.models) {
                 const double height = modelValue(m, i) / max;
-                if (height > 0) segments << QVariantMap{{"color", modelColor(m.name)}, {"bottom", bottom}, {"height", height}};
+                if (height > 0) segments << QVariantMap{{"color", m.color}, {"bottom", bottom}, {"height", height}};
                 bottom += height;
             }
         } else {
@@ -190,7 +190,7 @@ void UsageController::rebuild()
     m_legend.clear();
     if (modelsShown) {
         for (const auto &m : m_models.models)
-            m_legend << QVariantMap{{"key", "m:" + m.name}, {"agent", QString()}, {"color", modelColor(m.name)}, {"label", m.name},
+            m_legend << QVariantMap{{"key", "m:" + m.name}, {"agent", QString()}, {"color", m.color}, {"label", m.name},
                                     {"text", m_metric == UsageMetric::Cost ? formatCost(m.cost) : formatCount(double(m.allTokens()))}};
         QStringList parts;
         for (const auto &x : std::as_const(m_legend)) parts << x.toMap().value("label").toString() + " " + x.toMap().value("text").toString();
@@ -289,7 +289,7 @@ void UsageController::rebuildModels()
                      formatCount(double(m.input)), formatCount(double(m.cacheRead)), m.cacheWrite > 0 ? formatCount(double(m.cacheWrite)) : QString::fromUtf8("\u2013"),
                      formatCount(double(m.output)), QString::number(m.agents.size())};
         for (const auto &d : m.days) row.samples << (top > 0 ? dayValue(m, d) / top * 100.0 : 0.0); // on one scale for every model
-        row.marks = {modelColor(m.name), modelColor(m.name)};
+        row.marks = {m.color, m.color};
         rows << row;
     }
     m_modelRows.setRows(rows);
@@ -337,7 +337,7 @@ void UsageController::rebuildModels()
         agents << QVariantMap{{"name", a.name}, {"text", shown(a.cost, a.tokens)}, {"bar", agentTop > 0 ? (cost ? a.cost : double(a.tokens)) / agentTop : 0.0}};
     }
 
-    m_modelDetail = {{"name", chosen->name}, {"color", modelColor(chosen->name)},
+    m_modelDetail = {{"name", chosen->name}, {"color", chosen->color},
                      {"tool", chosen->tool ? agentLabel(*chosen->tool) : QStringLiteral("Both tools")}, {"summary", summary},
                      {"busiest", busiest ? QVariantMap{{"label", dayLabel(busiest->day)}, {"text", shown(busiest->cost, busiest->tokens)}} : QVariantMap()},
                      {"days", days}, {"parts", parts}, {"agentsCount", QString::number(chosen->agents.size())},

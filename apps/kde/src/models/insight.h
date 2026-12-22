@@ -115,6 +115,7 @@ struct ModelDay {
 };
 struct ModelUsage {
     QString name; // dated versions of one model are one
+    QString color; // "#RRGGBB", the same in the graph, the table and the details (see buildModelReport)
     std::optional<AgentKind> tool; // set when one tool used it
     std::optional<double> cost;    // none when no price is known for it: never 0
     quint64 input = 0, output = 0, cacheRead = 0, cacheWrite = 0;
@@ -137,7 +138,7 @@ struct ModelReport {
 /// none, or when that time is not fully known). Entries without a model are not a model and are left out.
 ModelReport buildModelReport(const UsageHistory &history, const QList<UsageEntry> &earlier);
 /// One colour per model, the same everywhere and whatever else is listed: "#RRGGBB", legible on Breeze Light and Dark.
-QString modelColor(const QString &modelName);
+
 
 // ---- machine ------------------------------------------------------------------------------------------
 enum class ContainerFilter { All, Agents, Others };

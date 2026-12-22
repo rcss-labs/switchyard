@@ -20,13 +20,24 @@ ColumnLayout {
     signal rowClicked(string rowId)
     spacing: 0
 
+    FontMetrics { id: headingFont; font.bold: true }
+    /// The width a heading needs to be shown whole: its text, the gaps and the arrow that marks the sorted column.
+    function headingWidth(title) {
+        return Math.ceil(headingFont.advanceWidth(title)) + Kirigami.Units.smallSpacing * 3 + Kirigami.Units.iconSizes.small // the room of the sort arrow is always kept
+    }
     readonly property var widths: {
         const total = Math.max(1, width)
-        let mins = 0, weights = 0
+        const titles = showHeader && model && model.titles ? model.titles : []
+        const need = columns.map((c, i) => Math.max(c.min, i < titles.length ? headingWidth(titles[i]) : 0))
         const shown = columns.map(c => !(c.hideUnder && total < c.hideUnder))
-        columns.forEach((c, i) => { if (shown[i]) { mins += c.min; weights += c.weight } })
-        const extra = Math.max(0, total - mins)
-        return columns.map((c, i) => shown[i] ? c.min + extra * c.weight / Math.max(1, weights) : 0)
+        const sum = () => need.reduce((a, w, i) => a + (shown[i] ? w : 0), 0)
+        // A heading is never cut: when the columns do not fit, the ones that go first in a narrow window go now.
+        const order = columns.map((c, i) => i).filter(i => columns[i].hideUnder).sort((x, y) => columns[y].hideUnder - columns[x].hideUnder)
+        for (const i of order) { if (sum() <= total) break; shown[i] = false }
+        let weights = 0
+        columns.forEach((c, i) => { if (shown[i]) weights += c.weight })
+        const extra = Math.max(0, total - sum())
+        return columns.map((c, i) => shown[i] ? need[i] + extra * c.weight / Math.max(1, weights) : 0)
     }
     onWidthsChanged: view.forceLayout()
 

@@ -525,7 +525,7 @@ private slots:
         const auto r = buildModelReport(mockupHistory(), mockupEarlierEntries());
         QStringList names;
         for (const auto &m : r.models) names << m.name;
-        QCOMPARE(names, QStringList({"Opus 5.5", "GPT-5 Codex", "Sonnet 5.5", "Haiku 5.5", "Mystery 1"})); // by cost, the unpriced one last
+        QCOMPARE(names, QStringList({"Opus 5.5", "GPT-5 Codex", "Sonnet 5.5", "Haiku 5.5", "Not available", "Mystery 1"})); // by cost, the unpriced one last
         const auto &opus = r.models[0];
         QCOMPARE(*opus.cost, 48.93);
         QCOMPARE(opus.input, quint64(6'400'000));
@@ -538,8 +538,8 @@ private slots:
         QCOMPARE(formatCost(opus.costPerAgent()), QString("$24.46"));
         QCOMPARE(opus.tool, std::optional<AgentKind>(AgentKind::Claude));
         QVERIFY(!r.models[1].tool || *r.models[1].tool == AgentKind::Codex);
-        QCOMPARE(r.totalCost, 117.0);
-        QCOMPARE(percentText(*opus.cost / r.totalCost), QString("42%"));
+        QCOMPARE(r.totalCost, 118.0); // with the entry that names no model
+        QCOMPARE(percentText(*opus.cost / r.totalCost), QString("41%"));
         QCOMPARE(percentText(double(opus.allTokens()) / double(r.totalTokens)), QString("41%"));
         QCOMPARE(percentText(r.cacheShare()), QString("81%")); // "Read from cache"
         QCOMPARE(r.models[1].cacheWrite, quint64(0));
@@ -553,15 +553,22 @@ private slots:
         QVERIFY(!unpriced->cost); // unknown, not 0
         QCOMPARE(formatCost(unpriced->cost), notAvailable());
         QCOMPARE(unpriced->input, quint64(10)); // its tokens are real
-        for (const auto &m : r.models) QVERIFY(!m.name.isEmpty() && m.name != notAvailable()); // the entry without a model is not a model
-        QCOMPARE(r.totalCost, 117.0); // and neither adds to the total of the models
+        // The entry without a model is one row, "Not available", so the rows add up to the total.
+        const auto *nameless = r.model(notAvailable());
+        QVERIFY(nameless);
+        QCOMPARE(*nameless->cost, 1.0);
+        QCOMPARE(r.totalCost, 118.0);
+        double sum = 0;
+        for (const auto &m : r.models) sum += m.cost.value_or(0);
+        QCOMPARE(sum, r.totalCost);
+        QCOMPARE(nameless->color, QString("#7D8790")); // always grey
     }
 
     void theComparisonUsesTheEarlierPeriodOnlyAndSaysNothingWithoutOne()
     {
         const auto r = buildModelReport(mockupHistory(), mockupEarlierEntries());
         QCOMPARE(*r.previousCost, 84.17);
-        QCOMPARE(comparisonText(117.0, r.previousCost, 4), QString("39% more than before"));
+        QCOMPARE(comparisonText(117.0, r.previousCost, 4), QString("39% more than before")); // the figure of the mockup
         QCOMPARE(comparisonText(*r.models[0].cost, r.models[0].previousCost, 4), QString("54% more than before"));
         QCOMPARE(comparisonText(10.0, 20.0, 4), QString("50% less than before"));
         QCOMPARE(comparisonText(10.0, 10.0, 4), QString("same as before"));
@@ -584,20 +591,28 @@ private slots:
         QCOMPARE(r.models[0].days[2].cost, 0.0);
     }
 
-    void aColourFollowsTheModelAndNotItsRankAndIsLegibleInLightAndDark()
+    void aModelTakesTheColourOfItsFamilyAndASecondOfTheFamilyAndOthersTakeSpareOnes()
     {
-        QCOMPARE(modelColor("Opus 5.5"), QString("#D96500"));
-        QCOMPARE(modelColor("GPT-5 Codex"), QString("#2F7FE0"));
-        QCOMPARE(modelColor("Sonnet 5.5"), QString("#1F9D8B"));
-        QCOMPARE(modelColor("Haiku 5.5"), QString("#A869D6"));
-        QCOMPARE(modelColor("Mystery 1"), modelColor("Mystery 1")); // the same every time, whatever else is listed
-        QStringList all{modelColor("Opus 5.5"), modelColor("GPT-5 Codex"), modelColor("Sonnet 5.5"), modelColor("Haiku 5.5")};
-        for (const QString &other : {"a", "b", "c", "d", "e", "Opus 4", "Sonnet 4.6"}) all << modelColor(other);
-        for (const auto &hex : all) { // Breeze Light and Breeze Dark window backgrounds: 3 to 1 for graphics
-            QVERIFY2(contrast(QColor(hex), QColor("#fcfcfc")) >= 3.0, qPrintable(hex));
-            QVERIFY2(contrast(QColor(hex), QColor("#232629")) >= 3.0, qPrintable(hex));
+        const auto r = buildModelReport(mockupHistory(), {});
+        QCOMPARE(r.model("Opus 5.5")->color, QString("#D96500"));
+        QCOMPARE(r.model("GPT-5 Codex")->color, QString("#2F7FE0"));
+        QCOMPARE(r.model("Sonnet 5.5")->color, QString("#1F9D8B"));
+        QCOMPARE(r.model("Haiku 5.5")->color, QString("#A869D6"));
+        QCOMPARE(r.model("Mystery 1")->color, QString("#C2477F")); // not of a family: the first spare one
+        QCOMPARE(r.model(notAvailable())->color, QString("#7D8790"));
+        // A second model of a family, the costliest taking the family colour; then spare colours, then grey.
+        auto h = mockupHistory();
+        h.entries << entry("2026-12-22", "s1", "claude-opus-4-1", 1, 1, 0, 0, 5.0) << entry("2026-12-22", "s1", "claude-opus-3", 1, 1, 0, 0, 2.0)
+                  << entry("2026-12-22", "s1", "claude-opus-2", 1, 1, 0, 0, 1.5);
+        const auto more = buildModelReport(h, {});
+        QCOMPARE(more.model("Opus 5.5")->color, QString("#D96500")); // the costliest of the family
+        QCOMPARE(more.model("Opus 4.1")->color, QString("#C2477F"));
+        QCOMPARE(more.model("Opus 3")->color, QString("#6B7A1F"));
+        QCOMPARE(more.model("Opus 2")->color, QString("#7D8790")); // none left
+        for (const auto &m : more.models) { // legible on Breeze Light and Breeze Dark: 3 to 1 for graphics
+            QVERIFY2(contrast(QColor(m.color), QColor("#fcfcfc")) >= 3.0, qPrintable(m.name + m.color));
+            QVERIFY2(contrast(QColor(m.color), QColor("#232629")) >= 3.0, qPrintable(m.name + m.color));
         }
-        QVERIFY(modelColor("Opus 4") != modelColor("Opus 5.5"));
     }
 
     // ---- containers --------------------------------------------------------------------------------
@@ -723,14 +738,14 @@ private slots:
         QVERIFY(c.splitByModel()); // By model first
         QVERIFY(c.showModels());
         auto *rows = c.modelRows();
-        QCOMPARE(rows->rowCount(), 5);
+        QCOMPARE(rows->rowCount(), 6); // four models, the one without a price and the entry that names none
         const auto text = [&](int row, int col) { return rows->index(row, col).data(RowsModel::TextRole).toString(); };
         QStringList header;
         for (int i = 0; i < rows->columnCount(); ++i) header << rows->headerData(i, Qt::Horizontal).toString();
         QCOMPARE(header, QStringList({"Model", "Per day", "Cost", "Share", "New input", "From cache", "To cache", "Output", "Agents"}));
         QCOMPARE(text(0, 0), QString("Opus 5.5"));
         QCOMPARE(text(0, 2), QString("$48.93"));
-        QCOMPARE(text(0, 3), QString("42%"));
+        QCOMPARE(text(0, 3), QString("41%")); // of 118.00, with the entry that names no model
         QCOMPARE(text(0, 4), QString("6.4M"));
         QCOMPARE(text(0, 5), QString("64.3M"));
         QCOMPARE(text(0, 6), QString("5.8M"));
@@ -738,8 +753,10 @@ private slots:
         QCOMPARE(text(0, 8), QString("2"));
         QCOMPARE(text(1, 6), QString("\u2013")); // GPT-5 Codex wrote nothing to the cache
         QCOMPARE(text(3, 7), QString("716.8k"));
-        QCOMPARE(text(4, 2), notAvailable()); // no price: not $0
-        QCOMPARE(text(4, 3), notAvailable());
+        QCOMPARE(text(4, 0), notAvailable()); // the entry that names no model, with its own cost
+        QCOMPARE(text(4, 2), QString("$1.00"));
+        QCOMPARE(text(5, 2), notAvailable()); // no price: not $0
+        QCOMPARE(text(5, 3), notAvailable());
         QCOMPARE(rows->index(0, 0).data(RowsModel::MarkRole).toString(), QString("#D96500"));
         QCOMPARE(c.figures().at(2).toMap().value("label").toString(), QString("Read from cache"));
         QCOMPARE(c.figures().at(2).toMap().value("value").toString(), QString("81%"));
@@ -748,7 +765,7 @@ private slots:
         auto d = c.modelDetail();
         QCOMPARE(d.value("name").toString(), QString("Opus 5.5"));
         QCOMPARE(d.value("tool").toString(), QString("Claude Code"));
-        QCOMPARE(d.value("summary").toString(), QString("42% of the cost with 41% of the tokens. It cost 54% more than the 4 days before."));
+        QCOMPARE(d.value("summary").toString(), QString("41% of the cost with 41% of the tokens. It cost 54% more than the 4 days before."));
         QCOMPARE(d.value("busiest").toMap().value("label").toString(), QString("19 Dec"));
         QCOMPARE(d.value("busiest").toMap().value("text").toString(), QString("$30.05"));
         QCOMPARE(d.value("agentsCount").toString(), QString("2"));
@@ -802,7 +819,7 @@ private slots:
         });
         old.setDays(4);
         QVERIFY(!old.showModels());
-        QCOMPARE(old.modelRows()->rowCount(), 0);
+        QCOMPARE(old.modelRows()->rowCount(), 1); // only "Not available", and the panel is not shown
         QCOMPARE(old.legend().first().toMap().value("label").toString(), QString("Claude Code"));
     }
 

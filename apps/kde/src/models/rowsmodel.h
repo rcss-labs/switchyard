@@ -13,6 +13,7 @@ class RowsModel : public QAbstractTableModel {
     Q_PROPERTY(bool sortDescending READ sortDescending NOTIFY sortChanged)
     Q_PROPERTY(int graphColumn READ graphColumn CONSTANT)
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
+    Q_PROPERTY(QStringList titles READ titles NOTIFY titlesChanged) // the headings, so a table can keep them whole
 public:
     enum Role { TextRole = Qt::UserRole + 1, SortKeyRole, SamplesRole, AccentRole, IdRole, MarkRole };
     struct Row {
@@ -36,6 +37,7 @@ public:
     QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
+    QStringList titles() const { return m_titles; }
     int sortColumn() const { return m_sortColumn; }
     bool sortDescending() const { return m_descending; }
     int graphColumn() const { return m_graphColumn; }
@@ -47,6 +49,7 @@ public:
 signals:
     void sortChanged();
     void countChanged();
+    void titlesChanged();
 
 private:
     void sortRows();

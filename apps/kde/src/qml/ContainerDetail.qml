@@ -19,7 +19,7 @@ Panel {
         Layout.fillWidth: true
         visible: (detail.info.agentId || "") !== ""
         spacing: Kirigami.Units.largeSpacing
-        Kirigami.Icon { source: "utilities-terminal"; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Kirigami.Units.iconSizes.small; color: Brand.orangeText }
+        Kirigami.Icon { source: "utilities-terminal-symbolic"; isMask: true; color: Kirigami.Theme.textColor; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Kirigami.Units.iconSizes.small }
         QQC2.Label { objectName: "containerAgent"; textFormat: Text.PlainText; text: detail.info.agentName || ""; font.bold: true; wrapMode: Text.Wrap; Layout.fillWidth: true }
         QQC2.Button { objectName: "showAgent"; text: "Show Agent"; onClicked: detail.machine.select(detail.info.agentId) }
     }

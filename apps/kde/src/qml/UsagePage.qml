@@ -211,7 +211,7 @@ Kirigami.Page {
                                 Layout.fillWidth: true
                                 model: page.usage.rows
                                 columns: [
-                                    { weight: 4, min: Kirigami.Units.gridUnit * 9 },
+                                    { weight: 4, min: Kirigami.Units.gridUnit * 7 },
                                     { weight: 1.4, min: Kirigami.Units.gridUnit * 5, hideUnder: Kirigami.Units.gridUnit * 44 },
                                     { weight: 1.4, min: Kirigami.Units.gridUnit * 5, hideUnder: Kirigami.Units.gridUnit * 38 },
                                     { weight: 1.6, min: Kirigami.Units.gridUnit * 5.5, hideUnder: Kirigami.Units.gridUnit * 32 },

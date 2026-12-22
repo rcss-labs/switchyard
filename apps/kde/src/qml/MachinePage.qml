@@ -22,12 +22,12 @@ Kirigami.Page {
     readonly property var containerColumns: [
         { weight: 3, min: Kirigami.Units.gridUnit * 7 },
         { weight: 1.7, min: Kirigami.Units.gridUnit * 4.6 },
-        { weight: 3, min: Kirigami.Units.gridUnit * 6, hideUnder: Kirigami.Units.gridUnit * 38 },
-        { weight: 2, min: Kirigami.Units.gridUnit * 4, hideUnder: Kirigami.Units.gridUnit * 30 },
+        { weight: 3, min: Kirigami.Units.gridUnit * 6, hideUnder: Kirigami.Units.gridUnit * 36 },
+        { weight: 2, min: Kirigami.Units.gridUnit * 4, hideUnder: Kirigami.Units.gridUnit * 28 },
         { weight: 1, min: Kirigami.Units.gridUnit * 2.8 },
         { weight: 1.3, min: Kirigami.Units.gridUnit * 3.6 },
-        { weight: 1.2, min: Kirigami.Units.gridUnit * 3.4, hideUnder: Kirigami.Units.gridUnit * 44 },
-        { weight: 1.1, min: Kirigami.Units.gridUnit * 3, hideUnder: Kirigami.Units.gridUnit * 34 }
+        { weight: 1.5, min: Kirigami.Units.gridUnit * 3.6, hideUnder: Kirigami.Units.gridUnit * 30 },
+        { weight: 1.1, min: Kirigami.Units.gridUnit * 3, hideUnder: Kirigami.Units.gridUnit * 24 }
     ]
     Kirigami.Theme.colorSet: Kirigami.Theme.View
     Kirigami.Theme.inherit: false
@@ -209,7 +209,7 @@ Kirigami.Page {
                                         Layout.topMargin: Kirigami.Units.largeSpacing
                                         Layout.bottomMargin: Kirigami.Units.smallSpacing
                                         spacing: Kirigami.Units.smallSpacing
-                                        Kirigami.Icon { source: group.info.sessionId ? "utilities-terminal" : "package"; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Kirigami.Units.iconSizes.small; color: group.info.sessionId ? Brand.orangeText : Kirigami.Theme.disabledTextColor }
+                                        Kirigami.Icon { source: group.info.sessionId ? "utilities-terminal-symbolic" : "package-symbolic"; isMask: true; color: Kirigami.Theme.textColor; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Kirigami.Units.iconSizes.small }
                                         QQC2.Label { textFormat: Text.PlainText; text: group.info.title || ""; font.bold: true; elide: Text.ElideRight; Layout.maximumWidth: Kirigami.Units.gridUnit * 22 }
                                         QQC2.Label { textFormat: Text.PlainText; text: group.info.summary || ""; opacity: 0.7; font: Kirigami.Theme.smallFont; Layout.fillWidth: true; elide: Text.ElideRight }
                                     }

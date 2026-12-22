@@ -262,6 +262,26 @@ std::optional<double> ModelReport::cacheShare() const
     return read > 0 ? std::optional<double>(cached / read) : std::nullopt;
 }
 
+// One colour per model, as on the Mac: a model has the colour of its family when that is free (the costliest of the
+// family first, the list being in order of cost), a second of one family and any other take a spare one, then grey.
+static void giveModelsColours(QList<ModelUsage> &models)
+{
+    static const QList<QPair<QString, QString>> families{{"opus", "#D96500"}, {"gpt", "#2F7FE0"}, {"sonnet", "#1F9D8B"}, {"haiku", "#A869D6"}};
+    static const QStringList spare{"#C2477F", "#6B7A1F"};
+    QSet<int> used;
+    int spareUsed = 0;
+    for (auto &m : models) {
+        m.color = QStringLiteral("#7D8790"); // grey
+        if (m.name == notAvailable()) continue;
+        const QString lower = m.name.toLower();
+        int family = -1;
+        for (int i = 0; i < families.size(); ++i)
+            if (lower.contains(families[i].first)) { family = i; break; }
+        if (family >= 0 && !used.contains(family)) { used.insert(family); m.color = families[family].second; }
+        else if (spareUsed < spare.size()) m.color = spare[spareUsed++];
+    }
+}
+
 ModelReport buildModelReport(const UsageHistory &history, const QList<UsageEntry> &earlier)
 {
     ModelReport report;
@@ -271,13 +291,14 @@ ModelReport buildModelReport(const UsageHistory &history, const QList<UsageEntry
         for (QDate d = history.from; d <= history.to; d = d.addDays(1)) allDays << d;
     const auto all = [](const TokenUsage &u) { return u.inputTokens + u.outputTokens + u.cacheReadTokens + u.cacheWriteTokens; };
 
+    // An entry that names no model is listed as "Not available", so the rows add up to the total.
+    const auto key = [](const QString &model) { return model.isEmpty() ? notAvailable() : modelLabel(model); };
     QMap<QString, double> before;
     double beforeTotal = 0;
-    for (const auto &e : earlier) { before[modelLabel(e.model)] += e.usage.estimatedCostUsd; beforeTotal += e.usage.estimatedCostUsd; }
+    for (const auto &e : earlier) { before[key(e.model)] += e.usage.estimatedCostUsd; beforeTotal += e.usage.estimatedCostUsd; }
 
     QMap<QString, QList<const UsageEntry *>> byModel;
-    for (const auto &e : history.entries)
-        if (!e.model.isEmpty()) byModel[modelLabel(e.model)] << &e;
+    for (const auto &e : history.entries) byModel[key(e.model)] << &e;
 
     for (auto it = byModel.cbegin(); it != byModel.cend(); ++it) {
         ModelUsage m;
@@ -318,20 +339,10 @@ ModelReport buildModelReport(const UsageHistory &history, const QList<UsageEntry
         const double a = x.cost.value_or(0), b = y.cost.value_or(0);
         return a != b ? a > b : x.name < y.name;
     });
+    giveModelsColours(report.models);
     if (!earlier.isEmpty()) report.previousCost = beforeTotal;
     for (const auto &m : report.models) { report.totalCost += m.cost.value_or(0); report.totalTokens += m.allTokens(); }
     return report;
-}
-
-QString modelColor(const QString &name)
-{
-    static const QMap<QString, QString> known{{"Opus 5.5", "#D96500"}, {"GPT-5 Codex", "#2F7FE0"}, {"Sonnet 5.5", "#1F9D8B"}, {"Haiku 5.5", "#A869D6"}};
-    if (known.contains(name)) return known.value(name);
-    // Any other model: one of four colours chosen from its name, so it keeps its colour whatever else is listed.
-    static const QStringList others{"#7D8790", "#2E86A8", "#B8457A", "#9A8A1E"};
-    quint32 hash = 7;
-    for (const QChar c : name) hash = hash * 31 + c.unicode();
-    return others.at(int(hash % others.size()));
 }
 
 // ---- machine ------------------------------------------------------------------------------------------
