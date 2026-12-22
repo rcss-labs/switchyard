@@ -129,6 +129,7 @@ pub struct Engine {
     pub(crate) session_lock: Mutex<()>,
     pub(crate) stop: watch::Sender<bool>,
     pub(crate) updates: updates::UpdateState,
+    machine: machine::MachineState,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     me: std::sync::Weak<Engine>,
 }
@@ -145,8 +146,10 @@ impl Engine {
             Arc::new(switchyard_extensions::SystemRunner),
             cfg.home.clone(),
         ));
+        let machine = machine::MachineState::new(cfg.machine_interval);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
+            machine,
             cfg,
             store,
             bus,

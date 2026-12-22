@@ -135,6 +135,7 @@ async fn rig(helper: &str, tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
         once_retry_ttl: Duration::from_secs(1),
         monitor_interval: Duration::from_secs(3600),
         usage_interval: Duration::from_secs(3600),
+        machine_interval: None,
         updates: UpdateConfig {
             releases_url: serve(files.clone()).await,
             key: Some(PublicKey::from_base64(&key).unwrap()),
