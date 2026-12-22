@@ -262,8 +262,8 @@ impl MainWindow {
             stopping: Cell::new(false),
         });
 
-        // Remember the window and sidebar size. Closing the window only detaches the terminals: the agents run
-        // in tmux under Core and are never touched from here.
+        // Remember the window and sidebar size. Closing the window hides it (see `close_action`): the agents
+        // run in the app's terminals, which keep running.
         let weak = Rc::downgrade(&win);
         win.window.connect_close_request(move |window| {
             if let Some(win) = weak.upgrade() {
@@ -772,7 +772,7 @@ impl MainWindow {
     /// Runs `then` once the agents are stopped. With the direct terminal, quitting stops them: when
     /// some are working the owner is asked first (Quit or Cancel), then Core is told to stop every
     /// run and the app goes on after its answer, or after 10 seconds. A Core without the direct
-    /// terminal has agents that keep running in tmux: nothing is asked or stopped.
+    /// terminal runs no agents: nothing is asked or stopped.
     fn stop_agents_then(
         self: &Rc<Self>,
         reason: QuitReason,

@@ -85,8 +85,8 @@ pub enum PageAction {
 /// What an agent's page shows in place of its terminal, or the terminal itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalView {
-    /// Core predates the direct terminal: the old tmux attach, unchanged.
-    Legacy,
+    /// Core predates the direct terminal: there is no way to run an agent, so the page says to update.
+    CoreTooOld { title: String, text: String },
     /// The workspace is still being made.
     Preparing,
     /// Our terminal: show it.
@@ -135,7 +135,10 @@ pub fn terminal_view(
     waited: Duration,
 ) -> TerminalView {
     if !state.direct_terminal() {
-        return TerminalView::Legacy;
+        return TerminalView::CoreTooOld {
+            title: "Update Switchyard's Core".into(),
+            text: "This version of Switchyard opens agents in its own terminals, and the Core it is talking to cannot do that yet. Update Switchyard.".into(),
+        };
     }
     if session.state == SessionState::Preparing {
         return TerminalView::Preparing;
@@ -287,7 +290,7 @@ pub fn working_agents(state: &AppState) -> Vec<&Session> {
 const NAMES_SHOWN: usize = 5;
 
 /// The question to ask before quitting, or None when nothing would be interrupted (or when Core
-/// predates the direct terminal and its agents keep running in tmux).
+/// predates the direct terminal: nothing runs here).
 pub fn quit_dialog(state: &AppState, reason: QuitReason) -> Option<QuitDialog> {
     if !state.direct_terminal() {
         return None;
@@ -515,23 +518,21 @@ mod tests {
     }
 
     #[test]
-    fn old_core_without_capability_keeps_old_wording() {
+    fn old_core_without_capability_is_told_to_update() {
         let s = agent("o", SessionState::Running, TerminalStatus::None);
         let mut state = direct_state(vec![s.clone()]);
         state.capabilities.clear();
         assert!(!state.direct_terminal());
-        assert_eq!(
-            terminal_view(&state, &s, None, Duration::ZERO),
-            TerminalView::Legacy
+        let too_old = terminal_view(&state, &s, None, Duration::ZERO);
+        assert!(
+            matches!(too_old, TerminalView::CoreTooOld { .. }),
+            "{too_old:?}"
         );
-        // Even a field that only a new Core sends changes nothing for an old one.
+        // Whatever the agent's record says, an old Core cannot run it.
         let mut odd = s.clone();
         odd.terminal = TerminalStatus::Elsewhere;
-        assert_eq!(
-            terminal_view(&state, &odd, None, Duration::ZERO),
-            TerminalView::Legacy
-        );
-        // And quitting asks nothing: its agents keep running in tmux.
+        assert_eq!(terminal_view(&state, &odd, None, Duration::ZERO), too_old);
+        // Nothing runs here, so quitting asks nothing.
         assert!(quit_dialog(&state, QuitReason::Quit).is_none());
     }
 

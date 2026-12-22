@@ -502,6 +502,7 @@ fn closing_the_app_only_reads_and_never_ends_an_agent() {
             || m.ends_with(".get")
             || m == "system.ping"
             || m == "events.subscribe"
+            || m == "terminals.register"
             || m == "usage.summary"
             || m == "extensions.warnings"
             || m == "updates.status"

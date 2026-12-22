@@ -834,7 +834,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 branch,
                 base_branch: Some("main".into()),
                 graduated_to: None,
-                tmux_target: format!("sy-{id}"),
+                tmux_target: String::new(),
                 policy: request.policy.unwrap_or_else(|| "balanced".into()),
                 overrides: request.overrides,
                 state: SessionState::Preparing,

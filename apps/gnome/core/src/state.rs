@@ -190,7 +190,7 @@ impl AppState {
             .is_some_and(|s| s.needs_project_consent)
     }
 
-    /// Core runs agents in the app's own terminals (no tmux). Without this the app behaves as before.
+    /// Core runs agents in the app's own terminals . Without this the app can only say that the Core is too old.
     pub fn direct_terminal(&self) -> bool {
         self.capabilities
             .iter()

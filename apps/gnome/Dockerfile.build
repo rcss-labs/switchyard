@@ -13,7 +13,7 @@ RUN apt-get update \
       build-essential pkg-config ca-certificates curl desktop-file-utils appstream \
       libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev libglib2.0-dev \
       gir1.2-adw-1 adwaita-icon-theme librsvg2-common gnome-themes-extra fonts-noto-core fonts-hack fonts-cantarell \
-      xvfb xauth dbus dbus-x11 tmux imagemagick x11-utils librsvg2-bin \
+      xvfb xauth dbus dbus-x11 imagemagick x11-utils librsvg2-bin \
       libgl1-mesa-dri mesa-utils \
  && rm -rf /var/lib/apt/lists/*
 

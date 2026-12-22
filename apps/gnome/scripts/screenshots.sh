@@ -78,6 +78,8 @@ for scheme in ${SCHEMES:-light dark}; do
     shot consent-dialog-unreviewable "$scheme" "consent:ag-unreviewable"
     shot agent-plan-gate "$scheme" "agent:ag-certs:plan"
     shot agent-scratch "$scheme" "agent:ag-scratch:terminal"
+    # An older Core cannot run agents: the page says to update it.
+    shot old-core "$scheme" "agent:ag-scratch:terminal" --old-core
     # The direct terminal: an agent waiting for its terminal, one open in another window, one cut off, the quit question.
     shot direct-waiting "$scheme" "agent:ag-scratch:terminal" --direct
     WAIT=14 shot direct-waiting-long "$scheme" "agent:ag-scratch:terminal" --direct

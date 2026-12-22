@@ -17,7 +17,9 @@ fn direct() -> FakeData {
 
 #[test]
 fn old_core_without_the_capability_registers_nothing_and_asks_nothing() {
-    let r = rig(sample_data());
+    let mut old = sample_data();
+    old.direct_terminal = false;
+    let r = rig(old);
     start_and_load(&r);
     let state = r.controller.snapshot();
     assert!(!state.direct_terminal());
@@ -169,7 +171,9 @@ fn quit_waits_for_stop_all_at_most_10s() {
 
 #[test]
 fn a_core_that_refuses_stop_all_is_reported_and_does_not_hold_the_quit() {
-    let r = rig(sample_data()); // no capability: method not found
+    let mut old = sample_data();
+    old.direct_terminal = false; // method not found
+    let r = rig(old);
     start_and_load(&r);
     let got = blocking::<StopAll>(|done| {
         r.controller

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The GNOME app against the real Core with the direct terminal (SWITCHYARD_DIRECT_TERMINAL=1), a
-# stand-in agent (scripts/fake-agent.sh) and a virtual display. No tmux anywhere.
+# stand-in agent (scripts/fake-agent.sh) and a virtual display.
 # Scenario: start with the window on another page (the agent's terminal is never shown), answer and type,
 # switch agents, quit with agents working (the question), reopen (they come back), kill the app, kill Core.
 # Needs git, python3, xdotool, Xvfb, dbus-launch and the app built. Inside the build image:

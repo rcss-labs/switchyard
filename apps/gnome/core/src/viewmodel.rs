@@ -378,20 +378,6 @@ pub fn known_gaps_lines(gaps: &[String]) -> Vec<String> {
     lines
 }
 
-/// How long to wait before attaching a terminal again after its attach command ended, or None to
-/// stop and offer a button. Approving a network call restarts the agent, so its tmux session is
-/// replaced and the old attach ends; the view follows by itself while the agent is still alive.
-pub fn reattach_delay(
-    state: SessionState,
-    quick_exits_in_a_row: u32,
-) -> Option<std::time::Duration> {
-    let alive = matches!(
-        state,
-        SessionState::Running | SessionState::WaitingOnMe | SessionState::Preparing
-    );
-    (alive && quick_exits_in_a_row <= 8).then(|| std::time::Duration::from_millis(1200))
-}
-
 /// The plan's Approve button stays reachable while a plan-first agent has no approved plan, whatever
 /// else happened (an approval during planning returns the agent to planning, a retry keeps the gate).
 pub fn plan_approval_open(session: &Session) -> bool {
@@ -888,16 +874,6 @@ mod tests {
             Banner::Approval { warning, .. } => assert_eq!(warning, approval.warning),
             other => panic!("{other:?}"),
         }
-    }
-
-    #[test]
-    fn a_terminal_follows_a_restarted_agent_but_not_an_ended_one() {
-        assert!(reattach_delay(SessionState::Running, 1).is_some());
-        assert!(reattach_delay(SessionState::WaitingOnMe, 3).is_some());
-        assert!(reattach_delay(SessionState::Done, 1).is_none());
-        assert!(reattach_delay(SessionState::Failed, 1).is_none());
-        // A tmux session that never comes back stops being retried.
-        assert!(reattach_delay(SessionState::Running, 20).is_none());
     }
 
     #[test]

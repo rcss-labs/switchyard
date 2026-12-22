@@ -1,5 +1,5 @@
 //! Serves sample data on a socket so the app can be run and screenshotted without a real Core.
-//! usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty]
+//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--empty]
 
 use app_core::testing::{sample_data, FakeCore, FakeData, Insight};
 use std::path::PathBuf;
@@ -31,9 +31,8 @@ fn main() {
         sample_data()
     };
     if flags.iter().any(|f| f == "--direct") {
-        // A Core with the direct terminal: one agent waits for its terminal, two are open in another
+        // One agent waits for its terminal, two are open in another
         // window, one was interrupted.
-        data.direct_terminal = true;
         for s in data.sessions.iter_mut() {
             match s.id.as_str() {
                 "ag-scratch" => s.terminal = switchyard_proto::TerminalStatus::Wanted,
@@ -45,6 +44,10 @@ fn main() {
                 _ => {}
             }
         }
+    }
+    if flags.iter().any(|f| f == "--old-core") {
+        // A Core without the direct terminal: the app can only tell the owner to update it.
+        data.direct_terminal = false;
     }
     if flags.iter().any(|f| f == "--no-connectors") {
         data.connectors = None;
