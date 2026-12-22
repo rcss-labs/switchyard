@@ -2,6 +2,7 @@
 //! Where no host exists (stock Debian GNOME without the AppIndicator extension) it degrades silently:
 //! the sidebar count and the notifications carry the waiting count instead.
 
+use app_core::updates::{UpdateMenuAction, UpdateMenuEntry};
 use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::{StandardItem, SubMenu};
 use ksni::{MenuItem, Status, ToolTip, Tray};
@@ -12,6 +13,9 @@ pub enum TrayCommand {
     ShowWindow,
     OpenAgent(String),
     Decide(String, ApprovalDecision),
+    /// Raise the window on the update message.
+    ShowUpdate,
+    RestartApp,
     Quit,
 }
 
@@ -27,6 +31,7 @@ pub struct TrayApproval {
 pub struct SwitchyardTray {
     waiting: usize,
     approvals: Vec<TrayApproval>,
+    update: Option<UpdateMenuEntry>,
     commands: async_channel::Sender<TrayCommand>,
 }
 
@@ -127,6 +132,27 @@ impl Tray for SwitchyardTray {
                 .into(),
             );
         }
+        if let Some(update) = &self.update {
+            items.push(MenuItem::Separator);
+            let command = match update.action {
+                Some(UpdateMenuAction::Show) => Some(TrayCommand::ShowUpdate),
+                Some(UpdateMenuAction::Restart) => Some(TrayCommand::RestartApp),
+                None => None,
+            };
+            items.push(
+                StandardItem {
+                    label: update.label.clone(),
+                    enabled: command.is_some(),
+                    activate: Box::new(move |t: &mut Self| {
+                        if let Some(command) = &command {
+                            send(&t.commands, command.clone());
+                        }
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
         items.push(MenuItem::Separator);
         items.push(
             StandardItem {
@@ -152,10 +178,16 @@ impl Tray for SwitchyardTray {
 pub struct TrayHandle(Handle<SwitchyardTray>);
 
 impl TrayHandle {
-    pub fn update(&self, waiting: usize, approvals: Vec<TrayApproval>) {
+    pub fn update(
+        &self,
+        waiting: usize,
+        approvals: Vec<TrayApproval>,
+        update: Option<UpdateMenuEntry>,
+    ) {
         self.0.update(|t| {
             t.waiting = waiting;
             t.approvals = approvals;
+            t.update = update;
         });
     }
 }
@@ -172,6 +204,7 @@ pub fn start(
             let tray = SwitchyardTray {
                 waiting: 0,
                 approvals: vec![],
+                update: None,
                 commands,
             };
             if let Ok(handle) = tray.spawn() {

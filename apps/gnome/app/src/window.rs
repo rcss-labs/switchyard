@@ -10,6 +10,7 @@ use crate::settings::SettingsView;
 use crate::sidebar::{Selection, Sidebar};
 use crate::terminal::Terminals;
 use crate::tray::{TrayApproval, TrayCommand, TrayHandle};
+use crate::updates::UpdateBanner;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::controller::{Change, Controller};
@@ -19,6 +20,7 @@ use app_core::viewstate::{self, SavedSelection, ViewState};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Instant;
 use switchyard_proto::ApprovalDecision;
 
 pub struct MainWindow {
@@ -41,6 +43,11 @@ pub struct MainWindow {
     selection: RefCell<Selection>,
     tray: RefCell<Option<TrayHandle>>,
     notice_counter: Cell<u64>,
+    update_banner: Rc<UpdateBanner>,
+    /// The app is already starting itself again: do not do it twice.
+    relaunching: Cell<bool>,
+    /// The fallback from "restarting" to the normal disconnected page is already scheduled.
+    restart_fallback_armed: Cell<bool>,
     hold: RefCell<Option<gtk::gio::ApplicationHoldGuard>>,
 }
 
@@ -57,6 +64,7 @@ impl MainWindow {
             saved.clone(),
             view_path,
         ));
+        controller.set_relaunched_for(saved.relaunched_for.clone());
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -111,6 +119,11 @@ impl MainWindow {
             &spinner_page("Connecting to Switchyard Core"),
             Some("loading"),
         );
+        let restarting = spinner_page("Switchyard is restarting...");
+        restarting.set_description(Some(
+            "An update is being installed. Your agents keep running and this window reconnects on its own.",
+        ));
+        stack.add_named(&restarting, Some("restarting"));
         stack.add_named(&inbox.root, Some("inbox"));
         stack.add_named(&agent.root, Some("agent"));
         stack.add_named(&settings.root, Some("settings"));
@@ -141,7 +154,12 @@ impl MainWindow {
             .map(|w| (w as f64 / default_width).clamp(0.15, 0.4))
             .unwrap_or(0.2);
         split.set_sidebar_width_fraction(fraction);
-        toasts.set_child(Some(&split));
+        let update_banner = UpdateBanner::new(ctx.clone());
+        split.set_vexpand(true);
+        let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        outer.append(&update_banner.root);
+        outer.append(&split);
+        toasts.set_child(Some(&outer));
         window.set_content(Some(&toasts));
 
         let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
@@ -172,6 +190,9 @@ impl MainWindow {
             selection: RefCell::new(Selection::Inbox),
             tray: RefCell::new(None),
             notice_counter: Cell::new(0),
+            update_banner,
+            relaunching: Cell::new(false),
+            restart_fallback_armed: Cell::new(false),
             hold: RefCell::new(None),
         });
 
@@ -253,6 +274,7 @@ impl MainWindow {
                 self.sidebar.search.grab_focus();
             }
             UiCommand::Refresh => self.refresh(),
+            UiCommand::RestartApp => self.restart_app(None),
         }
     }
 
@@ -368,6 +390,22 @@ impl MainWindow {
                     crate::dialogs::project_consent(&self.ctx, &self.window, session);
                 }
             }
+            Some("update-notes") => {
+                self.select(Selection::Inbox, None);
+                let window = self.window.clone();
+                let ctx = self.ctx.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+                    let update = ctx.controller.snapshot().update;
+                    if let Some(offer) = update.and_then(|u| u.available) {
+                        crate::updates::show_notes(
+                            &window,
+                            &offer.version,
+                            &offer.notes,
+                            &offer.url,
+                        );
+                    }
+                });
+            }
             Some("install") => {
                 self.select(Selection::Extensions, None);
                 crate::extensions::install_dialog(&self.ctx, &self.extensions.root);
@@ -398,8 +436,22 @@ impl MainWindow {
         self.disconnected.refresh(&state);
         self.sidebar.refresh(&state);
         self.update_tray(&state);
+        self.update_banner.refresh(&state);
+
+        // Core was replaced by the update the owner started here: start the app again, once.
+        if let Some(version) = state.relaunch_target() {
+            if !self.relaunching.get() {
+                self.restart_app(Some(version));
+                return;
+            }
+        }
 
         match &state.connection {
+            Connection::Disconnected { .. } if state.core_restarting(Instant::now()) => {
+                self.arm_restart_fallback();
+                self.show_page("restarting", "Switchyard", "");
+                return;
+            }
             Connection::Disconnected { .. } => {
                 self.show_page("disconnected", "Switchyard", "");
                 return;
@@ -504,7 +556,7 @@ impl MainWindow {
                     })
                 })
                 .collect();
-            tray.update(state.waiting_count(), approvals);
+            tray.update(state.waiting_count(), approvals, state.update_menu_entry());
         }
     }
 
@@ -515,6 +567,11 @@ impl MainWindow {
                 self.handle(UiCommand::OpenAgent(id, Some(Tab::Approvals)))
             }
             TrayCommand::Decide(id, decision) => self.decide_from_outside(&id, decision),
+            TrayCommand::ShowUpdate => {
+                self.ctx.controller.show_update_again();
+                self.window.present();
+            }
+            TrayCommand::RestartApp => self.restart_app(None),
             TrayCommand::Quit => self.app.quit(),
         }
     }
@@ -534,6 +591,45 @@ impl MainWindow {
             return;
         }
         dialogs::decide(&self.ctx, approval_id, decision, None);
+    }
+
+    /// After about 90 seconds without Core the page stops saying "restarting" and says what is wrong.
+    fn arm_restart_fallback(self: &Rc<Self>) {
+        if self.restart_fallback_armed.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let seconds = app_core::updates::RESTART_GRACE.as_secs() as u32 + 1;
+        glib::timeout_add_seconds_local_once(seconds, move || {
+            if let Some(win) = weak.upgrade() {
+                win.restart_fallback_armed.set(false);
+                win.refresh();
+            }
+        });
+    }
+
+    /// Starts the installed app again and quits this one. `version` is the Core version the app is
+    /// restarting for on its own; it is remembered so the same version never restarts it twice.
+    fn restart_app(self: &Rc<Self>, version: Option<String>) {
+        if self.relaunching.replace(true) {
+            return;
+        }
+        let on_its_own = version.is_some();
+        // Tabs and view state are written to disk before the new process reads them.
+        self.remember_window(&self.window);
+        if let Some(version) = version {
+            self.ctx.view.borrow_mut().relaunched_for = Some(version);
+        }
+        self.ctx.save_view();
+        match crate::updates::start_again_after_exit() {
+            Ok(()) => self.app.quit(),
+            Err(message) => {
+                // An automatic restart that failed is not tried again on every refresh.
+                self.relaunching.set(on_its_own);
+                self.ctx
+                    .toast(&format!("Could not restart Switchyard: {message}"));
+            }
+        }
     }
 
     pub fn command(&self, command: UiCommand) {

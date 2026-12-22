@@ -39,6 +39,9 @@ pub struct ViewState {
     pub window_height: Option<i32>,
     pub window_maximized: bool,
     pub sidebar_width: Option<i32>,
+    /// The Core version this app already restarted itself for after an update, so it never does so
+    /// twice for the same version.
+    pub relaunched_for: Option<String>,
 }
 
 pub fn default_path() -> PathBuf {

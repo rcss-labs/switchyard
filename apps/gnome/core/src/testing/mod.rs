@@ -4,5 +4,5 @@
 mod fake_core;
 mod sample;
 
-pub use fake_core::{FakeCore, FakeData};
+pub use fake_core::{FakeCore, FakeData, FakeUpdate, InstallOutcome};
 pub use sample::sample_data;

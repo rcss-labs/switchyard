@@ -8,10 +8,12 @@ use crate::client::{Client, ClientConfig, ClientEvent};
 use crate::error::{RpcError, RpcResult};
 use crate::secret::Secret;
 use crate::state::{AppState, Area, Connection, Connectors, Notice};
+use crate::updates;
 use chrono::{DateTime, Duration, Utc};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Instant;
 use switchyard_proto::*;
 
 /// What changed, for whoever renders.
@@ -142,11 +144,17 @@ impl Controller {
                 });
             }
             ClientEvent::Ready { version } => {
-                self.update(|s| s.connection = Connection::Connected { version });
+                self.update(|s| {
+                    s.connection = Connection::Connected { version };
+                    s.update_ui.restarting_since = None;
+                });
                 self.load_all();
             }
             ClientEvent::Disconnected { error } => {
-                self.update(|s| s.connection = Connection::Disconnected { error });
+                self.update(|s| {
+                    s.connection_lost(Instant::now());
+                    s.connection = Connection::Disconnected { error };
+                });
             }
             ClientEvent::Event(event) => {
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
@@ -268,6 +276,92 @@ impl Controller {
         );
     }
 
+    /// Loads the updater's status. A Core without the method means no update UI, not an error.
+    pub fn load_update_status(&self) {
+        self.update_call(method::UPDATES_STATUS, json!({}), |_| {});
+    }
+
+    /// Asks Core to look for a new release now.
+    pub fn check_for_updates(&self, done: impl FnOnce(RpcResult<UpdateStatus>) + Send + 'static) {
+        self.update_call(method::UPDATES_CHECK, json!({}), done);
+    }
+
+    /// "Update Now": Core downloads and installs `version`; progress arrives as `update_changed`.
+    /// The app remembers that the owner asked, so it restarts itself when Core came back newer.
+    pub fn install_update(
+        &self,
+        version: &str,
+        done: impl FnOnce(RpcResult<UpdateStatus>) + Send + 'static,
+    ) {
+        self.update(|s| s.update_ui.pressed_install = true);
+        let this = self.clone();
+        self.update_call(
+            method::UPDATES_INSTALL,
+            json!({ "version": version }),
+            move |result| {
+                if let Err(e) = &result {
+                    this.update(|s| s.update_ui.pressed_install = false);
+                    if e.is_conflict() {
+                        // Not the version on offer any more: show what is.
+                        this.load_update_status();
+                    }
+                }
+                done(result);
+            },
+        );
+    }
+
+    fn update_call(
+        &self,
+        method_name: &'static str,
+        params: Value,
+        done: impl FnOnce(RpcResult<UpdateStatus>) + Send + 'static,
+    ) {
+        let this = self.clone();
+        self.inner.client.call(method_name, params, move |result| {
+            let result = result.and_then(|v| updates::decode_status(v).map_err(RpcError::Decode));
+            match &result {
+                Ok(status) => {
+                    let status = status.clone();
+                    this.update(|s| s.apply_update_status(status));
+                }
+                Err(e) if e.is_method_not_found() => this.update(|s| {
+                    s.updates_unsupported = true;
+                    s.update = None;
+                }),
+                // A failed read leaves the last known status, and says nothing: the banner is optional.
+                Err(_) => {}
+            }
+            done(result);
+        });
+    }
+
+    /// "Later": hide the offered version until the app is started again or a newer one appears.
+    pub fn dismiss_update(&self) {
+        self.update(|s| {
+            s.update_ui.dismissed = s
+                .update
+                .as_ref()
+                .and_then(|u| u.available.as_ref())
+                .map(|a| a.version.clone());
+        });
+    }
+
+    /// Undoes "Later", when the owner asks for the update again (the tray, Settings).
+    pub fn show_update_again(&self) {
+        self.update(|s| s.update_ui.dismissed = None);
+    }
+
+    /// The Core version the app already restarted itself for, read from the saved view state.
+    pub fn set_relaunched_for(&self, version: Option<String>) {
+        self.update(|s| s.update_ui.relaunched_for = version);
+    }
+
+    /// Only for tests: pretend this app was built as another version.
+    pub fn set_app_version(&self, version: &str) {
+        self.update(|s| s.update_ui.app_version = version.to_string());
+    }
+
     /// Re-lists everything. Called on every (re)connect, since missed events are not replayed.
     pub fn load_all(&self) {
         self.load(
@@ -319,6 +413,7 @@ impl Controller {
         self.load_connectors();
         self.load_usage();
         self.load_extensions();
+        self.load_update_status();
     }
 
     // ----- calls -----

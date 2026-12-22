@@ -3,6 +3,7 @@
 //! change admin data ask the person to confirm with polkit before the first save.
 
 use crate::ctx::{signature, Ctx, SettingsPage};
+use crate::updates::UpdateGroup;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::connector_label;
@@ -28,6 +29,8 @@ pub struct SettingsView {
     current: Cell<SettingsPage>,
     page_signature: Cell<u64>,
     selected_policy: RefCell<Option<String>>,
+    /// The updates group of the General page, kept so it follows the updater without a rebuild.
+    update_group: RefCell<Option<Rc<UpdateGroup>>>,
 }
 
 fn names<T>(items: &[T], f: impl Fn(&T) -> String) -> Vec<String> {
@@ -125,6 +128,7 @@ impl SettingsView {
             current: Cell::new(SettingsPage::General),
             page_signature: Cell::new(0),
             selected_policy: RefCell::new(None),
+            update_group: RefCell::new(None),
         });
         let weak = Rc::downgrade(&view);
         view.sections.connect_row_selected(move |_, row| {
@@ -194,6 +198,11 @@ impl SettingsView {
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
+        if self.current.get() == SettingsPage::General {
+            if let Some(group) = self.update_group.borrow().as_ref() {
+                group.refresh(state);
+            }
+        }
         let live = self.live_signature(state);
         if live != 0 && live != self.page_signature.get() {
             self.rebuild();
@@ -275,6 +284,11 @@ impl SettingsView {
         }
         let s = state.settings.clone().unwrap_or_default();
         let policies = policy_choices(state);
+        let updates = UpdateGroup::new(self.ctx.clone(), s.check_for_updates);
+        updates.refresh(state);
+        column.append(&updates.group);
+        let check_for_updates = updates.switch.clone();
+        *self.update_group.borrow_mut() = Some(updates);
         let defaults = group(
             "Defaults",
             "Used for new agents unless the repository says otherwise.",
@@ -336,6 +350,7 @@ impl SettingsView {
             s.plan_first_blank = blank.is_active();
             s.scratch_root = scratch.text().to_string();
             s.graduate_root = graduate.text().to_string();
+            s.check_for_updates = check_for_updates.is_active();
         });
         column
     }

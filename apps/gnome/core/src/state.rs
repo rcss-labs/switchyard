@@ -1,7 +1,9 @@
 //! Everything the UI shows, kept in one place and updated from list results and pushed events.
 //! No GTK and no I/O: the controller feeds it, the views read snapshots of it.
 
+use crate::updates::{self, Banner, UpdateMenuEntry, UpdateUi};
 use std::collections::BTreeMap;
+use std::time::Instant;
 use switchyard_proto::*;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +56,12 @@ pub struct AppState {
     /// Core predates the skills and plugins methods: the page explains instead of listing.
     pub extensions_unsupported: bool,
     pub load_errors: BTreeMap<Area, String>,
+    /// What the updater says; None until the first answer, and always None when unsupported.
+    pub update: Option<UpdateStatus>,
+    /// Core predates the update methods: no update UI at all.
+    pub updates_unsupported: bool,
+    /// What this run of the app did about updates (pressed "Update Now", "Later", restarting).
+    pub update_ui: UpdateUi,
     /// Bumped whenever a list is replaced, so a screen can tell a first load from "still empty".
     pub loaded_once: bool,
 }
@@ -87,6 +95,9 @@ impl Default for AppState {
             marketplaces: vec![],
             extensions_unsupported: false,
             load_errors: BTreeMap::new(),
+            update: None,
+            updates_unsupported: false,
+            update_ui: UpdateUi::default(),
             loaded_once: false,
         }
     }
@@ -154,6 +165,70 @@ impl AppState {
         }
     }
 
+    pub fn update_banner(&self) -> Option<Banner> {
+        if self.updates_unsupported {
+            return None;
+        }
+        updates::banner_for(self.update.as_ref()?, &self.update_ui, false)
+    }
+
+    /// Settings shows the update even after "Later".
+    pub fn update_banner_ignoring_later(&self) -> Option<Banner> {
+        if self.updates_unsupported {
+            return None;
+        }
+        updates::banner_for(self.update.as_ref()?, &self.update_ui, true)
+    }
+
+    /// The tray offers the update even after "Later".
+    pub fn update_menu_entry(&self) -> Option<UpdateMenuEntry> {
+        if self.updates_unsupported {
+            return None;
+        }
+        updates::menu_entry_for(self.update.as_ref()?, &self.update_ui)
+    }
+
+    /// The connection is gone because Core is installing: the page says "restarting".
+    pub fn core_restarting(&self, now: Instant) -> bool {
+        !self.is_connected() && updates::is_restarting(&self.update_ui, now)
+    }
+
+    /// The Core version this app has to restart for, if any.
+    pub fn relaunch_target(&self) -> Option<String> {
+        if self.updates_unsupported || !self.is_connected() {
+            return None;
+        }
+        updates::relaunch_target(self.update.as_ref()?, &self.update_ui)
+    }
+
+    pub fn apply_update_status(&mut self, status: UpdateStatus) {
+        self.updates_unsupported = false;
+        // An install that ended without a newer Core (cancelled, failed, or never replaced) must not
+        // make the app restart itself later for some other reason.
+        let was_running = matches!(
+            self.update.as_ref().map(|u| u.phase),
+            Some(UpdatePhase::Downloading | UpdatePhase::Installing)
+        );
+        if was_running
+            && status.phase == UpdatePhase::Idle
+            && !self.update_ui.app_is_behind(&status)
+        {
+            self.update_ui.pressed_install = false;
+        }
+        self.update = Some(status);
+    }
+
+    /// Losing the connection while Core installs is a restart, not a failure.
+    pub fn connection_lost(&mut self, now: Instant) {
+        let installing = self
+            .update
+            .as_ref()
+            .is_some_and(|u| u.phase == UpdatePhase::Installing);
+        if installing && self.update_ui.restarting_since.is_none() {
+            self.update_ui.restarting_since = Some(now);
+        }
+    }
+
     /// Applies a pushed event. Returns a notification when the event deserves one.
     pub fn apply_event(&mut self, event: Event) -> Option<Notice> {
         match event {
@@ -193,6 +268,10 @@ impl AppState {
             }
             // The controller re-lists the inbox and the extensions.
             Event::InboxChanged { .. } | Event::ExtensionsChanged {} => None,
+            Event::UpdateChanged(status) => {
+                self.apply_update_status(status);
+                None
+            }
             Event::HostChanged(host) => {
                 self.upsert_host(host);
                 None
