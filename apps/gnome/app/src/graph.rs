@@ -7,7 +7,7 @@
 use adw::prelude::*;
 use app_core::machine::{self, Resource, Series};
 use app_core::usage::{self, DayBar, Metric};
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use gtk::cairo;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -353,6 +353,16 @@ pub fn set_sparkline(area: &gtk::DrawingArea, values: Vec<Option<f64>>, descript
         .copied()
         .fold(0.0, f64::max)
         .max(10.0);
+    set_sparkline_to(area, values, highest, description);
+}
+
+/// The same line on a scale given by the caller, so the rows of one list can share it.
+pub fn set_sparkline_to(
+    area: &gtk::DrawingArea,
+    values: Vec<Option<f64>>,
+    highest: f64,
+    description: &str,
+) {
     area.set_draw_func(move |_, cr, width, height| {
         let plot = (1.0, 2.0, width as f64 - 2.0, height as f64 - 4.0);
         stroke_series(cr, &values, plot, highest, (orange(), 1.0), 1.3);
@@ -427,19 +437,61 @@ impl RoundGauge {
 
 // ----- stacked bar chart -----
 
-struct BarState {
-    days: Vec<DayBar>,
-    metric: Metric,
-    top: f64,
-    hover: Option<usize>,
+/// What a part of a bar is painted with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Fill {
+    Tool(AgentKind),
+    /// Agents deleted before Core kept their tool, in neutral grey.
+    Deleted,
+    /// A model: its own colour, or the neutral one for a model without.
+    Model(Option<u32>),
 }
 
-/// Cost or tokens per day, the tools stacked.
+/// The style classes of the colours of models, for swatches and bars drawn by the stylesheet.
+pub const MODEL_CSS_CLASSES: [&str; 5] = [
+    "sy-m-opus",
+    "sy-m-codex",
+    "sy-m-sonnet",
+    "sy-m-haiku",
+    "sy-neutral",
+];
+
+/// The style class of a model's colour; the neutral one for a model without.
+pub fn model_css(colour: Option<u32>) -> &'static str {
+    match colour {
+        Some(0xD96500) => "sy-m-opus",
+        Some(0x2F7FE0) => "sy-m-codex",
+        Some(0x1F9D8B) => "sy-m-sonnet",
+        Some(0xA869D6) => "sy-m-haiku",
+        _ => "sy-neutral",
+    }
+}
+
+/// The colour of a model as a drawing colour.
+pub fn hex_rgb(hex: u32) -> Rgb {
+    (
+        ((hex >> 16) & 0xFF) as f64 / 255.0,
+        ((hex >> 8) & 0xFF) as f64 / 255.0,
+        (hex & 0xFF) as f64 / 255.0,
+    )
+}
+
+struct BarState {
+    /// One bar per day: its parts from the bottom up.
+    bars: Vec<Vec<(Fill, f64)>>,
+    top: f64,
+    hover: Option<usize>,
+    /// Width of the column of figures at the left; none when the chart has no axis.
+    axis: f64,
+}
+
+/// Cost or tokens per day, the tools or the models stacked.
 pub struct BarChart {
     pub root: gtk::Box,
     pub area: gtk::DrawingArea,
     y_labels: [gtk::Label; 3],
     x_labels: [gtk::Label; 3],
+    dates: gtk::Box,
     state: Rc<RefCell<BarState>>,
     on_hover: HoverHandler,
 }
@@ -448,12 +500,22 @@ const BAR_AXIS: i32 = 52;
 
 impl BarChart {
     pub fn new(height: i32) -> Rc<BarChart> {
+        Self::build(height, true)
+    }
+
+    /// A small chart for one model: no figures at the side, only the dates below.
+    pub fn without_axis(height: i32) -> Rc<BarChart> {
+        Self::build(height, false)
+    }
+
+    fn build(height: i32, with_axis: bool) -> Rc<BarChart> {
         let area = drawing_area(height);
+        let axis = if with_axis { BAR_AXIS as f64 } else { 0.0 };
         let state = Rc::new(RefCell::new(BarState {
-            days: vec![],
-            metric: Metric::Cost,
+            bars: vec![],
             top: 1.0,
             hover: None,
+            axis,
         }));
         let y_labels = [small_label(""), small_label(""), small_label("")];
         let overlay = gtk::Overlay::new();
@@ -463,6 +525,7 @@ impl BarChart {
         for (label, valign) in y_labels.iter().zip(aligns) {
             label.set_halign(gtk::Align::Start);
             label.set_valign(valign);
+            label.set_visible(with_axis);
             overlay.add_overlay(label);
         }
         let x_labels = [small_label(""), small_label(""), small_label("")];
@@ -470,7 +533,7 @@ impl BarChart {
         x_labels[1].set_halign(gtk::Align::Center);
         x_labels[2].set_halign(gtk::Align::End);
         let dates = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        dates.set_margin_start(BAR_AXIS);
+        dates.set_margin_start(axis as i32);
         for l in &x_labels {
             l.set_hexpand(true);
             dates.append(l);
@@ -484,6 +547,7 @@ impl BarChart {
             area: area.clone(),
             y_labels,
             x_labels,
+            dates,
             state: state.clone(),
             on_hover: Rc::new(RefCell::new(None)),
         });
@@ -495,10 +559,11 @@ impl BarChart {
         let weak = Rc::downgrade(&chart);
         motion.connect_motion(move |_, x, _| {
             if let Some(c) = weak.upgrade() {
-                let width = c.area.width() as f64 - BAR_AXIS as f64;
-                let count = c.state.borrow().days.len();
+                let axis = c.state.borrow().axis;
+                let width = c.area.width() as f64 - axis;
+                let count = c.state.borrow().bars.len();
                 let index = if width > 0.0 {
-                    usage::slot_at(count, (x - BAR_AXIS as f64) / width)
+                    usage::slot_at(count, (x - axis) / width)
                 } else {
                     None
                 };
@@ -530,13 +595,64 @@ impl BarChart {
         }
     }
 
+    /// The tools stacked, one bar for each day.
     pub fn set(&self, days: Vec<DayBar>, metric: Metric, description: &str) {
         let (top, ticks) = usage::chart_scale(&days, metric);
+        let bars = days
+            .iter()
+            .map(|day| {
+                let mut parts = vec![];
+                for tool in [AgentKind::Claude, AgentKind::Codex] {
+                    parts.push((Fill::Tool(tool), day.value(tool, metric)));
+                }
+                // Deleted agents, stacked last in neutral grey.
+                parts.push((Fill::Deleted, day.deleted.value(metric)));
+                parts
+            })
+            .collect();
+        let labels: Vec<NaiveDate> = days.iter().map(|d| d.day).collect();
+        self.show(bars, &labels, top, ticks, metric, description);
+    }
+
+    /// The models stacked, one bar for each day; `series` is one model's colour and its value on each day,
+    /// the first at the bottom.
+    pub fn set_models(
+        &self,
+        days: &[NaiveDate],
+        series: &[(Fill, Vec<f64>)],
+        metric: Metric,
+        description: &str,
+    ) {
+        let bars: Vec<Vec<(Fill, f64)>> = (0..days.len())
+            .map(|i| {
+                series
+                    .iter()
+                    .map(|(fill, values)| (*fill, values.get(i).copied().unwrap_or(0.0)))
+                    .collect()
+            })
+            .collect();
+        let highest = bars
+            .iter()
+            .map(|bar| bar.iter().map(|(_, v)| v).sum::<f64>())
+            .fold(0.0, f64::max);
+        let top = usage::nice_ceiling(highest);
+        self.show(bars, days, top, [0.0, top / 2.0, top], metric, description);
+    }
+
+    fn show(
+        &self,
+        bars: Vec<Vec<(Fill, f64)>>,
+        days: &[NaiveDate],
+        top: f64,
+        ticks: [f64; 3],
+        metric: Metric,
+        description: &str,
+    ) {
         // Labels from the top down.
         for (label, value) in self.y_labels.iter().zip([ticks[2], ticks[1], ticks[0]]) {
             label.set_text(&usage::format_axis(metric, value));
         }
-        let fmt = |d: &DayBar| d.day.format("%-d %b").to_string();
+        let fmt = |d: &NaiveDate| d.format("%-d %b").to_string();
         if let (Some(first), Some(last)) = (days.first(), days.last()) {
             self.x_labels[0].set_text(&fmt(first));
             self.x_labels[1].set_text(&fmt(&days[days.len() / 2]));
@@ -544,13 +660,26 @@ impl BarChart {
         }
         {
             let mut state = self.state.borrow_mut();
-            state.hover = state.hover.filter(|i| *i < days.len());
-            state.days = days;
-            state.metric = metric;
+            state.hover = state.hover.filter(|i| *i < bars.len());
+            state.bars = bars;
             state.top = top;
         }
         describe(&self.area, description);
         self.area.queue_draw();
+    }
+
+    /// The date labels under a chart without figures, at its edge.
+    pub fn set_dates_margin(&self, margin: i32) {
+        self.dates.set_margin_start(margin);
+    }
+}
+
+fn fill_colour(fill: Fill, ink: Rgb) -> (Rgb, f64) {
+    match fill {
+        Fill::Tool(tool) => (tool_colour(tool), 1.0),
+        Fill::Deleted => (ink, 0.45),
+        Fill::Model(Some(hex)) => (hex_rgb(hex), 1.0),
+        Fill::Model(None) => (ink, 0.45),
     }
 }
 
@@ -562,7 +691,7 @@ fn draw_bars(
     state: &BarState,
 ) {
     let fg = ink(area);
-    let plot_left = BAR_AXIS as f64;
+    let plot_left = state.axis;
     let plot_width = (width - plot_left).max(1.0);
     let plot_top = 7.0;
     let plot_height = (height - plot_top - 1.0).max(1.0);
@@ -574,35 +703,82 @@ fn draw_bars(
         cr.line_to(width, y);
         let _ = cr.stroke();
     }
-    let count = state.days.len();
+    let count = state.bars.len();
     if count == 0 {
         return;
     }
     let slot = plot_width / count as f64;
     let bar = (slot * 0.72).max(1.0);
-    for (i, day) in state.days.iter().enumerate() {
+    for (i, parts) in state.bars.iter().enumerate() {
         let x = plot_left + slot * i as f64 + (slot - bar) / 2.0;
         let dim = state.hover.is_some_and(|h| h != i);
         let alpha = if dim { 0.4 } else { 1.0 };
         let mut floor = plot_top + plot_height;
-        for tool in [AgentKind::Claude, AgentKind::Codex] {
-            let value = day.value(tool, state.metric);
-            if value <= 0.0 {
+        for (fill, value) in parts {
+            if *value <= 0.0 {
                 continue;
             }
             let h = (plot_height * value / state.top).max(1.0);
-            paint(cr, tool_colour(tool), alpha);
+            let (colour, strength) = fill_colour(*fill, fg);
+            paint(cr, colour, alpha * strength);
             cr.rectangle(x, floor - h, bar, h);
             let _ = cr.fill();
             floor -= h;
         }
-        // Deleted agents, stacked last in neutral grey.
-        let value = day.deleted.value(state.metric);
-        if value > 0.0 {
-            let h = (plot_height * value / state.top).max(1.0);
-            paint(cr, fg, alpha * 0.45);
-            cr.rectangle(x, floor - h, bar, h);
-            let _ = cr.fill();
-        }
     }
+}
+
+// ----- one value broken into parts -----
+
+/// A single bar cut into parts, the width of each its share: what the tokens of a model were.
+pub fn share_bar() -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .accessible_role(gtk::AccessibleRole::Img)
+        .content_height(12)
+        .hexpand(true)
+        .build();
+    area.set_content_width(40);
+    area
+}
+
+/// Draws `parts` (a share between 0 and 1 and a strength of the model's colour) side by side.
+pub fn set_share_bar(
+    area: &gtk::DrawingArea,
+    colour: Option<u32>,
+    parts: Vec<(f64, f64)>,
+    description: &str,
+) {
+    area.set_draw_func(move |area, cr, width, height| {
+        let (base, _) = fill_colour(Fill::Model(colour), ink(area));
+        let gap = 2.0;
+        let room = (width as f64 - gap * parts.len().saturating_sub(1) as f64).max(1.0);
+        let mut x = 0.0;
+        for (share, strength) in &parts {
+            let w = (room * share).max(3.0);
+            paint(cr, base, *strength);
+            cr.rectangle(x, 0.0, w.min(width as f64 - x), height as f64);
+            let _ = cr.fill();
+            x += w + gap;
+        }
+    });
+    describe(area, description);
+    area.queue_draw();
+}
+
+/// A small line of one model's cost or tokens over the days, for a table row.
+pub fn set_trend(
+    area: &gtk::DrawingArea,
+    values: Vec<f64>,
+    top: f64,
+    colour: Option<u32>,
+    description: &str,
+) {
+    area.set_draw_func(move |area, cr, width, height| {
+        let (base, strength) = fill_colour(Fill::Model(colour), ink(area));
+        let values: Vec<Option<f64>> = values.iter().map(|v| Some(*v)).collect();
+        let plot = (1.0, 2.0, width as f64 - 2.0, height as f64 - 4.0);
+        stroke_series(cr, &values, plot, top, (base, strength.max(0.8)), 1.4);
+    });
+    describe(area, description);
+    area.queue_draw();
 }
