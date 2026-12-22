@@ -118,6 +118,9 @@ struct Session {
     bool usesLfs = false;      // large files are placeholders in this workspace
     QString failureReason;     // why the session is failed
     bool needsProjectConsent = false; // the owner must decide about outside_policy before the agent starts
+    QStringList unreviewableFiles;    // project files that cannot be shown, with the reason; trust is then refused
+    bool planFirst = false;           // the agent is gated until its plan is approved
+    bool planApproved = false;        // set only by sessions.approve_plan
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };

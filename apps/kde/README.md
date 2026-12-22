@@ -78,6 +78,11 @@ Start without the repository's Claude settings (`isolate_project`, which also ig
 Discard (`sessions.discard`, which Core accepts for scratch sessions and for agents that never started). Nothing is the
 default button. A failed agent shows its whole `failure_reason` with Retry, and Discard unless it is a scratch agent.
 
+`outside_policy` entries are any risky project setting (hooks, MCP servers, `statusLine = {...}`), shown in full in a scrollable
+list. When `unreviewable_files` is not empty the dialog lists those reasons and offers only "Run without the project's
+settings" (`isolate_project`) and Discard, never Trust (Core refuses it). While `plan_first` is set and `plan_approved` is
+not, the Plan tab's Approve button stays reachable in every state (the agent is gated, also after an approval during planning).
+
 An approval's optional `warning` (what approving really opens, for example a host opened to the agent's whole sandbox)
 is shown in full under the approve and deny buttons, in the banner and on the Approvals card. A notification never
 carries Allow or Deny for such a request, only Open. Approving a warned request restarts the agent, which replaces its tmux

@@ -394,6 +394,77 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void filesThatCannotBeReviewedOfferOnlyRunWithoutTheProjectsSettingsAndDiscard()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        auto &x = s.daemon.sessions["s7"];
+        x.needsProjectConsent = true;
+        x.failureReason.clear();
+        x.outsidePolicy = {".claude/settings.json: statusLine = {\"type\":\"command\",\"command\":\"./bar.sh\"}"};
+        x.unreviewableFiles = {".claude/settings.local.json: is a symlink", ".mcp.json: is larger than 1 MiB"};
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s7", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("consentIsolate") && s.itemNamed("consentIsolate")->isVisible(); }, 4000));
+        for (const auto &reason : x.unreviewableFiles) {
+            bool found = false;
+            for (auto *item : visualItems(s.itemNamed("consentUnreviewable"))) if (textOf(item) == reason) found = true;
+            QVERIFY2(found, qPrintable(reason));
+        }
+        QVERIFY(!s.itemNamed("consentAllow") || !s.itemNamed("consentAllow")->isVisible()); // Core refuses trust
+        QCOMPARE(textOf(s.itemNamed("consentIsolate")), QString("Run without the project's settings"));
+        QVERIFY(s.itemNamed("consentDiscard") && s.itemNamed("consentDiscard")->isVisible());
+        s.settle(800);
+        s.shot("09i-project-consent-unreviewable");
+        QMetaObject::invokeMethod(s.itemNamed("consentIsolate"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return s.daemon.lastRetry.value("isolate_project").toBool(); }, 3000));
+        QVERIFY(!s.daemon.lastRetry.contains("trust_project_hooks"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theConsentDialogSaysSettingsNotOnlyHooksAndShowsLongValuesInFullScrollable()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        auto &x = s.daemon.sessions["s7"];
+        x.needsProjectConsent = true;
+        x.failureReason.clear();
+        const QString longValue = ".claude/settings.json: env = {" + QString("\"KEY_%1\": \"some-long-value\", ").repeated(120).arg(7) + "}";
+        x.outsidePolicy = {"Hook Stop: ./notify.sh", longValue};
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s7", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("consentHooks") && s.itemNamed("consentHooks")->isVisible(); }, 4000));
+        bool full = false;
+        for (auto *item : visualItems(s.itemNamed("consentHooks"))) if (textOf(item) == longValue) full = true;
+        QVERIFY2(full, "a long value was cut off");
+        s.settle(500);
+        s.shot("09j-project-consent-long-value");
+        auto *view = s.itemNamed("consentHooksView");
+        QVERIFY(view);
+        QVERIFY2(view->property("contentHeight").toDouble() > view->height(), "a long list must scroll");
+        QVERIFY(textOf(s.itemNamed("consentIntro")).contains("hooks, MCP servers and settings"));
+        QVERIFY(textOf(s.itemNamed("consentIntro")).contains("settings"));
+    }
+
+    void planApprovalStaysReachableWhilePlanFirstIsNotApproved()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        auto &x = s.daemon.sessions["s1"];
+        x.planFirst = true; x.planApproved = false;
+        x.state = SessionState::Planning; x.waitingReason.reset(); // an approval answered during planning returns it here
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s1", "plan");
+        s.settle(700);
+        auto *approve = s.itemNamed("approvePlan");
+        QVERIFY(approve && approve->isVisible());
+        QVERIFY2(approve->isEnabled(), "Approve plan must stay reachable while the plan is not approved");
+        s.shot("09k-plan-gated-planning");
+        QMetaObject::invokeMethod(approve, "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return s.daemon.sessions["s1"].planApproved; }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return !s.itemNamed("approvePlan")->isEnabled(); }, 3000)); // approved: nothing left to approve
+    }
+
     void startingWithoutTheRepositorysClaudeSettingsIsolatesTheProject()
     {
         Harness s(false);

@@ -157,6 +157,9 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.usesLfs = flag(o, "uses_lfs", false);
     s.failureReason = str(o, "failure_reason");
     s.needsProjectConsent = flag(o, "needs_project_consent", false);
+    s.unreviewableFiles = stringList(o, "unreviewable_files");
+    s.planFirst = flag(o, "plan_first", false);
+    s.planApproved = flag(o, "plan_approved", false);
     return s;
 }
 QJsonObject Session::toJson() const
@@ -179,6 +182,9 @@ QJsonObject Session::toJson() const
     if (usesLfs) o.insert("uses_lfs", true);
     putIf(o, "failure_reason", failureReason);
     if (needsProjectConsent) o.insert("needs_project_consent", true);
+    if (!unreviewableFiles.isEmpty()) o.insert("unreviewable_files", QJsonArray::fromStringList(unreviewableFiles));
+    if (planFirst) o.insert("plan_first", true);
+    if (planApproved) o.insert("plan_approved", true);
     return o;
 }
 

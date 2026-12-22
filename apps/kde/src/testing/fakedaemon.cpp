@@ -114,7 +114,7 @@ void FakeDaemon::install()
         return FakeReply::ok(QJsonObject{{"argv", QJsonArray::fromStringList(attachArgv)}});
     });
     s.setHandler("sessions.approve_plan", [this](const QJsonObject &p) {
-        return withSession(p, [this](Session &x) { x.state = SessionState::Running; x.waitingReason.reset(); pushSession(x); return sessionReply(x); });
+        return withSession(p, [this](Session &x) { x.state = SessionState::Running; x.waitingReason.reset(); x.planApproved = true; pushSession(x); return sessionReply(x); });
     });
     s.setHandler("sessions.request_plan_changes", [this](const QJsonObject &p) {
         return withSession(p, [this](Session &x) { x.state = SessionState::Planning; x.waitingReason.reset(); pushSession(x); return sessionReply(x); });
@@ -128,9 +128,12 @@ void FakeDaemon::install()
         return withSession(p, [this, p](Session &x) {
             // Like Core: a repository with its own hooks does not start until the owner has decided.
             const bool trusted = p.value("trust_project_hooks").toBool(), isolated = p.value("isolate_project").toBool();
+            // Files that cannot be reviewed can never be trusted, only isolated or discarded (docs/api.md, "Project consent").
+            if (trusted && !x.unreviewableFiles.isEmpty())
+                return FakeReply::error(error_code::Conflict, "the project's files cannot be reviewed: run without its settings or discard the agent");
             if (x.needsProjectConsent && !trusted && !isolated)
                 return FakeReply::error(error_code::Conflict, "this repository has its own hooks: allow them or start without its settings");
-            if (isolated) x.outsidePolicy.clear(); // nothing from the repository is loaded
+            if (isolated) { x.outsidePolicy.clear(); x.unreviewableFiles.clear(); } // nothing from the project is loaded
             x.needsProjectConsent = false;
             x.failureReason.clear();
             x.state = SessionState::Running;

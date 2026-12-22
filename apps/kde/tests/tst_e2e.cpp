@@ -168,6 +168,26 @@ private slots:
         QVERIFY2(QTest::qWaitFor([&] { return again.sceneShows("e2e-change.txt"); }, 10000), "the Diff tab did not come back");
         QCOMPARE(again.controller.selectedAgent().value("state").toString(), QString("running"));
 
+        // A plan-first agent stays gated until its plan is approved; the plan tab's Approve button is reachable meanwhile.
+        {
+            QJSEngine &pj = *again.window->quickWidget()->engine();
+            pj.globalObject().setProperty("pl", pj.newObject());
+            auto planCb = pj.evaluate("(function(ok, r, m) { pl.done = true; pl.ok = ok; pl.id = r ? r.id : ''; pl.message = m })");
+            again.controller.createAgent({{"name", "e2e-plan"}, {"workspace", "scratch"}, {"agent", "claude"}, {"policy", again.controller.policyNames().value(0)},
+                                          {"host", again.controller.hostNames().value(0)}, {"planFirst", true}, {"firstPrompt", "add a feature"}}, planCb);
+            QVERIFY(QTest::qWaitFor([&] { return pj.globalObject().property("pl").property("done").toBool(); }, 10000));
+            QVERIFY2(pj.globalObject().property("pl").property("ok").toBool(), qPrintable(pj.globalObject().property("pl").property("message").toString()));
+            const QString planId = pj.globalObject().property("pl").property("id").toString();
+            again.controller.openAgent(planId, "plan");
+            QVERIFY2(QTest::qWaitFor([&] { return again.controller.selectedAgent().value("waitingReason") == "plan_ready"; }, 20000), "the plan never became ready");
+            QVERIFY(again.controller.selectedAgent().value("planFirst").toBool() && !again.controller.selectedAgent().value("planApproved").toBool());
+            QVERIFY(QTest::qWaitFor([&] { return again.sceneShows("do the thing"); }, 10000));
+            auto approveButton = [&]() -> QQuickItem * { for (auto *i : visualItems(again.window->quickWidget()->rootObject())) if (i->objectName() == "approvePlan") return i; return nullptr; };
+            QVERIFY(approveButton() && approveButton()->isEnabled());
+            QMetaObject::invokeMethod(approveButton(), "clicked");
+            QVERIFY2(QTest::qWaitFor([&] { return again.controller.selectedAgent().value("planApproved").toBool(); }, 10000), "approving the plan did not set plan_approved");
+        }
+
         // A session that cannot be prepared ends failed, and the app shows Core's whole reason with Retry.
         QJSEngine &js = *again.window->quickWidget()->engine();
         js.globalObject().setProperty("bad", js.newObject());
