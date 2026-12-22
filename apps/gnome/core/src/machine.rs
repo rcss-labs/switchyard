@@ -296,6 +296,8 @@ pub struct SessionLine {
     pub memory_now: Option<f64>,
     pub disk_now: Option<f64>,
     pub folder_bytes: Option<u64>,
+    /// Running containers that belong to the agent.
+    pub containers: usize,
 }
 
 /// The agents on this computer, heaviest processor first; an agent whose figure is unknown comes last.
@@ -328,6 +330,7 @@ pub fn session_lines(
                 memory_now: latest.and_then(|l| l.memory_bytes).map(|b| b as f64),
                 disk_now: latest.and_then(|l| l.disk_bytes_per_second),
                 folder_bytes: machine_session.folder_bytes,
+                containers: crate::containers::containers_of(status.docker.as_ref(), id).len(),
             }
         })
         .collect();
@@ -348,22 +351,29 @@ pub enum Column {
     Now,
     Memory,
     Disk,
+    /// How many containers the agent has; only while Core reports Docker.
+    Containers,
     Folder,
 }
 
 /// Table columns that fit `width` pixels, so the table never scrolls sideways. The folder size goes first,
-/// then disk, state and memory; the agent, its graph and the current processor share stay.
-pub fn columns_for_width(width: i32) -> Vec<Column> {
+/// then disk, state, memory and the containers; the agent, its graph and the current processor share stay.
+pub fn columns_for_width(width: i32, with_containers: bool) -> Vec<Column> {
     use Column::*;
     let keep = match width {
+        w if w >= 990 && with_containers => 8,
         w if w >= 900 => 7,
         w if w >= 790 => 6,
         w if w >= 680 => 5,
         w if w >= 550 => 4,
         _ => 3,
     };
-    let mut columns = vec![Agent, State, Graph, Now, Memory, Disk, Folder];
-    for drop in [Folder, Disk, State, Memory] {
+    let mut columns = vec![Agent, State, Graph, Now, Memory, Disk];
+    if with_containers {
+        columns.push(Containers);
+    }
+    columns.push(Folder);
+    for drop in [Folder, Disk, State, Memory, Containers] {
         if columns.len() <= keep {
             break;
         }
@@ -864,17 +874,46 @@ mod tests {
 
     #[test]
     fn narrow_tables_keep_the_agent_its_graph_and_the_processor_share() {
-        assert_eq!(columns_for_width(1400).len(), 7);
-        for width in [300, 500, 600, 700, 800, 1000] {
-            let c = columns_for_width(width);
-            assert!(
-                c.contains(&Column::Agent)
-                    && c.contains(&Column::Graph)
-                    && c.contains(&Column::Now)
-            );
-            assert!(c.len() >= columns_for_width(width - 40).len());
+        assert_eq!(columns_for_width(1400, false).len(), 7);
+        for with_containers in [false, true] {
+            for width in [300, 500, 600, 700, 800, 1000] {
+                let c = columns_for_width(width, with_containers);
+                assert!(
+                    c.contains(&Column::Agent)
+                        && c.contains(&Column::Graph)
+                        && c.contains(&Column::Now)
+                );
+                assert!(c.len() >= columns_for_width(width - 40, with_containers).len());
+            }
+            assert!(!columns_for_width(600, with_containers).contains(&Column::Folder));
         }
-        assert!(!columns_for_width(600).contains(&Column::Folder));
+    }
+
+    #[test]
+    fn the_containers_column_exists_only_with_docker_and_outlasts_the_disk_and_the_state() {
+        assert!(!columns_for_width(1400, false).contains(&Column::Containers));
+        assert_eq!(columns_for_width(1400, true).len(), 8);
+        // The smallest window leaves the table about 680 pixels.
+        let small = columns_for_width(680, true);
+        assert!(small.contains(&Column::Containers));
+        assert!(!small.contains(&Column::Disk) && !small.contains(&Column::State));
+    }
+
+    #[test]
+    fn an_agent_line_counts_its_containers() {
+        let mut s = status();
+        s.docker = Some(crate::testing::sample_docker(s.history.len()));
+        let lines = session_lines(&s, &BTreeMap::new());
+        let count = |id: &str| lines.iter().find(|l| l.id == id).unwrap().containers;
+        assert_eq!(
+            (count("ag-flaky"), count("ag-docdb"), count("ag-scratch")),
+            (3, 2, 0)
+        );
+        // An older Core has no Docker: no containers anywhere.
+        s.docker = None;
+        assert!(session_lines(&s, &BTreeMap::new())
+            .iter()
+            .all(|l| l.containers == 0));
     }
 
     #[test]

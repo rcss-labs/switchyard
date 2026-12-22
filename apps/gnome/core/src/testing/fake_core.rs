@@ -101,6 +101,19 @@ pub enum Insight<T> {
     Fixed(T),
 }
 
+/// What the fake says about Docker in `machine.status`.
+#[derive(Debug, Clone)]
+pub enum FakeDocker {
+    /// No `docker` at all, like a Core that predates it.
+    Absent,
+    /// Docker in this state with nothing else, as Core reports every state but `running`.
+    State(DockerState),
+    /// Docker running with the containers of the sample, whose history has a point for each of the machine's.
+    Sample,
+    /// Exactly this.
+    Fixed(DockerStatus),
+}
+
 /// How the fake answers `workspace.suggest`.
 #[derive(Debug, Clone)]
 pub enum FakeSuggest {
@@ -144,6 +157,10 @@ pub struct FakeData {
     pub deleted_agents: bool,
     pub usage_history: Insight<UsageHistory>,
     pub machine: Insight<MachineStatus>,
+    /// Docker in the answer of `machine.status`.
+    pub docker: FakeDocker,
+    /// `settings.get` answers like a Core that predates `remote_control`: without the field.
+    pub settings_without_remote_control: bool,
     /// False makes `tool_files.*` answer method-not-found.
     pub tool_files_supported: bool,
     pub tool_files: Vec<super::FakeToolFile>,
@@ -212,6 +229,8 @@ impl Default for FakeData {
             deleted_agents: false,
             usage_history: Insight::Empty,
             machine: Insight::Empty,
+            docker: FakeDocker::Absent,
+            settings_without_remote_control: false,
             tool_files_supported: true,
             tool_files: vec![],
             extension_warnings: Some(vec![]),
@@ -635,10 +654,23 @@ fn machine_status(data: &FakeData, params: &Value) -> Outcome {
             history: vec![],
             sessions: vec![],
             today: None,
+            docker: None,
         },
         Insight::Sample => super::sample_machine(period, chrono::Utc::now()),
         Insight::Fixed(status) => status.clone(),
     };
+    let mut status = status;
+    if status.docker.is_none() {
+        status.docker = match &data.docker {
+            FakeDocker::Absent => None,
+            FakeDocker::State(state) => Some(DockerStatus {
+                state: *state,
+                ..Default::default()
+            }),
+            FakeDocker::Sample => Some(super::sample_docker(status.history.len())),
+            FakeDocker::Fixed(docker) => Some(docker.clone()),
+        };
+    }
     Ok(json!(status))
 }
 
@@ -879,11 +911,17 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                     None,
                 ),
             };
+            let agent = request.agent.unwrap_or(AgentKind::Claude);
+            // Like Core: absent is the setting, and Codex cannot do it for one agent.
+            let remote_control = agent == AgentKind::Claude
+                && request
+                    .remote_control
+                    .unwrap_or(data.settings.remote_control);
             let session = Session {
                 id: id.clone(),
                 name: request.name.unwrap_or_else(|| "Untitled agent".into()),
                 source_item_id: request.source_item_id,
-                agent: request.agent.unwrap_or(AgentKind::Claude),
+                agent,
                 host: request.host.unwrap_or_else(|| LOCAL_HOST.into()),
                 workspace_kind: kind,
                 path,
@@ -902,6 +940,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 needs_project_consent: false,
                 agent_started: false,
                 plan_first: false,
+                remote_control,
                 plan_approved: false,
                 unreviewable_files: vec![],
                 consented_hooks: None,
@@ -1189,7 +1228,15 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             data.policies.retain(|p| p.name != n);
             ok(json!({}))
         }
-        SETTINGS_GET => ok(json!(data.settings)),
+        SETTINGS_GET => {
+            let mut answer = json!(data.settings);
+            if data.settings_without_remote_control {
+                if let Some(map) = answer.as_object_mut() {
+                    map.remove("remote_control");
+                }
+            }
+            ok(answer)
+        }
         SETTINGS_SAVE => {
             admin_check(data, params)?;
             let new: Settings =

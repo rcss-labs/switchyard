@@ -285,12 +285,19 @@ impl SettingsView {
                 return;
             };
             collect(&mut settings);
+            // A Core without `remote_control` is not sent it: decoding filled in a value it never had.
+            let mut settings_json = json!(settings);
+            if !ctx.controller.snapshot().remote_control_known {
+                if let Some(map) = settings_json.as_object_mut() {
+                    map.remove("remote_control");
+                }
+            }
             button.set_sensitive(false);
             status.set_text("");
             let (button, status) = (button.clone(), status.clone());
             ctx.call_admin::<Settings>(
                 method::SETTINGS_SAVE,
-                json!({"settings": settings}),
+                json!({"settings": settings_json}),
                 move |result| {
                     button.set_sensitive(true);
                     match result {
@@ -406,6 +413,18 @@ impl SettingsView {
         plan.add(&sourced);
         plan.add(&blank);
         main.append(&plan);
+        // Only for a Core that has the setting: an older one would be sent a field it does not know.
+        let remote_control = state.remote_control_known.then(|| {
+            let row = switch_row(
+                app_core::forms::REMOTE_CONTROL_SETTING,
+                app_core::forms::REMOTE_CONTROL_NOTE,
+                s.remote_control,
+            );
+            let remote = group("", "");
+            remote.add(&row);
+            main.append(&remote);
+            row
+        });
 
         let suggestion = group("Repository", "");
         let suggest_workspace = switch_row(
@@ -434,6 +453,9 @@ impl SettingsView {
             s.poll_interval_seconds = poll.value() as u64;
             s.plan_first_sourced = sourced.is_active();
             s.plan_first_blank = blank.is_active();
+            if let Some(row) = &remote_control {
+                s.remote_control = row.is_active();
+            }
             s.suggest_workspace = suggest_workspace.is_active();
             s.scratch_root = scratch.text().to_string();
             s.graduate_root = graduate.text().to_string();

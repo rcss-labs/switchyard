@@ -361,6 +361,7 @@ impl MainWindow {
             UiCommand::OpenMachine => self.select(Selection::Machine, None),
             UiCommand::UsagePeriod(days) => self.usage.set_days(days),
             UiCommand::UsageMetric(metric) => self.usage.set_metric(metric),
+            UiCommand::UsageSplit(split) => self.usage.set_split(split),
             UiCommand::MachinePeriod(period) => self.machine.set_period(period),
             UiCommand::NewAgent => dialogs::new_agent(&self.ctx, &self.window),
             UiCommand::RemoveAgents(ids) => {
@@ -499,7 +500,14 @@ impl MainWindow {
                 }
             }
             Some("usage") => self.select(Selection::Usage, None),
-            Some("machine") => self.select(Selection::Machine, None),
+            Some("machine") => {
+                // `machine:container:ID` opens with that container chosen.
+                if parts.next() == Some("container") {
+                    self.machine
+                        .preselect_container(parts.next().unwrap_or_default());
+                }
+                self.select(Selection::Machine, None)
+            }
             Some("files") => self.handle(UiCommand::OpenGlobalFiles),
             Some("extensions") => {
                 self.select(Selection::Extensions, None);

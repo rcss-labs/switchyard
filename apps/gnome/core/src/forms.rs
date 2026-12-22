@@ -23,6 +23,8 @@ pub struct NewAgentForm {
     pub host: String,
     pub first_prompt: String,
     pub plan_first: bool,
+    /// What the switch says; None when Core has no such setting, so nothing is sent.
+    pub remote_control: Option<bool>,
     /// Ticked repositories and added folders, as on screen; `to_request` cleans them.
     pub extra_folders: Vec<String>,
 }
@@ -41,6 +43,7 @@ impl NewAgentForm {
             host: LOCAL_HOST.into(),
             first_prompt: String::new(),
             plan_first: settings.plan_first_blank,
+            remote_control: Some(settings.remote_control),
             extra_folders: vec![],
         }
     }
@@ -96,6 +99,7 @@ impl NewAgentForm {
             host: Some(self.host.clone()),
             // Plan first does nothing without a prompt to plan from (design 6.2).
             plan_first: first_prompt.as_ref().map(|_| self.plan_first),
+            remote_control: remote_control_for(self.agent, self.remote_control),
             first_prompt,
             overrides: Default::default(),
             isolate_project: None,
@@ -114,7 +118,33 @@ pub struct SendToAgentForm {
     pub agent: AgentKind,
     pub policy: String,
     pub host: String,
+    /// What the switch says; None when Core has no such setting, so nothing is sent.
+    pub remote_control: Option<bool>,
     pub extra_folders: Vec<String>,
+}
+
+pub const REMOTE_CONTROL: &str = "Remote control";
+/// Under the switch for Claude Code: what it does, and what it costs in privacy.
+pub const REMOTE_CONTROL_NOTE: &str = "Follow and steer this agent from claude.ai or the Claude app. While it is on, Anthropic also stores the conversation.";
+/// Under the switch, which cannot be used, for Codex.
+pub const REMOTE_CONTROL_CODEX: &str = "Codex cannot do this for a single agent yet.";
+/// The row in Settings, for the choice that new Claude Code agents start with.
+pub const REMOTE_CONTROL_SETTING: &str = "Remote control for new Claude Code agents";
+
+/// The words under the switch for the chosen agent.
+pub fn remote_control_note(agent: AgentKind) -> &'static str {
+    match agent {
+        AgentKind::Claude => REMOTE_CONTROL_NOTE,
+        AgentKind::Codex => REMOTE_CONTROL_CODEX,
+    }
+}
+
+/// Remote control is a Claude Code option; Codex cannot do it for a single agent, so nothing is sent for it.
+fn remote_control_for(agent: AgentKind, chosen: Option<bool>) -> Option<bool> {
+    match agent {
+        AgentKind::Claude => chosen,
+        AgentKind::Codex => None,
+    }
 }
 
 impl SendToAgentForm {
@@ -132,6 +162,7 @@ impl SendToAgentForm {
                 .map(|r| r.default_policy.clone())
                 .unwrap_or_else(|| settings.default_policy.clone()),
             host: LOCAL_HOST.into(),
+            remote_control: Some(settings.remote_control),
             extra_folders: vec![],
         }
     }
@@ -161,6 +192,7 @@ impl SendToAgentForm {
             host: Some(self.host.clone()),
             first_prompt: None,
             plan_first: None, // Core applies the admin default for sourced agents
+            remote_control: remote_control_for(self.agent, self.remote_control),
             overrides: Default::default(),
             isolate_project: None,
             trust_project_hooks: None,
@@ -341,6 +373,58 @@ mod tests {
         let request = f.to_request().unwrap();
         assert_eq!(request.plan_first, Some(true));
         assert_eq!(request.first_prompt.as_deref(), Some("fix the flaky test"));
+    }
+
+    #[test]
+    fn remote_control_starts_as_the_setting_says_and_is_sent_for_claude_only() {
+        let on = Settings::default();
+        let off = Settings {
+            remote_control: false,
+            ..Settings::default()
+        };
+        assert_eq!(NewAgentForm::new(&on).remote_control, Some(true));
+        assert_eq!(NewAgentForm::new(&off).remote_control, Some(false));
+
+        let mut f = form();
+        f.workspace = WorkspaceChoice::EmptyScratch;
+        f.agent = AgentKind::Claude;
+        f.remote_control = Some(false);
+        assert_eq!(f.to_request().unwrap().remote_control, Some(false));
+        f.remote_control = Some(true);
+        assert_eq!(f.to_request().unwrap().remote_control, Some(true));
+        // Codex cannot do it for one agent, whatever the switch said before the agent was changed.
+        f.agent = AgentKind::Codex;
+        assert_eq!(f.to_request().unwrap().remote_control, None);
+        // A Core without the setting is not asked.
+        f.agent = AgentKind::Claude;
+        f.remote_control = None;
+        assert_eq!(f.to_request().unwrap().remote_control, None);
+    }
+
+    #[test]
+    fn the_switch_says_what_it_does_and_why_codex_cannot() {
+        assert_eq!(
+            remote_control_note(AgentKind::Claude),
+            "Follow and steer this agent from claude.ai or the Claude app. While it is on, Anthropic also stores the conversation."
+        );
+        assert_eq!(
+            remote_control_note(AgentKind::Codex),
+            "Codex cannot do this for a single agent yet."
+        );
+    }
+
+    #[test]
+    fn send_to_agent_sends_remote_control_for_claude_only() {
+        let item = crate::testing::sample_data().inbox.remove(0);
+        let mut send = SendToAgentForm::new(&item, &Settings::default(), &[]);
+        send.repo_path = "/home/u/code/app".into();
+        send.agent = AgentKind::Claude;
+        assert_eq!(send.remote_control, Some(true));
+        assert_eq!(send.to_request().unwrap().remote_control, Some(true));
+        send.remote_control = Some(false);
+        assert_eq!(send.to_request().unwrap().remote_control, Some(false));
+        send.agent = AgentKind::Codex;
+        assert_eq!(send.to_request().unwrap().remote_control, None);
     }
 
     #[test]
