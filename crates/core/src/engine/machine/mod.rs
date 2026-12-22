@@ -15,11 +15,11 @@ mod procfs;
 mod sampler;
 
 use super::*;
-use chrono::TimeZone;
 use probe::{descendants, Probe};
 use sampler::{Reading, Sampler, Tick};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
+use switchyard_intake::usage::{DayZone, LocalZone};
 use switchyard_proto::{MachinePeriod, MachineStatus};
 
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(10);
@@ -79,15 +79,14 @@ pub(super) async fn machine_loop(engine: Arc<Engine>) {
     }
 }
 
-/// The start of the owner's day, local time.
+/// The start of the owner's day, local time. A day whose midnight the clocks skip begins at the
+/// first moment that exists (`DayZone::midnight`), so it does not restart at every point.
 fn local_midnight(now: DateTime<Utc>) -> DateTime<Utc> {
-    let local = now.with_timezone(&chrono::Local);
-    local
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .and_then(|m| chrono::Local.from_local_datetime(&m).earliest())
-        .map(|m| m.with_timezone(&Utc))
-        .unwrap_or(now - chrono::Duration::hours(24))
+    day_start_in(&LocalZone, now)
+}
+
+fn day_start_in(zone: &dyn DayZone, now: DateTime<Utc>) -> DateTime<Utc> {
+    zone.midnight(zone.day_of(now))
 }
 
 /// Reads the platform once: whole-computer counters, the process table and the counters of
@@ -396,6 +395,21 @@ mod tests {
         // between points there is nothing to read at all
         collect_reading(&mut probe, &[], false);
         assert_eq!(probe.calls, ["usage-of-nothing"]);
+    }
+
+    #[test]
+    fn a_day_whose_midnight_is_skipped_by_the_clocks_begins_when_the_clocks_resume() {
+        use chrono::TimeZone;
+        use switchyard_intake::usage::OffsetZone;
+        // UTC+2 until the clocks jump from 23:59 to 01:00 (UTC+3), as in Beirut
+        let jump = Utc.with_ymd_and_hms(2026, 3, 28, 22, 0, 0).unwrap();
+        let zone = OffsetZone::new("skip", move |t| if t < jump { 2 * 3600 } else { 3 * 3600 });
+        let day_start =
+            |minutes: i64| day_start_in(&zone, jump + chrono::Duration::minutes(minutes));
+        // every point of the day has the same start
+        assert_eq!(day_start(0), jump);
+        assert_eq!(day_start(30), jump);
+        assert_eq!(day_start(600), jump);
     }
 
     #[test]

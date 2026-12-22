@@ -1233,10 +1233,7 @@ mod tests {
         at(8, true, false);
         let point = at(10, true, true).unwrap();
         // the 2000 bytes were read once; no newer reading means nothing more is known
-        assert_eq!(
-            point.sessions["s1"].network_bytes_per_second,
-            Some(200.0)
-        );
+        assert_eq!(point.sessions["s1"].network_bytes_per_second, Some(200.0));
     }
 
     #[test]
