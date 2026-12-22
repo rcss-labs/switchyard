@@ -187,6 +187,14 @@ extension CoreClient {
         try await call("settings.save", params: ["settings": try JSONValue(encoding: settings), "admin_token": .string(adminToken)])
     }
 
+    // MARK: Updates. A Core without these methods answers "method not found": callers hide the update UI.
+
+    public func updateStatus() async throws -> UpdateStatus { try await call("updates.status") }
+    public func checkForUpdates() async throws -> UpdateStatus { try await call("updates.check") }
+    public func installUpdate(version: String) async throws -> UpdateStatus {
+        try await call("updates.install", params: ["version": .string(version)])
+    }
+
     public func listCredentials() async throws -> [CredentialBinding] { try await lossyList("credentials.list") }
     public func saveCredential(_ binding: CredentialBinding, adminToken: String) async throws -> CredentialBinding {
         try await call("credentials.save", params: ["binding": try JSONValue(encoding: binding), "admin_token": .string(adminToken)])

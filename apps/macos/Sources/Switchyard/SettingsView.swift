@@ -79,6 +79,7 @@ private struct GeneralPane: View {
                 LabeledContent("Socket") { Text(store.socketPath).font(.system(.callout, design: .monospaced)).textSelection(.enabled) }
                 LabeledContent("Version") { Text(version ?? "unknown") }
             }
+            UpdateSettingsSection(draft: $draft)
             Section("Workspaces") {
                 folderField("Scratch folders", $draft.scratchRoot)
                 folderField("Graduate root", $draft.graduateRoot)

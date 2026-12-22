@@ -20,8 +20,13 @@ struct RootView: View {
         } detail: {
             DetailView()
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if store.hasLoaded, case .disconnected(let reason) = store.connection {
-                        DisconnectedBanner(reason: reason)
+                    VStack(spacing: 0) {
+                        if store.updatePresentation.kind == .restarting {
+                            RestartingBanner()
+                        } else if store.hasLoaded, case .disconnected(let reason) = store.connection {
+                            DisconnectedBanner(reason: reason)
+                        }
+                        UpdateBanner()
                     }
                 }
         }

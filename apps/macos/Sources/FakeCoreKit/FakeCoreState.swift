@@ -22,6 +22,85 @@ public final class FakeCoreState: @unchecked Sendable {
     public var knownGapsEnabled = true
     public private(set) var lastRetryParams: [String: JSONValue] = [:]
 
+    // MARK: Updates (docs/api.md, "Updates"), scripted
+
+    /// What `updates.install` does. `.none`: nothing is on offer.
+    public enum UpdateScenario: Sendable { case none, available, blocked, cancelsOnInstall }
+    public var updatesEnabled = true
+    /// Pause between the steps of an install (downloading 0, 25, 50, 75, 100 percent, then installing).
+    public var updateStepDelay: Duration = .milliseconds(400)
+    /// Called after a successful install, when the real installer would replace Core and drop the connection.
+    public var onRestartCore: (@Sendable () -> Void)?
+    private var scenario: UpdateScenario = .available
+    private var _updateStatus = UpdateStatus(currentVersion: "0.1.0", available: FakeCoreState.offer, lastChecked: Date().addingTimeInterval(-3600))
+    public var updateStatus: UpdateStatus { lock.withLock { _updateStatus } }
+
+    static let offer = AvailableUpdate(
+        version: "0.2.0",
+        notes: "## What's new\n\n- Switchyard can now **update itself** from the app.\n- Approvals show what an agent is about to run.\n- Fixes for [reconnecting](https://example.com/untrusted) after a restart.\n\n## Fixes\n\n- The terminal no longer loses its place after a reconnect.\n- Plans open on the right tab.",
+        url: "https://github.com/acme/switchyard/releases/tag/v0.2.0",
+        publishedAt: Date().addingTimeInterval(-86_400), size: 48_500_000)
+
+    public func setUpdateScenario(_ s: UpdateScenario) {
+        let status: UpdateStatus = lock.withLock {
+            scenario = s
+            let current = _updateStatus.currentVersion
+            switch s {
+            case .none: _updateStatus = UpdateStatus(currentVersion: current, lastChecked: _updateStatus.lastChecked)
+            case .available, .cancelsOnInstall: _updateStatus = UpdateStatus(currentVersion: current, available: Self.offer, lastChecked: _updateStatus.lastChecked)
+            case .blocked:
+                _updateStatus = UpdateStatus(currentVersion: current, available: Self.offer,
+                                             blocker: "This is a developer build, so it cannot update itself. Install the release to get updates.",
+                                             lastChecked: _updateStatus.lastChecked)
+            }
+            return _updateStatus
+        }
+        emit?(.updateChanged(status))
+    }
+    /// Replaces the status as Core would on its own (a check, progress) and tells the clients.
+    public func setUpdateStatus(_ status: UpdateStatus) {
+        lock.withLock { _updateStatus = status }
+        emit?(.updateChanged(status))
+    }
+    public func setCurrentVersion(_ version: String) {
+        lock.withLock { _updateStatus.currentVersion = version; _updateStatus.available = nil; _updateStatus.phase = .idle }
+    }
+    /// The notice Core sends when it first finds a version.
+    public func announceUpdate() {
+        emit?(.notice(kind: .updateAvailable, title: "Switchyard \(Self.offer.version) is available", body: "Open Switchyard to update.", sessionId: nil))
+    }
+
+    private func installUpdate(version: String) throws -> UpdateStatus {
+        let started: UpdateStatus = try lock.withLock {
+            guard updatesEnabled, let offer = _updateStatus.available, offer.version == version,
+                  _updateStatus.phase == .idle, _updateStatus.blocker == nil else {
+                throw RPCFailure(CoreError.conflictCode, "that update is not on offer, or an install is already running")
+            }
+            _updateStatus.phase = .downloading; _updateStatus.progress = 0; _updateStatus.error = nil
+            return _updateStatus
+        }
+        let delay = updateStepDelay
+        let cancels = lock.withLock { scenario == .cancelsOnInstall }
+        Task.detached { [weak self] in
+            guard let self else { return }
+            for percent in [25, 50, 75, 100] {
+                try? await Task.sleep(for: delay)
+                var s = self.updateStatus; s.progress = percent; self.setUpdateStatus(s)
+            }
+            var s = self.updateStatus; s.phase = .installing; s.progress = nil; self.setUpdateStatus(s)
+            try? await Task.sleep(for: delay)
+            if cancels {
+                s.phase = .idle
+                s.error = "The password was not entered, so nothing was changed."
+                self.setUpdateStatus(s)
+            } else {
+                self.lock.withLock { self._updateStatus = UpdateStatus(currentVersion: version, lastChecked: Date()) }
+                self.onRestartCore?()
+            }
+        }
+        return started
+    }
+
     static func knownGaps(agent: String?) -> [String] {
         let everywhere = "Hooks, connected services (MCP) and the agent's own file tools run outside the sandbox. Only Switchyard's policy checks cover them."
         if agent == "codex" {
@@ -226,6 +305,11 @@ public final class FakeCoreState: @unchecked Sendable {
              "extensions.update", "extensions.remove", "marketplaces.list", "marketplaces.add", "marketplaces.remove":
             guard extensionsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
             return try handleExtensions(method: method, params: params, requireAdmin: requireAdmin)
+        case "updates.status", "updates.check", "updates.install":
+            guard updatesEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
+            if method == "updates.install" { return try enc(try installUpdate(version: try str("version"))) }
+            if method == "updates.check" { lock.withLock { _updateStatus.lastChecked = Date() } }
+            return try enc(updateStatus)
         case "repos.list": return try enc(lock.withLock { repos })
         case "repos.save":
             let r = try dec("repo", RepoConfig.self)

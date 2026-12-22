@@ -87,6 +87,36 @@ public final class AppStore {
     public private(set) var connectorsSupported: Bool?
     public var toast: Toast?
 
+    // MARK: Updates
+    public private(set) var updateStatus: UpdateStatus?
+    /// nil until asked; false when Core answers method-not-found (an older Core): no update UI at all.
+    public private(set) var updatesSupported: Bool?
+    /// The version "Later" was pressed for. Lasts until the app is started again.
+    public private(set) var dismissedUpdateVersion: String?
+    /// Set when the connection dropped while installing: the app reads as "restarting" until Core is back.
+    public private(set) var restartingSince: Date?
+    /// Core's version, when it is newer than this app and the owner did not start the update here.
+    public private(set) var coreUpdatedTo: String?
+    public private(set) var isCheckingForUpdates = false
+    /// The "What's New" sheet of the banner.
+    public var showUpdateNotes = false
+    public let appVersion: String?
+    /// Starts a new instance of the app and quits this one. Set by the app, which knows its bundle.
+    public var relaunchHandler: (@MainActor () -> Void)?
+    /// Brings the main window to the front, even if it was closed. Set by the app.
+    public var onShowMainWindow: (@MainActor () -> Void)?
+    private let relaunchRecord: (any UpdateRelaunchRecording)?
+    private let restartGrace: Duration
+    private var ownerStartedUpdate = false
+    private var updateEvents = 0
+    private var restartGraceSpent = false
+    private var restartTask: Task<Void, Never>?
+
+    public var updatePresentation: UpdatePresentation {
+        UpdatePresentation(status: updateStatus, supported: updatesSupported, dismissedVersion: dismissedUpdateVersion,
+                           restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
+    }
+
     public var route: Route = .inbox { didSet { persist() } }
     /// Tab remembered per agent.
     public private(set) var tabs: [String: AgentTab] = [:]
@@ -126,7 +156,11 @@ public final class AppStore {
     private var restoring = false
     private var routeNeedsCheck = false
 
-    public init(client: CoreClient, authenticator: any AdminAuthenticating, notifier: any Notifying, viewState: (any ViewStateStoring)? = nil) {
+    public init(client: CoreClient, authenticator: any AdminAuthenticating, notifier: any Notifying, viewState: (any ViewStateStoring)? = nil,
+                appVersion: String? = nil, relaunchRecord: (any UpdateRelaunchRecording)? = nil, restartGrace: Duration = .seconds(90)) {
+        self.appVersion = appVersion
+        self.relaunchRecord = relaunchRecord
+        self.restartGrace = restartGrace
         self.client = client
         self.authenticator = authenticator
         self.notifier = notifier
@@ -186,7 +220,8 @@ public final class AppStore {
             for await state in client.states {
                 guard let self else { return }
                 self.connection = state
-                if state == .connected { await self.reloadAll() }
+                if state == .connected { self.endRestartWait(); await self.reloadAll() }
+                else { self.beginRestartWaitIfInstalling() }
             }
         })
         tasks.append(Task { [weak self] in
@@ -266,6 +301,7 @@ public final class AppStore {
         if let stv { settings = stv }
         await reloadConnectors()
         await reloadExtensions()
+        await reloadUpdates()
         hasLoaded = true
         reconcileRoute()
         await refreshUsage()
@@ -329,6 +365,114 @@ public final class AppStore {
         return true
     }
 
+    // MARK: Updates
+
+    public func reloadUpdates() async {
+        do {
+            updateStatus = try await client.updateStatus()
+            updatesSupported = true
+            evaluateAppVersion()
+        } catch let e as CoreError where e.isMethodNotFound {
+            updateStatus = nil
+            updatesSupported = false
+        } catch {}
+    }
+
+    /// After a (re)connect: if Core is newer than this app, the app's files were replaced too.
+    /// The app that started the update restarts itself, once per version; any other offers a button.
+    private func evaluateAppVersion() {
+        guard let appVersion, let core = updateStatus?.currentVersion, AppVersion.isNewer(core, than: appVersion) else {
+            coreUpdatedTo = nil
+            if updateStatus?.phase == .idle { ownerStartedUpdate = false }
+            return
+        }
+        if ownerStartedUpdate, relaunchRecord?.lastRelaunchedVersion() != core {
+            ownerStartedUpdate = false
+            coreUpdatedTo = nil
+            relaunch(for: core)
+        } else {
+            coreUpdatedTo = core
+        }
+    }
+
+    private func relaunch(for version: String) {
+        relaunchRecord?.recordRelaunch(version: version)
+        persist()  // the open tabs are restored by the new instance
+        relaunchHandler?()
+    }
+
+    /// "Restart Switchyard" after Core was updated by someone else.
+    public func restartApp() {
+        guard let core = coreUpdatedTo ?? updateStatus?.currentVersion else { return }
+        relaunch(for: core)
+    }
+
+    private func beginRestartWaitIfInstalling() {
+        guard updateStatus?.phase == .installing, restartingSince == nil, !restartGraceSpent else { return }
+        restartingSince = Date()
+        let grace = restartGrace
+        restartTask = Task { [weak self] in
+            try? await Task.sleep(for: grace)
+            guard !Task.isCancelled else { return }
+            self?.restartGraceSpent = true
+            self?.restartingSince = nil
+        }
+    }
+
+    private func endRestartWait() {
+        restartTask?.cancel()
+        restartTask = nil
+        restartingSince = nil
+        restartGraceSpent = false
+    }
+
+    public func checkForUpdates() async {
+        guard updatesSupported != false else { return }
+        isCheckingForUpdates = true
+        defer { isCheckingForUpdates = false }
+        do {
+            updateStatus = try await client.checkForUpdates()
+            updatesSupported = true
+        } catch let e as CoreError where e.isMethodNotFound {
+            updatesSupported = false; updateStatus = nil
+        } catch { showToast(error.localizedDescription, isError: true) }
+    }
+
+    /// "Update Now" and "Try Again": Core downloads and installs; progress arrives as `update_changed`.
+    public func installUpdate() async {
+        guard let version = updateStatus?.available?.version else { return }
+        ownerStartedUpdate = true
+        let eventsBefore = updateEvents
+        do {
+            let answer = try await client.installUpdate(version: version)
+            // Events that arrived while the call was in flight are newer than its answer.
+            if updateEvents == eventsBefore { updateStatus = answer }
+        } catch let e as CoreError where e.isConflict {
+            ownerStartedUpdate = false
+            showToast("That update is no longer on offer, or one is already running.", isError: true)
+            await reloadUpdates()
+        } catch let e as CoreError where e.isMethodNotFound {
+            ownerStartedUpdate = false
+            updatesSupported = false; updateStatus = nil
+        } catch {
+            ownerStartedUpdate = false
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    /// "Later": hides the banner until the app is started again or a newer version appears.
+    public func dismissUpdate() {
+        dismissedUpdateVersion = updateStatus?.available?.version
+    }
+
+    /// For snapshots and previews only: shows a status without asking Core.
+    public func previewUpdate(_ status: UpdateStatus?, restarting: Bool = false, updatedTo: String? = nil) {
+        updatesSupported = true
+        updateStatus = status
+        restartingSince = restarting ? Date() : nil
+        coreUpdatedTo = updatedTo
+    }
+
     public func reloadConnectors() async {
         do {
             connectors = try await client.listConnectors()
@@ -358,6 +502,8 @@ public final class AppStore {
         case .extensionsChanged: Task { await reloadExtensions() }
         case .hostChanged(let h):
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }
+        case .updateChanged(let status):
+            if updatesSupported != false { updatesSupported = true; updateStatus = status; updateEvents += 1 }
         case .notice(let kind, let title, let body, let sessionId):
             notifier.post(kind: kind, title: title, body: body, sessionId: sessionId)
         }

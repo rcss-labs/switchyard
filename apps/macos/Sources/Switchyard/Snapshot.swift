@@ -63,6 +63,17 @@ enum Snapshotter {
                 },
                 Step(name: "ext-updated") { Task { if let e = store.extensions.first(where: { $0.id == "claude-plugin-code-review" }) { _ = await store.updateExtension(e) } } },
                 Step(name: "ext-removed") { Task { if let e = store.extensions.first(where: { $0.id == "claude-plugin-code-review" }) { _ = await store.removeExtension(e) }; store.showSkillsSelection = nil } },
+                // The update banner in each state, shown without asking Core.
+                Step(name: "update-available") { store.route = .inbox; store.previewUpdate(Self.sampleUpdate()) },
+                Step(name: "update-downloading") { store.previewUpdate(Self.sampleUpdate(phase: .downloading, progress: 42)) },
+                Step(name: "update-installing") { store.previewUpdate(Self.sampleUpdate(phase: .installing)) },
+                Step(name: "update-failed") { store.previewUpdate(Self.sampleUpdate(error: "The password was not entered, so nothing was changed.")) },
+                Step(name: "update-blocker") { store.previewUpdate(Self.sampleUpdate(blocker: "This is a developer build, so it cannot update itself. Install the release to get updates.")) },
+                Step(name: "update-restarting") { store.previewUpdate(Self.sampleUpdate(phase: .installing), restarting: true) },
+                Step(name: "update-updated") { store.previewUpdate(UpdateStatus(currentVersion: "0.2.0"), updatedTo: "0.2.0") },
+                Step(name: "update-whats-new") { store.previewUpdate(Self.sampleUpdate()); store.showUpdateNotes = true },
+                Step(name: "update-settings") { store.showUpdateNotes = false; pane("General"); store.route = .settings; store.previewUpdate(Self.sampleUpdate()) },
+                Step(name: "update-cleared") { store.previewUpdate(nil); store.route = .inbox },
                 Step(name: "hosts") { store.route = .hosts },
                 Step(name: "settings-general") { pane("General"); store.route = .settings },
                 Step(name: "settings-sources") { pane("Sources") },
@@ -104,6 +115,13 @@ enum Snapshotter {
             write(host, to: "\(dir)/menubar-popover.png")
         }
         NSApp.terminate(nil)
+    }
+
+    private static func sampleUpdate(phase: UpdatePhase = .idle, progress: Int? = nil, error: String? = nil, blocker: String? = nil) -> UpdateStatus {
+        UpdateStatus(currentVersion: "0.1.0", phase: phase,
+                     available: AvailableUpdate(version: "0.2.0", notes: "## What's new\n\n- Switchyard can **update itself** from the app.\n- Approvals show what an agent is about to run.\n- A [link](https://example.com/untrusted) in the notes stays plain text.\n\n## Fixes\n\n- The terminal keeps its place after a reconnect.",
+                                                url: "https://github.com/acme/switchyard/releases/tag/v0.2.0", size: 48_500_000),
+                     progress: progress, error: error, blocker: blocker, lastChecked: Date().addingTimeInterval(-3600))
     }
 
     /// Dumps the toolbar and exercises search, the New agent button and Command-N.

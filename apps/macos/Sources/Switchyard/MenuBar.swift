@@ -3,11 +3,15 @@ import SwitchyardKit
 
 struct MenuBarLabel: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.openWindow) private var openWindow
     var body: some View {
         HStack(spacing: 3) {
             Image(systemName: store.waitingCount > 0 ? "tray.full.fill" : "tray")
             if store.waitingCount > 0 { Text("\(store.waitingCount)") }
+            if store.updatePresentation.kind == .available { Image(systemName: "arrow.up.circle.fill").accessibilityLabel("Update available") }
         }
+        // Lets a notification click bring the window back even if it was closed.
+        .onAppear { store.onShowMainWindow = { NSApp.activate(); openWindow(id: "main") } }
     }
 }
 
@@ -23,6 +27,7 @@ struct MenuBarView: View {
                 Spacer()
                 CountBadge(count: store.waitingCount, highlighted: store.waitingCount > 0)
             }
+            MenuBarUpdateRow()
             if case .disconnected = store.connection {
                 Label("Core is offline. Counts are from the last connection.", systemImage: "bolt.slash.fill").font(.callout).foregroundStyle(.red)
             }
