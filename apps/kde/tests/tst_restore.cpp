@@ -199,6 +199,7 @@ private slots:
         {
             Run run(ini(), sock());
             MainWindow window(&run.controller, &run.auth);
+            window.setTrayAvailable([] { return true; }); // the container has no tray; with none, closing is quitting
             window.show();
             QVERIFY(run.loaded());
             run.controller.openAgent("s3", "terminal");
