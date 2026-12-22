@@ -578,13 +578,14 @@ impl Engine {
                 .flatten();
             slot.run.as_mut().and_then(|run| {
                 run.restarting = true;
-                run.conn.clone()
+                Some((run.conn.clone()?, run.record.generation))
             })
         };
         self.slot_changed(&session.id);
-        if let Some(conn) = restart {
-            // If it cannot be told, its connection is ending, and the offer goes to another.
-            conn.notify(method::RUN_RESTART);
+        if let Some((conn, generation)) = restart {
+            // If it cannot be told, its connection is ending, and the offer goes to another. The
+            // run may end by itself meanwhile: the next one must not take this for its own.
+            conn.notify(method::RUN_RESTART, json!({"generation": generation}));
         }
         Ok(())
     }
@@ -1248,9 +1249,9 @@ impl Engine {
         tracing::info!(session = %p.session_id, "a running agent was adopted");
         // What it could not be told while it was away.
         if stop {
-            conn.notify(method::RUN_STOP);
+            conn.notify(method::RUN_STOP, json!({}));
         } else if restart {
-            conn.notify(method::RUN_RESTART);
+            conn.notify(method::RUN_RESTART, json!({"generation": p.generation}));
         } else {
             let (engine, id) = (self.arc(), p.session_id);
             tokio::spawn(async move { engine.finish_restart(&id, lost).await });
@@ -1559,7 +1560,7 @@ impl Engine {
         };
         match conn {
             Some(conn) => {
-                conn.notify(method::RUN_STOP);
+                conn.notify(method::RUN_STOP, json!({}));
             }
             // Nobody is there to stop it properly.
             None => self.end_left_behind(id, &run_id),

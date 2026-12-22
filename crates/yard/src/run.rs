@@ -314,7 +314,8 @@ pub fn stop_tree(child: &mut Child, plan: &StopPlan, tracker: &mut dyn Tracker) 
 
 enum Inbound {
     Response(u64, Result<Value, RpcError>),
-    Notice(String),
+    /// The method, and for `restart` the generation of the run it is meant for.
+    Notice(String, Option<u64>),
     Closed,
 }
 
@@ -323,7 +324,7 @@ struct Link {
     stream: UnixStream,
     rx: Receiver<Inbound>,
     next_id: u64,
-    notices: VecDeque<String>,
+    notices: VecDeque<(String, Option<u64>)>,
     closed: bool,
 }
 
@@ -344,7 +345,8 @@ impl Link {
                     continue;
                 };
                 let message = if let Some(m) = value.get("method").and_then(Value::as_str) {
-                    Inbound::Notice(m.to_string())
+                    let meant_for = value["params"]["generation"].as_u64();
+                    Inbound::Notice(m.to_string(), meant_for)
                 } else if let Some(id) = value.get("id").and_then(Value::as_u64) {
                     let answer = match value.get("error") {
                         Some(e) => Err(serde_json::from_value(e.clone()).unwrap_or(RpcError {
@@ -376,7 +378,7 @@ impl Link {
     fn pump(&mut self) -> bool {
         while let Ok(message) = self.rx.try_recv() {
             match message {
-                Inbound::Notice(m) => self.notices.push_back(m),
+                Inbound::Notice(m, of) => self.notices.push_back((m, of)),
                 Inbound::Closed => self.closed = true,
                 Inbound::Response(..) => {}
             }
@@ -417,7 +419,7 @@ impl Link {
                     return answer.map_err(CallError::Rpc);
                 }
                 Ok(Inbound::Response(..)) => {}
-                Ok(Inbound::Notice(m)) => self.notices.push_back(m),
+                Ok(Inbound::Notice(m, of)) => self.notices.push_back((m, of)),
                 Ok(Inbound::Closed) | Err(RecvTimeoutError::Disconnected) => {
                     self.closed = true;
                     return Err(CallError::Unreachable("connection closed".into()));
@@ -694,8 +696,11 @@ impl Runner {
             match open {
                 Some(true) => {
                     let link = self.link.as_mut().expect("open");
-                    while let Some(n) = link.notices.pop_front() {
-                        match n.as_str() {
+                    while let Some((notice, meant_for)) = link.notices.pop_front() {
+                        match notice.as_str() {
+                            // One that was still on its way when the run it was for had ended.
+                            m if m == method::RUN_RESTART
+                                && meant_for.is_some_and(|g| g != launch.generation) => {}
                             m if m == method::RUN_RESTART => {
                                 cause = Some(ExitCause::Restart);
                                 restart = true;

@@ -377,7 +377,7 @@ Design and reasons: `docs/direct-terminal.md`. This section is the contract. Cor
 
 `terminal_wanted {session_id}`, an `Event`, as above.
 
-Core sends two notifications (no `id`, no answer) on a run's own connection: `restart` (params `{}`: stop the CLI, restore the terminal, claim the next launch with `runs.claim`, start it in the same terminal; Core has already stored that launch with the new prompt) and `stop` (`{}`: run the stop sequence, report `runs.exited`, exit). `yard run` answers with `runs.exited` (`cause: restart` or `stopped`). If the run's connection closes without `runs.exited`, Core treats `yard run` as gone, waits for `runs.adopt`, and after the window records `interruption.cause = unknown`.
+Core sends two notifications (no `id`, no answer) on a run's own connection: `restart` (params `{generation}`, the run it is meant for; `yard run` ignores one for another run: stop the CLI, restore the terminal, claim the next launch with `runs.claim`, start it in the same terminal; Core has already stored that launch with the new prompt) and `stop` (`{}`: run the stop sequence, report `runs.exited`, exit). `yard run` answers with `runs.exited` (`cause: restart` or `stopped`). If the run's connection closes without `runs.exited`, Core treats `yard run` as gone, waits for `runs.adopt`, and after the window records `interruption.cause = unknown`.
 
 ### Compatibility
 

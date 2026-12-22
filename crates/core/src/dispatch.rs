@@ -30,9 +30,9 @@ impl Conn {
         self.gone.load(Ordering::SeqCst)
     }
 
-    /// Pushes a notification without parameters. False when the peer cannot be told.
-    pub fn notify(&self, method: &str) -> bool {
-        let line = json!({"jsonrpc": "2.0", "method": method, "params": {}}).to_string();
+    /// Pushes a notification. False when the peer cannot be told.
+    pub fn notify(&self, method: &str, params: Value) -> bool {
+        let line = json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string();
         !self.is_gone() && self.out.try_send(line.into()).is_ok()
     }
 }
