@@ -260,17 +260,26 @@ public final class AppStore {
     @ObservationIgnored private var stopAnswer: CheckedContinuation<Bool, Never>?
 
     /// Asks once when working agents would be stopped: true when nothing is lost or the owner pressed the confirming
-    /// button. Cancel, or a question taken away by code, is false. The window is shown so the question has a place.
+    /// button. Cancel is false, and so is a question that was taken away or that no window could show in 5 seconds.
     public func askToStop(for reason: QuitReason) async -> Bool {
         guard let question = quitQuestion(reason: reason) else { return true }
         stopAnswer?.resume(returning: false); stopAnswer = nil
         onShowMainWindow?()
         return await withCheckedContinuation { continuation in
             stopAnswer = continuation
-            pendingStop = ConfirmationQuestion(title: question.title, message: question.message, buttons: [
-                ConfirmationButton(title: "Cancel", role: .cancel) { [weak self] in self?.finishStopQuestion(false) },
-                ConfirmationButton(title: question.confirmTitle) { [weak self] in self?.finishStopQuestion(true) },
-            ])
+            var asked: ConfirmationQuestion?
+            // A question that a newer one replaced has had its answer.
+            let finish = { [weak self] (go: Bool) in
+                if let self, let asked, self.pendingStop === asked { self.finishStopQuestion(go) }
+                asked = nil
+            }
+            let new = ConfirmationQuestion(title: question.title, message: question.message, buttons: [
+                ConfirmationButton(title: "Cancel", role: .cancel) { finish(false) },
+                ConfirmationButton(title: question.confirmTitle) { finish(true) },
+            ], onClosed: { finish(false) })
+            asked = new
+            pendingStop = new
+            Task { try? await Task.sleep(for: .seconds(5)); if !new.isShown { new.resolve(.closedByCode) } }
         }
     }
 

@@ -140,6 +140,25 @@ import FakeCoreKit
         #expect(stopped.value == 1)
     }
 
+    @Test func aQuestionNobodyCanSeeOrThatIsTakenAwayIsACancel() async throws {
+        let core = try server(capable: true); defer { core.stop() }
+        let store = makeStore(server: core)
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && store.directTerminal })
+        var working = try #require(store.session("s3")); working.state = .running; working.terminal = .live
+        store.apply(.sessionChanged(working))
+        let answers = Box<[Bool]>([])
+        // No window ever shows it.
+        Task { let answer = await store.askToStop(for: .quit); answers.mutate { $0.append(answer) } }
+        #expect(await waitUntil(timeout: .seconds(9)) { answers.value == [false] })
+        #expect(store.pendingStop == nil)
+        // Its window closes.
+        Task { let answer = await store.askToStop(for: .quit); answers.mutate { $0.append(answer) } }
+        #expect(await waitUntil { store.pendingStop != nil })
+        store.pendingStop?.resolve(.closedByCode)
+        #expect(await waitUntil { answers.value == [false, false] })
+    }
+
     @Test func stoppingNeverWaitsLongerThanItsLimit() async throws {
         let core = try server(capable: true); defer { core.stop() }
         core.delays["runs.stop_all"] = .seconds(5)
