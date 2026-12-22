@@ -6,7 +6,8 @@ readonly LABEL=com.rcsslabs.switchyard.core
 readonly PLIST="/Library/LaunchAgents/$LABEL.plist"
 readonly YARD=/Applications/Switchyard.app/Contents/Helpers/yard
 readonly LINK=/usr/local/bin/yard
-readonly WAIT_SECONDS="${SWITCHYARD_LAUNCHD_WAIT:-40}"
+readonly WAIT_SECONDS=40
+readonly NOTE=/var/run/switchyard-old-core-pid
 
 # The Ruby documentation tool is also called yard: never replace someone else's.
 mkdir -p /usr/local/bin
@@ -25,8 +26,10 @@ launchctl enable "gui/$uid/$LABEL"
 # The old job may still be going away (see the preinstall): "Bootstrap failed: 5" then means
 # "try again". If the job is loaded and its process is still the old Core (the preinstall could not
 # stop it), restart it so that the new files run; a new Core is left alone.
-old_pid="$(cat /var/tmp/switchyard-old-core-pid 2>/dev/null || true)"
-rm -f /var/tmp/switchyard-old-core-pid
+old_pid=""
+if [[ -f $NOTE && ! -L $NOTE ]]; then old_pid="$(head -c 20 "$NOTE" 2>/dev/null || true)"; fi
+rm -f "$NOTE"
+[[ $old_pid =~ ^[0-9]+$ ]] || old_pid=""
 attempt=0
 while true; do
     if error="$(launchctl bootstrap "gui/$uid" "$PLIST" 2>&1)"; then exit 0; fi
