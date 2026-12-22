@@ -1,7 +1,7 @@
 mod common;
 use app_core::api_types::CONNECTOR_NAMES;
 use app_core::controller::Change;
-use app_core::state::{Area, Connectors};
+use app_core::state::{Area, Connectors, Programs};
 use app_core::testing::{sample_data, FakeData};
 use app_core::{RpcError, Secret};
 use common::*;
@@ -412,7 +412,8 @@ fn closing_the_app_only_reads_and_never_ends_an_agent() {
             || m == "system.ping"
             || m == "events.subscribe"
             || m == "usage.summary"
-            || m == "updates.status"),
+            || m == "updates.status"
+            || m == "agents.programs"),
         "{called:?}"
     );
     // Agents are still there for the next run.
@@ -630,4 +631,113 @@ fn approving_the_plan_marks_it_approved_so_the_gate_closes() {
             .get("ag-certs")
             .is_some_and(|a| !app_core::viewmodel::plan_approval_open(a))
     });
+}
+
+fn program(
+    agent: AgentKind,
+    source: ProgramSource,
+    path: Option<&str>,
+    problem: Option<&str>,
+) -> AgentProgram {
+    AgentProgram {
+        agent,
+        source,
+        path: path.map(str::to_string),
+        problem: problem.map(str::to_string),
+    }
+}
+
+fn loaded_programs(c: &app_core::controller::Controller) -> Vec<AgentProgram> {
+    wait_for_state(c, "programs answered", |s| {
+        matches!(s.programs, Programs::Loaded(_))
+    });
+    match c.snapshot().programs {
+        Programs::Loaded(list) => list,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_programs_in_use_load_on_request_and_a_missing_one_is_reported() {
+    let mut data = sample_data();
+    data.programs = Some(vec![
+        program(
+            AgentKind::Claude,
+            ProgramSource::Missing,
+            None,
+            Some("Not found. Install it or choose it here."),
+        ),
+        program(
+            AgentKind::Codex,
+            ProgramSource::Found,
+            Some("/home/u/.local/bin/codex"),
+            None,
+        ),
+    ]);
+    let r = rig(data);
+    start_and_load(&r);
+    assert_eq!(r.controller.snapshot().programs, Programs::Unknown);
+    r.controller.load_programs();
+    let list = loaded_programs(&r.controller);
+    assert_eq!(list[0].source, ProgramSource::Missing);
+    assert_eq!(list[0].path, None);
+    assert_eq!(list[1].path.as_deref(), Some("/home/u/.local/bin/codex"));
+    assert!(r.controller.snapshot().load_errors.is_empty());
+}
+
+#[test]
+fn a_core_without_the_programs_method_is_unsupported_not_an_error() {
+    let mut data = sample_data();
+    data.programs = None;
+    let r = rig(data);
+    start_and_load(&r);
+    r.controller.load_programs();
+    wait_for_state(&r.controller, "answered", |s| {
+        s.programs == Programs::Unsupported
+    });
+    assert!(r.controller.snapshot().load_errors.is_empty());
+}
+
+#[test]
+fn saving_settings_looks_for_the_programs_again_and_keeps_every_other_setting() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    let mut settings = r.controller.snapshot().settings.unwrap();
+    settings.claude_path = "~/tools/claude".into();
+    blocking::<Settings>(|d| {
+        r.controller
+            .request_admin(method::SETTINGS_SAVE, json!({"settings": settings}), d)
+    })
+    .unwrap();
+    wait_until("programs reloaded", || {
+        matches!(&r.controller.snapshot().programs,
+            Programs::Loaded(l) if l[0].source == ProgramSource::Setting)
+    });
+    let kept = r.core.data().settings.clone();
+    assert_eq!(kept.claude_path, "~/tools/claude");
+    assert_eq!(kept.jira_base_url, "https://example.atlassian.net");
+    assert_eq!(
+        kept.enabled_sources,
+        vec![SourceKind::Jira, SourceKind::Github]
+    );
+}
+
+#[test]
+fn a_path_core_refuses_comes_back_as_its_own_words() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    let mut settings = r.controller.snapshot().settings.unwrap();
+    settings.codex_path = "codex".into();
+    let err = blocking::<Settings>(|d| {
+        r.controller
+            .request_admin(method::SETTINGS_SAVE, json!({"settings": settings}), d)
+    })
+    .unwrap_err();
+    assert!(matches!(&err, RpcError::Rpc { code, .. } if *code == error_code::INVALID_PARAMS));
+    assert!(
+        err.user_message().contains("full path"),
+        "{}",
+        err.user_message()
+    );
+    assert_eq!(r.core.data().settings.codex_path, "");
 }

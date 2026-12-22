@@ -1,7 +1,7 @@
 //! Pure view logic: labels, grouping, banners, filters and number formatting.
 //! The UI says "agent", never "session" (design 0); every user-facing string lives here or in the views.
 
-use crate::state::AppState;
+use crate::state::{AppState, Programs};
 use chrono::{DateTime, Utc};
 use switchyard_proto::*;
 
@@ -460,6 +460,46 @@ pub fn brief_preview(item: &SourceItem) -> String {
     text
 }
 
+/// What Settings says under the path of one agent program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgramLine {
+    Looking,
+    Fine(String),
+    Problem(String),
+}
+
+/// The line under an agent's path entry; None when Core cannot tell (then the line is hidden).
+pub fn program_line(programs: &Programs, agent: AgentKind) -> Option<ProgramLine> {
+    match programs {
+        Programs::Unknown | Programs::Unsupported => None,
+        Programs::Loading => Some(ProgramLine::Looking),
+        Programs::Failed(message) => Some(ProgramLine::Problem(message.clone())),
+        Programs::Loaded(list) => {
+            let entry = list.iter().find(|p| p.agent == agent)?;
+            Some(match (&entry.source, &entry.path, &entry.problem) {
+                (_, _, Some(problem)) if !problem.trim().is_empty() => {
+                    ProgramLine::Problem(problem.clone())
+                }
+                (ProgramSource::Found, Some(path), _) => {
+                    ProgramLine::Fine(format!("Found: {path}"))
+                }
+                (ProgramSource::Setting, Some(path), _) => {
+                    ProgramLine::Fine(format!("Using: {path}"))
+                }
+                _ => ProgramLine::Problem("Not found. Install it or choose it here.".into()),
+            })
+        }
+    }
+}
+
+/// True when a failed agent's reason says its program could not be started, so Settings can fix it.
+pub fn failure_needs_program_setting(reason: &str) -> bool {
+    let reason = reason.trim_start();
+    reason.starts_with("claude was not found")
+        || reason.starts_with("codex was not found")
+        || reason.contains("in Settings")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -792,5 +832,78 @@ mod tests {
         for c in Capability::ALL {
             assert!(!capability_label(*c).to_lowercase().contains("session"));
         }
+    }
+
+    fn entry(source: ProgramSource, path: Option<&str>, problem: Option<&str>) -> Programs {
+        Programs::Loaded(vec![AgentProgram {
+            agent: AgentKind::Claude,
+            source,
+            path: path.map(str::to_string),
+            problem: problem.map(str::to_string),
+        }])
+    }
+
+    #[test]
+    fn the_program_line_says_what_is_in_use_or_what_is_wrong() {
+        let claude = AgentKind::Claude;
+        assert_eq!(
+            program_line(
+                &entry(ProgramSource::Found, Some("/a/claude"), None),
+                claude
+            ),
+            Some(ProgramLine::Fine("Found: /a/claude".into()))
+        );
+        assert_eq!(
+            program_line(
+                &entry(ProgramSource::Setting, Some("/b/claude"), None),
+                claude
+            ),
+            Some(ProgramLine::Fine("Using: /b/claude".into()))
+        );
+        assert_eq!(
+            program_line(&entry(ProgramSource::Missing, None, None), claude),
+            Some(ProgramLine::Problem(
+                "Not found. Install it or choose it here.".into()
+            ))
+        );
+        assert_eq!(
+            program_line(
+                &entry(
+                    ProgramSource::Setting,
+                    Some("/b/claude"),
+                    Some("It is not executable.")
+                ),
+                claude
+            ),
+            Some(ProgramLine::Problem("It is not executable.".into()))
+        );
+        assert_eq!(
+            program_line(&Programs::Loading, claude),
+            Some(ProgramLine::Looking)
+        );
+        assert_eq!(program_line(&Programs::Unsupported, claude), None);
+        assert_eq!(program_line(&Programs::Unknown, claude), None);
+        // Core named only Claude; Codex has no line rather than a wrong one.
+        assert_eq!(
+            program_line(
+                &entry(ProgramSource::Found, Some("/a"), None),
+                AgentKind::Codex
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn only_failures_about_the_program_offer_settings() {
+        assert!(failure_needs_program_setting(
+            "claude was not found. Install it or set its path in Settings."
+        ));
+        assert!(failure_needs_program_setting("codex was not found"));
+        assert!(failure_needs_program_setting(
+            "The path set in Settings no longer works"
+        ));
+        assert!(!failure_needs_program_setting(
+            "Could not resume: the workspace folder is gone"
+        ));
     }
 }
