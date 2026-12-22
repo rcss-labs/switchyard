@@ -35,6 +35,8 @@ import SwitchyardKit
     @Test func openingAnAgentPutsTheKeyboardInItsTerminal() async throws {
         try await withWindow { model, _, window in
             window.orderFrontRegardless()
+            // Far outside every screen: the test needs a window that can hold the keyboard, not one the owner sees.
+            window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
             defer { window.orderOut(nil) }
             let ids = model.store.sessions.prefix(2).map(\.id)
             #expect(ids.count == 2)
