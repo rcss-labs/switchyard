@@ -37,12 +37,22 @@ mkdir -p "$state" "$bin" "$out"
 # Only the heavy calls (builds and starting containers) go through the wrapper.
 d() { case "$1" in build|run) $HEAVY docker "$@" ;; *) docker "$@" ;; esac; }
 
+# RR_SRC: the tree to build and test (default: this one).
+src="${RR_SRC:-$root}"
+
 build() {
   d build -q -f "$root/scripts/remote-real/Dockerfile" -t "$image" "$root/scripts/remote-real" >/dev/null
   d build -q -f "$root/scripts/e2e-linux.Dockerfile" -t "$build_image" "$root" >/dev/null 2>&1 || true
-  d run --rm --cpus 2 --name sy-rr-build -v "$root":/src -v "$bin":/out -w /src \
+  d run --rm --cpus 2 --name sy-rr-build -v "$src":/src -v "$bin":/out -w /src \
     -e CARGO_TARGET_DIR=/tmp/target "$build_image" bash -c \
     'cargo build -q -p switchyard-core -p yard -p switchyard-runner && cp -f /tmp/target/debug/switchyard-core /tmp/target/debug/yard /tmp/target/debug/switchyard-runner /out/'
+  # A Runner of link protocol 1 (before launches were offered), for the row `old-runner`.
+  local old="${RR_OLD_COMMIT:-8feea38}" olddir="$state/old-src"
+  /bin/rm -rf "$olddir"; mkdir -p "$olddir" "$bin/old"
+  git -C "$root" archive "$old" | tar -x -C "$olddir"
+  d run --rm --cpus 2 --name sy-rr-build-old -v "$olddir":/src -v "$bin/old":/out -w /src \
+    -e CARGO_TARGET_DIR=/tmp/target "$build_image" bash -c \
+    'cargo build -q -p switchyard-runner && cp -f /tmp/target/debug/switchyard-runner /out/'
 }
 
 run_c() { # name, extra docker args...
@@ -78,7 +88,7 @@ up() {
 
 down() {
   local c
-  for c in sy-rr-core sy-rr-host sy-rr-api sy-rr-build; do d rm -f "$c" >/dev/null 2>&1 || true; done
+  for c in sy-rr-core sy-rr-host sy-rr-api sy-rr-build sy-rr-build-old; do d rm -f "$c" >/dev/null 2>&1 || true; done
   d network rm "$net" >/dev/null 2>&1 || true
   /bin/rm -rf "$state/key"
 }
