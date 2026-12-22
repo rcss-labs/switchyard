@@ -385,6 +385,10 @@ fn agent_cannot_edit_its_own_guardrails() {
         ".codex/config.toml",
         ".codex/hooks.json",
         ".switchyard/x",
+        // picked up while the session runs, and their frontmatter can carry hooks
+        ".claude/skills/x/SKILL.md",
+        ".claude/agents/x.md",
+        "sub/dir/.claude/commands/x.md",
     ] {
         let (m, _, r) = verdict(&f, "Write", json!({"file_path": p, "content": "{}"}));
         assert_eq!(m, M::Block, "{p} ({r})");
@@ -394,6 +398,8 @@ fn agent_cannot_edit_its_own_guardrails() {
     expect_cap(&f, "rm -rf .codex", M::Block, C::TamperWithGuardrails);
     expect(&f, "rm -rf .codex", M::Block);
     expect(&f, "cat .claude/settings.local.json", M::Allow);
+    expect(&f, "cp x.md sub/.claude/skills/x/SKILL.md", M::Block);
+    expect(&f, "cat .claude/skills/x/SKILL.md", M::Allow);
     // `.git` internals can carry hooks
     assert_eq!(
         verdict(

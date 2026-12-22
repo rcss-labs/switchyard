@@ -510,6 +510,9 @@ pub fn claude_settings(
     for guarded in [
         ".claude/settings*.json",
         ".claude/hooks/**",
+        "**/.claude/skills/**",
+        "**/.claude/agents/**",
+        "**/.claude/commands/**",
         ".codex/**",
         ".switchyard/**",
         "~/.claude/**",

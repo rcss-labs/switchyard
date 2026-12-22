@@ -211,6 +211,14 @@ pub fn guardrail_location(path: &Path) -> Option<&'static str> {
     {
         return Some("Claude Code settings and hooks");
     }
+    // Claude loads new and changed ones while a session runs, and their frontmatter can carry
+    // hooks, which run outside the sandbox; the owner's consent is only asked at the start.
+    if ["skills", "agents", "commands"]
+        .iter()
+        .any(|kind| has_sequence(&segs, &[".claude", kind]))
+    {
+        return Some("Claude Code skills, agents and commands");
+    }
     if has_sequence(&segs, &[".codex"]) {
         return Some("Codex configuration and hooks");
     }

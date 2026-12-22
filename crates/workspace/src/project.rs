@@ -298,9 +298,9 @@ const COMPONENT_DIRS: [&str; 3] = [".claude/skills", ".claude/agents", ".claude/
 const MAX_COMPONENT_FILES: usize = 2000;
 const MAX_COMPONENT_DEPTH: usize = 6;
 /// How deep below the workspace root nested `.claude` folders are looked for.
-const MAX_NESTED_DEPTH: usize = 4;
-const MAX_NESTED_DIRS: usize = 5000;
-const SKIPPED_DIRS: [&str; 3] = [".git", "node_modules", "target"];
+/// Claude itself documents no limit: it loads them when it first reads a file near them.
+const MAX_NESTED_DEPTH: usize = 32;
+const MAX_NESTED_DIRS: usize = 100_000;
 
 /// Frontmatter keys of a skill, agent or command that cannot run anything or widen access:
 /// descriptions, names, the model, and tool lists that only restrict (an agent's `tools`,
@@ -427,6 +427,11 @@ fn list_markdown(
         let Ok(kind) = entry.file_type() else {
             return Err(format!("{rel}: cannot be examined"));
         };
+        if entry.file_name().eq_ignore_ascii_case(".claude-plugin") {
+            return Err(format!(
+                "{rel_dir}: is a plugin with its own hooks and servers, which cannot be shown here"
+            ));
+        }
         if kind.is_symlink() {
             links.push(rel);
         } else if kind.is_dir() {
@@ -463,7 +468,7 @@ fn component_bases(root: &Path, unreviewable: &mut Vec<String>) -> Vec<(PathBuf,
                 continue;
             };
             // Symlinked folders are not walked: whatever is behind them is outside the checkout.
-            if !kind.is_dir() || SKIPPED_DIRS.contains(&name.as_str()) {
+            if !kind.is_dir() || name == ".git" {
                 continue;
             }
             visited += 1;
@@ -862,6 +867,43 @@ mod tests {
         write(root, ".claude/agents/big.md", &" ".repeat(2 << 20));
         let s = scan(root);
         assert!(s.unreviewable.len() >= 2, "{:?}", s.unreviewable);
+    }
+
+    #[test]
+    fn a_skill_folder_that_is_a_plugin_is_never_silently_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        skill(root, ".claude/skills/p/SKILL.md", "name: p\n");
+        assert!(scan(root).unreviewable.is_empty());
+        write(root, ".claude/skills/p/.claude-plugin/plugin.json", "{}");
+        write(root, ".claude/skills/p/hooks/hooks.json", "{}");
+        let s = scan(root);
+        assert!(
+            s.unreviewable.iter().any(|u| u.contains("plugin")),
+            "{:?}",
+            s.unreviewable
+        );
+    }
+
+    #[test]
+    fn a_deeply_nested_skill_folder_is_found_also_in_installed_packages() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        skill(
+            root,
+            "a/b/c/d/e/f/g/.claude/skills/x/SKILL.md",
+            "hooks: deep\n",
+        );
+        skill(
+            root,
+            "node_modules/pkg/.claude/skills/x/SKILL.md",
+            "hooks: pkg\n",
+        );
+        let all = scan(root).settings_risky.join("\n");
+        assert!(
+            all.contains("hooks = deep") && all.contains("hooks = pkg"),
+            "{all}"
+        );
     }
 
     #[test]
