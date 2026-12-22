@@ -65,8 +65,9 @@ public struct UsageRow: Identifiable, Equatable, Sendable {
     public let state: SessionState?
     public let workedSeconds: UInt64?
     public let waitedSeconds: UInt64?
-    public let cost: Double
-    public let tokens: UInt64
+    /// nil when Core recorded no usage for the agent, or only for models without a price. Never 0 for unknown.
+    public let cost: Double?
+    public let tokens: UInt64?
     public let pullRequest: Bool
     public var repositoryLabel: String { repository ?? "Scratch" }
     /// "Opus 5.5", or "Opus 5.5 +1" when more than one model did the work.
@@ -90,13 +91,18 @@ public struct UsageGroup: Identifiable, Equatable, Sendable {
 public struct UsageReport: Equatable, Sendable {
     public let days: [UsageDay]
     public let rows: [UsageRow]
-    public let totalCost: Double
-    public let totalTokens: UInt64
+    /// nil when no entry could give a figure: unknown, not 0.
+    public let totalCost: Double?
+    public let totalTokens: UInt64?
     /// nil when Core recorded no state change for any agent in the period.
     public let workedSeconds: UInt64?
     public let waitedSeconds: UInt64?
     public let unpricedModels: [String]
     public let timesSince: Date?
+    /// False when Core returned no usage entries at all: the chart has nothing to plot.
+    public let hasEntries: Bool
+    private let knownToolCost: Set<AgentKind>
+    private let knownToolTokens: Set<AgentKind>
     public let sessionCount: Int
     public let finishedCount: Int
     public let pullRequestCount: Int
@@ -117,16 +123,25 @@ public struct UsageReport: Equatable, Sendable {
             day = day.adding(days: 1, calendar: calendar); guardCount += 1
         }
         let sessions = Dictionary(history.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        struct Sum { var cost = 0.0, tokens: UInt64 = 0, modelCost: [String: Double] = [:] }
+        struct Sum { var cost: Double?, tokens: UInt64?, modelCost: [String: Double] = [:] }
+        /// An entry made only of unpriced models says nothing about cost; its tokens are still real.
+        func costKnown(_ u: TokenUsage) -> Bool { u.unpricedModels.isEmpty || u.estimatedCostUsd > 0 }
+        var toolCost: Set<AgentKind> = [], toolTokens: Set<AgentKind> = []
+        var anyCost = 0.0, anyTokens: UInt64 = 0, anyCostKnown = false
         var perSession: [String: Sum] = [:]
         var unpriced: [String] = []
         for e in history.entries {
             for m in e.usage.unpricedModels where !unpriced.contains(m) { unpriced.append(m) }
             let tokens = e.usage.inputTokens + e.usage.outputTokens
             var s = perSession[e.sessionId, default: Sum()]
-            s.cost += e.usage.estimatedCostUsd; s.tokens += tokens
+            if costKnown(e.usage) { s.cost = (s.cost ?? 0) + e.usage.estimatedCostUsd; anyCost += e.usage.estimatedCostUsd; anyCostKnown = true }
+            s.tokens = (s.tokens ?? 0) + tokens; anyTokens += tokens
             if let model = e.model { s.modelCost[model, default: 0] += e.usage.estimatedCostUsd }
             perSession[e.sessionId] = s
+            if let tool = sessions[e.sessionId]?.agent {
+                toolTokens.insert(tool)
+                if costKnown(e.usage) { toolCost.insert(tool) }
+            }
             if let tool = sessions[e.sessionId]?.agent, var d = byDay[e.day] {
                 d.cost[tool, default: 0] += e.usage.estimatedCostUsd
                 d.tokens[tool, default: 0] += tokens
@@ -140,8 +155,10 @@ public struct UsageReport: Equatable, Sendable {
             return UsageRow(id: s.id, name: s.name, tool: s.agent, repository: s.repo, models: models, state: s.state,
                             workedSeconds: s.workedSeconds, waitedSeconds: s.waitedSeconds, cost: sum.cost, tokens: sum.tokens, pullRequest: s.pullRequest)
         }
-        totalCost = history.entries.reduce(0) { $0 + $1.usage.estimatedCostUsd }
-        totalTokens = history.entries.reduce(0) { $0 + $1.usage.inputTokens + $1.usage.outputTokens }
+        totalCost = anyCostKnown ? anyCost : nil
+        totalTokens = history.entries.isEmpty ? nil : anyTokens
+        hasEntries = !history.entries.isEmpty
+        knownToolCost = toolCost; knownToolTokens = toolTokens
         func total(_ values: [UInt64?]) -> UInt64? { let known = values.compactMap { $0 }; return known.isEmpty ? nil : known.reduce(0, +) }
         workedSeconds = total(history.sessions.map(\.workedSeconds))
         waitedSeconds = total(history.sessions.map(\.waitedSeconds))
@@ -154,9 +171,17 @@ public struct UsageReport: Equatable, Sendable {
         approvalsDenied = history.sessions.reduce(0) { $0 + Int($1.approvalsDenied) }
     }
 
-    public func value(_ row: UsageRow, _ metric: UsageMetric) -> Double { metric == .cost ? row.cost : Double(row.tokens) }
+    /// The period's figure for one tool, or both together when `tool` is nil. nil when no entry could give it.
+    public func total(_ metric: UsageMetric, tool: AgentKind?) -> Double? {
+        let known = metric == .cost ? knownToolCost : knownToolTokens
+        if let tool { guard known.contains(tool) else { return nil } }
+        else if metric == .cost ? totalCost == nil : totalTokens == nil { return nil }
+        return days.reduce(0) { $0 + $1.value(metric, tool: tool) }
+    }
 
-    /// Biggest first, with its share of the period's total.
+    public func value(_ row: UsageRow, _ metric: UsageMetric) -> Double? { metric == .cost ? row.cost : row.tokens.map { Double($0) } }
+
+    /// Biggest first, with its share of the period's total. Agents without a known figure are left out.
     public func groups(by grouping: UsageGrouping, metric: UsageMetric) -> [UsageGroup] {
         func key(_ r: UsageRow) -> String {
             switch grouping {
@@ -166,9 +191,10 @@ public struct UsageReport: Equatable, Sendable {
             case .model: return r.models.isEmpty ? ModelName.notAvailable : ModelName.display(r.models[0])
             }
         }
-        let total = rows.reduce(0) { $0 + value($1, metric) }
-        return Dictionary(grouping: rows, by: key).map { name, members in
-            let sum = members.reduce(0) { $0 + value($1, metric) }
+        let known = rows.filter { value($0, metric) != nil }
+        let total = known.reduce(0) { $0 + (value($1, metric) ?? 0) }
+        return Dictionary(grouping: known, by: key).map { name, members in
+            let sum = members.reduce(0) { $0 + (value($1, metric) ?? 0) }
             let tools = Set(members.map(\.tool))
             return UsageGroup(name: name, tool: tools.count == 1 ? tools.first : nil, value: sum, share: total > 0 ? sum / total : 0)
         }.sorted { ($0.value, $1.name) > ($1.value, $0.name) }
@@ -180,7 +206,7 @@ public struct UsageReport: Equatable, Sendable {
             case .worked: return r.workedSeconds.map { Double($0) }
             case .waited: return r.waitedSeconds.map { Double($0) }
             case .cost: return r.cost
-            case .tokens: return Double(r.tokens)
+            case .tokens: return r.tokens.map { Double($0) }
             default: return nil
             }
         }

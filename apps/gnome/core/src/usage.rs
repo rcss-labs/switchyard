@@ -78,6 +78,31 @@ impl Totals {
     }
 }
 
+/// Cost and tokens of everything one scope covers (the period, an agent, a tool, one entry). A figure with
+/// nothing behind it is None, which reads "Not available"; a real zero stays `Some(0)`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Figures {
+    /// None without entries, and when every entry is made only of models without a price.
+    pub cost_usd: Option<f64>,
+    pub tokens: Option<u64>,
+}
+
+impl Figures {
+    pub fn value(&self, metric: Metric) -> Option<f64> {
+        match metric {
+            Metric::Cost => self.cost_usd,
+            Metric::Tokens => self.tokens.map(|t| t as f64),
+        }
+    }
+    fn add(&mut self, usage: &TokenUsage) {
+        // An entry whose models have no price says nothing about cost; its tokens are still real.
+        if usage.unpriced_models.is_empty() || usage.estimated_cost_usd > 0.0 {
+            self.cost_usd = Some(self.cost_usd.unwrap_or(0.0) + usage.estimated_cost_usd);
+        }
+        self.tokens = Some(self.tokens.unwrap_or(0) + usage.input_tokens + usage.output_tokens);
+    }
+}
+
 /// One calendar day of the chart: what each tool used.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DayBar {
@@ -111,7 +136,7 @@ pub struct AgentRow {
     /// Models seen in the period; empty when Core did not record any.
     pub models: Vec<String>,
     pub result: String,
-    pub totals: Totals,
+    pub totals: Figures,
     pub worked_seconds: Option<u64>,
     pub waited_seconds: Option<u64>,
 }
@@ -149,7 +174,7 @@ pub struct Facts {
 #[derive(Debug, Clone, PartialEq)]
 pub struct UsageReport {
     pub days: Vec<DayBar>,
-    pub totals: Totals,
+    pub totals: Figures,
     pub worked_seconds: Option<u64>,
     pub waited_seconds: Option<u64>,
     pub agents: Vec<AgentRow>,
@@ -157,6 +182,7 @@ pub struct UsageReport {
     pub unpriced_models: Vec<String>,
     pub times_since: Option<DateTime<Utc>>,
     has_entries: bool,
+    tool_totals: [Figures; 2],
     entries: Vec<EntryView>,
 }
 
@@ -166,11 +192,12 @@ struct EntryView {
     tool: AgentKind,
     repository: String,
     model: String,
-    totals: Totals,
+    totals: Figures,
 }
 
 pub const SCRATCH: &str = "Scratch folder";
 pub const MODEL_NOT_RECORDED: &str = "Not recorded";
+pub const NO_USAGE_RECORDED: &str = "No usage was recorded in this period.";
 
 fn sum_known(values: impl Iterator<Item = Option<u64>>) -> Option<u64> {
     values.fold(None, |sum, v| match (sum, v) {
@@ -199,14 +226,18 @@ impl UsageReport {
             day += Duration::days(1);
         }
 
-        let mut totals = Totals::default();
+        let mut totals = Figures::default();
+        let mut tool_totals = [Figures::default(); 2];
         let mut unpriced: Vec<String> = vec![];
-        let mut per_session: BTreeMap<&str, (Totals, Vec<String>)> = BTreeMap::new();
+        let mut per_session: BTreeMap<&str, (Figures, Vec<String>)> = BTreeMap::new();
         let mut entries = vec![];
         for entry in &history.entries {
             totals.add(&entry.usage);
             unpriced.extend(entry.usage.unpriced_models.iter().cloned());
             let session = sessions.get(entry.session_id.as_str());
+            if let Some(session) = session {
+                tool_totals[tool_index(session.agent)].add(&entry.usage);
+            }
             if let (Some(session), Some(bar)) =
                 (session, days.iter_mut().find(|bar| bar.day == entry.day))
             {
@@ -224,7 +255,7 @@ impl UsageReport {
                 }
             }
             if let Some(session) = session {
-                let mut one = Totals::default();
+                let mut one = Figures::default();
                 one.add(&entry.usage);
                 entries.push(EntryView {
                     session_name: session.name.clone(),
@@ -291,8 +322,19 @@ impl UsageReport {
             unpriced_models: unpriced,
             times_since: history.times_since,
             has_entries: !history.entries.is_empty(),
+            tool_totals,
             entries,
         }
+    }
+
+    /// Core returned at least one usage entry for the period.
+    pub fn has_entries(&self) -> bool {
+        self.has_entries
+    }
+
+    /// What one tool used in the whole period; None when no entry belongs to it.
+    pub fn tool_total(&self, kind: AgentKind, metric: Metric) -> Option<f64> {
+        self.tool_totals[tool_index(kind)].value(metric)
     }
 
     /// Nothing was recorded in the period at all.
@@ -310,6 +352,9 @@ impl UsageReport {
     pub fn shares(&self, grouping: Grouping, metric: Metric) -> Vec<ShareRow> {
         let mut rows: BTreeMap<String, (f64, Option<AgentKind>, bool)> = BTreeMap::new();
         for entry in &self.entries {
+            let Some(figure) = entry.totals.value(metric) else {
+                continue;
+            };
             let label = match grouping {
                 Grouping::Agent => entry.session_name.clone(),
                 Grouping::Tool => agent_kind_label(entry.tool).to_string(),
@@ -317,7 +362,7 @@ impl UsageReport {
                 Grouping::Model => entry.model.clone(),
             };
             let slot = rows.entry(label).or_insert((0.0, Some(entry.tool), true));
-            slot.0 += entry.totals.value(metric);
+            slot.0 += figure;
             if slot.1 != Some(entry.tool) {
                 slot.1 = None;
             }
@@ -344,6 +389,13 @@ impl UsageReport {
                 relative: if top > 0.0 { value / top } else { 0.0 },
             })
             .collect()
+    }
+}
+
+fn tool_index(kind: AgentKind) -> usize {
+    match kind {
+        AgentKind::Claude => 0,
+        AgentKind::Codex => 1,
     }
 }
 
@@ -387,6 +439,11 @@ pub fn format_hours(seconds: Option<u64>) -> String {
         Some(s) if s < 100 * 3600 => format!("{:.1} h", s as f64 / 3600.0),
         Some(s) => format!("{} h", (s as f64 / 3600.0).round() as u64),
     }
+}
+
+/// A figure that may be unknown: "Not available", never a made-up zero.
+pub fn format_figure(metric: Metric, value: Option<f64>) -> String {
+    value.map_or_else(|| NOT_AVAILABLE.into(), |v| format_value(metric, v))
 }
 
 pub fn format_value(metric: Metric, value: f64) -> String {
@@ -463,23 +520,46 @@ impl AgentColumn {
     }
 }
 
-/// Ascending order of two rows by a column. A missing figure sorts below every real one.
-pub fn compare_agents(column: AgentColumn, a: &AgentRow, b: &AgentRow) -> Ordering {
-    let number = |x: f64, y: f64| x.partial_cmp(&y).unwrap_or(Ordering::Equal);
-    match column {
-        AgentColumn::Agent => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-        AgentColumn::Tool => a.tool.cmp_key().cmp(&b.tool.cmp_key()),
-        AgentColumn::Repository => a
-            .repository
-            .to_lowercase()
-            .cmp(&b.repository.to_lowercase()),
-        AgentColumn::Model => a.model_text().cmp(&b.model_text()),
-        AgentColumn::Result => a.result.cmp(&b.result),
-        AgentColumn::Worked => a.worked_seconds.cmp(&b.worked_seconds),
-        AgentColumn::Waited => a.waited_seconds.cmp(&b.waited_seconds),
-        AgentColumn::Cost => number(a.totals.cost_usd, b.totals.cost_usd),
-        AgentColumn::Tokens => a.totals.tokens.cmp(&b.totals.tokens),
+/// The order of two rows by a column, as it should appear. A missing figure comes after every real one,
+/// whichever way the column is sorted.
+pub fn compare_agents(
+    column: AgentColumn,
+    ascending: bool,
+    a: &AgentRow,
+    b: &AgentRow,
+) -> Ordering {
+    fn known<T: PartialOrd>(ascending: bool, x: Option<T>, y: Option<T>) -> Ordering {
+        match (x, y) {
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(_), None) => Ordering::Less,
+            (Some(x), Some(y)) => {
+                let o = x.partial_cmp(&y).unwrap_or(Ordering::Equal);
+                if ascending {
+                    o
+                } else {
+                    o.reverse()
+                }
+            }
+        }
     }
+    let text = |o: Ordering| if ascending { o } else { o.reverse() };
+    let ordered = match column {
+        AgentColumn::Agent => text(a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+        AgentColumn::Tool => text(a.tool.cmp_key().cmp(&b.tool.cmp_key())),
+        AgentColumn::Repository => text(
+            a.repository
+                .to_lowercase()
+                .cmp(&b.repository.to_lowercase()),
+        ),
+        AgentColumn::Model => text(a.model_text().cmp(&b.model_text())),
+        AgentColumn::Result => text(a.result.cmp(&b.result)),
+        AgentColumn::Worked => known(ascending, a.worked_seconds, b.worked_seconds),
+        AgentColumn::Waited => known(ascending, a.waited_seconds, b.waited_seconds),
+        AgentColumn::Cost => known(ascending, a.totals.cost_usd, b.totals.cost_usd),
+        AgentColumn::Tokens => known(ascending, a.totals.tokens, b.totals.tokens),
+    };
+    ordered.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
 }
 
 trait CmpKey {
@@ -551,7 +631,7 @@ mod tests {
         assert!(today.claude.cost_usd > 0.0);
         assert!(today.codex.cost_usd > 0.0);
         let by_bars: f64 = r.days.iter().map(|d| d.total(Metric::Cost)).sum();
-        assert!((by_bars - r.totals.cost_usd).abs() < 1e-9);
+        assert!((by_bars - r.totals.cost_usd.unwrap()).abs() < 1e-9);
     }
 
     #[test]
@@ -567,7 +647,7 @@ mod tests {
             unpriced_models: vec![],
         };
         let r = UsageReport::new(&history);
-        assert_eq!(r.totals.tokens, 15);
+        assert_eq!(r.totals.tokens, Some(15));
     }
 
     #[test]
@@ -726,14 +806,16 @@ mod tests {
     }
 
     #[test]
-    fn sorting_puts_a_missing_figure_below_every_real_one() {
+    fn sorting_puts_a_missing_figure_after_every_real_one_in_both_directions() {
         let mut rows = report().agents;
         rows[0].worked_seconds = None;
-        rows.sort_by(|a, b| compare_agents(AgentColumn::Worked, b, a));
-        assert_eq!(rows.last().unwrap().worked_seconds, None);
-        rows.sort_by(|a, b| compare_agents(AgentColumn::Cost, b, a));
+        for ascending in [true, false] {
+            rows.sort_by(|a, b| compare_agents(AgentColumn::Worked, ascending, a, b));
+            assert_eq!(rows.last().unwrap().worked_seconds, None);
+        }
+        rows.sort_by(|a, b| compare_agents(AgentColumn::Cost, false, a, b));
         assert!(rows[0].totals.cost_usd >= rows[1].totals.cost_usd);
-        rows.sort_by(|a, b| compare_agents(AgentColumn::Agent, a, b));
+        rows.sort_by(|a, b| compare_agents(AgentColumn::Agent, true, a, b));
         assert!(rows[0].name.to_lowercase() <= rows[1].name.to_lowercase());
     }
 
@@ -755,5 +837,174 @@ mod tests {
         let r = report();
         let text = day_summary(r.days.last().unwrap(), Metric::Cost);
         assert!(text.contains("Dec") && text.contains("Claude Code $") && text.contains("Codex $"));
+    }
+
+    fn bare_session(id: &str, agent: AgentKind) -> UsageSession {
+        UsageSession {
+            id: id.into(),
+            name: format!("Agent {id}"),
+            agent,
+            repo: None,
+            state: Some(SessionState::Running),
+            created_at: Utc::now(),
+            ended_at: None,
+            worked_seconds: Some(60),
+            waited_seconds: Some(0),
+            approvals_allowed: 0,
+            approvals_denied: 0,
+            pull_request: false,
+        }
+    }
+
+    fn entry_of(
+        session: &str,
+        input: u64,
+        output: u64,
+        cost: f64,
+        unpriced: &[&str],
+    ) -> UsageEntry {
+        UsageEntry {
+            day: day("2026-12-22"),
+            session_id: session.into(),
+            model: Some("m".into()),
+            usage: TokenUsage {
+                input_tokens: input,
+                output_tokens: output,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                estimated_cost_usd: cost,
+                unpriced_models: unpriced.iter().map(|m| m.to_string()).collect(),
+            },
+        }
+    }
+
+    fn history_of(entries: Vec<UsageEntry>, sessions: Vec<UsageSession>) -> UsageHistory {
+        UsageHistory {
+            from: day("2026-12-20"),
+            to: day("2026-12-22"),
+            times_since: None,
+            entries,
+            sessions,
+        }
+    }
+
+    /// Agent a (Claude) has usage, z (Claude) has a real zero, b (Codex) has no entry at all.
+    fn with_unknown_agent() -> UsageReport {
+        UsageReport::new(&history_of(
+            vec![
+                entry_of("a", 10, 5, 2.0, &[]),
+                entry_of("z", 0, 0, 0.0, &[]),
+            ],
+            vec![
+                bare_session("a", AgentKind::Claude),
+                bare_session("b", AgentKind::Codex),
+                bare_session("z", AgentKind::Claude),
+            ],
+        ))
+    }
+
+    fn row<'a>(r: &'a UsageReport, id: &str) -> &'a AgentRow {
+        r.agents.iter().find(|a| a.id == id).unwrap()
+    }
+
+    #[test]
+    fn an_agent_without_entries_has_unknown_cost_and_tokens_but_a_real_zero_stays_zero() {
+        let r = with_unknown_agent();
+        assert_eq!(row(&r, "b").totals, Figures::default());
+        assert_eq!(
+            format_figure(Metric::Cost, row(&r, "b").totals.cost_usd),
+            "Not available"
+        );
+        assert_eq!(
+            format_figure(Metric::Tokens, row(&r, "b").totals.value(Metric::Tokens)),
+            "Not available"
+        );
+        assert_eq!(row(&r, "z").totals.cost_usd, Some(0.0));
+        assert_eq!(row(&r, "z").totals.tokens, Some(0));
+    }
+
+    #[test]
+    fn period_totals_are_unknown_without_entries_and_known_with_real_zeros() {
+        let none = UsageReport::new(&history_of(
+            vec![],
+            vec![bare_session("a", AgentKind::Claude)],
+        ));
+        assert_eq!(none.totals, Figures::default());
+        assert!(!none.has_entries());
+        assert_eq!(none.tool_total(AgentKind::Claude, Metric::Cost), None);
+        let zero = UsageReport::new(&history_of(
+            vec![entry_of("a", 0, 0, 0.0, &[])],
+            vec![bare_session("a", AgentKind::Claude)],
+        ));
+        assert_eq!(zero.totals.cost_usd, Some(0.0));
+        assert_eq!(zero.totals.tokens, Some(0));
+        assert!(zero.has_entries());
+    }
+
+    #[test]
+    fn each_tools_legend_total_is_unknown_when_no_entry_belongs_to_it() {
+        let r = with_unknown_agent();
+        assert_eq!(r.tool_total(AgentKind::Claude, Metric::Cost), Some(2.0));
+        assert_eq!(r.tool_total(AgentKind::Claude, Metric::Tokens), Some(15.0));
+        assert_eq!(r.tool_total(AgentKind::Codex, Metric::Cost), None);
+        assert_eq!(r.tool_total(AgentKind::Codex, Metric::Tokens), None);
+    }
+
+    #[test]
+    fn unknown_figures_sort_after_every_known_value_in_both_directions() {
+        let r = with_unknown_agent();
+        for column in [AgentColumn::Cost, AgentColumn::Tokens] {
+            for (ascending, expected) in [(false, ["a", "z", "b"]), (true, ["z", "a", "b"])] {
+                let mut rows = r.agents.clone();
+                rows.sort_by(|x, y| compare_agents(column, ascending, x, y));
+                let ids: Vec<&str> = rows.iter().map(|a| a.id.as_str()).collect();
+                assert_eq!(ids, expected, "{column:?} ascending={ascending}");
+            }
+        }
+    }
+
+    #[test]
+    fn who_took_the_most_leaves_out_agents_without_usage() {
+        let r = with_unknown_agent();
+        let labels: Vec<String> = r
+            .shares(Grouping::Agent, Metric::Cost)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(labels, ["Agent a", "Agent z"]);
+        let none = UsageReport::new(&history_of(
+            vec![],
+            vec![bare_session("a", AgentKind::Claude)],
+        ));
+        assert!(none.shares(Grouping::Agent, Metric::Cost).is_empty());
+        assert_eq!(NO_USAGE_RECORDED, "No usage was recorded in this period.");
+    }
+
+    #[test]
+    fn a_cost_made_only_of_unpriced_models_is_unknown_but_its_tokens_are_known() {
+        let session = vec![bare_session("a", AgentKind::Claude)];
+        let only = UsageReport::new(&history_of(
+            vec![entry_of("a", 7, 3, 0.0, &["x"])],
+            session.clone(),
+        ));
+        assert_eq!(only.totals.cost_usd, None);
+        assert_eq!(only.totals.tokens, Some(10));
+        assert_eq!(only.agents[0].totals.cost_usd, None);
+        assert_eq!(only.agents[0].totals.tokens, Some(10));
+        assert_eq!(only.tool_total(AgentKind::Claude, Metric::Cost), None);
+        assert_eq!(
+            only.tool_total(AgentKind::Claude, Metric::Tokens),
+            Some(10.0)
+        );
+        assert!(only.shares(Grouping::Agent, Metric::Cost).is_empty());
+        assert_eq!(only.shares(Grouping::Agent, Metric::Tokens).len(), 1);
+        let mixed = UsageReport::new(&history_of(
+            vec![
+                entry_of("a", 7, 3, 0.0, &["x"]),
+                entry_of("a", 1, 1, 4.0, &[]),
+            ],
+            session,
+        ));
+        assert_eq!(mixed.totals.cost_usd, Some(4.0));
     }
 }

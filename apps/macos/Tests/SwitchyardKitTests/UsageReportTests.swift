@@ -86,7 +86,7 @@ private func entry(_ d: Int, _ s: String, _ model: String?, _ u: TokenUsage) -> 
 
     @Test func anyNumberOfSessionsWorks() {
         let none = UsageReport(history(entries: [], sessions: []), calendar: cal)
-        #expect(none.rows.isEmpty && none.isEmpty && none.totalCost == 0)
+        #expect(none.rows.isEmpty && none.isEmpty && none.totalCost == nil)
         let many = (0..<75).map { session("s\($0)") }
         let big = UsageReport(history(entries: many.map { entry(22, $0.id, "m", usage(1, 1, 1)) }, sessions: many), calendar: cal)
         #expect(big.rows.count == 75 && !big.isEmpty && big.totalCost == 75)
@@ -99,5 +99,60 @@ private func entry(_ d: Int, _ s: String, _ model: String?, _ u: TokenUsage) -> 
         #expect(ModelName.display("gpt-5-codex") == "GPT-5 Codex")
         #expect(ModelName.display("some-other-model") == "some-other-model")
         #expect(ModelName.display(nil) == "Not available")
+    }
+
+    // MARK: an unknown figure is "not available", never 0
+
+    private func sample() -> UsageReport {
+        UsageReport(history(entries: [entry(22, "a", "m", usage(10, 5, 2)), entry(21, "z", "m", usage(0, 0, 0))],
+                            sessions: [session("a", .claude), session("b", .codex), session("z", .claude)]), calendar: cal)
+    }
+
+    @Test func anAgentWithoutEntriesHasNoCostOrTokensButRealZeroStaysZero() {
+        let r = sample()
+        let b = r.rows.first { $0.id == "b" }!, z = r.rows.first { $0.id == "z" }!
+        #expect(b.cost == nil && b.tokens == nil)
+        #expect(z.cost == 0 && z.tokens == 0)
+    }
+
+    @Test func periodTotalsAreUnknownWithoutEntriesAndKnownWithRealZeros() {
+        let none = UsageReport(history(entries: [], sessions: [session("a")]), calendar: cal)
+        #expect(none.totalCost == nil && none.totalTokens == nil && !none.hasEntries)
+        #expect(none.total(.cost, tool: .claude) == nil && none.total(.tokens, tool: nil) == nil)
+        let zero = UsageReport(history(entries: [entry(22, "a", "m", usage(0, 0, 0))], sessions: [session("a")]), calendar: cal)
+        #expect(zero.totalCost == 0 && zero.totalTokens == 0 && zero.hasEntries)
+    }
+
+    @Test func eachToolsTotalIsUnknownWhenNoEntryBelongsToIt() {
+        let r = sample()
+        #expect(r.total(.cost, tool: .claude) == 2 && r.total(.tokens, tool: .claude) == 15)
+        #expect(r.total(.cost, tool: .codex) == nil && r.total(.tokens, tool: .codex) == nil)
+        #expect(r.total(.cost, tool: nil) == 2)
+    }
+
+    @Test func unknownFiguresSortAfterEveryKnownValueInBothDirections() {
+        let r = sample()
+        for metric in [UsageColumn.cost, .tokens] {
+            #expect(r.rows(sortedBy: UsageSort(column: metric, ascending: false)).map(\.id) == ["a", "z", "b"])
+            #expect(r.rows(sortedBy: UsageSort(column: metric, ascending: true)).map(\.id) == ["z", "a", "b"])
+        }
+    }
+
+    @Test func whoTookTheMostLeavesOutAgentsWithoutUsage() {
+        let r = sample()
+        let byAgent = r.groups(by: .agent, metric: .cost)
+        #expect(byAgent.map(\.name) == ["Agent a", "Agent z"])
+        #expect(byAgent[0].share == 1 && byAgent[1].share == 0)
+        let none = UsageReport(history(entries: [], sessions: [session("a")]), calendar: cal)
+        #expect(none.groups(by: .agent, metric: .cost).isEmpty && none.groups(by: .tool, metric: .tokens).isEmpty)
+    }
+
+    @Test func aCostMadeOnlyOfUnpricedModelsIsUnknownButItsTokensAreKnown() {
+        let only = UsageReport(history(entries: [entry(22, "a", "x", usage(7, 3, 0, unpriced: ["x"]))], sessions: [session("a")]), calendar: cal)
+        #expect(only.totalCost == nil && only.totalTokens == 10)
+        #expect(only.rows[0].cost == nil && only.rows[0].tokens == 10)
+        #expect(only.total(.cost, tool: .claude) == nil && only.total(.tokens, tool: .claude) == 10)
+        let mixed = UsageReport(history(entries: [entry(22, "a", "x", usage(7, 3, 0, unpriced: ["x"])), entry(21, "a", "m", usage(1, 1, 4))], sessions: [session("a")]), calendar: cal)
+        #expect(mixed.totalCost == 4 && mixed.rows[0].cost == 4 && mixed.costIsLowerBound)
     }
 }

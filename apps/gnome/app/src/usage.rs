@@ -26,6 +26,7 @@ pub struct UsageView {
     figures: gtk::FlowBox,
     chart: Rc<BarChart>,
     chart_title: gtk::Label,
+    no_chart: gtk::Label,
     legend: gtk::Box,
     note: gtk::Label,
     shares: gtk::Box,
@@ -60,8 +61,8 @@ fn cell_text(column: AgentColumn, row: &AgentRow) -> String {
         AgentColumn::Result => row.result.clone(),
         AgentColumn::Worked => format_hours(row.worked_seconds),
         AgentColumn::Waited => format_hours(row.waited_seconds),
-        AgentColumn::Cost => app_core::viewmodel::format_cost(row.totals.cost_usd),
-        AgentColumn::Tokens => app_core::viewmodel::format_tokens(row.totals.tokens),
+        AgentColumn::Cost => format_figure(Metric::Cost, row.totals.cost_usd),
+        AgentColumn::Tokens => format_figure(Metric::Tokens, row.totals.value(Metric::Tokens)),
     }
 }
 
@@ -72,6 +73,15 @@ impl Table {
         view.set_show_row_separators(true);
         view.set_reorderable(false);
         view.add_css_class("sy-table");
+        // A figure that is not available comes last whichever way the column is sorted; GTK flips the
+        // answer of a sorter when the column is descending, so the sorter needs to know which way it is.
+        let descending = Rc::new(Cell::new(false));
+        if let Some(sorter) = view.sorter().and_downcast::<gtk::ColumnViewSorter>() {
+            let descending = descending.clone();
+            sorter.connect_changed(move |sorter, _| {
+                descending.set(sorter.primary_sort_order() == gtk::SortType::Descending);
+            });
+        }
         let sorted = gtk::SortListModel::new(Some(store.clone()), view.sorter());
         view.set_model(Some(&gtk::NoSelection::new(Some(sorted))));
 
@@ -112,6 +122,8 @@ impl Table {
                 if (column == Worked && row.worked_seconds.is_none())
                     || (column == Waited && row.waited_seconds.is_none())
                     || (column == Model && row.models.is_empty())
+                    || (column == Cost && row.totals.cost_usd.is_none())
+                    || (column == Tokens && row.totals.tokens.is_none())
                 {
                     text.add_css_class("dim-label");
                 } else {
@@ -120,8 +132,11 @@ impl Table {
                 text.set_text(&value);
             });
             let col = gtk::ColumnViewColumn::new(Some(column.title()), Some(factory));
+            let descending = descending.clone();
             col.set_sorter(Some(&gtk::CustomSorter::new(move |a, b| {
-                compare_agents(column, &row_of(a), &row_of(b)).into()
+                let descending = descending.get();
+                let shown = compare_agents(column, !descending, &row_of(a), &row_of(b));
+                if descending { shown.reverse() } else { shown }.into()
             })));
             if column == Agent {
                 col.set_expand(true);
@@ -273,15 +288,20 @@ impl UsageView {
             head.append(&legend);
             body.append(&head);
             body.append(&chart.root);
+            let no_chart = dim_label(NO_USAGE_RECORDED);
+            no_chart.set_xalign(0.0);
+            no_chart.set_visible(false);
+            body.append(&no_chart);
             let note = gtk::Label::new(None);
             body.append(&note);
-            (body, note)
+            (body, note, no_chart)
         };
         let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card.add_css_class("card");
         card.add_css_class("sy-panel");
         card.append(&chart_card.0);
         let note = chart_card.1;
+        let no_chart = chart_card.2;
         note.set_xalign(0.0);
         note.set_wrap(true);
         note.add_css_class("caption");
@@ -349,6 +369,7 @@ impl UsageView {
             figures,
             chart,
             chart_title,
+            no_chart,
             legend,
             note,
             shares,
@@ -507,14 +528,20 @@ impl UsageView {
 
         clear_flow(&self.figures);
         let (cost, cost_value, cost_note) = figure("Estimated cost");
-        cost_value.set_text(&app_core::viewmodel::format_cost(report.totals.cost_usd));
-        cost_note.set_text(
-            &report
-                .cost_note()
-                .unwrap_or_else(|| format!("last {days} days")),
-        );
+        cost_value.set_text(&format_figure(Metric::Cost, report.totals.cost_usd));
+        cost_note.set_text(&match (report.totals.cost_usd, report.cost_note()) {
+            // Only models without a price: no cost is known, and no figure stands in for it.
+            (None, Some(_)) => {
+                app_core::viewmodel::unpriced_note(&report.unpriced_models).unwrap_or_default()
+            }
+            (_, Some(note)) => note,
+            (_, None) => format!("last {days} days"),
+        });
         let (tokens, tokens_value, tokens_note) = figure("Tokens");
-        tokens_value.set_text(&app_core::viewmodel::format_tokens(report.totals.tokens));
+        tokens_value.set_text(&format_figure(
+            Metric::Tokens,
+            report.totals.value(Metric::Tokens),
+        ));
         tokens_note.set_text("in and out");
         let (worked, worked_value, worked_note) = figure("Agents worked");
         worked_value.set_text(&format_hours(report.worked_seconds));
@@ -544,7 +571,7 @@ impl UsageView {
                 Metric::Tokens => "Tokens",
             },
             days,
-            format_value(metric, report.days.iter().map(|d| d.total(metric)).sum()),
+            format_figure(metric, report.totals.value(metric)),
             report
                 .days
                 .iter()
@@ -555,6 +582,9 @@ impl UsageView {
                 .join(". ")
         );
         self.chart.set(report.days.clone(), metric, &description);
+        // Without any entry there is nothing to plot: say so instead of drawing an empty chart.
+        self.chart.root.set_visible(report.has_entries());
+        self.no_chart.set_visible(!report.has_entries());
         let text = match report.times_since {
             Some(_) => String::new(),
             None => {
@@ -589,16 +619,16 @@ impl UsageView {
             (AgentKind::Claude, "sy-claude"),
             (AgentKind::Codex, "sy-codex"),
         ] {
-            let value: f64 = match shown {
-                Some(day) => day.value(tool, metric),
-                None => report.days.iter().map(|d| d.value(tool, metric)).sum(),
+            let value: Option<f64> = match shown {
+                Some(day) => Some(day.value(tool, metric)),
+                None => report.tool_total(tool, metric),
             };
             let item = gtk::Box::new(gtk::Orientation::Horizontal, 5);
             item.append(&swatch(css));
             let text = gtk::Label::new(Some(&format!(
                 "{} {}",
                 app_core::viewmodel::agent_kind_label(tool),
-                format_value(metric, value)
+                format_figure(metric, value)
             )));
             text.add_css_class("numeric");
             item.append(&text);
@@ -643,8 +673,7 @@ impl UsageView {
             self.shares.append(&row);
         }
         if rows.is_empty() {
-            self.shares
-                .append(&dim_label("Nothing used in this period."));
+            self.shares.append(&dim_label(NO_USAGE_RECORDED));
         }
     }
 

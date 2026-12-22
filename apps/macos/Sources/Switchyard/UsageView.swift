@@ -8,11 +8,12 @@ extension UsageRow {
     var resultText: String { state?.label ?? "Discarded" }
     var workedKey: Double { Double(workedSeconds ?? 0) }
     var waitedKey: Double { Double(waitedSeconds ?? 0) }
+    var costKey: Double { cost ?? 0 }
 }
 
 nonisolated(unsafe) private let columnKeyPaths: [(PartialKeyPath<UsageRow>, UsageColumn)] = [
     (\UsageRow.name, .agent), (\UsageRow.toolName, .tool), (\UsageRow.repositoryLabel, .repository), (\UsageRow.modelLabel, .model),
-    (\UsageRow.resultText, .result), (\UsageRow.workedKey, .worked), (\UsageRow.waitedKey, .waited), (\UsageRow.cost, .cost),
+    (\UsageRow.resultText, .result), (\UsageRow.workedKey, .worked), (\UsageRow.waitedKey, .waited), (\UsageRow.costKey, .cost),
 ]
 
 struct UsageView: View {
@@ -87,10 +88,11 @@ struct UsageView: View {
 
     private func figures(_ report: UsageReport, _ model: UsageModel) -> some View {
         HStack(spacing: 12) {
-            Figure(label: "Estimated cost", value: formatCost(report.totalCost),
-                   note: report.costIsLowerBound ? "last \(model.days) days, at least" : "last \(model.days) days")
+            Figure(label: "Estimated cost", value: report.totalCost.map(formatCost) ?? ModelName.notAvailable,
+                   note: report.totalCost == nil && report.costIsLowerBound ? "no price known for \(report.unpricedModels.joined(separator: ", "))"
+                       : report.costIsLowerBound ? "last \(model.days) days, at least" : "last \(model.days) days")
                 .help(report.costIsLowerBound ? "No price is known for \(report.unpricedModels.joined(separator: ", ")), so its cost counts as zero." : "")
-            Figure(label: "Tokens", value: formatTokens(report.totalTokens), note: "in and out")
+            Figure(label: "Tokens", value: report.totalTokens.map(formatTokens) ?? ModelName.notAvailable, note: "in and out")
             Figure(label: "Agents worked", value: Figures.hours(report.workedSeconds), note: "\(report.sessionCount) agent\(report.sessionCount == 1 ? "" : "s")")
             Figure(label: "Waited for me", value: Figures.hours(report.waitedSeconds),
                    note: report.waitedSeconds == nil ? "Core records this from the first state change" : "approvals, plans, questions")
@@ -102,16 +104,22 @@ struct UsageView: View {
         return HStack(spacing: 12) {
             Text(day.map { $0.date.formatted(.dateTime.day().month()) } ?? "Total").foregroundStyle(.secondary)
             ForEach(AgentKind.allCases, id: \.self) { tool in
-                let value = day.map { $0.value(metric, tool: tool) } ?? report.days.reduce(0) { $0 + $1.value(metric, tool: tool) }
+                let value = day.map { $0.value(metric, tool: tool) } ?? report.total(metric, tool: tool)
                 HStack(spacing: 5) {
                     RoundedRectangle(cornerRadius: 2).fill(agentColor(tool)).frame(width: 9, height: 9)
-                    Text("\(tool.label) \(text(value, metric))").monospacedDigit()
+                    Text("\(tool.label) \(value.map { text($0, metric) } ?? ModelName.notAvailable)").monospacedDigit()
                 }
             }
         }.font(.callout)
     }
 
-    private func chart(_ report: UsageReport, _ metric: UsageMetric) -> some View {
+    @ViewBuilder private func chart(_ report: UsageReport, _ metric: UsageMetric) -> some View {
+        if report.hasEntries { plot(report, metric) } else {
+            Text("No usage was recorded in this period.").foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 120)
+        }
+    }
+
+    private func plot(_ report: UsageReport, _ metric: UsageMetric) -> some View {
         Chart {
             ForEach(report.days) { day in
                 ForEach(AgentKind.allCases, id: \.self) { tool in
@@ -135,11 +143,9 @@ struct UsageView: View {
     }
 
     private func chartDescription(_ report: UsageReport, _ metric: UsageMetric) -> String {
-        let total = report.days.reduce(0) { $0 + $1.value(metric, tool: nil) }
-        var parts = ["\(report.days.count) days, \(text(total, metric)) in total."]
-        for tool in AgentKind.allCases {
-            parts.append("\(tool.label) \(text(report.days.reduce(0) { $0 + $1.value(metric, tool: tool) }, metric)).")
-        }
+        func figure(_ v: Double?) -> String { v.map { text($0, metric) } ?? ModelName.notAvailable }
+        var parts = ["\(report.days.count) days, \(figure(report.total(metric, tool: nil))) in total."]
+        for tool in AgentKind.allCases { parts.append("\(tool.label) \(figure(report.total(metric, tool: tool))).") }
         if let top = report.days.max(by: { $0.value(metric, tool: nil) < $1.value(metric, tool: nil) }), top.value(metric, tool: nil) > 0 {
             parts.append("The busiest day was \(top.date.formatted(.dateTime.day().month(.wide))) with \(text(top.value(metric, tool: nil), metric)).")
         }
@@ -151,6 +157,7 @@ struct UsageView: View {
         let shown = Array(all.prefix(10))
         let top = shown.first?.value ?? 1
         return VStack(spacing: 0) {
+            if shown.isEmpty { Text("No usage was recorded in this period.").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
             ForEach(shown) { g in
                 ShareRow(name: g.name, value: text(g.value, model.metric), note: "\(Int((g.share * 100).rounded()))%", share: top > 0 ? g.value / top : 0,
                          color: g.tool.map(agentColor) ?? .secondary)
@@ -180,7 +187,9 @@ struct UsageView: View {
                 Text(Figures.hours(r.waitedSeconds, decimals: true)).monospacedDigit()
                     .foregroundStyle((r.waitedSeconds ?? 0) > 8 * 3600 ? Brand.orangeText : .primary)
             }.width(min: 68, ideal: 95)
-            TableColumn("Cost", value: \.cost) { Text(formatCost($0.cost)).monospacedDigit() }.width(min: 56, ideal: 80)
+            TableColumn("Cost", value: \.costKey) { r in
+                Text(r.cost.map(formatCost) ?? ModelName.notAvailable).monospacedDigit().foregroundStyle(r.cost == nil ? .secondary : .primary)
+            }.width(min: 56, ideal: 80)
         }
         .scrollContentBackground(.hidden).frame(height: CGFloat(min(sorted.count, 12)) * 24 + 46)
     }
@@ -195,7 +204,7 @@ struct UsageView: View {
         case .result: return KeyPathComparator(\.resultText, order: order)
         case .worked: return KeyPathComparator(\.workedKey, order: order)
         case .waited: return KeyPathComparator(\.waitedKey, order: order)
-        case .cost, .tokens: return KeyPathComparator(\.cost, order: order)
+        case .cost, .tokens: return KeyPathComparator(\.costKey, order: order)
         }
     }
 }
