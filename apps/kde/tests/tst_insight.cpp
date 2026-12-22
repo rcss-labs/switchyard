@@ -534,13 +534,14 @@ private slots:
         QCOMPARE(opus.output, quint64(1'600'000));
         QCOMPARE(opus.agents.size(), 2);
         QCOMPARE(opus.agents[0].name, QString("Move dev Mongo to DocumentDB"));
-        QCOMPARE(opus.agents[0].cost, 30.05);
+        QCOMPARE(*opus.agents[0].cost, 30.05);
         QCOMPARE(formatCost(opus.costPerAgent()), QString("$24.46"));
         QCOMPARE(opus.tool, std::optional<AgentKind>(AgentKind::Claude));
         QVERIFY(!r.models[1].tool || *r.models[1].tool == AgentKind::Codex);
         QCOMPARE(r.totalCost, 118.0); // with the entry that names no model
         QCOMPARE(percentText(*opus.cost / r.totalCost), QString("41%"));
-        QCOMPARE(percentText(double(opus.allTokens()) / double(r.totalTokens)), QString("41%"));
+        QCOMPARE(opus.tokens(), quint64(8'000'000)); // input and output
+        QCOMPARE(percentText(double(opus.tokens()) / double(r.totalTokens)), QString("30%"));
         QCOMPARE(percentText(r.cacheShare()), QString("81%")); // "Read from cache"
         QCOMPARE(r.models[1].cacheWrite, quint64(0));
     }
@@ -564,6 +565,63 @@ private slots:
         QCOMPARE(nameless->color, QString("#7D8790")); // always grey
     }
 
+    // The figures the review of the GNOME app found wrong, and the rules of ModelUsage.swift.
+    void aModelWithPricedAndUnpricedVersionsIsALowerBoundAndHasNoComparison()
+    {
+        auto h = mockupHistory();
+        h.entries << entry("2026-12-21", "s3", "claude-sonnet-5-5-20260101", 10, 10, 0, 0, 0.0, {"claude-sonnet-5-5-20260101"}); // a version with no price
+        const auto r = buildModelReport(h, mockupEarlierEntries());
+        const auto *sonnet = r.model("Sonnet 5.5");
+        QVERIFY(sonnet->costIsLowerBound);
+        QCOMPARE(*sonnet->cost, 28.70); // what was priced
+        // An earlier period with an unpriced entry gives no comparison, neither for the model nor for all.
+        auto before = mockupEarlierEntries();
+        before << entry("2026-12-18", "s3", "claude-sonnet-5-5", 1, 1, 0, 0, 0.0, {"claude-sonnet-5-5"});
+        const auto partly = buildModelReport(mockupHistory(), before);
+        QVERIFY(!partly.previousCost);
+        QVERIFY(!partly.model("Sonnet 5.5")->previousCost);
+        QVERIFY(partly.model("Opus 5.5")->previousCost); // the other models still compare
+    }
+
+    void anAgentWhoseModelHasNoPriceHasNoCostAndTokensAreInputAndOutputEverywhere()
+    {
+        const auto r = buildModelReport(mockupHistory(), {});
+        const auto *mystery = r.model("Mystery 1");
+        QVERIFY(!mystery->agents.first().cost); // not $0.00
+        QCOMPARE(mystery->agents.first().tokens, quint64(30)); // 10 + 20, not the cache
+        QCOMPARE(mystery->days.last().tokens, quint64(30) + 0);
+        quint64 sum = 0;
+        for (const auto &m : r.models) sum += m.tokens();
+        QCOMPARE(r.totalTokens, sum);
+        QCOMPARE(r.model("Opus 5.5")->allTokens(), quint64(6'400'000 + 1'600'000 + 64'300'000 + 5'800'000)); // only for what its tokens were
+    }
+
+    void theToolIsNotNamedWhenUnknownAndBothOnlyWhenBothUsedTheModel()
+    {
+        auto h = mockupHistory();
+        h.sessions.clear(); // every agent is gone
+        const auto gone = buildModelReport(h, {});
+        QVERIFY(!gone.model("Opus 5.5")->tool);
+        QVERIFY(!gone.model("Opus 5.5")->usedByBothTools);
+        auto both = mockupHistory();
+        both.entries << entry("2026-12-20", "s6", "claude-opus-5-5", 1, 1, 0, 0, 1.0); // a Codex agent ran it too
+        const auto r = buildModelReport(both, {});
+        QVERIFY(r.model("Opus 5.5")->usedByBothTools);
+        QVERIFY(!r.model("Opus 5.5")->tool);
+        QVERIFY(!r.model("GPT-5 Codex")->usedByBothTools);
+    }
+
+    void containersWithoutReadingsAreNotSummedAs0PercentOrZeroBytes()
+    {
+        MachineContainer a, b;
+        a.name = "a"; b.name = "b"; // no load at all
+        const QString none = containerSummary({a, b});
+        QVERIFY2(!none.contains("0%") && !none.contains("0 B"), qPrintable(none));
+        QVERIFY(none.contains(notAvailable()));
+        b.load.cpuPercent = 4.0; b.load.memoryBytes = 500'000'000;
+        QCOMPARE(containerSummary({a, b}), QString("2 containers \u00b7 4% \u00b7 500.0 MB")); // the one with a reading is all that is summed
+    }
+
     void theComparisonUsesTheEarlierPeriodOnlyAndSaysNothingWithoutOne()
     {
         const auto r = buildModelReport(mockupHistory(), mockupEarlierEntries());
@@ -578,7 +636,7 @@ private slots:
         QVERIFY(!alone.previousCost);
         QVERIFY(!alone.models[0].previousCost);
         // A model that was not used before has 0 before, and no comparison is made from 0.
-        QCOMPARE(*r.model("Haiku 5.5")->previousCost, 0.0);
+        QVERIFY(!r.model("Haiku 5.5")->previousCost);
         QVERIFY(comparisonText(*r.model("Haiku 5.5")->cost, r.model("Haiku 5.5")->previousCost, 4).isEmpty());
     }
 
@@ -727,6 +785,27 @@ private slots:
         QCOMPARE(without.figures().at(0).toMap().value("note").toString(), QString("last 4 days")); // nothing to compare with
     }
 
+    void aPartlyUnpricedModelAndTheCostFactsAreShownAsAtLeastAndNeverWithAComparison()
+    {
+        UsageController c([](const QString &, const QJsonObject &params, auto done) {
+            auto h = mockupHistory();
+            h.entries << entry("2026-12-21", "s3", "claude-sonnet-5-5-20260101", 10, 10, 0, 0, 0.0, {"claude-sonnet-5-5-20260101"});
+            if (params.value("days").toInt() == 8) { h.from = QDate(2026, 12, 15); h.entries = mockupEarlierEntries() + h.entries; }
+            done(ok(h.toJson()));
+        });
+        c.setDays(4);
+        auto *rows = c.modelRows();
+        QString sonnetCost;
+        for (int i = 0; i < rows->rowCount(); ++i)
+            if (rows->index(i, 0).data(RowsModel::TextRole).toString() == "Sonnet 5.5") sonnetCost = rows->index(i, 2).data(RowsModel::TextRole).toString();
+        QCOMPARE(sonnetCost, QString("at least $28.70"));
+        c.setSelectedModel("Sonnet 5.5");
+        QVERIFY(!c.modelDetail().value("summary").toString().contains("It cost")); // no comparison from a partly priced side
+        QCOMPARE(c.modelDetail().value("averageCost").toString(), QString("at least $28.70"));
+        for (const auto &f : c.costFacts()) QVERIFY2(f.toMap().value("value").toString().contains("at least "), qPrintable(f.toMap().value("name").toString()));
+        QVERIFY(c.figures().at(0).toMap().value("note").toString().contains("no price")); // the tile says it too
+    }
+
     void theModelsTableDetailAndFiguresOfTheMockup()
     {
         UsageController c([](const QString &, const QJsonObject &params, auto done) {
@@ -765,7 +844,7 @@ private slots:
         auto d = c.modelDetail();
         QCOMPARE(d.value("name").toString(), QString("Opus 5.5"));
         QCOMPARE(d.value("tool").toString(), QString("Claude Code"));
-        QCOMPARE(d.value("summary").toString(), QString("41% of the cost with 41% of the tokens. It cost 54% more than the 4 days before."));
+        QCOMPARE(d.value("summary").toString(), QString("41% of the cost with 30% of the tokens. It cost 54% more than the 4 days before."));
         QCOMPARE(d.value("busiest").toMap().value("label").toString(), QString("19 Dec"));
         QCOMPARE(d.value("busiest").toMap().value("text").toString(), QString("$30.05"));
         QCOMPARE(d.value("agentsCount").toString(), QString("2"));
@@ -810,7 +889,7 @@ private slots:
         QCOMPARE(c.chart().at(1).toMap().value("segments").toList().first().toMap().value("color").toString(), QString("claude"));
         c.setSplitByModel(true);
         c.setMetric("tokens");
-        QCOMPARE(c.legend().first().toMap().value("text").toString(), QString("78.1M")); // all of its tokens, cache included
+        QCOMPARE(c.legend().first().toMap().value("text").toString(), QString("8.0M")); // input and output, as everywhere; the cache is only under "What its tokens were"
         // Without any entry that names a model, the split by model has nothing to show and the tool split is drawn.
         UsageController old([](const QString &, const QJsonObject &, auto done) {
             auto h = mockupHistory();
@@ -841,14 +920,14 @@ private slots:
         const auto costs = c.costFacts();
         QCOMPARE(costs.size(), 4);
         QCOMPARE(costs[0].toMap().value("name").toString(), QString("Average per day"));
-        QCOMPARE(costs[0].toMap().value("value").toString(), QString("$29.50")); // 118.00 / 4: an entry without a model still has its cost
+        QCOMPARE(costs[0].toMap().value("value").toString(), QString("at least $29.50")); // 118.00 / 4; a model has no price in this history, so it is at least this much
         QCOMPARE(costs[1].toMap().value("name").toString(), QString("Cost per pull request"));
-        QCOMPARE(costs[1].toMap().value("value").toString(), QString("$39.33"));
+        QCOMPARE(costs[1].toMap().value("value").toString(), QString("at least $39.33"));
         QCOMPARE(costs[2].toMap().value("name").toString(), QString("Cost per hour worked"));
         QCOMPARE(costs[3].toMap().value("name").toString(), QString("Most expensive day"));
-        QCOMPARE(costs[3].toMap().value("value").toString(), QString("20 Dec, $54.10"));
+        QCOMPARE(costs[3].toMap().value("value").toString(), QString("20 Dec, at least $54.10"));
         c.setMetric("tokens"); // the costs stay costs
-        QCOMPARE(c.costFacts().at(3).toMap().value("value").toString(), QString("20 Dec, $54.10"));
+        QCOMPARE(c.costFacts().at(3).toMap().value("value").toString(), QString("20 Dec, at least $54.10"));
     }
 
     void usageControllerSaysWhatItNeedsInPlainWords()

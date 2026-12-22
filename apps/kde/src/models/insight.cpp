@@ -289,13 +289,27 @@ ModelReport buildModelReport(const UsageHistory &history, const QList<UsageEntry
     QList<QDate> allDays;
     if (history.from.isValid() && history.to.isValid())
         for (QDate d = history.from; d <= history.to; d = d.addDays(1)) allDays << d;
-    const auto all = [](const TokenUsage &u) { return u.inputTokens + u.outputTokens + u.cacheReadTokens + u.cacheWriteTokens; };
 
     // An entry that names no model is listed as "Not available", so the rows add up to the total.
     const auto key = [](const QString &model) { return model.isEmpty() ? notAvailable() : modelLabel(model); };
-    QMap<QString, double> before;
-    double beforeTotal = 0;
-    for (const auto &e : earlier) { before[key(e.model)] += e.usage.estimatedCostUsd; beforeTotal += e.usage.estimatedCostUsd; }
+    const auto tokensOf = [](const TokenUsage &u) { return u.inputTokens + u.outputTokens; };
+    // The cost of some entries: only the ones that have a price count, and none of them means no figure.
+    const auto costOf = [](const QList<const UsageEntry *> &entries) {
+        std::optional<double> cost;
+        for (const auto *e : entries)
+            if (!costIsUnknown(e->usage)) cost = cost.value_or(0) + e->usage.estimatedCostUsd;
+        return cost;
+    };
+    // The period before counts only when all of it had a price and something was spent.
+    QMap<QString, QList<const UsageEntry *>> beforeByModel;
+    QList<const UsageEntry *> beforeAll;
+    for (const auto &e : earlier) { beforeByModel[key(e.model)] << &e; beforeAll << &e; }
+    const auto earlierCost = [](const QList<const UsageEntry *> &entries) -> std::optional<double> {
+        if (entries.isEmpty()) return std::nullopt;
+        double total = 0;
+        for (const auto *e : entries) { if (costIsUnknown(e->usage)) return std::nullopt; total += e->usage.estimatedCostUsd; }
+        return total > 0 ? std::optional<double>(total) : std::nullopt;
+    };
 
     QMap<QString, QList<const UsageEntry *>> byModel;
     for (const auto &e : history.entries) byModel[key(e.model)] << &e;
@@ -303,45 +317,55 @@ ModelReport buildModelReport(const UsageHistory &history, const QList<UsageEntry
     for (auto it = byModel.cbegin(); it != byModel.cend(); ++it) {
         ModelUsage m;
         m.name = it.key();
-        bool priced = false;
-        double cost = 0;
-        QMap<QDate, ModelDay> days;
-        QMap<QString, ModelAgentShare> agents;
+        QMap<QDate, QList<const UsageEntry *>> byDay;
+        QMap<QString, QList<const UsageEntry *>> byAgent;
         QSet<int> tools;
         for (const UsageEntry *e : it.value()) {
             const auto &u = e->usage;
-            if (!costIsUnknown(u)) priced = true;
-            cost += u.estimatedCostUsd;
             m.input += u.inputTokens; m.output += u.outputTokens; m.cacheRead += u.cacheReadTokens; m.cacheWrite += u.cacheWriteTokens;
-            auto &day = days[e->day];
-            day.cost += u.estimatedCostUsd;
-            day.tokens += all(u);
-            auto &agent = agents[e->sessionId];
-            agent.id = e->sessionId;
-            agent.cost += u.estimatedCostUsd;
-            agent.tokens += all(u);
+            byDay[e->day] << e;
+            byAgent[e->sessionId] << e;
             const auto *session = sessions.value(e->sessionId, nullptr);
             if (session && session->agent) tools.insert(int(*session->agent));
         }
-        if (priced) m.cost = cost;
+        m.cost = costOf(it.value());
+        int known = 0;
+        for (const auto *e : it.value()) if (!costIsUnknown(e->usage)) ++known;
+        m.costIsLowerBound = known > 0 && known < it.value().size();
         if (tools.size() == 1) m.tool = AgentKind(*tools.cbegin());
-        for (auto a = agents.begin(); a != agents.end(); ++a) {
-            const auto *session = sessions.value(a->id, nullptr);
-            a->name = session && !session->name.isEmpty() ? session->name : deletedAgentLabel();
-            m.agents << *a;
+        m.usedByBothTools = tools.size() > 1;
+        for (auto a = byAgent.cbegin(); a != byAgent.cend(); ++a) {
+            ModelAgentShare share;
+            share.id = a.key();
+            share.cost = costOf(a.value());
+            for (const auto *e : a.value()) share.tokens += tokensOf(e->usage);
+            const auto *session = sessions.value(share.id, nullptr);
+            share.name = session && !session->name.isEmpty() ? session->name : deletedAgentLabel();
+            m.agents << share;
         }
-        std::sort(m.agents.begin(), m.agents.end(), [](const ModelAgentShare &x, const ModelAgentShare &y) { return x.cost != y.cost ? x.cost > y.cost : x.id < y.id; });
-        for (const QDate &d : allDays) { ModelDay day = days.value(d); day.day = d; m.days << day; }
-        if (!earlier.isEmpty()) m.previousCost = before.value(m.name, 0.0);
+        std::sort(m.agents.begin(), m.agents.end(), [](const ModelAgentShare &x, const ModelAgentShare &y) {
+            const double a = x.cost.value_or(0), b = y.cost.value_or(0);
+            return a != b ? a > b : x.id < y.id;
+        });
+        for (const QDate &d : allDays) {
+            ModelDay day;
+            day.day = d;
+            const auto entries = byDay.value(d);
+            day.cost = costOf(entries).value_or(0); // 0 on a day without entries, and for a model without a price
+            for (const auto *e : entries) day.tokens += tokensOf(e->usage);
+            m.days << day;
+        }
+        if (!earlier.isEmpty()) m.previousCost = earlierCost(beforeByModel.value(m.name));
         report.models << m;
     }
     std::sort(report.models.begin(), report.models.end(), [](const ModelUsage &x, const ModelUsage &y) {
         const double a = x.cost.value_or(0), b = y.cost.value_or(0);
-        return a != b ? a > b : x.name < y.name;
+        if (a != b) return a > b;
+        return x.tokens() != y.tokens() ? x.tokens() > y.tokens() : x.name < y.name;
     });
     giveModelsColours(report.models);
-    if (!earlier.isEmpty()) report.previousCost = beforeTotal;
-    for (const auto &m : report.models) { report.totalCost += m.cost.value_or(0); report.totalTokens += m.allTokens(); }
+    if (!earlier.isEmpty()) report.previousCost = earlierCost(beforeAll);
+    for (const auto &m : report.models) { report.totalCost += m.cost.value_or(0); report.totalTokens += m.tokens(); }
     return report;
 }
 
@@ -365,9 +389,13 @@ QList<ContainerGroup> groupContainers(const QList<MachineContainer> &containers,
 
 QString containerSummary(const QList<MachineContainer> &items)
 {
-    double cpu = 0;
-    quint64 memory = 0;
-    for (const auto &c : items) { cpu += c.load.cpuPercent.value_or(0); memory += c.load.memoryBytes.value_or(0); }
+    // Containers without a reading add nothing; when none has one, the sum is not known, not "0%".
+    std::optional<double> cpu;
+    std::optional<quint64> memory;
+    for (const auto &c : items) {
+        if (c.load.cpuPercent) cpu = cpu.value_or(0) + *c.load.cpuPercent;
+        if (c.load.memoryBytes) memory = memory.value_or(0) + *c.load.memoryBytes;
+    }
     return QStringLiteral("%1 container%2 \u00b7 %3 \u00b7 %4").arg(items.size()).arg(items.size() == 1 ? "" : "s").arg(formatLoadPercent(cpu), formatBytes(memory));
 }
 

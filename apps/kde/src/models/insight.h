@@ -105,8 +105,8 @@ QString deletedAgentLabel();
 
 struct ModelAgentShare {
     QString id, name;
-    double cost = 0;
-    quint64 tokens = 0;
+    std::optional<double> cost; // none when no price is known for what this agent ran: never 0
+    quint64 tokens = 0;         // input and output
 };
 struct ModelDay {
     QDate day;
@@ -116,13 +116,16 @@ struct ModelDay {
 struct ModelUsage {
     QString name; // dated versions of one model are one
     QString color; // "#RRGGBB", the same in the graph, the table and the details (see buildModelReport)
-    std::optional<AgentKind> tool; // set when one tool used it
+    std::optional<AgentKind> tool; // set when one tool used it, and its agents are known
+    bool usedByBothTools = false;  // only when both tools really used it
     std::optional<double> cost;    // none when no price is known for it: never 0
+    bool costIsLowerBound = false; // part of what it did had no price, so the real cost is higher
     quint64 input = 0, output = 0, cacheRead = 0, cacheWrite = 0;
     QList<ModelAgentShare> agents; // the dearest first
     QList<ModelDay> days;          // every day of the period
     std::optional<double> previousCost; // the same length of time just before; none when nothing was recorded there
-    quint64 allTokens() const { return input + output + cacheRead + cacheWrite; }
+    quint64 tokens() const { return input + output; }                          // "Tokens" everywhere on the screen
+    quint64 allTokens() const { return input + output + cacheRead + cacheWrite; } // only for what its tokens were
     std::optional<double> costPerAgent() const { return cost && !agents.isEmpty() ? std::optional<double>(*cost / agents.size()) : std::nullopt; }
 };
 struct ModelReport {
