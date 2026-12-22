@@ -122,10 +122,11 @@ while next_line; do
     # A second PreToolUse hook of the owner can delay the dialog: "prompt-slow" waits 1 s.
     [[ "$line" == "prompt-slow "* ]] && sleep 1
     cmd="${line#prompt }"; cmd="${cmd#prompt-slow }"
+    # Before the dialog is drawn: a key typed at once must not be echoed below it.
+    stty -echo 2>/dev/null
     printf '\n%s\n Bash command\n Run it\n\n%s\n %s\n%s\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel\n' "$(rule ─)" "$(rule ╌)" "$cmd" "$(rule ╌)"
     border
     # Typing while asked queues the text (and fires UserPromptSubmit); only 1 or 2 answers.
-    stty -echo 2>/dev/null
     while IFS= read -r -n1 key; do
       if [[ "$key" == "1" || "$key" == "2" ]]; then break; fi
       echo "$key" >> .switchyard/typed.log

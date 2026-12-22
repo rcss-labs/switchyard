@@ -1377,8 +1377,8 @@ async fn a_prompt_that_never_appears_fails_and_leaves_the_approval_pending() {
 }
 
 #[tokio::test]
-async fn an_approved_once_codex_call_is_bound_to_its_session_and_detail_expires_and_works_once() {
-    let mut rig = rig().await;
+async fn an_approved_once_codex_call_is_bound_to_its_session_and_detail_and_works_once() {
+    let mut rig = rig_with_once_ttl(Duration::from_secs(60)).await;
     let a = rig.scratch(json!({"agent": "codex"})).await;
     let b = rig.scratch(json!({"agent": "codex"})).await;
     let (ida, idb) = (
@@ -1424,9 +1424,14 @@ async fn an_approved_once_codex_call_is_bound_to_its_session_and_detail_expires_
         1,
         "{modes:?}"
     );
+}
 
-    // Unused approvals expire.
-    let approval = rig.ask_bash(&idb, "curl https://expiring.example/x").await;
+#[tokio::test]
+async fn an_unused_once_approval_of_a_codex_call_expires() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"agent": "codex"})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let approval = rig.ask_bash(&id, "curl https://expiring.example/x").await;
     rig.ok(
         31,
         "approvals.decide",
@@ -1436,7 +1441,7 @@ async fn an_approved_once_codex_call_is_bound_to_its_session_and_detail_expires_
     tokio::time::sleep(Duration::from_millis(2300)).await;
     assert_eq!(
         rig.hook(
-            &idb,
+            &id,
             "Bash",
             json!({"command": "curl https://expiring.example/x"})
         )
