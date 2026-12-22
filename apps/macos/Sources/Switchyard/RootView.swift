@@ -3,7 +3,6 @@ import SwitchyardKit
 
 struct RootView: View {
     @Environment(AppStore.self) private var store
-    @Environment(AppModel.self) private var model
     @State private var idealSidebar: Double?
 
     var body: some View {
@@ -20,22 +19,13 @@ struct RootView: View {
         } detail: {
             DetailView()
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    VStack(spacing: 0) {
-                        if store.updatePresentation.kind == .restarting {
-                            RestartingBanner()
-                        } else if store.hasLoaded, case .disconnected(let reason) = store.connection {
-                            DisconnectedBanner(reason: reason)
-                        }
-                        UpdateBanner()
-                    }
+                    TopBanners()
                 }
         }
         .searchable(text: $store.searchText, placement: .toolbar, prompt: "Search agents and inbox")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                NewAgentButton { store.showNewAgent = true }
-                    .disabled(store.connection != .connected)
-                    .help("Start an agent with no ticket (Command-N)")
+                NewAgentToolbarButton()
             }
         }
         .background(WindowFrameAutosave())
@@ -52,7 +42,40 @@ struct RootView: View {
             ]
         }
         .confirmation(store.removalQuestion, onEnded: { store.cancelRemoval() })
-        .onChange(of: store.sessions.map(\.id)) { _, ids in model.terminals.prune(keeping: Set(ids)) }
+        .background(TerminalPruner())
+    }
+}
+
+/// Agents change several times a second while they work. Whatever reads them must not be the window's
+/// root view, which describes the toolbar too: that doubled the main thread's work, and typing waits for it.
+private struct TerminalPruner: View {
+    @Environment(AppStore.self) private var store
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        Color.clear.onChange(of: store.sessions.map(\.id)) { _, ids in model.terminals.prune(keeping: Set(ids)) }
+    }
+}
+
+private struct TopBanners: View {
+    @Environment(AppStore.self) private var store
+    var body: some View {
+        VStack(spacing: 0) {
+            if store.updatePresentation.kind == .restarting {
+                RestartingBanner()
+            } else if store.hasLoaded, case .disconnected(let reason) = store.connection {
+                DisconnectedBanner(reason: reason)
+            }
+            UpdateBanner()
+        }
+    }
+}
+
+private struct NewAgentToolbarButton: View {
+    @Environment(AppStore.self) private var store
+    var body: some View {
+        NewAgentButton { store.showNewAgent = true }
+            .disabled(store.connection != .connected)
+            .help("Start an agent with no ticket (Command-N)")
     }
 }
 

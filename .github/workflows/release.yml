@@ -48,6 +48,7 @@ jobs:
         with:
           persist-credentials: false
 
+      # Builds the terminal library from source too: a release takes nothing from a cache.
       - name: Build
         env:
           VERSION: ${{ needs.check.outputs.version }}

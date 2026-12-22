@@ -1,0 +1,45 @@
+--- a/src/renderer/Thread.zig
++++ b/src/renderer/Thread.zig
+@@ -82,6 +82,10 @@
+ /// Configuration we need derived from the main config.
+ config: DerivedConfig,
+ 
++/// Switchyard: how many more changes may be drawn before the first tick of a
++/// display link that was just started. See `renderCallback`.
++early_draws: u8 = 0,
++
+ flags: packed struct {
+     /// This is true when a blinking cursor should be visible and false
+     /// when it should not be visible. This is toggled on a timer by the
+@@ -529,6 +533,7 @@
+ 
+     // Draw immediately
+     const t = self_.?;
++    t.early_draws = 0;
+     t.drawFrame(true);
+ 
+     return .rearm;
+@@ -569,6 +574,14 @@
+     // Kitty graphics animations pause with us and resume on visibility.
+     if (!t.flags.visible) return .disarm;
+ 
++    // Switchyard: a key press draws a frame by itself, which starts the
++    // paused display link. The program's answer comes a moment later and would
++    // wait for the link's first tick, a whole refresh. Draw it at once instead.
++    // Only until that tick: steady output is still paced by the display.
++    const paused = !t.renderer.hasVsync();
++    const early = !paused and t.early_draws > 0;
++    if (paused) t.early_draws = 2 else if (early) t.early_draws -= 1;
++
+     // Update our frame data
+     t.renderer.updateFrame(
+         t.state,
+@@ -577,7 +590,7 @@
+         log.warn("error rendering err={}", .{err});
+ 
+     // Draw
+-    t.drawFrame(false);
++    t.drawFrame(early);
+ 
+     // Schedule the next animation wake, if the renderer needs one.
+     t.armAnimationTimer();
