@@ -12,12 +12,15 @@ use serde_json::{json, Value};
 use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
-use switchyard_proto::{method, HookCheck, HookVerdict, RuleMode};
+use switchyard_proto::{
+    method, HookCheck, HookPermission, HookPermissionVerdict, HookVerdict, PermissionAnswer,
+    RuleMode,
+};
 
 pub const MAX_STDIN_BYTES: usize = 16 << 20;
 const MAX_VERDICT_BYTES: usize = 1 << 20;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HookInput {
     pub tool_name: String,
     pub tool_input: Value,
@@ -114,6 +117,15 @@ pub fn decide(
     timeout: Duration,
 ) -> Result<HookVerdict, String> {
     let input = stdin.and_then(|b| parse_input(&b))?;
+    decide_input(input, session, socket, timeout)
+}
+
+fn decide_input(
+    input: HookInput,
+    session: Option<String>,
+    socket: Option<&Path>,
+    timeout: Duration,
+) -> Result<HookVerdict, String> {
     let session_id = session.ok_or("no session id; pass --session or set SWITCHYARD_SESSION_ID")?;
     let socket = socket.ok_or("cannot locate the Core socket")?;
     let request = HookCheck {
@@ -136,6 +148,148 @@ pub fn decide(
         Err(CallError::Unreachable(_)) => Err("Core is unreachable".into()),
         Err(CallError::Protocol(_)) => Err("Core returned an invalid response".into()),
         Err(CallError::Rpc(e)) => Err(format!("Core refused the check: {}", e.message)),
+    }
+}
+
+fn call_error(e: CallError) -> String {
+    match e {
+        CallError::Timeout => "Core did not answer in time".into(),
+        CallError::Unreachable(_) => "Core is unreachable".into(),
+        CallError::Protocol(_) => "Core returned an invalid response".into(),
+        CallError::Rpc(e) => format!("Core refused the request: {}", e.message),
+    }
+}
+
+/// Waits for the owner's decision (`hook.permission`). The wait is Core's; the call itself gets a
+/// margin more, so a Core that stops answering ends as an error (a denial), not as a hang.
+pub fn wait_for_owner(
+    input: &HookInput,
+    session: Option<String>,
+    socket: Option<&Path>,
+    approval_id: Option<String>,
+    wait: Duration,
+) -> Result<HookPermissionVerdict, String> {
+    let session_id = session.ok_or("no session id; pass --session or set SWITCHYARD_SESSION_ID")?;
+    let socket = socket.ok_or("cannot locate the Core socket")?;
+    let request = HookPermission {
+        session_id,
+        tool_name: input.tool_name.clone(),
+        tool_input: input.tool_input.clone(),
+        cwd: input.cwd.clone(),
+        approval_id,
+        wait_seconds: Some(wait.as_secs().min(u64::from(u32::MAX)) as u32),
+    };
+    let params = serde_json::to_value(&request).unwrap_or(Value::Null);
+    let result = client::call(
+        socket,
+        method::HOOK_PERMISSION,
+        params,
+        wait + Duration::from_secs(10),
+        MAX_VERDICT_BYTES,
+    )
+    .map_err(call_error)?;
+    serde_json::from_value(result).map_err(|_| "Core returned an unreadable answer".to_string())
+}
+
+/// The `PermissionRequest` hook (Claude and Codex): the owner's answer, or nothing when the
+/// wait ended (the CLI's own dialog then decides), or a denial when anything went wrong.
+pub fn permission(
+    stdin: Result<Vec<u8>, String>,
+    session: Option<String>,
+    socket: Option<&Path>,
+    wait: Duration,
+) -> Option<Value> {
+    let answer = stdin
+        .and_then(|b| parse_input(&b))
+        .and_then(|input| wait_for_owner(&input, session, socket, None, wait));
+    match answer {
+        Ok(v) => permission_output(&v),
+        Err(e) => Some(permission_deny_output(&e)),
+    }
+}
+
+fn permission_decision(decision: Value) -> Value {
+    json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}})
+}
+
+pub fn permission_deny_output(reason: &str) -> Value {
+    permission_decision(json!({"behavior": "deny", "message": format!("Switchyard: {reason}")}))
+}
+
+/// `None`: print nothing.
+pub fn permission_output(verdict: &HookPermissionVerdict) -> Option<Value> {
+    match verdict.answer {
+        PermissionAnswer::Allow => Some(permission_decision(json!({"behavior": "allow"}))),
+        PermissionAnswer::Deny => Some(permission_deny_output(
+            verdict
+                .message
+                .as_deref()
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or("the owner denied this"),
+        )),
+        PermissionAnswer::Undecided => None,
+    }
+}
+
+/// A Codex `PreToolUse` check that waits: Core's `ask` becomes the owner's decision. Nobody
+/// answering in time is a denial that tells the agent to ask again later.
+pub fn codex_waiting_outcome(
+    input: &HookInput,
+    verdict: HookVerdict,
+    session: Option<String>,
+    socket: Option<&Path>,
+    wait: Duration,
+) -> CodexOutcome {
+    if verdict.mode != RuleMode::Ask {
+        return codex_outcome(Ok(verdict));
+    }
+    match wait_for_owner(input, session, socket, verdict.approval_id.clone(), wait) {
+        Ok(v) => match v.answer {
+            PermissionAnswer::Allow => CodexOutcome {
+                stdout: None,
+                exit_code: 0,
+            },
+            PermissionAnswer::Deny => CodexOutcome {
+                stdout: Some(deny_output(
+                    v.message
+                        .as_deref()
+                        .filter(|m| !m.trim().is_empty())
+                        .unwrap_or("the owner denied this"),
+                )),
+                exit_code: 0,
+            },
+            PermissionAnswer::Undecided => CodexOutcome {
+                stdout: Some(deny_output("the owner has not answered; ask again later")),
+                exit_code: 0,
+            },
+        },
+        Err(e) => CodexOutcome {
+            stdout: None,
+            exit_code: 2,
+        }
+        .with_error(&e),
+    }
+}
+
+/// A whole Codex `PreToolUse` check, waiting for the owner when `wait` is set.
+pub fn codex_check(
+    stdin: Result<Vec<u8>, String>,
+    session: Option<String>,
+    socket: Option<&Path>,
+    timeout: Duration,
+    wait: Option<Duration>,
+) -> CodexOutcome {
+    let input = match stdin.and_then(|b| parse_input(&b)) {
+        Ok(i) => i,
+        Err(e) => return codex_outcome(Err(e)),
+    };
+    let verdict = match decide_input(input.clone(), session.clone(), socket, timeout) {
+        Ok(v) => v,
+        Err(e) => return codex_outcome(Err(e)),
+    };
+    match wait {
+        Some(wait) => codex_waiting_outcome(&input, verdict, session, socket, wait),
+        None => codex_outcome(Ok(verdict)),
     }
 }
 
