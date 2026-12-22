@@ -586,37 +586,30 @@ impl AgentView {
                         full.push_str(&format!("\n  {line}"));
                     }
                 }
-                text.set_text(&format!("Approval needed: {what}{more_text}"));
+                let parts_text = if also.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " (+{} more {})",
+                        also.len(),
+                        if also.len() == 1 { "part" } else { "parts" }
+                    )
+                };
+                text.set_text(&format!("Approval needed: {what}{more_text}{parts_text}"));
                 text.set_wrap(false);
                 text.set_selectable(false);
                 text.set_ellipsize(gtk::pango::EllipsizeMode::End);
                 text.set_hexpand(false);
                 let body = gtk::Label::new(Some(&detail));
                 body.set_xalign(0.0);
-                body.set_wrap(true);
-                body.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-                body.set_lines(2);
                 body.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                body.set_max_width_chars(60);
-                let also_note = (!also.is_empty()).then(|| {
-                    let note = gtk::Label::new(Some(&format!(
-                        "+{} more {}",
-                        also.len(),
-                        if also.len() == 1 { "part" } else { "parts" }
-                    )));
-                    note.set_xalign(0.0);
-                    note.add_css_class("dim-label");
-                    note
-                });
+                body.set_max_width_chars(44);
                 let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
                 words.set_hexpand(true);
                 words.set_valign(gtk::Align::Center);
                 words.set_tooltip_text(Some(&full));
                 words.append(&text);
                 words.append(&body);
-                if let Some(note) = &also_note {
-                    words.append(note);
-                }
                 // One line of buttons that the row puts beside the text or under it, never stretched.
                 let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                 actions.set_halign(gtk::Align::End);
@@ -626,7 +619,7 @@ impl AgentView {
                     // A long name from outside is cut in the middle of the row, never the buttons beside it.
                     if let Some(label) = b.child().and_downcast::<gtk::Label>() {
                         label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-                        label.set_max_width_chars(28);
+                        label.set_max_width_chars(44);
                     }
                     if choice.main {
                         b.add_css_class("suggested-action");
@@ -649,18 +642,21 @@ impl AgentView {
                 row.append(&actions);
                 self.banner.append(&row);
                 // What approving really opens is read in full, under the buttons it belongs to.
-                let mut notes: Vec<String> = vec![];
                 if let Some(warning) = &warning {
-                    notes.push(format!("Warning: {warning}"));
+                    let warn = gtk::Label::new(Some(&format!("Warning: {warning}")));
+                    warn.set_xalign(0.0);
+                    warn.set_wrap(true);
+                    warn.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                    self.banner.append(&warn);
                 }
-                notes.extend(approval_folder_lines(folder.as_deref()));
-                if !notes.is_empty() {
-                    let notes = gtk::Label::new(Some(&notes.join("\n")));
-                    notes.set_xalign(0.0);
-                    notes.set_wrap(true);
-                    notes.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-                    notes.set_selectable(true);
-                    self.banner.append(&notes);
+                // The folder in one line; every line of it is on the Approvals tab and in the tooltip.
+                let folder_lines = approval_folder_lines(folder.as_deref());
+                if !folder_lines.is_empty() {
+                    let note = gtk::Label::new(Some(&folder_lines.join(" · ")));
+                    note.set_xalign(0.0);
+                    note.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    note.set_tooltip_text(Some(&folder_lines.join("\n")));
+                    self.banner.append(&note);
                 }
             }
             Banner::PlanReady => {
