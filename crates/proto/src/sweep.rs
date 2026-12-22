@@ -2,7 +2,7 @@
 //!
 //! Every process Switchyard starts for an agent carries `SWITCHYARD_SESSION_ID=<session id>` in its
 //! environment, and the variable is inherited by everything the agent starts. When a run ends,
-//! when Core or the Runner starts, and when a host reconnects, [`sweep`] ends the processes that
+//! when Core or the Runner starts, and when a host reconnects, [`sweep_all`] and [`sweep_session`] end the processes that
 //! carry the variable but belong to no live run. It is a library so that Core, `yard run` and the
 //! Runner can all use it.
 //!
@@ -606,6 +606,8 @@ mod sys {
     }
 }
 
+// Rule for every test here: no test may call `sweep_all`, or `sweep_filtered` with `|_| true`,
+// with a scope outside its own temporary directory. A sweep ends processes.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -942,23 +944,28 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_that_is_empty_relative_or_the_root_ends_nothing() {
-        let id = new_id();
-        let mut p = start_with("sleep", &id, Some(own_socket()));
-        wait_found(&id, p.0.id());
+    fn a_scope_that_is_empty_relative_or_the_root_is_refused() {
+        // Only `check_scope` is asked about bad scopes. Never call `sweep_all`, or `sweep_filtered`
+        // with `|_| true`, with a scope outside this test module's own temporary directory: if the
+        // check ever regressed, the test itself would end every agent of whoever runs it.
         for bad in ["", "/", "agents", "./agents", "/tmp/../tmp"] {
             assert_eq!(
-                sweep_session(&id, &HashSet::new(), Path::new(bad)),
-                Err(SweepError::BadScope),
-                "{bad:?}"
-            );
-            assert_eq!(
-                sweep_all(&HashSet::new(), Path::new(bad)),
+                check_scope(Path::new(bad)),
                 Err(SweepError::BadScope),
                 "{bad:?}"
             );
         }
-        assert!(running(&mut p));
+        assert!(check_scope(&dirs().ours).is_ok());
+        // The public entry points refuse before looking at any process; a fresh random id means
+        // that nothing could match even if they did not.
+        let fresh = new_id();
+        for bad in ["", "/", "agents"] {
+            assert_eq!(
+                sweep_session(&fresh, &HashSet::new(), Path::new(bad)),
+                Err(SweepError::BadScope),
+                "{bad:?}"
+            );
+        }
     }
 
     /// Core passes the exact socket of one session: a process with that socket is its own, the
