@@ -253,6 +253,7 @@ impl Engine {
             }
         }
         self.recover().await;
+        self.release_left_git().await;
         let mut tasks = self.tasks.lock().unwrap();
         tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
         tasks.push(tokio::spawn(usage::usage_loop(self.clone())));
@@ -299,7 +300,10 @@ impl Engine {
     pub(crate) fn close_session_socket(&self, session: &Session) {
         self.close_agent_socket(&session.id);
         if session.host == switchyard_proto::LOCAL_HOST && !session.path.is_empty() {
-            gitrec::release_git(session, &self.store.list_sessions().unwrap_or_default());
+            // Without the list nobody knows who else works there; the next start releases it.
+            if let Ok(others) = self.store.list_sessions() {
+                gitrec::release_git(session, &others);
+            }
         } else if session.host != switchyard_proto::LOCAL_HOST {
             if let (Ok(ws), Ok(runtime)) = (
                 self.workspace(&session.host),
