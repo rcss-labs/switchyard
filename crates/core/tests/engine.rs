@@ -2486,6 +2486,8 @@ async fn codex_starts_with_the_owners_look_and_model_under_our_rules() {
     )
     .unwrap();
     let s = rig.scratch(json!({"agent": "codex"})).await;
+    // Reading the profile blocks this thread, and with it the Core that would start the agent.
+    rig.agent_ready(&s).await;
     wait_profile(&s, "gpt-6.1-sol", true).await;
     wait_profile(&s, "current-dir", true).await;
     wait_profile(&s, "approval_policy = \"on-request\"", true).await;
