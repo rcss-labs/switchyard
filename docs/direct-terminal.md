@@ -254,11 +254,16 @@ Order: T1 first (contract). Then T2, T3, T4, T5 in parallel. T6 after T2+T3. T7,
 
 **T11 Removal and packaging.** Delete `crates/workspace/src/tmux.rs`, the bundled tmux, the unit and plist settings; migration sweep at first start; docs (design.md 4.2, api.md, remote.md, sandbox.md). Tests: `first_start_after_update_ends_tmux_agents_and_marks_update`; package tests of section 8. Done when `grep -ri tmux` finds only the migration code and the release notes.
 
-## 11. Open questions for the owner
+## 11. Answered questions (2026-12-22)
 
-1. Coming back: resume every agent that was open (two at a time, older than 3 days stay asleep), or only the one on screen and the rest when selected?
-2. A network host allowed "once" stays open in an idle agent until your next prompt or until you are not looking at it, because Core will not restart an agent under your hands. Accept, or restart at the end of the turn and lose unsent text?
-3. Quit while agents work: is Quit / Cancel enough, or also "Quit when they finish"?
-4. Claude's trust question: is trusting the worktree root once acceptable, or answer it for each new agent?
-5. An old Runner on a host: update it without asking, or on a click?
-6. Remote hosts stay Linux only. Is a macOS host needed for "the same options"?
+By the owner:
+
+1. Claude's trust question: answered once for the folder that holds the worktrees (and the scratch root). Switchyard keeps showing a repository's own hooks and risky settings before the agent starts.
+2. Remote hosts: Linux only. A Mac as a remote host is not needed.
+
+Chosen, told to the owner:
+
+3. At start every open agent resumes, two at a time, the one on screen first; agents not used for 3 days wait for a click.
+4. Quitting while agents work: Quit or Cancel.
+5. A `once` network host closes at the next restart, at the latest with the next prompt (section 4); the hook refuses calls to it in between.
+6. An old Runner on a host is updated on a click, because it stops the agents there.
