@@ -23,7 +23,7 @@ enum AppQuit {
     }
 
     /// Longer than stopping the agents and closing the terminals may take (`AppDelegate.stopAgents`).
-    static var limit: TimeInterval = 20
+    static var limit: TimeInterval = 22
     private static var ending = false
 
     /// Once the quit is agreed the app goes, even if something in it hangs. Its terminals close with it, and
@@ -113,10 +113,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mustAsk = { model.store.quitQuestion(reason: .quit) != nil }
         askToStop = { await model.store.askToStop(for: .quit) }
         // Agents first stop the way their CLI expects (Core waits at most 10 s), then the terminals close.
-        // At logout and shutdown the whole wait is shorter than the 20 s the system gives.
+        // The terminals get the time `yard run` needs to stop its agent when Core could not do it. At logout and
+        // shutdown the whole wait is shorter than the 20 s the system gives.
         stopAgents = { cause in
+            let began = ContinuousClock.now
             await model.store.stopAllRuns(reason: .appQuit, limit: cause == .system ? .seconds(8) : .seconds(10))
-            await model.terminals.endAll(limit: cause == .system ? .seconds(2) : .seconds(5))
+            let left = Duration.seconds(10) - (ContinuousClock.now - began)
+            await model.terminals.endAll(limit: cause == .system ? max(.seconds(2), min(left, TerminalProcesses.stopLimit)) : TerminalProcesses.stopLimit)
         }
         UnsavedEdits.fileName = { model.store.toolFiles.isDirty ? model.store.toolFiles.current?.file.title : nil }
     }

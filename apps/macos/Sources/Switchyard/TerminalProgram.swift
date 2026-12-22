@@ -38,6 +38,9 @@ struct TerminalProgram: Equatable {
 
 /// The processes of one terminal: the program and what it started there.
 enum TerminalProcesses {
+    /// `yard run` takes up to 8 s to stop an agent (docs/direct-terminal.md, section 5), and must not be ended before.
+    static let stopLimit = Duration.seconds(9)
+
     /// Asks the program to end as closing a terminal window does, and ends by force what is left after `limit`.
     static func end(session leader: pid_t, limit: Duration) async {
         guard leader > 1 else { return }
