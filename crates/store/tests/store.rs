@@ -177,6 +177,7 @@ fn other_entities_roundtrip() {
         ssh_target: "me@box".into(),
         daemon_version: None,
         status: HostStatus::Connected,
+        update_command: None,
     };
     store.upsert_host(&host).unwrap();
     assert_eq!(store.list_hosts().unwrap(), vec![host.clone()]);
@@ -1053,6 +1054,7 @@ fn host() -> Host {
         ssh_target: "me@box".into(),
         daemon_version: None,
         status: HostStatus::Connected,
+        update_command: None,
     }
 }
 

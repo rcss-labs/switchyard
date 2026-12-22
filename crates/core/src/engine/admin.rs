@@ -113,9 +113,6 @@ impl Engine {
         ssh_target: &str,
         link_key: Option<&str>,
     ) -> ApiResult {
-        if self.store.get_host(name).map_err(store_err)?.is_some() {
-            return Err(conflict("a host with this name exists"));
-        }
         let links = self
             .links()
             .ok_or_else(|| internal("remote hosts are not available"))?;
@@ -123,6 +120,28 @@ impl Engine {
             if !switchyard_proto::linkkey::is_valid_key(key) {
                 return Err(invalid("link_key must be 64 hex digits"));
             }
+        }
+        if let Some(known) = self.store.get_host(name).map_err(store_err)? {
+            if known.ssh_target != ssh_target {
+                return Err(conflict(format!(
+                    "the name {name} belongs to {}, not {ssh_target}: choose another name, or remove it first with `yard host remove {name}`",
+                    known.ssh_target
+                )));
+            }
+            // The same host again is an update: its Runner was just replaced, with a new key.
+            // The link reads the key file at every connect, so it fits from the next one on.
+            if let Some(key) = link_key {
+                links.store_key(name, key).map_err(internal)?;
+            }
+            if !links.hosts().iter().any(|h| h.name == name) {
+                links
+                    .add(name, ssh_target)
+                    .map_err(|e| invalid(e.to_string()))?;
+            }
+            let current = links.hosts().into_iter().find(|h| h.name == name);
+            return to_value(&current.unwrap_or(known));
+        }
+        if let Some(key) = link_key {
             links.store_key(name, key).map_err(internal)?;
         }
         links
@@ -133,6 +152,7 @@ impl Engine {
             ssh_target: ssh_target.into(),
             daemon_version: None,
             status: HostStatus::Connecting,
+            update_command: None,
         };
         self.store.upsert_host(&host).map_err(store_err)?;
         to_value(&host)

@@ -52,7 +52,8 @@ impl Default for SshOptions {
     fn default() -> Self {
         Self {
             program: "ssh".into(),
-            remote_command: vec!["switchyard-runner".into(), "bridge".into()],
+            // Where `yard host add` installs it, relative to the home folder ssh starts in.
+            remote_command: vec![".local/bin/switchyard-runner".into(), "bridge".into()],
         }
     }
 }
@@ -197,7 +198,11 @@ mod tests {
         assert!(!argv.iter().any(|a| a.contains("UserKnownHostsFile")));
         let dashdash = argv.iter().position(|a| a == "--").unwrap();
         assert_eq!(argv[dashdash + 1], "sam@build-box");
-        assert_eq!(&argv[dashdash + 2..], ["switchyard-runner", "bridge"]);
+        // Where `yard host add` put it: a non-login ssh has no ~/.local/bin in its PATH.
+        assert_eq!(
+            &argv[dashdash + 2..],
+            [".local/bin/switchyard-runner", "bridge"]
+        );
         assert!(argv.contains(&"BatchMode=yes".to_string()));
     }
 

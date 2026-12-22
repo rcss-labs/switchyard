@@ -519,6 +519,7 @@ mod tests {
             ssh_target: "me@dev".into(),
             daemon_version: None,
             status: HostStatus::Connecting,
+            update_command: None,
         };
         state.apply_event(Event::HostChanged(host.clone()));
         host.status = HostStatus::Connected;

@@ -67,6 +67,18 @@ pub fn stored_core_id(data_dir: &std::path::Path) -> String {
     id
 }
 
+fn host_record(name: &str, ssh_target: &str, status: &LinkStatus) -> Host {
+    let status_now = host_status(status);
+    Host {
+        name: name.to_string(),
+        ssh_target: ssh_target.to_string(),
+        daemon_version: daemon_version(status),
+        status: status_now,
+        update_command: (status_now == HostStatus::NeedsUpdate)
+            .then(|| Host::update_command_for(name, ssh_target)),
+    }
+}
+
 fn host_status(status: &LinkStatus) -> HostStatus {
     match status {
         LinkStatus::Connecting => HostStatus::Connecting,
@@ -164,12 +176,9 @@ impl HostLinks {
         let bus = self.dispatcher.bus().clone();
         let (host_name, target) = (name.to_string(), ssh_target.to_string());
         let on_status = Arc::new(move |status: LinkStatus| {
-            bus.publish(&Event::HostChanged(Host {
-                name: host_name.clone(),
-                ssh_target: target.clone(),
-                daemon_version: daemon_version(&status),
-                status: host_status(&status),
-            }));
+            bus.publish(&Event::HostChanged(host_record(
+                &host_name, &target, &status,
+            )));
         });
         let handle = supervise_as(
             self.core_id.clone(),
@@ -198,15 +207,7 @@ impl HostLinks {
         let links = self.links.lock().unwrap();
         let mut hosts: Vec<Host> = links
             .iter()
-            .map(|(name, e)| {
-                let status = e.handle.status();
-                Host {
-                    name: name.clone(),
-                    ssh_target: e.ssh_target.clone(),
-                    daemon_version: daemon_version(&status),
-                    status: host_status(&status),
-                }
-            })
+            .map(|(name, e)| host_record(name, &e.ssh_target, &e.handle.status()))
             .collect();
         hosts.sort_by(|a, b| a.name.cmp(&b.name));
         hosts
@@ -255,7 +256,10 @@ impl HostLinks {
             if matches!(entry.handle.status(), LinkStatus::NeedsUpdate { .. }) {
                 return Err(RpcError {
                     code: switchyard_proto::error_code::CONFLICT,
-                    message: format!("Update Switchyard on {host}: the version there is too old"),
+                    message: format!(
+                        "Update Switchyard on {host}: the version there is too old. Run this on this computer: {}",
+                        Host::update_command_for(host, &entry.ssh_target)
+                    ),
                 });
             }
             entry.handle.call_future(method, params, timeout)

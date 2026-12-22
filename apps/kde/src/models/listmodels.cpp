@@ -255,10 +255,10 @@ QList<Approval> ApprovalModel::pendingFor(const QString &sessionId) const
 
 // ---- hosts -------------------------------------------------------------------------------------------
 
-namespace HostRole { enum { Name = Qt::UserRole + 1, SshTarget, DaemonVersion, Status }; }
+namespace HostRole { enum { Name = Qt::UserRole + 1, SshTarget, DaemonVersion, Status, UpdateCommand }; }
 QHash<int, QByteArray> HostTraits::roles()
 {
-    return {{HostRole::Name, "name"}, {HostRole::SshTarget, "sshTarget"}, {HostRole::DaemonVersion, "daemonVersion"}, {HostRole::Status, "status"}};
+    return {{HostRole::Name, "name"}, {HostRole::SshTarget, "sshTarget"}, {HostRole::DaemonVersion, "daemonVersion"}, {HostRole::Status, "status"}, {HostRole::UpdateCommand, "updateCommand"}};
 }
 QVariant HostTraits::data(const Host &h, int role)
 {
@@ -267,6 +267,7 @@ QVariant HostTraits::data(const Host &h, int role)
     case HostRole::SshTarget: return h.sshTarget;
     case HostRole::DaemonVersion: return h.daemonVersion;
     case HostRole::Status: return toWire(h.status);
+    case HostRole::UpdateCommand: return h.updateCommand;
     }
     return {};
 }

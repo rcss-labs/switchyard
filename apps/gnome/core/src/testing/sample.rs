@@ -447,12 +447,14 @@ pub fn sample_data() -> FakeData {
         ssh_target: "dev@build-box.internal".into(),
         daemon_version: Some("0.1.0".into()),
         status: HostStatus::Connected,
+        update_command: None,
     });
     data.hosts.push(Host {
         name: "gpu-lab".into(),
         ssh_target: "dev@gpu-lab.internal".into(),
         daemon_version: None,
         status: HostStatus::Disconnected,
+        update_command: None,
     });
 
     data.settings = Settings {

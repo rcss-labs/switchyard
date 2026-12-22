@@ -560,6 +560,25 @@ pub struct Host {
     #[serde(default)]
     pub daemon_version: Option<String>,
     pub status: HostStatus,
+    /// Only when `status` is `needs_update`: the exact command that updates the Runner there. The
+    /// owner runs it on the computer Core runs on; clients only show it, as text to copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_command: Option<String>,
+}
+
+impl Host {
+    /// `yard host add <name> <target>`, quoted for a shell where a word needs it.
+    pub fn update_command_for(name: &str, ssh_target: &str) -> String {
+        fn word(text: &str) -> String {
+            let plain = |c: char| c.is_ascii_alphanumeric() || "@._:/+%=-".contains(c);
+            if !text.is_empty() && text.chars().all(plain) {
+                text.to_string()
+            } else {
+                format!("'{}'", text.replace('\'', "'\\''"))
+            }
+        }
+        format!("yard host add {} {}", word(name), word(ssh_target))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

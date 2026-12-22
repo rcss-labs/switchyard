@@ -948,6 +948,15 @@ impl SettingsView {
                 row.add_suffix(&remove);
             }
             list.add(&row);
+            if let Some(text) = host_update_text(host) {
+                // The command can be selected and copied as it is.
+                let hint = adw::ActionRow::new();
+                hint.set_title("Update the Runner on this host");
+                hint.set_subtitle(&escape(&text));
+                hint.set_subtitle_selectable(true);
+                hint.add_css_class("monospace");
+                list.add(&hint);
+            }
         }
         column.append(&list);
         column

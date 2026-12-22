@@ -188,6 +188,7 @@ impl Default for FakeData {
                 ssh_target: String::new(),
                 daemon_version: Some("0.1.0".into()),
                 status: HostStatus::Connected,
+                update_command: None,
             }],
             settings: Settings::default(),
             policies: vec![],
@@ -1251,6 +1252,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 ssh_target: str_param(params, "ssh_target")?.into(),
                 daemon_version: None,
                 status: HostStatus::Connecting,
+                update_command: None,
             };
             data.hosts.push(host.clone());
             events.push(Event::HostChanged(host.clone()));
