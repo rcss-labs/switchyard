@@ -552,8 +552,10 @@ async fn a_remote_agents_sandbox_is_made_from_the_facts_of_its_own_computer() {
             _ => codex_profile(&host, &id),
         };
         for place in [&there, &host.run_dir.join("control.sock"), &rules] {
-            let place = format!("\"{}\"", place.display());
-            assert!(text.contains(&place), "{agent}: {place} in {text}");
+            // Codex on Linux is given the real path of the same place.
+            let real = std::fs::canonicalize(place).unwrap();
+            let listed = [place, &real].map(|p| text.contains(&format!("\"{}\"", p.display())));
+            assert!(listed.contains(&true), "{agent}: {place:?} in {text}");
         }
         assert!(!text.contains(&here), "{agent}: {here} in {text}");
 
@@ -736,7 +738,7 @@ async fn an_agent_that_points_its_folder_at_another_repository_does_not_get_that
 }
 
 /// Claude asks about some files even where the owner opened the folder. Whether a call writes only
-/// there is what the agent's computer says: `~` is another folder here.
+/// there is what the agent's computer says.
 #[tokio::test]
 async fn claudes_own_prompt_on_a_host_is_answered_at_once_only_for_folders_opened_there() {
     let (mut rig, host) = remote().await;
@@ -749,10 +751,13 @@ async fn claudes_own_prompt_on_a_host_is_answered_at_once_only_for_folders_opene
     let socket = run.launch["env"]["SWITCHYARD_SOCKET"].as_str().unwrap();
     let mut agent = Client::connect(std::path::Path::new(socket)).await;
     let path = rig.session(&id).await["path"].as_str().unwrap().to_string();
+    // Whole paths: the Runner of this test runs in the process of the test, whose `~` is not the host's.
+    let home = std::fs::canonicalize(&host.home).unwrap();
+    let there = |file: &str| format!("touch {}", home.join(file).display());
     for (command, mode, answer) in [
-        ("touch ~/second/.vscode/tasks.json", "allow", "allow"),
-        ("touch .vscode/tasks.json", "allow", "undecided"),
-        ("touch ~/third/a.txt", "ask", "undecided"),
+        (there("second/.vscode/tasks.json"), "allow", "allow"),
+        ("touch .vscode/tasks.json".into(), "allow", "undecided"),
+        (there("third/a.txt"), "ask", "undecided"),
     ] {
         let call = json!({"session_id": id, "tool_name": "Bash", "cwd": path,
             "tool_input": {"command": command}, "wait_seconds": 1});
