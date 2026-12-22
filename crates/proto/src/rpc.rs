@@ -133,6 +133,7 @@ pub mod method {
     pub const SESSIONS_FINISH: &str = "sessions.finish";
     pub const SESSIONS_GRADUATE: &str = "sessions.graduate";
     pub const SESSIONS_DISCARD: &str = "sessions.discard";
+    pub const SESSIONS_REMOVE: &str = "sessions.remove";
     pub const SESSIONS_LINK_SOURCE: &str = "sessions.link_source";
     pub const SESSIONS_SET_OVERRIDES: &str = "sessions.set_overrides";
     pub const SESSIONS_BRIEF: &str = "sessions.brief";

@@ -120,7 +120,7 @@ impl Engine {
     /// Reads the whole log once, cuts it into local days and replaces ALL the session's usage
     /// rows in one step, so a session never has days cut in two ways. Nothing is replaced when
     /// the log is gone or holds less than what is recorded (a shortened log).
-    fn ingest_session_usage(&self, s: &Session) {
+    pub(crate) fn ingest_session_usage(&self, s: &Session) {
         let files = self.session_logs(s);
         if files.is_empty() {
             return;
