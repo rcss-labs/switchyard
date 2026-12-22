@@ -412,6 +412,7 @@ fn closing_the_app_only_reads_and_never_ends_an_agent() {
             || m == "system.ping"
             || m == "events.subscribe"
             || m == "usage.summary"
+            || m == "extensions.warnings"
             || m == "updates.status"
             || m == "agents.programs"),
         "{called:?}"

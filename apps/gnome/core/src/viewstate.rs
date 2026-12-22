@@ -20,11 +20,47 @@ pub enum SavedSelection {
         page: String,
     },
     Extensions,
+    Usage,
+    Machine,
+}
+
+/// The colour scheme the owner chose. Kept by the client, not by Core, and applied at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Theme {
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
+    pub fn name(self) -> &'static str {
+        match self {
+            Theme::System => "system",
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Theme::System => "System",
+            Theme::Light => "Light",
+            Theme::Dark => "Dark",
+        }
+    }
+    pub fn from_name(name: &str) -> Option<Theme> {
+        Theme::ALL.into_iter().find(|t| t.name() == name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ViewState {
+    pub theme: Option<String>,
+    pub usage_days: Option<u32>,
+    pub usage_metric: Option<String>,
+    pub usage_grouping: Option<String>,
+    pub machine_period: Option<String>,
     pub selection: Option<SavedSelection>,
     /// Tab last used per agent id.
     pub tabs: BTreeMap<String, String>,
@@ -78,6 +114,13 @@ impl ViewState {
         file.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
         file.sync_all()?;
         std::fs::rename(temp, path)
+    }
+
+    pub fn theme(&self) -> Theme {
+        self.theme
+            .as_deref()
+            .and_then(Theme::from_name)
+            .unwrap_or(Theme::System)
     }
 
     pub fn tab_for(&self, agent_id: &str) -> Option<&str> {
@@ -194,6 +237,41 @@ mod tests {
             resolve_selection(None, &loaded()),
             SavedSelection::Agent { .. }
         ));
+    }
+
+    #[test]
+    fn the_theme_choice_is_kept_and_an_unknown_one_means_the_system_theme() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("view.json");
+        assert_eq!(ViewState::default().theme(), Theme::System);
+        let view = ViewState {
+            theme: Some("dark".into()),
+            ..Default::default()
+        };
+        view.save(&path).unwrap();
+        assert_eq!(ViewState::load(&path).theme(), Theme::Dark);
+        let odd = ViewState {
+            theme: Some("sepia".into()),
+            ..Default::default()
+        };
+        assert_eq!(odd.theme(), Theme::System);
+        for theme in Theme::ALL {
+            assert_eq!(Theme::from_name(theme.name()), Some(theme));
+        }
+        assert_eq!(Theme::ALL.map(Theme::label), ["System", "Light", "Dark"]);
+    }
+
+    #[test]
+    fn usage_and_machine_are_restored_like_any_other_page() {
+        let state = loaded();
+        for page in [SavedSelection::Usage, SavedSelection::Machine] {
+            assert_eq!(resolve_selection(Some(&page), &state), page);
+        }
+        let json = serde_json::to_string(&SavedSelection::Machine).unwrap();
+        assert_eq!(
+            serde_json::from_str::<SavedSelection>(&json).unwrap(),
+            SavedSelection::Machine
+        );
     }
 
     #[test]
