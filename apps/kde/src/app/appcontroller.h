@@ -45,6 +45,10 @@ class AppController : public QObject {
     Q_PROPERTY(QVariantList repos READ repos NOTIFY configChanged)
     Q_PROPERTY(QVariantList credentials READ credentials NOTIFY configChanged)
     Q_PROPERTY(QStringList hostNames READ hostNames NOTIFY configChanged)
+    /// Said on the pages about this computer when there is another host, and on the Machine page while an agent runs
+    /// on one. Empty otherwise.
+    Q_PROPERTY(QString thisComputerNote READ thisComputerNote NOTIFY configChanged)
+    Q_PROPERTY(QString notMeasuredNote READ notMeasuredNote NOTIFY countsChanged)
     Q_PROPERTY(QVariantMap loadErrors READ loadErrors NOTIFY loadErrorsChanged)
     Q_PROPERTY(bool adminUnlocked READ adminUnlocked NOTIFY adminChanged)
     Q_PROPERTY(QVariantMap usageToday READ usageToday NOTIFY configChanged)
@@ -196,6 +200,8 @@ public:
     sy::AgentModel *agentModel() { return &m_agents; }
     sy::ApprovalModel *approvalModel() { return &m_approvals; }
     sy::InboxModel *inboxModel() { return &m_inbox; }
+    QString thisComputerNote() const;
+    QString notMeasuredNote() const;
     int waitingCount() const { return m_agents.waitingCount(); }
     int inboxUnseen() const { return m_inbox.unseenCount(); }
     int agentCount() const { return m_agents.rowCount(); }

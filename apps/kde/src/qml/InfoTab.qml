@@ -20,7 +20,7 @@ QQC2.ScrollView {
     property var seenExtensions: []      // what this agent sees (extensions.list with session_id)
     property string seenError: ""
     function loadSeenExtensions() {
-        if (!agent.id) return
+        if (!agent.id || agent.notYetReason) return // Core reads the skills of this computer only
         const id = agent.id
         app.call("extensions.list", { session_id: id }, function(ok, r, m) {
             if (tab.agent.id !== id) return
@@ -138,7 +138,7 @@ QQC2.ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: Kirigami.Units.largeSpacing
             Layout.rightMargin: Kirigami.Units.largeSpacing
-            visible: tab.seenError !== "" && app.extensionsSupported
+            visible: !tab.agent.notYetReason && tab.seenError !== "" && app.extensionsSupported
             type: Kirigami.MessageType.Error
             text: app.plainText("Could not load them: " + tab.seenError)
             actions: Kirigami.Action { text: "Retry"; onTriggered: tab.loadSeenExtensions() }
@@ -146,12 +146,14 @@ QQC2.ScrollView {
         QQC2.Label {
             textFormat: Text.PlainText
             Layout.leftMargin: Kirigami.Units.largeSpacing
-            visible: !app.extensionsSupported || (tab.seenError === "" && tab.seenExtensions.length === 0)
+            objectName: "seenExtensionsNote"
+            visible: !!tab.agent.notYetReason || !app.extensionsSupported || (tab.seenError === "" && tab.seenExtensions.length === 0)
             opacity: 0.7
-            text: app.extensionsSupported ? "None. Turn skills or plugins on under Skills & Plugins." : "This Switchyard Core does not report skills and plugins."
+            text: tab.agent.notYetReason ? tab.agent.notYetReason : app.extensionsSupported ? "None. Turn skills or plugins on under Skills & Plugins." : "This Switchyard Core does not report skills and plugins."
         }
         Flow {
             objectName: "seenExtensions"
+            visible: !tab.agent.notYetReason
             Layout.leftMargin: Kirigami.Units.largeSpacing
             Layout.rightMargin: Kirigami.Units.largeSpacing
             Layout.fillWidth: true

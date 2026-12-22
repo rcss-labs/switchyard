@@ -91,7 +91,8 @@ pub struct AgentView {
     info_sig: Cell<u64>,
     data_sig: Cell<u64>,
     notes: RefCell<Vec<Note>>,
-    seen_extensions: RefCell<Vec<Extension>>,
+    /// None until Core answered; an error is shown as one, never as "None".
+    seen_extensions: RefCell<Option<Result<Vec<Extension>, String>>>,
     restoring: Cell<bool>,
 }
 
@@ -235,7 +236,7 @@ impl AgentView {
             info_sig: Cell::new(0),
             data_sig: Cell::new(0),
             notes: RefCell::new(vec![]),
-            seen_extensions: RefCell::new(vec![]),
+            seen_extensions: RefCell::new(None),
             restoring: Cell::new(false),
         });
         let weak = Rc::downgrade(&view);
@@ -280,7 +281,7 @@ impl AgentView {
                 sig.set(0);
             }
             self.notes.borrow_mut().clear();
-            self.seen_extensions.borrow_mut().clear();
+            *self.seen_extensions.borrow_mut() = None;
             self.brief.show(None, "Loading the brief...");
             self.plan.show(None, "Loading the plan...");
             self.stack.set_visible_child_name(Tab::Terminal.name());
@@ -438,6 +439,10 @@ impl AgentView {
             let (ctx, s, root) = (self.ctx.clone(), session.clone(), self.root.clone());
             discard.connect_clicked(move |_| dialogs::discard(&ctx, &root, &s));
             graduate.set_can_shrink(true);
+            if let Some(reason) = app_core::otherhosts::not_yet(&session.host) {
+                graduate.set_sensitive(false);
+                graduate.set_tooltip_text(Some(&reason));
+            }
             discard.set_can_shrink(true);
             self.actions.append(&graduate);
             self.actions.append(&discard);
@@ -924,17 +929,22 @@ impl AgentView {
             ),
             Tab::Info => {
                 let (this2, id2) = (this.clone(), id.clone());
-                self.ctx.call::<Vec<Extension>>(
-                    method::EXTENSIONS_LIST,
-                    json!({"session_id": id2}),
-                    move |r| {
-                        if let Some(v) = still_current(&this2) {
-                            *v.seen_extensions.borrow_mut() = r.unwrap_or_default();
-                            v.info_sig.set(0);
-                            v.refresh(&v.ctx.controller.snapshot());
-                        }
-                    },
-                );
+                let session = self.session(&self.ctx.controller.snapshot());
+                // Core reads the skills of this computer only, so a remote agent is not asked about.
+                if session.is_none_or(|s| s.host == LOCAL_HOST) {
+                    self.ctx.call::<Vec<Extension>>(
+                        method::EXTENSIONS_LIST,
+                        json!({"session_id": id2}),
+                        move |r| {
+                            if let Some(v) = still_current(&this2) {
+                                *v.seen_extensions.borrow_mut() =
+                                    Some(r.map_err(|e| e.user_message()));
+                                v.info_sig.set(0);
+                                v.refresh(&v.ctx.controller.snapshot());
+                            }
+                        },
+                    );
+                }
                 self.ctx.call::<Vec<Note>>(
                     method::NOTES_LIST,
                     json!({"session_id": id}),
@@ -1224,12 +1234,21 @@ impl AgentView {
         manage.connect_clicked(move |_| ctx.command(UiCommand::OpenExtensions));
         skills.set_header_suffix(Some(&manage));
         let seen = self.seen_extensions.borrow().clone();
-        if seen.is_empty() {
+        let line = match (app_core::otherhosts::not_yet(&session.host), &seen) {
+            (Some(reason), _) => Some(reason),
+            (None, None) => Some("Loading...".into()),
+            (None, Some(Err(message))) => Some(format!("Could not load them: {message}")),
+            (None, Some(Ok(list))) => list.is_empty().then(|| "None".into()),
+        };
+        if let Some(line) = line {
             let row = adw::ActionRow::new();
-            row.set_title("None");
+            row.set_use_markup(false);
+            row.set_title(&line);
+            row.add_css_class("dim-label");
             skills.add(&row);
         }
-        for e in &seen {
+        let list = seen.and_then(Result::ok).unwrap_or_default();
+        for e in list.iter().filter(|_| session.host == LOCAL_HOST) {
             let row = adw::ActionRow::new();
             row.set_title(&app_core::markdown::escape(&e.name));
             row.set_subtitle(&format!(

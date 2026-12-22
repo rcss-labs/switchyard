@@ -68,6 +68,8 @@ private struct HeaderRow: View {
             .disabled(!folder.isEnabled).help(folder.disabledReason ?? "Open this agent's folder")
             if session.workspaceKind == .scratch {
                 Button("Graduate to repo…") { showGraduate = true }
+                    .disabled(OtherComputers.notYet(session.host) != nil)
+                    .help(OtherComputers.notYet(session.host) ?? "Moves the scratch folder to a new repository")
                 Button("Finish & discard", role: .destructive) { confirmDiscard = true }
             } else if session.state != .done {
                 Button("Finish…") { showFinish = true }
@@ -313,7 +315,10 @@ struct FinishSheet: View {
                 ForEach(warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").font(.callout) }
                 HStack { Spacer(); Button("Close") { dismiss() }.buttonStyle(SignalButtonStyle()).keyboardShortcut(.defaultAction) }
             } else {
-                Toggle("Open a draft pull request", isOn: $steps.openDraftPr)
+                let notYet = OtherComputers.notYet(session.host)
+                Toggle("Open a draft pull request", isOn: Binding(get: { steps.possible(on: session.host).openDraftPr }, set: { steps.openDraftPr = $0 }))
+                    .disabled(notYet != nil)
+                if let notYet { Text(verbatim: notYet).font(.caption).foregroundStyle(.secondary) }
                 Toggle("Comment on the source ticket with a summary", isOn: $steps.commentBack)
                     .disabled(session.sourceItemId == nil)
                 if session.sourceItemId == nil { Text("Link a ticket first to enable comment-back.").font(.caption).foregroundStyle(.secondary) }
@@ -325,7 +330,7 @@ struct FinishSheet: View {
                     Button {
                         Task {
                             working = true
-                            if let result = await store.finish(session.id, steps: steps) {
+                            if let result = await store.finish(session.id, steps: steps.possible(on: session.host)) {
                                 warnings = result.warnings
                                 if warnings.isEmpty { dismiss() } else { finished = true }
                             }

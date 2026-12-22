@@ -221,6 +221,7 @@ private struct AgentsPane: View {
                 Section("Programs") {
                     ProgramRow(agent: .claude, path: draft.claudePath)
                     ProgramRow(agent: .codex, path: draft.codexPath)
+                    if let note = OtherComputers.pageNote(store.hosts) { Text(note).font(.caption).foregroundStyle(.secondary) }
                 }
             } right: {
                 Section("Repositories") {

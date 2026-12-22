@@ -16,6 +16,7 @@
 using namespace sy;
 
 namespace {
+bool isLocalHost(const QString &host) { return host.isEmpty() || host == QLatin1String("local"); }
 QString wireString(const QVariantMap &m, const char *key) { return m.value(QLatin1String(key)).toString(); }
 RpcResult localFailure(const QString &message)
 {
@@ -618,6 +619,8 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["name"] = s.name;
     m["agent"] = toWire(s.agent);
     m["host"] = s.host;
+    // Why something is off for this agent; empty for one on this computer.
+    m["notYetReason"] = isLocalHost(s.host) ? QString() : QStringLiteral("Not available for agents on %1 yet").arg(s.host);
     m["workspaceKind"] = toWire(s.workspaceKind);
     m["isScratch"] = s.workspaceKind == WorkspaceKind::Scratch;
     m["path"] = s.path;
@@ -713,6 +716,17 @@ QVariantList AppController::credentials() const
     QVariantList out;
     for (const auto &c : m_credentials) out << c.toJson().toVariantMap();
     return out;
+}
+QString AppController::thisComputerNote() const
+{
+    return hostNames().size() > 1 ? QStringLiteral("For this computer only. Agents on other computers do not use it.") : QString();
+}
+QString AppController::notMeasuredNote() const
+{
+    for (const auto &s : m_agents.all())
+        if (!isLocalHost(s.host) && s.state != SessionState::Done && s.state != SessionState::Failed && s.waitingReason != WaitingReason::Interrupted)
+            return QStringLiteral("Agents on other computers are not measured yet");
+    return {};
 }
 QStringList AppController::hostNames() const
 {

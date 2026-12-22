@@ -1340,6 +1340,33 @@ private slots:
         QVERIFY(opener.urls.isEmpty());
     }
 
+    void whatAnotherComputerCannotDoYetIsSaidOnlyForItsAgents()
+    {
+        Env env;
+        for (auto &s : env.daemon.sessions) s.host = "local";
+        env.daemon.hosts.clear();
+        QVERIFY(env.connected());
+        env.controller.selectAgent("s1");
+        QCOMPARE(env.controller.selectedAgent().value("notYetReason").toString(), QString());
+        QCOMPARE(env.controller.thisComputerNote(), QString());
+        QCOMPARE(env.controller.notMeasuredNote(), QString());
+
+        Env far;
+        for (auto &s : far.daemon.sessions) s.host = "local";
+        auto &s = far.daemon.sessions["s1"];
+        s.host = "build-box";
+        s.state = SessionState::Running;
+        s.waitingReason.reset();
+        Host host;
+        host.name = "build-box";
+        far.daemon.hosts.insert(host.name, host);
+        QVERIFY(far.connected());
+        far.controller.selectAgent("s1");
+        QCOMPARE(far.controller.selectedAgent().value("notYetReason").toString(), QString("Not available for agents on build-box yet"));
+        QTRY_COMPARE(far.controller.thisComputerNote(), QString("For this computer only. Agents on other computers do not use it."));
+        QCOMPARE(far.controller.notMeasuredNote(), QString("Agents on other computers are not measured yet"));
+    }
+
     void theFolderButtonIsOffForARemoteAgentAndForAFolderThatIsGone()
     {
         Env env;

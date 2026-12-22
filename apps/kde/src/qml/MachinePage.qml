@@ -135,6 +135,7 @@ Kirigami.Page {
                                 text: "No agent is running on this computer."
                                 opacity: 0.7
                             }
+                            QQC2.Label { objectName: "notMeasuredNote"; visible: text !== ""; text: app.notMeasuredNote; opacity: 0.7; font: Kirigami.Theme.smallFont }
                         }
                     }
 

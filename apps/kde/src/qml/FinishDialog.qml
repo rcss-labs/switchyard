@@ -12,7 +12,7 @@ SyDialog {
     title: "Finish agent"
     onOpened: {
         const d = (app.settings.finish_defaults || {})
-        pr.checked = d.open_draft_pr !== false
+        pr.checked = d.open_draft_pr !== false && !agent.notYetReason
         comment.checked = d.comment_back !== false && !!agent.sourceItemId
         worktree.checked = d.remove_worktree !== false && agent.workspaceKind === "worktree"
         obsidian.checked = d.export_to_obsidian === true
@@ -21,7 +21,8 @@ SyDialog {
     ColumnLayout {
         spacing: Kirigami.Units.smallSpacing
         QQC2.Label { textFormat: Text.PlainText; text: "Choose what happens when \"" + (dialog.agent.name || "") + "\" finishes."; wrapMode: Text.Wrap; Layout.fillWidth: true }
-        QQC2.CheckBox { id: pr; text: "Open a draft pull request linked to the source"; enabled: dialog.agent.workspaceKind === "worktree" }
+        QQC2.CheckBox { id: pr; objectName: "draftPrBox"; text: "Open a draft pull request linked to the source"; enabled: dialog.agent.workspaceKind === "worktree" && !dialog.agent.notYetReason }
+        QQC2.Label { objectName: "draftPrNotYet"; textFormat: Text.PlainText; visible: !!dialog.agent.notYetReason; text: dialog.agent.notYetReason || ""; opacity: 0.7; font: Kirigami.Theme.smallFont; Layout.fillWidth: true; wrapMode: Text.Wrap }
         QQC2.CheckBox { id: comment; text: "Comment on the ticket or thread with a summary and PR link"; enabled: !!dialog.agent.sourceItemId }
         QQC2.CheckBox { id: worktree; text: "Remove the worktree"; enabled: dialog.agent.workspaceKind === "worktree" }
         QQC2.CheckBox { id: obsidian; text: "Export plan, decisions and summary to Obsidian" }

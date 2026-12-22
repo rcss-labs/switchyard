@@ -85,8 +85,11 @@ RowLayout {
     }
     QQC2.ToolButton {
         display: header.buttonDisplay
-        QQC2.ToolTip.visible: hovered && header.compact && text !== ""
-        QQC2.ToolTip.text: text
+        objectName: "graduateButton"
+        enabled: !header.agent.notYetReason
+        QQC2.ToolTip.visible: hovered && (!enabled || header.compact)
+        QQC2.ToolTip.text: enabled ? text : app.plainText(header.agent.notYetReason || "")
+        Accessible.description: header.agent.notYetReason || ""
         visible: header.agent.isScratch === true && header.agent.state !== "done"
         text: "Graduate to repo..."
         icon.name: "folder-new"

@@ -87,6 +87,18 @@ Item {
             type: Kirigami.MessageType.Warning
             text: app.plainText(app.extensionWarnings.join("\n"))
         }
+        QQC2.Label {
+            objectName: "thisComputerNote"
+            visible: text !== ""
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
+            Layout.bottomMargin: Kirigami.Units.smallSpacing
+            text: app.thisComputerNote
+            opacity: 0.7
+            font: Kirigami.Theme.smallFont
+            wrapMode: Text.Wrap
+        }
         Kirigami.Separator { Layout.fillWidth: true }
 
         StackLayout {

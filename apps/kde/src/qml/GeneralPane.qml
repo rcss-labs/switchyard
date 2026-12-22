@@ -116,6 +116,7 @@ SettingsPane {
                     Layout.fillWidth: true
         ProgramRow { id: claudeProgram; agent: "claude"; Kirigami.FormData.label: "Claude Code:"; Layout.fillWidth: true }
         ProgramRow { id: codexProgram; agent: "codex"; Kirigami.FormData.label: "Codex:"; Layout.fillWidth: true }
+        QQC2.Label { objectName: "programsThisComputer"; visible: text !== ""; text: app.thisComputerNote; opacity: 0.7; font: Kirigami.Theme.smallFont; Layout.fillWidth: true; wrapMode: Text.Wrap }
                 }
             }
         }

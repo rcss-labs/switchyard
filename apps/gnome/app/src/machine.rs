@@ -52,6 +52,8 @@ pub struct MachineView {
     stack: gtk::Stack,
     /// Says the figures shown are old when the newest request failed.
     stale: adw::Banner,
+    /// Said only while an agent runs on another computer.
+    others: gtk::Label,
     status: adw::StatusPage,
     cards: Vec<Rc<Card>>,
     table: Table,
@@ -289,6 +291,10 @@ impl MachineView {
         let main = gtk::Box::new(gtk::Orientation::Vertical, 16);
         main.append(&graphs);
         main.append(&table_panel);
+        let others = dim_label(app_core::otherhosts::NOT_MEASURED);
+        others.add_css_class("caption");
+        others.set_visible(false);
+        main.append(&others);
 
         let side_title = gtk::Label::new(None);
         side_title.set_xalign(0.0);
@@ -387,6 +393,7 @@ impl MachineView {
             ctx,
             stack,
             stale,
+            others,
             status,
             cards,
             table,
@@ -515,6 +522,8 @@ impl MachineView {
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
         self.set_stale(state.machine.stale_reason());
+        let note = app_core::otherhosts::not_measured(&state.sessions);
+        self.others.set_visible(note.is_some());
         let status = match &state.machine {
             Remote::NotAsked => {
                 self.show_status(

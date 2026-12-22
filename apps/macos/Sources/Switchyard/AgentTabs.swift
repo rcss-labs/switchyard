@@ -484,7 +484,9 @@ struct InfoTab: View {
         let id = session.id
         return VStack(alignment: .leading, spacing: 6) {
             Text("Skills and plugins this agent sees").font(.headline)
-            if store.extensionsSupported == false {
+            if let notYet = OtherComputers.notYet(session.host) {
+                Text(verbatim: notYet).font(.callout).foregroundStyle(.secondary)
+            } else if store.extensionsSupported == false {
                 Text("This version of Core does not report skills and plugins.").font(.callout).foregroundStyle(.secondary)
             } else {
                 Remote(id: "agent-ext-\(id)-\(store.extensions.count)", load: { try await client.listExtensions(sessionId: id) }) { list in

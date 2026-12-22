@@ -592,7 +592,7 @@ impl SettingsView {
         column.append(&repos);
 
         if let Some(settings) = &state.settings {
-            let programs = ProgramsGroup::new(settings, &state.programs);
+            let programs = ProgramsGroup::new(settings, &state.programs, &state.hosts);
             column.append(&programs.group);
             let collected = programs.clone();
             *self.programs_group.borrow_mut() = Some(programs);

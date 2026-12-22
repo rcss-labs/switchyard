@@ -9,6 +9,7 @@ pub mod extensions;
 pub mod forms;
 pub mod machine;
 pub mod markdown;
+pub mod otherhosts;
 pub mod secret;
 pub mod state;
 pub mod suggest;

@@ -207,6 +207,19 @@ The table is the same for every cause: the app quit (`app_quit`), the terminal o
 | Sandbox | Counts as Linux; hosts must be Linux with the packages of sandbox.md | Unchanged. A macOS host is not supported; say so in `hosts.add`. |
 | tmux required on the host | Yes | Removed from `yard host add`. |
 
+### Not yet for agents on a remote computer, planned for 0.1.3
+
+The apps say so where the function is; nothing fails without a word. In every case the rule stays: the Runner looks and acts on the host, Core decides, and an older Runner is reported as needing an update.
+
+| Missing | Place in the code | Approach |
+|---|---|---|
+| Machine load of an agent | `crates/core/src/engine/machine/` (`sampler.rs`, `linux.rs`, `procfs.rs`) reads this computer's processes | Move the Linux probe to the Runner behind a `runner.exec` op `sample {sessions}`; Core keeps the history per host and `machine.status` takes `host`. Asked only while the Machine page is open. |
+| Suggested repository for a new agent | `crates/core/src/engine/suggest.rs`: `discover` walks this computer's folders, `workspace_suggest` | An op `repo_candidates {seeds}` with the same limits runs `discover` on the host; the question to Claude Code or Codex stays on this computer. `workspace.suggest` takes `host`, and the apps ask again when the host changes. |
+| Skills, plugins and global files of the host | `crates/core/src/engine/ext.rs`, `crates/core/src/engine/tool_files/` | Both work on a home folder: run them in the Runner behind ops with the same checks, `host` on `extensions.*` and `tool_files.*`, a host picker on the two pages, the admin unlock for writing as today. |
+| Path of `claude` and `codex` for each host | Settings `claude_path`, `codex_path`; `crates/core/src/engine/programs.rs`, `crates/runner/src/check.rs` | A path for each host in `Host`, checked by the Runner when it is saved and passed with the launch. Until then the Runner finds the programs by itself. |
+| Draft pull request at finish | `sessions_finish` in `crates/core/src/engine/sessions.rs` skips it with a warning; `draft_pr_in_repo` in `crates/intake/src/finish.rs` needs the repository here | Core opens it from here with the origin, branch and base that were recorded on the host; the push goes through the host's git with the credential helper. No token goes to the host. |
+| Graduate a scratch agent | `sessions_graduate` in `crates/core/src/engine/sessions.rs` refuses | An op `graduate {from, to}` that moves the folder on the host and never over an existing one; the agent restarts in the new folder. |
+
 ## 8. Migration
 
 - **Agents still in tmux when the update arrives.** An old agent and its resumed copy must never use one conversation, so the old ones are ended before anything is offered. Core connects to the socket of its data folder's own old server (`<data>/tmux/server.sock`) and asks the system for the process at the other end, so that nothing is taken for ours because of its name. The agents below it get SIGTERM, which keeps the conversation [V], and 5 s; then the rest and the server. The sessions become interrupted with cause `update` and are offered like after a crash. When the server cannot be asked or something does not end, or a process with the session's old socket is still there although it left the server, the session is not offered: it shows the reason, and only Continue starts it. The Runner does the same on a host. No tmux program is needed for this. `Session.tmux_target` stays in the type, empty and ignored, for one release.
