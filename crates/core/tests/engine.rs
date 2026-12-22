@@ -3490,6 +3490,40 @@ async fn folders_the_owners_claude_settings_open_are_protected_and_a_broken_file
     assert!(!denied.contains(&format!("{home}/notes")), "{denied:?}");
 }
 
+#[tokio::test]
+async fn a_dotfiles_link_target_is_protected_at_launch_and_at_every_hook_check() {
+    let mut rig = rig().await;
+    let home = rig.cfg.home.clone();
+    let repo = rig.root.join("dotfiles");
+    std::fs::create_dir_all(repo.join("claude")).unwrap();
+    std::fs::write(repo.join("claude/settings.json"), "{}").unwrap();
+    std::fs::write(repo.join("README.md"), "x").unwrap();
+    std::os::unix::fs::symlink(repo.join("claude"), home.join(".claude")).unwrap();
+    // a link that leads nowhere changes nothing and does not stop the launch
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::os::unix::fs::symlink(repo.join("gone.toml"), home.join(".codex/config.toml")).unwrap();
+    let real = std::fs::canonicalize(repo.join("claude")).unwrap();
+    let real_repo = std::fs::canonicalize(&repo).unwrap();
+
+    let s = rig.scratch(json!({})).await;
+    let denied = claude_deny_write(&s, &rig.cfg);
+    assert!(denied.contains(&real.display().to_string()), "{denied:?}");
+    assert!(
+        !denied.contains(&real_repo.display().to_string()),
+        "{denied:?}"
+    );
+
+    let id = s["id"].as_str().unwrap();
+    let verdict = rig
+        .hook(
+            id,
+            "Write",
+            json!({"file_path": real.join("settings.json"), "content": "{}"}),
+        )
+        .await;
+    assert_eq!(verdict["mode"], "block", "{verdict}");
+}
+
 /// Stops Core and starts it again with another configuration.
 async fn restart_with(rig: &mut Rig, change: impl FnOnce(&mut CoreConfig)) {
     rig.core.take().unwrap().stop().await;

@@ -20,6 +20,9 @@ pub struct Context {
     /// The origin URL Core recorded when it created the workspace. When set, a push is trusted
     /// only if the repository's `origin` still has this URL (an agent can rewrite the config).
     pub origin_url: Option<String>,
+    /// Real locations of links inside `~/.claude` and `~/.codex`, resolved by the caller
+    /// (`protected_link_targets`). They are guarded like the lexical locations.
+    pub protected_links: Vec<PathBuf>,
 }
 
 impl Context {
@@ -34,6 +37,7 @@ impl Context {
             profile,
             extra_writable_roots: Vec::new(),
             origin_url: None,
+            protected_links: Vec::new(),
         }
     }
 }

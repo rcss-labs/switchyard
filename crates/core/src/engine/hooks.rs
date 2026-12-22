@@ -93,6 +93,16 @@ impl Engine {
                 .ok()
                 .flatten()
         };
+        // Links inside ~/.claude and ~/.codex are resolved at every check, so a change the owner
+        // makes is seen at once. A remote host's links cannot be resolved from here.
+        let protected_links = if session.host == switchyard_proto::LOCAL_HOST {
+            let home = self.cfg.home.clone();
+            tokio::task::spawn_blocking(move || switchyard_policies::protected_link_targets(&home))
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let evaluate = |grants: &[switchyard_policies::Grant]| {
             crate::policy::evaluate(
                 &check,
@@ -101,7 +111,10 @@ impl Engine {
                 profile_for_retry.clone(),
                 &session.overrides,
                 grants,
-                origin_url.clone(),
+                crate::policy::Surroundings {
+                    origin_url: origin_url.clone(),
+                    protected_links: protected_links.clone(),
+                },
             )
         };
         // Approved-once calls (Codex) are checked and used up under one lock, so two parallel

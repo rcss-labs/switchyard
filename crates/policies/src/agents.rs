@@ -101,6 +101,10 @@ pub struct SandboxPaths {
     /// `sandbox.filesystem.allowWrite` entries are the same kind of grant. Session writes there
     /// are denied; reads stay possible.
     pub extra_dirs: Vec<PathBuf>,
+    /// Real locations behind links inside `~/.claude` and `~/.codex` (see
+    /// `protected_link_targets`). The lexical `~/.claude` and `~/.codex` are denied by name, but
+    /// a sandbox sees the real path, so the targets of owner-made links are denied too.
+    pub protected_links: Vec<PathBuf>,
 }
 
 impl SandboxPaths {
@@ -140,6 +144,7 @@ impl SandboxPaths {
             ssh_auth_sock: env_path("SSH_AUTH_SOCK"),
             tmux_dirs,
             extra_dirs: Vec::new(),
+            protected_links: Vec::new(),
         }
     }
     pub fn with_runtime_dir(mut self, dir: PathBuf) -> Self {
@@ -152,6 +157,10 @@ impl SandboxPaths {
     }
     pub fn with_extra_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.extra_dirs = dirs;
+        self
+    }
+    pub fn with_protected_links(mut self, links: Vec<PathBuf>) -> Self {
+        self.protected_links = links;
         self
     }
     pub fn with_tmux_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
@@ -325,6 +334,13 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
     }
     deny_write.push("~/.claude".into());
     deny_write.push("~/.codex".into());
+    // links the owner made inside them: the sandbox sees the real path, not `~/.claude`
+    for real in link_targets_to_deny(workspace, paths) {
+        let real = text(&real);
+        if !deny_write.contains(&real) {
+            deny_write.push(real);
+        }
+    }
     if let Some(common) = &paths.git_common_dir {
         for guarded in ["hooks", "config", "config.worktree", "modules"] {
             deny_write.push(text(&common.join(guarded)));
@@ -395,6 +411,17 @@ fn hook_entry(yard: &str, session: &str, verb: &str, fail_closed: bool) -> Value
         hook["statusMessage"] = json!("Checking Switchyard policy");
     }
     hook
+}
+
+/// Real targets of the owner's links in `~/.claude` and `~/.codex`, except one that holds the
+/// workspace (denying it would deny the workspace).
+fn link_targets_to_deny(workspace: &Path, paths: &SandboxPaths) -> Vec<PathBuf> {
+    paths
+        .protected_links
+        .iter()
+        .filter(|link| !workspace.starts_with(link))
+        .cloned()
+        .collect()
 }
 
 /// The owner's extra directories that a session must not write to: all of them unless the
@@ -733,6 +760,13 @@ fn codex_config_mode(
                 "{} = \"read\"\n",
                 toml_string(&text(&common.join(guarded)))
             ));
+        }
+    }
+    // links the owner made inside ~/.claude and ~/.codex: Codex sees the real path
+    for real in link_targets_to_deny(workspace_root, paths) {
+        let line = format!("{} = ", toml_string(&text(&real)));
+        if !toml.contains(&line) {
+            toml.push_str(&format!("{line}\"read\"\n"));
         }
     }
     toml.push_str("\n[permissions.switchyard.filesystem.\":workspace_roots\"]\n");
