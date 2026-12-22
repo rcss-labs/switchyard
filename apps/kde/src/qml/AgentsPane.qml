@@ -15,7 +15,7 @@ SettingsPane {
         Layout.fillWidth: true
         visible: app.loadErrors.repos !== undefined
         type: Kirigami.MessageType.Error
-        text: "Could not load repos: " + app.loadErrors.repos
+        text: app.plainText("Could not load repos: " + app.loadErrors.repos)
         actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshAll() }
     }
     Repeater {
@@ -31,8 +31,8 @@ SettingsPane {
                 anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: Kirigami.Units.largeSpacing }
                 ColumnLayout {
                     Layout.fillWidth: true
-                    QQC2.Label { text: modelData.path; font.family: "monospace"; font.bold: true; elide: Text.ElideMiddle; Layout.fillWidth: true }
-                    QQC2.Label { text: "Base " + modelData.default_base_branch + ", " + (modelData.default_agent === "codex" ? "Codex" : "Claude Code") + ", policy " + modelData.default_policy + ", worktrees in " + modelData.worktree_root; opacity: 0.75; elide: Text.ElideRight; Layout.fillWidth: true }
+                    QQC2.Label { textFormat: Text.PlainText; text: modelData.path; font.family: "monospace"; font.bold: true; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                    QQC2.Label { textFormat: Text.PlainText; text: "Base " + modelData.default_base_branch + ", " + (modelData.default_agent === "codex" ? "Codex" : "Claude Code") + ", policy " + modelData.default_policy + ", worktrees in " + modelData.worktree_root; opacity: 0.75; elide: Text.ElideRight; Layout.fillWidth: true }
                 }
                 QQC2.Button { text: "Edit..."; icon.name: "document-edit"; onClicked: { pane.editing = modelData; repoDialog.open() } }
             }
@@ -62,7 +62,7 @@ SettingsPane {
                 QQC2.ComboBox { id: policy; Kirigami.FormData.label: "Default policy:"; model: app.policyNames }
                 QQC2.TextField { id: root; Kirigami.FormData.label: "Worktree root:"; Layout.fillWidth: true; font.family: "monospace" }
             }
-            Kirigami.InlineMessage { Layout.fillWidth: true; visible: repoDialog.error !== ""; type: Kirigami.MessageType.Error; text: repoDialog.error }
+            Kirigami.InlineMessage { Layout.fillWidth: true; visible: repoDialog.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(repoDialog.error) }
             DialogButtons {
                 acceptText: "Save"
                 acceptEnabled: path.text.trim() !== "" && base.text.trim() !== ""

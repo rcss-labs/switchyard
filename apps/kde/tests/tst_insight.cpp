@@ -325,6 +325,98 @@ private slots:
         QVERIFY(!empty.chartMessage().isEmpty());
     }
 
+    static UsageHistory historyWithSessions(const char *entriesJson, const char *sessionsJson)
+    {
+        return UsageHistory::fromJson(obj((QByteArray(R"({"from":"2026-12-20","to":"2026-12-22","entries":)") + entriesJson + R"(,"sessions":)" + sessionsJson + "}").constData()));
+    }
+    static QVariantMap controllerDay(const UsageHistory &h, int index, const QString &metric = "cost")
+    {
+        UsageController c([&](const QString &, const QJsonObject &, auto done) { done(ok(h.toJson())); });
+        c.refresh();
+        c.setMetric(metric);
+        return c.dayInfo(index);
+    }
+
+    void aDayOrToolWithOnlyUnpricedModelsIsNotAvailableAndAPartOfItIsAtLeast()
+    {
+        const auto h = historyWithout(R"([
+          {"day":"2026-12-20","session_id":"d","model":"gpt-6","usage":{"input_tokens":4,"output_tokens":1,"estimated_cost_usd":0.0,"unpriced_models":["gpt-6"]}},
+          {"day":"2026-12-21","session_id":"a","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":1,"estimated_cost_usd":3.0}},
+          {"day":"2026-12-21","session_id":"a","model":"claude-new","usage":{"input_tokens":1,"output_tokens":1,"estimated_cost_usd":0.0,"unpriced_models":["claude-new"]}}])");
+        const auto first = controllerDay(h, 0);
+        QCOMPARE(first.value("codex").toString(), notAvailable());
+        QCOMPARE(first.value("total").toString(), notAvailable());
+        const auto second = controllerDay(h, 1);
+        QCOMPARE(second.value("claude").toString(), QString("at least $3.00"));
+        QCOMPARE(second.value("total").toString(), QString("at least $3.00"));
+        QCOMPARE(second.value("codex").toString(), QString("$0.00")); // nothing was recorded for it
+        UsageController c([&](const QString &, const QJsonObject &, auto done) { done(ok(h.toJson())); });
+        c.refresh();
+        QCOMPARE(c.legend().at(0).toMap().value("text").toString(), QString("at least $3.00"));
+        QCOMPARE(c.legend().at(1).toMap().value("text").toString(), notAvailable());
+        QVERIFY(!c.summary().contains("$0.00"));
+        c.setMetric("tokens"); // tokens are known whatever the price
+        QCOMPARE(c.dayInfo(0).value("codex").toString(), QString("5"));
+    }
+
+    void sessionsWithTheSameNameAreRankedApart()
+    {
+        const auto h = historyWithSessions(R"([
+          {"day":"2026-12-21","session_id":"x","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":1,"estimated_cost_usd":2.0}},
+          {"day":"2026-12-21","session_id":"y","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":1,"estimated_cost_usd":1.0}}])",
+          R"([{"id":"x","name":"Fix tests","agent":"claude","repo":"infra","state":"running"},{"id":"y","name":"Fix tests","agent":"claude","repo":"infra","state":"running"}])");
+        const auto groups = groupUsage(h, UsageDimension::Session, UsageMetric::Cost);
+        QCOMPARE(groups.size(), 2);
+        QCOMPARE(groups[0].value, 2.0);
+        QCOMPARE(groups[1].value, 1.0);
+    }
+
+    void aModelsFigureIsSplitFromTheEntriesNotTheSession()
+    {
+        const auto h = historyWithSessions(R"([
+          {"day":"2026-12-21","session_id":"x","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":1,"estimated_cost_usd":5.0}},
+          {"day":"2026-12-21","session_id":"x","model":"claude-haiku-5-5","usage":{"input_tokens":1,"output_tokens":1,"estimated_cost_usd":1.0}}])",
+          R"([{"id":"x","name":"Fix tests","agent":"claude","repo":"infra","state":"running"}])");
+        const auto groups = groupUsage(h, UsageDimension::Model, UsageMetric::Cost);
+        QCOMPARE(groups.size(), 2);
+        QCOMPARE(groups[0].name, QString("Opus 5.5"));
+        QCOMPARE(groups[0].value, 5.0);
+        QCOMPARE(groups[1].value, 1.0);
+    }
+
+    void usageOfASessionThatIsNotListedIsUnknownNotClaudeNorScratch()
+    {
+        const auto h = historyWithSessions(R"([
+          {"day":"2026-12-21","session_id":"gone","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":1,"estimated_cost_usd":4.0}},
+          {"day":"2026-12-21","session_id":"x","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":1,"estimated_cost_usd":1.0}}])",
+          R"([{"id":"x","name":"Fix tests","agent":"claude","repo":"infra","state":"running"}])");
+        const auto bySession = groupUsage(h, UsageDimension::Session, UsageMetric::Cost);
+        QCOMPARE(bySession[0].name, QString("Deleted agent"));
+        QCOMPARE(bySession[0].value, 4.0);
+        const auto byAgent = groupUsage(h, UsageDimension::Agent, UsageMetric::Cost);
+        for (const auto &g : byAgent) if (g.name == "Claude Code") QCOMPARE(g.value, 1.0);
+        QVERIFY(!byAgent[0].agent); // not coloured as either tool
+        const auto byRepo = groupUsage(h, UsageDimension::Repository, UsageMetric::Cost);
+        for (const auto &g : byRepo) QVERIFY(g.name != "Scratch");
+        const auto r = buildUsageReport(h, UsageMetric::Cost);
+        QCOMPARE(r.days[1].claude, 1.0);
+        QCOMPARE(r.days[1].total(), 5.0);
+    }
+
+    void aSessionWithNullFieldsIsShownPlainlyAndNotCountedAsClaude()
+    {
+        const auto h = historyWithSessions(R"([
+          {"day":"2026-12-21","session_id":"z","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":1,"estimated_cost_usd":4.0}}])",
+          R"([{"id":"z","name":null,"agent":null,"repo":null,"state":null,"created_at":null,"ended_at":null,"worked_seconds":null,"waited_seconds":null}])");
+        const auto r = buildUsageReport(h, UsageMetric::Cost);
+        QCOMPARE(r.rows.size(), 1);
+        QCOMPARE(r.rows[0].name, QString("Deleted agent"));
+        QCOMPARE(r.rows[0].agent, notAvailable());
+        QCOMPARE(r.days[1].claude, 0.0);
+        QCOMPARE(r.days[1].total(), 4.0);
+        QCOMPARE(groupUsage(h, UsageDimension::Session, UsageMetric::Cost)[0].name, QString("Deleted agent"));
+    }
+
     // ---- usage controller --------------------------------------------------------------------------
     void usageControllerAsksForTheChosenNumberOfDays()
     {
@@ -388,14 +480,26 @@ private slots:
             done(ok(sampleMachine().toJson()));
         }, [](const QString &) { return std::optional<Session>(); });
         c.setPollInterval(30);
-        QTest::qWait(100);
+        QTimer idle;
+        idle.setInterval(30);
+        QSignalSpy idleTicks(&idle, &QTimer::timeout);
+        idle.start();
+        while (idleTicks.count() < 5) QVERIFY(idleTicks.wait(5000));
+        idle.stop();
         QCOMPARE(calls, 0); // not shown: no traffic
         c.setActive(true);
         QCOMPARE(calls, 1); // at once
         QTRY_VERIFY(calls >= 3);
         c.setActive(false);
         const int stopped = calls;
-        QTest::qWait(120);
+        // Let a reference timer of the same interval tick several times: a timer that was still running would have
+        // fired in between, whatever the speed of this computer.
+        QTimer reference;
+        reference.setInterval(30);
+        QSignalSpy ticks(&reference, &QTimer::timeout);
+        reference.start();
+        while (ticks.count() < 5) QVERIFY(ticks.wait(5000));
+        reference.stop();
         QCOMPARE(calls, stopped);
         c.setActive(true);
         c.setPeriod("day");
@@ -584,6 +688,49 @@ private slots:
         QVERIFY(!c.conflict());
         QCOMPARE(c.text(), QString("theirs"));
         QVERIFY(!c.dirty());
+    }
+
+    void aFileThatLeavesTheListWhileItHasUnsavedEditsKeepsItsTextAndSaysSo()
+    {
+        Fake f;
+        ToolFilesController c(f.rpc());
+        c.refresh();
+        QCOMPARE(c.selectedId(), QString("claude/CLAUDE.md"));
+        c.setText("# rules\nmine");
+        f.list.removeAt(0); // the file is gone from the disk
+        c.refresh();
+        QCOMPARE(c.selectedId(), QString("claude/CLAUDE.md"));
+        QCOMPARE(c.text(), QString("# rules\nmine"));
+        QVERIFY(c.dirty());
+        QVERIFY(!c.goneNotice().isEmpty());
+        QCOMPARE(c.selected().value("name").toString(), QString("CLAUDE.md"));
+        // Without edits the first file opens, as before.
+        c.revert();
+        c.refresh();
+        QCOMPARE(c.selectedId(), QString("codex/AGENTS.md"));
+        QVERIFY(c.goneNotice().isEmpty());
+    }
+
+    void editsMadeInAnEditorThatReshapesTextOnlyChangeWhatTheOwnerEdited()
+    {
+        Fake f;
+        f.content["claude/CLAUDE.md"] = QString::fromUtf8("a\r\nb\xC2\xA0" "c\r\n");
+        ToolFilesController c(f.rpc());
+        c.refresh();
+        QCOMPARE(c.viewText(), QString("a\nb c\n"));
+        c.editFromView(c.viewText()); // the editor echoes what it was given
+        QVERIFY(!c.dirty());
+        c.editFromView("aX\nb c\n");
+        QCOMPARE(c.text(), QString::fromUtf8("aX\r\nb\xC2\xA0" "c\r\n"));
+        c.revert();
+        c.editFromView("a\nb c\nnew\n"); // a line added at the end ends like the others
+        QCOMPARE(c.text(), QString::fromUtf8("a\r\nb\xC2\xA0" "c\r\nnew\r\n"));
+        c.revert();
+        c.editFromView("a\nbc\n"); // the space itself was deleted
+        QCOMPARE(c.text(), QString::fromUtf8("a\r\nbc\r\n"));
+        c.revert();
+        c.editFromView("ab c\n"); // a line end was deleted
+        QCOMPARE(c.text(), QString::fromUtf8("ab\xC2\xA0" "c\r\n"));
     }
 
     void aFileWithAProblemCannotBeEdited()

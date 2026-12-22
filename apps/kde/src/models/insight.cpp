@@ -81,20 +81,11 @@ double entryValue(const TokenUsage &usage, UsageMetric metric)
     return metric == UsageMetric::Cost ? usage.estimatedCostUsd : double(usage.inputTokens + usage.outputTokens);
 }
 
-std::optional<double> UsageReport::claudeTotal() const
-{
-    if (!metricKnown()) return std::nullopt;
-    double sum = 0;
-    for (const auto &d : days) sum += d.claude;
-    return sum;
-}
-std::optional<double> UsageReport::codexTotal() const
-{
-    if (!metricKnown()) return std::nullopt;
-    double sum = 0;
-    for (const auto &d : days) sum += d.codex;
-    return sum;
-}
+std::optional<double> UsageReport::claudeTotal() const { const auto sum = claudeSum(); return metricKnown() && sum.isKnown() ? std::optional<double>(sum.value) : std::nullopt; }
+std::optional<double> UsageReport::codexTotal() const { const auto sum = codexSum(); return metricKnown() && sum.isKnown() ? std::optional<double>(sum.value) : std::nullopt; }
+Sum UsageReport::claudeSum() const { Sum s; for (const auto &d : days) s.add(d.claudeSum); return s; }
+Sum UsageReport::codexSum() const { Sum s; for (const auto &d : days) s.add(d.codexSum); return s; }
+Sum UsageReport::otherSum() const { Sum s; for (const auto &d : days) s.add(d.otherSum); return s; }
 
 namespace {
 QMap<QString, const UsageSession *> sessionsById(const UsageHistory &h)
@@ -106,6 +97,22 @@ QMap<QString, const UsageSession *> sessionsById(const UsageHistory &h)
 } // namespace
 
 bool costIsUnknown(const TokenUsage &usage) { return usage.estimatedCostUsd == 0 && !usage.unpricedModels.isEmpty(); }
+
+QString deletedAgentLabel() { return QStringLiteral("Deleted agent"); }
+
+namespace {
+// The entry as a figure of the chosen metric: tokens are always known; a cost is unknown without a price.
+Sum entrySum(const UsageEntry &e, UsageMetric metric)
+{
+    Sum s;
+    const bool unknown = metric == UsageMetric::Cost && costIsUnknown(e.usage);
+    if (unknown) { s.unknown = 1; return s; }
+    s.value = entryValue(e.usage, metric);
+    s.known = 1;
+    s.lowerBound = metric == UsageMetric::Cost && !e.usage.unpricedModels.isEmpty();
+    return s;
+}
+} // namespace
 
 UsageReport buildUsageReport(const UsageHistory &history, UsageMetric metric)
 {
@@ -126,8 +133,8 @@ UsageReport buildUsageReport(const UsageHistory &history, UsageMetric metric)
     for (const auto &s : history.sessions) {
         UsageRowFigures row;
         row.id = s.id;
-        row.name = s.name;
-        row.agent = agentLabel(s.agent);
+        row.name = s.name.isEmpty() ? deletedAgentLabel() : s.name;
+        row.agent = s.agent ? agentLabel(*s.agent) : notAvailable();
         row.repo = s.repo;
         row.result = s.state ? stateLabel(*s.state) : QStringLiteral("Discarded");
         row.workedSeconds = s.workedSeconds;
@@ -152,7 +159,12 @@ UsageReport buildUsageReport(const UsageHistory &history, UsageMetric metric)
         const auto *session = sessions.value(e.sessionId, nullptr);
         auto &day = days[e.day];
         day.day = e.day;
-        (session && session->agent == AgentKind::Codex ? day.codex : day.claude) += entryValue(e.usage, metric);
+        const Sum figure = entrySum(e, metric);
+        const auto agent = session ? session->agent : std::nullopt; // a session that is not listed has no known tool
+        double &value = agent == AgentKind::Codex ? day.codex : agent == AgentKind::Claude ? day.claude : day.other;
+        Sum &sum = agent == AgentKind::Codex ? day.codexSum : agent == AgentKind::Claude ? day.claudeSum : day.otherSum;
+        value += figure.known ? figure.value : 0;
+        sum.add(figure);
         if (rows.contains(e.sessionId)) {
             auto &row = rows[e.sessionId];
             if (priced) row.cost = row.cost.value_or(0) + cost;
@@ -172,31 +184,43 @@ UsageReport buildUsageReport(const UsageHistory &history, UsageMetric metric)
 QList<UsageGroup> groupUsage(const UsageHistory &history, UsageDimension dimension, UsageMetric metric)
 {
     const auto sessions = sessionsById(history);
-    QMap<QString, UsageGroup> groups;
+    QMap<QString, UsageGroup> groups; // by key; two sessions with one name are two groups
     QMap<QString, QSet<int>> agents;
     double total = 0;
     for (const auto &e : history.entries) {
         const auto *s = sessions.value(e.sessionId, nullptr);
-        QString key;
+        // A session Core does not list (or one without a name) is unknown: not Claude, and not a scratch folder.
+        QString key, name;
         switch (dimension) {
-        case UsageDimension::Session: key = s ? s->name : e.sessionId; break;
-        case UsageDimension::Agent: key = s ? agentLabel(s->agent) : agentLabel(AgentKind::Claude); break;
-        case UsageDimension::Model: key = modelLabel(e.model); break;
-        case UsageDimension::Repository: key = s && !s->repo.isEmpty() ? s->repo : QStringLiteral("Scratch"); break;
+        case UsageDimension::Session:
+            key = e.sessionId;
+            name = s && !s->name.isEmpty() ? s->name : deletedAgentLabel();
+            break;
+        case UsageDimension::Agent:
+            key = s && s->agent ? agentLabel(*s->agent) : QString();
+            name = s && s->agent ? key : QStringLiteral("Deleted agents");
+            break;
+        case UsageDimension::Model:
+            key = name = modelLabel(e.model);
+            break;
+        case UsageDimension::Repository:
+            key = s ? (s->repo.isEmpty() ? QStringLiteral("Scratch") : s->repo) : QString();
+            name = s ? key : QStringLiteral("Deleted agents");
+            break;
         }
         if (metric == UsageMetric::Cost && costIsUnknown(e.usage)) continue; // no cost to rank by: left out, not ranked as 0
         auto &g = groups[key];
-        g.name = key;
+        g.name = name;
         const double v = entryValue(e.usage, metric);
         g.value += v;
         total += v;
-        agents[key].insert(int(s ? s->agent : AgentKind::Claude));
+        if (s && s->agent) agents[key].insert(int(*s->agent)); else agents[key].insert(-1);
     }
     QList<UsageGroup> out;
     for (auto it = groups.begin(); it != groups.end(); ++it) {
         auto g = it.value();
         g.share = total > 0 ? g.value / total : 0;
-        if (agents[it.key()].size() == 1) g.agent = AgentKind(*agents[it.key()].cbegin());
+        if (agents[it.key()].size() == 1 && *agents[it.key()].cbegin() >= 0) g.agent = AgentKind(*agents[it.key()].cbegin());
         out << g;
     }
     std::stable_sort(out.begin(), out.end(), [](const UsageGroup &a, const UsageGroup &b) { return a.value > b.value; });

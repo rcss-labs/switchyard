@@ -49,26 +49,27 @@ QQC2.ScrollView {
         Kirigami.FormLayout {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
-            QQC2.Label { Kirigami.FormData.label: "Agent:"; text: tab.agent.agent === "codex" ? "Codex" : "Claude Code" }
-            QQC2.Label { Kirigami.FormData.label: "Host:"; text: tab.agent.host || "" }
-            QQC2.Label { Kirigami.FormData.label: "Workspace:"; text: tab.agent.workspaceKind === "worktree" ? "Repo worktree" : tab.agent.workspaceKind === "folder" ? "Existing folder" : "Scratch folder" }
-            QQC2.Label { Kirigami.FormData.label: "Path:"; text: tab.agent.path || ""; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.maximumWidth: Kirigami.Units.gridUnit * 36 }
-            QQC2.Label { visible: !!tab.agent.repoPath; Kirigami.FormData.label: "Repo:"; text: tab.agent.repoPath || ""; font.family: "monospace" }
-            QQC2.Label { visible: !!tab.agent.branch; Kirigami.FormData.label: "Branch:"; text: (tab.agent.branch || "") + (tab.agent.baseBranch ? " (base " + tab.agent.baseBranch + ")" : ""); font.family: "monospace" }
-            QQC2.Label { visible: !!tab.agent.graduatedTo; Kirigami.FormData.label: "Graduated to:"; text: tab.agent.graduatedTo || ""; font.family: "monospace" }
-            QQC2.Label { Kirigami.FormData.label: "Policy:"; text: tab.agent.policy || "" }
-            QQC2.Label { Kirigami.FormData.label: "Source:"; text: tab.agent.sourceItemId ? tab.agent.sourceTitle : "Manual" }
-            QQC2.Label { Kirigami.FormData.label: "tmux target:"; text: tab.agent.tmuxTarget || ""; font.family: "monospace" }
-            QQC2.Label { Kirigami.FormData.label: "Started:"; text: app.formatTime(tab.agent.createdAt) }
-            QQC2.Label { visible: !!tab.agent.endedAt && tab.agent.endedAt.toString() !== ""; Kirigami.FormData.label: "Ended:"; text: app.formatTime(tab.agent.endedAt) }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Agent:"; text: tab.agent.agent === "codex" ? "Codex" : "Claude Code" }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Host:"; text: tab.agent.host || "" }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Workspace:"; text: tab.agent.workspaceKind === "worktree" ? "Repo worktree" : tab.agent.workspaceKind === "folder" ? "Existing folder" : "Scratch folder" }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Path:"; text: tab.agent.path || ""; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.maximumWidth: Kirigami.Units.gridUnit * 36 }
+            QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.repoPath; Kirigami.FormData.label: "Repo:"; text: tab.agent.repoPath || ""; font.family: "monospace" }
+            QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.branch; Kirigami.FormData.label: "Branch:"; text: (tab.agent.branch || "") + (tab.agent.baseBranch ? " (base " + tab.agent.baseBranch + ")" : ""); font.family: "monospace" }
+            QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.graduatedTo; Kirigami.FormData.label: "Graduated to:"; text: tab.agent.graduatedTo || ""; font.family: "monospace" }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Policy:"; text: tab.agent.policy || "" }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Source:"; text: tab.agent.sourceItemId ? tab.agent.sourceTitle : "Manual" }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "tmux target:"; text: tab.agent.tmuxTarget || ""; font.family: "monospace" }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Started:"; text: app.formatTime(tab.agent.createdAt) }
+            QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.endedAt && tab.agent.endedAt.toString() !== ""; Kirigami.FormData.label: "Ended:"; text: app.formatTime(tab.agent.endedAt) }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: "Tokens and cost" }
-            QQC2.Label { Kirigami.FormData.label: "Input / output:"; text: app.formatTokens(tab.agent.usage ? tab.agent.usage.inputTokens : 0) + " / " + app.formatTokens(tab.agent.usage ? tab.agent.usage.outputTokens : 0) }
-            QQC2.Label { Kirigami.FormData.label: "Cache read / write:"; text: app.formatTokens(tab.agent.usage ? tab.agent.usage.cacheReadTokens : 0) + " / " + app.formatTokens(tab.agent.usage ? tab.agent.usage.cacheWriteTokens : 0) }
-            QQC2.Label { Kirigami.FormData.label: "Estimated cost:"; text: "$" + (tab.agent.usage ? tab.agent.usage.costUsd.toFixed(2) : "0.00") }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Input / output:"; text: app.formatTokens(tab.agent.usage ? tab.agent.usage.inputTokens : 0) + " / " + app.formatTokens(tab.agent.usage ? tab.agent.usage.outputTokens : 0) }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Cache read / write:"; text: app.formatTokens(tab.agent.usage ? tab.agent.usage.cacheReadTokens : 0) + " / " + app.formatTokens(tab.agent.usage ? tab.agent.usage.cacheWriteTokens : 0) }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Estimated cost:"; text: "$" + (tab.agent.usage ? tab.agent.usage.costUsd.toFixed(2) : "0.00") }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: "Credentials in use" }
             QQC2.Label {
+                textFormat: Text.PlainText
                 Kirigami.FormData.label: "Bindings:"
                 text: tab.policy && tab.policy.credential_bindings && tab.policy.credential_bindings.length > 0 ? tab.policy.credential_bindings.join(", ") : "None granted by this policy"
                 wrapMode: Text.Wrap
@@ -130,10 +131,11 @@ QQC2.ScrollView {
             Layout.rightMargin: Kirigami.Units.largeSpacing
             visible: tab.seenError !== "" && app.extensionsSupported
             type: Kirigami.MessageType.Error
-            text: "Could not load them: " + tab.seenError
+            text: app.plainText("Could not load them: " + tab.seenError)
             actions: Kirigami.Action { text: "Retry"; onTriggered: tab.loadSeenExtensions() }
         }
         QQC2.Label {
+            textFormat: Text.PlainText
             Layout.leftMargin: Kirigami.Units.largeSpacing
             visible: !app.extensionsSupported || (tab.seenError === "" && tab.seenExtensions.length === 0)
             opacity: 0.7
@@ -163,7 +165,7 @@ QQC2.ScrollView {
             Layout.fillWidth: true
             visible: tab.policy === null
             type: Kirigami.MessageType.Warning
-            text: "Policy \"" + tab.agent.policy + "\" is not in the policy list, so its rules cannot be shown."
+            text: app.plainText("Policy \"" + tab.agent.policy + "\" is not in the policy list, so its rules cannot be shown.")
         }
         GridLayout {
             Layout.leftMargin: Kirigami.Units.largeSpacing
@@ -178,8 +180,8 @@ QQC2.ScrollView {
                     Layout.columnSpan: 3
                     Layout.fillWidth: true
                     readonly property var rule: tab.ruleFor(modelData.id)
-                    QQC2.Label { text: modelData.label; Layout.fillWidth: true; elide: Text.ElideRight }
-                    QQC2.Label { text: "policy: " + (rule ? rule.mode : "ask"); opacity: 0.7; Layout.preferredWidth: Kirigami.Units.gridUnit * 7 }
+                    QQC2.Label { textFormat: Text.PlainText; text: modelData.label; Layout.fillWidth: true; elide: Text.ElideRight }
+                    QQC2.Label { textFormat: Text.PlainText; text: "policy: " + (rule ? rule.mode : "ask"); opacity: 0.7; Layout.preferredWidth: Kirigami.Units.gridUnit * 7 }
                     QQC2.ComboBox {
                         id: combo
                         Layout.preferredWidth: Kirigami.Units.gridUnit * 9
@@ -210,7 +212,7 @@ QQC2.ScrollView {
                 })
             }
             QQC2.Button { text: "Reset"; onClicked: tab.resetDraft() }
-            QQC2.Label { text: tab.saveMessage; color: tab.saveFailed ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.positiveTextColor }
+            QQC2.Label { textFormat: Text.PlainText; text: tab.saveMessage; color: tab.saveFailed ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.positiveTextColor }
         }
 
         Kirigami.Heading { level: 4; text: "Notes"; Layout.leftMargin: Kirigami.Units.largeSpacing }
@@ -222,9 +224,9 @@ QQC2.ScrollView {
                 enabled: tab.notes.length > 0
                 onClicked: app.call("notes.export", { session_id: tab.agent.id }, function(ok, r, m) { tab.exportMessage = ok ? "Exported to " + r.path : m; tab.loadNotes() })
             }
-            QQC2.Label { text: tab.exportMessage; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            QQC2.Label { textFormat: Text.PlainText; text: tab.exportMessage; wrapMode: Text.Wrap; Layout.fillWidth: true }
         }
-        Kirigami.InlineMessage { Layout.fillWidth: true; visible: tab.notesError !== ""; type: Kirigami.MessageType.Error; text: "Could not load notes: " + tab.notesError }
+        Kirigami.InlineMessage { Layout.fillWidth: true; visible: tab.notesError !== ""; type: Kirigami.MessageType.Error; text: app.plainText("Could not load notes: " + tab.notesError) }
         QQC2.Label {
             Layout.leftMargin: Kirigami.Units.largeSpacing
             visible: tab.notes.length === 0 && tab.notesError === ""
@@ -246,7 +248,7 @@ QQC2.ScrollView {
                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: Kirigami.Units.largeSpacing }
                     RowLayout {
                         Chip { text: modelData.kind }
-                        QQC2.Label { text: modelData.exported ? "Exported" : "Not exported"; opacity: 0.7; Layout.fillWidth: true }
+                        QQC2.Label { textFormat: Text.PlainText; text: modelData.exported ? "Exported" : "Not exported"; opacity: 0.7; Layout.fillWidth: true }
                     }
                     QQC2.Label { text: modelData.body; wrapMode: Text.Wrap; Layout.fillWidth: true; textFormat: Text.MarkdownText }
                 }

@@ -17,6 +17,6 @@ Rectangle {
         anchors.centerIn: parent
         spacing: Kirigami.Units.smallSpacing
         Kirigami.Icon { id: icon; visible: source != ""; width: Kirigami.Units.iconSizes.small; height: width; anchors.verticalCenter: parent.verticalCenter }
-        QQC2.Label { id: label; font: Kirigami.Theme.smallFont; anchors.verticalCenter: parent.verticalCenter }
+        QQC2.Label { id: label; textFormat: Text.PlainText; font: Kirigami.Theme.smallFont; anchors.verticalCenter: parent.verticalCenter }
     }
 }

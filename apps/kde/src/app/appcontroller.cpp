@@ -1,5 +1,7 @@
 #include "appcontroller.h"
 
+#include <utility>
+
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QLocale>
@@ -982,6 +984,41 @@ void AppController::relaunchFailed()
     m_installRequested = false;
     evaluateVersions();
     Q_EMIT updateChanged();
+}
+
+void AppController::requestLeave(std::function<void()> proceed, std::function<void()> cancelled)
+{
+    if (!m_toolFiles.dirty()) { proceed(); return; }
+    if (m_leaveProceed) { if (cancelled) cancelled(); return; } // already asking
+    m_leaveProceed = std::move(proceed);
+    m_leaveCancelled = std::move(cancelled);
+    Q_EMIT leaveAsked();
+}
+
+QString AppController::plainText(const QString &text)
+{
+    // Qt::mightBeRichText looks for a "<tag" or "&lt;" in the first line; a zero-width space after "<" and "&" breaks both.
+    QString out;
+    out.reserve(text.size());
+    for (int i = 0; i < text.size(); ++i) {
+        out += text[i];
+        if ((text[i] == QLatin1Char('<') || text[i] == QLatin1Char('&')) && (i + 1 >= text.size() || text[i + 1] != QChar(0x200B))) out += QChar(0x200B);
+    }
+    return out;
+}
+
+void AppController::confirmLeave()
+{
+    auto proceed = std::exchange(m_leaveProceed, nullptr);
+    m_leaveCancelled = nullptr;
+    if (proceed) proceed();
+}
+
+void AppController::cancelLeave()
+{
+    auto cancelled = std::exchange(m_leaveCancelled, nullptr);
+    m_leaveProceed = nullptr;
+    if (cancelled) cancelled();
 }
 
 void AppController::restartSwitchyard()

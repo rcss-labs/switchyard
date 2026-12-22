@@ -20,6 +20,7 @@ Item {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.smallSpacing
             QQC2.Label {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: agent.waitingReason === "plan_ready" ? "The agent is waiting for you to approve this plan." : tab.reviewable ? "The agent is held to read-only until you approve this plan." : "The agent's plan"
                 opacity: 0.8

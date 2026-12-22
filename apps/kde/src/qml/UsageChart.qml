@@ -12,6 +12,7 @@ Item {
     property int hovered: -1
     readonly property color claudeColor: Brand.signalOrange
     readonly property color codexColor: Kirigami.Theme.highlightColor
+    readonly property color otherColor: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.35)
     readonly property real axisWidth: Kirigami.Units.gridUnit * 3.4
     readonly property real labelHeight: Kirigami.Units.gridUnit * 1.4
     implicitHeight: Kirigami.Units.gridUnit * 14
@@ -33,6 +34,7 @@ Item {
                     color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.12)
                 }
                 QQC2.Label {
+                    textFormat: Text.PlainText
                     x: plot.width + Kirigami.Units.smallSpacing
                     anchors.verticalCenter: parent.verticalCenter
                     text: modelData.label
@@ -62,13 +64,22 @@ Item {
                         color: chart.claudeColor
                     }
                     Rectangle {
+                        id: codex
                         anchors { horizontalCenter: parent.horizontalCenter; bottom: claude.top }
                         width: claude.width
                         height: Math.round(bar.modelData.codexFraction * plot.height)
                         color: chart.codexColor
                     }
+                    // Sessions that are no longer listed: their tool is not known.
+                    Rectangle {
+                        anchors { horizontalCenter: parent.horizontalCenter; bottom: codex.top }
+                        width: claude.width
+                        height: Math.round(bar.modelData.otherFraction * plot.height)
+                        color: chart.otherColor
+                    }
                     // Labels under some of the days, far enough apart to read.
                     QQC2.Label {
+                        textFormat: Text.PlainText
                         readonly property int every: Math.max(1, Math.ceil(Kirigami.Units.gridUnit * 5 / Math.max(1, bars.slot)))
                         visible: bar.index % every === 0 && bar.x + implicitWidth < plot.width + chart.axisWidth
                         y: plot.height + Kirigami.Units.smallSpacing

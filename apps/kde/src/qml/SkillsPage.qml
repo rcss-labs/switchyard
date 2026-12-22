@@ -85,7 +85,7 @@ Item {
             Layout.rightMargin: Kirigami.Units.largeSpacing
             visible: app.extensionWarnings.length > 0
             type: Kirigami.MessageType.Warning
-            text: app.extensionWarnings.join("\n")
+            text: app.plainText(app.extensionWarnings.join("\n"))
         }
         Kirigami.Separator { Layout.fillWidth: true }
 
@@ -145,7 +145,7 @@ Item {
             Layout.rightMargin: Kirigami.Units.largeSpacing
             visible: page.changeNote !== ""
             type: Kirigami.MessageType.Positive
-            text: page.changeNote
+            text: app.plainText(page.changeNote)
             showCloseButton: true
             onVisibleChanged: if (!visible) page.changeNote = ""
         }
@@ -155,7 +155,7 @@ Item {
             Layout.rightMargin: Kirigami.Units.largeSpacing
             visible: app.loadErrors.extensions !== undefined
             type: Kirigami.MessageType.Error
-            text: "Could not load skills and plugins: " + app.loadErrors.extensions
+            text: app.plainText("Could not load skills and plugins: " + app.loadErrors.extensions)
             actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshExtensions() }
         }
         Kirigami.Separator { Layout.fillWidth: true }
@@ -188,8 +188,8 @@ Item {
                 width: parent.width - Kirigami.Units.gridUnit * 4
                 visible: app.extensionsSupported && app.extensionsLoaded && page.shown.length === 0 && app.loadErrors.extensions === undefined
                 icon.name: "puzzle"
-                text: app.extensions.length === 0 ? "No skills or plugins yet" : "Nothing matches the filters"
-                explanation: app.extensions.length === 0 ? "Install a plugin from a marketplace to get started." : ""
+                text: app.plainText(app.extensions.length === 0 ? "No skills or plugins yet" : "Nothing matches the filters")
+                explanation: app.plainText(app.extensions.length === 0 ? "Install a plugin from a marketplace to get started." : "")
                 helpfulAction: app.extensions.length === 0
                     ? installAction : resetAction
                 Kirigami.Action { id: installAction; text: "Install a plugin"; icon.name: "download"; onTriggered: install.open() }
@@ -220,8 +220,9 @@ Item {
                             ColumnLayout {
                                 spacing: 0
                                 Layout.fillWidth: true
-                                QQC2.Label { text: row.modelData.name; elide: Text.ElideRight; Layout.fillWidth: true; font.bold: row.modelData.enabled }
+                                QQC2.Label { textFormat: Text.PlainText; text: row.modelData.name; elide: Text.ElideRight; Layout.fillWidth: true; font.bold: row.modelData.enabled }
                                 QQC2.Label {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
                                     opacity: 0.7

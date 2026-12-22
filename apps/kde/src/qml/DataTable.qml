@@ -42,6 +42,7 @@ ColumnLayout {
             clip: true
             readonly property bool sorted: table.model && table.model.sortColumn === column
             QQC2.Label {
+                textFormat: Text.PlainText
                 anchors { left: parent.left; right: arrow.left; verticalCenter: parent.verticalCenter; leftMargin: Kirigami.Units.smallSpacing; rightMargin: 2 }
                 text: cell.model.display
                 font.bold: true
@@ -90,6 +91,7 @@ ColumnLayout {
             Component {
                 id: label
                 QQC2.Label {
+                    textFormat: Text.PlainText
                     text: cellItem.text
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight

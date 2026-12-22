@@ -17,13 +17,14 @@ Item {
             Layout.margins: Kirigami.Units.smallSpacing
             Kirigami.Icon { source: "documentinfo"; implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth }
             QQC2.Label {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 elide: Text.ElideRight
                 text: tab.agent.sourceItemId ? "Source: " + tab.agent.sourceTitle : "Manual agent: no ticket, PR or thread behind it"
             }
             QQC2.Button {
                 visible: !!tab.agent.sourceLinkLabel
-                text: tab.agent.sourceLinkLabel || ""
+                text: app.plainText(tab.agent.sourceLinkLabel || "")
                 icon.name: "internet-services"
                 onClicked: app.openWebLink(tab.agent.sourceUrl)
             }

@@ -1,6 +1,7 @@
 #include <QCoreApplication>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTextDocument>
 #include <QtTest>
 
 #include "app/appcontroller.h"
@@ -61,6 +62,20 @@ struct FakeOpener : LinkOpener {
 class TstController : public QObject {
     Q_OBJECT
 private slots:
+    void textFromOutsideIsNeverReadAsMarkupWhereTheControlHasNoTextFormat()
+    {
+        for (const QString text : {QStringLiteral("<b>bold</b>"), QStringLiteral("<img src=\"http://x/y.png\">"), QStringLiteral("a &lt;b&gt; c"), QStringLiteral("Could not <i>read</i>\nsecond line")}) {
+            QVERIFY2(Qt::mightBeRichText(text), qPrintable(text)); // as it is, Qt would draw it as markup
+            const QString shown = AppController::plainText(text);
+            QVERIFY2(!Qt::mightBeRichText(shown), qPrintable(text));
+            QString visible = shown;
+            visible.remove(QChar(0x200B));
+            QCOMPARE(visible, text); // only invisible characters were added
+        }
+        QCOMPARE(AppController::plainText(AppController::plainText("<b>")), AppController::plainText("<b>")); // applying it twice changes nothing
+        QCOMPARE(AppController::plainText(QStringLiteral("Not available")), QStringLiteral("Not available"));
+    }
+
     void connectingLoadsAgentsInboxHostsAndConfiguration()
     {
         Env env;

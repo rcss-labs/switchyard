@@ -73,14 +73,14 @@ Item {
             Layout.fillWidth: true
             visible: app.loadErrors.inbox !== undefined
             type: Kirigami.MessageType.Error
-            text: "Could not load the inbox: " + app.loadErrors.inbox
+            text: app.plainText("Could not load the inbox: " + app.loadErrors.inbox)
             actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshInbox() }
         }
         Kirigami.InlineMessage {
             Layout.fillWidth: true
             visible: page.actionError !== ""
             type: Kirigami.MessageType.Error
-            text: page.actionError
+            text: app.plainText(page.actionError)
             showCloseButton: true
             onVisibleChanged: if (!visible) page.actionError = ""
         }
@@ -88,7 +88,7 @@ Item {
             Layout.fillWidth: true
             visible: page.refreshErrors.length > 0
             type: Kirigami.MessageType.Warning
-            text: "Some sources failed to refresh:\n" + page.refreshErrors.join("\n")
+            text: app.plainText("Some sources failed to refresh:\n" + page.refreshErrors.join("\n"))
             showCloseButton: true
         }
         Kirigami.Separator { Layout.fillWidth: true }

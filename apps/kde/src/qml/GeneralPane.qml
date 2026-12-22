@@ -69,6 +69,7 @@ SettingsPane {
                         }
                     }
                     QQC2.Label {
+                        textFormat: Text.PlainText
                         objectName: "themeError"
                         visible: app.themeError !== ""
                         Layout.maximumWidth: Kirigami.Units.gridUnit * 24
@@ -115,12 +116,14 @@ SettingsPane {
                 Kirigami.FormLayout {
                     Layout.fillWidth: true
         QQC2.Label {
+            textFormat: Text.PlainText
             objectName: "versionLabel"
             visible: app.updateSupported
             Kirigami.FormData.label: "Version:"
             text: app.appVersion + (app.updateInfo.currentVersion !== "" && app.updateInfo.currentVersion !== app.appVersion ? " (Core " + app.updateInfo.currentVersion + ")" : "")
         }
         QQC2.Label {
+            textFormat: Text.PlainText
             objectName: "lastCheckedLabel"
             visible: app.updateSupported
             Kirigami.FormData.label: "Last checked:"
@@ -153,6 +156,7 @@ SettingsPane {
             }
         }
         QQC2.Label {
+            textFormat: Text.PlainText
             objectName: "updateStatusLabel"
             visible: app.updateSupported && text !== ""
             Layout.maximumWidth: Kirigami.Units.gridUnit * 30
@@ -163,6 +167,7 @@ SettingsPane {
                 : "Switchyard is up to date."
         }
         QQC2.Label {
+            textFormat: Text.PlainText
             objectName: "updateErrorLabel"
             visible: app.updateSupported && app.updateInfo.error !== ""
             Layout.maximumWidth: Kirigami.Units.gridUnit * 30
@@ -177,8 +182,8 @@ SettingsPane {
                 Layout.fillWidth: true
                 Kirigami.FormLayout {
                     Layout.fillWidth: true
-                    QQC2.Label { Kirigami.FormData.label: "Status:"; text: app.connectionState === "connected" ? "Connected" : app.connectionState === "connecting" ? "Connecting" : "Not connected"; color: app.connectionState === "connected" ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.negativeTextColor }
-                    QQC2.Label { Kirigami.FormData.label: "Version:"; text: app.coreVersion }
+                    QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Status:"; text: app.connectionState === "connected" ? "Connected" : app.connectionState === "connecting" ? "Connecting" : "Not connected"; color: app.connectionState === "connected" ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.negativeTextColor }
+                    QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Version:"; text: app.coreVersion }
                 }
             }
             Panel {
@@ -186,15 +191,16 @@ SettingsPane {
                 Layout.fillWidth: true
                 Kirigami.FormLayout {
                     Layout.fillWidth: true
-        QQC2.Label { Kirigami.FormData.label: "Tokens in / out:"; text: app.formatTokens(app.usageToday.inputTokens || 0) + " / " + app.formatTokens(app.usageToday.outputTokens || 0) }
+        QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Tokens in / out:"; text: app.formatTokens(app.usageToday.inputTokens || 0) + " / " + app.formatTokens(app.usageToday.outputTokens || 0) }
         QQC2.Label {
+            textFormat: Text.PlainText
             Kirigami.FormData.label: "Estimated cost:"
             readonly property var unpriced: app.usageToday.unpricedModels || []
             text: unpriced.length > 0 ? "cost unknown for " + unpriced.join(", ") : "$" + (app.usageToday.costUsd || 0).toFixed(2)
             wrapMode: Text.Wrap
             Layout.maximumWidth: Kirigami.Units.gridUnit * 30
         }
-        QQC2.Label { visible: app.loadErrors.usage !== undefined; Kirigami.FormData.label: "Usage:"; text: "Could not load: " + app.loadErrors.usage; color: Kirigami.Theme.negativeTextColor }
+        QQC2.Label { textFormat: Text.PlainText; visible: app.loadErrors.usage !== undefined; Kirigami.FormData.label: "Usage:"; text: "Could not load: " + app.loadErrors.usage; color: Kirigami.Theme.negativeTextColor }
                 }
             }
         }

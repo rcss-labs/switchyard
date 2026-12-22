@@ -11,8 +11,9 @@ Panel {
     property string note
     Accessible.role: Accessible.StaticText
     Accessible.name: label + ": " + value + (note !== "" ? ", " + note : "")
-    QQC2.Label { text: tile.label; opacity: 0.8; Layout.fillWidth: true; elide: Text.ElideRight }
+    QQC2.Label { textFormat: Text.PlainText; text: tile.label; opacity: 0.8; Layout.fillWidth: true; elide: Text.ElideRight }
     QQC2.Label {
+        textFormat: Text.PlainText
         text: tile.value
         Layout.fillWidth: true
         elide: Text.ElideRight
@@ -20,5 +21,5 @@ Panel {
         font.weight: Font.DemiBold
         opacity: value === "Not available" ? 0.6 : 1
     }
-    QQC2.Label { text: tile.note; font: Kirigami.Theme.smallFont; opacity: 0.7; Layout.fillWidth: true; elide: Text.ElideRight; wrapMode: Text.NoWrap }
+    QQC2.Label { textFormat: Text.PlainText; text: tile.note; font: Kirigami.Theme.smallFont; opacity: 0.7; Layout.fillWidth: true; elide: Text.ElideRight; wrapMode: Text.NoWrap }
 }

@@ -45,7 +45,7 @@ Item {
         visible: root.error !== ""
         icon.name: "dialog-error"
         text: "Could not load"
-        explanation: root.error
+        explanation: app.plainText(root.error)
         helpfulAction: Kirigami.Action { text: "Retry"; icon.name: "view-refresh"; onTriggered: root.reload() }
     }
     Kirigami.PlaceholderMessage {
@@ -53,8 +53,8 @@ Item {
         width: parent.width - Kirigami.Units.gridUnit * 4
         visible: root.error === "" && !root.loading && root.result !== null && root.isEmpty(root.result)
         icon.name: "document-new"
-        text: root.emptyTitle
-        explanation: root.emptyText
+        text: app.plainText(root.emptyTitle)
+        explanation: app.plainText(root.emptyText)
     }
     Loader {
         id: loader

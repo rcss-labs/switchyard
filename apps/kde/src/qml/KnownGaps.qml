@@ -18,9 +18,10 @@ ColumnLayout {
     RowLayout {
         spacing: Kirigami.Units.smallSpacing
         Kirigami.Icon { source: root.iconName; implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth; opacity: 0.7 }
-        QQC2.Label { text: root.heading; font: Kirigami.Theme.smallFont; opacity: 0.8 }
+        QQC2.Label { textFormat: Text.PlainText; text: root.heading; font: Kirigami.Theme.smallFont; opacity: 0.8 }
     }
     QQC2.Label {
+        textFormat: Text.PlainText
         visible: root.hint !== ""
         Layout.fillWidth: true
         Layout.leftMargin: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing

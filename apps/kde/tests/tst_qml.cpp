@@ -11,6 +11,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QTemporaryDir>
+#include <QTextDocument>
 #include <QtTest>
 
 #include "app/appcontroller.h"
@@ -1281,6 +1282,127 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // Opens the global files with the first file edited and not saved.
+    static void editFirstGlobalFile(Harness &s)
+    {
+        s.openSkills();
+        QMetaObject::invokeMethod(s.itemNamed("filesTab"), "clicked");
+        auto *files = s.controller.toolFiles();
+        QVERIFY(QTest::qWaitFor([&] { return files->state() == "ready"; }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return files->selectedId() != "" && !files->loadingFile(); }, 3000));
+        files->setText(files->text() + "\nedited");
+        s.settle(200);
+        QVERIFY(files->dirty());
+    }
+
+    void everyWayOutOfTheAppAsksAboutUnsavedGlobalFileEditsFirst()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        int quits = 0, launches = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.window->setLauncher([&](const QString &, const QStringList &) { ++launches; return true; });
+        editFirstGlobalFile(s);
+        auto *files = s.controller.toolFiles();
+        const auto answer = [&](const char *button) {
+            auto *item = s.itemNamed(button);
+            QVERIFY2(item && item->isVisible(), button);
+            QMetaObject::invokeMethod(item, "clicked");
+            s.settle(300);
+        };
+
+        // The tray entry: asks, and Keep editing leaves everything as it was.
+        QAction *quit = s.window->tray()->contextMenu()->actions().last();
+        QCOMPARE(quit->text(), QString("Quit"));
+        quit->trigger();
+        s.settle(300);
+        QCOMPARE(quits, 0);
+        answer("unsavedCancel");
+        QCOMPARE(quits, 0);
+        QVERIFY(files->dirty());
+        // Closing the window when closing quits.
+        QApplication::instance()->setProperty("switchyardQuitOnClose", true);
+        s.window->close();
+        s.settle(300);
+        QCOMPARE(quits, 0);
+        answer("unsavedCancel");
+        QApplication::instance()->setProperty("switchyardQuitOnClose", QVariant());
+        // The restart after an update: asks, and staying puts the banner back instead of leaving.
+        s.window->relaunch("9.9.9");
+        s.settle(300);
+        QCOMPARE(launches, 0);
+        answer("unsavedCancel");
+        QCOMPARE(launches, 0);
+        QVERIFY(files->dirty());
+        // Quitting after giving the edit up goes through, once.
+        s.window->requestQuit();
+        s.settle(300);
+        answer("unsavedDiscard");
+        QCOMPARE(quits, 1);
+        QVERIFY(!files->dirty());
+        // Without edits nothing is asked.
+        s.window->relaunch("9.9.9");
+        QCOMPARE(launches, 1);
+        QCOMPARE(quits, 2);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aFileWithWindowsLineEndsAndANonBreakingSpaceIsNotChangedByOpeningOrSaving()
+    {
+        Harness s;
+        const QString id = "claude/CLAUDE.md";
+        const QString original = QString::fromUtf8("# Rules\r\nkeep\xC2\xA0this\r\nend\r\n");
+        s.daemon.toolFiles[id].content = original;
+        QVERIFY(s.waitConnected());
+        s.openSkills();
+        QMetaObject::invokeMethod(s.itemNamed("filesTab"), "clicked");
+        auto *files = s.controller.toolFiles();
+        QVERIFY(QTest::qWaitFor([&] { return files->selectedId() == id && !files->loadingFile(); }, 3000));
+        s.settle(400);
+        QVERIFY2(!files->dirty(), "opening a file must not mark it unsaved");
+        QCOMPARE(files->text(), original);
+        // One typed character: only that changes, the other lines keep their ends and their spaces.
+        auto *editor = s.itemNamed("fileEditor");
+        QVERIFY(editor);
+        QMetaObject::invokeMethod(editor, "insert", Q_ARG(int, 2), Q_ARG(QString, "X"));
+        s.settle(200);
+        QVERIFY(files->dirty());
+        QString expected = original;
+        expected.insert(2, "X");
+        QCOMPARE(files->text(), expected);
+        files->save();
+        QVERIFY(QTest::qWaitFor([&] { return !files->dirty() && !files->saving(); }, 3000));
+        QCOMPARE(s.daemon.toolFiles[id].content, expected);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void machineGraphCardsAreUpdatedInPlaceSoTheHoverFiguresStayAndNothingThrows()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openMachine();
+        QList<QPointer<QQuickItem>> cards;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem())) {
+            if (item->objectName() != "graphCurrent") continue;
+            auto *card = item;
+            while (card && !card->property("graphIndex").isValid()) card = card->parentItem();
+            QVERIFY(card);
+            cards << card;
+        }
+        QCOMPARE(cards.size(), 4);
+        // A pointer is on the first graph; the figures it shows are for a time and for the first series only.
+        cards[0]->setProperty("hoverInfo", QVariantMap{{"time", "10:00"}, {"fraction", 0.5},
+            {"items", QVariantList{QVariantMap{{"key", "all"}, {"label", "All"}, {"text", "11%"}}}}});
+        const int before = s.daemon.machineCalls;
+        s.controller.machine()->setPollInterval(40);
+        QVERIFY(QTest::qWaitFor([&] { return s.daemon.machineCalls >= before + 3; }, 5000));
+        s.settle(200);
+        for (const auto &card : cards) QVERIFY2(!card.isNull(), "a poll rebuilt the graph cards");
+        QCOMPARE(cards[0]->property("hoverInfo").toMap().value("time").toString(), QString("10:00"));
+        s.controller.machine()->setPollInterval(10000);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void extensionWarningsAreShownOnTheSkillsScreen()
     {
         Harness s;
@@ -1290,6 +1412,28 @@ private slots:
         auto *warning = s.itemNamed("extensionWarnings");
         QVERIFY(warning && warning->isVisible());
         QVERIFY(warning->property("text").toString().contains("without a name"));
+    }
+
+    void namesAndMessagesFromOutsideAreNeverDrawnAsMarkup()
+    {
+        Harness s;
+        QVERIFY(!s.daemon.usageSessions.isEmpty());
+        s.daemon.usageSessions[0].name = "<img src=\"file:///x.png\"> <b>bold</b>";
+        s.daemon.warnings = {"<b>Codex</b> did not answer"};
+        QVERIFY(s.waitConnected());
+        s.openUsage();
+        int labels = 0;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem())) {
+            if (!item->isVisible() || !item->property("textFormat").isValid() || !item->property("text").toString().contains("<img")) continue;
+            ++labels;
+            QCOMPARE(item->property("textFormat").toInt(), int(Qt::PlainText));
+        }
+        QVERIFY2(labels > 0, "the table and the ranking show the name");
+        s.openSkills();
+        auto *warning = s.itemNamed("extensionWarnings");
+        QVERIFY(warning && warning->isVisible());
+        QVERIFY(!Qt::mightBeRichText(warning->property("text").toString()));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
     void theInboxChoosesItsFirstItemWithoutMarkingItSeen()

@@ -140,6 +140,7 @@ SyDialog {
                 text: "The agent runs in this folder as it is. Edits land directly in it, with no worktree to throw away."
             }
             QQC2.Label {
+                textFormat: Text.PlainText
                 visible: workspace.current === "scratch"
                 Kirigami.FormData.label: "Folder:"
                 Layout.fillWidth: true

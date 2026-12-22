@@ -19,8 +19,9 @@ RowLayout {
     Layout.fillWidth: true
     spacing: Kirigami.Units.largeSpacing
 
-    QQC2.Label { text: row.label; Layout.preferredWidth: Kirigami.Units.gridUnit * 9; elide: Text.ElideRight }
+    QQC2.Label { textFormat: Text.PlainText; text: row.label; Layout.preferredWidth: Kirigami.Units.gridUnit * 9; elide: Text.ElideRight }
     QQC2.Label {
+        textFormat: Text.PlainText
         text: row.info ? (row.info.configured ? "Token set" : "No token") : "Unknown"
         color: row.info && row.info.configured ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.disabledTextColor
         Layout.preferredWidth: Kirigami.Units.gridUnit * 5
@@ -50,5 +51,5 @@ RowLayout {
             })
         }
     }
-    QQC2.Label { text: row.message; color: row.failed ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.positiveTextColor; Layout.maximumWidth: Kirigami.Units.gridUnit * 10; elide: Text.ElideRight }
+    QQC2.Label { textFormat: Text.PlainText; text: row.message; color: row.failed ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.positiveTextColor; Layout.maximumWidth: Kirigami.Units.gridUnit * 10; elide: Text.ElideRight }
 }

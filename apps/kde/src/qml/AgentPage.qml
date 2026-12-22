@@ -127,6 +127,7 @@ Item {
                 spacing: Kirigami.Units.smallSpacing
                 Kirigami.Icon { source: "vcs-branch"; implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth }
                 QQC2.Label {
+                    textFormat: Text.PlainText
                     text: page.agent.branch + (page.agent.baseBranch ? " (from " + page.agent.baseBranch + ")" : "")
                     font.family: "monospace"
                     elide: Text.ElideMiddle

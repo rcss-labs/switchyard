@@ -28,12 +28,13 @@ ColumnLayout {
             fillColor: Brand.signalOrange
         }
         QQC2.Label {
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             text: gauge.fraction < 0 ? "n/a" : gauge.percentText
             font.weight: Font.DemiBold
             opacity: gauge.fraction < 0 ? 0.6 : 1
         }
     }
-    QQC2.Label { text: gauge.label; Layout.alignment: Qt.AlignHCenter }
-    QQC2.Label { text: gauge.text; Layout.alignment: Qt.AlignHCenter; font: Kirigami.Theme.smallFont; opacity: 0.7 }
+    QQC2.Label { textFormat: Text.PlainText; text: gauge.label; Layout.alignment: Qt.AlignHCenter }
+    QQC2.Label { textFormat: Text.PlainText; text: gauge.text; Layout.alignment: Qt.AlignHCenter; font: Kirigami.Theme.smallFont; opacity: 0.7 }
 }

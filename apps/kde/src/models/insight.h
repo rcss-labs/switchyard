@@ -30,10 +30,25 @@ QString agentLabel(AgentKind agent);
 enum class UsageMetric { Cost, Tokens };
 enum class UsageDimension { Session, Agent, Model, Repository };
 
+/// What is known of one figure that is the sum of entries. A cost whose entries all lack a price is unknown, not 0;
+/// one that has some priced and some unpriced entries is a lower bound ("at least"). No entry at all is a plain 0:
+/// Core records every day it has usage for.
+struct Sum {
+    double value = 0;
+    int known = 0, unknown = 0; // entries with and without a figure
+    bool lowerBound = false;    // an entry whose price is missing for one of its models
+    bool isKnown() const { return unknown == 0 || known > 0; }
+    bool isLowerBound() const { return isKnown() && (lowerBound || unknown > 0); }
+    void add(const Sum &other) { value += other.value; known += other.known; unknown += other.unknown; lowerBound = lowerBound || other.lowerBound; }
+};
+
 struct UsageDayFigures {
     QDate day;
     double claude = 0, codex = 0; // of the chosen metric; zero here means nothing was recorded that day
-    double total() const { return claude + codex; }
+    double other = 0;             // sessions that are not in the list: whose tool is not known
+    Sum claudeSum, codexSum, otherSum;
+    double total() const { return claude + codex + other; }
+    Sum totalSum() const { Sum s; s.add(claudeSum); s.add(codexSum); s.add(otherSum); return s; }
 };
 
 struct UsageRowFigures {
@@ -43,7 +58,7 @@ struct UsageRowFigures {
 };
 
 struct UsageGroup {
-    QString name;
+    QString name; // what is shown; the group itself is told apart by its key, so equal names do not merge
     std::optional<AgentKind> agent; // the colour of the group when it belongs to one tool
     double value = 0, share = 0;   // share of the total, 0 to 1
 };
@@ -64,6 +79,9 @@ struct UsageReport {
     bool metricKnown() const { return metric == UsageMetric::Cost ? cost.has_value() : tokens.has_value(); }
     std::optional<double> claudeTotal() const; // of that metric; none when it is not known
     std::optional<double> codexTotal() const;
+    Sum claudeSum() const; // the same with what is known of it
+    Sum codexSum() const;
+    Sum otherSum() const;
     // kept so groups can be recomputed for another metric or dimension
     UsageHistory source;
 };
@@ -73,6 +91,8 @@ QList<UsageGroup> groupUsage(const UsageHistory &history, UsageDimension dimensi
 double entryValue(const TokenUsage &usage, UsageMetric metric);
 /// An entry whose cost is only an unpriced model's 0: its cost is unknown. Its tokens are known.
 bool costIsUnknown(const TokenUsage &usage);
+/// What an agent without a name (or one that is not in the list) is called.
+QString deletedAgentLabel();
 
 // ---- machine ------------------------------------------------------------------------------------------
 enum class Resource { Cpu, Memory, Disk, Network };

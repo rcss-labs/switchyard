@@ -23,11 +23,12 @@ SyDialog {
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
         QQC2.Label {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             text: "You changed " + dialog.fileName + " and did not save it. Save the changes first, or leave without them."
         }
-        Kirigami.InlineMessage { Layout.fillWidth: true; visible: dialog.error !== ""; type: Kirigami.MessageType.Error; text: dialog.error }
+        Kirigami.InlineMessage { Layout.fillWidth: true; visible: dialog.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(dialog.error) }
         RowLayout {
             Layout.fillWidth: true
             QQC2.Button { objectName: "unsavedCancel"; text: "Keep editing"; onClicked: dialog.close() }

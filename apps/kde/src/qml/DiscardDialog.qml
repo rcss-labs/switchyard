@@ -13,6 +13,7 @@ SyDialog {
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
         QQC2.Label {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             text: dialog.scratch ? "This ends \"" + (dialog.agent.name || "") + "\" and deletes its scratch folder " + (dialog.agent.path || "") + ". It cannot be undone."
