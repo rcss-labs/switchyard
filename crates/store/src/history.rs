@@ -81,6 +81,56 @@ pub(crate) fn remember_session(tx: &Transaction<'_>, session: &Session) -> Resul
     Ok(())
 }
 
+/// The tool a model belongs to, when its name says so.
+fn agent_of_model(model: &str) -> Option<AgentKind> {
+    let model = model.to_ascii_lowercase();
+    if model.contains("claude") {
+        Some(AgentKind::Claude)
+    } else if model.contains("gpt") || model.contains("codex") {
+        Some(AgentKind::Codex)
+    } else {
+        None
+    }
+}
+
+/// Usage rows of sessions deleted before history was kept have no `session_history` row, so the
+/// history would list usage for a session it does not know. They get a placeholder that says only
+/// what is known: the id stands for the name, the start is the first day with usage, the tool is
+/// told from the models when they name one (otherwise Claude, the default; docs/api.md says so).
+fn adopt_orphan_usage(tx: &Transaction<'_>) -> Result<()> {
+    let orphans: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT session_id, MIN(day) FROM usage
+             WHERE session_id NOT IN (SELECT session_id FROM session_history)
+             GROUP BY session_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, first_day) in orphans {
+        let Ok(day) = NaiveDate::parse_from_str(&first_day, "%Y-%m-%d") else {
+            continue;
+        };
+        let mut stmt =
+            tx.prepare("SELECT DISTINCT model FROM usage_models WHERE session_id = ?1")?;
+        let models = stmt.query_map([&id], |r| r.get::<_, String>(0))?;
+        let mut agent = None;
+        for model in models {
+            agent = agent.or(agent_of_model(&model?));
+        }
+        tx.execute(
+            "INSERT INTO session_history (session_id, name, agent, repo, created_at, ended_at, pull_request)
+             VALUES (?1, ?1, ?2, NULL, ?3, NULL, 0)",
+            params![
+                id,
+                enum_text(&agent.unwrap_or(AgentKind::Claude)),
+                timestamp(day.and_hms_opt(0, 0, 0).expect("midnight exists").and_utc())
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 /// Worked and waited milliseconds inside `[from, to]`, leaving out `gaps`.
 /// `changes` are the session's state changes, oldest first; the last one lasts until `now`.
 fn times_ms(
@@ -145,6 +195,7 @@ impl Store {
                 )?;
             }
         }
+        adopt_orphan_usage(&tx)?;
         tx.commit()?;
         Ok(())
     }

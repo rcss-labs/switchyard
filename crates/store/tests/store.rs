@@ -603,6 +603,58 @@ fn a_version_2_database_with_data_migrates_and_its_days_have_no_model() {
 }
 
 #[test]
+fn usage_of_a_session_deleted_before_the_upgrade_still_has_a_session_in_the_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("yard.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(V1).unwrap();
+        // No row in `sessions`: the session was deleted by the version that kept no history.
+        for (id, d) in [("gone", "2026-01-03"), ("gone", "2026-01-02")] {
+            conn.execute(
+                "INSERT INTO usage VALUES (?1, ?2, 10, 2, 3, 4, 0.5, '[]')",
+                [id, d],
+            )
+            .unwrap();
+        }
+        conn.pragma_update(None, "user_version", 2).unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let history = history(&store, day(1), day(4), at(4, 12, 0));
+    assert_eq!(history.entries.len(), 2);
+    let listed: Vec<_> = history.sessions.iter().filter(|s| s.id == "gone").collect();
+    assert_eq!(listed.len(), 1);
+    let gone = listed[0];
+    // What is not known is not made up: the id stands for the name, the first day with usage for
+    // the start, and nothing else is filled in.
+    assert_eq!(gone.name, "gone");
+    assert_eq!(gone.created_at, at(2, 0, 0));
+    assert_eq!(
+        (gone.state, gone.repo.as_deref(), gone.ended_at),
+        (None, None, None)
+    );
+    assert_eq!((gone.worked_seconds, gone.waited_seconds), (None, None));
+    assert!(!gone.pull_request);
+}
+
+#[test]
+fn the_agent_of_a_session_deleted_before_the_upgrade_is_told_from_its_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("yard.db");
+    {
+        let store = Store::open(&path).unwrap();
+        let models = by_model(&[("gpt-5.1", 10)]);
+        store
+            .set_usage_day("gone", day(2), &model_usage(10), &models)
+            .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let history = history(&store, day(1), day(3), at(3, 12, 0));
+    let gone = history.sessions.iter().find(|s| s.id == "gone").unwrap();
+    assert_eq!(gone.agent, AgentKind::Codex);
+}
+
+#[test]
 fn replacing_a_day_with_models_leaves_only_model_entries_and_drops_vanished_models() {
     let store = Store::open_in_memory().unwrap();
     store
