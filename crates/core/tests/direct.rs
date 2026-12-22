@@ -530,6 +530,10 @@ fn leftover() {
     };
     // SAFETY: a plain system call.
     unsafe { libc::setsid() };
+    if std::env::var_os("LEFTOVER_STAYS").is_some() {
+        // SAFETY: a plain system call.
+        unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+    }
     std::fs::write(format!("{pid_file}.tmp"), std::process::id().to_string()).unwrap();
     std::fs::rename(format!("{pid_file}.tmp"), &pid_file).unwrap();
     std::thread::sleep(Duration::from_secs(120));
@@ -542,12 +546,16 @@ fn is_there(pid: i32) -> bool {
 
 /// Lets the agent start a program that detaches itself. Returns its pid.
 async fn start_leftover(s: &Value) -> i32 {
+    start_leftover_with(s, "").await
+}
+
+async fn start_leftover_with(s: &Value, env: &str) -> i32 {
     let dir = Path::new(s["path"].as_str().unwrap()).join(".switchyard");
     let exe = std::env::current_exe().unwrap();
     std::fs::write(
         dir.join("do"),
         format!(
-            "LEFTOVER_PID_FILE='{}' '{}' --ignored --exact leftover >/dev/null 2>&1 &",
+            "{env} LEFTOVER_PID_FILE='{}' '{}' --ignored --exact leftover >/dev/null 2>&1 &",
             dir.join("left").display(),
             exe.display()
         ),
@@ -581,6 +589,44 @@ async fn what_an_agent_left_behind_is_ended_with_its_run_but_not_with_another_on
     let _again = rig.yard(id).await;
     rig.ok("sessions.discard", json!({"id": left[1].0})).await;
     assert!(!alive(left[1].2), "gone before its folder is");
+}
+
+/// The end of a run does not sweep when the next launch waits already; its claim does.
+#[tokio::test]
+async fn what_an_agent_left_behind_is_gone_before_its_successor_starts() {
+    let mut rig = rig().await;
+    for take_over in [false, true] {
+        let s = rig
+            .scratch(json!({"first_prompt": "add it", "plan_first": true}))
+            .await;
+        let id = id_of(&s);
+        let yard = rig.yard(&id).await;
+        rig.event(&id, "Stop", json!({"last_assistant_message": "# Plan"}))
+            .await;
+        rig.wait_for(&id, "plan ready", |s| s["waiting_reason"] == "plan_ready")
+            .await;
+        // It takes no notice of SIGTERM, so ending it takes longer than a claim that does not wait.
+        let pid = start_leftover_with(&s, "LEFTOVER_STAYS=1").await;
+        assert!(is_there(pid));
+        let _second = if take_over {
+            let extra = json!({"take_over": true});
+            Some(Yard::claim(&rig.cfg, &id, extra).await.unwrap())
+        } else {
+            rig.ok("sessions.approve_plan", json!({"id": id})).await;
+            yard.start_number(2).await;
+            None
+        };
+        until("the CLI starts again", || {
+            file(&s, "starts.log").matches("\n--\n").count() == 2
+        })
+        .await;
+        let dir = Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+        assert!(
+            !dir.join("not-alone").exists(),
+            "both worked at once (take over: {take_over})"
+        );
+        assert!(!is_there(pid));
+    }
 }
 
 /// The owner copied the data folder, or restored a backup, and starts a second Core on it.
