@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+mod common;
+use common::{codex_config, codex_config_read_only};
 use switchyard_policies::*;
 use switchyard_proto::model::{Capability as C, RuleMode as M};
 use switchyard_proto::rpc::HookCheck;

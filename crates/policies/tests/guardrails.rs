@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{json, Value};
+mod common;
+use common::{codex_config, codex_config_read_only};
 use switchyard_policies::*;
 use switchyard_proto::model::{AgentKind, Capability as C, PolicyProfile, RuleMode as M};
 use switchyard_proto::rpc::HookCheck;
@@ -1598,7 +1600,7 @@ fn claude_sandbox_can_be_switched_off_with_one_parameter() {
 
 #[test]
 fn codex_config_for_planning_cannot_write_the_workspace() {
-    let toml = switchyard_policies::codex_config_read_only(
+    let toml = codex_config_read_only(
         "/usr/local/bin/yard",
         "s1",
         Path::new("/w/ws"),
@@ -1645,6 +1647,47 @@ fn codex_config_trusts_exactly_the_session_folder() {
         "{toml}"
     );
     assert_eq!(toml.matches("trust_level").count(), 1, "{toml}");
+}
+
+/// The files an owner gets who sets nothing: Core's default folders lie in the home, where they are
+/// secret places of their own as well.
+#[test]
+fn codex_can_read_its_file_with_the_default_folders() {
+    let home = Path::new("/Users/u");
+    for (platform, data, socket, agents) in [
+        (
+            SandboxPlatform::MacOs,
+            "/Users/u/Library/Application Support/Switchyard",
+            "/Users/u/Library/Application Support/Switchyard/core.sock",
+            "/var/folders/ab/cdef/T/switchyard-agents",
+        ),
+        (
+            SandboxPlatform::Linux,
+            "/Users/u/.local/share/switchyard",
+            "/run/user/1000/switchyard.sock",
+            "/run/user/1000/switchyard-agents",
+        ),
+    ] {
+        let paths = SandboxPaths::new(
+            PathBuf::from(data),
+            PathBuf::from(socket),
+            PathBuf::from(agents).join("s1.sock"),
+        )
+        .with_runtime_dir(PathBuf::from("/run/user/1000"))
+        .with_platform(platform);
+        let scratch = home.join("switchyard/scratch/s1");
+        for read_only in [false, true] {
+            let make = if read_only {
+                codex_config_read_only
+            } else {
+                codex_config
+            };
+            let launch = make("yard", "s1", &scratch, &balanced_profile(), home, &paths);
+            let file: toml::Table = launch.config_toml.parse().unwrap();
+            let places = &file["permissions"]["switchyard"]["filesystem"];
+            assert_eq!(places[data].as_str(), Some("deny"), "{platform:?}");
+        }
+    }
 }
 
 /// On Linux Codex mounts something over every place of the profile. A mount on a link, or a second
