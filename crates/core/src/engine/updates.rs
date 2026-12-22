@@ -324,6 +324,15 @@ impl Engine {
 
     /// Starts the update the owner agreed to and returns at once.
     pub(crate) fn install_update(self: &Arc<Self>, version: &str, stop_agents: bool) -> ApiResult {
+        let started = self.start_update(version, stop_agents);
+        if started.is_err() && self.update_status().phase == UpdatePhase::Idle {
+            // The client may have stopped the agents for it.
+            self.update_did_not_happen();
+        }
+        started
+    }
+
+    fn start_update(self: &Arc<Self>, version: &str, stop_agents: bool) -> ApiResult {
         let installed = match &self.cfg.updates.installed {
             Ok(i) => i.clone(),
             Err(why) => return Err(conflict(why.clone())),
@@ -334,7 +343,7 @@ impl Engine {
                 "version {version} is not on offer any more; check for updates again"
             )));
         };
-        if self.direct() && !stop_agents {
+        if !stop_agents {
             if let Some(why) = self.update_would_stop() {
                 return Err(conflict(why));
             }
@@ -424,9 +433,7 @@ impl Engine {
         check.finish().map_err(|_| wrong)?;
 
         // Only now: a download that fails costs no agent its turn.
-        if self.direct() {
-            self.stop_for_update(stop_agents).await?;
-        }
+        self.stop_for_update(stop_agents).await?;
         self.set_update(|s| {
             s.phase = UpdatePhase::Installing;
             s.progress = None;

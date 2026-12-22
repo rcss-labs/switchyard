@@ -1,13 +1,13 @@
 //! Agents that run directly in a terminal: who may claim a launch, what a Core restart, a closed
 //! terminal or a quit does to them, and restarts with a prompt. Real processes, a temporary home,
-//! no tmux.
+//! no layer between them.
 
 mod common;
 use common::direct::*;
-use common::{private_tempdir, Client};
+use common::Client;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use switchyard_proto::{error_code, SessionState};
@@ -975,6 +975,33 @@ async fn quick_exit_after_resume_fails_with_start_over_offer() {
     assert!(!launch.argv.contains(&"--resume".to_string()));
 }
 
+/// An app that crashed: its terminals close, right after a resume or long after it.
+#[tokio::test]
+async fn a_closed_terminal_is_an_interruption_however_fresh_the_resume_is() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let first = rig.yard(&id).await;
+    rig.event(&id, "Stop", json!({})).await;
+    first.close_terminal();
+    first.ended().await;
+    // The second one is older than the time in which a resume counts as fresh.
+    for age in [0, 11] {
+        let yard = rig.yard(&id).await;
+        tokio::time::sleep(Duration::from_secs(age)).await;
+        yard.close_terminal();
+        yard.ended().await;
+        let now = rig.session(&id).await;
+        assert_eq!(now["state"], "waiting_on_me", "{age} s: {now}");
+        assert_eq!(now["interruption"]["cause"], "terminal_closed");
+        assert!(now["failure_reason"].is_null(), "{now}");
+    }
+    let app = rig.app("app", None).await;
+    app.hosts(&id).await;
+    let launch = app.with_yard(&id, |y| y.launch());
+    assert!(has_pair(&launch.argv, "--resume", &id));
+}
+
 #[tokio::test]
 async fn an_agent_that_ends_by_itself_is_done_or_failed() {
     let mut rig = rig().await;
@@ -1294,35 +1321,6 @@ async fn an_agent_that_may_still_run_is_not_removed_from_the_list() {
         rig.claim_error(&id, json!({})).await.0,
         error_code::NOT_FOUND
     );
-}
-
-#[tokio::test]
-async fn with_the_switch_off_the_methods_are_unknown() {
-    let mut rig = rig_with(|c| {
-        c.direct_terminal = false;
-        c.tmux_binary = Some("/usr/bin/false".into());
-    })
-    .await;
-    let ping = rig.ok("system.ping", Value::Null).await;
-    assert!(ping.get("capabilities").is_none(), "{ping}");
-    for (method, params) in [
-        ("runs.claim", json!({"session_id": "s"})),
-        ("runs.stop_all", json!({"reason": "app_quit"})),
-        ("terminals.register", json!({"client_id": "x"})),
-        ("sessions.continue", json!({"id": "s"})),
-        ("hosts.check", json!({"name": "local"})),
-        (
-            "runs.exited",
-            json!({"session_id": "s", "run_id": "r", "cause": "exited"}),
-        ),
-    ] {
-        assert_eq!(
-            rig.err(method, params).await.0,
-            error_code::METHOD_NOT_FOUND,
-            "{method}"
-        );
-    }
-    let _ = private_tempdir();
 }
 
 // ---- hosts that are opened by a restart (T6) ----
@@ -1806,4 +1804,342 @@ async fn a_started_agent_with_nothing_to_do_waits_for_the_owner() {
     let settings =
         std::fs::read_to_string(private(&rig, &id).join("claude-settings.json")).unwrap();
     assert!(settings.contains("PermissionRequest"), "{settings}");
+}
+
+/// The app takes every agent that wants a terminal, so nothing may offer one that is being ended.
+#[tokio::test]
+async fn an_agent_the_owner_ends_is_not_brought_back_meanwhile() {
+    let mut rig = rig().await;
+    let app = rig.app("app", None).await;
+    for round in 0..12 {
+        let id = id_of(&rig.scratch(json!({"first_prompt": "x"})).await);
+        app.hosts(&id).await;
+        rig.event(&id, "Stop", json!({})).await;
+        let (method, params) = if round % 2 == 0 {
+            ("sessions.discard", json!({"id": id}))
+        } else {
+            let steps = json!({"open_draft_pr": false, "comment_back": false,
+                               "export_transcript": false, "remove_worktree": false});
+            ("sessions.finish", json!({"id": id, "steps": steps}))
+        };
+        rig.ok(method, params).await;
+        assert_eq!(rig.session(&id).await["state"], "done", "{method}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(rig.session(&id).await["state"], "done", "{method}, later");
+        assert_eq!(app.wanted().iter().filter(|w| **w == id).count(), 1);
+    }
+}
+
+// ---- every way to lose a run, for everything an agent can be doing ----
+
+async fn all_come_back_after(cause: &str) {
+    let mut rig = rig().await;
+    let app = rig.app("before", None).await;
+    let mut agents = Vec::new();
+    for doing in DOING {
+        let s = rig.scratch(created_for(doing)).await;
+        let id = id_of(&s);
+        app.hosts(&id).await;
+        rig.make_it(&id, doing).await;
+        if doing == "unused" {
+            // Claude writes nothing before the first prompt.
+            let file = rig.conversation_files().join(format!("fake/{id}.jsonl"));
+            std::fs::remove_file(file).unwrap();
+        }
+        agents.push((doing, id, s));
+    }
+    let mut left = Vec::new();
+    match cause {
+        "app_quit" => app.quit(),
+        "update" => app.stop_for_update(),
+        "terminal_closed" => {
+            // The app closed the terminals and is still there: it is not given them back at once.
+            for (_, id, _) in &agents {
+                app.with_yard(id, |y| y.close_terminal());
+            }
+        }
+        // A crash or a reboot that takes everything along.
+        _ => {
+            for (_, id, _) in &agents {
+                let yard = {
+                    let mut yards = app.yards.lock().unwrap();
+                    let at = yards.iter().position(|(of, _)| of == id).unwrap();
+                    yards.remove(at).1
+                };
+                left.push(yard.vanish().await);
+            }
+        }
+    }
+    if cause == "unknown" {
+        drop(app);
+        rig.stop_core().await;
+        left.clear();
+        rig.start_core().await;
+    } else {
+        for (_, id, _) in &agents {
+            rig.wait_for(id, "over", |s| s.get("interruption").is_some())
+                .await;
+        }
+        drop(app);
+    }
+    for (doing, id, _) in &agents {
+        rig.wait_for(id, "over", |s| s.get("interruption").is_some())
+            .await;
+        rig.check_cut_off(id, doing, cause, false).await;
+    }
+    let app = rig.app("after", None).await;
+    let mut to_come: Vec<_> = agents.iter().collect();
+    while !to_come.is_empty() {
+        let mut waiting = Vec::new();
+        for agent in to_come {
+            let (doing, id, s) = agent;
+            let is_back = app.yards.lock().unwrap().iter().any(|(of, _)| of == id);
+            if !is_back {
+                waiting.push(agent);
+                continue;
+            }
+            rig.event(id, "SessionStart", json!({})).await;
+            rig.check_cut_off(id, doing, cause, true).await;
+            let argv = file(s, "argv.log");
+            assert_eq!(
+                argv.contains("--resume"),
+                *doing != "unused",
+                "{doing}: {argv}"
+            );
+        }
+        to_come = waiting;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn every_agent_comes_back_after_the_app_quit() {
+    all_come_back_after("app_quit").await;
+}
+
+#[tokio::test]
+async fn every_agent_comes_back_after_its_terminal_closed() {
+    all_come_back_after("terminal_closed").await;
+}
+
+#[tokio::test]
+async fn every_agent_comes_back_after_an_update() {
+    all_come_back_after("update").await;
+}
+
+#[tokio::test]
+async fn every_agent_comes_back_after_a_reboot() {
+    all_come_back_after("unknown").await;
+}
+
+/// Core alone crashed: `yard run` finds the new one, and nothing was interrupted.
+#[tokio::test]
+async fn a_core_crash_changes_nothing_for_any_agent() {
+    let mut rig = rig().await;
+    let app = rig.app("app", None).await;
+    let mut agents = Vec::new();
+    for doing in DOING {
+        let id = id_of(&rig.scratch(created_for(doing)).await);
+        app.hosts(&id).await;
+        rig.make_it(&id, doing).await;
+        let (launch, pid) = app.with_yard(&id, |y| (y.launch(), *y.pid.lock().unwrap()));
+        agents.push((id, launch, pid));
+    }
+    let mut before = Vec::new();
+    for (id, ..) in &agents {
+        before.push(rig.session(id).await);
+    }
+    rig.stop_core().await;
+    rig.start_core().await;
+    let mut connections = Vec::new();
+    for (id, launch, pid) in &agents {
+        let mut yard = Client::connect(&rig.cfg.socket_path).await;
+        let adopt = json!({"session_id": id, "run_id": launch.run_id, "generation": launch.generation,
+                           "pid": pid, "pgid": pid, "process_start_time": start_time(*pid)});
+        let r = yard.call(1, "runs.adopt", adopt).await;
+        assert!(r.get("error").is_none(), "{r}");
+        connections.push(yard);
+    }
+    // Longer than the time in which a run can be adopted.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    for ((id, ..), was) in agents.iter().zip(before) {
+        let now = rig.session(id).await;
+        for field in ["state", "waiting_reason", "terminal", "interruption"] {
+            assert_eq!(now[field], was[field], "{field}: {now}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The first start after an update from a version that ran agents in tmux. With real tmux servers
+// in temporary folders; skipped where tmux is not installed.
+// ---------------------------------------------------------------------------------------------
+
+struct OldServer(PathBuf);
+
+impl OldServer {
+    /// The private server of an earlier Core on this data folder.
+    fn of(rig: &Rig) -> Option<OldServer> {
+        let found = Command::new("tmux").arg("-V").output();
+        if !found.is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: tmux is not installed");
+            return None;
+        }
+        let socket = rig.cfg.data_dir.join("tmux/server.sock");
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        Some(OldServer(socket))
+    }
+
+    fn tmux(&self, args: &[&str]) {
+        let mut c = Command::new("tmux");
+        c.arg("-S")
+            .arg(&self.0)
+            .args(["-f", "/dev/null"])
+            .args(args);
+        switchyard_proto::process::close_inherited_fds(&mut c);
+        assert!(c.status().unwrap().success());
+    }
+}
+
+impl Drop for OldServer {
+    fn drop(&mut self) {
+        let _ = Command::new("tmux")
+            .arg("-S")
+            .arg(&self.0)
+            .arg("kill-server")
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// A session that worked with this Core, as an earlier version left it: no run was recorded, and
+/// its agent had a socket named after the session alone.
+async fn old_session(rig: &mut Rig) -> (Value, String, PathBuf) {
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    rig.event(&id, "Stop", json!({})).await;
+    rig.stop_core().await;
+    drop(yard);
+    std::fs::remove_file(rig.cfg.data_dir.join(format!("runs/{id}.json"))).unwrap();
+    let store = rig.store();
+    let mut old = store.get_session(&id).unwrap().unwrap();
+    old.tmux_target = format!("sy-{id}");
+    old.terminal = switchyard_proto::TerminalStatus::None;
+    old.interruption = None;
+    store.upsert_session(&old).unwrap();
+    let short: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(16)
+        .collect();
+    let socket = rig.cfg.agent_socket_dir.join(format!("{short}.sock"));
+    (s, id, socket)
+}
+
+/// An agent as an earlier version started it (see `leftover`).
+fn old_agent(id: &str, socket: &Path, pid_file: &Path) -> Command {
+    let mut c = Command::new(std::env::current_exe().unwrap());
+    c.args(["--ignored", "--exact", "leftover"])
+        .env("SWITCHYARD_SESSION_ID", id)
+        .env("SWITCHYARD_SOCKET", socket)
+        .env("LEFTOVER_PID_FILE", pid_file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    c
+}
+
+async fn pid_in(file: &Path) -> i32 {
+    until("the old agent works", || file.exists()).await;
+    std::fs::read_to_string(file).unwrap().parse().unwrap()
+}
+
+#[tokio::test]
+async fn first_start_after_update_ends_tmux_agents_and_marks_update() {
+    let mut rig = rig().await;
+    let Some(server) = OldServer::of(&rig) else {
+        return;
+    };
+    let (s, id, socket) = old_session(&mut rig).await;
+    let pid_file = rig.root.join("old-pid");
+    let exe = std::env::current_exe().unwrap();
+    server.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        &format!("sy-{id}"),
+        "-e",
+        &format!("SWITCHYARD_SESSION_ID={id}"),
+        "-e",
+        &format!("SWITCHYARD_SOCKET={}", socket.display()),
+        "-e",
+        &format!("LEFTOVER_PID_FILE={}", pid_file.display()),
+        &format!("'{}' --ignored --exact leftover", exe.display()),
+    ]);
+    let old = pid_in(&pid_file).await;
+    assert!(is_there(old));
+
+    rig.start_core().await;
+    assert!(!is_there(old), "ended before Core serves anybody");
+    let now = rig.session(&id).await;
+    assert_eq!(now["interruption"]["cause"], "update", "{now}");
+    assert_eq!(now["tmux_target"], "");
+    assert!(now["failure_reason"].is_null(), "{now}");
+    let app = rig.app("window", None).await;
+    app.hosts(&id).await;
+    assert!(file(&s, "argv.log").contains("--resume"));
+}
+
+#[tokio::test]
+async fn an_old_agent_that_may_still_run_is_continued_only_by_the_owner() {
+    let mut rig = rig().await;
+    let (s, id, socket) = old_session(&mut rig).await;
+    // It left the server, which is gone: nobody can say that this process is ours to end.
+    let pid_file = rig.root.join("old-pid");
+    let mut old = Cli(old_agent(&id, &socket, &pid_file).spawn().unwrap());
+    pid_in(&pid_file).await;
+
+    // Also after another start of Core.
+    for _ in 0..2 {
+        rig.start_core().await;
+        let app = rig.app("window", None).await;
+        let now = rig.session(&id).await;
+        assert_eq!(now["state"], "waiting_on_me", "{now}");
+        assert_eq!(now["waiting_reason"], "interrupted");
+        let why = now["failure_reason"].as_str().unwrap();
+        assert!(why.contains("may still run"), "{why}");
+        let (code, message) = rig.claim_error(&id, json!({})).await;
+        assert_eq!(code, -32005);
+        assert!(message.contains("may still run"), "{message}");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(app.wanted().is_empty(), "nothing starts by itself");
+        assert!(old.is_running(), "and nothing is ended on a guess");
+        rig.stop_core().await;
+    }
+    assert!(!file(&s, "argv.log").contains("--resume"));
+
+    old.end();
+    rig.start_core().await;
+    let app = rig.app("window", None).await;
+    app.hosts(&id).await;
+    assert!(file(&s, "argv.log").contains("--resume"));
+    assert!(rig.session(&id).await["failure_reason"].is_null());
+}
+
+#[tokio::test]
+async fn the_owner_can_continue_an_agent_whose_old_one_may_still_run() {
+    let mut rig = rig().await;
+    let (s, id, socket) = old_session(&mut rig).await;
+    let pid_file = rig.root.join("old-pid");
+    let _old = Cli(old_agent(&id, &socket, &pid_file).spawn().unwrap());
+    pid_in(&pid_file).await;
+    rig.start_core().await;
+    let app = rig.app("window", None).await;
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    app.hosts(&id).await;
+    assert!(file(&s, "argv.log").contains("--resume"));
+    let now = rig.session(&id).await;
+    assert!(now["failure_reason"].is_null(), "{now}");
+    assert_eq!(now["tmux_target"], "");
 }

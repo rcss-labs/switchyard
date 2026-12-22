@@ -123,7 +123,6 @@ impl Default for RunTimings {
 struct ControllerInfo {
     conn: u64,
     core_id: Option<String>,
-    protocol: u32,
     last_seen: Instant,
 }
 
@@ -236,16 +235,15 @@ impl Hub {
         st.next_conn
     }
 
-    /// The protocol this connection negotiated, when it is the Core of this host. Counts as a
-    /// sign of life.
-    pub fn controller_protocol(&self, conn: u64) -> Option<u32> {
+    /// Is this connection the Core of this host? Counts as a sign of life.
+    pub fn controller_calls(&self, conn: u64) -> bool {
         let mut st = self.state.lock().unwrap();
         match st.controller.as_mut() {
             Some(c) if c.conn == conn => {
                 c.last_seen = Instant::now();
-                Some(c.protocol)
+                true
             }
-            _ => None,
+            _ => false,
         }
     }
 
@@ -270,22 +268,23 @@ impl Hub {
         params: &Value,
     ) -> Result<u32, RpcError> {
         let asked = params.get("protocol").and_then(Value::as_u64).unwrap_or(1);
-        let negotiated = asked.clamp(1, u64::from(LINK_PROTOCOL)) as u32;
+        if asked < u64::from(LINK_PROTOCOL) {
+            return Err(rpc_error(
+                error_code::INVALID_PARAMS,
+                "this host has a newer version of Switchyard; update Switchyard on your computer",
+            ));
+        }
         let core_id = params
             .get("core_id")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        if negotiated >= 2 && !core_id.as_deref().is_some_and(valid_core_id) {
+        if !core_id.as_deref().is_some_and(valid_core_id) {
             return Err(bad_params(
                 "core_id is required (16 to 128 letters, digits, - or _)",
             ));
         }
         let peer = peer.ok_or_else(|| rpc_error(error_code::INTERNAL, "connection is closing"))?;
-        let owner = if negotiated >= 2 {
-            core_id.clone()
-        } else {
-            None
-        };
+        let owner = core_id.clone();
 
         let mut to_finish = Vec::new();
         let same_owner;
@@ -299,15 +298,14 @@ impl Hub {
                 .is_some_and(|p| !p.is_closed());
             if let (true, Some(cur)) = (current_alive, st.controller.as_ref()) {
                 let same_core = cur.core_id.is_some() && cur.core_id == core_id;
-                let legacy_current = cur.protocol < 2;
                 let stale = cur.last_seen.elapsed() > self.timings.stale_controller;
-                if !(same_core || legacy_current || stale) {
+                if !(same_core || stale) {
                     return Err(conflict("another Core is connected to this host"));
                 }
             }
             same_owner = st.owner.is_some() && st.owner == owner;
             if !same_owner {
-                // A different Core, or one that cannot manage runs: nothing here is its own.
+                // A different Core, so nothing here is its own.
                 st.offers.clear();
                 st.reports.clear();
                 self.stop_all_locked(&mut st, ExitCause::Connection, &mut to_finish);
@@ -319,19 +317,16 @@ impl Hub {
             st.controller = Some(ControllerInfo {
                 conn,
                 core_id,
-                protocol: negotiated,
                 last_seen: Instant::now(),
             });
             *self.controller.lock().unwrap() = Some(peer);
         }
         self.finish_detached(to_finish);
-        if negotiated >= 2 {
-            let hub = self.clone();
-            tokio::spawn(async move {
-                hub.after_link_up(same_owner).await;
-            });
-        }
-        Ok(negotiated)
+        let hub = self.clone();
+        tokio::spawn(async move {
+            hub.after_link_up(same_owner).await;
+        });
+        Ok(LINK_PROTOCOL)
     }
 
     async fn after_link_up(self: &Arc<Self>, same_owner: bool) {
@@ -513,16 +508,10 @@ impl Hub {
         let token;
         {
             let mut st = self.state.lock().unwrap();
-            let Some(info) = st.controller.as_ref().filter(|c| c.conn == conn) else {
+            if st.controller.as_ref().is_none_or(|c| c.conn != conn) {
                 return Err(rpc_error(
                     error_code::POLICY_DENIED,
                     "not the Core of this host",
-                ));
-            };
-            if info.protocol < 2 {
-                return Err(rpc_error(
-                    error_code::METHOD_NOT_FOUND,
-                    "offer_launch needs link protocol 2",
                 ));
             }
             let seen = st.generations.get(&session_id).copied();

@@ -15,8 +15,8 @@ pub enum LinkStatus {
     Connected {
         runner_version: String,
     },
-    /// The Runner on the host speaks an older link protocol: it can still start agents in tmux,
-    /// which Core no longer does. Nothing is sent to it until it is updated.
+    /// The Runner on the host speaks an older link protocol: it would
+    /// start agents in tmux, which Core no longer does. Nothing is sent to it until it is updated.
     NeedsUpdate {
         runner_version: String,
     },
@@ -149,38 +149,11 @@ pub fn supervise(
     )
 }
 
-/// Who Core says it is to a host, and the link protocol it wants to speak.
-#[derive(Debug, Clone)]
-pub struct CoreIdentity {
-    pub core_id: String,
-    pub protocol: u32,
-}
-
-impl From<String> for CoreIdentity {
-    fn from(core_id: String) -> Self {
-        Self {
-            core_id,
-            protocol: LINK_PROTOCOL,
-        }
-    }
-}
-
 /// Like [`supervise`], as the Core named `core_id` (16 to 128 letters, digits, `-`, `_`). A host
 /// lets only one Core at a time hold its link, and gives runs and launches only to the Core that
 /// made them: the same `core_id` after a reconnect or a restart is that Core again.
 pub fn supervise_as(
     core_id: String,
-    connector: Arc<dyn Connector>,
-    handler: Arc<dyn Handler>,
-    timings: LinkTimings,
-    on_status: StatusCallback,
-) -> LinkHandle {
-    supervise_with(core_id.into(), connector, handler, timings, on_status)
-}
-
-/// Like [`supervise_as`], with the link protocol to ask for.
-pub fn supervise_with(
-    core: CoreIdentity,
     connector: Arc<dyn Connector>,
     handler: Arc<dyn Handler>,
     timings: LinkTimings,
@@ -203,7 +176,7 @@ pub fn supervise_with(
                 &*connector,
                 &handler,
                 &timings,
-                &core,
+                &core_id,
                 &peer_tx,
                 &set_status,
             )
@@ -242,7 +215,7 @@ async fn run_once(
     connector: &dyn Connector,
     handler: &Arc<dyn Handler>,
     timings: &LinkTimings,
-    core: &CoreIdentity,
+    core_id: &str,
     peer_tx: &watch::Sender<Option<Peer>>,
     set_status: &impl Fn(LinkStatus),
 ) -> Result<(), String> {
@@ -259,7 +232,7 @@ async fn run_once(
     let hello = peer
         .call(
             "runner.hello",
-            json!({"protocol": core.protocol, "core_id": core.core_id}),
+            json!({"protocol": LINK_PROTOCOL, "core_id": core_id}),
             timings.handshake_timeout,
         )
         .await
@@ -270,11 +243,11 @@ async fn run_once(
         .unwrap_or("unknown")
         .to_string();
     match hello.get("protocol").and_then(Value::as_u64) {
-        Some(p) if p == u64::from(core.protocol) => {
+        Some(p) if p == u64::from(LINK_PROTOCOL) => {
             peer_tx.send_replace(Some(peer.clone()));
             set_status(LinkStatus::Connected { runner_version });
         }
-        Some(p) if p < u64::from(core.protocol) => {
+        Some(p) if p < u64::from(LINK_PROTOCOL) => {
             // Kept open and watched, but not offered to callers.
             set_status(LinkStatus::NeedsUpdate { runner_version });
         }

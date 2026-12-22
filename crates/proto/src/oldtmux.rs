@@ -309,6 +309,7 @@ mod tests {
 
     /// Not a test: the agent the others start.
     #[test]
+    #[allow(clippy::zombie_processes)]
     fn old_agent() {
         let (Ok(mode), Ok(file)) = (std::env::var("OLD_AGENT"), std::env::var("OLD_AGENT_PID"))
         else {
@@ -329,6 +330,7 @@ mod tests {
             }
         }
         if mode == "parent" {
+            // It outlives this process on purpose.
             let mut child = Command::new(std::env::current_exe().unwrap());
             child
                 .args(["--exact", "oldtmux::tests::old_agent", "--nocapture"])
@@ -372,6 +374,10 @@ mod tests {
         // A crash left the file behind.
         drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
         assert!(socket.exists());
+        // A program that another test starts right now may hold a copy of it for a moment.
+        while UnixStream::connect(&socket).is_ok() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(end_old_server(&socket, None, PATIENCE), OldServer::None);
     }
 

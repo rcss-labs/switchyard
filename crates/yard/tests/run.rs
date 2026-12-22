@@ -858,7 +858,7 @@ fn sighup_ends_a_yard_that_waits_for_the_host() {
 }
 
 #[test]
-fn attach_takes_over_when_core_offers_direct_terminals() {
+fn attach_moves_the_agent_to_this_terminal() {
     let rig = Rig::new();
     let cli = rig.cli("cli", "exit 0");
     rig.core.queue(launch("r1", 1, vec![cli], base_env()));
