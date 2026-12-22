@@ -22,6 +22,9 @@ use tokio::task::JoinSet;
 
 const OUTBOUND_QUEUE: usize = 1024;
 const MAX_IN_FLIGHT_PER_CONNECTION: usize = 32;
+/// Connections to one agent's socket. Every hook that waits for an approval holds one for as long
+/// as it waits, and a busy agent makes dozens of calls at once.
+const MAX_AGENT_SOCKET_CONNECTIONS: usize = 128;
 /// One line on the owner's own socket. A 1 MiB file saved with `tool_files.save` can become
 /// about 6 MiB of JSON once every character is escaped. Agent sockets and Runner links keep
 /// `MAX_LINE_BYTES` (1 MiB).
@@ -291,7 +294,7 @@ pub fn bind_agent_socket(
     let scope = Scope::Session(session_id.to_string());
     let next_id = Arc::new(AtomicU64::new(1 << 40));
     let task = tokio::spawn(async move {
-        let limit = Arc::new(Semaphore::new(32));
+        let limit = Arc::new(Semaphore::new(MAX_AGENT_SOCKET_CONNECTIONS));
         // Dropped with the task, which ends the connections too.
         let (stop_tx, _) = watch::channel(false);
         loop {

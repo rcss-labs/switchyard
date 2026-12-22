@@ -589,3 +589,39 @@ async fn an_agent_reads_only_what_it_needs_on_the_owner_socket() {
     assert!(r.get("error").is_none(), "{r}");
     rig.core.stop().await;
 }
+
+/// Many calls wait at once: each hook gets the answer to its own call and nothing else.
+#[tokio::test]
+async fn thirty_six_waiting_hooks_each_get_their_own_answer() {
+    let mut rig = rig().await;
+    let id = rig.add("claude", "live");
+    let mut hooks = Vec::new();
+    for n in 0..36 {
+        let command = format!("frobnicate {n} | sh");
+        let approval = rig.ask(&id, &command).await;
+        let mut hook = rig.agent(&id).await;
+        hook.send(
+            n + 10,
+            "hook.permission",
+            json!({"session_id": id, "tool_name": "Bash",
+                "tool_input": {"command": command}, "wait_seconds": 30}),
+        )
+        .await;
+        hooks.push((n, approval, hook));
+    }
+    for (n, approval, _) in &hooks {
+        let decision = if n % 2 == 0 { "session" } else { "deny" };
+        let r = decide(&rig, approval, decision, Some("no")).await;
+        assert!(r.get("error").is_none(), "{n}: {r}");
+    }
+    for (n, _, hook) in &mut hooks {
+        let answer = loop {
+            let v = hook.recv().await.unwrap_or_else(|| panic!("hook {n} lost its connection"));
+            if v["id"] == *n + 10 {
+                break v["result"]["answer"].clone();
+            }
+        };
+        assert_eq!(answer, if *n % 2 == 0 { "allow" } else { "deny" }, "hook {n}");
+    }
+    rig.core.stop().await;
+}
