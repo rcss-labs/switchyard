@@ -1468,9 +1468,6 @@ impl HostKit {
                 ("HOME", self.tools.path().display().to_string()),
                 ("TERM", "xterm".into()),
                 ("SWITCHYARD_RUNNER_DIR", runner_dir.display().to_string()),
-                // `yard run --host` never connects to it, but on Linux `yard` refuses to start
-                // without one when XDG_RUNTIME_DIR is unset (a T2 point, see the report).
-                ("SWITCHYARD_SOCKET", "/nonexistent/core.sock".into()),
             ],
         )
     }
@@ -1569,4 +1566,52 @@ async fn the_real_yard_run_host_is_stopped_when_the_link_is_gone_for_good() {
     let _back = linked(&f, CORE_A).await;
     wait_for("the exit report", || !seen(&f, "runs.exited").is_empty()).await;
     assert_eq!(seen(&f, "runs.exited")[0]["cause"], "connection");
+}
+
+/// The claim of another session's launch by a process an agent started: here the "agent" is the
+/// real `yard run --host s2` started by the fake CLI of session s1, so it is a real grandchild of
+/// the registered run's CLI.
+#[tokio::test]
+async fn a_real_grandchild_of_a_run_cli_cannot_claim_a_launch() {
+    let f = start_runner_with(|c| {
+        fast()(c);
+        c.timings.offer_ttl = Duration::from_secs(30);
+    });
+    let kit = HostKit::new();
+    let link = linked(&f, CORE_A).await;
+    let result = kit.tools.path().join("grandchild-result");
+    let cli = kit.cli(
+        "fake-claude",
+        &format!(
+            "SWITCHYARD_RUNNER_DIR='{}' '{}' run --host s2\necho \"code=$?\" > '{}'\nexit 0",
+            f.dir.path().display(),
+            kit.tools.path().join("yard").display(),
+            result.display()
+        ),
+    );
+    let mut first = launch_json("r1", 1, "x");
+    first["argv"] = json!([cli]);
+    offer_with(&link, "s1", first, 1).await.unwrap();
+    offer(&link, "s2", "r2", 1).await.unwrap();
+
+    let term = kit.host_terminal(f.dir.path(), "s1");
+    wait_for("the CLI to have tried", || result.exists()).await;
+    let outcome = std::fs::read_to_string(&result).unwrap();
+    assert_ne!(
+        outcome.trim(),
+        "code=0",
+        "the grandchild must not get a launch"
+    );
+    assert!(
+        term.text().contains("agent cannot start or adopt"),
+        "{}",
+        term.text()
+    );
+    // The launch of s2 was not taken: its rightful claimer still gets it.
+    let mut legit = FakeRun::connect(f.dir.path()).await;
+    wait_for("s1 to be reported ended", || {
+        !seen(&f, "runs.exited").is_empty()
+    })
+    .await;
+    assert_eq!(legit.claim("s2").await.unwrap()["run_id"], "r2");
 }

@@ -322,6 +322,10 @@ fn app_env(home: &Path) -> Vec<(String, String)> {
 }
 
 fn spawn_yard(socket: &Path, args: &[&str], env: &[(String, String)]) -> Yard {
+    spawn_yard_with(Some(socket), args, env)
+}
+
+fn spawn_yard_with(socket: Option<&Path>, args: &[&str], env: &[(String, String)]) -> Yard {
     let (mut master, mut slave) = (0, 0);
     // SAFETY: out-pointers are valid; null termios and winsize are allowed.
     let rc = unsafe {
@@ -340,7 +344,10 @@ fn spawn_yard(socket: &Path, args: &[&str], env: &[(String, String)]) -> Yard {
         libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC);
     }
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_yard"));
-    cmd.arg("--socket").arg(socket).args(args);
+    if let Some(socket) = socket {
+        cmd.arg("--socket").arg(socket);
+    }
+    cmd.args(args);
     cmd.env_clear().envs(env.iter().map(|(k, v)| (k, v)));
     cmd.stdin(Stdio::from(dup(slave)))
         .stdout(Stdio::from(dup(slave)))
@@ -829,6 +836,26 @@ fn attach_takes_over_when_core_offers_direct_terminals() {
     assert_eq!(claim["session_id"], "s9");
     assert_eq!(claim["take_over"], true);
     assert!(rig.core.requests("sessions.attach_command").is_empty());
+}
+
+/// On a host `yard run --host` never talks to Core, so it must start where no Core socket can be
+/// found: no `--socket`, no `SWITCHYARD_SOCKET`, no `XDG_RUNTIME_DIR` (a plain ssh login).
+#[test]
+fn run_on_a_host_starts_without_any_core_socket() {
+    let rig = Rig::new();
+    let cli = rig.cli("cli", "exit 0");
+    let runner_dir = rig.p("runner");
+    std::fs::create_dir(&runner_dir).unwrap();
+    let host_core = FakeCore::start(&runner_dir.join("run.sock"), Arc::new(CoreState::default()));
+    host_core.queue(launch("r1", 1, vec![cli], base_env()));
+    let mut env = app_env(rig.dir.path());
+    env.push((
+        "SWITCHYARD_RUNNER_DIR".into(),
+        runner_dir.to_string_lossy().into(),
+    ));
+    let mut yard = spawn_yard_with(None, &["run", "--host", "s1"], &env);
+    assert_eq!(yard.wait(20).code(), Some(0), "{}", yard.pty.text());
+    assert_eq!(host_core.requests("runs.claim").len(), 1);
 }
 
 #[test]

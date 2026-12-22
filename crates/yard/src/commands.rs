@@ -320,6 +320,21 @@ fn require_session(flag: Option<String>) -> Result<String, Failure> {
 
 /// Runs one command, writing normal output to `out`. `Hook check` handles its own failures.
 pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
+    // On a host the launch comes from the Runner, never from Core: no Core socket is needed, and
+    // a plain ssh login often has none to find.
+    if let Command::Run {
+        session,
+        host: true,
+        take_over,
+    } = &cli.command
+    {
+        let ctx = Ctx {
+            socket: paths::socket_path(cli.socket.clone()).unwrap_or_default(),
+        };
+        let code = crate::run::run(&ctx, session, *take_over, true)?;
+        let _ = out.flush();
+        std::process::exit(code)
+    }
     let Some(socket) = paths::socket_path(cli.socket.clone()) else {
         // Hook check must still produce a decision.
         if let Command::Hook(HookCommand::Check {
