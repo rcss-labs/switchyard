@@ -172,6 +172,7 @@ struct SendToAgentSheet: View {
     @State private var policy = "balanced"
     @State private var host = localHostName
     @State private var planFirst = true
+    @State private var remoteControl: Bool?
     @State private var working = false
     @State private var suggester: WorkspaceSuggester?
     /// Repositories Core suggested that are not saved ones: the field must be able to show them.
@@ -197,6 +198,7 @@ struct SendToAgentSheet: View {
                 Picker("Policy", selection: $policy) { ForEach(store.policies) { Text($0.name).tag($0.name) } }
                 Picker("Host", selection: $host) { ForEach(store.hosts) { Text($0.name).tag($0.name) } }
                 Toggle("Plan first", isOn: $planFirst)
+                RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)
             KnownGapsNote(agent: agent, host: host)
@@ -265,7 +267,8 @@ struct SendToAgentSheet: View {
         suggester?.close()
         var request = CreateSession(name: "\(item.externalId) \(item.title)",
                                     workspace: .worktree(repoPath: repoPath, branch: branch, baseBranch: baseBranch.isEmpty ? nil : baseBranch),
-                                    sourceItemId: item.id, agent: agent, policy: policy, host: host, planFirst: planFirst)
+                                    sourceItemId: item.id, agent: agent, policy: policy, host: host, planFirst: planFirst,
+                                    remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: remoteControl))
         request.extraFolders = extras
         if await store.createAgent(request) != nil { dismiss() }
         working = false
@@ -289,6 +292,7 @@ struct NewAgentSheet: View {
     @State private var host = localHostName
     @State private var prompt = ""
     @State private var planFirst = false
+    @State private var remoteControl: Bool?
     @State private var working = false
     @State private var suggester: WorkspaceSuggester?
     @State private var suggestedRepos: [RepoCandidate] = []
@@ -311,11 +315,11 @@ struct NewAgentSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             Text("New agent").font(.title3.weight(.semibold))
             VStack(alignment: .leading, spacing: 4) {
                 Text("What should it do?").font(.headline)
-                TextEditor(text: $prompt).font(.body).scrollContentBackground(.hidden).padding(6).frame(height: 90)
+                TextEditor(text: $prompt).font(.body).scrollContentBackground(.hidden).padding(6).frame(height: 66)
                     .background(RoundedRectangle(cornerRadius: 8).fill(.background)).overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator))
                 Text("Leave it empty to start at a blank terminal.").font(.caption).foregroundStyle(.secondary)
             }
@@ -349,6 +353,7 @@ struct NewAgentSheet: View {
                 Picker("Policy", selection: $policy) { ForEach(store.policies) { Text($0.name).tag($0.name) } }
                 Picker("Host", selection: $host) { ForEach(store.hosts) { Text($0.name).tag($0.name) } }
                 Toggle("Plan first", isOn: $planFirst).disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)
             KnownGapsNote(agent: agent, host: host)
@@ -361,7 +366,7 @@ struct NewAgentSheet: View {
                 .buttonStyle(SignalButtonStyle()).disabled(working || !valid).keyboardShortcut(.defaultAction)
             }
         }
-        .padding(20).frame(width: 540)
+        .padding(16).frame(width: 540)
         .onAppear {
             agent = store.settings.defaultAgent
             policy = store.policy(named: store.settings.defaultPolicy) != nil ? store.settings.defaultPolicy : (store.policies.first?.name ?? "balanced")
@@ -402,7 +407,8 @@ struct NewAgentSheet: View {
         let extras = suggester?.extraFolders(main: mainPath, host: host) ?? []
         suggester?.close()
         var request = CreateSession(name: name.isEmpty ? nil : name, workspace: workspace, agent: agent, policy: policy, host: host,
-                                    firstPrompt: text.isEmpty ? nil : text, planFirst: text.isEmpty ? nil : planFirst)
+                                    firstPrompt: text.isEmpty ? nil : text, planFirst: text.isEmpty ? nil : planFirst,
+                                    remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: remoteControl))
         request.extraFolders = extras
         if await store.createAgent(request) != nil { dismiss() }
         working = false

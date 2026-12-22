@@ -41,12 +41,13 @@ struct Figure: View {
 /// Left and right side by side in a wide window, one above the other in a narrow one.
 struct SideBySide<L: View, R: View>: View {
     var rightWidth: CGFloat = 380
+    var threshold: CGFloat = 1350
     @ViewBuilder var left: () -> L
     @ViewBuilder var right: () -> R
     @State private var width: CGFloat = 0
     var body: some View {
         Group {
-            if width > 1350 {
+            if width > threshold {
                 HStack(alignment: .top, spacing: 20) { VStack(spacing: 20, content: left); VStack(spacing: 20, content: right).frame(width: min(max(rightWidth, width * 0.28), 620)) }
             } else { VStack(spacing: 20) { left(); right() } }
         }
@@ -93,4 +94,12 @@ struct InsightMessage: View {
             VStack(spacing: 10) { ProgressView().controlSize(.small); Text("Loading").foregroundStyle(.secondary) }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
+}
+
+/// A table with more columns than a narrow window can show leaves out its least needed one, instead of scrolling sideways
+/// and cutting the last column off. What is left out is also in the details beside it.
+enum TableRoom {
+    /// Points a table needs for all its columns at their usual width.
+    static let wideEnough: CGFloat = 740
+    static func isNarrow(_ width: CGFloat) -> Bool { width < wideEnough }
 }
