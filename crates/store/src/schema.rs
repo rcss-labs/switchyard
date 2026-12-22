@@ -33,6 +33,29 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (session_id, day));",
     // 2: models whose usage could not be priced, as a JSON array of strings.
     "ALTER TABLE usage ADD COLUMN unpriced_models TEXT NOT NULL DEFAULT '[]';",
+    // 3: usage history. `usage_models` is the per-model split of a `usage` row; a (session, day)
+    // has model rows or none (days recorded before models were kept). `session_states` records each
+    // change of a session's state with its time; it keeps rows of discarded sessions.
+    // `session_history` keeps only what the history screen shows of a session that is gone: its
+    // name, agent, repository name, dates and whether it ended in a pull request.
+    // `core_heartbeat` and `recording_gaps` tell when Core was not running, so that time is not
+    // counted as work. `usage_backfilled` marks sessions whose older days were read once.
+    "CREATE TABLE usage_models (
+        session_id TEXT NOT NULL, day TEXT NOT NULL, model TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
+        cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
+        estimated_cost_usd REAL NOT NULL, unpriced_models TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY (session_id, day, model));
+     CREATE INDEX usage_models_day ON usage_models (day);
+     CREATE TABLE session_states (
+        session_id TEXT NOT NULL, at TEXT NOT NULL, state TEXT NOT NULL);
+     CREATE INDEX session_states_session ON session_states (session_id, at);
+     CREATE TABLE session_history (
+        session_id TEXT PRIMARY KEY, name TEXT NOT NULL, agent TEXT NOT NULL, repo TEXT,
+        created_at TEXT NOT NULL, ended_at TEXT, pull_request INTEGER NOT NULL DEFAULT 0);
+     CREATE TABLE core_heartbeat (id INTEGER PRIMARY KEY CHECK (id = 1), at TEXT NOT NULL);
+     CREATE TABLE recording_gaps (start TEXT NOT NULL, end TEXT NOT NULL);
+     CREATE TABLE usage_backfilled (session_id TEXT PRIMARY KEY);",
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {

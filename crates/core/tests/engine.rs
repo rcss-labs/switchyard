@@ -12,6 +12,7 @@ use std::time::Duration;
 use switchyard_core::app::{self, CoreHandle};
 use switchyard_core::config::CoreConfig;
 use switchyard_core::engine::updates::UpdateConfig;
+use switchyard_intake::usage::{DayZone, OffsetZone};
 use switchyard_intake::{FakeHttp, HttpResponse};
 use switchyard_proto::error_code;
 use switchyard_secrets::{
@@ -1129,6 +1130,350 @@ async fn usage_summary_reports_unpriced_models_per_session() {
         .find(|x| x["id"] == id)
         .unwrap();
     assert_eq!(mine["usage"]["output_tokens"], 3);
+}
+
+fn claude_line(model: &str, when: chrono::DateTime<chrono::Utc>, id: &str, input: u64) -> Value {
+    json!({"type": "assistant", "timestamp": when.to_rfc3339(), "requestId": format!("r-{id}"),
+        "message": {"id": id, "model": model, "usage": {"input_tokens": input, "output_tokens": 1}}})
+}
+
+fn write_transcript(rig: &Rig, session: &str, lines: &[Value]) {
+    let dir = rig.cfg.home.join(".claude/projects/proj");
+    std::fs::create_dir_all(&dir).unwrap();
+    let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+    std::fs::write(dir.join(format!("{session}.jsonl")), text.join("\n") + "\n").unwrap();
+}
+
+#[tokio::test]
+async fn usage_history_reports_models_that_add_up_to_the_summary_and_the_session_times() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap();
+    let now = chrono::Utc::now();
+    write_transcript(
+        &rig,
+        id,
+        &[
+            claude_line("claude-opus-5-5", now, "m1", 100),
+            claude_line("claude-sonnet-5-5", now, "m2", 40),
+            claude_line("mystery-model-9", now, "m3", 2),
+        ],
+    );
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine.set_usage_zone(Arc::new(OffsetZone::fixed(0)));
+    engine.ingest_usage();
+    engine.ingest_usage();
+    let history = rig.ok(10, "usage.history", json!({"days": 7})).await;
+    let today = now.date_naive().to_string();
+    assert_eq!(history["to"], today.as_str());
+    let entries = history["entries"].as_array().unwrap();
+    let models: Vec<&str> = entries
+        .iter()
+        .map(|e| e["model"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        models,
+        ["claude-opus-5-5", "claude-sonnet-5-5", "mystery-model-9"]
+    );
+    assert!(entries
+        .iter()
+        .all(|e| e["day"] == today.as_str() && e["session_id"] == id));
+    let summed: u64 = entries
+        .iter()
+        .map(|e| e["usage"]["input_tokens"].as_u64().unwrap())
+        .sum();
+    let summary = rig.ok(11, "usage.summary", Value::Null).await;
+    assert_eq!(summed, summary["total"]["input_tokens"].as_u64().unwrap());
+    assert_eq!(
+        entries[2]["usage"]["unpriced_models"],
+        json!(["mystery-model-9"])
+    );
+    // The session is listed with what Core knows of it.
+    let mine = &history["sessions"][0];
+    assert_eq!(
+        (mine["id"].as_str(), mine["agent"].as_str()),
+        (Some(id), Some("claude"))
+    );
+    assert_eq!(mine["repo"], Value::Null);
+    assert!(
+        mine["worked_seconds"].is_u64() && mine["waited_seconds"].is_u64(),
+        "{mine}"
+    );
+    assert!(history["times_since"].is_string());
+}
+
+#[tokio::test]
+async fn usage_history_accepts_one_to_366_days_only() {
+    let mut rig = rig().await;
+    for days in [0, 367] {
+        assert_eq!(
+            rig.err(20, "usage.history", json!({"days": days})).await,
+            -32602
+        );
+    }
+    for days in [1, 366] {
+        let h = rig.ok(21, "usage.history", json!({"days": days})).await;
+        let from =
+            chrono::NaiveDate::parse_from_str(h["from"].as_str().unwrap(), "%Y-%m-%d").unwrap();
+        let to = chrono::NaiveDate::parse_from_str(h["to"].as_str().unwrap(), "%Y-%m-%d").unwrap();
+        assert_eq!((to - from).num_days(), days - 1);
+    }
+}
+
+/// A zone 14 hours ahead of UTC: its midnight is 10:00 UTC, so a UTC day holds two of its days.
+fn far_ahead() -> Arc<dyn DayZone> {
+    Arc::new(OffsetZone::fixed(14 * 3600))
+}
+
+fn rows(store: &Store, id: &str) -> Vec<(String, u64)> {
+    let h = store
+        .usage_history(
+            chrono::NaiveDate::from_ymd_opt(2000, 1, 1).unwrap(),
+            chrono::NaiveDate::from_ymd_opt(2100, 1, 1).unwrap(),
+            (chrono::DateTime::UNIX_EPOCH, chrono::Utc::now()),
+            chrono::Utc::now(),
+        )
+        .unwrap();
+    h.entries
+        .iter()
+        .filter(|e| e.session_id == id)
+        .map(|e| (e.day.to_string(), e.usage.input_tokens))
+        .collect()
+}
+
+#[tokio::test]
+async fn usage_days_are_cut_in_the_local_zone_for_ingest_summary_and_history() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap();
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine.set_usage_zone(far_ahead());
+    let zone = far_ahead();
+    let today = zone.day_of(chrono::Utc::now());
+    let begins = zone.midnight(today);
+    write_transcript(
+        &rig,
+        id,
+        &[
+            // 30 minutes either side of local midnight: the same UTC day, two local days
+            claude_line(
+                "claude-opus-5-5",
+                begins - chrono::Duration::minutes(30),
+                "m1",
+                3,
+            ),
+            claude_line(
+                "claude-opus-5-5",
+                begins + chrono::Duration::minutes(30),
+                "m2",
+                5,
+            ),
+        ],
+    );
+    engine.ingest_usage();
+    let history = rig.ok(40, "usage.history", json!({"days": 2})).await;
+    assert_eq!(history["to"], today.to_string().as_str());
+    assert_eq!(
+        history["from"],
+        today.pred_opt().unwrap().to_string().as_str()
+    );
+    let by_day: Vec<(String, u64)> = history["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["day"].as_str().unwrap().to_string(),
+                e["usage"]["input_tokens"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        by_day,
+        [
+            (today.pred_opt().unwrap().to_string(), 3),
+            (today.to_string(), 5)
+        ]
+    );
+    // usage.summary without a day means the local today
+    let summary = rig.ok(41, "usage.summary", Value::Null).await;
+    assert_eq!(summary["total"]["input_tokens"], 5);
+}
+
+#[tokio::test]
+async fn ingest_replaces_all_of_a_sessions_rows_from_the_whole_transcript() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine.set_usage_zone(Arc::new(OffsetZone::fixed(0)));
+    let store = Arc::new(Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap());
+    let now = chrono::Utc::now();
+    let old = now - chrono::Duration::days(40);
+    // An earlier recording cut some other way, smaller than the log holds.
+    store
+        .set_usage_total(
+            &id,
+            (now - chrono::Duration::days(41)).date_naive(),
+            &switchyard_proto::TokenUsage {
+                input_tokens: 4,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    write_transcript(
+        &rig,
+        &id,
+        &[
+            claude_line("claude-opus-5-5", old, "m1", 70),
+            claude_line("claude-sonnet-5-5", now, "m2", 5),
+        ],
+    );
+    engine.ingest_usage();
+    // Forty days back is read without any backfill step, the stale day is gone.
+    assert_eq!(
+        rows(&store, &id),
+        [
+            (old.date_naive().to_string(), 70),
+            (now.date_naive().to_string(), 5)
+        ]
+    );
+    assert_eq!(rig.session(&id).await["usage"]["input_tokens"], 75);
+}
+
+#[tokio::test]
+async fn a_missing_or_shortened_log_leaves_the_recorded_rows_alone() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine.set_usage_zone(Arc::new(OffsetZone::fixed(0)));
+    let store = Arc::new(Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap());
+    let day = chrono::Utc::now().date_naive();
+    let recorded = switchyard_proto::TokenUsage {
+        input_tokens: 500,
+        ..Default::default()
+    };
+    store.set_usage_total(&id, day, &recorded).unwrap();
+    // No transcript at all.
+    engine.ingest_usage();
+    assert_eq!(rows(&store, &id), [(day.to_string(), 500)]);
+    // A transcript that now holds less than was recorded.
+    write_transcript(
+        &rig,
+        &id,
+        &[claude_line("claude-opus-5-5", chrono::Utc::now(), "m1", 70)],
+    );
+    engine.ingest_usage();
+    assert_eq!(rows(&store, &id), [(day.to_string(), 500)]);
+    // One that holds as much or more replaces it.
+    write_transcript(
+        &rig,
+        &id,
+        &[claude_line(
+            "claude-opus-5-5",
+            chrono::Utc::now(),
+            "m1",
+            900,
+        )],
+    );
+    engine.ingest_usage();
+    assert_eq!(rows(&store, &id), [(day.to_string(), 900)]);
+}
+
+#[tokio::test]
+async fn a_log_that_did_not_change_is_not_read_again_until_the_zone_changes() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine.set_usage_zone(Arc::new(OffsetZone::fixed(0)));
+    let store = Arc::new(Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap());
+    let now = chrono::Utc::now();
+    write_transcript(&rig, &id, &[claude_line("claude-opus-5-5", now, "m1", 70)]);
+    engine.ingest_usage();
+    // Make the record visibly different from what a read would give.
+    let marker = switchyard_proto::TokenUsage {
+        input_tokens: 1,
+        ..Default::default()
+    };
+    let days = std::collections::BTreeMap::from([(now.date_naive(), (marker, Default::default()))]);
+    store.replace_session_usage(&id, &days).unwrap();
+    engine.ingest_usage();
+    assert_eq!(
+        rows(&store, &id),
+        [(now.date_naive().to_string(), 1)],
+        "read again although nothing changed"
+    );
+    // The log grows: read again.
+    write_transcript(
+        &rig,
+        &id,
+        &[
+            claude_line("claude-opus-5-5", now, "m1", 70),
+            claude_line("claude-opus-5-5", now, "m2", 8),
+        ],
+    );
+    engine.ingest_usage();
+    assert_eq!(rows(&store, &id), [(now.date_naive().to_string(), 78)]);
+    // A new zone cuts the days again even though the file is the same.
+    store
+        .replace_session_usage(
+            &id,
+            &std::collections::BTreeMap::from([(
+                now.date_naive(),
+                (
+                    switchyard_proto::TokenUsage {
+                        input_tokens: 1,
+                        ..Default::default()
+                    },
+                    Default::default(),
+                ),
+            )]),
+        )
+        .unwrap();
+    engine.set_usage_zone(Arc::new(OffsetZone::fixed(3600)));
+    engine.ingest_usage();
+    assert_eq!(rows(&store, &id).iter().map(|r| r.1).sum::<u64>(), 78);
+}
+
+#[tokio::test]
+async fn codex_rollouts_are_cut_in_the_local_zone_too() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"agent": "codex"})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let zone = far_ahead();
+    engine.set_usage_zone(zone.clone());
+    let begins = zone.midnight(zone.day_of(chrono::Utc::now()));
+    let dir = rig
+        .cfg
+        .data_dir
+        .join("sessions")
+        .join(&id)
+        .join(".switchyard/sessions/2026/12/22");
+    std::fs::create_dir_all(&dir).unwrap();
+    let count = |when: chrono::DateTime<chrono::Utc>, input: u64| {
+        json!({"type": "event_msg", "timestamp": when.to_rfc3339(), "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"input_tokens": input, "cached_input_tokens": 0, "output_tokens": 1},
+            "last_token_usage": {"input_tokens": input}}}})
+    };
+    let context = json!({"type": "turn_context", "payload": {"model": "gpt-5"}});
+    std::fs::write(
+        dir.join("rollout-a.jsonl"),
+        format!(
+            "{context}\n{}\n{}\n",
+            count(begins - chrono::Duration::minutes(10), 100),
+            count(begins + chrono::Duration::minutes(10), 130)
+        ),
+    )
+    .unwrap();
+    engine.ingest_usage();
+    let store = Arc::new(Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap());
+    assert_eq!(
+        rows(&store, &id).iter().map(|r| r.1).collect::<Vec<_>>(),
+        [100, 30]
+    );
 }
 
 #[tokio::test]

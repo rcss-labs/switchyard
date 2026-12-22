@@ -3,15 +3,35 @@
 use super::*;
 use chrono::NaiveDate;
 use std::path::PathBuf;
-use switchyard_intake::usage::parse_claude_file;
+use switchyard_intake::usage::{parse_claude_days, parse_codex_days, DayZone, LocalZone};
 use switchyard_proto::{SessionState, UsageSummary};
+
+/// The calendar days are cut in, and what each session's logs looked like when they were last read.
+pub(crate) struct IngestState {
+    zone: std::sync::Mutex<Arc<dyn DayZone>>,
+    seen: std::sync::Mutex<std::collections::HashMap<String, String>>,
+}
+
+impl Default for IngestState {
+    fn default() -> Self {
+        Self {
+            zone: std::sync::Mutex::new(Arc::new(LocalZone)),
+            seen: Default::default(),
+        }
+    }
+}
 
 pub(super) async fn usage_loop(engine: Arc<Engine>) {
     let mut ticker = tokio::time::interval(engine.cfg.usage_interval);
     loop {
         ticker.tick().await;
         let e = engine.clone();
-        let _ = tokio::task::spawn_blocking(move || e.ingest_usage()).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            e.note_alive();
+            e.ingest_usage();
+            e.note_alive();
+        })
+        .await;
     }
 }
 
@@ -48,78 +68,117 @@ fn collect_rollouts(dir: &std::path::Path, depth: u8, out: &mut Vec<PathBuf>) {
 }
 
 impl Engine {
-    /// Local Claude sessions only. Codex usage is not ingested yet (its logs are not named by
-    /// our session id, so they cannot be matched reliably).
+    /// The time zone usage days, summaries and history periods are cut in.
+    pub(crate) fn zone(&self) -> Arc<dyn DayZone> {
+        self.usage_ingest.zone.lock().unwrap().clone()
+    }
+
+    /// Replaces the time zone (tests; Core itself uses the computer's local one).
+    pub fn set_usage_zone(&self, zone: Arc<dyn DayZone>) {
+        *self.usage_ingest.zone.lock().unwrap() = zone;
+    }
+
+    /// Reads the agents' logs of local sessions. A session whose logs have not changed since the
+    /// last read here (and whose time zone is the same) costs nothing.
     pub fn ingest_usage(&self) {
-        let projects = self.cfg.home.join(".claude/projects");
-        let today = self.now().date_naive();
-        let days = [today, today.pred_opt().unwrap_or(today)];
         let Ok(sessions) = self.store.list_sessions() else {
             return;
         };
         for s in sessions {
-            if s.agent == switchyard_proto::AgentKind::Codex
-                && s.host == switchyard_proto::LOCAL_HOST
-            {
-                self.ingest_codex_usage(&s, days);
-                continue;
-            }
-            if s.agent != switchyard_proto::AgentKind::Claude
-                || s.host != switchyard_proto::LOCAL_HOST
-                || s.state == SessionState::Preparing
-            {
-                continue;
-            }
-            let Some(path) = find_transcript(&projects, &s.id) else {
-                continue;
-            };
-            for day in days {
-                if let Ok(report) = parse_claude_file(&path, Some(day), &self.prices) {
-                    let mut usage = report.usage;
-                    usage.unpriced_models = report.unpriced_models;
-                    let _ = self.store.set_usage_total(&s.id, day, &usage);
-                }
-            }
-            // The session carries its total over all days; observers hear when it changes.
-            if let Ok(total) = self.store.usage_for_session(&s.id) {
-                if total != s.usage {
-                    let _ = self.update_session(&s.id, |x| {
-                        x.usage = total.clone();
-                        true
-                    });
-                }
+            if s.host == switchyard_proto::LOCAL_HOST {
+                self.ingest_session_usage(&s);
             }
         }
     }
 
-    /// Codex keeps its rollout files in the session's private CODEX_HOME
-    /// (`sessions/YYYY/MM/DD/rollout-*.jsonl`). After a resume there are several; read in order as
-    /// one log so cumulative totals carry on rather than being added twice.
-    fn ingest_codex_usage(&self, s: &Session, days: [NaiveDate; 2]) {
-        let root = self
-            .cfg
-            .data_dir
-            .join("sessions")
-            .join(&s.id)
-            .join(".switchyard/sessions");
-        let mut files = Vec::new();
-        collect_rollouts(&root, 0, &mut files);
+    /// Claude: the transcript named after the session. Codex: the rollout files in the
+    /// session's private CODEX_HOME (`sessions/YYYY/MM/DD/rollout-*.jsonl`); after a resume there
+    /// are several, read in order as one log so cumulative totals carry on.
+    fn session_logs(&self, s: &Session) -> Vec<PathBuf> {
+        match s.agent {
+            switchyard_proto::AgentKind::Claude if s.state != SessionState::Preparing => {
+                find_transcript(&self.cfg.home.join(".claude/projects"), &s.id)
+                    .into_iter()
+                    .collect()
+            }
+            switchyard_proto::AgentKind::Codex => {
+                let root = self
+                    .cfg
+                    .data_dir
+                    .join("sessions")
+                    .join(&s.id)
+                    .join(".switchyard/sessions");
+                let mut files = Vec::new();
+                collect_rollouts(&root, 0, &mut files);
+                files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+                files
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Reads the whole log once, cuts it into local days and replaces ALL the session's usage
+    /// rows in one step, so a session never has days cut in two ways. Nothing is replaced when
+    /// the log is gone or holds less than what is recorded (a shortened log).
+    fn ingest_session_usage(&self, s: &Session) {
+        let files = self.session_logs(s);
         if files.is_empty() {
             return;
         }
-        files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-        let text: String = files
-            .iter()
-            .filter_map(|f| std::fs::read_to_string(f).ok())
-            .collect::<Vec<_>>()
-            .join("\n");
-        for day in days {
-            let report =
-                switchyard_intake::usage::parse_codex_session(&text, Some(day), &self.prices);
-            let mut usage = report.usage;
-            usage.unpriced_models = report.unpriced_models;
-            let _ = self.store.set_usage_total(&s.id, day, &usage);
+        let zone = self.zone();
+        let mut fingerprint = zone.id();
+        for file in &files {
+            let Ok(meta) = std::fs::metadata(file) else {
+                return;
+            };
+            fingerprint.push_str(&format!(
+                "|{}:{}:{:?}",
+                file.display(),
+                meta.len(),
+                meta.modified().ok()
+            ));
         }
+        if self.usage_ingest.seen.lock().unwrap().get(&s.id) == Some(&fingerprint) {
+            return;
+        }
+        let texts: Option<Vec<String>> = files
+            .iter()
+            .map(|f| std::fs::read_to_string(f).ok())
+            .collect();
+        let Some(texts) = texts else {
+            return;
+        };
+        let text = texts.join("\n");
+        let parsed = match s.agent {
+            switchyard_proto::AgentKind::Claude => parse_claude_days(&text, &*zone, &self.prices),
+            switchyard_proto::AgentKind::Codex => parse_codex_days(&text, &*zone, &self.prices),
+        };
+        let days: switchyard_store::UsageDays = parsed
+            .into_iter()
+            .map(|(day, report)| {
+                let mut usage = report.usage;
+                usage.unpriced_models = report.unpriced_models;
+                (day, (usage, report.models))
+            })
+            .collect();
+        let tokens = |u: &switchyard_proto::TokenUsage| {
+            u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens
+        };
+        let found: u64 = days.values().map(|(u, _)| tokens(u)).sum();
+        let recorded = self
+            .store
+            .usage_for_session(&s.id)
+            .map(|u| tokens(&u))
+            .unwrap_or(u64::MAX);
+        if found >= recorded && self.store.replace_session_usage(&s.id, &days).is_err() {
+            return;
+        }
+        self.usage_ingest
+            .seen
+            .lock()
+            .unwrap()
+            .insert(s.id.clone(), fingerprint);
+        // The session carries its total over all days; observers hear when it changes.
         if let Ok(total) = self.store.usage_for_session(&s.id) {
             if total != s.usage {
                 let _ = self.update_session(&s.id, |x| {
@@ -130,11 +189,19 @@ impl Engine {
         }
     }
 
+    /// Tells the store Core is running, so time while it is stopped is not counted as work.
+    pub(crate) fn note_alive(&self) {
+        let silence = chrono::Duration::from_std(self.cfg.usage_interval * 3)
+            .unwrap_or_else(|_| chrono::Duration::seconds(180))
+            .max(chrono::Duration::seconds(150));
+        let _ = self.store.note_core_alive(self.now(), silence);
+    }
+
     pub(crate) fn usage_summary(&self, day: Option<&str>) -> ApiResult {
         let day = match day {
             Some(d) => NaiveDate::parse_from_str(d, "%Y-%m-%d")
                 .map_err(|_| invalid("day must be YYYY-MM-DD"))?,
-            None => self.now().date_naive(),
+            None => self.zone().day_of(self.now()),
         };
         let total = self.store.usage_for_day(day).map_err(store_err)?;
         let by_session = self

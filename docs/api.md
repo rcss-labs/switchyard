@@ -65,7 +65,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `marketplaces.remove` (admin) | `{agent, name}` | `{}` |
 | `notes.list` | `{session_id}` | `Note[]` |
 | `notes.export` | `{session_id}` | `{path}` |
-| `usage.summary` | `{day?: "YYYY-MM-DD"}` | `{total: TokenUsage, by_session: {id: TokenUsage}, unpriced_models: string[]}` |
+| `usage.summary` | `{day?: "YYYY-MM-DD"}` (a local calendar day; default today) | `{total: TokenUsage, by_session: {id: TokenUsage}, unpriced_models: string[]}` |
 | `usage.history` | `{days: 1..=366}` | `UsageHistory` (see "Usage history") |
 | `machine.status` | `{period: "hour" or "day"}` | `MachineStatus` (see "Machine") |
 | `tool_files.list` | none | `ToolFile[]` (see "Files of the AI tools") |
@@ -154,9 +154,11 @@ The settings `claude_path` and `codex_path` (strings, default empty: automatic) 
               "worked_seconds":5400,"waited_seconds":600,"approvals_allowed":3,"approvals_denied":1,"pull_request":true}]}
 ```
 
-- `model` is null for days recorded before Core kept the model. A day and session has either entries with a model or one without, never both, so entries can be summed.
-- `sessions` lists every session with an entry in the period or active in it. A session that was discarded keeps its name, agent and repository here (`state` null).
+- Days are local calendar days of the computer Core runs on (midnight to midnight, daylight saving respected); `usage.summary` and `usage.history` cut them the same way, and so do the times below. Days of a session whose transcript no longer exists keep the figures recorded earlier, which were cut at UTC midnight.
+- `model` is null for days recorded before Core kept the model. A log that names no model is reported as `<unknown>`. A day and session has either entries with a model or one without, never both, so entries can be summed.
+- `sessions` lists every session with an entry in the period or active in it. A session that was discarded keeps its name, agent and repository here (`state` is null only when the session row was deleted).
 - `worked_seconds` (preparing, planning, running) and `waited_seconds` (waiting on me) count only time inside the period. They are null when no state change was recorded for the session. `times_since` is when recording began: figures do not cover earlier time.
+- `pull_request` is true when Switchyard recorded a pull request for the session; a pull request the agent opened without Switchyard is not known and shows as false.
 - `repo` is the last path component of the repository, null for scratch folders.
 
 ## Machine
