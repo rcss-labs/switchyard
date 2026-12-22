@@ -322,13 +322,16 @@ impl SuggestionField {
         self.folders.get(&self.host).cloned().unwrap_or_default()
     }
 
-    /// Ticked repositories, then added folders, as the owner sees them. The suggested repositories
-    /// are on this computer, so another host gets only the folders named for it.
+    /// Ticked repositories, then added folders, as the owner sees them. None for another computer
+    /// until 0.1.3: Core refuses an agent there that names a folder.
     pub fn chosen_folders(&self) -> Vec<String> {
+        if self.remote() {
+            return vec![];
+        }
         let ticked = self
             .also
             .iter()
-            .filter(|a| a.ticked && !self.remote())
+            .filter(|a| a.ticked)
             .map(|a| a.path.clone());
         let mut chosen: Vec<String> = ticked.collect();
         let mut here = self.here();
@@ -737,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_host_gets_no_question_no_boxes_and_only_the_folders_named_for_it() {
+    fn a_remote_host_gets_no_question_no_boxes_and_no_folders() {
         let mut field = SuggestionField::for_item("i");
         let request = asked(&mut field);
         field.answer(
@@ -751,15 +754,9 @@ mod tests {
         assert_eq!(view.typed_on.as_deref(), Some("build-box"));
         assert!(view.also.is_empty() && view.added.is_empty());
         assert!(field.chosen_folders().is_empty());
-        field.set_typed_folder(" ~/other ");
-        assert_eq!(field.chosen_folders(), ["~/other"], "typed, not added");
-        field.add_typed_folder();
-        assert_eq!(
-            (field.view().added, field.typed_folder()),
-            (vec!["~/other".into()], String::new())
-        );
-        assert_eq!(field.chosen_folders(), ["~/other"]);
-        field.set_host("another-box");
+        // None until 0.1.3: Core refuses an agent on another computer that names a folder.
+        field.set_typed_folder("~/other");
+        field.add_folder("/srv/second");
         assert!(field.chosen_folders().is_empty());
         field.set_host(LOCAL_HOST);
         assert_eq!(field.view().typed_on, None);

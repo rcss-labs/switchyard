@@ -273,7 +273,7 @@ private slots:
         QCOMPARE(c.extraFolders("/r/ci"), QStringList({"/home/me/notes"}));
     }
 
-    void aRemoteHostAsksForNothingAndSendsOnlyTheFoldersNamedForIt()
+    void aRemoteHostAsksForNothingAndSendsNoFolders()
     {
         Core core;
         WorkspaceSuggestController c(core.rpc());
@@ -289,13 +289,9 @@ private slots:
         QCOMPARE(filled.size(), 1);
         QVERIFY(c.also().isEmpty() && c.reason().isEmpty());
         QCOMPARE(c.extraFolders("/r/x"), QStringList());
-        c.setTyped(" ~/other ");
-        QCOMPARE(c.extraFolders("/r/x"), QStringList({"~/other"})); // typed, Add not pressed
-        c.addTyped();
-        QCOMPARE(c.typed(), QString());
-        QCOMPARE(c.added().size(), 1);
-        QCOMPARE(c.extraFolders("/r/x"), QStringList({"~/other"}));
-        c.setHost("another-box");
+        // None until 0.1.3: Core refuses an agent on another computer that names a folder.
+        c.setTyped("~/other");
+        c.addFolder("/srv/second");
         QCOMPARE(c.extraFolders("/r/x"), QStringList());
         c.startForItem("i1", "claude");
         QCOMPARE(core.asked.size(), 2); // nothing asked for another computer

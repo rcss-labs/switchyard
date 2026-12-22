@@ -714,7 +714,7 @@ private slots:
         QCOMPARE(repoField(s), QString("/home/sam/IdeaProjects/mine"));
     }
 
-    void aRemoteHostGetsNoSuggestionAndOnlyTheFolderTypedForIt()
+    void aRemoteHostGetsNoSuggestionAndNoFolders()
     {
         Harness s;
         Host remote;
@@ -724,14 +724,16 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return s.controller.hostNames().contains("build-box"); }, 3000));
         sendToAgent(s, "i1");
         QVERIFY(QTest::qWaitFor([&] { return shown(s, "alsoRepo0"); }, 3000));
+        QVERIFY(shown(s, "alsoAllow"));
+        s.controller.suggest()->setAlsoChecked(0, true); // chosen before the host is changed
+        s.controller.suggest()->addFolder("/home/sam/notes");
         s.itemNamed("hostBox")->setProperty("currentIndex", 1);
-        QVERIFY(QTest::qWaitFor([&] { return shown(s, "typedFolderField"); }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return !shown(s, "alsoAllow"); }, 3000));
         QVERIFY(!shown(s, "alsoRepo0") && !shown(s, "addFolderButton") && !shown(s, "suggestStatus"));
-        s.controller.suggest()->setTyped("~/other");
         const int asked = s.daemon.suggestAsked.size();
         pressCreate(s);
         QVERIFY(QTest::qWaitFor([&] { return !s.daemon.lastCreate.isEmpty(); }, 3000));
-        QCOMPARE(s.daemon.lastCreate.value("extra_folders").toArray(), QJsonArray{"~/other"});
+        QVERIFY(!s.daemon.lastCreate.contains("extra_folders"));
         QCOMPARE(s.daemon.suggestAsked.size(), asked);
     }
 
@@ -745,7 +747,7 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return s.controller.hostNames().contains("build-box"); }, 3000));
         sendToAgent(s, "i1");
         s.itemNamed("hostBox")->setProperty("currentIndex", 1);
-        QVERIFY(QTest::qWaitFor([&] { return shown(s, "typedFolderField"); }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return !shown(s, "alsoAllow"); }, 3000));
         s.itemNamed("hostBox")->setProperty("currentIndex", 0);
         QVERIFY(QTest::qWaitFor([&] { return shown(s, "alsoRepo0"); }, 3000));
     }

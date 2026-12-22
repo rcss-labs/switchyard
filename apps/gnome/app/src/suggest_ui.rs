@@ -215,6 +215,11 @@ impl SuggestUi {
         for row in self.also_rows.borrow_mut().drain(..) {
             self.also_group.remove(&row);
         }
+        // No folder can be opened on another computer yet.
+        self.also_group.set_visible(view.typed_on.is_none());
+        if view.typed_on.is_some() {
+            return;
+        }
         let mut rows: Vec<gtk::Widget> = vec![];
         for choice in &view.also {
             let row = adw::ActionRow::new();
@@ -251,47 +256,11 @@ impl SuggestUi {
             row.add_suffix(&remove);
             rows.push(row.upcast());
         }
-        rows.push(match &view.typed_on {
-            Some(host) => self.typed_row(host),
-            None => self.add_row(),
-        });
+        rows.push(self.add_row());
         for row in &rows {
             self.also_group.add(row);
         }
         *self.also_rows.borrow_mut() = rows;
-    }
-
-    /// The folder dialog shows only this computer, so a folder on another one is typed.
-    fn typed_row(self: &Rc<Self>, host: &str) -> gtk::Widget {
-        let row = adw::EntryRow::new();
-        row.set_use_markup(false);
-        row.set_title(&format!("Folder on {host}"));
-        row.set_text(&self.field.borrow().typed_folder());
-        let add = icon_button("list-add-symbolic", "Add this folder");
-        row.add_suffix(&add);
-        let weak = Rc::downgrade(self);
-        row.connect_changed(move |row| {
-            if let Some(ui) = weak.upgrade() {
-                ui.field.borrow_mut().set_typed_folder(&row.text());
-            }
-        });
-        let weak = Rc::downgrade(self);
-        let add_typed = move || {
-            // Not while the row handles its own signal: the list, and with it this row, is rebuilt.
-            let weak = weak.clone();
-            glib::idle_add_local_once(move || {
-                if let Some(ui) = weak.upgrade() {
-                    ui.field.borrow_mut().add_typed_folder();
-                    ui.render();
-                }
-            });
-        };
-        add.connect_clicked({
-            let add_typed = add_typed.clone();
-            move |_| add_typed()
-        });
-        row.connect_entry_activated(move |_| add_typed());
-        row.upcast()
     }
 
     fn add_row(self: &Rc<Self>) -> gtk::Widget {
