@@ -100,7 +100,9 @@ public final class AppStore {
     /// nil until asked; false when Core answers method-not-found (an older Core): nothing is offered.
     public internal(set) var removeSupported: Bool?
     /// What the owner is being asked about: removing finished agents from the list.
-    public internal(set) var pendingRemoval: PendingRemoval?
+    public internal(set) var pendingRemoval: PendingRemoval? { didSet { if pendingRemoval?.token != oldValue?.token { removalQuestion = makeRemovalQuestion() } } }
+    /// The question for the open request, made once per request so a view can tell it from the next one.
+    public internal(set) var removalQuestion: ConfirmationQuestion?
 
     // MARK: Updates
     public private(set) var updateStatus: UpdateStatus?

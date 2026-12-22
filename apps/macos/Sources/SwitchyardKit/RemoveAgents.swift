@@ -4,6 +4,8 @@ import Foundation
 public struct PendingRemoval: Equatable, Sendable {
     public var ids: [String]
     public var prompt: RemovalPrompt
+    /// Each request has its own; answers to an older request are ignored.
+    public var token = UUID()
 }
 
 /// The words of the one confirmation. Names are plain text, never markdown.
@@ -60,6 +62,25 @@ extension AppStore {
     }
 
     public func cancelRemoval() { pendingRemoval = nil }
+
+    /// The question for the request that is open now. Its button removes only while that same request is still open:
+    /// closing it from code, or replacing it, makes the answer do nothing.
+    public func removalConfirmation() -> ConfirmationQuestion? { removalQuestion }
+
+    func makeRemovalQuestion() -> ConfirmationQuestion? {
+        guard let pending = pendingRemoval else { return nil }
+        let token = pending.token
+        return ConfirmationQuestion(title: pending.prompt.title, message: pending.prompt.message, buttons: [
+            ConfirmationButton(title: pending.prompt.button) { [weak self] in
+                guard let self, self.pendingRemoval?.token == token else { return }
+                self.cancelRemoval()
+                Task { await self.removeFromList(pending.ids) }
+            },
+            ConfirmationButton(title: "Cancel", role: .cancel) { [weak self] in
+                if self?.pendingRemoval?.token == token { self?.cancelRemoval() }
+            },
+        ])
+    }
 
     public func confirmRemoval() async {
         guard let pending = pendingRemoval else { return }

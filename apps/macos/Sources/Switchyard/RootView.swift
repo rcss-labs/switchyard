@@ -41,24 +41,17 @@ struct RootView: View {
         .background(WindowFrameAutosave())
         .sheet(isPresented: $store.showNewAgent) { NewAgentSheet() }
         .overlay(alignment: .bottomTrailing) { ToastView() }
-        .confirmationDialog("Save your changes to \(store.toolFiles.current?.file.title ?? "the file")?", isPresented: Binding(get: { store.toolFiles.confirmingLeave }, set: { if !$0 { Task { await store.toolFiles.resolveLeave(.cancel) } } }), titleVisibility: .visible) {
-            Button("Save") { Task { await store.toolFiles.resolveLeave(.save) } }
-            Button("Discard changes", role: .destructive) { Task { await store.toolFiles.resolveLeave(.discard) } }
-            Button("Keep editing", role: .cancel) { Task { await store.toolFiles.resolveLeave(.cancel) } }
-        } message: {
-            Text("The file has edits that are not saved yet.")
+        .confirmation(isPresented: Binding(get: { store.toolFiles.confirmingLeave }, set: { _ in }),
+                      title: "Save your changes to \(store.toolFiles.current?.file.title ?? "the file")?",
+                      message: "The file has edits that are not saved yet.") {
+            let files = store.toolFiles
+            return [
+                ConfirmationButton(title: "Save") { Task { await files.resolveLeave(.save) } },
+                ConfirmationButton(title: "Discard changes", role: .destructive) { Task { await files.resolveLeave(.discard) } },
+                ConfirmationButton(title: "Keep editing", role: .cancel) { Task { await files.resolveLeave(.cancel) } },
+            ]
         }
-        .confirmationDialog(store.pendingRemoval?.prompt.title ?? "", isPresented: Binding(get: { store.pendingRemoval != nil }, set: { if !$0 { store.cancelRemoval() } }),
-                            titleVisibility: .visible, presenting: store.pendingRemoval) { pending in
-            Button(pending.prompt.button) {
-                let ids = pending.ids
-                store.cancelRemoval()
-                Task { await store.removeFromList(ids) }
-            }
-            Button("Cancel", role: .cancel) { store.cancelRemoval() }
-        } message: { pending in
-            Text(verbatim: pending.prompt.message)
-        }
+        .confirmation(store.removalQuestion, onEnded: { store.cancelRemoval() })
         .onChange(of: store.sessions.map(\.id)) { _, ids in model.terminals.prune(keeping: Set(ids)) }
     }
 }
@@ -325,3 +318,4 @@ struct WindowFrameAutosave: NSViewRepresentable {
         }
     }
 }
+

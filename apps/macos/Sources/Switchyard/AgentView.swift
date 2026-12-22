@@ -82,10 +82,10 @@ private struct HeaderRow: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .sheet(isPresented: $showGraduate) { GraduateSheet(session: session) }
         .sheet(isPresented: $showFinish) { FinishSheet(session: session) }
-        .confirmationDialog("Discard \"\(session.name)\"?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-            Button("Finish & discard", role: .destructive) { Task { _ = await store.discard(session.id) } }
-        } message: {
-            Text("The agent ends and its scratch folder is deleted. This cannot be undone.")
+        .confirmation(isPresented: $confirmDiscard, title: "Discard \"\(session.name)\"?", message: "The agent ends and its scratch folder is deleted. This cannot be undone.") {
+            let id = session.id
+            return [ConfirmationButton(title: "Finish & discard", role: .destructive) { Task { _ = await store.discard(id) } },
+                    ConfirmationButton(title: "Cancel", role: .cancel) {}]
         }
     }
 }

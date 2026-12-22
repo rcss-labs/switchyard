@@ -46,6 +46,7 @@ enum Snapshotter {
                 Step(name: "remove-confirmation") { store.requestRemoval(of: ["s12"], folderExists: { _ in true }) },
                 Step(name: "remove-confirmation-closed") { store.cancelRemoval() },
                 Step(name: "remove-all-confirmation") { store.requestRemoval(of: store.finishedAgentIDs, folderExists: { _ in true }) },
+                Step(name: "confirmation-drive") { store.open(agent: "s12") },
                 Step(name: "remove-reset") { store.cancelRemoval(); store.route = .inbox },
                 Step(name: "approval-warning-banner") { store.open(agent: "s3", tab: .info) },
                 Step(name: "approval-warning-card") { store.open(agent: "s3", tab: .approvals) },
@@ -138,6 +139,7 @@ enum Snapshotter {
             while store.machine.phase == .loading, Date().timeIntervalSince(began) < 30 { try? await Task.sleep(for: .milliseconds(100)) }
             if Date().timeIntervalSince(began) > 0.2 { FileHandle.standardError.write(Data("step \(step.name) waited \(Date().timeIntervalSince(began))s for data\n".utf8)) }
             capture(name: step.name, into: dir)
+            if step.name == "confirmation-drive" { await Self.driveConfirmations(store: store, into: dir) }
             if case .agent(let id) = store.route, store.tab == .terminal {
                 let v = model.terminals.terminal(for: id).view
                 let line = "\(step.name): terminal frame \(v.frame) in superview bounds \(v.superview?.bounds ?? .zero), window \(v.window?.frame.size ?? .zero)\n"
@@ -160,6 +162,30 @@ enum Snapshotter {
         }
         store.toolFiles.revert()   // quitting asks about unsaved edits
         NSApp.terminate(nil)
+    }
+
+    /// Presses the buttons of the removal question in this app's own window with performClick, and closes it from code,
+    /// then writes what happened to the agent. Nothing is sent to any other app.
+    private static func driveConfirmations(store: AppStore, into dir: String) async {
+        var out = ""
+        func settle() async { try? await Task.sleep(for: .milliseconds(700)) }
+        func asked(_ label: String) { out += "\(label): question showing=\(SheetPresenter.current?.window.sheetParent != nil) s12 on list=\(store.session("s12") != nil)\n" }
+        func ask() async { store.requestRemoval(of: ["s12"], folderExists: { _ in true }); await settle() }
+        func press(_ index: Int) { SheetPresenter.current?.buttons[index].performClick(nil) }
+
+        await ask(); asked("1 asked")
+        press(1); await settle(); asked("2 after Cancel")
+        await ask(); store.cancelRemoval(); await settle(); asked("3 after closing it from code")
+        await ask()
+        if let alert = SheetPresenter.current, let cancel = alert.buttons.last,
+           let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: alert.window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) {
+            _ = cancel.performKeyEquivalent(with: escape)
+        }
+        await settle(); asked("4 after Escape")
+        await ask(); store.requestRemoval(of: ["s6", "s12"], folderExists: { _ in true }); await settle(); asked("5 replaced by a request for two")
+        press(0); await settle()
+        out += "6 after the button: s12 on list=\(store.session("s12") != nil) s6 on list=\(store.session("s6") != nil)\n"
+        try? out.write(toFile: "\(dir)/confirmation-drive.txt", atomically: true, encoding: .utf8)
     }
 
     private static func sampleUpdate(phase: UpdatePhase = .idle, progress: Int? = nil, error: String? = nil, blocker: String? = nil) -> UpdateStatus {
