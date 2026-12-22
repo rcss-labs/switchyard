@@ -13,6 +13,7 @@ mod sidebar;
 mod terminal;
 mod theme;
 mod tray;
+mod updates;
 mod util;
 mod window;
 
@@ -27,6 +28,8 @@ use std::sync::Arc;
 const APP_ID: &str = "com.rcsslabs.switchyard";
 
 fn main() -> glib::ExitCode {
+    // Before anything can replace the file this process runs from.
+    updates::remember_executable();
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.add_main_option(
         "screen",
@@ -155,6 +158,18 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
         }),
     );
     let quit_app = app.clone();
+    add(
+        "show-window",
+        None,
+        Box::new({
+            let w = w.clone();
+            move || {
+                if let Some(win) = w.upgrade() {
+                    win.window.present();
+                }
+            }
+        }),
+    );
     add(
         "quit",
         Some("<Control><Shift>q"),

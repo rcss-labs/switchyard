@@ -124,6 +124,8 @@ pub enum UiCommand {
     SendToAgent(String),
     FocusSearch,
     Refresh,
+    /// Start the app again, after an update replaced its files.
+    RestartApp,
 }
 
 pub struct Ctx {

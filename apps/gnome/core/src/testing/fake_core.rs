@@ -5,7 +5,58 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use switchyard_proto::*;
+
+/// What `updates.install` ends in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InstallOutcome {
+    /// Core is replaced: the connection drops and the new version answers after reconnecting.
+    Succeeds { new_version: String },
+    /// The owner cancelled the password prompt.
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum ScriptStep {
+    Progress(u8),
+    Installing,
+    Restart(String),
+    Fail(String),
+}
+
+/// The updater of the fake Core. `updates.install` plays a script: downloading with progress,
+/// installing, then the outcome.
+#[derive(Debug, Clone)]
+pub struct FakeUpdate {
+    /// False makes `updates.*` answer method-not-found, like a Core that predates them.
+    pub supported: bool,
+    pub status: UpdateStatus,
+    pub outcome: InstallOutcome,
+    /// Pause before each step of the script.
+    pub step_delay: Duration,
+    /// What `updates.check` finds.
+    pub found_by_check: Option<AvailableUpdate>,
+    script: Option<Vec<ScriptStep>>,
+}
+
+impl Default for FakeUpdate {
+    fn default() -> Self {
+        FakeUpdate {
+            supported: true,
+            status: UpdateStatus {
+                current_version: "0.1.0".into(),
+                ..Default::default()
+            },
+            outcome: InstallOutcome::Succeeds {
+                new_version: "0.2.0".into(),
+            },
+            step_delay: Duration::from_millis(600),
+            found_by_check: None,
+            script: None,
+        }
+    }
+}
 
 /// Everything the fake serves. Tests edit it through `FakeCore::data`.
 pub struct FakeData {
@@ -35,6 +86,7 @@ pub struct FakeData {
     /// Extension ids visible to each agent, for `extensions.list` with `session_id`.
     pub extensions_by_session: HashMap<String, Vec<String>>,
     pub unpriced_models: Option<Vec<String>>,
+    pub update: FakeUpdate,
     pub usage_by_session: BTreeMap<String, TokenUsage>,
     pub admin_token: String,
     pub inbox_refresh_errors: Vec<String>,
@@ -75,6 +127,7 @@ impl Default for FakeData {
             extensions_supported: true,
             extensions_by_session: HashMap::new(),
             unpriced_models: None,
+            update: FakeUpdate::default(),
             usage_by_session: BTreeMap::new(),
             admin_token: "fake-admin-token".into(),
             inbox_refresh_errors: vec![],
@@ -91,6 +144,7 @@ pub struct FakeCore {
     clients: Arc<Mutex<Vec<UnixStream>>>,
     subscribers: Arc<Mutex<Vec<UnixStream>>>,
     stopping: Arc<AtomicBool>,
+    refusing: Arc<AtomicBool>,
 }
 
 impl FakeCore {
@@ -103,12 +157,14 @@ impl FakeCore {
             clients: Arc::new(Mutex::new(vec![])),
             subscribers: Arc::new(Mutex::new(vec![])),
             stopping: Arc::new(AtomicBool::new(false)),
+            refusing: Arc::new(AtomicBool::new(false)),
         };
-        let (data, clients, subscribers, stopping) = (
+        let (data, clients, subscribers, stopping, refusing) = (
             core.data.clone(),
             core.clients.clone(),
             core.subscribers.clone(),
             core.stopping.clone(),
+            core.refusing.clone(),
         );
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -116,11 +172,16 @@ impl FakeCore {
                     break;
                 }
                 let Ok(stream) = stream else { continue };
+                if refusing.load(Ordering::SeqCst) {
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    continue;
+                }
                 if let Ok(clone) = stream.try_clone() {
                     clients.lock().unwrap().push(clone);
                 }
-                let (data, subscribers) = (data.clone(), subscribers.clone());
-                std::thread::spawn(move || serve_connection(stream, data, subscribers));
+                let (data, subscribers, clients) =
+                    (data.clone(), subscribers.clone(), clients.clone());
+                std::thread::spawn(move || serve_connection(stream, data, subscribers, clients));
             }
         });
         core
@@ -161,6 +222,24 @@ impl FakeCore {
             .retain_mut(|stream| stream.write_all(line.as_bytes()).is_ok());
     }
 
+    /// Pushes an event exactly as written, for shapes the shared types cannot produce (an event
+    /// type or a field from a newer Core).
+    pub fn push_raw_event(&self, params: Value) {
+        let line = format!(
+            "{}\n",
+            json!({"jsonrpc": "2.0", "method": "event", "params": params})
+        );
+        self.subscribers
+            .lock()
+            .unwrap()
+            .retain_mut(|stream| stream.write_all(line.as_bytes()).is_ok());
+    }
+
+    /// New connections are closed at once, as while Core is being replaced.
+    pub fn stop_accepting(&self) {
+        self.refusing.store(true, Ordering::SeqCst);
+    }
+
     /// Drops every client connection, as a crashing Core would.
     pub fn kick_clients(&self) {
         self.subscribers.lock().unwrap().clear();
@@ -190,10 +269,72 @@ fn notification_line(event: &Event) -> String {
     )
 }
 
+type Streams = Arc<Mutex<Vec<UnixStream>>>;
+
+fn broadcast(subscribers: &Streams, event: &Event) {
+    let line = notification_line(event);
+    subscribers
+        .lock()
+        .unwrap()
+        .retain_mut(|s| s.write_all(line.as_bytes()).is_ok());
+}
+
+/// Plays the steps of an install in the background, as the real updater would while the app waits.
+fn play_script(
+    steps: Vec<ScriptStep>,
+    data: Arc<Mutex<FakeData>>,
+    subscribers: Streams,
+    clients: Streams,
+) {
+    std::thread::spawn(move || {
+        for step in steps {
+            let delay = data.lock().unwrap().update.step_delay;
+            std::thread::sleep(delay);
+            let status = {
+                let mut guard = data.lock().unwrap();
+                let status = &mut guard.update.status;
+                match &step {
+                    ScriptStep::Progress(percent) => {
+                        status.phase = UpdatePhase::Downloading;
+                        status.progress = Some(*percent);
+                    }
+                    ScriptStep::Installing => {
+                        status.phase = UpdatePhase::Installing;
+                        status.progress = None;
+                    }
+                    ScriptStep::Fail(message) => {
+                        status.phase = UpdatePhase::Idle;
+                        status.progress = None;
+                        status.error = Some(message.clone());
+                    }
+                    ScriptStep::Restart(version) => {
+                        *status = UpdateStatus {
+                            current_version: version.clone(),
+                            last_checked: Some(chrono::Utc::now()),
+                            ..Default::default()
+                        };
+                    }
+                }
+                status.clone()
+            };
+            if matches!(step, ScriptStep::Restart(_)) {
+                // The installer replaced Core: every connection drops.
+                subscribers.lock().unwrap().clear();
+                for client in clients.lock().unwrap().drain(..) {
+                    let _ = client.shutdown(std::net::Shutdown::Both);
+                }
+                return;
+            }
+            broadcast(&subscribers, &Event::UpdateChanged(status));
+        }
+    });
+}
+
 fn serve_connection(
     stream: UnixStream,
     data: Arc<Mutex<FakeData>>,
-    subscribers: Arc<Mutex<Vec<UnixStream>>>,
+    subscribers: Streams,
+    clients: Streams,
 ) {
     let Ok(read_half) = stream.try_clone() else {
         return;
@@ -226,11 +367,11 @@ fn serve_connection(
             break;
         }
         for event in events {
-            let line = notification_line(&event);
-            subscribers
-                .lock()
-                .unwrap()
-                .retain_mut(|s| s.write_all(line.as_bytes()).is_ok());
+            broadcast(&subscribers, &event);
+        }
+        let script = data.lock().unwrap().update.script.take();
+        if let Some(steps) = script {
+            play_script(steps, data.clone(), subscribers.clone(), clients.clone());
         }
     }
 }
@@ -291,7 +432,60 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
     use method::*;
     let ok = |v: Value| -> Outcome { Ok(v) };
     match name {
-        SYSTEM_PING => ok(json!({"version": "0.1.0-fake"})),
+        SYSTEM_PING => ok(json!({
+            "version": format!("{}-fake", data.update.status.current_version)
+        })),
+        UPDATES_STATUS | UPDATES_CHECK | UPDATES_INSTALL if !data.update.supported => {
+            Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
+        }
+        UPDATES_STATUS => ok(json!(data.update.status)),
+        UPDATES_CHECK => {
+            let found = data.update.found_by_check.clone();
+            let update = &mut data.update;
+            update.status.last_checked = Some(chrono::Utc::now());
+            if let Some(found) = found {
+                update.status.available = Some(found);
+            }
+            events.push(Event::UpdateChanged(update.status.clone()));
+            ok(json!(update.status))
+        }
+        UPDATES_INSTALL => {
+            let version = str_param(params, "version")?.to_string();
+            let update = &mut data.update;
+            let busy = matches!(
+                update.status.phase,
+                UpdatePhase::Downloading | UpdatePhase::Installing
+            );
+            let offered = update.status.available.as_ref().map(|a| a.version.as_str());
+            if busy {
+                return Err((error_code::CONFLICT, "an update is already running".into()));
+            }
+            if offered != Some(version.as_str()) || update.status.blocker.is_some() {
+                return Err((
+                    error_code::CONFLICT,
+                    "that version is not on offer any more".into(),
+                ));
+            }
+            update.status.phase = UpdatePhase::Downloading;
+            update.status.progress = Some(0);
+            update.status.error = None;
+            let mut steps: Vec<ScriptStep> = [25, 50, 75, 100]
+                .into_iter()
+                .map(ScriptStep::Progress)
+                .collect();
+            steps.push(ScriptStep::Installing);
+            steps.push(match &update.outcome {
+                InstallOutcome::Succeeds { new_version } => {
+                    ScriptStep::Restart(new_version.clone())
+                }
+                InstallOutcome::Cancelled => {
+                    ScriptStep::Fail("The password prompt was cancelled.".into())
+                }
+            });
+            update.script = Some(steps);
+            events.push(Event::UpdateChanged(update.status.clone()));
+            ok(json!(update.status))
+        }
         EVENTS_SUBSCRIBE => ok(json!({})),
         ADMIN_UNLOCK => ok(json!({
             "admin_token": data.admin_token,

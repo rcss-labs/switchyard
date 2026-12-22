@@ -15,6 +15,7 @@ fn tab_for(kind: NoticeKind) -> &'static str {
         NoticeKind::ApprovalNeeded => "approvals",
         NoticeKind::AgentFinished | NoticeKind::AgentFailed => "terminal",
         NoticeKind::CredentialsExpiring | NoticeKind::SsoLoginNeeded => "info",
+        NoticeKind::UpdateAvailable => "info",
     }
 }
 
@@ -26,7 +27,10 @@ pub fn show(app: &impl IsA<gio::Application>, notice: &Notice, counter: u64) {
         Some(approval) => format!("approval-{approval}"),
         None => format!("notice-{counter}"),
     };
-    if let Some(session) = &notice.session_id {
+    if notice.kind == NoticeKind::UpdateAvailable {
+        // Nothing to open but the window: its banner offers the update.
+        notification.set_default_action("app.show-window");
+    } else if let Some(session) = &notice.session_id {
         let target = (session.as_str(), tab_for(notice.kind)).to_variant();
         notification.set_default_action_and_target_value("app.open-agent", Some(&target));
     }

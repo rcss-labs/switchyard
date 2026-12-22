@@ -81,6 +81,12 @@ for scheme in ${SCHEMES:-light dark}; do
         shot "settings-$page" "$scheme" "settings:$page"
     done
     shot settings-sources-old-core "$scheme" "settings:sources" --no-connectors
+    shot update-available "$scheme" inbox --update
+    shot update-downloading "$scheme" inbox --update-downloading
+    shot update-failed "$scheme" inbox --update-failed
+    shot update-blocked "$scheme" inbox --update-blocked
+    shot update-notes "$scheme" update-notes --update
+    shot settings-general-update "$scheme" "settings:general" --update
     NO_CORE=1 WAIT=3 shot disconnected "$scheme" inbox
 done
 echo "screenshots in $out"
