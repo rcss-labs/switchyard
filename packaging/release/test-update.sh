@@ -11,8 +11,11 @@ if [[ ${1:-} == --help || $# -ne 0 ]]; then
     [[ ${1:-} == --help ]] && exit 0
     exit 2
 fi
-if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
-    echo "test-update.sh: installs system packages, so it runs only on a GitHub-hosted machine" >&2
+# The virtual machine of scripts/mac-runner.sh, which is deleted after the job. The mark alone is not
+# enough: a real Mac never says that it runs in a virtual machine.
+own_vm() { [[ -e /etc/switchyard-throwaway-vm && $(sysctl -n kern.hv_vmm_present 2>/dev/null) == 1 ]]; }
+if [[ ${GITHUB_ACTIONS:-} != true ]] || { [[ ${RUNNER_ENVIRONMENT:-} != github-hosted ]] && ! own_vm; }; then
+    echo "test-update.sh: installs system packages, so it runs only on a machine that is thrown away" >&2
     exit 1
 fi
 
