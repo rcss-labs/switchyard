@@ -178,35 +178,19 @@ impl Store {
         Ok(())
     }
 
-    /// Whether the older days of this session were read once already.
-    pub fn usage_backfilled(&self, session_id: &str) -> Result<bool> {
-        Ok(self.conn().query_row(
-            "SELECT EXISTS (SELECT 1 FROM usage_backfilled WHERE session_id = ?1)",
-            [session_id],
-            |r| r.get(0),
-        )?)
-    }
-
-    pub fn mark_usage_backfilled(&self, session_id: &str) -> Result<()> {
-        self.conn().execute(
-            "INSERT OR IGNORE INTO usage_backfilled (session_id) VALUES (?1)",
-            [session_id],
-        )?;
-        Ok(())
-    }
-
-    /// `usage.history` for the days `from..=to` (docs/api.md, "Usage history"). A day is a
-    /// calendar day in UTC, as everywhere else in the usage tables.
+    /// `usage.history` for the days `from..=to` (docs/api.md, "Usage history"). The caller says
+    /// when the first day begins and when the last one ends, in its calendar; times are counted
+    /// inside that period, up to `now` at most.
     pub fn usage_history(
         &self,
         from: NaiveDate,
         to: NaiveDate,
+        period: (DateTime<Utc>, DateTime<Utc>),
         now: DateTime<Utc>,
     ) -> Result<UsageHistory> {
         let conn = self.conn();
-        let midnight = |d: NaiveDate| d.and_hms_opt(0, 0, 0).unwrap().and_utc();
-        let period_start = midnight(from);
-        let period_end = now.min(midnight(to.succ_opt().unwrap_or(to)));
+        let period_start = period.0;
+        let period_end = now.min(period.1);
         let entries = read_entries(&conn, from, to)?;
 
         let ids_with_usage: std::collections::BTreeSet<&str> =

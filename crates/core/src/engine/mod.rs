@@ -128,6 +128,8 @@ pub struct Engine {
     /// Serialises read-modify-write of session rows.
     pub(crate) session_lock: Mutex<()>,
     pub(crate) stop: watch::Sender<bool>,
+    /// The calendar the usage days are cut in, and what each session's logs looked like at the last read.
+    pub(crate) usage_ingest: usage::IngestState,
     pub(crate) updates: updates::UpdateState,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     me: std::sync::Weak<Engine>,
@@ -171,6 +173,7 @@ impl Engine {
             screen_text: Mutex::new(HashMap::new()),
             session_lock: Mutex::new(()),
             stop: watch::channel(false).0,
+            usage_ingest: usage::IngestState::default(),
             updates: Default::default(),
             tasks: Mutex::new(Vec::new()),
         })

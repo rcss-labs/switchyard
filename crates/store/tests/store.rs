@@ -484,15 +484,31 @@ fn by_model(list: &[(&str, u64)]) -> BTreeMap<String, TokenUsage> {
         .collect()
 }
 
+/// The history for whole UTC days.
+fn history(
+    store: &Store,
+    from: NaiveDate,
+    to: NaiveDate,
+    now: chrono::DateTime<Utc>,
+) -> UsageHistory {
+    let midnight = |d: NaiveDate| d.and_hms_opt(0, 0, 0).unwrap().and_utc();
+    store
+        .usage_history(
+            from,
+            to,
+            (midnight(from), midnight(to.succ_opt().unwrap())),
+            now,
+        )
+        .unwrap()
+}
+
 fn entry_summary(
     store: &Store,
     from: u32,
     to: u32,
     now: chrono::DateTime<Utc>,
 ) -> Vec<(String, u32, Option<String>, u64)> {
-    store
-        .usage_history(day(from), day(to), now)
-        .unwrap()
+    history(&store, day(from), day(to), now)
         .entries
         .iter()
         .map(|e| {
@@ -567,7 +583,7 @@ fn a_version_2_database_with_data_migrates_and_its_days_have_no_model() {
     assert!(store.schema_version().unwrap() >= 3);
     // Totals are as they were.
     assert_eq!(store.usage_for_day(day(2)).unwrap().input_tokens, 20);
-    let history = store.usage_history(day(1), day(3), at(3, 12, 0)).unwrap();
+    let history = history(&store, day(1), day(3), at(3, 12, 0));
     assert_eq!(history.entries.len(), 2);
     assert!(history.entries.iter().all(|e| e.model.is_none()));
     // The open session starts its record when the database is first opened; the finished one has none.
@@ -677,27 +693,25 @@ fn worked_and_waited_are_clipped_to_the_period_and_an_open_interval_runs_to_now(
     // A write that changes nothing about the state records nothing.
     store.upsert_session_at(&s, at(2, 3, 30)).unwrap();
     let now = at(2, 5, 0);
-    let both = store.usage_history(day(1), day(2), now).unwrap().sessions;
+    let both = history(&store, day(1), day(2), now).sessions;
     assert_eq!(
         (both[0].worked_seconds, both[0].waited_seconds),
         (Some(3600 + 2 * 3600 + 2 * 3600), Some(2 * 3600))
     );
     // Only day 2: the interval that began on day 1 counts from midnight, the open one to now.
-    let second = store.usage_history(day(2), day(2), now).unwrap().sessions;
+    let second = history(&store, day(2), day(2), now).sessions;
     assert_eq!(
         (second[0].worked_seconds, second[0].waited_seconds),
         (Some(3600 + 2 * 3600), Some(2 * 3600))
     );
     // Only day 1: nothing after the end of the day, although the session went on.
-    let first = store.usage_history(day(1), day(1), now).unwrap().sessions;
+    let first = history(&store, day(1), day(1), now).sessions;
     assert_eq!(
         (first[0].worked_seconds, first[0].waited_seconds),
         (Some(3600 + 3600), Some(0))
     );
     // A period the session was not active in does not list it.
-    assert!(store
-        .usage_history(day(1), day(1), at(1, 21, 0))
-        .unwrap()
+    assert!(history(&store, day(1), day(1), at(1, 21, 0))
         .sessions
         .is_empty());
 }
@@ -720,10 +734,7 @@ fn time_while_core_was_stopped_is_not_counted() {
     store
         .note_core_alive(at(2, 10, 2), chrono::Duration::seconds(150))
         .unwrap();
-    let got = store
-        .usage_history(day(2), day(2), at(2, 12, 0))
-        .unwrap()
-        .sessions;
+    let got = history(&store, day(2), day(2), at(2, 12, 0)).sessions;
     // 08:00 to 12:00 minus the silence from 08:01 to 10:01.
     assert_eq!(got[0].worked_seconds, Some(2 * 3600));
 }
@@ -742,7 +753,7 @@ fn a_discarded_session_keeps_usage_and_only_name_agent_and_repository() {
     store.set_usage_total("s1", day(2), &usage(5)).unwrap();
     store.delete_session("s1").unwrap();
 
-    let history = store.usage_history(day(2), day(2), at(2, 12, 0)).unwrap();
+    let history = history(&store, day(2), day(2), at(2, 12, 0));
     assert_eq!(history.entries.len(), 1);
     let kept = &history.sessions[0];
     assert_eq!(
@@ -803,10 +814,7 @@ fn approvals_are_counted_inside_the_period_by_decision() {
     let mut pending = approval("a5");
     pending.requested_at = at(2, 10, 0);
     store.upsert_approval(&pending).unwrap();
-    let s = &store
-        .usage_history(day(2), day(2), at(6, 0, 0))
-        .unwrap()
-        .sessions[0];
+    let s = &history(&store, day(2), day(2), at(6, 0, 0)).sessions[0];
     assert_eq!((s.approvals_allowed, s.approvals_denied), (2, 1));
 }
 
@@ -815,23 +823,11 @@ fn pull_request_is_true_once_the_session_recorded_one_and_stays_after_discarding
     let store = Store::open_in_memory().unwrap();
     let mut s = session("s1", SessionState::Running);
     store.upsert_session_at(&s, at(2, 8, 0)).unwrap();
-    assert!(
-        !store
-            .usage_history(day(2), day(2), at(2, 9, 0))
-            .unwrap()
-            .sessions[0]
-            .pull_request
-    );
+    assert!(!history(&store, day(2), day(2), at(2, 9, 0)).sessions[0].pull_request);
     s.pr_url = Some("https://example.test/pr/1".into());
     store.upsert_session_at(&s, at(2, 8, 30)).unwrap();
     store.delete_session("s1").unwrap();
-    assert!(
-        store
-            .usage_history(day(2), day(2), at(2, 9, 0))
-            .unwrap()
-            .sessions[0]
-            .pull_request
-    );
+    assert!(history(&store, day(2), day(2), at(2, 9, 0)).sessions[0].pull_request);
 }
 
 #[test]
@@ -844,7 +840,7 @@ fn the_history_json_has_the_shape_of_the_contract() {
     store
         .set_usage_day("s1", day(2), &model_usage(1), &m)
         .unwrap();
-    let h = store.usage_history(day(1), day(2), at(2, 9, 0)).unwrap();
+    let h = history(&store, day(1), day(2), at(2, 9, 0));
     let v = serde_json::to_value(&h).unwrap();
     assert_eq!(v["from"], "2026-01-01");
     assert_eq!(v["to"], "2026-01-02");
@@ -878,10 +874,52 @@ fn the_history_json_has_the_shape_of_the_contract() {
 }
 
 #[test]
-fn older_days_are_marked_read_once_per_session() {
+fn replacing_a_sessions_usage_swaps_every_day_and_model_and_leaves_other_sessions() {
     let store = Store::open_in_memory().unwrap();
-    assert!(!store.usage_backfilled("s1").unwrap());
-    store.mark_usage_backfilled("s1").unwrap();
-    store.mark_usage_backfilled("s1").unwrap();
-    assert!(store.usage_backfilled("s1").unwrap());
+    store
+        .upsert_session(&session("s1", SessionState::Done))
+        .unwrap();
+    store.set_usage_total("s1", day(1), &usage(5)).unwrap();
+    let old = by_model(&[("a", 10), ("b", 20)]);
+    store
+        .set_usage_day("s1", day(2), &model_usage(30), &old)
+        .unwrap();
+    store.set_usage_total("s2", day(2), &usage(77)).unwrap();
+
+    let new = BTreeMap::from([
+        (day(2), (model_usage(12), by_model(&[("a", 12)]))),
+        (day(3), (model_usage(8), by_model(&[("c", 8)]))),
+    ]);
+    store.replace_session_usage("s1", &new).unwrap();
+
+    // Day 1 is gone, day 2 has only model a, day 3 is new; the other session is as it was.
+    assert_eq!(
+        entry_summary(&store, 1, 4, at(4, 0, 0)),
+        [
+            ("s1".into(), 2, Some("a".into()), 12),
+            ("s2".into(), 2, None, 77),
+            ("s1".into(), 3, Some("c".into()), 8)
+        ]
+    );
+    assert_eq!(store.usage_for_session("s1").unwrap().input_tokens, 20);
+    // Replacing with nothing clears the session.
+    store.replace_session_usage("s1", &BTreeMap::new()).unwrap();
+    assert_eq!(
+        store.usage_for_session("s1").unwrap(),
+        TokenUsage::default()
+    );
+    assert_eq!(store.usage_for_session("s2").unwrap().input_tokens, 77);
+}
+
+#[test]
+fn the_period_decides_which_times_count() {
+    let store = Store::open_in_memory().unwrap();
+    let mut s = session("s1", SessionState::Running);
+    s.created_at = at(2, 8, 0);
+    store.upsert_session_at(&s, at(2, 8, 0)).unwrap();
+    // A local day that began at 06:00 UTC and ends at 06:00 UTC the next day.
+    let got = store
+        .usage_history(day(2), day(2), (at(2, 6, 0), at(3, 6, 0)), at(2, 10, 0))
+        .unwrap();
+    assert_eq!(got.sessions[0].worked_seconds, Some(2 * 3600));
 }

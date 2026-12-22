@@ -613,6 +613,23 @@ impl Store {
         Ok(())
     }
 
+    /// Replaces ALL usage rows of a session (totals and models, every day) in one transaction.
+    /// A day that is not in `days` is removed, so a session never has days cut in two ways.
+    pub fn replace_session_usage(&self, session_id: &str, days: &UsageDays) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM usage WHERE session_id = ?1", [session_id])?;
+        tx.execute(
+            "DELETE FROM usage_models WHERE session_id = ?1",
+            [session_id],
+        )?;
+        for (day, (total, models)) in days {
+            write_usage_day(&tx, session_id, *day, total, models)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Records the latest cumulative usage of a session for a day, in total and by model, in one
     /// step. The model rows of that (session, day) are replaced: a model that is no longer in
     /// `models` disappears, and a day recorded without models now has only model rows.
@@ -629,46 +646,7 @@ impl Store {
             "DELETE FROM usage_models WHERE session_id = ?1 AND day = ?2",
             params![session_id, day.to_string()],
         )?;
-        for (model, usage) in models {
-            tx.execute(
-                "INSERT INTO usage_models (session_id, day, model, input_tokens, output_tokens,
-                    cache_read_tokens, cache_write_tokens, estimated_cost_usd, unpriced_models)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    session_id,
-                    day.to_string(),
-                    model,
-                    to_i64(usage.input_tokens),
-                    to_i64(usage.output_tokens),
-                    to_i64(usage.cache_read_tokens),
-                    to_i64(usage.cache_write_tokens),
-                    usage.estimated_cost_usd,
-                    serde_json::to_string(&usage.unpriced_models)?
-                ],
-            )?;
-        }
-        tx.execute(
-            "INSERT INTO usage (session_id, day, input_tokens, output_tokens,
-                                cache_read_tokens, cache_write_tokens, estimated_cost_usd,
-                                unpriced_models)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(session_id, day) DO UPDATE SET
-               input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
-               cache_read_tokens = excluded.cache_read_tokens,
-               cache_write_tokens = excluded.cache_write_tokens,
-               estimated_cost_usd = excluded.estimated_cost_usd,
-               unpriced_models = excluded.unpriced_models",
-            params![
-                session_id,
-                day.to_string(),
-                to_i64(total.input_tokens),
-                to_i64(total.output_tokens),
-                to_i64(total.cache_read_tokens),
-                to_i64(total.cache_write_tokens),
-                total.estimated_cost_usd,
-                serde_json::to_string(&total.unpriced_models)?
-            ],
-        )?;
+        write_usage_day(&tx, session_id, day, total, models)?;
         tx.commit()?;
         Ok(())
     }
@@ -766,6 +744,62 @@ impl Store {
         total.unpriced_models = models.into_iter().collect();
         Ok(total)
     }
+}
+
+/// Per day: the total and the figures by model.
+pub type UsageDays = std::collections::BTreeMap<
+    NaiveDate,
+    (TokenUsage, std::collections::BTreeMap<String, TokenUsage>),
+>;
+
+fn write_usage_day(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    day: NaiveDate,
+    total: &TokenUsage,
+    models: &std::collections::BTreeMap<String, TokenUsage>,
+) -> Result<()> {
+    for (model, usage) in models {
+        tx.execute(
+            "INSERT INTO usage_models (session_id, day, model, input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens, estimated_cost_usd, unpriced_models)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                session_id,
+                day.to_string(),
+                model,
+                to_i64(usage.input_tokens),
+                to_i64(usage.output_tokens),
+                to_i64(usage.cache_read_tokens),
+                to_i64(usage.cache_write_tokens),
+                usage.estimated_cost_usd,
+                serde_json::to_string(&usage.unpriced_models)?
+            ],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO usage (session_id, day, input_tokens, output_tokens,
+                            cache_read_tokens, cache_write_tokens, estimated_cost_usd,
+                            unpriced_models)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(session_id, day) DO UPDATE SET
+           input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
+           cache_read_tokens = excluded.cache_read_tokens,
+           cache_write_tokens = excluded.cache_write_tokens,
+           estimated_cost_usd = excluded.estimated_cost_usd,
+           unpriced_models = excluded.unpriced_models",
+        params![
+            session_id,
+            day.to_string(),
+            to_i64(total.input_tokens),
+            to_i64(total.output_tokens),
+            to_i64(total.cache_read_tokens),
+            to_i64(total.cache_write_tokens),
+            total.estimated_cost_usd,
+            serde_json::to_string(&total.unpriced_models)?
+        ],
+    )?;
+    Ok(())
 }
 
 fn parse_models(json: &str) -> Vec<String> {

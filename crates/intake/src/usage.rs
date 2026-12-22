@@ -22,7 +22,7 @@
 //! from "free".
 
 use crate::error::IntakeError;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -408,25 +408,86 @@ fn timestamp(line: &Value) -> Option<DateTime<Utc>> {
         .map(|t| t.with_timezone(&Utc))
 }
 
-fn in_day(line: &Value, day: Option<NaiveDate>) -> bool {
-    match day {
-        None => true,
-        Some(day) => timestamp(line).is_some_and(|t| t.date_naive() == day),
+/// How instants are cut into calendar days. Core uses the computer's local zone; tests inject
+/// their own.
+pub trait DayZone: Send + Sync {
+    fn day_of(&self, at: DateTime<Utc>) -> NaiveDate;
+    /// The instant a calendar day begins (its first midnight if the clocks repeat).
+    fn midnight(&self, day: NaiveDate) -> DateTime<Utc>;
+    /// Changes when the zone's rules change (the computer was moved to another zone).
+    fn id(&self) -> String;
+}
+
+/// The computer's local time zone, converted per instant, so daylight saving is respected.
+pub struct LocalZone;
+
+impl DayZone for LocalZone {
+    fn day_of(&self, at: DateTime<Utc>) -> NaiveDate {
+        at.with_timezone(&chrono::Local).date_naive()
+    }
+    fn midnight(&self, day: NaiveDate) -> DateTime<Utc> {
+        let start = day.and_hms_opt(0, 0, 0).expect("midnight exists");
+        chrono::Local
+            .from_local_datetime(&start)
+            .earliest()
+            // The clocks skip midnight: the day begins at the first moment that exists.
+            .or_else(|| {
+                chrono::Local
+                    .from_local_datetime(&(start + Duration::hours(1)))
+                    .earliest()
+            })
+            .map_or_else(|| start.and_utc(), |t| t.with_timezone(&Utc))
+    }
+    fn id(&self) -> String {
+        let link = std::fs::read_link("/etc/localtime")
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        format!("{}|{link}", std::env::var("TZ").unwrap_or_default())
     }
 }
 
-/// The UTC days on which a transcript or rollout has dated lines that carry usage.
-/// A cheap scan, used to find which days to read again (see `parse_claude_transcript`).
-pub fn usage_days(text: &str) -> BTreeSet<NaiveDate> {
-    text.lines()
-        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
-        .filter(|line| {
-            (line["type"].as_str() == Some("assistant") && line["message"]["usage"].is_object())
-                || (line["type"].as_str() == Some("event_msg")
-                    && line["payload"]["type"].as_str() == Some("token_count"))
-        })
-        .filter_map(|line| timestamp(&line).map(|t| t.date_naive()))
-        .collect()
+/// A zone given as its offset from UTC at each instant. For tests, and for fixed offsets.
+pub struct OffsetZone {
+    id: String,
+    offset_seconds: Box<dyn Fn(DateTime<Utc>) -> i32 + Send + Sync>,
+}
+
+impl OffsetZone {
+    pub fn new(
+        id: impl Into<String>,
+        offset_seconds: impl Fn(DateTime<Utc>) -> i32 + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            offset_seconds: Box::new(offset_seconds),
+        }
+    }
+
+    pub fn fixed(offset_seconds: i32) -> Self {
+        Self::new(format!("fixed{offset_seconds}"), move |_| offset_seconds)
+    }
+}
+
+impl DayZone for OffsetZone {
+    fn day_of(&self, at: DateTime<Utc>) -> NaiveDate {
+        (at + Duration::seconds(i64::from((self.offset_seconds)(at)))).date_naive()
+    }
+    fn midnight(&self, day: NaiveDate) -> DateTime<Utc> {
+        let local = day.and_hms_opt(0, 0, 0).expect("midnight exists").and_utc();
+        let first = local - Duration::seconds(i64::from((self.offset_seconds)(local)));
+        let second = first
+            - Duration::seconds(
+                i64::from((self.offset_seconds)(first)) - i64::from((self.offset_seconds)(local)),
+            );
+        [first, second]
+            .into_iter()
+            .filter(|c| self.day_of(*c) == day && self.day_of(*c - Duration::seconds(1)) != day)
+            .min()
+            .unwrap_or(second)
+    }
+    fn id(&self) -> String {
+        self.id.clone()
+    }
 }
 
 pub fn add_usage(total: &mut TokenUsage, other: &TokenUsage) {
@@ -444,15 +505,54 @@ pub fn parse_claude_transcript(
     day: Option<NaiveDate>,
     prices: &PriceTable,
 ) -> UsageReport {
-    let mut responses: HashMap<String, Turn> = HashMap::new();
+    let mut days = claude_by(text, &utc_bucket(day), prices);
+    days.remove(&day.unwrap_or_default()).unwrap_or_default()
+}
+
+/// Reads a whole Claude transcript once and returns each day, cut in `zone`, with the same
+/// dedup and pricing as `parse_claude_transcript`. A response logged several times counts once,
+/// on the day of its last line.
+pub fn parse_claude_days(
+    text: &str,
+    zone: &dyn DayZone,
+    prices: &PriceTable,
+) -> BTreeMap<NaiveDate, UsageReport> {
+    claude_by(text, &zone_bucket(zone), prices)
+}
+
+type Bucket<'a> = dyn Fn(&Value) -> Option<NaiveDate> + 'a;
+
+/// One bucket for a whole log (`day` None), or only lines stamped on that UTC day.
+fn utc_bucket(day: Option<NaiveDate>) -> impl Fn(&Value) -> Option<NaiveDate> {
+    move |line| match day {
+        None => Some(NaiveDate::default()),
+        Some(day) => timestamp(line)
+            .filter(|t| t.date_naive() == day)
+            .map(|_| day),
+    }
+}
+
+fn zone_bucket(zone: &dyn DayZone) -> impl Fn(&Value) -> Option<NaiveDate> + '_ {
+    move |line| timestamp(line).map(|t| zone.day_of(t))
+}
+
+fn claude_by(
+    text: &str,
+    bucket: &Bucket<'_>,
+    prices: &PriceTable,
+) -> BTreeMap<NaiveDate, UsageReport> {
+    let mut responses: HashMap<(NaiveDate, String), Turn> = HashMap::new();
     let mut order = Vec::new();
     for (index, raw) in text.lines().enumerate() {
         let Ok(line) = serde_json::from_str::<Value>(raw) else {
             continue;
         };
-        if line["type"].as_str() != Some("assistant") || !in_day(&line, day) {
+        if line["type"].as_str() != Some("assistant") {
             continue;
         }
+        let Some(day) = bucket(&line) else {
+            continue;
+        };
         let usage = &line["message"]["usage"];
         if !usage.is_object() {
             continue;
@@ -482,14 +582,21 @@ pub fn parse_claude_transcript(
             fast: usage["speed"].as_str() == Some("fast"),
             prompt_tokens: None,
         };
+        let key = (day, key);
         if responses.insert(key.clone(), turn).is_none() {
             order.push(key);
         }
     }
-    total_turns(
-        order.into_iter().filter_map(|k| responses.remove(&k)),
-        prices,
-    )
+    let mut by_day: BTreeMap<NaiveDate, Vec<Turn>> = BTreeMap::new();
+    for key in order {
+        if let Some(turn) = responses.remove(&key) {
+            by_day.entry(key.0).or_default().push(turn);
+        }
+    }
+    by_day
+        .into_iter()
+        .map(|(day, turns)| (day, total_turns(turns, prices)))
+        .collect()
 }
 
 #[derive(Clone, Default)]
@@ -524,11 +631,29 @@ impl CodexTotals {
 
 /// Reads a Codex session log. Counters are cumulative, so each event is
 /// priced on its increase over the previous total, at the model of the latest
-/// `turn_context`. With `day`, only increases from events on that day count.
+/// `turn_context`. With `day`, only increases from events on that UTC day count.
 pub fn parse_codex_session(text: &str, day: Option<NaiveDate>, prices: &PriceTable) -> UsageReport {
+    let mut days = codex_by(text, &utc_bucket(day), prices);
+    days.remove(&day.unwrap_or_default()).unwrap_or_default()
+}
+
+/// Reads a whole Codex log once and returns each day, cut in `zone`.
+pub fn parse_codex_days(
+    text: &str,
+    zone: &dyn DayZone,
+    prices: &PriceTable,
+) -> BTreeMap<NaiveDate, UsageReport> {
+    codex_by(text, &zone_bucket(zone), prices)
+}
+
+fn codex_by(
+    text: &str,
+    bucket: &Bucket<'_>,
+    prices: &PriceTable,
+) -> BTreeMap<NaiveDate, UsageReport> {
     let mut model: Option<String> = None;
     let mut previous = CodexTotals::default();
-    let mut turns = Vec::new();
+    let mut by_day: BTreeMap<NaiveDate, Vec<Turn>> = BTreeMap::new();
     for raw in text.lines() {
         let Ok(line) = serde_json::from_str::<Value>(raw) else {
             continue;
@@ -547,18 +672,21 @@ pub fn parse_codex_session(text: &str, day: Option<NaiveDate>, prices: &PriceTab
                 let totals = CodexTotals::from(info);
                 let mut turn = totals.since(&previous);
                 previous = totals;
-                if !in_day(&line, day) {
+                let Some(day) = bucket(&line) else {
                     continue;
-                }
+                };
                 turn.model = model.clone();
                 turn.prompt_tokens =
                     line["payload"]["info"]["last_token_usage"]["input_tokens"].as_u64();
-                turns.push(turn);
+                by_day.entry(day).or_default().push(turn);
             }
             _ => {}
         }
     }
-    total_turns(turns, prices)
+    by_day
+        .into_iter()
+        .map(|(day, turns)| (day, total_turns(turns, prices)))
+        .collect()
 }
 
 pub fn parse_claude_file(
@@ -928,17 +1056,122 @@ mod tests {
         assert_models_sum_to_total(&report);
     }
 
+    fn day(m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, m, d).unwrap()
+    }
+
+    /// Two hours ahead of UTC.
+    fn ahead() -> OffsetZone {
+        OffsetZone::fixed(2 * 3600)
+    }
+
+    /// Eight hours behind UTC.
+    fn behind() -> OffsetZone {
+        OffsetZone::fixed(-8 * 3600)
+    }
+
+    /// Clocks go forward by one hour at 2026-03-08T10:00Z (UTC-8 becomes UTC-7).
+    fn dst_zone() -> OffsetZone {
+        let change = Utc.with_ymd_and_hms(2026, 3, 8, 10, 0, 0).unwrap();
+        OffsetZone::new(
+            "dst",
+            move |t| if t < change { -8 * 3600 } else { -7 * 3600 },
+        )
+    }
+
     #[test]
-    fn usage_days_lists_the_days_with_usage_lines() {
+    fn claude_days_are_cut_at_local_midnight_and_add_up_to_the_whole() {
         let text = [
-            assistant("m1", "claude-sonnet-4-5", "2026-03-03T23:59:00Z", 1, 1),
-            assistant("m2", "claude-sonnet-4-5", "2026-03-05T00:01:00Z", 1, 1),
-            json!({"type": "user", "timestamp": "2026-03-09T00:00:00Z"}).to_string(),
-            codex_event("2026-03-06T10:00:00Z", 1, 0, 1),
+            assistant("m1", "claude-sonnet-4-5", "2026-03-04T21:59:00Z", 1, 1),
+            assistant("m2", "claude-opus-5-5", "2026-03-04T22:00:00Z", 10, 1),
+            assistant("m3", "claude-sonnet-4-5", "2026-03-05T05:00:00Z", 100, 1),
         ]
         .join("\n");
-        let days: Vec<String> = usage_days(&text).iter().map(|d| d.to_string()).collect();
-        assert_eq!(days, ["2026-03-03", "2026-03-05", "2026-03-06"]);
+        let prices = PriceTable::builtin();
+        let ahead = parse_claude_days(&text, &ahead(), &prices);
+        // 22:00Z is midnight at +2h
+        assert_eq!(
+            ahead.keys().copied().collect::<Vec<_>>(),
+            [day(3, 4), day(3, 5)]
+        );
+        assert_eq!(ahead[&day(3, 4)].usage.input_tokens, 1);
+        assert_eq!(ahead[&day(3, 5)].usage.input_tokens, 110);
+        assert_eq!(ahead[&day(3, 5)].models.len(), 2);
+        let behind = parse_claude_days(&text, &behind(), &prices);
+        // at -8h everything is still 4 March (the last line is 21:00 there)
+        assert_eq!(behind.keys().copied().collect::<Vec<_>>(), [day(3, 4)]);
+        let whole = parse_claude_transcript(&text, None, &prices);
+        for days in [&ahead, &behind] {
+            let tokens: u64 = days.values().map(|r| r.usage.input_tokens).sum();
+            let cost: f64 = days.values().map(|r| r.usage.estimated_cost_usd).sum();
+            assert_eq!(tokens, whole.usage.input_tokens);
+            close(cost, whole.usage.estimated_cost_usd);
+        }
+    }
+
+    #[test]
+    fn a_streamed_response_across_local_midnight_counts_once_on_the_day_of_its_last_line() {
+        let text = [
+            assistant("m1", "claude-sonnet-4-5", "2026-03-04T21:59:59Z", 100, 5),
+            assistant("m1", "claude-sonnet-4-5", "2026-03-04T22:00:01Z", 100, 50),
+        ]
+        .join("\n");
+        let days = parse_claude_days(&text, &ahead(), &PriceTable::builtin());
+        assert_eq!(days[&day(3, 4)].usage.output_tokens, 5);
+        assert_eq!(days[&day(3, 5)].usage.output_tokens, 50);
+    }
+
+    #[test]
+    fn codex_days_are_cut_in_the_zone_and_each_day_gets_its_own_increase() {
+        let text = [
+            turn_context("gpt-5.1"),
+            codex_event("2026-03-04T21:00:00Z", 1000, 0, 100),
+            codex_event("2026-03-04T23:00:00Z", 1500, 0, 160),
+        ]
+        .join("\n");
+        let days = parse_codex_days(&text, &ahead(), &PriceTable::builtin());
+        assert_eq!(days[&day(3, 4)].usage.input_tokens, 1000);
+        assert_eq!(days[&day(3, 5)].usage.input_tokens, 500);
+        assert_eq!(days[&day(3, 5)].usage.output_tokens, 60);
+        assert_eq!(days[&day(3, 5)].models["gpt-5.1"].input_tokens, 500);
+    }
+
+    #[test]
+    fn a_zone_that_changes_its_offset_cuts_each_instant_by_the_offset_then() {
+        let zone = dst_zone();
+        // 07:59Z on 8 March is 23:59 on the 7th; 10:00Z is 03:00 on the 8th (offset changed).
+        let at = |h, m| Utc.with_ymd_and_hms(2026, 3, 8, h, m, 0).unwrap();
+        assert_eq!(zone.day_of(at(7, 59)), day(3, 7));
+        assert_eq!(zone.day_of(at(8, 0)), day(3, 8));
+        assert_eq!(zone.day_of(at(10, 0)), day(3, 8));
+        // The 8th begins at 08:00Z; the 9th, one hour earlier in the day count, at 07:00Z.
+        assert_eq!(zone.midnight(day(3, 8)), at(8, 0));
+        assert_eq!(
+            zone.midnight(day(3, 9)),
+            Utc.with_ymd_and_hms(2026, 3, 9, 7, 0, 0).unwrap()
+        );
+        // The day of the change is 23 hours long.
+        assert_eq!(
+            zone.midnight(day(3, 9)) - zone.midnight(day(3, 8)),
+            Duration::hours(23)
+        );
+        assert_eq!(
+            ahead().midnight(day(3, 5)),
+            Utc.with_ymd_and_hms(2026, 3, 4, 22, 0, 0).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_local_zone_agrees_with_itself_about_where_a_day_begins() {
+        let zone = LocalZone;
+        let noon = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap();
+        let today = zone.day_of(noon);
+        let start = zone.midnight(today);
+        assert_eq!(zone.day_of(start), today);
+        assert_eq!(
+            zone.day_of(start - Duration::seconds(1)),
+            today.pred_opt().unwrap()
+        );
     }
 
     #[test]
