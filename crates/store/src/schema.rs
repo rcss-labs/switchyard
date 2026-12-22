@@ -39,7 +39,7 @@ const MIGRATIONS: &[&str] = &[
     // `session_history` keeps only what the history screen shows of a session that is gone: its
     // name, agent, repository name, dates and whether it ended in a pull request.
     // `core_heartbeat` and `recording_gaps` tell when Core was not running, so that time is not
-    // counted as work. `usage_backfilled` marks sessions whose older days were read once.
+    // counted as work.
     "CREATE TABLE usage_models (
         session_id TEXT NOT NULL, day TEXT NOT NULL, model TEXT NOT NULL,
         input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
@@ -54,8 +54,7 @@ const MIGRATIONS: &[&str] = &[
         session_id TEXT PRIMARY KEY, name TEXT NOT NULL, agent TEXT NOT NULL, repo TEXT,
         created_at TEXT NOT NULL, ended_at TEXT, pull_request INTEGER NOT NULL DEFAULT 0);
      CREATE TABLE core_heartbeat (id INTEGER PRIMARY KEY CHECK (id = 1), at TEXT NOT NULL);
-     CREATE TABLE recording_gaps (start TEXT NOT NULL, end TEXT NOT NULL);
-     CREATE TABLE usage_backfilled (session_id TEXT PRIMARY KEY);",
+     CREATE TABLE recording_gaps (start TEXT NOT NULL, end TEXT NOT NULL);",
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
