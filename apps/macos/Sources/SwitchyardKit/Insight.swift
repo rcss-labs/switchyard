@@ -56,23 +56,25 @@ public struct UsageEntry: Codable, Sendable, Equatable {
 public struct UsageSession: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
-    public var agent: AgentKind
+    /// nil when Core no longer has the agent (deleted before it recorded its tool).
+    public var agent: AgentKind?
     public var repo: String?
     /// nil when the session was discarded (or the state is one this app does not know).
     public var state: SessionState?
-    public var createdAt: Date
+    public var createdAt: Date?
     public var endedAt: Date?
     public var workedSeconds: UInt64?
     public var waitedSeconds: UInt64?
     public var approvalsAllowed: UInt32
     public var approvalsDenied: UInt32
     public var pullRequest: Bool
+    public static let deletedName = "Deleted agent"
     enum CodingKeys: String, CodingKey {
         case id, name, agent, repo, state, createdAt = "created_at", endedAt = "ended_at"
         case workedSeconds = "worked_seconds", waitedSeconds = "waited_seconds"
         case approvalsAllowed = "approvals_allowed", approvalsDenied = "approvals_denied", pullRequest = "pull_request"
     }
-    public init(id: String, name: String, agent: AgentKind, repo: String?, state: SessionState?, createdAt: Date, endedAt: Date?,
+    public init(id: String, name: String, agent: AgentKind?, repo: String?, state: SessionState?, createdAt: Date?, endedAt: Date?,
                 workedSeconds: UInt64?, waitedSeconds: UInt64?, approvalsAllowed: UInt32, approvalsDenied: UInt32, pullRequest: Bool) {
         self.id = id; self.name = name; self.agent = agent; self.repo = repo; self.state = state; self.createdAt = createdAt; self.endedAt = endedAt
         self.workedSeconds = workedSeconds; self.waitedSeconds = waitedSeconds
@@ -81,11 +83,12 @@ public struct UsageSession: Codable, Sendable, Equatable, Identifiable {
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
-        name = try c.decode(String.self, forKey: .name)
-        agent = try c.decode(AgentKind.self, forKey: .agent)
+        // An agent deleted before the upgrade may come with these empty.
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? UsageSession.deletedName
+        agent = try c.decodeIfPresent(AgentKind.self, forKey: .agent)
         repo = try c.decodeIfPresent(String.self, forKey: .repo)
         state = (try? c.decodeIfPresent(SessionState.self, forKey: .state)) ?? nil
-        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
         endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
         workedSeconds = try c.decodeIfPresent(UInt64.self, forKey: .workedSeconds)
         waitedSeconds = try c.decodeIfPresent(UInt64.self, forKey: .waitedSeconds)

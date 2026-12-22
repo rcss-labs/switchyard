@@ -155,4 +155,53 @@ private func entry(_ d: Int, _ s: String, _ model: String?, _ u: TokenUsage) -> 
         let mixed = UsageReport(history(entries: [entry(22, "a", "x", usage(7, 3, 0, unpriced: ["x"])), entry(21, "a", "m", usage(1, 1, 4))], sessions: [session("a")]), calendar: cal)
         #expect(mixed.totalCost == 4 && mixed.rows[0].cost == 4 && mixed.costIsLowerBound)
     }
+    @Test func aDayOfOnlyUnpricedModelsIsNotAvailableAndAPartlyPricedDayIsAtLeast() {
+        let r = UsageReport(history(entries: [
+            entry(20, "a", "x", usage(7, 3, 0, unpriced: ["x"])),
+            entry(21, "a", "x", usage(7, 3, 0, unpriced: ["x"])), entry(21, "a", "m", usage(1, 1, 4)),
+            entry(22, "a", "m", usage(1, 1, 2)),
+        ], sessions: [session("a")]), calendar: cal)
+        #expect(r.days[0].figure(.cost, tool: .claude) == nil, "only unpriced: unknown, not $0.00")
+        #expect(r.days[0].figure(.cost, tool: nil) == nil)
+        #expect(r.days[0].figure(.tokens, tool: .claude) == UsageFigure(value: 10, atLeast: false))
+        #expect(r.days[1].figure(.cost, tool: .claude) == UsageFigure(value: 4, atLeast: true))
+        #expect(r.days[1].figure(.cost, tool: nil) == UsageFigure(value: 4, atLeast: true))
+        #expect(r.days[2].figure(.cost, tool: .claude) == UsageFigure(value: 2, atLeast: false))
+        #expect(r.days[2].figure(.cost, tool: .codex) == UsageFigure(value: 0, atLeast: false), "no entry that day: nothing was spent")
+    }
+
+    @Test func aSessionWithTwoModelsSplitsItsCostBetweenThem() {
+        let r = UsageReport(history(entries: [
+            entry(22, "a", "claude-opus-5-5", usage(10, 0, 1)), entry(22, "a", "claude-sonnet-5-5", usage(30, 0, 9)),
+            entry(22, "b", "claude-opus-5-5", usage(5, 0, 2)),
+        ], sessions: [session("a"), session("b")]), calendar: cal)
+        let byModel = r.groups(by: .model, metric: .cost)
+        #expect(byModel.map(\.name) == ["Sonnet 5.5", "Opus 5.5"])
+        #expect(byModel.map(\.value) == [9, 3])
+        #expect(r.groups(by: .model, metric: .tokens).map(\.value) == [30, 15])
+    }
+
+    @Test func twoAgentsWithOneNameAreTwoGroups() {
+        func named(_ id: String) -> UsageSession {
+            var s = session(id); s.name = "fix build"; return s
+        }
+        let r = UsageReport(history(entries: [entry(22, "a", "m", usage(1, 1, 1)), entry(22, "b", "m", usage(1, 1, 3))],
+                                    sessions: [named("a"), named("b")]), calendar: cal)
+        let groups = r.groups(by: .agent, metric: .cost)
+        #expect(groups.map(\.value) == [3, 1] && Set(groups.map(\.id)).count == 2)
+    }
+
+    @Test func anAgentDeletedBeforeTheUpgradeIsStillListedWithAPlainName() throws {
+        let json = """
+        {"from":"2026-12-22","to":"2026-12-22","times_since":null,
+         "entries":[{"day":"2026-12-22","session_id":"gone","model":"claude-opus-5-5","usage":{"input_tokens":4,"output_tokens":1,"estimated_cost_usd":2.0}}],
+         "sessions":[{"id":"gone","name":null,"agent":null,"repo":null,"state":null,"created_at":null,"ended_at":null,"worked_seconds":null,"waited_seconds":null},
+                     {"id":"bare"}]}
+        """
+        let h = try CoreJSON.decoder.decode(UsageHistory.self, from: Data(json.utf8))
+        #expect(h.sessions.map(\.id) == ["gone", "bare"])
+        let r = UsageReport(h, calendar: cal)
+        #expect(r.rows[0].name == "Deleted agent" && r.rows[0].tool == nil && r.rows[0].cost == 2)
+        #expect(r.groups(by: .tool, metric: .cost).map(\.name) == ["Not available"])
+    }
 }
