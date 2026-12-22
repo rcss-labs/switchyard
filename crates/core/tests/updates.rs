@@ -121,6 +121,11 @@ async fn rig(helper: &str, tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
         yard_binary: "/usr/bin/true".into(),
         ssh_binary: "/usr/bin/ssh".into(),
         claude_executable: None,
+        programs: Arc::new(switchyard_runner::programs::ProgramFinder::new(
+            root.join("home"),
+            None,
+            "/usr/bin:/bin".into(),
+        )),
         codex_executable: None,
         user: "tester".into(),
         agent_socket_dir: root.join("agents"),

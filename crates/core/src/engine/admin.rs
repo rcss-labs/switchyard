@@ -4,8 +4,8 @@ use super::*;
 use crate::call::SetTokenParams;
 use switchyard_intake::obsidian;
 use switchyard_proto::{
-    ConnectorStatus, CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig, SessionState,
-    SourceKind,
+    AgentKind, ConnectorStatus, CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig,
+    SessionState, SourceKind,
 };
 use switchyard_secrets::Secret;
 
@@ -63,6 +63,15 @@ impl Engine {
             return Err(invalid("poll_interval_seconds must be at least 30"));
         }
         self.profile(&settings.default_policy)?;
+        for (agent, path) in [
+            (AgentKind::Claude, &settings.claude_path),
+            (AgentKind::Codex, &settings.codex_path),
+        ] {
+            // An unchanged path that stopped working must not block saving something else.
+            if !path.trim().is_empty() && *path != self.program_setting(agent) {
+                self.check_program(path).map_err(invalid)?;
+            }
+        }
         self.store.put_settings(&settings).map_err(store_err)?;
         to_value(&settings)
     }

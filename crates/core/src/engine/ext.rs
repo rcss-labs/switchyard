@@ -4,6 +4,7 @@ use super::*;
 use crate::call::ExtensionsListParams;
 use serde::Serialize;
 use switchyard_extensions::{Extensions, ExtensionsError, ListFilter};
+use switchyard_proto::AgentKind;
 
 fn map_error(e: ExtensionsError) -> RpcError {
     match e {
@@ -15,14 +16,27 @@ fn map_error(e: ExtensionsError) -> RpcError {
 }
 
 impl Engine {
+    /// The CLIs as they are found now, with the owner's `PATH` for what they start.
+    fn extensions_now(&self) -> Extensions {
+        let program = |agent| {
+            self.program(agent)
+                .path
+                .unwrap_or_else(|| super::programs::name(agent).into())
+        };
+        (*self.extensions)
+            .clone()
+            .with_executables(program(AgentKind::Claude), program(AgentKind::Codex))
+            .with_path(self.cfg.programs.path())
+    }
+
     /// Runs a blocking extensions call (it starts CLIs and reads files) off the async threads.
     pub(crate) async fn extensions_call<T, F>(&self, f: F) -> ApiResult
     where
         T: Serialize + Send + 'static,
         F: FnOnce(&Extensions) -> Result<T, ExtensionsError> + Send + 'static,
     {
-        let extensions = self.extensions.clone();
-        let value = tokio::task::spawn_blocking(move || f(&extensions))
+        let engine = self.arc();
+        let value = tokio::task::spawn_blocking(move || f(&engine.extensions_now()))
             .await
             .map_err(internal)?
             .map_err(map_error)?;

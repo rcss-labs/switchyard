@@ -62,7 +62,9 @@ pub struct Listing {
     pub warnings: Vec<String>,
 }
 
+#[derive(Clone)]
 pub struct Extensions {
+    path: Option<String>,
     runner: Arc<dyn CommandRunner>,
     home: PathBuf,
     claude: String,
@@ -180,6 +182,7 @@ impl Extensions {
         Self {
             runner,
             home: home.into(),
+            path: None,
             claude: "claude".into(),
             codex: "codex".into(),
         }
@@ -189,6 +192,12 @@ impl Extensions {
     pub fn with_executables(mut self, claude: impl Into<String>, codex: impl Into<String>) -> Self {
         self.claude = claude.into();
         self.codex = codex.into();
+        self
+    }
+
+    /// The `PATH` the CLIs get, for programs they start themselves such as `node`.
+    pub fn with_path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
         self
     }
 
@@ -221,7 +230,10 @@ impl Extensions {
                 ("HOME".into(), home.clone()),
                 ("CLAUDE_CONFIG_DIR".into(), format!("{home}/.claude")),
                 ("CODEX_HOME".into(), format!("{home}/.codex")),
-            ],
+            ]
+            .into_iter()
+            .chain(self.path.clone().map(|p| ("PATH".into(), p)))
+            .collect(),
             cwd: cwd.filter(|p| p.is_dir()),
             timeout,
         };

@@ -11,6 +11,7 @@ mod hooks;
 mod inbox;
 mod monitor;
 mod nethosts;
+mod programs;
 mod sessions;
 pub mod updates;
 mod usage;
@@ -355,6 +356,7 @@ impl Engine {
                 .ok_or_else(|| internal("tmux was not found beside Core or on PATH"))?;
             let tmux = self.local_tmux(&tmux_binary)?;
             let backend = LocalBackend::new(tmux, self.cfg.home.clone())
+                .with_programs(self.cfg.programs.clone())
                 .with_agent_socket(self.cfg.socket_path.clone())
                 .with_yard(self.cfg.yard_binary.clone());
             return Ok(Workspace(Arc::new(backend) as Arc<dyn Backend>));
@@ -465,6 +467,7 @@ impl Api for Engine {
                 self.extensions_change(move |x| x.remove_marketplace(p.agent, &p.name))
                     .await
             }
+            Call::AgentsPrograms => self.agents_programs().await,
             Call::UpdatesStatus => to_value(&self.update_status()),
             Call::UpdatesCheck => {
                 self.check_for_update(false).await;

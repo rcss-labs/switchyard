@@ -85,7 +85,9 @@ async fn serve() -> i32 {
         config.expected_uid,
         config.upstream_timeout,
     );
+    let programs = Arc::new(switchyard_runner::programs::ProgramFinder::from_env(&home));
     let backend = LocalBackend::new(tmux, home)
+        .with_programs(programs)
         .with_agent_socket(config.agent_socket.clone())
         .with_agent_sockets(sockets.clone())
         .with_yard(yard);

@@ -235,6 +235,7 @@ calls! {
         MarketplacesList = "marketplaces.list",
         UpdatesStatus = "updates.status",
         UpdatesCheck = "updates.check",
+        AgentsPrograms = "agents.programs",
     }
     typed {
         SessionsGet(IdParams) = "sessions.get",
@@ -438,6 +439,7 @@ mod tests {
             ("marketplaces.list", Value::Null),
             ("updates.status", Value::Null),
             ("updates.check", Value::Null),
+            ("agents.programs", Value::Null),
             ("updates.install", json!({"version": "0.2.0"})),
         ];
         for (method, params) in reads {

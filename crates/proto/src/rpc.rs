@@ -177,6 +177,7 @@ pub mod method {
     pub const USAGE_SUMMARY: &str = "usage.summary";
     pub const CONNECTORS_LIST: &str = "connectors.list";
     pub const CONNECTORS_SET_TOKEN: &str = "connectors.set_token";
+    pub const AGENTS_PROGRAMS: &str = "agents.programs";
     pub const UPDATES_STATUS: &str = "updates.status";
     pub const UPDATES_CHECK: &str = "updates.check";
     pub const UPDATES_INSTALL: &str = "updates.install";

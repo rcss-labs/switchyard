@@ -310,6 +310,7 @@ pub struct LocalBackend {
     agent_socket: PathBuf,
     sockets: Option<Arc<crate::agents::AgentSockets>>,
     yard: PathBuf,
+    programs: Option<Arc<crate::programs::ProgramFinder>>,
 }
 
 impl LocalBackend {
@@ -340,8 +341,37 @@ impl LocalBackend {
         Ok(false)
     }
 
+    /// Agents get the owner's own `PATH`, and a program given by name is looked up there.
+    pub fn with_programs(mut self, programs: Arc<crate::programs::ProgramFinder>) -> Self {
+        self.programs = Some(programs);
+        self
+    }
+
+    /// The tmux server may have been started by an older Core with another `PATH`, so every agent
+    /// is given its own.
+    fn resolve_program(&self, new: &mut NewSession) -> OpResult<()> {
+        let (Some(programs), Some(name)) = (&self.programs, new.argv.first().cloned()) else {
+            return Ok(());
+        };
+        let program = if name.contains('/') {
+            PathBuf::from(&name)
+        } else {
+            programs.find(&name).ok_or_else(|| {
+                OpError(format!(
+                    "{name} was not found. Install it, then retry. For this computer you can also set its path in Settings."
+                ))
+            })?
+        };
+        new.env
+            .entry("PATH".into())
+            .or_insert_with(|| programs.path_for(&program));
+        new.argv[0] = program.to_string_lossy().into_owned();
+        Ok(())
+    }
+
     pub fn new(tmux: Tmux, home: PathBuf) -> Self {
         Self {
+            programs: None,
             tmux,
             home,
             agent_socket: PathBuf::new(),
@@ -512,6 +542,7 @@ impl LocalBackend {
             Op::TmuxNew(spec) => {
                 let mut new = NewSession::new(spec.name, spec.cwd, spec.argv);
                 new.env = spec.env;
+                self.resolve_program(&mut new)?;
                 self.tmux.new_session(&new)?;
                 json!({})
             }

@@ -406,6 +406,12 @@ impl Engine {
             AgentKind::Claude => self.cfg.claude_executable.clone(),
             AgentKind::Codex => self.cfg.codex_executable.clone(),
         };
+        // The setting is about this computer; a remote host finds its own.
+        if session.host == LOCAL_HOST {
+            if let Some(path) = self.chosen_program(session.agent)? {
+                spec.executable = Some(path);
+            }
+        }
         let private = self.private_dir(session, ws).await?;
         let mut codex_home_env = None;
         let workspace_path = Path::new(&session.path);

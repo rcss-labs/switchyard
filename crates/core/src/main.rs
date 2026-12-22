@@ -31,6 +31,9 @@ async fn main() {
         .mode(0o700)
         .create(&config.data_dir)
         .unwrap_or_else(|e| fatal(format!("cannot create {}: {e}", config.data_dir.display())));
+    // Starting the owner's shell can take a second; the first agent should not wait for it.
+    let programs = config.programs.clone();
+    std::thread::spawn(move || programs.path());
     let store = Arc::new(Store::open(config.db_path()).unwrap_or_else(|e| fatal(e)));
     let mut broker = Broker::new(Arc::new(SystemRunner));
     // `none` keeps test runs of the real binary away from the owner's keychain.

@@ -43,6 +43,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `policies.delete` (admin) | `{name}` | `{}` |
 | `settings.get` | none | `Settings` |
 | `settings.save` (admin) | `{settings}` | `Settings` |
+| `agents.programs` | none | `AgentProgram[]`, Claude Code then Codex; this computer only (see "Finding the agent programs") |
 | `credentials.list` | none | `CredentialBinding[]` |
 | `credentials.save` (admin) | `{binding}` | `CredentialBinding` |
 | `credentials.delete` (admin) | `{name}` | `{}` |
@@ -127,6 +128,14 @@ Per-session files are written outside the worktree, in Core's data directory (`<
 Core and `yard` look for `tmux`, `yard` and `ssh` next to their own executable first (`Switchyard.app/Contents/Helpers`, `/usr/lib/switchyard`), then in the absolute entries of `PATH`.
 
 `yard host add <name> <user@host>` checks the host over ssh (`BatchMode=yes`, `StrictHostKeyChecking=yes`, never relaxed), requires Linux with `tmux` and `git`, copies the matching Runner to `~/.local/bin/switchyard-runner`, links `~/.local/bin/yard` to it (the Runner binary is multi-call: invoked as `yard` it is the CLI, so remote agents call hooks through it), installs and starts the systemd user unit `switchyard-runner.service`, and only then registers the host with Core. `--no-install` only registers. `yard connector set <name>` reads a token from a no-echo prompt (or one line of stdin when piped), unlocks and calls `connectors.set_token`; `yard connector list` shows which are set.
+
+### Finding the agent programs
+
+Core is started by launchd or systemd with a short `PATH`, so it asks the owner's shell (`$SHELL`, as an interactive login shell, 5 seconds at most) for the real one. `claude` and `codex` are looked up there, then in Core's own `PATH`, `~/.local/bin` and `~/bin`. Every agent, and the CLIs behind `extensions.*`, get that same `PATH`. The answer is kept; a program that is missing makes Core ask again. A remote host does the same for itself.
+
+The settings `claude_path` and `codex_path` (strings, default empty: automatic) name a program on this computer and always win. `~/` is allowed. `settings.save` refuses a new value that is not a full path to an executable file (-32602, the message says why). If a set path stops working later, the agent becomes `failed` with a reason that names the setting; no other copy is started instead.
+
+`agents.programs` returns for each agent `{agent, source: "setting" | "found" | "missing", path: string | null, problem: string | null}`. `path` is the full path in use. With `source: "setting"` and a `problem`, the set path no longer works. The call can take a few seconds the first time.
 
 ## Skills and plugins
 
