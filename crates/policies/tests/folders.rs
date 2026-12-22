@@ -535,8 +535,7 @@ fn switchyards_own_places_stay_closed_in_a_folder_that_holds_them() {
 
 fn codex(r: &Rig, paths: &SandboxPaths) -> String {
     let home = r.base.join("home");
-    let toml = codex_config("yard", "s1", &r.ws, &balanced_profile(), &home, paths).config_toml;
-    toml
+    codex_config("yard", "s1", &r.ws, &balanced_profile(), &home, paths).config_toml
 }
 
 #[test]
