@@ -17,7 +17,6 @@ final class GhosttyTerminalView: NSView {
     private var surface: ghostty_surface_t?
     private var lookScale = 0.0
     private var leader: pid_t?
-    private var borrowed: [UnsafeMutablePointer<CChar>] = []
     private var hasExited = false
     private var leftovers: Task<Void, Never>?
     private var markedText = ""
@@ -59,9 +58,10 @@ final class GhosttyTerminalView: NSView {
 
         let command = strdup(program.shellCommand), folder = program.folder.flatMap { strdup($0) }
         var variables = program.environment.map { ghostty_env_var_s(key: strdup($0.key), value: strdup($0.value)) }
-        // Ghostty copies the variables, but reads the command later, on its own thread.
-        borrowed = [command, folder].compactMap { $0 }
+        // Ghostty copies them all.
         defer {
+            free(command)
+            free(folder)
             for variable in variables { free(UnsafeMutablePointer(mutating: variable.key)); free(UnsafeMutablePointer(mutating: variable.value)) }
         }
         config.command = UnsafePointer(command)
@@ -71,7 +71,7 @@ final class GhosttyTerminalView: NSView {
             config.env_var_count = buffer.count
             return ghostty_surface_new(app, &config)
         }
-        guard let surface else { releaseBorrowed(); return false }
+        guard let surface else { return false }
         look = nil
         updateLook()
         ghostty_surface_set_focus(surface, window?.firstResponder === self)
@@ -112,12 +112,9 @@ final class GhosttyTerminalView: NSView {
         hasExited = false
         isDrawing = false
         ghostty_surface_free(surface)
-        releaseBorrowed()
-    }
-
-    private func releaseBorrowed() {
-        borrowed.forEach { free($0) }
-        borrowed = []
+        // Its last messages go now, while Ghostty knows of no terminal at its address. A new one can get
+        // the same address, and would be told that its program has ended.
+        if let app = GhosttyRuntime.shared.app { ghostty_app_tick(app) }
     }
 
     func programExited(_ status: Int32) {
@@ -280,7 +277,10 @@ final class GhosttyTerminalView: NSView {
         window?.makeFirstResponder(self)
         pressMouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, event)
     }
-    override func mouseUp(with event: NSEvent) { pressMouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, event) }
+    override func mouseUp(with event: NSEvent) {
+        lastTouched = ProcessInfo.processInfo.systemUptime
+        pressMouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, event)
+    }
     override func rightMouseDown(with event: NSEvent) {
         if !pressMouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_RIGHT, event) { super.rightMouseDown(with: event) }
     }
@@ -331,7 +331,23 @@ final class GhosttyTerminalView: NSView {
         if let surface { _ = ghostty_surface_binding_action(surface, action, UInt(action.utf8.count)) }
     }
 
-    @objc func copy(_ sender: Any?) { run("copy_to_clipboard") }
+    /// The owner copies, not the program. Ghostty hands over the text during the call.
+    private var ownerCopies = false
+    /// When the owner last pressed a key or let go of the mouse here, in seconds since the start of the Mac.
+    private var lastTouched = -Double.infinity
+
+    /// A program may replace the clipboard only as the answer to what the owner just did in this terminal,
+    /// for example copying in the agent's own interface. Terminal.app never allows it, but an agent on
+    /// another computer has no other way to this clipboard.
+    var allowsCopying: Bool {
+        ownerCopies || (window?.isKeyWindow == true && window?.firstResponder === self && ProcessInfo.processInfo.systemUptime - lastTouched < 1)
+    }
+
+    @objc func copy(_ sender: Any?) {
+        ownerCopies = true
+        defer { ownerCopies = false }
+        run("copy_to_clipboard")
+    }
     override func selectAll(_ sender: Any?) { run("select_all") }
     @objc func paste(_ sender: Any?) {
         guard let surface, let text = GhosttyRuntime.shared.pasteboard.string(forType: .string) else { return }
@@ -342,6 +358,7 @@ final class GhosttyTerminalView: NSView {
 
     override func keyDown(with event: NSEvent) {
         guard let surface else { return interpretKeyEvents([event]) }
+        lastTouched = ProcessInfo.processInfo.systemUptime
 
         // Where Option is Alt for the program, the input system must not see it. The event is replaced
         // only when it differs: Korean input depends on getting the original object.

@@ -6,7 +6,7 @@ import Testing
     @Test func decodesSessionWithDefaultsAndFractionalDates() throws {
         let json = """
         {"id":"s1","name":"Fix it","agent":"claude","host":"local","workspace_kind":"worktree",
-         "path":"/tmp/w","tmux_target":"sy-s1","policy":"balanced","state":"waiting_on_me",
+         "path":"/tmp/w","policy":"balanced","state":"waiting_on_me",
          "waiting_reason":"plan_ready","created_at":"2026-12-21T10:00:00.123456Z"}
         """
         let s = try CoreJSON.decoder.decode(Session.self, from: Data(json.utf8))

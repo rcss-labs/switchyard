@@ -25,6 +25,28 @@ public final class FakeCoreState: @unchecked Sendable {
     /// Agents whose process is still alive: `sessions.remove` keeps them.
     public var liveAgentIds: Set<String> = []
 
+    // MARK: Direct terminals (docs/api.md, "Direct terminal")
+
+    /// true: `system.ping` names `direct_terminal`, and the run methods answer. Off, like a Core before it.
+    public var directTerminalEnabled = false
+    /// What `runs.stop_all` answered, and the clients that registered, for tests.
+    public internal(set) var registeredClients: [String] = []
+    public internal(set) var stopAllReasons: [String] = []
+
+    /// Turns the capability on and adds one agent in each state the terminal tab can be in.
+    public func enableDirectTerminals() {
+        let now = Date()
+        let extra = [
+            Session(id: "d1", name: "Asks in the terminal", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/d1", state: .waitingOnMe, waitingReason: .terminal, createdAt: now.addingTimeInterval(-3600), terminal: .live, lastEventAt: now),
+            Session(id: "d2", name: "Open in another window", agent: .codex, workspaceKind: .scratch, path: "~/switchyard/scratch/d2", state: .running, createdAt: now.addingTimeInterval(-3600), terminal: .elsewhere, lastEventAt: now),
+            Session(id: "d3", name: "Stopped in the middle", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/d3", state: .waitingOnMe, waitingReason: .interrupted, createdAt: now.addingTimeInterval(-7200),
+                    interruption: Interruption(cause: .appQuit, wasWorking: true, at: now.addingTimeInterval(-600)), lastEventAt: now.addingTimeInterval(-600)),
+            Session(id: "d4", name: "Left alone for days", agent: .claude, workspaceKind: .scratch, path: "~/switchyard/scratch/d4", state: .running, createdAt: now.addingTimeInterval(-9 * 86_400), terminal: .wanted, lastEventAt: now.addingTimeInterval(-5 * 86_400)),
+        ]
+        lock.withLock { directTerminalEnabled = true; sessions.append(contentsOf: extra) }
+        extra.forEach { emit?(.sessionChanged($0)) }
+    }
+
     // MARK: Usage history, machine load and the AI tools' files (docs/api.md)
 
     /// false: usage.history, machine.status and tool_files.* answer "method not found", as an older Core does.
@@ -231,13 +253,27 @@ public final class FakeCoreState: @unchecked Sendable {
         }
 
         switch method {
-        case "system.ping": return ["version": "0.1.0-fake"]
+        case "system.ping":
+            return lock.withLock { directTerminalEnabled } ? ["version": "0.1.0-fake", "capabilities": [.string(Capabilities.directTerminal)]] : ["version": "0.1.0-fake"]
+        case "terminals.register":
+            guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: terminals.register") }
+            lock.withLock { registeredClients.append(params["client_id"]?.stringValue ?? "") }
+            // Core offers the launches that wait for a terminal.
+            let wanted = lock.withLock { sessions.filter { $0.terminal == .wanted }.map(\.id) }
+            for id in wanted { emit?(.terminalWanted(sessionId: id)) }
+            return [:]
+        case "runs.stop_all":
+            guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: runs.stop_all") }
+            lock.withLock { stopAllReasons.append(params["reason"]?.stringValue ?? "") }
+            return ["stopped": 0, "remaining": 0]
+        case "sessions.continue":
+            guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: sessions.continue") }
+            return try enc(try mutate(try str("id")) { $0.state = .running; $0.waitingReason = nil; $0.interruption = nil })
         case "admin.unlock":
             return ["admin_token": .string(Self.adminToken), "expires_at": .string(CoreJSON.formatDate(Date().addingTimeInterval(300)))]
         case "sessions.list": return try enc(lock.withLock { sessions })
         case "sessions.get": return try enc(try find(try str("id")))
         case "sessions.create": return try create(try dec("workspace", WorkspaceRequest.self), params: params)
-        case "sessions.attach_command": return ["argv": ["yard", "attach", .string(try str("id"))]]
         case "sessions.approve_plan":
             return try enc(try mutate(try str("id")) { $0.state = .running; $0.waitingReason = nil; if $0.planFirst { $0.planApproved = true } })
         case "sessions.request_plan_changes":
@@ -571,8 +607,7 @@ public final class FakeCoreState: @unchecked Sendable {
         let agent = params["agent"]?.stringValue.flatMap(AgentKind.init(rawValue:)) ?? .claude
         let session = Session(id: id, name: name, sourceItemId: params["source_item_id"]?.stringValue, agent: agent,
                               host: params["host"]?.stringValue ?? localHostName, workspaceKind: kind, path: path,
-                              repoPath: repo, branch: branch, baseBranch: repo == nil ? nil : "main",
-                              tmuxTarget: "sy-\(id)", policy: params["policy"]?.stringValue ?? "balanced", state: .preparing)
+                              repoPath: repo, branch: branch, baseBranch: repo == nil ? nil : "main", policy: params["policy"]?.stringValue ?? "balanced", state: .preparing)
         lock.withLock { sessions.append(session) }
         emit?(.sessionChanged(session))
         var planFirst = false

@@ -902,15 +902,15 @@ fn hook_event(
             })
             .filter(|e| !e.is_empty())
             .ok_or("no event name")?;
+        // Codex ends these two hooks after 3 s. Core has the event once it is sent, and its answer
+        // says nothing here.
+        let limit = match event.as_str() {
+            "SessionEnd" | "Interrupt" => Duration::from_secs(2),
+            _ => Duration::from_secs(5),
+        };
         let params = json!({"session_id": session_id, "event": event, "payload": payload});
-        client::call(
-            &ctx.socket,
-            method::HOOK_EVENT,
-            params,
-            Duration::from_secs(5),
-            1 << 20,
-        )
-        .map_err(|e| e.to_string())
+        client::call(&ctx.socket, method::HOOK_EVENT, params, limit, 1 << 20)
+            .map_err(|e| e.to_string())
     };
     match report() {
         Ok(result) => {

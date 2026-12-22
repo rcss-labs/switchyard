@@ -3,7 +3,7 @@ import Foundation
 import SwitchyardKit
 
 // Fake Switchyard Core for UI development. Usage: FakeCore [--socket PATH] [--empty]
-let usage = "usage: FakeCore [--socket PATH] [--empty] [--machine normal|collecting|sparse] [--no-insight] [--basic] [--many N] [--update none|available|blocked|cancelled] [--no-claude] [--no-codex] [--no-programs]\n  Serves sample agents, inbox items, policies and hosts over the Core socket."
+let usage = "usage: FakeCore [--socket PATH] [--empty] [--machine normal|collecting|sparse] [--no-insight] [--basic] [--many N] [--update none|available|blocked|cancelled] [--no-claude] [--no-codex] [--no-programs] [--direct]\n  Serves sample agents, inbox items, policies and hosts over the Core socket."
 var socketPath = CoreClient.defaultSocketPath()
 var empty = false
 var missing: [AgentKind] = []
@@ -12,6 +12,7 @@ var machine = FakeCoreState.MachineScenario.normal
 var insight = true
 var basic = false
 var many = 0
+var direct = false
 var update = FakeCoreState.UpdateScenario.available
 var args = CommandLine.arguments.dropFirst()
 while let arg = args.popFirst() {
@@ -25,6 +26,7 @@ while let arg = args.popFirst() {
     case "--no-programs": programsEnabled = false
     case "--no-insight": insight = false
     case "--basic": basic = true
+    case "--direct": direct = true
     case "--many":
         guard let n = args.popFirst().flatMap({ Int($0) }), n >= 0 else { FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2) }
         many = n
@@ -46,6 +48,7 @@ server.state.setUpdateScenario(update)
 for agent in missing { server.state.installedPrograms[agent] = nil }
 server.state.programsEnabled = programsEnabled
 server.state.insightEnabled = insight
+if direct { server.state.enableDirectTerminals() }
 if !empty { server.state.machineScenario = machine }
 server.state.extraInsightSessions = many
 do { try server.start() } catch {
