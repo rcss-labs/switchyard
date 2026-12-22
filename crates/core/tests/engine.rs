@@ -4441,3 +4441,189 @@ async fn subscribers_hear_a_session_removed_event() {
         }
     }
 }
+
+// ---------- the repository of a session's workspace ----------
+
+fn write_lists(rig: &Rig, s: &Value) -> (Vec<String>, Vec<String>) {
+    let path = rig
+        .cfg
+        .data_dir
+        .join("sessions")
+        .join(s["id"].as_str().unwrap())
+        .join(".switchyard/claude-settings.json");
+    let settings: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let list = |key: &str| {
+        settings["sandbox"]["filesystem"][key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap().to_string())
+            .collect()
+    };
+    (list("allowWrite"), list("denyWrite"))
+}
+
+/// Stops Core, loses the agent's terminal and starts Core again: the agent is launched anew.
+async fn relaunch(rig: &mut Rig, s: &Value) -> Value {
+    let id = s["id"].as_str().unwrap().to_string();
+    rig.core.take().unwrap().stop().await;
+    rig.tmux.kill(&Rig::tmux_name(s)).unwrap();
+    let store = Arc::new(Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap());
+    rig.core = Some(start_core(&rig.cfg, store, rig.runner.clone()).await);
+    rig.client = Client::connect(&rig.cfg.socket_path).await;
+    rig.wait_state(&id, "waiting_on_me").await;
+    assert!(rig.screen_has(&Rig::tmux_name(s), "agent ready").await);
+    rig.session(&id).await
+}
+
+fn gaps(s: &Value) -> String {
+    s["known_gaps"].to_string()
+}
+
+#[tokio::test]
+async fn a_worktree_session_may_write_its_own_git_directory_and_no_other_worktrees() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root).canonicalize().unwrap();
+    let mut sessions = Vec::new();
+    for branch in ["feat/one", "feat/two"] {
+        let kind = json!({"kind": "worktree", "repo_path": repo, "branch": branch});
+        sessions.push(rig.create(kind, json!({})).await);
+    }
+    let common = repo.join(".git");
+    let (allow, deny) = write_lists(&rig, &sessions[0]);
+    let place = |p: &str| common.join(p).display().to_string();
+    for writable in ["objects", "refs", "logs", "worktrees/one"] {
+        assert!(allow.contains(&place(writable)), "{writable}: {allow:?}");
+    }
+    for closed in ["worktrees", "worktrees/two"] {
+        assert!(!allow.contains(&place(closed)), "{closed}: {allow:?}");
+    }
+    for guarded in [
+        "hooks",
+        "config",
+        "worktrees/one/commondir",
+        "worktrees/one/gitdir",
+    ] {
+        assert!(deny.contains(&place(guarded)), "{guarded}: {deny:?}");
+    }
+    assert!(
+        !gaps(&sessions[0]).contains(".git"),
+        "{}",
+        gaps(&sessions[0])
+    );
+}
+
+#[tokio::test]
+async fn a_folder_without_a_repository_keeps_dot_git_closed_and_never_opens_another_repository() {
+    let mut rig = rig().await;
+    let other = make_repo(&rig.root).canonicalize().unwrap();
+    let plain = rig.cfg.home.join("switchyard/plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let plain = plain.canonicalize().unwrap();
+    let s = rig
+        .create(json!({"kind": "folder", "path": plain}), json!({}))
+        .await;
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    let dot_git = plain.join(".git").display().to_string();
+    let (_, deny) = write_lists(&rig, &s);
+    assert!(deny.contains(&dot_git), "{deny:?}");
+
+    // `.git` leads to a repository that does not know this folder
+    std::fs::write(
+        &dot_git,
+        format!("gitdir: {}\n", other.join(".git").display()),
+    )
+    .unwrap();
+    let s = relaunch(&mut rig, &s).await;
+    let (allow, deny) = write_lists(&rig, &s);
+    let inside = |list: &[String]| list.iter().any(|p| Path::new(p).starts_with(&other));
+    assert!(!inside(&allow), "{allow:?}");
+    assert!(deny.contains(&dot_git), "{deny:?}");
+    assert!(gaps(&s).contains("closed to the agent"), "{}", gaps(&s));
+
+    // and to one that does, but is not what was recorded when the session was made
+    let linked = rig.root.join("linked");
+    git(&other, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+    let admin = other.join(".git/worktrees/linked");
+    std::fs::write(admin.join("gitdir"), format!("{dot_git}\n")).unwrap();
+    std::fs::write(&dot_git, format!("gitdir: {}\n", admin.display())).unwrap();
+    let s = relaunch(&mut rig, &s).await;
+    let (allow, _) = write_lists(&rig, &s);
+    assert!(!inside(&allow), "{allow:?}");
+}
+
+#[tokio::test]
+async fn an_existing_repository_is_guarded_where_git_looks_for_its_settings() {
+    let mut rig = rig().await;
+    let root = rig.cfg.home.join("switchyard");
+    let repo = make_repo(&root).canonicalize().unwrap();
+    let s = rig
+        .create(json!({"kind": "folder", "path": repo}), json!({}))
+        .await;
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    let commondir = repo.join(".git/commondir");
+    let guarded = |deny: &[String]| {
+        for path in [&commondir, &repo.join(".git/worktrees")] {
+            assert!(deny.contains(&path.display().to_string()), "{deny:?}");
+        }
+    };
+    guarded(&write_lists(&rig, &s).1);
+    assert!(!gaps(&s).contains("which settings"), "{}", gaps(&s));
+    // Linux protects only what exists, so it is there while the agent runs; git works as before
+    assert_eq!(commondir.exists(), cfg!(target_os = "linux"));
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "two"]);
+
+    // a file that leads elsewhere is kept, protected and reported: the repository is the owner's
+    std::fs::write(&commondir, "/elsewhere\n").unwrap();
+    let s = relaunch(&mut rig, &s).await;
+    guarded(&write_lists(&rig, &s).1);
+    assert!(gaps(&s).contains("which settings"), "{}", gaps(&s));
+    assert_eq!(std::fs::read_to_string(&commondir).unwrap(), "/elsewhere\n");
+}
+
+#[tokio::test]
+async fn a_repository_gets_its_layout_back_when_its_last_agent_ends() {
+    let mut rig = rig().await;
+    let root = rig.cfg.home.join("switchyard");
+    let repo = make_repo(&root).canonicalize().unwrap();
+    let mut sessions = Vec::new();
+    for _ in 0..2 {
+        let s = rig
+            .create(json!({"kind": "folder", "path": repo}), json!({}))
+            .await;
+        assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+        sessions.push(s);
+    }
+    let commondir = repo.join(".git/commondir");
+    let steps = json!({"open_draft_pr": false, "comment_back": false,
+                       "export_to_obsidian": false, "remove_worktree": false});
+    for (n, s) in sessions.iter().enumerate() {
+        assert_eq!(commondir.exists(), cfg!(target_os = "linux"), "{n}");
+        rig.ok(
+            90,
+            "sessions.finish",
+            json!({"id": s["id"], "steps": steps}),
+        )
+        .await;
+    }
+    assert!(!commondir.exists());
+}
+
+#[tokio::test]
+async fn a_scratch_repository_never_starts_with_settings_from_elsewhere() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    assert!(rig.screen_has(&Rig::tmux_name(&s), "agent ready").await);
+    let path = PathBuf::from(s["path"].as_str().unwrap())
+        .canonicalize()
+        .unwrap();
+    let commondir = path.join(".git/commondir");
+    let (_, deny) = write_lists(&rig, &s);
+    assert!(deny.contains(&commondir.display().to_string()), "{deny:?}");
+
+    std::fs::write(&commondir, "/elsewhere\n").unwrap();
+    let s = relaunch(&mut rig, &s).await;
+    let now = std::fs::read_to_string(&commondir).ok();
+    assert_eq!(now, cfg!(target_os = "linux").then(|| "./\n".to_string()));
+    assert!(!gaps(&s).contains("which settings"), "{}", gaps(&s));
+}
