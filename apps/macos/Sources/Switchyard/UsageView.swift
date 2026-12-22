@@ -102,11 +102,11 @@ struct UsageView: View {
         let day = selected.flatMap { s in report.days.first { Calendar.current.isDate($0.date, inSameDayAs: s) } }
         return HStack(spacing: 12) {
             Text(day.map { $0.date.formatted(.dateTime.day().month()) } ?? "Total").foregroundStyle(.secondary)
-            ForEach(AgentKind.allCases, id: \.self) { tool in
-                let figure: UsageFigure? = day != nil ? day?.figure(metric, tool: tool) : report.total(metric, tool: tool).map { UsageFigure(value: $0) }
+            ForEach(report.buckets, id: \.self) { bucket in
+                let figure: UsageFigure? = day != nil ? day?.figure(metric, bucket: bucket) : report.totalFigure(metric, bucket: bucket)
                 HStack(spacing: 5) {
-                    RoundedRectangle(cornerRadius: 2).fill(agentColor(tool)).frame(width: 9, height: 9)
-                    Text("\(tool.label) \(figure.map { ($0.atLeast ? "at least " : "") + text($0.value, metric) } ?? ModelName.notAvailable)").monospacedDigit()
+                    RoundedRectangle(cornerRadius: 2).fill(bucketColor(bucket)).frame(width: 9, height: 9)
+                    Text("\(bucket.label) \(figure.map { ($0.atLeast ? "at least " : "") + text($0.value, metric) } ?? ModelName.notAvailable)").monospacedDigit()
                 }
             }
         }.font(.callout)
@@ -121,9 +121,9 @@ struct UsageView: View {
     private func plot(_ report: UsageReport, _ metric: UsageMetric) -> some View {
         Chart {
             ForEach(report.days) { day in
-                ForEach(AgentKind.allCases, id: \.self) { tool in
-                    BarMark(x: .value("Day", day.date, unit: .day), y: .value(metric == .cost ? "Cost" : "Tokens", day.value(metric, tool: tool)))
-                        .foregroundStyle(agentColor(tool))
+                ForEach(report.buckets, id: \.self) { bucket in
+                    BarMark(x: .value("Day", day.date, unit: .day), y: .value(metric == .cost ? "Cost" : "Tokens", day.value(metric, bucket: bucket)))
+                        .foregroundStyle(bucketColor(bucket))
                         .opacity(selected == nil || Calendar.current.isDate(day.date, inSameDayAs: selected!) ? 1 : 0.4)
                 }
             }
@@ -144,7 +144,7 @@ struct UsageView: View {
     private func chartDescription(_ report: UsageReport, _ metric: UsageMetric) -> String {
         func figure(_ v: Double?) -> String { v.map { text($0, metric) } ?? ModelName.notAvailable }
         var parts = ["\(report.days.count) days, \(figure(report.total(metric, tool: nil))) in total."]
-        for tool in AgentKind.allCases { parts.append("\(tool.label) \(figure(report.total(metric, tool: tool))).") }
+        for bucket in report.buckets { parts.append("\(bucket.label) \(figure(report.total(metric, tool: bucket.tool))).") }
         if let top = report.days.max(by: { $0.value(metric, tool: nil) < $1.value(metric, tool: nil) }), top.value(metric, tool: nil) > 0 {
             parts.append("The busiest day was \(top.date.formatted(.dateTime.day().month(.wide))) with \(text(top.value(metric, tool: nil), metric)).")
         }

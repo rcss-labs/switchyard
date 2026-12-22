@@ -202,6 +202,46 @@ private func entry(_ d: Int, _ s: String, _ model: String?, _ u: TokenUsage) -> 
         #expect(h.sessions.map(\.id) == ["gone", "bare"])
         let r = UsageReport(h, calendar: cal)
         #expect(r.rows[0].name == "Deleted agent" && r.rows[0].tool == nil && r.rows[0].cost == 2)
-        #expect(r.groups(by: .tool, metric: .cost).map(\.name) == ["Not available"])
+        #expect(r.groups(by: .tool, metric: .cost).map(\.name) == ["Deleted agents"])
+    }
+    /// "a" is Claude, "n" is listed with no tool, "u" is not listed at all.
+    private func withDeleted(unpriced: Bool = false) -> UsageReport {
+        UsageReport(history(entries: [
+            entry(21, "a", "claude-opus-5-5", usage(10, 0, 4)),
+            entry(21, "n", "claude-opus-5-5", usage(20, 0, 3)),
+            entry(22, "u", "claude-sonnet-5-5", usage(30, 0, 5)),
+            entry(22, "n", "m", unpriced ? usage(1, 1, 0, unpriced: ["m"]) : usage(1, 1, 1)),
+        ], sessions: [session("a"), session("n", repo: nil)].map { var x = $0; if x.id == "n" { x.agent = nil; x.name = "Deleted agent" }; return x }), calendar: cal)
+    }
+
+    @Test func theBarsOfEveryBucketAddUpToThePeriodTotal() {
+        let r = withDeleted()
+        #expect(r.buckets == [.claude, .codex, .deleted])
+        for metric in [UsageMetric.cost, .tokens] {
+            let sum = r.days.reduce(0.0) { acc, d in acc + UsageBucket.allCases.map { d.value(metric, bucket: $0) }.reduce(0, +) }
+            #expect(sum == r.total(metric, tool: nil), "\(metric)")
+        }
+        #expect(r.days[1].figure(.cost, bucket: .deleted) == UsageFigure(value: 3))
+        #expect(r.days[2].figure(.cost, bucket: .deleted) == UsageFigure(value: 6))
+        #expect(UsageReport(history(entries: [entry(22, "a", "m", usage(1, 1, 1))], sessions: [session("a")]), calendar: cal).buckets == [.claude, .codex])
+    }
+
+    @Test func deletedAgentsAreCountedInEveryGrouping() {
+        let r = withDeleted()
+        #expect(r.groups(by: .tool, metric: .cost).map(\.name) == ["Deleted agents", "Claude Code"])
+        #expect(r.groups(by: .tool, metric: .cost).map(\.value) == [9, 4])
+        #expect(r.groups(by: .repository, metric: .cost).map(\.name) == ["Deleted agents", "infra"])
+        #expect(r.groups(by: .model, metric: .cost).map(\.value).reduce(0, +) == 13, "the unlisted session counts in the model grouping")
+        #expect(Set(r.groups(by: .agent, metric: .cost).map(\.id)) == ["a", "n", "u"])
+        let scratch = UsageReport(history(entries: [entry(22, "a", "m", usage(1, 1, 1))], sessions: [session("a", repo: nil)]), calendar: cal)
+        #expect(scratch.groups(by: .repository, metric: .cost).map(\.name) == ["Scratch"])
+    }
+
+    @Test func theLegendTotalSaysAtLeastWhenPartIsUnpriced() {
+        let r = withDeleted(unpriced: true)
+        #expect(r.totalFigure(.cost, bucket: .deleted) == UsageFigure(value: 8, atLeast: true))
+        #expect(r.totalFigure(.cost, bucket: .claude) == UsageFigure(value: 4))
+        #expect(r.totalFigure(.cost, bucket: .codex) == nil)
+        #expect(r.totalFigure(.cost, bucket: nil) == UsageFigure(value: 12, atLeast: true))
     }
 }

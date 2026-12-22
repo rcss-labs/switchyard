@@ -47,33 +47,55 @@ public struct UsageFigure: Equatable, Sendable {
     public init(value: Double, atLeast: Bool = false) { self.value = value; self.atLeast = atLeast }
 }
 
+/// What a figure of the chart belongs to: one of the two tools, or agents Core no longer knows (deleted
+/// before the upgrade, or not listed at all). Without the third, the bars would add up to less than the total.
+public enum UsageBucket: CaseIterable, Hashable, Sendable {
+    case claude, codex, deleted
+    public static let deletedLabel = "Deleted agents"
+    public init(_ agent: AgentKind?) { self = agent == .claude ? .claude : agent == .codex ? .codex : .deleted }
+    public var tool: AgentKind? { self == .claude ? .claude : self == .codex ? .codex : nil }
+    public var label: String { tool?.displayName ?? Self.deletedLabel }
+}
+
 public struct UsageDay: Equatable, Identifiable, Sendable {
     public var id: CalendarDay { day }
     public let day: CalendarDay
     public let date: Date
-    public internal(set) var cost: [AgentKind: Double] = [:]
-    public internal(set) var tokens: [AgentKind: UInt64] = [:]
+    var cost: [UsageBucket: Double] = [:]
+    var tokens: [UsageBucket: UInt64] = [:]
+    /// Buckets with any entry, with a priced entry, and with an entry that had an unpriced model.
+    var seen: Set<UsageBucket> = [], costKnown: Set<UsageBucket> = [], costPartial: Set<UsageBucket> = []
 
-    /// Tools with any entry that day, with a priced entry, and with an entry that had an unpriced model.
-    var seen: Set<AgentKind> = [], costKnown: Set<AgentKind> = [], costPartial: Set<AgentKind> = []
+    init(day: CalendarDay, date: Date) { self.day = day; self.date = date }
 
-    /// The day's figure for the legend. nil when entries exist but none could be priced (not $0.00);
-    /// `atLeast` when part of the cost is missing. A tool with no entry that day really spent nothing.
-    public func figure(_ metric: UsageMetric, tool: AgentKind?) -> UsageFigure? {
-        let tools = tool.map { [$0] } ?? AgentKind.allCases
-        let sum = value(metric, tool: tool)
+    /// Adds one entry. An entry made only of unpriced models says nothing about cost; its tokens are still real.
+    mutating func add(_ u: TokenUsage, to bucket: UsageBucket) {
+        cost[bucket, default: 0] += u.estimatedCostUsd
+        tokens[bucket, default: 0] += u.inputTokens + u.outputTokens
+        seen.insert(bucket)
+        if u.unpricedModels.isEmpty || u.estimatedCostUsd > 0 { costKnown.insert(bucket) }
+        if !u.unpricedModels.isEmpty { costPartial.insert(bucket) }
+    }
+
+    /// The figure for the legend. nil when entries exist but none could be priced (not $0.00);
+    /// `atLeast` when part of the cost is missing. A bucket with no entry really spent nothing.
+    public func figure(_ metric: UsageMetric, bucket: UsageBucket?) -> UsageFigure? {
+        let buckets = bucket.map { [$0] } ?? UsageBucket.allCases
+        let sum = value(metric, bucket: bucket)
         guard metric == .cost else { return UsageFigure(value: sum, atLeast: false) }
-        let withEntries = tools.filter(seen.contains)
+        let withEntries = buckets.filter(seen.contains)
         if !withEntries.isEmpty, !withEntries.contains(where: costKnown.contains) { return nil }
         let missing = withEntries.contains { !costKnown.contains($0) || costPartial.contains($0) }
         return UsageFigure(value: sum, atLeast: missing)
     }
 
-    /// One tool's figure, or both together when `tool` is nil.
-    public func value(_ metric: UsageMetric, tool: AgentKind?) -> Double {
-        func of(_ t: AgentKind) -> Double { metric == .cost ? cost[t] ?? 0 : Double(tokens[t] ?? 0) }
-        return tool.map(of) ?? AgentKind.allCases.map(of).reduce(0, +)
+    /// One bucket's figure, or all together when `bucket` is nil.
+    public func value(_ metric: UsageMetric, bucket: UsageBucket?) -> Double {
+        func of(_ b: UsageBucket) -> Double { metric == .cost ? cost[b] ?? 0 : Double(tokens[b] ?? 0) }
+        return bucket.map(of) ?? UsageBucket.allCases.map(of).reduce(0, +)
     }
+    public func value(_ metric: UsageMetric, tool: AgentKind?) -> Double { value(metric, bucket: tool.map { UsageBucket($0) }) }
+    public func figure(_ metric: UsageMetric, tool: AgentKind?) -> UsageFigure? { figure(metric, bucket: tool.map { UsageBucket($0) }) }
 }
 
 public struct UsageRow: Identifiable, Equatable, Sendable {
@@ -93,7 +115,7 @@ public struct UsageRow: Identifiable, Equatable, Sendable {
     public let tokens: UInt64?
     public let pullRequest: Bool
     public var repositoryLabel: String { repository ?? "Scratch" }
-    public var toolName: String { tool?.displayName ?? ModelName.notAvailable }
+    public var toolName: String { tool?.displayName ?? UsageBucket.deletedLabel }
     /// "Opus 5.5", or "Opus 5.5 +1" when more than one model did the work.
     public var modelLabel: String {
         guard let first = models.first else { return ModelName.notAvailable }
@@ -129,8 +151,12 @@ public struct UsageReport: Equatable, Sendable {
     public let timesSince: Date?
     /// False when Core returned no usage entries at all: the chart has nothing to plot.
     public let hasEntries: Bool
-    private let knownToolCost: Set<AgentKind>
-    private let knownToolTokens: Set<AgentKind>
+    /// The whole period by bucket, from every entry.
+    private let period: UsageDay
+    /// Sessions that have entries but that Core does not list; they count in the groupings, not in the table.
+    private let unlistedRows: [UsageRow]
+    /// The chart's series: the two tools, and the deleted agents when the period has any.
+    public var buckets: [UsageBucket] { UsageBucket.allCases.filter { $0 != .deleted || period.seen.contains($0) } }
     private let modelSums: [String: ModelSum]
     public let sessionCount: Int
     public let finishedCount: Int
@@ -157,7 +183,7 @@ public struct UsageReport: Equatable, Sendable {
         var perModel: [String: ModelSum] = [:]
         /// An entry made only of unpriced models says nothing about cost; its tokens are still real.
         func costKnown(_ u: TokenUsage) -> Bool { u.unpricedModels.isEmpty || u.estimatedCostUsd > 0 }
-        var toolCost: Set<AgentKind> = [], toolTokens: Set<AgentKind> = []
+        var periodTally = UsageDay(day: history.to, date: history.to.date(calendar: calendar))
         var anyCost = 0.0, anyTokens: UInt64 = 0, anyCostKnown = false
         var perSession: [String: Sum] = [:]
         var unpriced: [String] = []
@@ -168,26 +194,16 @@ public struct UsageReport: Equatable, Sendable {
             if costKnown(e.usage) { s.cost = (s.cost ?? 0) + e.usage.estimatedCostUsd; anyCost += e.usage.estimatedCostUsd; anyCostKnown = true }
             s.tokens = (s.tokens ?? 0) + tokens; anyTokens += tokens
             if let model = e.model { s.modelCost[model, default: 0] += e.usage.estimatedCostUsd }
-            if let session = sessions[e.sessionId] {
-                var m = perModel[ModelName.display(e.model), default: ModelSum()]
-                if costKnown(e.usage) { m.cost = (m.cost ?? 0) + e.usage.estimatedCostUsd }
-                m.tokens += tokens
-                if let tool = session.agent { m.tools.insert(tool) }
-                perModel[ModelName.display(e.model)] = m
-            }
+            let agent = sessions[e.sessionId]?.agent
+            let bucket = UsageBucket(agent)
+            var m = perModel[ModelName.display(e.model), default: ModelSum()]
+            if costKnown(e.usage) { m.cost = (m.cost ?? 0) + e.usage.estimatedCostUsd }
+            m.tokens += tokens
+            if let agent { m.tools.insert(agent) }
+            perModel[ModelName.display(e.model)] = m
             perSession[e.sessionId] = s
-            if let tool = sessions[e.sessionId]?.agent {
-                toolTokens.insert(tool)
-                if costKnown(e.usage) { toolCost.insert(tool) }
-            }
-            if let tool = sessions[e.sessionId]?.agent, var d = byDay[e.day] {
-                d.cost[tool, default: 0] += e.usage.estimatedCostUsd
-                d.tokens[tool, default: 0] += tokens
-                d.seen.insert(tool)
-                if costKnown(e.usage) { d.costKnown.insert(tool) }
-                if !e.usage.unpricedModels.isEmpty { d.costPartial.insert(tool) }
-                byDay[e.day] = d
-            }
+            periodTally.add(e.usage, to: bucket)
+            if var d = byDay[e.day] { d.add(e.usage, to: bucket); byDay[e.day] = d }
         }
         days = listed.map { byDay[$0.day] ?? $0 }
         rows = history.sessions.map { s in
@@ -199,7 +215,13 @@ public struct UsageReport: Equatable, Sendable {
         totalCost = anyCostKnown ? anyCost : nil
         totalTokens = history.entries.isEmpty ? nil : anyTokens
         hasEntries = !history.entries.isEmpty
-        knownToolCost = toolCost; knownToolTokens = toolTokens
+        period = periodTally
+        unlistedRows = perSession.keys.filter { sessions[$0] == nil }.sorted().map { id in
+            let sum = perSession[id] ?? Sum()
+            let models = sum.modelCost.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map(\.key)
+            return UsageRow(id: id, name: UsageSession.deletedName, tool: nil, repository: nil, models: models, state: nil,
+                            workedSeconds: nil, waitedSeconds: nil, cost: sum.cost, tokens: sum.tokens, pullRequest: false)
+        }
         modelSums = perModel
         func total(_ values: [UInt64?]) -> UInt64? { let known = values.compactMap { $0 }; return known.isEmpty ? nil : known.reduce(0, +) }
         workedSeconds = total(history.sessions.map(\.workedSeconds))
@@ -213,13 +235,15 @@ public struct UsageReport: Equatable, Sendable {
         approvalsDenied = history.sessions.reduce(0) { $0 + Int($1.approvalsDenied) }
     }
 
-    /// The period's figure for one tool, or both together when `tool` is nil. nil when no entry could give it.
+    /// The period's figure for one bucket, or all together when `bucket` is nil. nil when no entry could give it.
+    public func totalFigure(_ metric: UsageMetric, bucket: UsageBucket?) -> UsageFigure? {
+        guard (bucket.map { [$0] } ?? UsageBucket.allCases).contains(where: period.seen.contains) else { return nil }
+        return period.figure(metric, bucket: bucket)
+    }
+
+    /// The same as a plain number, for one tool or both together.
     public func total(_ metric: UsageMetric, tool: AgentKind?) -> Double? {
-        let known = metric == .cost ? knownToolCost : knownToolTokens
-        if let tool { guard known.contains(tool) else { return nil } }
-        else if metric == .cost ? totalCost == nil : totalTokens == nil { return nil }
-        guard tool != nil else { return metric == .cost ? totalCost : totalTokens.map { Double($0) } }
-        return days.reduce(0) { $0 + $1.value(metric, tool: tool) }
+        totalFigure(metric, bucket: tool.map { UsageBucket($0) })?.value
     }
 
     public func value(_ row: UsageRow, _ metric: UsageMetric) -> Double? { metric == .cost ? row.cost : row.tokens.map { Double($0) } }
@@ -238,12 +262,12 @@ public struct UsageReport: Equatable, Sendable {
             let total = known.reduce(0) { $0 + $1.1 }
             return ordered(known.map { group(id: $0.0, name: $0.0, value: $0.1, tools: $0.2, total: total) })
         }
-        let known = rows.filter { value($0, metric) != nil }
+        let known = (rows + unlistedRows).filter { value($0, metric) != nil }
         let total = known.reduce(0) { $0 + (value($1, metric) ?? 0) }
         if grouping == .agent {
             return ordered(known.map { group(id: $0.id, name: $0.name, value: value($0, metric) ?? 0, tools: $0.tool.map { [$0] } ?? [], total: total) })
         }
-        func key(_ r: UsageRow) -> String { grouping == .tool ? r.toolName : r.repositoryLabel }
+        func key(_ r: UsageRow) -> String { grouping == .tool ? r.toolName : r.tool == nil ? UsageBucket.deletedLabel : r.repositoryLabel }
         return ordered(Dictionary(grouping: known, by: key).map { name, members in
             group(id: name, name: name, value: members.reduce(0) { $0 + (value($1, metric) ?? 0) }, tools: Set(members.compactMap(\.tool)), total: total)
         })
@@ -305,3 +329,4 @@ extension SessionState {
         }
     }
 }
+
