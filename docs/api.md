@@ -250,6 +250,38 @@ Core samples this computer every 10 seconds and keeps the last hour in full and 
 - `processes` are grouped by name, the heaviest first, at most 8. `folder_bytes` is measured in the background at most every 10 minutes and is null until then.
 - There is no event for new samples. Clients poll every 10 seconds, only while the screen is visible.
 
+### Containers
+
+`docker` (absent from an older Core and until the first look): `{state, name, version, images_bytes, volumes_bytes, containers}`. `state` is `running`, `not_installed`, `not_running` or `no_access`; treat an unknown one as `not_running`. The rest is empty unless it is `running`.
+
+```json
+{"state":"running","name":"Docker Desktop","version":"29.3.1","images_bytes":24600000000,"volumes_bytes":8100000000,
+ "containers":[{"id":"a81d55e0c9f2","name":"retry-api-1","image":"retry-api:dev","project":"retry","service":"api",
+   "session_id":"s1","relation":"own_folder","health":"unhealthy",
+   "load":{"cpu_percent":3.0,"memory_bytes":408000000,"disk_bytes_per_second":200000.0,"network_bytes_per_second":400000.0},
+   "memory_limit_bytes":1073741824,"cpu_history":[2.5,null,3.0],"ports":["8081 -> 8080"],
+   "folder":"/Users/me/switchyard/worktrees/infra/retry","mounts":["/Users/me/x/services/api -> /app"],"volumes":[],
+   "started_at":"...","restarts":3}]}
+```
+
+- Core only reads from Docker, over the local socket. It never starts, stops or changes a container, and never reports environment variables or the command line, which can hold secrets.
+- `relation`: `own_folder` when the Compose folder or a mounted folder is the agent's folder or inside it; `repository` when it is only inside the repository the agent works in (the owner may have started it); else `none`. The most exact folder wins. It is never guessed from names.
+- `cpu_percent` is a share of the whole computer, although Docker itself counts per core. `cpu_history` has one entry for each point of `history`.
+- `health` is `healthy`, `starting`, `unhealthy` or `none` (no health check).
+- A caller that is an agent gets `machine.status` without `docker`.
+
+### Usage of one model
+
+There is no method for it: `usage.history` has an entry per day, session and model, so clients add them up. To compare with the period before, ask for twice the days (at most 366) and use the first half only for the comparison. Dated versions of one model count as one model.
+
+## Remote control
+
+`sessions.create {remote_control?: bool}` (absent: the setting `remote_control`, default true) starts Claude Code with `--remote-control`, so the owner can follow and steer the agent from claude.ai or the Claude app. `Session.remote_control` says what was chosen; it also holds when the agent is resumed. Sessions from before this field are off.
+
+- Codex has no such option for a single agent: the value is ignored and `Session.remote_control` is false.
+- It needs a claude.ai login on the computer the agent runs on. With an API key Claude Code starts normally with it off and says nothing.
+- While it is on, Anthropic stores the conversation, tool activity included. Clients say so next to the switch.
+
 ## Files of the AI tools
 
 The owner's global Claude Code and Codex files, for viewing and editing. `ToolFile` is `{id, agent, kind: "instructions"|"agent"|"command"|"settings", name, path, exists, modified_at, size, problem}`.

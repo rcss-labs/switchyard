@@ -287,6 +287,10 @@ pub struct Session {
     /// The session was started plan-first: nothing may be written until the owner approves the plan.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan_first: bool,
+    /// Claude is started with its Remote Control on, also when it is resumed. Off for sessions
+    /// stored before this field existed: the owner was never asked about those.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote_control: bool,
     /// Set only by `sessions.approve_plan`. A plan-first session without it is under the gate in
     /// every state (approval, question, failed, retried, resumed, rebooted); sessions stored before
     /// this field existed count as not approved.
@@ -735,6 +739,9 @@ pub struct Settings {
     /// Ask a headless Claude Code or Codex which repository a new agent needs (see
     /// `workspace.suggest`). Off: only a link in the text can name it, and nothing is sent.
     pub suggest_workspace: bool,
+    /// New Claude Code agents can be followed and steered from claude.ai and the Claude app. While
+    /// it is on, Anthropic also stores the conversation.
+    pub remote_control: bool,
 }
 
 impl Default for Settings {
@@ -759,6 +766,7 @@ impl Default for Settings {
             claude_path: String::new(),
             codex_path: String::new(),
             suggest_workspace: true,
+            remote_control: true,
         }
     }
 }

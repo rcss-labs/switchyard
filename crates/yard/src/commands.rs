@@ -466,6 +466,7 @@ fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Fail
             (_, true) => Some(false),
             _ => None,
         },
+        remote_control: None,
         overrides: Default::default(),
         isolate_project: args.isolate_project.then_some(true),
         trust_project_hooks: args.trust_project_hooks.then_some(true),

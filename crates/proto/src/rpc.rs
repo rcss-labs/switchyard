@@ -382,6 +382,10 @@ pub struct CreateSession {
     pub first_prompt: Option<String>,
     #[serde(default)]
     pub plan_first: Option<bool>,
+    /// Claude only: let the owner follow and steer this agent from claude.ai or the Claude app.
+    /// Absent: the setting `remote_control`. Ignored for Codex, which cannot do it for one agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_control: Option<bool>,
     #[serde(default)]
     pub overrides: BTreeMap<Capability, RuleMode>,
     /// Claude only: load no project settings, CLAUDE.md or skills, so repository hooks cannot

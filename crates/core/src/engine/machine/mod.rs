@@ -189,6 +189,7 @@ fn build_status(inner: &Inner, period: MachinePeriod, disk_free: Option<u64>) ->
         history: inner.sampler.history(period),
         sessions,
         today: inner.sampler.today(),
+        docker: None,
     }
 }
 
