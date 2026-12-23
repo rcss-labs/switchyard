@@ -6,6 +6,7 @@ use super::*;
 use crate::call::{ConnectParams, SetTokenParams};
 use crate::dispatch::Conn;
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::path::Path;
 use switchyard_intake::check::{self, CheckError, Field, Identity, PollFailure};
 use switchyard_intake::Token;
@@ -186,8 +187,10 @@ struct Table {
     records: HashMap<String, Record>,
     /// Counts the changes of each login, so an answer about an earlier one is dropped.
     generations: HashMap<String, u64>,
-    /// Counts the tokens written for each, to tell a late write from a newer one.
+    /// Counts the tokens written and deleted for each, to tell a late write from a newer change.
     writes: HashMap<String, u64>,
+    /// The connectors whose token was deleted and not written since.
+    deleted: HashSet<String>,
 }
 
 pub(super) struct Connectors {
@@ -210,6 +213,7 @@ impl Connectors {
                 records,
                 generations: HashMap::new(),
                 writes: HashMap::new(),
+                deleted: HashSet::new(),
             }),
             change: Default::default(),
         }
@@ -363,13 +367,26 @@ impl Engine {
         .await
     }
 
+    /// Counts a change of a stored token.
+    fn count_write(&self, name: &str) -> u64 {
+        let mut table = self.connectors.table.lock().unwrap();
+        table.deleted.remove(name);
+        let count = table.writes.entry(name.to_string()).or_default();
+        *count += 1;
+        *count
+    }
+
     async fn delete_token(&self, name: &str) -> Result<(), RpcError> {
         let kind = source_kind(name);
+        self.count_write(name);
         self.secrets(move |b| match kind {
             Some(kind) => b.delete_connector_token(kind),
             None => b.delete_op_service_account_token(),
         })
-        .await
+        .await?;
+        let mut table = self.connectors.table.lock().unwrap();
+        table.deleted.insert(name.to_string());
+        Ok(())
     }
 
     /// Puts back what was stored before a change that failed; `None` when there was nothing.
@@ -404,12 +421,7 @@ impl Engine {
         token: Secret,
         previous: Option<Option<Secret>>,
     ) -> Result<(), RpcError> {
-        let write = {
-            let mut table = self.connectors.table.lock().unwrap();
-            let count = table.writes.entry(name.to_string()).or_default();
-            *count += 1;
-            *count
-        };
+        let write = self.count_write(name);
         let (broker, kind) = (self.broker.clone(), source_kind(name));
         let mut running = tokio::task::spawn_blocking(move || match kind {
             Some(kind) => broker.set_connector_token(kind, token),
@@ -438,8 +450,13 @@ impl Engine {
         previous: Option<Option<Secret>>,
     ) {
         let _change = self.connectors.change.lock().await;
-        // A token written since is the one to keep, and it may be under the late one now.
+        // A later change is the one to keep. A token deleted since is deleted again; a newer one
+        // may be under the late one now.
         if self.writes_of(name) != write {
+            let deleted = self.connectors.table.lock().unwrap().deleted.contains(name);
+            if deleted && stored {
+                self.restore_token(name, None).await;
+            }
             self.forget(name);
             return;
         }

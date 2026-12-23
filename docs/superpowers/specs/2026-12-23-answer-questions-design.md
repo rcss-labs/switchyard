@@ -111,11 +111,14 @@ that ended plus one: "1 of 3", then "2 of 3".
 that text, compared by letters and digits only, in any case, joined over line ends. Only then it calls `sessions.answer`.
 - Codex can ask for several commands at once; it shows one dialog after the other, in the order in which the hooks end, which need not be
   Core's (tested with 0.163.0). Its dialog has the command in a line that starts with `$ `. So for a command Core sends
-  `dialog_command`, its first line. Compared by letters and digits:
-  - With `dialog_command`: take the **last** line of the screen that starts with `$ `. What follows on that line must be the beginning of `dialog_command` (never
-    more than it), and that line joined with the ones below it must begin with `dialog_command` (its first 120 letters and digits). So `rm -rf build` and
-    `rm -rf build/cache` are never taken for each other, and a wrapped command fits. Without any such line only the first rule counts.
-  - Without it (an edit, another tool): when the last twelve lines that are not empty hold "run the following command", it is a command's dialog.
+  `dialog_command`, its first line. The dialog has a header, "Would you like to run the following
+  command?" or, for an edit, "Would you like to make the following edits?". A long command can push the header and the `$ ` line off the screen (tested).
+  - The header is the last line on the screen that begins with "Would you like to". If there is one: with `dialog_command` it must hold "run the following
+    command", without it (an edit, another tool) it must not. If there is none, this rule says nothing.
+  - With `dialog_command`: take the last line that starts with `$ `, below the header if there is one. What follows on that line must be the beginning of
+    `dialog_command` (never more than it), and that line joined with the ones below it must begin with `dialog_command` (its first 120 characters). Compared
+    without white space, but with every other character: `rm -rf build` is not `rm -rf build/cache`, and `./tmp` is not `/tmp`. If a header is on the screen and no such line, it does not
+    fit; if neither is there, only "esc to cancel" counts.
   If it does not fit, it is the dialog of another question: go on waiting. The same goes for `in_terminal`.
 - While it waits the dropdown shows that it is sending. The question stays open in Core, so the bar stays too.
 - After 15 s without it nothing is sent, and the dropdown says: "The question has not appeared in the terminal yet. Nothing was sent." The typed text is kept.
