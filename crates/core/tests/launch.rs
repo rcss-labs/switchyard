@@ -51,7 +51,7 @@ fn settings_of(launch: &Launch) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn claude_gets_its_session_and_reporting_hooks_and_nothing_else() {
+async fn claude_gets_its_session_reporting_hooks_status_line_and_nothing_else() {
     let mut rig = rig().await;
     let (id, _yard, launch) = launched(
         &mut rig,
@@ -75,7 +75,12 @@ async fn claude_gets_its_session_and_reporting_hooks_and_nothing_else() {
         ]
     );
     let settings = settings_of(&launch);
-    assert_eq!(settings.as_object().unwrap().len(), 1, "{settings}");
+    // The hooks, and the status line that hands Core the limits.
+    assert_eq!(settings.as_object().unwrap().len(), 2, "{settings}");
+    assert_eq!(
+        settings["statusLine"]["command"],
+        format!("/usr/bin/true statusline --session {id}")
+    );
     let hooks = settings["hooks"].as_object().unwrap();
     let mut names: Vec<&str> = hooks.keys().map(String::as_str).collect();
     names.sort_unstable();
