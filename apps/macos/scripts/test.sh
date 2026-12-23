@@ -2,14 +2,20 @@
 # Builds and tests the Mac app, with Xcode or only the command line tools.
 set -euo pipefail
 
-if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    echo "Usage: apps/macos/scripts/test.sh    Builds the Mac app and runs its tests"
-    exit 0
-fi
-if (($# > 0)); then
-    echo "test.sh takes no arguments (see --help)" >&2
-    exit 2
-fi
+# What every pull request has to pass (--critical): talking to Core, approvals, consent, the plan
+# gate, and a terminal that starts.
+critical='(ModelsTests|ClientTests|StoreTests|ContractAdditionsTests|RealCoreDifferencesTests|Approval[A-Za-z]*Tests|ConsentAndPlanGate[A-Za-z]*Tests|SessionSafety[A-Za-z]*Tests|ConfirmationTests|WorkspaceModelTests|DirectPaneStateTests|DirectTerminalModelsTests|TerminalTests)'
+only=()
+case "${1:-}" in
+    "") ;;
+    --critical) only=(--filter "^Switchyard(Kit|App)Tests\\.$critical/") ;;
+    -h | --help)
+        echo "Usage: apps/macos/scripts/test.sh [--critical]"
+        echo "Builds the Mac app and runs its tests, or only the critical ones."
+        exit 0
+        ;;
+    *) echo "test.sh: unknown argument $1 (see --help)" >&2; exit 2 ;;
+esac
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -38,4 +44,4 @@ export SWITCHYARD_NO_SOUND=1
 # One test at a time: nearly all of them need the main thread, and started together they wait for each
 # other until their time limits pass on a slow Mac, such as GitHub's Intel ones.
 # Freed memory is overwritten, so that using it afterwards fails here and not on somebody's Mac.
-MallocScribble=1 swift test --skip-build --no-parallel ${options[@]+"${options[@]}"}
+MallocScribble=1 swift test --skip-build --no-parallel ${only[@]+"${only[@]}"} ${options[@]+"${options[@]}"}

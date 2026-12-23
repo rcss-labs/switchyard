@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
 # Configure, build and run all tests inside the build container (QT_QPA_PLATFORM=offscreen).
+# --critical: only what every pull request has to pass (no real `yard`, and few functions of tst_qml).
 set -euo pipefail
+critical=false
+case "${1:-}" in
+    "") ;;
+    --critical) critical=true ;;
+    *) echo "usage: $0 [--critical]" >&2; exit 2 ;;
+esac
 cd "$(dirname "$0")/.."
 build_dir="${BUILD_DIR:-/tmp/sy-build}"
 cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build "$build_dir"
 export QT_QPA_PLATFORM=offscreen
-ctest --test-dir "$build_dir" --output-on-failure --parallel "$(nproc)" --exclude-regex '^tst_qml$'
+skipped='^tst_qml$'
+if $critical; then skipped='^(tst_qml|tst_direct|tst_restore|tst_terminal)$'; fi
+ctest --test-dir "$build_dir" --output-on-failure --parallel "$(nproc)" --exclude-regex "$skipped"
 
 # tst_qml mostly waits for the user interface, so its functions run in several processes at once.
 qml="$(find "$build_dir" -name tst_qml -type f -perm -u+x)"
@@ -16,6 +25,19 @@ mapfile -t functions < <("$qml" -functions 2>/dev/null | sed -n 's/^\([A-Za-z0-9
 if [[ ${#functions[@]} -lt 10 ]]; then
     echo "container-test.sh: found only ${#functions[@]} functions in tst_qml" >&2
     exit 1
+fi
+if $critical; then
+    # A name that is gone makes tst_qml fail, so none is dropped silently.
+    functions=(
+        everyQmlFileCompiles
+        connectedTourHasNoQmlWarnings
+        theApprovalBannerAndCardShowEveryPartOfTheCommand
+        onlyThisFileSendsOnceAndAPlainApprovalKeepsItsButtons
+        projectConsentShowsEveryHookAndOffersThreeChoicesWithoutADefault
+        planApprovalStaysReachableWhilePlanFirstIsNotApproved
+        allowingAllFoldersIsOffAtFirstAndSendsTheRootFolder
+        quittingWithWorkingAgentsAsksNamesThemAndOnlyQuitStopsThem
+    )
 fi
 for ((shard = 0; shard < shards; shard++)); do
     mine=()

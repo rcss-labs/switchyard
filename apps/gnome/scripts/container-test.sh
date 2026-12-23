@@ -3,14 +3,28 @@
 # Runs inside the toolchain image; CARGO_TARGET_DIR may point at a cache volume.
 set -euo pipefail
 
-usage() { echo "usage: $0   (run from apps/gnome inside the build image)"; }
-case "${1:-}" in -h|--help) usage; exit 0 ;; esac
+usage() {
+    echo "usage: $0 [--critical]   (run from apps/gnome inside the build image)"
+    echo "  --critical  only what every pull request has to pass: no tests in a real window"
+}
+critical=false
+case "${1:-}" in
+    "") ;;
+    --critical) critical=true ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+esac
 
 cd "$(dirname "$0")/.."
 # Nobody debugs these builds, and they are much faster without debug information.
 export CARGO_PROFILE_DEV_DEBUG=0
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+if $critical; then
+    # Forms, approvals and the talk with Core. Clippy above has checked that the app compiles.
+    cargo test -p switchyard-app-core
+    exit 0
+fi
 # One test runs the real `yard run` in a real terminal against the fake Core.
 yard_target="${CARGO_TARGET_DIR:-$PWD/target}-yard"
 (cd ../.. && CARGO_TARGET_DIR="$yard_target" cargo build -q -p yard)

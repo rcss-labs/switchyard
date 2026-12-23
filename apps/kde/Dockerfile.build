@@ -37,6 +37,12 @@ WORKDIR /src
 # Cheap liveness probe so orchestrators can tell the toolchain image is usable.
 HEALTHCHECK --interval=60s --timeout=5s CMD cmake --version >/dev/null || exit 1
 
+# What every pull request has to pass; `verify` below has every test.
+FROM toolchain AS critical
+COPY --chown=builder:builder . /src
+WORKDIR /src/apps/kde
+RUN ./scripts/container-test.sh --critical
+
 # The real `yard` for tests/tst_direct.cpp (yard run in a Konsole part). Same Rust toolchain as scripts/e2e-linux.Dockerfile.
 FROM rust:1.94-bookworm AS yard-build
 WORKDIR /work

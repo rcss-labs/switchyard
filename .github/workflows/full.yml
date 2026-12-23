@@ -1,0 +1,200 @@
+# Every test on every system. Started by hand only (Actions > full > Run workflow, or
+# `gh workflow run full.yml --ref BRANCH`), for example before a release: it takes about 20 minutes.
+# What a pull request has to pass is in ci.yml.
+name: full
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.name }})
+    runs-on: ${{ matrix.os != 'mac' && matrix.os || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-26-intel' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu-26.04
+            os: ubuntu-26.04
+          # GitHub's Apple silicon Macs are short: jobs waited up to 15 minutes and were then cancelled.
+          # "mac" is a virtual machine on our own Mac while scripts/mac-runner.sh runs there (it sets
+          # MAC_RUNNER), and otherwise, and always for a fork, an Intel Mac of GitHub, which starts at
+          # once. The name is the one that main's protection asks for.
+          - name: macos-latest
+            os: mac
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Only for the tests of the update from versions that ran agents in tmux.
+      - name: Install tmux (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tmux
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.94.1
+          components: rustfmt, clippy
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+  kde-container:
+    name: KDE app (container build and tests)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Installing the build tools took most of the time, so that part of the image is kept.
+      - name: Build tools
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/kde/Dockerfile.build
+          target: toolchain
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=kde-toolchain
+          cache-to: type=gha,scope=kde-toolchain
+
+      # A failing test fails this step. Only the result counts, so no image is written.
+      - name: Build and test in container
+        run: docker buildx build --output type=cacheonly --file apps/kde/Dockerfile.build --target verify .
+
+  gnome-container:
+    name: GNOME app (container build and tests)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build tools
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/gnome/Dockerfile.build
+          target: toolchain
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=gnome-toolchain
+          cache-to: type=gha,scope=gnome-toolchain
+
+      # A failing test fails this step. Only the result counts, so no image is written.
+      - name: Build and test in container
+        run: docker buildx build --output type=cacheonly --file apps/gnome/Dockerfile.build --target verify .
+
+  terminal:
+    name: Mac terminal
+    uses: ./.github/workflows/terminal.yml
+
+  update:
+    name: ${{ matrix.name }}
+    needs: terminal
+    runs-on: ${{ matrix.os != 'mac' && matrix.os || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-26-intel' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # One job for both; "mac" is explained above.
+          - name: macOS app, and update an installed copy
+            os: mac
+          # Both supported Ubuntu releases: only a real machine shows whether the service starts.
+          - name: Update an installed copy (ubuntu-24.04)
+            os: ubuntu-24.04
+          - name: Update an installed copy (ubuntu-26.04)
+            os: ubuntu-26.04
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install what packing needs (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg-dev binutils
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.94.1
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The cache only finds what was kept with the same compression, and GitHub's Macs have zstd.
+      - name: Install zstd (macOS)
+        if: runner.os == 'macOS'
+        run: command -v zstd || brew install --quiet zstd
+
+      - name: Get the terminal library
+        if: runner.os == 'macOS'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/macos/.ghostty
+          key: ghostty-${{ hashFiles('apps/macos/scripts/build-ghostty.sh', 'apps/macos/scripts/ghostty/*.patch') }}
+          fail-on-cache-miss: true
+
+      # Saved below, by main only: the upload takes longer than the build, and pull requests start
+      # from main's anyway.
+      - name: Cache the Mac app's build
+        id: swift
+        if: runner.os == 'macOS'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/macos/.build
+          key: swift-${{ runner.arch }}-${{ hashFiles('apps/macos/Package.*', 'apps/macos/scripts/build-ghostty.sh', 'apps/macos/scripts/ghostty/*.patch', 'apps/macos/**/*.swift') }}
+          restore-keys: swift-${{ runner.arch }}-
+
+      - name: Build and test the Mac app
+        if: runner.os == 'macOS'
+        run: apps/macos/scripts/test.sh
+
+      - name: Install, publish a newer version locally, update
+        run: packaging/release/test-update.sh
+
+      - name: Keep the Mac app's build
+        if: runner.os == 'macOS' && github.ref == 'refs/heads/main' && steps.swift.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/macos/.build
+          key: ${{ steps.swift.outputs.cache-primary-key }}
