@@ -102,3 +102,94 @@ void ArcGauge::paint(QPainter *p)
     // From the top, clockwise. Qt angles are in 1/16 degrees, counter-clockwise from 3 o'clock.
     p->drawArc(box, 90 * 16, -int(qMin(1.0, m_fraction) * 360 * 16));
 }
+
+WorkerLines::WorkerLines(QQuickItem *parent) : QQuickPaintedItem(parent)
+{
+    setAntialiasing(true);
+    connect(this, &WorkerLines::styleChanged, this, [this] { update(); });
+}
+
+void WorkerLines::setSource(sy::WorkersController *source)
+{
+    if (source == m_source) return;
+    if (m_source) m_source->disconnect(this);
+    m_source = source;
+    if (m_source) {
+        connect(m_source, &sy::WorkersController::layoutChanged, this, [this] { update(); });
+        connect(m_source, &sy::WorkersController::viewportChanged, this, [this] { update(); });
+    }
+    emit sourceChanged();
+    update();
+}
+
+void WorkerLines::paint(QPainter *painter)
+{
+    if (!m_source) return;
+    const qreal scale = m_source->scale();
+    const QPointF offset = m_source->offset();
+    painter->setRenderHint(QPainter::Antialiasing);
+    for (bool running : {false, true}) {
+        QPainterPath path;
+        for (const auto &line : m_source->layout().lines) {
+            if (line.running != running || line.points.size() < 2) continue;
+            QList<QPointF> points;
+            for (const QPointF &p : line.points) points << p * scale + offset;
+            path.moveTo(points.first());
+            for (int i = 1; i + 1 < points.size(); ++i) {
+                const QLineF in(points[i], points[i - 1]), out(points[i], points[i + 1]);
+                const qreal radius = std::min({6 * scale, in.length() / 2, out.length() / 2});
+                path.lineTo(in.pointAt(radius / in.length()));
+                path.quadTo(points[i], out.pointAt(radius / out.length()));
+            }
+            path.lineTo(points.last());
+        }
+        painter->strokePath(path, QPen(running ? m_runningColor : m_color, (running ? 2 : 1) * std::max(scale, 0.6), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    }
+}
+
+WorkerMark::WorkerMark(QQuickItem *parent) : QQuickPaintedItem(parent)
+{
+    setAntialiasing(true);
+    connect(this, &WorkerMark::styleChanged, this, [this] { update(); });
+    connect(this, &WorkerMark::colorChanged, this, [this] { update(); });
+}
+
+void WorkerMark::paint(QPainter *p)
+{
+    // Drawn on a 12 by 12 grid.
+    const qreal side = std::min(width(), height());
+    p->setRenderHint(QPainter::Antialiasing);
+    p->translate((width() - side) / 2, (height() - side) / 2);
+    p->scale(side / 12, side / 12);
+    const QPen stroke(m_color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    p->setPen(stroke);
+    p->setBrush(Qt::NoBrush);
+    if (m_state == QLatin1String("running") && m_kind == QLatin1String("command")) {
+        p->translate(6, 6);
+        for (int i = 0; i < 8; ++i) {
+            p->drawLine(QPointF(0, -3.5), QPointF(0, -5));
+            p->rotate(45);
+        }
+        p->setPen(QPen(m_color, 2.2));
+        p->drawEllipse(QPointF(0, 0), 2.8, 2.8);
+    } else if (m_state == QLatin1String("running")) {
+        p->setPen(Qt::NoPen);
+        p->setBrush(m_color);
+        p->drawEllipse(QPointF(6, 6), 4, 4);
+    } else if (m_state == QLatin1String("waiting")) {
+        QPainterPath mark(QPointF(3.4, 3.8));
+        mark.cubicTo(3.4, 0.4, 8.8, 0.4, 8.8, 3.8);
+        mark.cubicTo(8.8, 5.8, 6.1, 5.8, 6.1, 8);
+        p->drawPath(mark);
+        p->drawPoint(QPointF(6.1, 10.8));
+    } else if (m_state == QLatin1String("done")) {
+        p->drawPolyline(QPolygonF{{1.8, 6.6}, {4.7, 9.4}, {10.2, 2.8}});
+    } else if (m_state == QLatin1String("failed")) {
+        p->drawPolygon(QPolygonF{{3.9, 1}, {8.1, 1}, {11, 3.9}, {11, 8.1}, {8.1, 11}, {3.9, 11}, {1, 8.1}, {1, 3.9}});
+        p->drawLine(QPointF(4.2, 4.2), QPointF(7.8, 7.8));
+        p->drawLine(QPointF(7.8, 4.2), QPointF(4.2, 7.8));
+    } else {
+        p->drawEllipse(QPointF(6, 6), 5, 5);
+        p->fillRect(QRectF(4, 4, 4, 4), m_color);
+    }
+}

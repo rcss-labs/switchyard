@@ -11,17 +11,20 @@ Item {
     signal linkRequested()
     signal openSettings(string name)
 
-    /// What the strip offers, top to bottom. A new panel is one entry here.
+    /// What the strip offers, top to bottom. A new panel is one entry here; `fills` adds a button that widens it to
+    /// the whole terminal area.
     readonly property var panels: [
         { name: "brief", title: "Brief", icon: "view-list-text", width: Kirigami.Units.gridUnit * 24, content: briefPanel },
         { name: "diff", title: "Diff", icon: "vcs-diff", width: Kirigami.Units.gridUnit * 40, content: diffPanel },
         { name: "rules", title: "Rules", icon: "format-list-unordered", width: Kirigami.Units.gridUnit * 24, content: rulesPanel },
-        { name: "info", title: "Info", icon: "documentinfo", width: Kirigami.Units.gridUnit * 24, content: infoPanel }
+        { name: "info", title: "Info", icon: "documentinfo", width: Kirigami.Units.gridUnit * 24, content: infoPanel },
+        { name: "workers", title: "Workers", icon: "distribute-graph-directed", width: Kirigami.Units.gridUnit * 40, content: workersPanel, fills: true }
     ]
     Component { id: briefPanel; BriefTab { agent: page.agent; onLinkRequested: page.linkRequested() } }
     Component { id: diffPanel; DiffTab { agent: page.agent } }
     Component { id: rulesPanel; RulesTab { agent: page.agent } }
     Component { id: infoPanel; InfoTab { agent: page.agent; onLinkRequested: page.linkRequested() } }
+    Component { id: workersPanel; WorkersTab {} }
 
     ColumnLayout {
         anchors.fill: parent

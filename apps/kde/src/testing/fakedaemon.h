@@ -117,6 +117,12 @@ public:
     void finishInstall(bool success);    // the end of the installing phase
     void pushNotice(const QString &kind, const QString &title, const QString &body);
 
+    // sessions.workers and sessions.worker (docs/api.md "Workers"). An agent without an entry has `main` alone.
+    // A false `workersMethod` answers "method not found" (an older Core).
+    bool workersMethod = true, workersSupported = true;
+    QMap<QString, QJsonArray> workers;
+    /// The task sessions.worker answers for a worker of the demo.
+    QString workerTask(const QString &worker) const;
     void setDiff(const QString &sessionId, const QString &patch) { diffs[sessionId] = patch; }
 
     /// Change a session and push `session_changed`.
