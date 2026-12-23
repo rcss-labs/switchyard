@@ -17,6 +17,7 @@ fn stylesheet(dark: bool) -> String {
     } else {
         ORANGE_TEXT_ON_LIGHT
     };
+    let panel_shadow = if dark { "0.5" } else { "0.14" };
     // The orange of Claude Code and the blue of Codex (and of the chosen agent), deeper on light backgrounds.
     let (tool_orange, tool_blue) = if dark {
         (SIGNAL_ORANGE, "#62a0ea")
@@ -69,8 +70,17 @@ fn stylesheet(dark: bool) -> String {
 .sy-title {{ font-weight: 700; }}
 .sy-terminal-frame {{ background: {CARBON_BLACK}; }}
 .sy-mono {{ font-family: monospace; }}
-.sy-tabbar {{ padding: 2px 8px; }}
-.sy-tabbar stackswitcher button {{ padding: 4px 14px; min-width: 0; }}
+.sy-side-strip {{ padding: 8px 4px; border-left: 1px solid alpha(currentColor, 0.15); }}
+.sy-side-strip button {{ min-width: 30px; min-height: 30px; padding: 2px; }}
+.sy-side-strip button:checked {{ background: alpha({SIGNAL_ORANGE}, 0.16); color: {accent_text}; }}
+.sy-side-panel {{
+  background-color: @window_bg_color;
+  color: @window_fg_color;
+  border-left: 1px solid alpha(currentColor, 0.15);
+  box-shadow: -3px 0 12px rgba(0, 0, 0, {panel_shadow});
+  outline: none;
+}}
+.sy-side-panel-head {{ padding: 2px 6px 2px 16px; min-height: 36px; }}
 .subtitle, .sy-secondary {{ font-size: 0.88em; }}
 .sy-group-header.failed {{ color: @error_color; opacity: 1; }}
 .sy-hint {{ font-size: 0.9em; opacity: 0.75; }}

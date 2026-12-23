@@ -1,11 +1,10 @@
 //! What the app remembers between runs (docs/api.md, "Agents keep their state"): the selected agent or
-//! page, the tab of each agent, filters, and the window and sidebar size. Nothing here is an agent's
+//! page, filters, and the window and sidebar size. Nothing here is an agent's
 //! state: agents run in the app's own terminals, and quitting stops them (they are resumed next time).
 
 use crate::state::AppState;
 use crate::viewmodel::sidebar_groups;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -64,8 +63,6 @@ pub struct ViewState {
     pub usage_split: Option<String>,
     pub machine_period: Option<String>,
     pub selection: Option<SavedSelection>,
-    /// Tab last used per agent id.
-    pub tabs: BTreeMap<String, String>,
     pub inbox_source: Option<String>,
     pub inbox_unseen_only: bool,
     pub inbox_show_dismissed: bool,
@@ -124,15 +121,6 @@ impl ViewState {
             .and_then(Theme::from_name)
             .unwrap_or(Theme::System)
     }
-
-    pub fn tab_for(&self, agent_id: &str) -> Option<&str> {
-        self.tabs.get(agent_id).map(String::as_str)
-    }
-
-    /// Forget agents that no longer exist, so the file does not grow forever.
-    pub fn prune_tabs(&mut self, state: &AppState) {
-        self.tabs.retain(|id, _| state.agents.contains_key(id));
-    }
 }
 
 /// The first agent to show: one waiting on me, else the first of the sidebar.
@@ -172,7 +160,7 @@ mod tests {
     fn round_trips_through_a_file_that_only_the_owner_can_read() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub/view.json");
-        let mut view = ViewState {
+        let view = ViewState {
             selection: Some(SavedSelection::Agent {
                 id: "ag-docdb".into(),
             }),
@@ -181,7 +169,6 @@ mod tests {
             inbox_unseen_only: true,
             ..Default::default()
         };
-        view.tabs.insert("ag-docdb".into(), "diff".into());
         view.save(&path).unwrap();
         assert_eq!(ViewState::load(&path), view);
         use std::os::unix::fs::PermissionsExt;
@@ -201,7 +188,11 @@ mod tests {
         let bad = dir.path().join("bad.json");
         std::fs::write(&bad, "{not json").unwrap();
         assert_eq!(ViewState::load(&bad), ViewState::default());
-        std::fs::write(&bad, r#"{"window_width": 900, "future_field": true}"#).unwrap();
+        std::fs::write(
+            &bad,
+            r#"{"window_width": 900, "future_field": true, "tabs": {"ag-1": "diff"}}"#,
+        )
+        .unwrap();
         assert_eq!(ViewState::load(&bad).window_width, Some(900));
     }
 
@@ -274,14 +265,5 @@ mod tests {
             serde_json::from_str::<SavedSelection>(&json).unwrap(),
             SavedSelection::Machine
         );
-    }
-
-    #[test]
-    fn tabs_of_removed_agents_are_pruned() {
-        let mut view = ViewState::default();
-        view.tabs.insert("ag-docdb".into(), "info".into());
-        view.tabs.insert("gone".into(), "diff".into());
-        view.prune_tabs(&loaded());
-        assert_eq!(view.tabs.len(), 1);
     }
 }

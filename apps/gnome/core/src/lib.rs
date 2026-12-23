@@ -12,6 +12,7 @@ pub mod machine;
 pub mod markdown;
 pub mod modelusage;
 pub mod otherhosts;
+pub mod panel;
 pub mod secret;
 pub mod state;
 pub mod suggest;

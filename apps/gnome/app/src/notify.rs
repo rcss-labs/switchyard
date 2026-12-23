@@ -9,14 +9,6 @@ use switchyard_proto::NoticeKind;
 
 const DISMISS_AFTER_SECONDS: u32 = 5;
 
-fn tab_for(kind: NoticeKind) -> &'static str {
-    match kind {
-        NoticeKind::CredentialUnavailable | NoticeKind::UpdateAvailable => "info",
-        // Answered in the agent's terminal, or read there.
-        _ => "terminal",
-    }
-}
-
 pub fn show(app: &impl IsA<gio::Application>, notice: &Notice, counter: u64) {
     let notification = gio::Notification::new(&notice.title);
     notification.set_body(Some(&notice.body));
@@ -26,7 +18,8 @@ pub fn show(app: &impl IsA<gio::Application>, notice: &Notice, counter: u64) {
         // Nothing to open but the window: its banner offers the update.
         notification.set_default_action("app.show-window");
     } else if let Some(session) = &notice.session_id {
-        let target = (session.as_str(), tab_for(notice.kind)).to_variant();
+        // The agent opens at its terminal, where it is answered or read.
+        let target = session.to_variant();
         notification.set_default_action_and_target_value("app.open-agent", Some(&target));
     }
     app.send_notification(Some(&id), &notification);

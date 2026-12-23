@@ -320,7 +320,7 @@ Resume never silently starts over. The conversation is the CLI's own (`Session.c
 
 Codex keeps its conversations in the owner's `CODEX_HOME` (`~/.codex`). A conversation from version 0.1.4 or older, which gave each session a Codex home of its own, is resumed from there. `Session.earlier_conversations` (omitted when empty) lists the Codex conversations a session had before the present one, whose usage counts too. `Session.agent_started` (omitted when false) says that the agent has produced a hook event.
 
-Clients save their own view state: selected agent, tab per agent (GNOME and KDE), filters, sidebar and window size.
+Clients save their own view state: selected agent, tab per agent (KDE), filters, sidebar and window size.
 
 ## Folder trust
 

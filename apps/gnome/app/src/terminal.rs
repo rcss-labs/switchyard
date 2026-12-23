@@ -58,6 +58,10 @@ pub struct Terminals {
     look: RefCell<Look>,
     watchers: RefCell<Vec<gio::Settings>>,
     reload_pending: Cell<bool>,
+    /// A panel lies over the terminal area: the keyboard may be there and stays there.
+    covered: Cell<bool>,
+    /// How far what a page says, and its button, move aside for that panel.
+    inset: Cell<i32>,
 }
 
 fn rgba(css: &str) -> Option<gdk::RGBA> {
@@ -253,6 +257,8 @@ impl Terminals {
             look: RefCell::new(terminal_look::load(&SystemStore)),
             watchers: RefCell::new(vec![]),
             reload_pending: Cell::new(false),
+            covered: Cell::new(false),
+            inset: Cell::new(0),
         });
         this.watch();
         this
@@ -311,7 +317,14 @@ impl Terminals {
         below.append(&spinner);
         below.append(&retry);
         status.set_child(Some(&below));
-        stack.add_named(&status, Some("status"));
+        // The page's own colour stays behind the panel when what it says moves aside.
+        let status_holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        status_holder.add_css_class("background");
+        status.set_hexpand(true);
+        status.set_vexpand(true);
+        status.set_margin_end(self.inset.get());
+        status_holder.append(&status);
+        stack.add_named(&status_holder, Some("status"));
         // Below the last screen of a terminal whose program ended: what happened, and Start.
         let ended_bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         ended_bar.add_css_class("toolbar");
@@ -361,6 +374,19 @@ impl Terminals {
             }
         });
         page
+    }
+
+    pub fn set_covered(&self, covered: bool) {
+        self.covered.set(covered);
+    }
+
+    /// The terminal itself never moves: only what a page without one says, so its button stays usable.
+    pub fn set_inset(&self, inset: i32) {
+        if self.inset.replace(inset) != inset {
+            for page in self.pages.borrow().values() {
+                page.status.set_margin_end(inset);
+            }
+        }
     }
 
     /// Brings the terminal of `session` to the front.
@@ -523,7 +549,7 @@ impl Terminals {
         let Some(session) = self.ctx.controller.snapshot().agents.get(id).cloned() else {
             return;
         };
-        let focus = self.root.visible_child_name().as_deref() == Some(id);
+        let focus = !self.covered.get() && self.root.visible_child_name().as_deref() == Some(id);
         self.show_direct(&session, &page, focus);
     }
 
