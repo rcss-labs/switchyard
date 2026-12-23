@@ -49,7 +49,7 @@ RowLayout {
     }
     Chip { visible: !header.crowded; text: header.agent.agent === "codex" ? "Codex" : "Claude Code"; iconName: "utilities-terminal" }
     Chip { visible: !header.crowded; text: header.agent.host || "local"; iconName: "network-server" }
-    StateChip { id: stateChip; objectName: "headerChip"; Layout.minimumWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 6); Layout.maximumWidth: implicitWidth; state: header.agent.state || ""; label: header.agent.waitingShortWords || header.agent.stateLabel || "" }
+    StateChip { id: stateChip; objectName: "headerChip"; Layout.minimumWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 6); Layout.maximumWidth: implicitWidth; state: header.agent.state || ""; finishedTurn: header.agent.finishedTurn === true; label: header.agent.waitingShortWords || header.agent.stateLabel || "" }
     Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
 
     QQC2.ToolButton {

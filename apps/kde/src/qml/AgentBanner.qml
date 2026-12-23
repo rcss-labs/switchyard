@@ -26,7 +26,9 @@ Rectangle {
     readonly property bool clickable: asking && app.question.supported
     /// Something that could not be delivered, for an agent that asks nothing any more.
     readonly property string notice: app.question.notice
-    readonly property var askColors: Brand.ask(Kirigami.Theme.backgroundColor.hslLightness < 0.5)
+    readonly property bool finished: asking && !!bar.finished
+    readonly property color mark: Brand.askMark(finished)
+    readonly property var askColors: Brand.ask(Kirigami.Theme.backgroundColor.hslLightness < 0.5, finished)
     visible: kind !== "" || asking || notice !== ""
     readonly property real rowHeight: Kirigami.Units.gridUnit * 2.6
     Layout.preferredHeight: visible ? rowHeight : 0
@@ -36,10 +38,10 @@ Rectangle {
     readonly property color accent: kind === "failed" ? Kirigami.Theme.negativeTextColor
          : kind === "review" || kind === "preparing" || kind === "interrupted" ? Brand.infoBlue
          : Kirigami.Theme.neutralTextColor
-    color: asking ? (askHover.hovered && clickable && !app.question.open ? Qt.tint(askColors.fill, Qt.rgba(0.96, 0.45, 0, 0.08)) : askColors.fill)
+    color: asking ? (askHover.hovered && clickable && !app.question.open ? Qt.tint(askColors.fill, Qt.alpha(mark, 0.08)) : askColors.fill)
          : Qt.tint(Kirigami.Theme.backgroundColor, Qt.rgba(accent.r, accent.g, accent.b, 0.16))
     readonly property color ink: asking ? askColors.text : Kirigami.Theme.textColor
-    Rectangle { anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: Kirigami.Units.smallSpacing; color: banner.asking ? Brand.signalOrange : banner.accent }
+    Rectangle { objectName: "askEdge"; anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: Kirigami.Units.smallSpacing; color: banner.asking ? banner.mark : banner.accent }
     Kirigami.Separator { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } visible: !(banner.asking && app.question.open) }
 
     QQC2.AbstractButton {
@@ -59,17 +61,19 @@ Rectangle {
         background: Rectangle {
             color: "transparent"
             border.width: askButton.visualFocus ? 2 : 0
-            border.color: Kirigami.Theme.focusColor
+            border.color: banner.finished ? banner.askColors.accent : Kirigami.Theme.focusColor
         }
         contentItem: RowLayout {
             spacing: Kirigami.Units.largeSpacing
             // Drawn here: the theme's question icon keeps its own colour.
             Rectangle {
+                objectName: "askMark"
                 implicitWidth: Kirigami.Units.iconSizes.smallMedium
                 implicitHeight: implicitWidth
                 radius: width / 2
-                color: Brand.signalOrange
-                QQC2.Label { anchors.centerIn: parent; text: "?"; textFormat: Text.PlainText; color: Brand.carbon; font.bold: true; Accessible.ignored: true }
+                color: banner.mark
+                QQC2.Label { objectName: "askQuestionMark"; anchors.centerIn: parent; visible: !banner.finished; text: "?"; textFormat: Text.PlainText; color: Brand.carbon; font.bold: true; Accessible.ignored: true }
+                Kirigami.Icon { objectName: "askCheck"; anchors.fill: parent; anchors.margins: 3; visible: banner.finished; source: "checkmark"; isMask: true; color: Brand.carbon }
             }
             QQC2.Label {
                 id: askTitle

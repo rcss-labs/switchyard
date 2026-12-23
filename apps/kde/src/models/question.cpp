@@ -47,6 +47,11 @@ bool needsTyping(const QJsonObject &answer, AgentAsk::Kind kind, AgentKind agent
 
 } // namespace
 
+bool isFinishedTurn(const Session &session)
+{
+    return session.state == SessionState::WaitingOnMe && session.waitingReason == WaitingReason::Question && !session.question;
+}
+
 QString waitingWords(const Session &session)
 {
     const bool interrupted = session.waitingReason == WaitingReason::Interrupted;
@@ -75,7 +80,7 @@ std::optional<AgentAsk> askOf(const Session &session)
     AgentAsk ask;
     ask.title = waitingWords(session);
     if (!session.question) {
-        if (session.waitingReason == WaitingReason::Question) {
+        if (isFinishedTurn(session)) {
             ask.key = QStringLiteral("finished");
             ask.kind = AgentAsk::Kind::Finished;
             ask.text = nonBlank(session.lastMessage);

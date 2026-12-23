@@ -179,6 +179,7 @@ ColumnLayout {
                                 color: Qt.alpha(Kirigami.Theme.textColor, 0.06)
                             }
                             WorkerMark {
+                                objectName: "workerMark-" + box.boxId
                                 x: 9
                                 y: 10
                                 width: 12
@@ -186,7 +187,7 @@ ColumnLayout {
                                 workerState: box.workerState
                                 kind: box.kind
                                 color: box.workerState === "failed" ? Kirigami.Theme.negativeTextColor
-                                    : box.workerState === "waiting" ? Kirigami.Theme.neutralTextColor
+                                    : box.workerState === "waiting" ? (box.boxId === "main" && app.selectedAgent.finishedTurn === true ? Brand.teal : Kirigami.Theme.neutralTextColor)
                                     : box.workerState === "running" ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
                             }
                             Column {
