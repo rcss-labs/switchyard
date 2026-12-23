@@ -4533,6 +4533,151 @@ private slots:
         QCOMPARE(s.itemNamed("promptField")->property("text").toString(), QString("typed early, while it was still sliding in"));
         QTRY_VERIFY(s.server.countOf("workspace.suggest") > 0); // and it is asked about
     }
+
+    // ---- the review of 0.1.10 ----
+
+    static QString editTextOf(Harness &s, const QString &name) { auto *item = s.itemNamed(name); return item ? item->property("editText").toString() : "?"; }
+    static void typeInto(Harness &s, const QString &box, const QString &text)
+    {
+        auto *field = s.itemNamed(box)->property("contentItem").value<QQuickItem *>();
+        field->setProperty("text", text);
+        QMetaObject::invokeMethod(field, "textEdited");
+    }
+    static void addRepository(Harness &s, const QString &path)
+    {
+        const int before = int(s.controller.repos().size());
+        s.controller.callRpc("repos.save", {{"repo", QJsonObject{{"path", path}, {"default_base_branch", "main"}, {"default_agent", "claude"}}}},
+                             [](const RpcResult &) {});
+        QTRY_COMPARE(int(s.controller.repos().size()), before + 1);
+    }
+
+    void repositoriesThatArriveLateAreNotWrittenIntoATemplate()
+    {
+        Harness s;
+        s.daemon.seedTemplates();
+        s.daemon.templates[0].remove("repo_path");
+        s.daemon.templates[1].insert("repo_path", "/home/sam/own");
+        s.server.setHandler("repos.list", [](const QJsonObject &) { return FakeReply::defer(); });
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, QVariant("templates")));
+        QTRY_VERIFY(shown(s, "templateRepo"));
+        QVERIFY(s.server.release("repos.list", FakeReply::ok(QJsonArray{QJsonObject{{"path", "/home/sam/IdeaProjects/infra"}, {"default_base_branch", "main"}, {"default_agent", "claude"}}})));
+        QTRY_COMPARE(s.controller.repos().size(), 1);
+        s.settle(300);
+        TemplatesController *t = s.controller.templates();
+        QVERIFY(!t->isUnsaved("t1"));
+        QCOMPARE(editTextOf(s, "templateRepo"), QString());
+        t->select("t2");
+        s.settle(200);
+        addRepository(s, "/a/first");
+        s.settle(300);
+        QCOMPARE(editTextOf(s, "templateRepo"), QString("/home/sam/own"));
+        QVERIFY(!t->isUnsaved("t2"));
+        // What the owner types is taken.
+        typeInto(s, "templateRepo", "/home/sam/typed");
+        QTRY_COMPARE(t->get("t2").value("repo_path").toString(), QString("/home/sam/typed"));
+    }
+
+    void aNewRepositoryDoesNotChangeWhatTheSheetsShow()
+    {
+        Harness s;
+        s.daemon.seedInboxSamples();
+        QVERIFY(s.waitConnected());
+        QTRY_COMPARE(s.controller.repos().size(), 1);
+        s.newAgent();
+        typeInto(s, "repoBox", "/home/sam/mine");
+        addRepository(s, "/a/first");
+        s.settle(300);
+        QCOMPARE(editTextOf(s, "repoBox"), QString("/home/sam/mine"));
+        s.closeSheets();
+        s.openInbox();
+        QTRY_VERIFY(s.controller.inbox()->rowCount() > 3);
+        QObject *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("startSheet");
+        QMetaObject::invokeMethod(sheet, "start", Q_ARG(QVariant, QVariant(QStringList{"i2", "i4"})));
+        QTRY_VERIFY(shown(s, "startRepo_i2"));
+        s.controller.startPlan()->setRepo("i2", "/home/sam/elsewhere");
+        s.settle(200);
+        addRepository(s, "/b/second");
+        s.settle(300);
+        QCOMPARE(editTextOf(s, "startRepo_i2"), QString("/home/sam/elsewhere"));
+    }
+
+    void anotherTemplateForSeveralShowsTheBlankValuesItWillSend()
+    {
+        Harness s;
+        s.daemon.seedInboxSamples();
+        s.daemon.seedTemplates();
+        s.daemon.templates[1].insert("first_prompt", "Look at {area} and {depth}.");
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        s.openInbox();
+        QTRY_VERIFY(s.controller.inbox()->rowCount() > 3);
+        QObject *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("startSheet");
+        QMetaObject::invokeMethod(sheet, "start", Q_ARG(QVariant, QVariant(QStringList{"i2", "i4"})));
+        s.controller.startPlan()->useTemplate("t1");
+        QTRY_VERIFY(shown(s, "startBlank_area"));
+        s.itemNamed("startBlank_area")->setProperty("text", "modules");
+        s.controller.startPlan()->useTemplate("t2");
+        QTRY_VERIFY(shown(s, "startBlank_depth"));
+        QCOMPARE(::textOf(s, "startBlank_area"), QString("modules"));
+    }
+
+    void anotherTemplateWithTheSameBlankKeepsItsValueForStart()
+    {
+        Harness s;
+        s.daemon.seedTemplates();
+        s.daemon.templates[0].insert("first_prompt", "Start in {area}.");
+        s.daemon.templates[0].remove("branch_pattern");
+        s.daemon.templates[1].insert("first_prompt", "Look at {area}.");
+        s.daemon.templates[1].insert("repo_path", "/home/sam/IdeaProjects/infra");
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        QMetaObject::invokeMethod(s.mainView(), "jumpTo", Q_ARG(QVariant, QVariant(QVariantMap{{"kind", "template"}, {"id", "t1"}})));
+        s.settle(600);
+        QCOMPARE(s.window->quickWidget()->rootObject()->findChild<QObject *>("agentSheet")->property("templateKey").toString(), QString("t1"));
+        QTRY_VERIFY(shown(s, "blank_area"));
+        s.itemNamed("blank_area")->setProperty("text", "modules");
+        QTRY_VERIFY(s.itemNamed("sheetButtonsAccept")->isEnabled());
+        QMetaObject::invokeMethod(s.itemNamed("templateCard_t2"), "clicked"); // the form may have scrolled it away
+        s.settle(300);
+        QCOMPARE(s.window->quickWidget()->rootObject()->findChild<QObject *>("agentSheet")->property("templateKey").toString(), QString("t2"));
+        QCOMPARE(::textOf(s, "blank_area"), QString("modules"));
+        QVERIFY(s.itemNamed("sheetButtonsAccept")->isEnabled());
+    }
+
+    void asSecondSaveAsTemplateLeavesNoDraftBehind()
+    {
+        Harness s;
+        s.daemon.seedTemplates();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        QObject *dialog = s.window->quickWidget()->rootObject()->findChild<QObject *>("templateDialog");
+        for (const char *name : {"one", "two"})
+            QMetaObject::invokeMethod(dialog, "propose", Q_ARG(QVariant, QVariant(QVariantMap{{"name", name}, {"workspace", "scratch"}, {"first_prompt", ""}})));
+        s.settle(400);
+        QCOMPARE(s.controller.templates()->rows().size(), 3);
+        QMetaObject::invokeMethod(dialog, "close");
+        QTRY_COMPARE(s.controller.templates()->rows().size(), 2);
+    }
+
+    void aChoiceGoesToTheItemItsMenuWasOpenedOn()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        chooseRow(s, "i1");
+        QTRY_VERIFY(shown(s, "itemAction_status"));
+        QQuickItem *button = s.itemNamed("itemAction_status");
+        click(s, "itemAction_status");
+        QTRY_VERIFY(shown(s, "itemOption_31"));
+        QVariantMap other = button->property("item").toMap();
+        other.insert("id", "i2");
+        button->setProperty("item", other); // the shown item changes under the open menu
+        click(s, "itemOption_31");
+        QTRY_COMPARE(s.daemon.acts.size(), 1);
+        QCOMPARE(s.daemon.acts[0].value("id").toString(), QString("i1"));
+    }
 };
 
 int main(int argc, char **argv)
