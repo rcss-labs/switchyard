@@ -1206,6 +1206,13 @@ public final class AppStore {
         listsStaleUpTo = listsAsked
         if watchedItem?.id == id { watchedItem = (id, ItemSignature(answer.item)) }
         if answer.item.dismissed, !includeDismissed { inbox.removeAll { $0.id == id } }
+        // The change was made but the item could not be read: read once more, so that chip and menu are right.
+        if answer.detailError != nil {
+            Task { [weak self] in
+                await self?.inboxPause(.seconds(3))
+                await self?.readAgain(id)
+            }
+        }
     }
 
     /// The detail of no item is on screen.
