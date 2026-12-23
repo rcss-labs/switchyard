@@ -118,6 +118,7 @@ private struct ClickWatcher: NSViewRepresentable {
             super.viewDidMoveToWindow()
             remove()
             guard window != nil else { return }
+            store.inboxOnScreen = { [weak self] in self?.window?.occlusionState.contains(.visible) == true }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
                 MainActor.assumeIsolated { self?.saw(event) }
                 return event

@@ -232,6 +232,11 @@ public final class AppStore {
     public var inboxSelection: String? { didSet { if inboxSelection != inboxSelectedByApp { inboxSelectedByApp = nil } } }
     /// The selection that the app made by itself: the owner has not looked at it, so it is not marked seen.
     @ObservationIgnored private var inboxSelectedByApp: String?
+    @ObservationIgnored public var inboxPause: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// Whether the Inbox can be seen: not in a hidden, minimised or covered window. Set by the app.
+    @ObservationIgnored public var inboxOnScreen: @MainActor () -> Bool = { true }
+    /// Numbers the waits: a new one, or leaving the Inbox, ends the one before.
+    @ObservationIgnored private var inboxWait = 0
     /// What `inbox.open` answered, by item: the list has only the short form of an item.
     private var openedDetails: [String: ItemDetail] = [:]
     public private(set) var openingItems: Set<String> = []
@@ -949,11 +954,29 @@ public final class AppStore {
         if let id = inboxSelection, id == inboxSelectedByApp { chooseInboxItem(id) }
     }
 
-    /// Reads the selected item whole, which marks it seen; not one that is unseen and that the app selected.
+    /// Reads the selected item whole, which marks it seen. One that the app selected waits until it has stayed
+    /// there, so that dismissing one after another reads none in between.
     public func showSelectedItem() async {
+        inboxWait += 1
         guard let id = inboxSelection else { return }
-        if id == inboxSelectedByApp, sourceItem(id)?.seen == false { return closeItem() }
+        if id == inboxSelectedByApp {
+            closeItem()
+            guard await stayedSelected(id) else { return }
+            inboxSelectedByApp = nil
+        }
         await openItem(id)
+    }
+
+    /// True after 1.5 s in a row on screen; false once it was chosen, left or replaced.
+    private func stayedSelected(_ id: String) async -> Bool {
+        let wait = inboxWait, step = Duration.milliseconds(100)
+        var onScreen = Duration.zero
+        while onScreen < .milliseconds(1500) {
+            await inboxPause(step)
+            guard wait == inboxWait, id == inboxSelectedByApp else { return false }
+            onScreen = inboxOnScreen() ? onScreen + step : .zero
+        }
+        return true
     }
 
     /// The owner picks an item, also by a click on the one that the app had selected.
@@ -1088,7 +1111,10 @@ public final class AppStore {
     }
 
     /// The detail of no item is on screen.
-    public func closeItem() { watchedItem = nil }
+    public func closeItem() {
+        watchedItem = nil
+        inboxWait += 1
+    }
 
     /// Has a Slack conversation read and summarized again.
     public func retrySummary(_ id: String) async {
