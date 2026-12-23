@@ -1,5 +1,5 @@
 //! Serves sample data on a socket so the app can be run and screenshotted without a real Core.
-//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down] [--pulls failing|ready]
+//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down] [--pulls failing|ready] [--search]
 
 use app_core::testing::{
     enable_projects, enable_questions, sample_data, sample_suggestion, FakeCore, FakeData,
@@ -137,6 +137,10 @@ fn main() {
             "ag-docdb",
             kind != "ready",
         ));
+    }
+    // Invented conversations to search.
+    if flags.iter().any(|f| f == "--search") {
+        data.search = Some(app_core::testing::FakeSearch::sample());
     }
     if let Some(ms) = value_of("--connect-delay").and_then(|v| v.parse().ok()) {
         data.connect_delay = std::time::Duration::from_millis(ms);

@@ -1262,7 +1262,7 @@ impl Controller {
         let decode = |v: &Value| v.clone();
         self.update(|s| match method_name {
             SESSIONS_RETRY | SESSIONS_GRADUATE | SESSIONS_LINK_SOURCE | SESSIONS_CREATE
-            | SESSIONS_PIN => {
+            | SESSIONS_PIN | SEARCH_CONTINUE => {
                 if let Ok(session) = serde_json::from_value::<Session>(decode(value)) {
                     s.agents.insert(session.id.clone(), session);
                 }
@@ -1270,6 +1270,11 @@ impl Controller {
             PULLS_GET | PULLS_SET_URL | PULLS_READY | PULLS_MERGE => {
                 if let Ok(view) = serde_json::from_value::<PullView>(decode(value)) {
                     s.take_pull(view);
+                }
+            }
+            SEARCH_STATUS | SEARCH_REBUILD => {
+                if let Ok(status) = serde_json::from_value::<SearchStatus>(decode(value)) {
+                    s.take_search_status(status);
                 }
             }
             PROJECTS_SET_COLOR => {

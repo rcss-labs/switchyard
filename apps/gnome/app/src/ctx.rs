@@ -64,6 +64,7 @@ impl SettingsPage {
 #[derive(Debug, Clone)]
 pub enum UiCommand {
     OpenInbox,
+    OpenSearch,
     /// The pull request panel of this agent was opened.
     PullShown(String),
     OpenQuestions,

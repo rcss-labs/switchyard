@@ -191,6 +191,8 @@ pub struct AppState {
     pub project_colors: BTreeMap<String, ProjectColor>,
     /// What Core said last about the pull request of each agent (`pulls.*`).
     pub pulls: BTreeMap<String, PullView>,
+    /// How the search index is doing, once Core has said.
+    pub search_status: Option<SearchStatus>,
 }
 
 /// Something worth a native notification, produced while applying an event.
@@ -245,6 +247,7 @@ impl Default for AppState {
             projects_supported: false,
             project_colors: BTreeMap::new(),
             pulls: BTreeMap::new(),
+            search_status: None,
         }
     }
 }
@@ -427,6 +430,16 @@ impl AppState {
         }
     }
 
+    /// Only `search.status` lists the projects; the others keep the ones that are known.
+    pub fn take_search_status(&mut self, mut status: SearchStatus) {
+        if status.projects.is_empty() {
+            if let Some(before) = &mut self.search_status {
+                status.projects = std::mem::take(&mut before.projects);
+            }
+        }
+        self.search_status = Some(status);
+    }
+
     /// Applies a pushed event. Returns a notification when the event deserves one.
     /// The answer to question `ticket`, unless a newer one is shown already.
     pub fn take_connectors(&mut self, ticket: u64, connectors: Connectors) {
@@ -478,7 +491,10 @@ impl AppState {
                 self.take_pull(*view);
                 None
             }
-            Event::SearchIndexChanged(_) => None,
+            Event::SearchIndexChanged(status) => {
+                self.take_search_status(status);
+                None
+            }
             // Templates are 0.1.10's: not listed here yet.
             Event::TemplatesChanged {} => None,
             Event::Notice {

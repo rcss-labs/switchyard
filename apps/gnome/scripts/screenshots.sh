@@ -199,6 +199,12 @@ for scheme in ${SCHEMES:-light dark}; do
     WAIT=7 shot pull-failed "$scheme" "agent:ag-docdb:pull:log" --pulls failing
     WAIT=7 shot pull-ready "$scheme" "agent:ag-docdb:pull" --pulls ready
 
+    # Search old work: the results, and a conversation at its match.
+    shot search-results "$scheme" "search:multipart" --search
+    WAIT=8 shot search-conversation "$scheme" "search:multipart:read:claude:aa1" --search
+    WAIT=8 shot search-hebrew "$scheme" "search:multipart:read:claude:cc3" --search
+    WAIT=8 shot search-long "$scheme" "search:needle:read:claude:dd4" --search
+
     shot update-available "$scheme" inbox --update
     shot update-downloading "$scheme" inbox --update-downloading
     shot update-failed "$scheme" inbox --update-failed

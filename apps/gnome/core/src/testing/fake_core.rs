@@ -216,6 +216,8 @@ pub struct FakeData {
     pub wanted_on_register: Vec<String>,
     /// `pulls.*`; None answers method-not-found and says no such capability, like an older Core.
     pub pulls: Option<super::FakePulls>,
+    /// `search.*`; None is an older Core.
+    pub search: Option<super::FakeSearch>,
     /// How long a method takes to answer; other calls are not held up.
     pub method_delays: HashMap<String, Duration>,
     /// Every request seen, in order. Parameters are kept so tests can check what was sent.
@@ -293,6 +295,7 @@ impl Default for FakeData {
             open_errors: HashMap::new(),
             open_delays: HashMap::new(),
             pulls: None,
+            search: None,
             method_delays: HashMap::new(),
             requests: vec![],
             failing_methods: vec![],
@@ -1000,6 +1003,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }
             if data.pulls.is_some() {
                 can.push(CAPABILITY_PULLS);
+            }
+            if data.search.is_some() {
+                can.push(CAPABILITY_SEARCH);
             }
             if !can.is_empty() {
                 ping["capabilities"] = json!(can);
@@ -1807,6 +1813,10 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         }
         n if n.starts_with("pulls.") => match &mut data.pulls {
             Some(pulls) => pulls.answer(n, params, &data.sessions, events),
+            None => Err((error_code::METHOD_NOT_FOUND, "method not found".into())),
+        },
+        n if n.starts_with("search.") => match &mut data.search {
+            Some(search) => search.answer(n, params, &mut data.sessions, events),
             None => Err((error_code::METHOD_NOT_FOUND, "method not found".into())),
         },
         "connectors.list" => match &data.connectors {

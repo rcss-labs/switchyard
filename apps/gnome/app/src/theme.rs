@@ -225,6 +225,16 @@ button.sy-q-finished {{ color: {teal_text}; }}
 .sy-ask-footer {{ padding: 8px 14px 12px 14px; }}
 {orange_ask}{teal_ask}.sy-side-strip {{ padding: 8px 4px; border-left: 1px solid alpha(currentColor, 0.15); }}
 .sy-side-strip button {{ min-width: 30px; min-height: 30px; padding: 2px; }}
+.sy-hit {{ background: alpha(currentColor, 0.05); border-radius: 8px; padding: 12px; }}
+.sy-search-index {{ padding: 6px 16px; }}
+.sy-conversation {{ background: transparent; }}
+.sy-conversation > row {{ padding: 0 12px; background: transparent; }}
+.sy-message {{ margin-top: 0; padding: 2px 12px; border-left: 2px solid transparent; border-right: 2px solid transparent; }}
+.sy-message.sy-first {{ margin-top: 10px; padding-top: 8px; border-top-left-radius: 8px; border-top-right-radius: 8px; }}
+.sy-message.sy-last {{ padding-bottom: 8px; border-bottom-left-radius: 8px; border-bottom-right-radius: 8px; }}
+.sy-message.sy-owner {{ background: alpha(currentColor, 0.06); }}
+.sy-message.sy-current {{ border-left-color: {SIGNAL_ORANGE}; border-right-color: {SIGNAL_ORANGE}; }}
+button.sy-message {{ margin: 8px 0; padding: 4px 14px; }}
 .sy-pull-list {{ background: transparent; }}
 .sy-pull-list > row {{ padding: 0; background: transparent; }}
 .sy-pull-thread {{ background: alpha(currentColor, 0.05); border-radius: 8px; padding: 10px; }}

@@ -287,6 +287,9 @@ impl SettingsView {
             SettingsPage::Sources => {
                 signature(&(state.settings.is_some(), state.connect_supported))
             }
+            SettingsPage::General if app_core::search::supported(&state.capabilities) => {
+                signature(&"search")
+            }
             _ => 0,
         }
     }
@@ -393,6 +396,34 @@ impl SettingsView {
 
     // ----- pages -----
 
+    fn search_index(self: &Rc<Self>) -> adw::PreferencesGroup {
+        let index = group("Search old work", "");
+        let row = adw::ActionRow::new();
+        row.set_title("Search index");
+        row.set_subtitle("Built from the conversations on this computer, which are only read");
+        let delete = gtk::Button::with_label("Delete the index...");
+        delete.set_widget_name("sy-settings-delete-index");
+        delete.set_valign(gtk::Align::Center);
+        let (ctx, root) = (self.ctx.clone(), self.root.clone());
+        delete.connect_clicked(move |_| {
+            let ctx = ctx.clone();
+            crate::search_page::confirm_rebuild(&root, move || {
+                let after = ctx.clone();
+                ctx.call::<switchyard_proto::SearchStatus>(
+                    switchyard_proto::method::SEARCH_REBUILD,
+                    serde_json::json!({}),
+                    move |answer| match answer {
+                        Ok(_) => after.toast("The index is deleted and is being built again"),
+                        Err(e) => after.report(&e),
+                    },
+                );
+            });
+        });
+        row.add_suffix(&delete);
+        index.add(&row);
+        index
+    }
+
     fn general(self: &Rc<Self>, state: &AppState) -> gtk::Box {
         let column = self.page_column("General");
         if self.not_loaded(state, &column) {
@@ -448,6 +479,9 @@ impl SettingsView {
         defaults.add(&agent);
         defaults.add(&poll);
         main.append(&defaults);
+        if app_core::search::supported(&state.capabilities) {
+            main.append(&self.search_index());
+        }
 
         // Only for a Core that has the setting: an older one would be sent a field it does not know.
         let remote_control = state.remote_control_known.then(|| {

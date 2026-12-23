@@ -518,3 +518,30 @@ fn flow(widget: &gtk::Widget, width: i32, across: i32, down: i32, place: bool) -
     }
     y + line
 }
+
+/// Brings `store` to `rows`, replacing only what changed, so a list stays where it was scrolled.
+pub fn splice_rows<T: PartialEq + 'static>(store: &gtk::gio::ListStore, rows: Vec<T>) {
+    let old = store.n_items() as usize;
+    let same = |at: usize, row: &T| {
+        store
+            .item(at as u32)
+            .and_downcast::<glib::BoxedAnyObject>()
+            .is_some_and(|o| *o.borrow::<T>() == *row)
+    };
+    let shorter = old.min(rows.len());
+    let before = (0..shorter).take_while(|&i| same(i, &rows[i])).count();
+    let after = (0..shorter - before)
+        .take_while(|&i| same(old - 1 - i, &rows[rows.len() - 1 - i]))
+        .count();
+    if before + after == old && old == rows.len() {
+        return;
+    }
+    let take = rows.len() - before - after;
+    let new: Vec<glib::BoxedAnyObject> = rows
+        .into_iter()
+        .skip(before)
+        .take(take)
+        .map(glib::BoxedAnyObject::new)
+        .collect();
+    store.splice(before as u32, (old - before - after) as u32, &new);
+}

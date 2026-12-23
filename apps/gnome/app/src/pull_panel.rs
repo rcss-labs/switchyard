@@ -505,36 +505,8 @@ impl PullPane {
                 }
             }
         }
-        self.splice(rows);
+        splice_rows(&self.store, rows);
         self.draw_footer(&id, footer);
-    }
-
-    /// Replaces only the rows that changed, so the list stays where it was scrolled.
-    fn splice(&self, rows: Vec<Row>) {
-        let old = self.store.n_items() as usize;
-        let same = |at: usize, row: &Row| {
-            self.store
-                .item(at as u32)
-                .and_downcast::<glib::BoxedAnyObject>()
-                .is_some_and(|o| *o.borrow::<Row>() == *row)
-        };
-        let shorter = old.min(rows.len());
-        let before = (0..shorter).take_while(|&i| same(i, &rows[i])).count();
-        let after = (0..shorter - before)
-            .take_while(|&i| same(old - 1 - i, &rows[rows.len() - 1 - i]))
-            .count();
-        if before + after == old && old == rows.len() {
-            return;
-        }
-        let take = rows.len() - before - after;
-        let new: Vec<glib::BoxedAnyObject> = rows
-            .into_iter()
-            .skip(before)
-            .take(take)
-            .map(glib::BoxedAnyObject::new)
-            .collect();
-        self.store
-            .splice(before as u32, (old - before - after) as u32, &new);
     }
 
     /// A note about how the agent is goes when that is over.

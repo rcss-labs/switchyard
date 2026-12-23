@@ -39,6 +39,9 @@ mod questions_page;
 mod questions_page_tests;
 mod quit;
 mod runterm;
+mod search_page;
+#[cfg(test)]
+mod search_tests;
 mod settings;
 mod sidebar;
 #[cfg(test)]

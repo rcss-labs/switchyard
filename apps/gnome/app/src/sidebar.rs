@@ -26,6 +26,7 @@ pub enum Selection {
     Extensions,
     Usage,
     Machine,
+    Search,
     Settings(SettingsPage),
 }
 
@@ -47,6 +48,7 @@ fn row_name(selection: &Selection) -> String {
         Selection::Extensions => "extensions".into(),
         Selection::Usage => "usage".into(),
         Selection::Machine => "machine".into(),
+        Selection::Search => "search".into(),
         Selection::Settings(SettingsPage::Hosts) => "hosts".into(),
         Selection::Settings(_) => "settings".into(),
     }
@@ -216,6 +218,7 @@ impl Sidebar {
             "extensions" => UiCommand::OpenExtensions,
             "usage" => UiCommand::OpenUsage,
             "machine" => UiCommand::OpenMachine,
+            "search" => UiCommand::OpenSearch,
             "hosts" => UiCommand::OpenSettings(SettingsPage::Hosts),
             "settings" => UiCommand::OpenSettings(SettingsPage::General),
             other => match other.strip_prefix("agent:") {
@@ -288,6 +291,7 @@ impl Sidebar {
             state.loaded_once,
             state.remove_supported,
             (state.projects_supported, &state.project_colors, grouping),
+            app_core::search::supported(&state.capabilities),
         ));
         if sig == self.last_signature.get() {
             return;
@@ -308,6 +312,14 @@ impl Sidebar {
             "Inbox",
             state.inbox_unseen(),
         ));
+        if app_core::search::supported(&state.capabilities) {
+            self.list.append(&nav_row(
+                "search",
+                "system-search-symbolic",
+                "Search old work",
+                0,
+            ));
+        }
         self.list.append(&agents_heading());
 
         if groups.is_empty() {
