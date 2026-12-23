@@ -273,7 +273,7 @@ struct ConnectorRulesTests {
         #expect(slack.host == "api.slack.com" && slack.path == "/apps")
         #expect(slack.queryItems?.first { $0.name == "new_app" }?.value == "1")
         let manifest = try #require(slack.queryItems?.first { $0.name == "manifest_yaml" }?.value)
-        #expect(manifest == "display_information:\n  name: Switchyard\noauth_config:\n  scopes:\n    user:\n      - reactions:read\n      - channels:history\n      - groups:history\n      - im:history\n      - mpim:history\n      - users:read\n      - channels:read\n      - groups:read\n      - chat:write\n")
+        #expect(manifest == "display_information:\n  name: Switchyard\noauth_config:\n  scopes:\n    user:\n      - reactions:read\n      - channels:history\n      - groups:history\n      - im:history\n      - mpim:history\n      - users:read\n      - channels:read\n      - groups:read\n      - im:read\n      - mpim:read\n      - chat:write\n")
         // Sent encoded: a bare colon, line break or space would not arrive as written.
         #expect(!ConnectorService.slack.tokenPage.absoluteString.contains("reactions:read"))
     }

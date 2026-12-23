@@ -29,8 +29,6 @@ struct InboxDetailHeader: View {
 }
 
 extension SourceItem {
-    /// The ticket or pull request number. A Slack message has only ids that nobody reads.
-    var number: String? { source == .slack ? nil : externalId }
     /// For a list row, where the owner of a repository is the part to leave out.
     var shortNumber: String? { number.map { source == .github ? String($0.split(separator: "/").last ?? "") : $0 } }
 
