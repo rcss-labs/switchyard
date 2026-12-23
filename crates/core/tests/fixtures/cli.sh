@@ -1,6 +1,10 @@
 #!/bin/sh
 # Fake agent CLI for directly run agents: records how it was started, leaves a conversation file
 # like the real ones, and runs as its own child whatever a test puts into .switchyard/do.
+if [ "$1" = "--version" ]; then
+  echo "codex-cli $(cat "$HOME/.fake-codex-version" 2>/dev/null || echo 0.163.0)"
+  exit 0
+fi
 # Core asks `--help` which flags exist (it runs with the test's home as HOME).
 if [ "$1" = "--help" ]; then
   echo "Usage: claude [options]"

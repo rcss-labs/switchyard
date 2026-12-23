@@ -24,6 +24,11 @@ pub(super) const INTERRUPTED: &str = "Interrupted.";
 impl Engine {
     pub(crate) async fn hook_event(&self, event: HookEvent) -> ApiResult {
         let mut session = self.session(&event.session_id)?;
+        // These only confirm a step of the task list: they say nothing about the session.
+        if matches!(event.event.as_str(), "TaskCreated" | "TaskCompleted") {
+            self.progress_event(&session, &event);
+            return empty();
+        }
         // A CLI that started and was given nothing to do has no conversation to lose yet.
         if !matches!(event.event.as_str(), "SessionStart" | "SessionEnd") {
             self.mark_started(&mut session);
@@ -47,6 +52,7 @@ impl Engine {
             }
         }
         let asked = self.apply_event(&session, &event);
+        self.progress_event(&session, &event);
         match asked {
             // Claude shows its dialog while this hook runs on: it can wait for the answer.
             Some(question) if session.agent == AgentKind::Claude => {
@@ -63,10 +69,15 @@ impl Engine {
         let id = session.id.as_str();
         self.note_has_spoken(id);
         let now = self.now();
-        let _ = self.update_session(id, |s| {
-            s.last_event_at = Some(now);
-            true
-        });
+        // A tool call is told with the progress it brings, which is told at a measured pace.
+        if matches!(event.event.as_str(), "PostToolUse" | "PostToolUseFailure") {
+            self.note_event_quietly(id, now);
+        } else {
+            let _ = self.update_session(id, |s| {
+                s.last_event_at = Some(now);
+                true
+            });
+        }
         let text = |key: &str| {
             event
                 .payload
@@ -216,6 +227,8 @@ impl Engine {
         let mut watch = self.direct_watch.lock().unwrap();
         watch.since.insert(session_id.to_string(), Instant::now());
         watch.spoke.remove(session_id);
+        drop(watch);
+        self.progress_run_began(session_id);
     }
 
     pub(crate) fn forget_watch(&self, session_id: &str) {

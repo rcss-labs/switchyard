@@ -29,6 +29,9 @@ const CLAUDE_EVENTS: &[(&str, bool)] = &[
     ("StopFailure", false),
     ("Interrupt", false),
     ("SessionEnd", false),
+    // They confirm a step of the agent's task list.
+    ("TaskCreated", false),
+    ("TaskCompleted", false),
 ];
 
 /// Codex's event names, as the setting and as the hook's key spell them. Codex has no

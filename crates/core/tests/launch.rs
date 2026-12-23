@@ -91,6 +91,8 @@ async fn claude_gets_its_session_and_reporting_hooks_and_nothing_else() {
             "SessionStart",
             "Stop",
             "StopFailure",
+            "TaskCompleted",
+            "TaskCreated",
             "UserPromptSubmit"
         ]
     );
@@ -128,7 +130,12 @@ async fn codex_uses_the_owners_home_and_gets_reporting_hooks_on_the_command_line
     let argv = &launch.argv;
     assert_eq!(argv[1], "-C");
     assert_eq!(argv[argv.len() - 2..], ["--", "hello"]);
-    let between = &argv[3..argv.len() - 2];
+    // The last option lets Codex keep a list of steps (`step_lists`).
+    assert_eq!(
+        argv[argv.len() - 4..argv.len() - 2],
+        ["-c", "tools.update_plan.enabled=true"]
+    );
+    let between = &argv[3..argv.len() - 4];
     assert!(!between.is_empty());
     for pair in between.chunks(2) {
         assert_eq!(pair[0], "-c", "{argv:?}");

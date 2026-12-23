@@ -34,6 +34,13 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `sessions.workers` | `{id}` | `{supported, workers: Worker[]}` (see "Workers") |
 | `sessions.worker` | `{id, worker}` | `{task: string or null, steps: [{at, text}]}`: the newest 30 steps, oldest first (see "Workers") |
 | `sessions.answer` | `{id, question_id: string or null, answer}` | `{type: Step[]}`: what the app now types into the agent's terminal (see "Questions") |
+| `sessions.progress` | `{id}` | `{lists: ProgressList[], activity?}` (see "Progress") |
+| `sessions.attach` | `{id, paths: string[]}` | `{files: AttachedFile[], type: Step[]}` (see "Attachments") |
+| `inbox.ready` | `{id, refresh?}` | `TicketCheck` (see "Ticket check") |
+| `teach.list` | `{project}` | `TeachView` (see "Say it once") |
+| `teach.look` | `{project}` | `TeachView`, state `looking` |
+| `teach.add` | `{project, id, line?}` | `TeachView` |
+| `teach.refuse` | `{project, id, undo?}` | `TeachView` |
 | `hook.event` | `{session_id, event, payload?}` | `{}`, or `{question_id}` for a `PermissionRequest` of Claude Code (see "What an agent reports") |
 | `hook.answer` | `{session_id, question_id, over?: bool}` | `{}` (ask again), `{gone: true}` or `{output}`: the waiting part of that hook (see "Questions") |
 | `runs.claim` | `{session_id, take_over?, client_id?}` | `Launch` (see "Direct terminal") |
@@ -47,7 +54,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `inbox.list` | `{include_dismissed?}` | `SourceItem[]` |
 | `inbox.open` | `{id}` | `SourceItem` read whole, with `detail_error` when its source did not answer (see "Inbox items") |
 | `inbox.digest` | `{id}` | `SourceItem`, Slack only; another source is -32602 (see "Inbox items") |
-| `inbox.act` | `{id, action, value?}` | `SourceItem` with its new `detail` (see "Changing an item") |
+| `inbox.act` | `{id, action, value?, asks?}` | `SourceItem` with its new `detail` (see "Changing an item") |
 | `inbox.people` | `{id, query}` | `[{id, name}]`: who the ticket can be assigned to, at most 20 |
 | `inbox.draft_comment` | `{id}` | `{text}` (see "Changing an item") |
 | `inbox.refresh` | none | `{errors: string[]}` |
@@ -125,7 +132,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}` and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
@@ -295,6 +302,82 @@ ConversationView {key, agent, title, project, folder, gone, folder_exists, sessi
 - `message` of a hit is `around` for `search.conversation`; `matches` are the messages to jump between; `kind` is `owner`, `agent`, `command` or `output`.
 - `search_index_changed` arrives while the index is filled. "Delete the index" in Settings is `search.rebuild`.
 - Only this computer is searched; `not_searched` names the others.
+
+## Progress
+
+Capability `progress`: how far each agent is. A Core without it sends no `Session.progress`; show the rows as before.
+
+```
+Session.progress?  {working_since?, done, total, current?, activity?, activity_at?, has_list}
+SessionProgress    {lists: ProgressList[], activity?}
+ProgressList       {worker, role?, steps: {text, state}[], updated_at}
+```
+
+- `state` is `pending`, `in_progress` or `done`; a deleted step is left out. `worker` is `main` or the subagent's id as in `sessions.workers`. `done` and `total` count the list of `main`. A text is at most 200 characters, a list at most 100 steps: for `total` above what is sent the app says "…and 14 more".
+- `current` is the step in progress, in its "doing" words when the tool gives them. `activity` is the last tool use: "Runs: cargo test upload", "Edits src/client.rs", "Reads …", "Waits for a subagent", at most 200 characters. Show `current`, else `activity`; without a list (`has_list` false) show no bar. An agent that waits keeps its list; show its question in place of the line.
+- `working_since` is when the owner's last message arrived, while the agent works on it.
+- `session_changed` for a change of `progress` alone is sent at most once in 2 seconds for one session.
+- A list is what the agent wrote and may be stale. Background and cloud sessions of Claude Code are not followed. An older Runner on a host passes Claude Code's hooks on; a Codex list from such a host may be missing.
+- Lists survive a restart of Core (a file of the session, removed with it).
+
+**Setting `step_lists`** (on unless switched off): an agent that Switchyard starts or continues gets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` (Claude Code) or `-c tools.update_plan.enabled=true` (Codex). Nothing is written into `~/.claude` or `~/.codex`. The owner's own word wins:
+
+- Claude Code: `env.CLAUDE_CODE_ENABLE_TODO_TOOLS` in a `settings.json` goes over the environment Switchyard gives, and so does a `permissions.deny` of a task tool (both are Claude Code's own order). The variable set in the owner's shell or in the terminal is kept as it is.
+- Codex: `-c` would go over `config.toml`, so Switchyard leaves the option out when a `config.toml` it reads (the owner's, `/etc/codex`, or a `.codex` folder of the repository; also the selected profile) names `tools.update_plan`, on or off. Also left out on a host whose Runner is too old to say, and for a Codex older than 0.152 or one whose version cannot be told.
+- An older Runner on a host does not keep a variable of the owner's environment there.
+
+While no running agent has a list and the setting is off, the app says once, under the rows: "No agent keeps a step list. Turn it on in Settings."
+
+## Ticket check
+
+Capability `ticket_check`: "Ready for an agent?" of a Jira or GitHub item, and of a Slack item whose summary is ready.
+
+```
+TicketCheck {item_id, state, found: string[], missing: string[], question?,
+             ask?: {whom?, action?, blocked?}, asked_at?, checked_at?, problem?}
+```
+
+- Call `inbox.ready` when the item is opened; `refresh: true` is "Check again". It answers at once; `state` is `working`, `ready`, `failed` or `off` (setting `ticket_check`), and `ticket_check_changed` follows. An item is checked again only when it changed at its source.
+- At most 6 lines in `found` and in `missing`, 200 characters each; `question` at most 1000. The headline is "Ready" when `missing` is empty.
+- **Ask in the ticket**: `inbox.act {id, action: ask.action, value: the text, asks: true}`. Core then sets `asked_at` until the item changes; a second one is -32005 and sends nothing. Without `action`, show the text to copy and `blocked` as the reason.
+- The card never disables a way to start an agent.
+- One headless call of the default agent, without tools, on Core's computer; the title, facts, description and comments of the item are sent, through the owner's own login.
+- Errors: -32001 unknown item, -32602 a kind of item that has no check.
+
+## Say it once
+
+Capability `teach`: corrections the owner gave in more than one conversation, written once into the files that agents read.
+
+```
+TeachView  {project, state, looked_at?, days, problem?, notes?: string[], entries: TeachEntry[]}
+TeachEntry {id, said, conversations, line, state, files?: string[], branch?, pull_url?}
+```
+
+- `project` is the path, as in `projects.list`. `state` of the view: `idle`, `looking`, `failed`. Of an entry: `open`, `adding`, `branch` ("On branch …: merge it"), `pull_request`, `merged`, `already_there`, `refused` (show only under "Show refused"; `undo: true` is "Propose again").
+- `teach.list` looks by itself when the last look is more than a day old; `teach.look` is "Look again". `teach_changed {project, open}` follows every change.
+- `teach.add` makes one commit on the branch `switchyard/agents-know` from the base branch, in a worktree of Core's own; the owner's checkout, index and branch are not touched. With GitHub and an `origin` the branch is pushed and a pull request opened. In a folder that is not a git repository the files are written directly.
+- A relative `core.hooksPath` whose folder git does not track is not in Core's own worktree: those hooks do not run for this commit.
+- When the pushed branch is gone from `origin` (its pull request was merged or closed), the next line starts from the base branch again.
+- After -32012 the entry is `branch`: `teach.add` for it again pushes and opens the pull request. A line that is already in the files of the base branch is not proposed.
+- Messages of Claude Code conversations are judged by `claude`, those of Codex by `codex`. Only conversations and repositories on Core's computer; `notes` names what was not looked at.
+- Errors: -32005 the base branch moved, the commit was refused (with the words of the repository's hook) or an add for this project is running; -32012 GitHub not reachable (the commit stays on the local branch); -32602 a line that is empty, longer than 200 characters or more than one line.
+
+## Attachments
+
+Capability `attachments`. The apps run on Core's computer and give paths; an app writes a picture from the clipboard into its own cache folder first, and removes it after the call.
+
+```
+CreateSession.attachments?: string[]
+AttachedFile  {name, path, bytes, kind}        kind: image, text, other
+```
+
+- With `sessions.create`, Core copies the files into the agent's folder and ends the first message with "Attached files:" and one path a line; Codex gets each picture as `--image` too.
+- `sessions.attach` copies them for a running agent. Type `type` into its terminal: one paste of the quoted paths, without Return.
+- Copies are in `.switchyard/attachments/` of the agent's folder, which git does not see.
+- At most 20 files for one message, 25 MB a file, 200 MB for one agent.
+- Names that differ only in case or in Unicode form count as the same: the later gets "-2".
+- The files are read while the call runs, so the app may remove its own at once. A retry of a failed start uses Core's own copy of them. Codex: a comma in a picture's name becomes `_`.
+- Errors: -32602 with `data` `{path, reason}` (not a file, a link out of its folder, too large, too many); -32005 the session is over or has no folder yet, or the Runner of its host is too old ("Update Switchyard on HOST": ask the owner whether to start without the files); -32012 its computer is not connected. A start whose copy fails runs no agent and leaves no copies.
 
 ## Suggested repository
 

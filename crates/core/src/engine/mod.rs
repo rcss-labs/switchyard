@@ -3,6 +3,7 @@
 
 mod actions;
 mod admin;
+mod attach;
 mod connectors;
 mod creds;
 mod digest;
@@ -14,14 +15,18 @@ mod monitor;
 mod oldtmux;
 mod procs;
 mod programs;
+mod progress;
 mod projects;
 mod pulls;
 mod questions;
+mod ready;
 mod remove;
 pub(crate) mod runs;
 mod search;
 mod sessions;
 mod suggest;
+mod teach;
+mod teach_files;
 mod templates;
 mod tool_files;
 pub mod updates;
@@ -121,6 +126,7 @@ pub struct Engine {
     pub(crate) resume_notes: Mutex<HashMap<String, String>>,
     /// What the agents ask and the owner has not answered.
     questions: questions::Questions,
+    progress: progress::Board,
     /// What each connector's service last said.
     connectors: connectors::Connectors,
     project_colors: projects::ProjectColors,
@@ -144,6 +150,10 @@ pub struct Engine {
     suggest: suggest::Suggester,
     /// The summaries of marked Slack conversations.
     digests: digest::Digests,
+    checks: ready::Checks,
+    teach: teach::Teach,
+    /// One copy of attached files at a time for an agent.
+    attaching: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// What is known of the agents' pull requests.
     pulls: pulls::Pulls,
     /// The index of old conversations.
@@ -167,6 +177,8 @@ impl Engine {
         let machine = machine::MachineState::new(cfg.machine_interval, cfg.docker.clone());
         let suggest = suggest::Suggester::new(cfg.data_dir.join("suggest"), suggest::RUN_LIMIT);
         let digests = digest::Digests::new(cfg.data_dir.join("digest"));
+        let checks = ready::Checks::load(&cfg.data_dir);
+        let teach = teach::Teach::load(&cfg.data_dir);
         let connectors = connectors::Connectors::load(&cfg.data_dir);
         let pulls = pulls::Pulls::load(&cfg.data_dir);
         let search = search::Searcher::new(&cfg.data_dir);
@@ -177,6 +189,9 @@ impl Engine {
             machine,
             suggest,
             digests,
+            checks,
+            teach,
+            attaching: Mutex::default(),
             pulls,
             search,
             workers: Arc::default(),
@@ -198,6 +213,7 @@ impl Engine {
             resume_log: Mutex::new(HashMap::new()),
             resume_notes: Mutex::new(HashMap::new()),
             questions: Default::default(),
+            progress: Default::default(),
             session_lock: Mutex::new(()),
             connectors,
             project_colors,
@@ -251,6 +267,9 @@ impl Engine {
         self.seed().map_err(store_err)?;
         self.suggest.clear_leftovers();
         self.digests.clear_leftovers();
+        self.checks.headless.clear_leftovers();
+        self.teach.headless.clear_leftovers();
+        self.teach_leftovers();
         if let Some(links) = self.links.get() {
             for host in self.store.list_hosts().map_err(store_err)? {
                 links.set_programs(&host);
@@ -272,6 +291,7 @@ impl Engine {
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         tasks.push(tokio::spawn(pulls::follow_loop(self.clone())));
         tasks.push(tokio::spawn(search::index_loop(self.clone())));
+        tasks.push(tokio::spawn(teach::weekly_loop(self.clone())));
         // A summary that the last stop cut off.
         self.summarize_waiting();
         Ok(())
@@ -393,6 +413,10 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_DIRECT_TERMINAL,
             switchyard_proto::CAPABILITY_PULLS,
             switchyard_proto::CAPABILITY_SEARCH,
+            switchyard_proto::CAPABILITY_PROGRESS,
+            switchyard_proto::CAPABILITY_TICKET_CHECK,
+            switchyard_proto::CAPABILITY_TEACH,
+            switchyard_proto::CAPABILITY_ATTACHMENTS,
         ]
         .map(str::to_string)
         .to_vec()
@@ -415,6 +439,7 @@ impl Api for Engine {
             Call::SessionsList => self.sessions_list(),
             Call::SessionsGet(p) => to_value(&self.shown(self.session(&p.id)?)),
             Call::SessionsAnswer(p) => self.sessions_answer(p),
+            Call::SessionsProgress(p) => self.sessions_progress(&p.id),
             Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),
             Call::ProjectsList => self.projects_list(),
             Call::ProjectsSetColor(p) => self.projects_set_color(&p.path, p.color),
@@ -460,6 +485,12 @@ impl Api for Engine {
             Call::InboxList(p) => self.inbox_list(p.include_dismissed.unwrap_or(false)),
             Call::InboxRefresh => self.inbox_refresh().await,
             Call::InboxDigest(p) => self.inbox_digest(&p.id),
+            Call::InboxReady(p) => self.inbox_ready(p),
+            Call::TeachList(p) => self.teach_list(p.project).await,
+            Call::TeachLook(p) => self.teach_look(p.project),
+            Call::TeachAdd(p) => self.teach_add(p).await,
+            Call::TeachRefuse(p) => self.teach_refuse(p),
+            Call::SessionsAttach(p) => self.sessions_attach(p).await,
             Call::InboxOpen(p) => self.inbox_open(&p.id).await,
             Call::InboxAct(p) => self.inbox_act(p).await,
             Call::InboxPeople(p) => self.inbox_people(p).await,
@@ -557,8 +588,11 @@ impl Api for Engine {
     async fn shutdown(&self) {
         self.suggest.stop();
         self.digests.stop();
+        self.checks.headless.stop();
+        self.teach.headless.stop();
         self.search.stop();
         self.stop_background();
+        self.progress_flush();
     }
 }
 

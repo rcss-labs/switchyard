@@ -19,6 +19,10 @@ pub struct LaunchSpec {
     /// Claude only: `--remote-control=<name>`, so the owner can follow the agent from claude.ai.
     /// The caller leaves it off for a Claude that does not know the flag.
     pub remote_control: bool,
+    /// Ask the tool to keep a list of steps: Claude Code by its environment, Codex by `-c`.
+    pub step_lists: bool,
+    /// Codex only: pictures that go with the first message (`--image`).
+    pub images: Vec<String>,
     pub first_prompt: Option<String>,
     /// The `yard` that the agent's hooks report to Core with.
     pub yard: String,
@@ -40,6 +44,8 @@ impl LaunchSpec {
             session_id: session_id.into(),
             name: "Untitled agent".into(),
             remote_control: false,
+            step_lists: false,
+            images: Vec::new(),
             first_prompt: None,
             yard: "yard".into(),
             claude_settings_path: None,
@@ -79,6 +85,12 @@ pub fn build(spec: &LaunchSpec) -> Result<Launch> {
     let mut argv = Vec::new();
     match spec.agent {
         AgentKind::Claude => {
+            if spec.step_lists {
+                env.insert(
+                    switchyard_proto::CLAUDE_STEP_LISTS_VARIABLE.into(),
+                    "1".into(),
+                );
+            }
             uuid::Uuid::parse_str(&spec.session_id).map_err(|_| WorkspaceError::Invalid {
                 what: "session id",
                 reason: "Claude's --session-id needs a UUID".into(),
@@ -102,6 +114,11 @@ pub fn build(spec: &LaunchSpec) -> Result<Launch> {
             argv.push(spec.executable.clone().unwrap_or_else(|| "codex".into()));
             argv.extend(["-C".into(), spec.cwd.to_string_lossy().into_owned()]);
             argv.extend(crate::reporting::codex_args(&spec.yard, &spec.session_id));
+            if spec.step_lists {
+                argv.extend(["-c".into(), "tools.update_plan.enabled=true".into()]);
+            }
+            // Joined with `=`: the option takes several values.
+            argv.extend(spec.images.iter().map(|i| format!("--image={i}")));
             if let Some(id) = &spec.resume {
                 argv.extend(["resume".into(), id.clone()]);
             }

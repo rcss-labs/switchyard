@@ -13,6 +13,7 @@ name = "switchyard-core"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.23.1"
 switchyard-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -36,9 +37,9 @@ async-trait = "0.1"
 libc = "0.2"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "display", "serde"] }
 ring = "0.17"
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 tempfile.workspace = true
-base64 = "0.23.1"
