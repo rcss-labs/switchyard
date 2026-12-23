@@ -191,7 +191,7 @@ private struct InboxRow: View {
         case .failed:
             Label("No summary", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(ItemTone.bad.ink)
         default:
-            let line = MarkdownDocument.preview(item.body)
+            let line = PreviewCache.shared.line(for: item.body)
             if !line.isEmpty { Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1).followingDirection(of: line) }
         }
     }
