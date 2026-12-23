@@ -238,7 +238,11 @@ void InboxReader::took(const QJsonObject &answer)
     m_answerStamps.insert(item->id, stampOf(*item));
     const QString error = answer.value("detail_error").toString();
     if (error.isEmpty()) m_errors.remove(item->id);
-    else m_errors.insert(item->id, error);
+    else {
+        m_errors.insert(item->id, error);
+        // Changed, but its source did not say how it stands now: asked once more a little later.
+        QTimer::singleShot(3000, this, [this, id = item->id] { read(id); });
+    }
     refresh();
 }
 
