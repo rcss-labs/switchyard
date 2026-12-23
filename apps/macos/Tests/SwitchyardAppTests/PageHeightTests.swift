@@ -174,6 +174,41 @@ import FakeCoreKit
         #expect(Date().timeIntervalSince(began) < 2, "it took \(Date().timeIntervalSince(began)) s")
     }
 
+    /// Drawn whole, 3,000 rows or 5,000 items stopped the app for a quarter of a minute.
+    @Test func aVeryLongListAndTableAreOnScreenQuickly() {
+        let table = "| a | b | c |\n|---|---|---|\n" + String(repeating: "| row | some words | ok |\n", count: 3_000)
+        for text in [table, String(repeating: "- an item of the list\n", count: 5_000), String(repeating: "> - ", count: 20_000) + "x"] {
+            _ = MarkdownCache.shared.document(text)
+            let began = Date()
+            _ = onScreen(MarkdownView(text: text))
+            #expect(Date().timeIntervalSince(began) < 4, "it took \(Date().timeIntervalSince(began)) s")
+        }
+    }
+
+    /// Reading a megabyte takes seconds: the screen does not wait for it.
+    @Test func aLongTextIsReadAwayFromTheMainThread() async throws {
+        let text = "Long. " + String(repeating: "**b** *i* `c` ~~s~~ [l](https://a.example) ", count: 24_000)
+        let began = Date()
+        let view = onScreen(MarkdownView(text: text))
+        #expect(Date().timeIntervalSince(began) < 3, "it took \(Date().timeIntervalSince(began)) s")
+        for _ in 0..<600 where MarkdownCache.shared.known(MarkdownSource(text)) == nil {
+            try await Task.sleep(for: .milliseconds(100)); view.layoutSubtreeIfNeeded()
+        }
+        #expect(MarkdownCache.shared.known(MarkdownSource(text)) != nil)
+    }
+
+    private func onScreen(_ content: some View) -> NSView {
+        let view = NSHostingView(rootView: ScrollView { content })
+        view.sizingOptions = []
+        view.frame = NSRect(x: 0, y: 0, width: 760, height: 800)
+        // SwiftUI sizes what scrolls only in a window. This one is never shown.
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        return view
+    }
+
     /// "Open in GitHub" broke into two lines in the inbox at the smallest window (the item column is 340 wide at least).
     @Test func theInboxItemHeaderStaysOnOneLineInTheNarrowestColumn() async throws {
         let item = SourceItem(id: "g1", source: .github, externalId: "rcss-labs/switchyard#1234", url: "https://github.com/rcss-labs/switchyard/pull/1234",

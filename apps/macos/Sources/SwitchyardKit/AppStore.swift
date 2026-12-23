@@ -126,6 +126,7 @@ public final class AppStore {
         didSet {
             refreshMachineNames()
             if !inboxChecked.isEmpty { inboxChecked.formIntersection(inbox.map(\.id)) }
+            holdIfTyping(oldValue)
         }
     }
     public private(set) var hosts: [AgentHost] = []
@@ -243,8 +244,24 @@ public final class AppStore {
     public var inboxSource: SourceKind? { didSet { persist() } }
     public var inboxUnseenOnly = false { didSet { persist() } }
     /// The item whose details the Inbox shows.
-    public var inboxSelection: String?
+    public var inboxSelection: String? {
+        didSet {
+            if inboxSelection != inboxSelectedByApp { inboxSelectedByApp = nil }
+            if heldItem?.id != inboxSelection { heldItem = nil }
+        }
+    }
+    @ObservationIgnored private var listsAsked = 0
+    @ObservationIgnored private var listsStaleUpTo = 0
+    /// The selected item after it left the list while something was typed for it: it stays on screen.
+    private(set) var heldItem: SourceItem?
     public internal(set) var inboxChecked: Set<String> = []
+    /// The selection that the app made by itself: the owner has not looked at it, so it is not marked seen.
+    @ObservationIgnored private var inboxSelectedByApp: String?
+    @ObservationIgnored public var inboxPause: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// Whether the Inbox can be seen: not in a hidden, minimised or covered window. Set by the app.
+    @ObservationIgnored public var inboxOnScreen: @MainActor () -> Bool = { true }
+    /// Numbers the waits: a new one, or leaving the Inbox, ends the one before.
+    @ObservationIgnored private var inboxWait = 0
     /// What `inbox.open` answered, by item: the list has only the short form of an item.
     private var openedDetails: [String: ItemDetail] = [:]
     public private(set) var openingItems: Set<String> = []
@@ -551,8 +568,8 @@ public final class AppStore {
     // MARK: Derived
 
     public var unseenCount: Int { inbox.filter { !$0.seen && !$0.dismissed }.count }
-    /// Agents that really ask something.
-    public var waitingCount: Int { sessions.filter { $0.state == .waitingOnMe && !$0.isFinishedTurn }.count }
+    /// The number on the Dock and in the menu bar: what Questions lists, so never a finished turn.
+    public var waitingCount: Int { openQuestions.count }
 
     /// Every agent waiting for the owner, the finished ones below those that ask.
     public var waitingSessions: [Session] { askingFirst(sessions.filter { $0.state == .waitingOnMe }) }
@@ -561,7 +578,20 @@ public final class AppStore {
     }
 
     public func session(_ id: String) -> Session? { sessions.first { $0.id == id } }
-    public func sourceItem(_ id: String?) -> SourceItem? { id.flatMap { id in inbox.first { $0.id == id } } }
+    /// What quitting would lose, one sentence each.
+    public var unsavedWork: [String] {
+        var out: [String] = []
+        if toolFiles.isDirty, let title = toolFiles.current?.file.title { out.append("\(title) is not saved.") }
+        for row in templates.rows where row.unsaved && row.template != AgentTemplate(name: "", firstPrompt: "") {
+            out.append(row.template.name.isEmpty ? "A new template is not saved." : "The template “\(row.template.name)” is not saved.")
+        }
+        if itemActions.hasTypedText { out.append("A comment you typed is not sent.") }
+        return out
+    }
+
+    public func sourceItem(_ id: String?) -> SourceItem? {
+        id.flatMap { id in inbox.first { $0.id == id } ?? (heldItem?.id == id ? heldItem : nil) }
+    }
 
     public func agents(in group: AgentGroup) -> [Session] {
         let found = sessions.filter { AgentGroup($0.state) == group && matchesSearch($0) }
@@ -581,8 +611,9 @@ public final class AppStore {
     }
 
     /// The items the inbox page lists: its source and unseen filters and the search applied.
-    public var shownInbox: [SourceItem] {
-        inbox.filter { (inboxSource == nil || $0.source == inboxSource) && (!inboxUnseenOnly || !$0.seen) && matchesSearch($0) }
+    public var shownInbox: [SourceItem] { inbox.filter(isListed) }
+    private func isListed(_ item: SourceItem) -> Bool {
+        (inboxSource == nil || item.source == inboxSource) && (!inboxUnseenOnly || !item.seen) && matchesSearch(item)
     }
 
     /// "Dismiss all". The ids are taken now, so an item that arrives while the question is open is not dismissed.
@@ -888,7 +919,13 @@ public final class AppStore {
     }
 
     public func reloadInbox() async {
-        if let iv = try? await client.listInbox(includeDismissed: includeDismissed) { inbox = iv; followSummaries(); readAgainIfChanged() }
+        listsAsked += 1
+        let mine = listsAsked
+        // Answers can overtake each other, and one asked for before a dismissal would bring the item back.
+        if let iv = try? await client.listInbox(includeDismissed: includeDismissed), mine > listsStaleUpTo {
+            listsStaleUpTo = mine
+            inbox = iv; followSummaries(); readAgainIfChanged()
+        }
     }
 
     func apply(_ event: Event) {
@@ -902,12 +939,15 @@ public final class AppStore {
             starter.want(id)
             pumpTerminalStarts()
         case .sessionRemoved(let id):
+            if pulls.supported { withdrawPullNotices(id, all: true) }
             if directTerminal { terminalEnded(id) }
             dropFromList([id])
         case .inboxChanged: Task { await reloadInbox() }
         case .extensionsChanged: Task { await reloadExtensions() }
         case .projectsChanged: Task { await reloadProjects() }
-        case .pullRequestChanged(let view): pulls.take(view)
+        case .pullRequestChanged(let view):
+            pulls.take(view)
+            withdrawPullNotices(view.sessionId)
         case .searchIndexChanged(let status): searchIndexChanged(status)
         case .templatesChanged: Task { await templates.reload() }
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
@@ -927,6 +967,14 @@ public final class AppStore {
     /// A session asked for by its id.
     func take(_ s: Session) { upsert(s) }
 
+    /// The agent made for an item: the item has it at once, before the list says so.
+    func took(_ session: Session, for item: String) {
+        upsert(session)
+        if let i = inbox.firstIndex(where: { $0.id == item }) { inbox[i].sessionId = session.id }
+        listsStaleUpTo = listsAsked
+        inboxChecked.remove(item)
+    }
+
     private func upsert(_ s: Session) {
         if let i = sessions.firstIndex(where: { $0.id == s.id }) {
             // Every hook event of a working agent moves its last activity. Nothing shown depends on it, and a
@@ -934,6 +982,7 @@ public final class AppStore {
             activity[s.id] = (s.lastEventAt, s.lastMessage)
             if sessions[i].ignoringActivity == s.ignoringActivity { return }
             sessions[i] = s
+            questionEnded(s.id)
         } else { sessions.append(s); activity[s.id] = (s.lastEventAt, s.lastMessage) }
     }
 
@@ -958,6 +1007,92 @@ public final class AppStore {
 
     public func closePanel() { panel = nil }
     public func toggleFill() { if panel != nil { panelFilled.toggle() } }
+
+    // MARK: The Inbox's selection
+
+    func selectByApp(_ id: String?) {
+        inboxSelectedByApp = id
+        inboxSelection = id
+    }
+
+    public func selectInboxItemIfNone() {
+        if sourceItem(inboxSelection) == nil { selectByApp((shownInbox.first { !$0.seen } ?? shownInbox.first)?.id) }
+    }
+
+    /// The picked rows that are on screen. Two or more of them take the place of the item.
+    public var pickedItems: [SourceItem] { inboxChecked.isEmpty ? [] : shownInbox.filter { inboxChecked.contains($0.id) } }
+    public var picksSeveral: Bool { pickedItems.count >= 2 }
+
+    /// The item left the list and is only on screen for what is typed for it.
+    public func isHeld(_ id: String) -> Bool { heldItem?.id == id && !inbox.contains { $0.id == id } }
+
+    /// Typed, on its way, or being drafted: the app does not take the selection away from it.
+    private func hasUnsent(_ id: String) -> Bool {
+        !itemActions.text(id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || itemActions.sending[id] != nil || itemActions.drafting.contains(id)
+    }
+
+    private func holdIfTyping(_ before: [SourceItem]) {
+        guard let id = inboxSelection, hasUnsent(id), !inbox.contains(where: { $0.id == id }),
+              let item = before.first(where: { $0.id == id }) else { return }
+        heldItem = item
+    }
+
+    /// Before items leave the list: when the selected one is among them, its neighbour takes the selection,
+    /// as a selection of the app's own. It is listed here even when "Unseen only" no longer would.
+    func moveOn(from gone: Set<String>) -> (from: String, to: String?)? {
+        guard !includeDismissed, let id = inboxSelection, gone.contains(id), !hasUnsent(id) else { return nil }
+        let list = inbox.filter { $0.id == id || (!gone.contains($0.id) && isListed($0)) }
+        guard let at = list.firstIndex(where: { $0.id == id }) else { return nil }
+        let neighbour = (list.dropFirst(at + 1).first ?? list.prefix(at).last)?.id
+        selectByApp(neighbour)
+        return (id, neighbour)
+    }
+
+    /// What was to leave stays after all.
+    func comeBack(_ move: (from: String, to: String?)?) {
+        if let move, inboxSelection == move.to { inboxSelection = move.from }
+    }
+
+    public func ownerClickedSelection() {
+        guard !picksSeveral else { return }
+        if let id = inboxSelection, id == inboxSelectedByApp { chooseInboxItem(id) }
+    }
+
+    /// Reads the selected item whole, which marks it seen. One that the app selected waits until it has stayed
+    /// there, so that dismissing one after another reads none in between.
+    public func showSelectedItem() async {
+        inboxWait += 1
+        guard !picksSeveral else { return closeItem() }
+        guard let id = inboxSelection else { return }
+        if id == inboxSelectedByApp {
+            closeItem()
+            guard await stayedSelected(id) else { return }
+            inboxSelectedByApp = nil
+        }
+        await openItem(id)
+    }
+
+    /// True after 1.5 s in a row on screen; false once it was chosen, left or replaced.
+    private func stayedSelected(_ id: String) async -> Bool {
+        let wait = inboxWait, step = Duration.milliseconds(100)
+        var onScreen = Duration.zero
+        while onScreen < .milliseconds(1500) {
+            await inboxPause(step)
+            guard wait == inboxWait, id == inboxSelectedByApp else { return false }
+            onScreen = inboxOnScreen() ? onScreen + step : .zero
+        }
+        return true
+    }
+
+    /// The owner picks an item, also by a click on the one that the app had selected.
+    public func chooseInboxItem(_ id: String) {
+        let untouched = id == inboxSelectedByApp
+        inboxSelectedByApp = nil
+        inboxChecked = []
+        inboxSelection = id
+        // The selection does not change then, so nothing else reads it.
+        if untouched { Task { await openItem(id) } }
+    }
 
     /// What a click on a notification shows.
     public func openFromNotice(kind: NoticeKind, sessionId: String?, connector: String? = nil) {
@@ -1103,12 +1238,23 @@ public final class AppStore {
         openingItems.remove(id)
         openErrors[id] = answer.detailError
         keep(answer.item)
+        listsStaleUpTo = listsAsked
         if watchedItem?.id == id { watchedItem = (id, ItemSignature(answer.item)) }
         if answer.item.dismissed, !includeDismissed { inbox.removeAll { $0.id == id } }
+        // The change was made but the item could not be read: read once more, so that chip and menu are right.
+        if answer.detailError != nil {
+            Task { [weak self] in
+                await self?.inboxPause(.seconds(3))
+                await self?.readAgain(id)
+            }
+        }
     }
 
     /// The detail of no item is on screen.
-    public func closeItem() { watchedItem = nil }
+    public func closeItem() {
+        watchedItem = nil
+        inboxWait += 1
+    }
 
     /// Has a Slack conversation read and summarized again.
     public func retrySummary(_ id: String) async {
@@ -1125,7 +1271,14 @@ public final class AppStore {
 
     /// Puts an answer about one item in its place. It never brings back an item that left the list.
     private func keep(_ answer: SourceItem) {
-        guard let i = inbox.firstIndex(where: { $0.id == answer.id }) else { return }
+        guard let i = inbox.firstIndex(where: { $0.id == answer.id }) else {
+            // The one that is only held for what is typed for it.
+            if heldItem?.id == answer.id {
+                heldItem = answer
+                if let detail = answer.detail, !detail.sections.isEmpty || !detail.actions.isEmpty { openedDetails[answer.id] = detail }
+            }
+            return
+        }
         var item = answer
         item.dismissed = item.dismissed || inbox[i].dismissed
         // The short form of the answer has no sections: what was read before is not thrown away for it.
@@ -1164,13 +1317,20 @@ public final class AppStore {
         if let updated = await run({ try await client.markSeen(item.id) }), let i = inbox.firstIndex(where: { $0.id == item.id }) { inbox[i] = updated }
     }
     public func dismiss(_ item: SourceItem) async {
-        guard let updated = await run({ try await client.dismissItem(item.id) }) else { return }
+        let move = moveOn(from: [item.id])
+        guard let updated = await run({ try await client.dismissItem(item.id) }) else { return comeBack(move) }
         if includeDismissed, let i = inbox.firstIndex(where: { $0.id == item.id }) { inbox[i] = updated }
         else { inbox.removeAll { $0.id == item.id } }
+        listsStaleUpTo = listsAsked
+        if heldItem?.id == item.id { heldItem?.dismissed = true }
     }
     public func dismissAll(_ ids: [String]) async {
-        guard await run({ try await client.dismissItems(ids) }) != nil else { return }
+        let move = moveOn(from: Set(ids))
+        guard await run({ try await client.dismissItems(ids) }) != nil else { return comeBack(move) }
+        inboxChecked.subtract(ids)
+        listsStaleUpTo = listsAsked
         await reloadInbox()
+        if let held = heldItem, ids.contains(held.id) { heldItem?.dismissed = true }
     }
     /// Returns per-source errors from the refresh.
     public func refreshInbox() async -> [String] {

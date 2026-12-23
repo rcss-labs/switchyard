@@ -18,6 +18,10 @@ public final class FakeSearch: @unchecked Sendable {
     public var enabled = false
     public var conversations: [Conversation] = []
     public var notSearched: [String] = []
+    /// Results of one answer of `search.query`.
+    public var pageSize = 30
+    /// What the next `search.*` call fails with.
+    public var failure: RPCFailure?
     public var status = SearchStatus(filesDone: 3, filesTotal: 3, conversations: 3, indexBytes: 40_000)
     public private(set) var calls: [(method: String, params: JSONValue)] = []
 
@@ -40,6 +44,7 @@ public final class FakeSearch: @unchecked Sendable {
     func handle(method: String, params: JSONValue, continued: (Conversation, String) -> Session) throws -> JSONValue {
         lock.lock(); defer { lock.unlock() }
         calls.append((method, params))
+        if let failing = failure { failure = nil; throw failing }
         let words = (params["words"]?.stringValue ?? "").split(separator: " ").map(String.init)
         func has(_ text: String) -> Bool { words.contains { text.range(of: $0, options: .caseInsensitive) != nil } }
         let key = params["key"]?.stringValue
@@ -55,7 +60,10 @@ public final class FakeSearch: @unchecked Sendable {
                 hits.append(SearchHit(key: c.key, agent: c.agent, title: c.title, project: c.project, folder: c.folder, at: c.at, message: UInt32(n),
                                       lines: lines, gone: c.gone, folderExists: c.folderExists, sessionId: c.sessionId))
             }
-            return try JSONValue(encoding: SearchResults(hits: hits, notSearched: notSearched.isEmpty ? nil : notSearched, status: status))
+            let offset = params["offset"]?.intValue ?? 0
+            let more = hits.count > offset + pageSize
+            hits = Array(hits.dropFirst(offset).prefix(pageSize))
+            return try JSONValue(encoding: SearchResults(hits: hits, more: more, notSearched: notSearched.isEmpty ? nil : notSearched, status: status))
         case "search.conversation":
             guard let c = conversations.first(where: { $0.key == key }) else { throw RPCFailure(-32001, "no such conversation") }
             let count = params["count"]?.intValue ?? 60

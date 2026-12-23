@@ -213,11 +213,12 @@ ColumnLayout {
                         }
                     }
                     QQC2.Button {
+                        objectName: "inboxDismiss"
                         visible: !detail.item.dismissed
                         height: send.implicitHeight
                         text: "Dismiss"
                         icon.name: "dialog-close"
-                        onClicked: app.call("inbox.dismiss", { id: detail.item.id }, function(ok, r, m) { if (!ok) detail.failed(m) })
+                        onClicked: { app.putAway([detail.item.id]); app.call("inbox.dismiss", { id: detail.item.id }, function(ok, r, m) { if (!ok) detail.failed(m) }) }
                     }
                     QQC2.Button {
                         visible: detail.has && !detail.item.seen
@@ -359,6 +360,16 @@ ColumnLayout {
                 Repeater {
                     model: app.reader.blocks
                     InboxBlock { width: page.width }
+                }
+                // A very long item comes in parts; this says that there is more.
+                Item { visible: more.visible; width: 1; height: detail.step * 3 }
+                QQC2.Button {
+                    id: more
+                    objectName: "inboxShowMore"
+                    visible: app.reader.blocks.hidden > 0
+                    text: "Show more (" + app.reader.blocks.hidden + " parts left)"
+                    icon.name: "view-more-symbolic"
+                    onClicked: app.reader.blocks.showMore()
                 }
             }
         }

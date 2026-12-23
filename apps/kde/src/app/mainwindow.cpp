@@ -78,22 +78,20 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     connect(controller, &AppController::agentRemoved, this, &MainWindow::withdrawNotices);
     connect(controller, &AppController::updateChanged, this, &MainWindow::rebuildTrayMenu);
     connect(controller, &AppController::relaunchRequested, this, &MainWindow::relaunch);
-    m_jumpReturn.setSingleShot(true);
-    m_jumpReturn.setInterval(50);
-    connect(&m_jumpReturn, &QTimer::timeout, this, [this] {
+    m_restoreJump.setSingleShot(true);
+    m_restoreJump.setInterval(50); // after the terminal is on screen again: it hides while the field is open
+    connect(&m_restoreJump, &QTimer::timeout, this, [this] {
         const QPointer<QWidget> before = std::exchange(m_beforeJump, nullptr);
         if (before && before->isVisible()) before->setFocus();
     });
     connect(controller, &AppController::jumpRequested, this, [this] {
-        // Opened again before the keyboard went back: it stays with the field.
-        m_jumpReturn.stop();
+        m_restoreJump.stop(); // the keyboard stays with the field; where it was before is still to be given back
         QWidget *focus = QApplication::focusWidget();
         if (focus && focus != m_quick) m_beforeJump = focus;
         m_quick->setFocus();
     });
     connect(controller, &AppController::jumpFinished, this, [this](bool restore) {
-        // After the terminal is on screen again: it hides while the field is open.
-        if (restore) m_jumpReturn.start();
+        if (restore && m_beforeJump) m_restoreJump.start();
         else m_beforeJump = nullptr;
     });
     connect(controller->pulls(), &sy::PullsController::opened, this, [this](const QString &opened) {
@@ -102,13 +100,31 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     connect(controller->pulls(), &sy::PullsController::viewChanged, this, [this](const QString &changed) {
         withdrawPullNotices([&](const QString &id, const QString &kind) { return id == changed && !m_controller->pulls()->stillTrue(id, kind); });
     });
+    // Every other way out, a window hidden in the tray when the desktop ends the session included.
+    connect(qApp, &QCoreApplication::aboutToQuit, this, &MainWindow::closeNotices);
     updateTray();
 }
 
 MainWindow::~MainWindow()
 {
+    closeNotices();
     withdrawPullNotices([](const QString &, const QString &) { return true; });
     saveGeometryNow();
+}
+
+/// A notification with a question is persistent: it would stay after the app, with buttons that do nothing.
+void MainWindow::closeNotices()
+{
+    bool any = false;
+    for (const AgentNotice &notice : std::as_const(m_notices))
+        if (notice.notification) {
+            m_closer(notice.notification);
+            any = true;
+        }
+    m_notices.clear();
+    // close() only queues its message: a round trip to the bus sees it off before the process goes.
+    const auto bus = QDBusConnection::sessionBus();
+    if (any && bus.isConnected() && bus.interface()) bus.interface()->isServiceRegistered(QStringLiteral("org.freedesktop.Notifications"));
 }
 
 void MainWindow::withdrawPullNotices(const std::function<bool(const QString &, const QString &)> &over)
@@ -238,6 +254,7 @@ void MainWindow::requestQuit()
 void MainWindow::quitNow()
 {
     m_quitting = true;
+    closeNotices();
     m_quitter();
 }
 
@@ -269,6 +286,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     if (m_sessionEnding && m_sessionEnding()) {
         if (!m_quitting) stopAgentsForSessionEnd();
         m_quitting = true;
+        closeNotices();
         QMainWindow::closeEvent(event);
         return;
     }
@@ -387,7 +405,7 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
         connect(reply.get(), &KNotificationReplyAction::replied, this, [this, sessionId, shown = plan.questionId, title](const QString &text) {
             const auto session = m_controller->session(sessionId);
             if (text.trimmed().isEmpty()) return;
-            answerNotice(sessionId, shown, title, session ? sy::replyAnswer(*session, text) : sy::answer::text(text));
+            answerNotice(sessionId, shown, title, session ? sy::replyAnswer(*session, text) : sy::answer::text(text), text.trimmed());
         });
         n->setReplyAction(std::move(reply));
     }
@@ -401,7 +419,7 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
         if (const auto old = m_pullNotices.value({sessionId, kind})) m_closer(old);
         m_pullNotices.insert({sessionId, kind}, n);
     } else if (!plan.stays) {
-        // Tied to the window: a notification can outlive it.
+        // With the window as context: the notification can outlive it.
         QTimer::singleShot(5000, this, [this, n = QPointer<KNotification>(n)] { if (n) m_closer(n); });
     }
     m_sender(n);
@@ -414,10 +432,17 @@ void MainWindow::openAsked(const QString &sessionId)
 }
 
 /// Sends only to the question the notification showed.
-void MainWindow::answerNotice(const QString &sessionId, const QString &questionId, const QString &title, const QJsonObject &answer)
+void MainWindow::answerNotice(const QString &sessionId, const QString &questionId, const QString &title, const QJsonObject &answer,
+                              const QString &typed)
 {
     if (!sy::stillAsked(m_controller->session(sessionId), questionId)) {
-        showNotification(QStringLiteral("answered"), title, QStringLiteral("That question is already answered."), {});
+        QString said = QStringLiteral("That question is already answered.");
+        bool kept = false;
+        if (!typed.isEmpty()) {
+            kept = m_controller->question()->keepReply(sessionId, typed);
+            said += (kept ? QStringLiteral(" Your reply is kept as a draft: ") : QStringLiteral(" Your reply was not sent: ")) + typed;
+        }
+        showNotification(QStringLiteral("answered"), title, said, kept ? sessionId : QString());
         return;
     }
     m_controller->answerFromNotice(sessionId, answer);

@@ -54,6 +54,8 @@ public struct ReconnectPolicy: Sendable {
     public var initialDelay: Duration
     public var maxDelay: Duration
     public var requestTimeout: Duration
+    /// A draft is written by an agent, which Core gives 90 s.
+    public var draftTimeout: Duration = .seconds(100)
     public init(initialDelay: Duration = .milliseconds(500), maxDelay: Duration = .seconds(10), requestTimeout: Duration = .seconds(30)) {
         self.initialDelay = initialDelay; self.maxDelay = maxDelay; self.requestTimeout = requestTimeout
     }
@@ -162,7 +164,13 @@ public actor CoreClient {
     /// For what Core may hold longer than usual.
     public func call<R: Decodable & Sendable>(_ method: String, params: JSONValue?, timeout: Duration) async throws -> R {
         guard ready else { throw CoreError.notConnected }
-        return try await rawCall(method, params: params, timeout: timeout)
+        return try await rawCall(method, params: params, limit: timeout)
+    }
+
+    /// For a method that is allowed to take longer than the others.
+    func call<R: Decodable & Sendable>(_ method: String, params: JSONValue?, timeout: KeyPath<ReconnectPolicy, Duration>) async throws -> R {
+        guard ready else { throw CoreError.notConnected }
+        return try await rawCall(method, params: params, limit: policy[keyPath: timeout])
     }
 
     public func call(_ method: String, params: JSONValue? = nil) async throws {
@@ -222,12 +230,12 @@ public actor CoreClient {
     private struct Peek: Decodable { let id: UInt64?; let method: String? }
     private struct EventEnvelope: Decodable { let params: Event }
 
-    private func rawCall<R: Decodable & Sendable>(_ method: String, params: JSONValue?, timeout longer: Duration? = nil) async throws -> R {
+    private func rawCall<R: Decodable & Sendable>(_ method: String, params: JSONValue?, limit: Duration? = nil) async throws -> R {
         guard let conn = connection else { throw CoreError.notConnected }
         let id = nextId
         nextId += 1
         let frame = try CoreJSON.encoder.encode(RequestEnvelope(id: id, method: method, params: params))
-        let timeout = longer ?? policy.requestTimeout
+        let timeout = limit ?? policy.requestTimeout
         let timer = Task { [weak self] in
             try await Task.sleep(for: timeout)
             await self?.fail(id: id, CoreError.timeout)

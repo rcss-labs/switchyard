@@ -11,7 +11,7 @@ struct InboxView: View {
     @State private var starting: StartPlan?
 
     /// The picked items that are on screen.
-    private var picked: [SourceItem] { items.filter { store.inboxChecked.contains($0.id) } }
+    private var picked: [SourceItem] { store.pickedItems }
 
     private var items: [SourceItem] { store.shownInbox }
 
@@ -94,16 +94,17 @@ struct InboxView: View {
                 }
                 .frame(maxHeight: .infinity)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+                .background { ClickWatcher(store: store) }
             }
         }
         .navigationTitle("Inbox")
         .confirmation(dismissQuestion, onEnded: { dismissQuestion = nil })
-        .task(id: items.count) { if store.sourceItem(store.inboxSelection) == nil { store.inboxSelection = (items.first { !$0.seen } ?? items.first)?.id } }
+        .task(id: items.count) { store.selectInboxItemIfNone() }
         .sheet(item: $starting) { StartAgentsSheet(plan: $0) }
         .sheet(item: Binding(get: { store.shownItem(store.sendItemId) }, set: { store.sendItemId = $0?.id })) { SendToAgentSheet(item: $0) }
-        .onChange(of: store.inboxSelection, initial: true) { _, id in
-            if let id { Task { await store.openItem(id) } }
-        }
+        .onChange(of: store.inboxSelection, initial: true) { _, _ in Task { await store.showSelectedItem() } }
+        // Back to one item from several: the selection may be what it was.
+        .onChange(of: store.picksSeveral) { _, several in if !several { Task { await store.showSelectedItem() } } else { store.closeItem() } }
         .onDisappear { store.closeItem() }
     }
 
@@ -111,6 +112,49 @@ struct InboxView: View {
         refreshing = true
         refreshErrors = await store.refreshInbox()
         refreshing = false
+    }
+}
+
+/// A click into the list or the item says that the owner looks at what is selected, also when it changes
+/// no selection. It takes nothing away from what is clicked.
+private struct ClickWatcher: NSViewRepresentable {
+    let store: AppStore
+
+    func makeNSView(context: Context) -> Watcher { Watcher(store: store) }
+    func updateNSView(_ view: Watcher, context: Context) {}
+    static func dismantleNSView(_ view: Watcher, coordinator: ()) { view.remove() }
+
+    final class Watcher: NSView {
+        private let store: AppStore
+        private var monitor: Any?
+        init(store: AppStore) { self.store = store; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            remove()
+            guard window != nil else { return }
+            store.inboxOnScreen = { [weak self] in self?.window?.occlusionState.contains(.visible) == true }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                MainActor.assumeIsolated { self?.saw(event) }
+                return event
+            }
+        }
+
+        func remove() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        private func saw(_ event: NSEvent) {
+            guard let window, event.window === window, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            let store = store, selected = store.inboxSelection
+            // After the click has done its work: one that moves the selection, or dismisses the item, was not for reading it.
+            RunLoop.main.perform(inModes: [.default]) {
+                MainActor.assumeIsolated { if store.inboxSelection == selected { store.ownerClickedSelection() } }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
     }
 }
 
@@ -174,7 +218,7 @@ private struct InboxRow: View {
         case .failed:
             Label("No summary", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(ItemTone.bad.ink)
         default:
-            let line = MarkdownDocument.preview(item.body)
+            let line = PreviewCache.shared.line(for: item.body)
             if !line.isEmpty { Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1).followingDirection(of: line) }
         }
     }
@@ -197,7 +241,8 @@ struct SendToAgentSheet: View {
     @Environment(\.dismiss) private var dismiss
     let item: SourceItem
     @State private var repoPath = ""
-    @State private var branch = ""
+    @State private var branchField = BranchField()
+    @State private var folder = ""
     @State private var baseBranch = "main"
     @State private var agent = AgentKind.claude
     @State private var host = localHostName
@@ -210,7 +255,11 @@ struct SendToAgentSheet: View {
     @State private var fill: TemplateFill?
 
     private var needsRepo: Bool { (fill?.template.workspace ?? .worktree) == .worktree }
-    private var ready: Bool { (fill?.isComplete ?? true) && (!needsRepo || (!repoPath.isEmpty && !branch.isEmpty)) }
+    private var needsFolder: Bool { TemplateFill.needsFolder(fill?.template) }
+    /// What the template or the ticket makes, until it is edited.
+    private var autoBranch: String { fill?.branch ?? BranchNaming.suggest(for: item) }
+    private var branch: String { branchField.shown(autoBranch) }
+    private var ready: Bool { (fill?.isComplete ?? true) && (!needsRepo || (!repoPath.isEmpty && !branch.isEmpty)) && (!needsFolder || !folder.isEmpty) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -233,11 +282,17 @@ struct SendToAgentSheet: View {
                     Button("Add repository…") { addRepo() }.controlSize(.small)
                 }
                 if let suggester { SuggestionNotes(suggester: suggester) }
-                TextField("Branch", text: $branch).font(.system(.body, design: .monospaced))
+                TextField("Branch", text: Binding(get: { branch }, set: { branchField.set($0, auto: autoBranch) })).font(.system(.body, design: .monospaced))
                 TextField("Base branch", text: $baseBranch).font(.system(.body, design: .monospaced))
                 }
+                if needsFolder {
+                    HStack {
+                        TextField("Folder", text: $folder).font(.system(.body, design: .monospaced))
+                        Button("Choose…") { if let p = pickFolder(message: "Choose the folder the agent works in") { folder = p } }
+                    }
+                }
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
-                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts), id: \.self) { Text(verbatim: AgentHost.label($0)).tag($0) } }
+                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts, including: host), id: \.self) { Text(verbatim: AgentHost.label($0, among: store.hosts)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)
@@ -281,7 +336,6 @@ struct SendToAgentSheet: View {
     }
 
     private func prefill() {
-        branch = BranchNaming.suggest(for: item)
         agent = store.settings.defaultAgent
         if let r = store.repos.first { repoPath = r.path }
     }
@@ -297,8 +351,8 @@ struct SendToAgentSheet: View {
 
     private func use(_ id: String) {
         let template = store.templates.list.first { $0.id == id }
-        fill = template.map { TemplateFill($0, item: store.shownItem(item.id) ?? item) }
-        branch = fill?.branch ?? BranchNaming.suggest(for: item)
+        fill = template.map { TemplateFill($0, item: store.shownItem(item.id) ?? item, keeping: fill) }
+        branchField = BranchField()
         guard let template else { return }
         if let path = template.repoPath, template.workspace == .worktree {
             if !store.repos.contains(where: { $0.path == path }) {
@@ -330,7 +384,7 @@ struct SendToAgentSheet: View {
         // What is on screen is what is sent: the suggestion is never waited for, and a late answer changes nothing.
         suggester?.close()
         let request = CreateSession(name: item.numberedTitle(separator: " "),
-                                    workspace: TemplateFill.workspace(fill?.template, repo: repoPath, branch: branch, baseBranch: baseBranch),
+                                    workspace: TemplateFill.workspace(fill?.template, repo: repoPath, branch: branch, baseBranch: baseBranch, folder: folder),
                                     sourceItemId: item.id, agent: agent, host: host, firstPrompt: fill.map(\.message),
                                     remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: remoteControl))
         if await store.createAgent(request) != nil { dismiss() }
@@ -422,7 +476,7 @@ struct NewAgentSheet: View {
                     Text("Creates \(store.settings.scratchRoot)/<id> with git init, so the Diff tab works.").font(.callout).foregroundStyle(.secondary)
                 }
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
-                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts), id: \.self) { Text(verbatim: AgentHost.label($0)).tag($0) } }
+                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts, including: host), id: \.self) { Text(verbatim: AgentHost.label($0, among: store.hosts)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)
@@ -464,7 +518,7 @@ struct NewAgentSheet: View {
     /// A template fills the form; "Empty" leaves it as it is.
     private func use(_ template: AgentTemplate?) {
         guard template?.id != fill?.template.id else { return }
-        fill = template.map { TemplateFill($0, item: nil) }
+        fill = template.map { TemplateFill($0, item: nil, keeping: fill) }
         branch = ""
         baseBranch = template?.baseBranch
         guard let template else { return }

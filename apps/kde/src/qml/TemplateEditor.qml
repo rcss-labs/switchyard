@@ -83,7 +83,7 @@ ColumnLayout {
             // A computer that is gone stays in the list, so that the template says what it says.
             readonly property var paths: [""].concat(app.hostNames.filter(h => h !== "local"))
                 .concat(editor.values.host && app.hostNames.indexOf(editor.values.host) < 0 ? [editor.values.host] : [])
-            model: paths.map(h => h === "" ? "This computer" : h)
+            model: paths.map(h => h === "" ? "This computer" : app.hostNames.indexOf(h) < 0 ? h + " (not found)" : h)
             onActivated: editor.set("host", paths[currentIndex])
         }
         QQC2.ComboBox {
@@ -101,7 +101,10 @@ ColumnLayout {
             implicitWidth: Kirigami.Units.gridUnit * 20
             editable: true
             model: app.repos.map(r => r.path)
-            onEditTextChanged: editor.set("repo_path", editText)
+            // Only what the owner chooses or types: a list that arrives puts its first entry into the box by itself.
+            onActivated: editor.set("repo_path", currentText)
+            onModelChanged: editor.fill()
+            Connections { target: repo.contentItem; function onTextEdited() { editor.set("repo_path", repo.editText) } }
         }
         QQC2.TextField {
             id: base

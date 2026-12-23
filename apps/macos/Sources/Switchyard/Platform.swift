@@ -15,8 +15,22 @@ enum IconBadge {
     static func show(waiting: Int) { NSApp.dockTile.badgeLabel = waiting > 0 ? "\(waiting)" : nil }
 }
 
-/// Native notifications. One with a question stays until the question ends; the others remove themselves after
-/// five seconds, and the menu bar item keeps the count.
+/// The question notifications that are wanted, by id.
+struct AskedNotices {
+    private var byId: [String: AskNotice] = [:]
+    mutating func put(_ notice: AskNotice) { byId[notice.id] = notice }
+    mutating func remove(_ id: String) { byId[id] = nil }
+    subscript(id: String) -> AskNotice? { byId[id] }
+    var all: [AskNotice] { Array(byId.values) }
+    var ids: [String] { Array(byId.keys) }
+    /// Its question has not ended, and no newer notification took its place.
+    func wants(_ notice: AskNotice) -> Bool { byId[notice.id] == notice }
+    /// Of what is on screen, the questions that an earlier run left there: nothing would ever withdraw them.
+    func leftOver(_ delivered: [String]) -> [String] { delivered.filter { $0.hasPrefix("ask-") && byId[$0] == nil } }
+}
+
+/// Native notifications. One with a question stays until the question ends; one of a pull request until it is opened or out of
+/// date; the others remove themselves after five seconds, and the menu bar item keeps the count.
 final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegate, @unchecked Sendable {
     private let enabled: Bool
     private let handler: @Sendable (NotificationAction) -> Void
@@ -37,7 +51,9 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
 
     /// The question notifications that are out, for their buttons.
     private let lock = NSLock()
-    private var asked: [String: AskNotice] = [:]
+    private var asked = AskedNotices()
+    /// The notifications of pull requests that are out.
+    private var kept: Set<String> = []
 
     private static let replyAction = "reply", openAction = "open"
 
@@ -59,11 +75,13 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
     func ask(_ notice: AskNotice) {
         guard enabled else { return }
         let center = UNUserNotificationCenter.current()
-        center.setNotificationCategories(categories { $0[notice.id] = notice })
+        center.setNotificationCategories(categories { $0.put(notice) })
         // Read back, so that the buttons are known before the notification is shown.
         center.getNotificationCategories { _ in
             let content = Self.content(kind: .waitingOnYou, title: notice.title, body: notice.body, sessionId: notice.sessionId, connector: nil)
             content.categoryIdentifier = notice.id
+            // The question may have ended meanwhile.
+            guard self.lock.withLock({ self.asked.wants(notice) }) else { return }
             self.deliver(content, id: notice.id, stays: notice.stays)
         }
     }
@@ -73,7 +91,32 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [id])
         center.removeDeliveredNotifications(withIdentifiers: [id])
-        center.setNotificationCategories(categories { $0[id] = nil })
+        lock.withLock { _ = kept.remove(id) }
+        center.setNotificationCategories(categories { $0.remove(id) })
+    }
+
+    /// At start: what a crash left. macOS lists what it still shows.
+    func withdrawLeftOver() {
+        guard enabled else { return }
+        UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
+            let ids = delivered.map(\.request.identifier)
+            let left = self.lock.withLock { self.asked.leftOver(ids) }
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: left)
+        }
+    }
+
+    /// At quit: nothing would withdraw a question's notification once the app is gone.
+    func withdrawAll() {
+        guard enabled else { return }
+        let ids = lock.withLock {
+            let ids = asked.ids + Array(kept)
+            asked = AskedNotices()
+            kept = []
+            return ids
+        }
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
     }
 
     func tell(_ id: String, title: String, body: String, sessionId: String) {
@@ -81,10 +124,10 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
         deliver(Self.content(kind: .waitingOnYou, title: title, body: body, sessionId: sessionId, connector: nil), id: id, stays: false)
     }
 
-    private func categories(_ change: (inout [String: AskNotice]) -> Void) -> Set<UNNotificationCategory> {
+    private func categories(_ change: (inout AskedNotices) -> Void) -> Set<UNNotificationCategory> {
         lock.withLock {
             change(&asked)
-            return Set(asked.values.map(Self.category(for:)))
+            return Set(asked.all.map(Self.category(for:)))
         }
     }
 
@@ -107,7 +150,15 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
 
     func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) {
         guard enabled else { return }
-        deliver(Self.content(kind: kind, title: title, body: body, sessionId: sessionId, connector: connector), id: UUID().uuidString, stays: false)
+        let content = Self.content(kind: kind, title: title, body: body, sessionId: sessionId, connector: connector)
+        // One of a pull request stays until it is opened or out of date.
+        if let sessionId, PullNotice.kinds.contains(kind) {
+            let id = PullNotice.id(sessionId, kind)
+            lock.withLock { _ = kept.insert(id) }
+            deliver(content, id: id, stays: true)
+        } else {
+            deliver(content, id: UUID().uuidString, stays: false)
+        }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {

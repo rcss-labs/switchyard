@@ -388,7 +388,9 @@ void QuestionsController::awaitDialog(std::shared_ptr<Typing> typing)
 void QuestionsController::stopWaiting(const QString &id)
 {
     const auto typing = m_waits.take(id);
-    if (typing) ended(id, typing->key, {ready, {}});
+    if (!typing) return;
+    ended(id, typing->key, {ready, {}});
+    emit endedQuietly(id);
 }
 
 void QuestionsController::deliver(std::shared_ptr<Typing> typing)
@@ -530,6 +532,18 @@ void QuestionsController::typed(std::shared_ptr<Typing> typing, const QString &p
     const auto a = ask(typing->id);
     const bool over = m_withdrawn.remove(typing->id) || typing->questionId.isEmpty() || !a || a->key != typing->key;
     ended(typing->id, typing->key, {over ? ready : QStringLiteral("sent"), {}});
+    emit endedQuietly(typing->id);
+}
+
+bool QuestionsController::keepReply(const QString &id, const QString &text)
+{
+    const auto s = m_session(id);
+    if (!s || hasEnded(*s)) return false;
+    const QString key = QStringLiteral("finished");
+    AnswerDraft d = draft(id, key);
+    d.text = d.text.isEmpty() ? text : d.text + QLatin1Char('\n') + text;
+    setDraft(d, id, key);
+    return true;
 }
 
 quint64 QuestionsController::reserve(const QString &id)

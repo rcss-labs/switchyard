@@ -321,6 +321,13 @@ public:
     Q_INVOKABLE QString safeMarkdown(const QString &markdown) const;
     Q_INVOKABLE QVariantMap inboxItem(const QString &id) const;
     Q_INVOKABLE void setInboxFilter(const QString &source, bool unseenOnly, bool showDismissed);
+    /// The item the Inbox has chosen. The list does not lose it by itself: not when reading it makes it seen under
+    /// "Unseen only", and not when it is dismissed elsewhere while a comment on it is half written.
+    Q_INVOKABLE void holdInboxItem(const QString &id);
+    /// The owner puts these away: they may leave the list.
+    /// What leaving now would lose besides the global files, in words; empty when nothing.
+    Q_INVOKABLE QString unsavedWork() const;
+    Q_INVOKABLE void putAway(const QStringList &ids) { m_putAway.unite(QSet<QString>(ids.begin(), ids.end())); }
     Q_INVOKABLE void setAgentSearch(const QString &text);
     Q_INVOKABLE QString formatTime(const QVariant &time) const;
     Q_INVOKABLE QString formatTokens(double count) const;
@@ -392,7 +399,8 @@ private:
     sy::ListFilterModel m_inboxFiltered;
     bool m_projectsSupported = false;
     QStringList m_recent; // agents looked at, the latest last
-    QSet<QString> m_fromNotice;
+    QSet<QString> m_fromNotice, m_putAway;
+    QString m_heldItem;
     void loadProjects();
     void applyProjects(const QJsonValue &list);
     sy::UsageController m_usageHistory;

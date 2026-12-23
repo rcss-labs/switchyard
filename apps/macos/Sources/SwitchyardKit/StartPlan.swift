@@ -19,6 +19,8 @@ public final class StartPlan: Identifiable {
     public private(set) var template: AgentTemplate?
     /// The blanks no ticket fills, typed once for all lines.
     public var values: [String: String] = [:]
+    /// For an "Existing folder" template that names none.
+    public var folder = ""
 
     @ObservationIgnored private weak var store: AppStore?
     private var repos: [String: String] = [:]
@@ -28,6 +30,8 @@ public final class StartPlan: Identifiable {
     private var branches: [String: String] = [:]
     private var starting: Set<String> = []
     private var errors: [String: String] = [:]
+    /// Lines of which nobody knows whether their agent was made, with the agents their item had before the start.
+    private var unsure: [String: Set<String>] = [:]
     @ObservationIgnored private var closed = false
 
     init(_ ids: [String], store: AppStore) {
@@ -46,9 +50,11 @@ public final class StartPlan: Identifiable {
     // MARK: What each line says
 
     public var needsRepo: Bool { (template?.workspace ?? .worktree) == .worktree }
+    public var needsFolder: Bool { TemplateFill.needsFolder(template) }
     public func repo(of id: String) -> String {
+        guard needsRepo else { return "" }
         if let chosen = repos[id] { return chosen }
-        if needsRepo, let path = template?.repoPath { return path }
+        if let path = template?.repoPath { return path }
         if let found = suggested[id] { return found }
         let saved = store?.repos ?? []
         return saved.count == 1 ? saved[0].path : ""
@@ -93,6 +99,14 @@ public final class StartPlan: Identifiable {
         return all
     }
 
+    /// Which lines a typed blank fills, when others have their own value for it. nil: all of them.
+    public func use(of blank: String) -> String? {
+        let included = lines.filter(\.included)
+        let lacking = included.filter { fill($0.item)?.blanks.contains(blank) == true }
+        guard lacking.count < included.count else { return nil }
+        return "Used for " + lacking.map { $0.item.number ?? $0.item.title }.joined(separator: ", ")
+    }
+
     // MARK: What can be started
 
     public func status(of line: StartLine) -> StartStatus {
@@ -119,6 +133,7 @@ public final class StartPlan: Identifiable {
         // One that was set up and failed is retried as it was.
         if line.sessionId != nil { return true }
         if needsRepo && (repo(of: line.id).isEmpty || branch(of: line.id).isEmpty) { return false }
+        if needsFolder && folder.isEmpty { return false }
         return fill(line.item)?.isComplete ?? true
     }
 
@@ -171,11 +186,13 @@ public final class StartPlan: Identifiable {
 
     /// Starts every line that is not started yet, all at once. A second click finds them starting and sends nothing.
     public func start() async {
+        settle()
         guard canStart else { return }
         await launch(open.map(\.id))
     }
 
     public func retry(_ id: String) async {
+        settle()
         guard let line = open.first(where: { $0.id == id }), isReady(line) else { return }
         await launch([id])
     }
@@ -190,35 +207,58 @@ public final class StartPlan: Identifiable {
             let base = template?.baseBranch ?? store.repos.first { $0.path == repo }?.defaultBaseBranch ?? ""
             let request = CreateSession(
                 name: line.item.numberedTitle(separator: " "),
-                workspace: TemplateFill.workspace(template, repo: repo, branch: branch(of: id), baseBranch: base),
+                workspace: TemplateFill.workspace(template, repo: repo, branch: branch(of: id), baseBranch: base, folder: folder),
                 sourceItemId: id, agent: agent, host: host(of: id), firstPrompt: fill(line.item)?.message,
                 remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: template?.remoteControl))
             return (id, line.sessionId, request)
         }
-        for item in work { starting.insert(item.id); errors[item.id] = nil }
+        for item in work {
+            starting.insert(item.id); errors[item.id] = nil
+            unsure[item.id] = nil
+        }
         let sends = work.map { item in Task { await self.send(item.id, retrying: item.session, item.request) } }
         for sending in sends { await sending.value }
     }
 
     private func suggestionsOff(_ ids: [String]) {
         // A late answer must not change a line that was sent.
-        for id in ids where repos[id] == nil { repos[id] = repo(of: id) }
+        for id in ids where needsRepo && repos[id] == nil { repos[id] = repo(of: id) }
     }
 
     private func send(_ id: String, retrying session: String?, _ request: CreateSession) async {
         guard let store else { return }
         defer { starting.remove(id) }
+        let before = Set(store.sessions.filter { $0.sourceItemId == id }.map(\.id))
         do {
             let made: Session
             if let session { made = try await store.client.retrySession(session) }
             else { made = try await store.client.createSession(request) }
-            store.take(made)
-            change(id) { $0.sessionId = made.id }
-        } catch CoreError.timeout {
+            starting.remove(id)
+            took(made, for: id)
+        } catch CoreError.timeout, CoreError.notConnected {
             errors[id] = "Not sure whether it started. Look at the agents before you try again."
+            unsure[id] = before
+            settle()
         } catch {
             errors[id] = error.localizedDescription
         }
+    }
+
+    /// After an unclear answer the agent may appear by itself: its line takes it, so that no second one is made.
+    public func settle() {
+        for (id, before) in unsure {
+            guard let made = store?.sessions.first(where: { $0.sourceItemId == id && !before.contains($0.id) }) else { continue }
+            unsure[id] = nil
+            errors[id] = nil
+            took(made, for: id)
+        }
+    }
+
+    private func took(_ made: Session, for id: String) {
+        change(id) { $0.sessionId = made.id }
+        store?.took(made, for: id)
+        // The picks have done their work: left there, the same tickets would be started again.
+        if done { store?.inboxChecked.subtract(lines.map(\.id)) }
     }
 }
 
@@ -234,14 +274,15 @@ extension AppStore {
                 inboxSelection = newValue.first
             } else {
                 inboxChecked = newValue
-                if inboxSelection.map(newValue.contains) != true { inboxSelection = newValue.sorted().first }
+                // Which of them is shown afterwards was not chosen by the owner.
+                if inboxSelection.map(newValue.contains) != true { selectByApp(shownInbox.first { newValue.contains($0.id) }?.id) }
             }
         }
     }
 
-    /// The check box of a row, and the space bar.
+    /// The check box of a row, and the space bar. Ticking a row is not reading it.
     public func toggleChecked(_ id: String) {
         if inboxChecked.remove(id) == nil { inboxChecked.insert(id) }
-        if inboxChecked.count == 1 { inboxSelection = inboxChecked.first }
+        if inboxChecked.count == 1, let only = inboxChecked.first, only != inboxSelection { selectByApp(only) }
     }
 }

@@ -4,12 +4,12 @@ import FakeCoreKit
 @testable import SwitchyardKit
 
 @MainActor @Suite(.serialized) struct PullTests {
-    private func setup(_ body: (FakeCoreServer, AppStore, RecordingTerminal) async throws -> Void) async throws {
+    private func setup(notifier: RecordingNotifier = RecordingNotifier(), _ body: (FakeCoreServer, AppStore, RecordingTerminal) async throws -> Void) async throws {
         let server = FakeCoreServer(socketPath: tempSocketPath())
         server.state.pulls.enabled = true
         server.state.pulls.views["s1"] = FakePulls.sample("s1")
         try server.start(); defer { server.stop() }
-        let store = makeStore(server: server)
+        let store = makeStore(server: server, notifier: notifier)
         let terminal = RecordingTerminal()
         store.questions.terminal = { _ in terminal }
         store.pulls.interval = .milliseconds(50)
@@ -80,6 +80,65 @@ import FakeCoreKit
         try await setup { _, store, _ in
             store.openFromNotice(kind: .pullRequestChecks, sessionId: "s1", connector: nil)
             #expect(store.route == .agent("s1") && store.panel == .pull)
+        }
+    }
+
+    @Test func afterStopNothingOfTheOldPullRequestStays() async throws {
+        try await setup { server, store, _ in
+            await store.loadPull("s1")
+            store.pulls.selected["s1"] = ["c1"]
+            server.delays["pulls.get"] = .milliseconds(300)
+            let late = Task { await store.loadPull("s1") }
+            try await Task.sleep(for: .milliseconds(80))
+            #expect(await store.setPullURL("s1", nil))
+            await late.value
+            #expect(store.pulls.views["s1"]?.pull == nil && store.pulls.selected["s1"] == nil)
+        }
+    }
+
+    @Test func aNoteGoesWithItsCause() async throws {
+        try await setup { server, store, _ in
+            server.state.pulls.failure = RPCFailure(-32603, "GitHub does not answer")
+            await store.loadPull("s1")
+            #expect(store.pulls.notes["s1"] == "GitHub does not answer")
+            await store.loadPull("s1")
+            #expect(store.pulls.notes["s1"] == nil)
+
+            server.state.ask("s1", Question(id: "p1", kind: .permission, title: "Wants to run a command", text: "t", detail: "ls"))
+            #expect(await waitUntil { store.session("s1")?.question != nil })
+            await store.sendPull("s1", all: true)
+            #expect(store.pulls.notes["s1"] != nil)
+            // A good reading is not the cause of this one.
+            await store.loadPull("s1")
+            #expect(store.pulls.notes["s1"] != nil)
+            server.state.finishTurn("s1", saying: "done")
+            #expect(await waitUntil { store.pulls.notes["s1"] == nil })
+        }
+    }
+
+    @Test func itsNotificationsAreWithdrawnWhenOutOfDateOrOpenedAndTheStripSaysThatItNeedsTheOwner() async throws {
+        let notifier = RecordingNotifier()
+        try await setup(notifier: notifier) { server, store, _ in
+            func withdrawn(_ kind: NoticeKind) -> Bool { notifier.withdrawn.contains(PullNotice.id("s1", kind)) }
+            #expect(!store.pullNeedsOwner("s1"))
+            await store.loadPull("s1")
+            #expect(store.pullNeedsOwner("s1"))
+            #expect(!withdrawn(.pullRequestChecks) && !withdrawn(.pullRequestReview), "failed and asked: they are not out of date")
+            #expect(withdrawn(.pullRequestReady))
+
+            server.state.pulls.views["s1"] = FakePulls.sample("s1", merge: .ready, failing: false)
+            await store.loadPull("s1")
+            #expect(withdrawn(.pullRequestChecks) && withdrawn(.pullRequestReview))
+            #expect(store.pullNeedsOwner("s1"), "ready to merge")
+
+            let before = notifier.withdrawn.filter { $0 == PullNotice.id("s1", .pullRequestReady) }.count
+            let watching = Task { await store.watchPull("s1") }
+            #expect(await waitUntil { notifier.withdrawn.filter { $0 == PullNotice.id("s1", .pullRequestReady) }.count > before })
+            watching.cancel(); await watching.value
+
+            server.state.pulls.views["s1"] = FakePulls.sample("s1", state: .merged, merge: nil, failing: false)
+            await store.loadPull("s1")
+            #expect(!store.pullNeedsOwner("s1"))
         }
     }
 

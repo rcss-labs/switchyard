@@ -6,20 +6,25 @@ import SwitchyardKit
 struct SearchView: View {
     @Environment(AppStore.self) private var store
     @FocusState private var typing: Bool
-    @State private var rebuilding = false
 
     var body: some View {
         Group {
             if !store.search.supported {
                 ContentUnavailableView("Search needs a newer Core", systemImage: "magnifyingglass")
-            } else if store.search.conversation != nil {
-                ConversationReader()
             } else {
-                list
+                // The list stays under the conversation, so that it is where it was on the way back.
+                ZStack {
+                    let reading = store.search.conversation != nil
+                    list.opacity(reading ? 0 : 1).disabled(reading).accessibilityHidden(reading)
+                    if reading { ConversationReader() }
+                }
             }
         }
         .navigationTitle("Search old work")
-        .task { await store.loadSearchStatus() }
+        .task {
+            store.refreshSearchIfDue()
+            await store.loadSearchStatus()
+        }
     }
 
     private var list: some View {
@@ -61,6 +66,7 @@ struct SearchView: View {
             indexLine
         }
         .onAppear { typing = true }
+        .onChange(of: store.search.conversation == nil) { _, back in if back { typing = true } }
         .onChange(of: store.search.words) { store.searchChanged() }
         .onChange(of: store.search.project) { store.searchChanged() }
         .onChange(of: store.search.agent) { store.searchChanged() }
@@ -81,7 +87,7 @@ struct SearchView: View {
                     if found.hits.isEmpty, !search.searching { Text("Nothing has all of these words.").foregroundStyle(.secondary) }
                     ForEach(found.hits) { HitCard(hit: $0) }
                     if found.more == true {
-                        Button("More results") { Task { await store.moreResults() } }.disabled(search.searching)
+                        Button("More results") { Task { await store.moreResults() } }.disabled(search.paging)
                     }
                 } else if search.words.isEmpty {
                     Text("Finds what was said in Claude Code and Codex conversations on this computer, also in those started outside Switchyard.")
@@ -105,14 +111,24 @@ struct SearchView: View {
                 }
             }
             Spacer()
-            Button("Delete the index…") { rebuilding = true }.buttonStyle(.link)
+            DeleteIndexButton().buttonStyle(.link)
         }
         .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.vertical, 8)
-        .confirmation(isPresented: $rebuilding, title: "Delete the search index?",
-                      message: "It is built again from the conversations on this computer, which are not changed. Until then, search finds less.") {
-            [ConfirmationButton(title: "Delete and build again", role: .destructive) { Task { await store.rebuildSearchIndex() } },
-             ConfirmationButton(title: "Cancel", role: .cancel) {}]
-        }
+    }
+}
+
+/// On the search screen and in Settings.
+struct DeleteIndexButton: View {
+    @Environment(AppStore.self) private var store
+    @State private var asking = false
+
+    var body: some View {
+        Button("Delete the index…") { asking = true }
+            .confirmation(isPresented: $asking, title: "Delete the search index?",
+                          message: "It is built again from the conversations on this computer, which are not changed. Until then, search finds less.") {
+                [ConfirmationButton(title: "Delete and build again", role: .destructive) { Task { await store.rebuildSearchIndex() } },
+                 ConfirmationButton(title: "Cancel", role: .cancel) {}]
+            }
     }
 }
 

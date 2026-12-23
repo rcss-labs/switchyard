@@ -60,3 +60,4 @@ An old Core answers -32601: pin and colour are then not offered.
 - **One count.** The app icon, tray or menu bar and the Questions page show the same number: every agent that waits for the owner, except finished turns. An agent without a question that Switchyard can show (interrupted, or an older Core) is on the page as a line with "Open agent" only.
 - **A reply typed for a question that ended** is kept as a draft of that agent, not thrown away.
 - **Question notifications of an earlier run** are withdrawn: when the app quits, and at start for those a crash left where the desktop allows it.
+- **An Inbox item the app selects by itself** (on opening the Inbox, after dismissing) is read whole and counts as seen when it has stayed selected on a visible screen for 1.5 s; dismissing several quickly opens none of those in between.

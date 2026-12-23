@@ -9,22 +9,37 @@ struct MarkdownView: View {
     var allowLinks = true
     /// Off for files wrapped by hand, where a line break only continues the sentence.
     var keepsLineBreaks = true
+    @State private var loader = MarkdownLoader()
 
     var body: some View {
-        MarkdownBlocks(blocks: MarkdownCache.shared.document(text, keepsLineBreaks: keepsLineBreaks, allowLinks: allowLinks).blocks, spacing: 10, lazy: true)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        let source = MarkdownSource(text, keepsLineBreaks: keepsLineBreaks, allowLinks: allowLinks)
+        VStack(alignment: .leading, spacing: 0) {
+            if let document = loader.document(for: source) {
+                MarkdownBlocks(blocks: document.blocks, spacing: 10, top: true,
+                               lazy: document.blocks.count > 80 || document.weight > 2 * MarkdownBlock.partWeight)
+            } else {
+                HStack(spacing: 7) {
+                    ProgressView().controlSize(.small)
+                    Text("Formatting a long text…").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: source) { await loader.load(source) }
     }
 }
 
 private struct MarkdownBlocks: View {
     let blocks: [MarkdownBlock]
     let spacing: CGFloat
+    /// Not inside another block: a very long one is shown in parts here.
+    var top = false
     var lazy = false
 
     var body: some View {
         // Drawing every block of a very long ticket at once takes seconds: those are made as they are scrolled to.
-        if lazy && blocks.count > 80 {
+        if lazy {
             LazyVStack(alignment: .leading, spacing: spacing) { rows }
         } else {
             VStack(alignment: .leading, spacing: spacing) { rows }
@@ -33,10 +48,37 @@ private struct MarkdownBlocks: View {
 
     private var rows: some View {
         ForEach(blocks) { block in
-            MarkdownBlockView(block: block, first: block.id == blocks.first?.id)
+            Group {
+                if top { MarkdownInParts(block: block, first: block.id == blocks.first?.id) }
+                else { MarkdownBlockView(block: block, first: block.id == blocks.first?.id) }
+            }
                 // Inside the direction, so that "leading" is the side the paragraph starts on.
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .environment(\.layoutDirection, block.rightToLeft ? .rightToLeft : .leftToRight)
+        }
+    }
+}
+
+/// A list, table or text too long to draw at once: its start, and a button for the next part.
+private struct MarkdownInParts: View {
+    let block: MarkdownBlock
+    let first: Bool
+    @State private var parts = 1
+
+    var body: some View {
+        if block.weight <= MarkdownBlock.partWeight {
+            MarkdownBlockView(block: block, first: first)
+        } else {
+            let part = block.cut(to: parts * MarkdownBlock.partWeight)
+            VStack(alignment: .leading, spacing: 8) {
+                MarkdownBlockView(block: part.block, first: first)
+                if !part.hidden.isEmpty {
+                    HStack(spacing: 8) {
+                        Button("Show more") { parts += 1 }
+                        Text(part.hidden.summary).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
     }
 }
@@ -192,16 +234,24 @@ private struct MarkdownTableView: View {
 
     /// Room for the longest word of each column, so that a name is not broken in the middle.
     private var floors: [CGFloat] {
-        table.alignments.indices.map { column in
-            let longest = rows.reduce(0) { most, row in
-                max(most, row[column].characters.split(whereSeparator: \.isWhitespace).map(\.count).max() ?? 0)
-            }
-            return min(max(CGFloat(longest) * 8 + 24, 64), 260)
-        }
+        table.longestWords.map { min(max(CGFloat($0) * 8 + 24, 64), 260) }
     }
 
     var body: some View {
-        ScrollView(.horizontal) {
+        if table.hiddenColumns > 0 {
+            VStack(alignment: .leading, spacing: 4) {
+                grid
+                Text("\(table.hiddenColumns.formatted()) more columns are not shown. The original has them.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } else {
+            grid
+        }
+    }
+
+    private var grid: some View {
+        let rows = rows
+        return ScrollView(.horizontal) {
             TableLayout(floors: floors, available: available - 2) {
                 ForEach(rows.indices, id: \.self) { row in
                     ForEach(table.alignments.indices, id: \.self) { column in
@@ -235,6 +285,19 @@ private struct TableLayout: Layout {
     let available: CGFloat
     private static let widest: CGFloat = 340
 
+    /// Every cell is measured for the widths and again for the heights, and SwiftUI asks more than once.
+    struct Cache { var sizes: (widths: [CGFloat], heights: [CGFloat])? }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    private func sizes(_ subviews: Subviews, _ cache: inout Cache) -> (widths: [CGFloat], heights: [CGFloat]) {
+        if let known = cache.sizes { return known }
+        let widths = widths(subviews)
+        let sizes = (widths, heights(subviews, widths))
+        cache.sizes = sizes
+        return sizes
+    }
+
     private func widths(_ subviews: Subviews) -> [CGFloat] {
         let columns = floors.count
         var ideal = [CGFloat](repeating: 0, count: columns)
@@ -257,17 +320,17 @@ private struct TableLayout: Layout {
         }
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard !floors.isEmpty else { return .zero }
-        let widths = widths(subviews)
-        return CGSize(width: widths.reduce(0, +), height: heights(subviews, widths).reduce(0, +))
+        let (widths, heights) = sizes(subviews, &cache)
+        return CGSize(width: widths.reduce(0, +), height: heights.reduce(0, +))
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard !floors.isEmpty else { return }
-        let widths = widths(subviews)
+        let (widths, heights) = sizes(subviews, &cache)
         var y = bounds.minY
-        for (row, height) in heights(subviews, widths).enumerated() {
+        for (row, height) in heights.enumerated() {
             var x = bounds.minX
             for (column, width) in widths.enumerated() {
                 subviews[row * widths.count + column].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: width, height: height))

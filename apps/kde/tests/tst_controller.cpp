@@ -1,10 +1,14 @@
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTextDocument>
 #include <QtTest>
 
 #include "models/itemactions.h"
+#include "models/inboxreader.h"
+#include "models/templates.h"
+#include "models/startplan.h"
 #include "app/appcontroller.h"
 #include "app/viewstate.h"
 #include "client/links.h"
@@ -157,6 +161,33 @@ private slots:
         QCOMPARE(env.controller.inboxUnseen(), 2);
     }
 
+    void anItemTheAppSelectedIsReadOnceItHasStayedOnScreenForAMoment()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto *reader = env.controller.reader();
+        auto opened = [&] { return env.server.countOf("inbox.open"); };
+        // Dismissing several quickly: the ones selected in between are not opened.
+        reader->show("i1");
+        QTest::qWait(500);
+        reader->show("i2");
+        QTest::qWait(700);
+        QCOMPARE(opened(), 0);
+        // Leaving the Inbox cancels it; back again, it counts from the start.
+        reader->setOnScreen(false);
+        QTest::qWait(1500);
+        QCOMPARE(opened(), 0);
+        reader->setOnScreen(true);
+        QTest::qWait(900);
+        QCOMPARE(opened(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(opened(), 1, 2000);
+        QCOMPARE(env.server.requests().last().second.value("id").toString(), QString("i2"));
+        QTRY_COMPARE(env.controller.inboxUnseen(), 1);
+        // A click opens at once.
+        reader->open("i1");
+        QTRY_COMPARE_WITH_TIMEOUT(opened(), 2, 500);
+    }
+
     void aSourceThatDoesNotAnswerIsSaidAndCanBeTriedAgain()
     {
         Env env;
@@ -228,6 +259,74 @@ private slots:
         QTRY_VERIFY(!reader->loading());
         QVERIFY(drawn(env).contains("comment Omer Katz"));
         QCOMPARE(resets.count() + removed.count(), 0); // the rows above stay, so the scroll position does
+    }
+
+    void aHugeItemIsDrawnInPartsAndNothingIsLost()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QString list, table = "| n | name |\n|---|---|\n";
+        for (int i = 0; i < 2000; ++i) list += QString("- item %1\n").arg(i);
+        for (int i = 0; i < 1000; ++i) table += QString("| %1 | row |\n").arg(i);
+        SourceItem &item = env.daemon.inbox["i1"];
+        item.detail.insert("sections", QJsonArray{QJsonObject{{"title", "Description"}, {"markdown", table + "\n" + list}}});
+        auto *reader = env.controller.reader();
+        auto *blocks = reader->blocks();
+        reader->open("i1");
+        QTRY_VERIFY(!reader->loading() && drawn(env).contains("text item 1999"));
+        QTRY_VERIFY(blocks->rowCount() > 0 && blocks->hidden() > 0);
+        QTest::qWait(200);
+        const int first = blocks->rowCount();
+        QVERIFY2(first < 600, qPrintable(QString::number(first)));
+        QCOMPARE(first + blocks->hidden(), int(blocks->rows().size()));
+
+        // A table of a thousand rows is several tables, each with the heading, and every row is in one of them.
+        int tableRows = 0;
+        for (const auto &v : blocks->rows()) {
+            const auto row = v.toMap();
+            if (row.value("kind") != "table") continue;
+            const QStringList cells = row.value("cells").toStringList();
+            QCOMPARE(cells.mid(0, 2), QStringList({"n", "name"}));
+            QVERIFY(cells.size() <= 2 * 101);
+            tableRows += cells.size() / 2 - 1;
+        }
+        QCOMPARE(tableRows, 1000);
+
+        // Asked for, the rest comes, part by part.
+        for (int i = 0; i < 20 && blocks->hidden() > 0; ++i) { blocks->showMore(); QTest::qWait(100); }
+        QTRY_COMPARE(blocks->rowCount(), int(blocks->rows().size()));
+        QCOMPARE(blocks->hidden(), 0);
+
+        // Another item, and this one again, start with the first part.
+        reader->open("i2");
+        reader->open("i1");
+        QTest::qWait(300);
+        QCOMPARE(blocks->rowCount(), first);
+    }
+
+    void afterAnAnswerFromANotificationALaterFailureIsNotTakenForTheNotifications()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        Question q;
+        q.id = "p1"; q.kind = "permission"; q.title = "Wants to run a command"; q.text = "Lists"; q.detail = "ls"; q.yesNo = true;
+        env.daemon.ask("s3", q);
+        QTRY_VERIFY(env.controller.question()->ask("s3").has_value());
+        env.controller.selectAgent("s3");
+        env.controller.answerFromNotice("s3", answer::yes());
+        QTRY_COMPARE(env.daemon.answers.size(), 1);
+        QTRY_VERIFY(!env.controller.question()->ask("s3").has_value() && !env.controller.question()->busy("s3"));
+
+        // The next one is answered in the window, and that fails: it is said there, not in a notification.
+        q.id = "p2";
+        env.daemon.ask("s3", q);
+        QTRY_COMPARE(env.controller.question()->ask("s3").value_or(AgentAsk{}).questionId, QString("p2"));
+        env.daemon.failingAnswers.insert("s3");
+        QSignalSpy notices(&env.controller, &AppController::notify);
+        QSignalSpy failures(env.controller.question(), &QuestionsController::failed);
+        env.controller.question()->answerAgent(answer::yes(), "s3");
+        QTRY_COMPARE(failures.count(), 1);
+        QCOMPARE(notices.count(), 0);
     }
 
     void aSessionChangedEventUpdatesTheSidebarCounts()
@@ -1995,6 +2094,309 @@ private slots:
         QVERIFY(env.daemon.answers.isEmpty());
         env.controller.answerYes(yes().value("id").toString());
         QTRY_COMPARE(env.daemon.answers.size(), 1);
+    }
+
+    // ---- faults the review of the Mac's 0.1.10 found, looked for here ----
+
+    static QVariant lineField(StartPlan *plan, const QString &id, const char *name)
+    {
+        for (const auto &l : plan->lines())
+            if (l.toMap().value("id") == id) return l.toMap().value(name);
+        return {};
+    }
+
+    void aTypedBlankFillsOnlyTheTicketsWithNoValueOfTheirOwn()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        env.daemon.seedInboxSamples();
+        env.daemon.templates[0].insert("first_prompt", "Do {ticket}.");
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(env.controller.repos().size(), 1);
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i2", "i3"}); // a pull request with a number, a Slack message without one
+        plan->useTemplate("t1");
+        QCOMPARE(plan->blanks(), QStringList{"ticket"});
+        plan->setValue("ticket", "the typed one");
+        plan->setRepo("i2", "/home/sam/IdeaProjects/infra");
+        plan->setRepo("i3", "/home/sam/IdeaProjects/infra");
+        plan->start();
+        QTRY_COMPARE(env.daemon.creates.size(), 2);
+        const QString own = env.controller.inboxItem("i2").value("externalId").toString();
+        for (const QJsonObject &sent : std::as_const(env.daemon.creates))
+            QCOMPARE(sent.value("first_prompt").toString(),
+                     sent.value("source_item_id") == "i2" ? "Do " + own + "." : QString("Do the typed one."));
+    }
+
+    void aFolderTemplateWithoutAFolderAsksForOne()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        env.daemon.seedInboxSamples();
+        env.daemon.templates[0] = QJsonObject{{"id", "t1"}, {"name", "In a folder"}, {"color", "grey"}, {"workspace", "folder"}, {"first_prompt", "Look."}};
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(env.controller.repos().size(), 1);
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i2", "i4"});
+        plan->useTemplate("t1");
+        QVERIFY(plan->needsFolder());
+        QVERIFY(!plan->canStart()); // the one saved repository is not taken for it
+        plan->setFolder("/home/sam/notes");
+        QVERIFY(plan->canStart());
+        plan->start();
+        QTRY_COMPARE(env.daemon.creates.size(), 2);
+        QCOMPARE(env.daemon.creates[0].value("workspace").toObject().value("path").toString(), QString("/home/sam/notes"));
+    }
+
+    void tryingAgainAfterAnUnclearStartTakesTheAgentThatAppeared()
+    {
+        Env env;
+        env.daemon.seedInboxSamples();
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(env.controller.repos().size(), 1);
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i2", "i4"});
+        env.daemon.createSilent = true;
+        plan->start();
+        QTRY_COMPARE(env.daemon.creates.size(), 2);
+        env.server.dropClients();
+        QTRY_COMPARE(lineField(plan, "i2", "status").toString(), QString("failed"));
+        QVERIFY(lineField(plan, "i2", "error").toString().contains("Not sure"));
+        env.daemon.createSilent = false;
+        QVERIFY(env.connected());
+        QTRY_COMPARE(env.controller.agentCount(), env.daemon.sessions.size());
+        plan->retry("i2");
+        plan->start(); // and the rest
+        QTRY_VERIFY(plan->done());
+        QCOMPARE(env.daemon.creates.size(), 2);
+    }
+
+    void aStartedAgentShowsOnItsItemAtOnce()
+    {
+        Env env;
+        env.daemon.seedInboxSamples();
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(env.controller.repos().size(), 1);
+        // The list comes later than the answer.
+        env.server.setHandler("inbox.list", [](const QJsonObject &) { return FakeReply::defer(); });
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i2"});
+        QSignalSpy started(plan, &StartPlan::started);
+        plan->start();
+        QTRY_COMPARE(started.size(), 1);
+        QVERIFY(!env.controller.inboxItem("i2").value("sessionId").toString().isEmpty());
+    }
+
+    void savingTwiceMakesOneTemplateAndEveryDeleteCanBeUndone()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        QVERIFY(env.connected());
+        TemplatesController *t = env.controller.templates();
+        QTRY_VERIFY(t->supported() && t->list().size() == 2);
+        const QString added = t->add({{"name", "Once"}});
+        t->save(added);
+        t->save(added);
+        QTRY_COMPARE(t->list().size(), 3);
+        QTest::qWait(100);
+        QCOMPARE(env.daemon.templates.size(), 3);
+        t->remove("t1");
+        QTRY_COMPARE(t->list().size(), 2);
+        t->remove("t2");
+        QTRY_COMPARE(t->list().size(), 1);
+        t->undoDelete();
+        QTRY_COMPARE(t->list().size(), 2);
+        QCOMPARE(t->deletedName(), QString("Fix a ticket"));
+        t->undoDelete();
+        QTRY_COMPARE(t->list().size(), 3);
+        QCOMPARE(t->deletedName(), QString());
+    }
+
+    void aTemplateChangedInAnotherAppKeepsOnlyWhatWasEditedHere()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        QVERIFY(env.connected());
+        TemplatesController *t = env.controller.templates();
+        QTRY_VERIFY(t->supported() && t->list().size() == 2);
+        t->edit("t1", "name", "My name");
+        t->edit("t2", "name", "Mine too");
+        env.daemon.templates[0].insert("first_prompt", "Written elsewhere.");
+        const QJsonObject gone = env.daemon.templates.takeAt(1);
+        t->reload();
+        QTRY_COMPARE(t->get("t1").value("first_prompt").toString(), QString("Written elsewhere."));
+        QCOMPARE(t->get("t1").value("name").toString(), QString("My name"));
+        // Deleted elsewhere: said, and what was written is still there to be saved.
+        QVERIFY(t->report().contains("deleted elsewhere"));
+        QCOMPARE(t->rows().size(), 2);
+        QVERIFY(t->isUnsaved("t2"));
+        t->save("t1");
+        QTRY_COMPARE(env.daemon.templates[0].value("name").toString(), QString("My name"));
+        QCOMPARE(env.daemon.templates[0].value("first_prompt").toString(), QString("Written elsewhere."));
+        Q_UNUSED(gone)
+    }
+
+    void unsavedTemplatesAndTypedCommentsAreAskedAboutBeforeLeaving()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        QVERIFY(env.connected());
+        TemplatesController *t = env.controller.templates();
+        QTRY_VERIFY(t->supported() && t->list().size() == 2);
+        int left = 0;
+        QSignalSpy asked(&env.controller, &AppController::leaveAsked);
+        env.controller.requestLeave([&] { ++left; });
+        QCOMPARE(left, 1);
+        t->edit("t1", "name", "Half");
+        env.controller.requestLeave([&] { ++left; });
+        QCOMPARE(left, 1);
+        QCOMPARE(asked.size(), 1);
+        QVERIFY(env.controller.unsavedWork().contains("template"));
+        env.controller.cancelLeave();
+        t->revert("t1");
+        env.controller.itemActions()->setDraft("i1", "half a sen");
+        env.controller.requestLeave([&] { ++left; });
+        QCOMPARE(left, 1);
+        QVERIFY(env.controller.unsavedWork().contains("comment"));
+    }
+
+    void aDraftAndASendDoNotRunTogetherAndEachFailureSaysWhatFailed()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 0);
+        InboxReader *reader = env.controller.reader();
+        reader->open("i1");
+        QTRY_VERIFY(!reader->loading());
+        ItemActions *actions = env.controller.itemActions();
+        actions->setDraft("i1", "Found it.");
+        env.server.setHandler("inbox.draft_comment", [](const QJsonObject &) { return FakeReply::defer(); });
+        actions->draftComment("i1");
+        actions->act("i1", "comment");
+        QTest::qWait(100);
+        QVERIFY(env.daemon.acts.isEmpty());
+        QVERIFY(env.server.release("inbox.draft_comment", FakeReply::error(-32012, "Claude did not answer.")));
+        QTRY_COMPARE(actions->error("i1"), QString("No draft was written. Claude did not answer."));
+        env.daemon.actDeferred = true;
+        actions->act("i1", "comment");
+        env.server.clearLog();
+        actions->draftComment("i1");
+        QTest::qWait(100);
+        QCOMPARE(env.server.countOf("inbox.draft_comment"), 0);
+        env.daemon.peopleFailure = "Jira cannot be reached.";
+        actions->searchPeople("i1", "da");
+        QTRY_COMPARE(actions->peopleError(), QString("Could not search. Jira cannot be reached."));
+        env.daemon.peopleFailure.clear();
+        actions->searchPeople("i1", "dan");
+        QCOMPARE(actions->peopleError(), QString());
+    }
+
+    void anItemThatCouldNotBeReadAfterAChangeIsReadAgain()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 0);
+        InboxReader *reader = env.controller.reader();
+        reader->open("i1");
+        QTRY_VERIFY(!reader->loading());
+        env.daemon.actDetailError = "Jira did not answer in time.";
+        env.controller.itemActions()->setDraft("i1", "Found it.");
+        env.server.clearLog();
+        env.controller.itemActions()->act("i1", "comment");
+        QTRY_COMPARE(env.daemon.acts.size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(env.server.countOf("inbox.open"), 1, 8000);
+    }
+
+    void templateTextImportAndBranchNames()
+    {
+        // A brace that never closes before a long word must not be tried from every place in it.
+        QElapsedTimer clock;
+        clock.start();
+        QCOMPARE(blanksIn("{" + QString(200000, 'a') + " {b}"), QStringList{"b"});
+        QVERIFY2(clock.elapsed() < 1000, qPrintable(QString::number(clock.elapsed())));
+        QCOMPARE(blanksIn("{ } {  a  }"), QStringList{"  a  "});
+
+        QCOMPARE(branchFrom("fix/{title}", {{"title", "Wait... done.lock"}}), QString("fix/wait.-done"));
+        QCOMPARE(branchFrom("a..b/.x.lock/{title}", {{"title", "y"}}), QString("a.b/x/y"));
+
+        Env env;
+        env.daemon.seedTemplates();
+        QVERIFY(env.connected());
+        TemplatesController *t = env.controller.templates();
+        QTRY_VERIFY(t->supported() && t->list().size() == 2);
+        auto import = [&](const QByteArray &content) {
+            const QString path = env.dir.filePath("in.json");
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly)) return QString();
+            file.write(content);
+            file.close();
+            t->dismissReport();
+            t->importFile(QUrl::fromLocalFile(path));
+            QTest::qWaitFor([&] { return !t->report().isEmpty(); }, 3000);
+            return t->report();
+        };
+        QCOMPARE(import("[]"), QString("This file has no templates."));
+        QVERIFY(import("{not json").startsWith("The file was not read"));
+        QVERIFY(import(R"([{"name":"Imported","color":"grey","workspace":"scratch","first_prompt":""},{"color":"red"}])")
+                    .contains("1 entry has no name"));
+        t->dismissReport();
+        t->importFile(QUrl::fromLocalFile(env.dir.filePath("nothing.json")));
+        QVERIFY(t->report().startsWith("The file was not read"));
+    }
+
+    void aStartUsesTheSavedTemplate()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        env.daemon.seedInboxSamples();
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        env.controller.templates()->edit("t1", "first_prompt", "Half written");
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i2"});
+        plan->useTemplate("t1");
+        QCOMPARE(plan->blanks(), QStringList{"area"});
+    }
+
+    void severalLargeTicketsAreWorkedOutOncePerChangeAndNotAfterTheSheetCloses()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        QStringList ids;
+        for (int i = 0; i < 30; ++i) {
+            SourceItem item;
+            item.id = QStringLiteral("big%1").arg(i);
+            item.source = SourceKind::Jira;
+            item.externalId = QStringLiteral("DO-%1").arg(i);
+            item.title = "Large";
+            item.body = QString("line <with> & marks\n").repeated(10000);
+            item.updatedAt = QDateTime::currentDateTimeUtc();
+            env.daemon.inbox.insert(item.id, item);
+            ids << item.id;
+        }
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() >= 30);
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin(ids);
+        plan->useTemplate("t1");
+        QElapsedTimer clock;
+        clock.start();
+        plan->setValue("area", "modules");
+        for (int i = 0; i < 40; ++i) { plan->lines(); plan->canStart(); plan->blanks(); }
+        QVERIFY2(clock.elapsed() < 1500, qPrintable(QString::number(clock.elapsed())));
+        plan->end();
+        QVERIFY(plan->lines().isEmpty());
+        QSignalSpy changed(plan, &StartPlan::changed);
+        Q_EMIT env.controller.countsChanged();
+        QCOMPARE(changed.size(), 0);
     }
 
 };

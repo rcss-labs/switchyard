@@ -73,7 +73,7 @@ protected:
     /// A click on the terminal area closes the open panel.
     bool eventFilter(QObject *watched, QEvent *event) override;
     QPointer<QWidget> m_beforeJump; // had the keyboard when the jump field opened
-    QTimer m_jumpReturn;            // hands it back after the field closed
+    QTimer m_restoreJump; ///< gives it back, unless the jump field opens again first
     /// The pull request notifications that are up, by agent and kind: they stay until opened or out of date.
     QHash<QPair<QString, QString>, QPointer<KNotification>> m_pullNotices;
     void withdrawPullNotices(const std::function<bool(const QString &id, const QString &kind)> &over);
@@ -112,7 +112,10 @@ private:
     };
     QHash<QString, AgentNotice> m_notices;
     void openAsked(const QString &sessionId);
-    void answerNotice(const QString &sessionId, const QString &questionId, const QString &title, const QJsonObject &answer);
+    /// `typed` is what a reply field held: kept when its question has ended.
+    void answerNotice(const QString &sessionId, const QString &questionId, const QString &title, const QJsonObject &answer,
+                      const QString &typed = {});
+    void closeNotices();
     void withdrawNotices();
     QPointer<KNotification> m_lastNotification;
     bool m_quitting = false;

@@ -76,7 +76,7 @@ Rectangle {
                     objectName: "itemAction_" + modelData.id
                     text: app.plainText(modelData.label)
                     highlighted: index === 0
-                    enabled: box.busy === "" && modelData.blocked === "" && (modelData.input !== "text" || area.text.trim() !== "")
+                    enabled: box.busy === "" && !box.drafting && modelData.blocked === "" && (modelData.input !== "text" || area.text.trim() !== "")
                     onClicked: app.itemActions.act(box.itemId, modelData.id)
                 }
             }

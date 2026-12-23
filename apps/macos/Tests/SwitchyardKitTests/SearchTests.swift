@@ -99,4 +99,108 @@ import FakeCoreKit
             #expect(store.route == .search && Route(saved: Route.search.saved) == .search)
         }
     }
+
+    /// Two pages of one result each, both loaded.
+    private func twoPages(_ server: FakeCoreServer, _ store: AppStore) async {
+        server.state.search.pageSize = 1
+        store.route = .search
+        type(store, "multipart")
+        #expect(await waitUntil { store.search.results != nil })
+        await store.moreResults()
+        #expect(store.search.results?.hits.count == 2)
+    }
+
+    private func status(_ indexing: Bool, _ conversations: UInt64 = 3) -> SearchStatus {
+        SearchStatus(indexing: indexing, filesTotal: 3, conversations: conversations)
+    }
+
+    private func settle() async throws { try await Task.sleep(for: .milliseconds(250)) }
+
+    @Test func anIndexThatFinishedKeepsTheLoadedPages() async throws {
+        try await setup { server, store in
+            await twoPages(server, store)
+            let asked = server.state.search.count("search.query")
+            for _ in 0..<3 { store.searchIndexChanged(status(true)); store.searchIndexChanged(status(false)) }
+            try await settle()
+            #expect(server.state.search.count("search.query") == asked && store.search.results?.hits.count == 2)
+        }
+    }
+
+    @Test func afterTheFirstFillOrARebuildItSearchesAgainOnceAndOnlyWithTheListShown() async throws {
+        try await setup { server, store in
+            func asked() -> Int { server.state.search.count("search.query") }
+            server.state.search.status = SearchStatus(indexing: true, conversations: 0)
+            store.route = .search
+            type(store, "multipart")
+            #expect(await waitUntil { store.search.results != nil })
+            var before = asked()
+            server.state.search.status = status(false)
+            store.searchIndexChanged(status(true))
+            store.searchIndexChanged(status(false))
+            #expect(await waitUntil { asked() == before + 1 })
+            store.searchIndexChanged(status(true)); store.searchIndexChanged(status(false))
+            try await settle()
+            #expect(asked() == before + 1, "once")
+
+            // While a conversation is read, it waits until the list is back.
+            await store.readConversation("claude:aa1", at: 1)
+            await store.rebuildSearchIndex()
+            try await settle()
+            before = asked()
+            store.searchIndexChanged(status(false))
+            try await settle()
+            #expect(asked() == before, "the list is not shown")
+            store.closeConversation()
+            #expect(await waitUntil { asked() == before + 1 })
+        }
+    }
+
+    @Test func moreResultsBelongToTheListThatIsShown() async throws {
+        try await setup { server, store in
+            server.state.search.pageSize = 1
+            store.route = .search
+            type(store, "multipart")
+            #expect(await waitUntil { store.search.results != nil })
+            store.search.pause = .seconds(60)
+            type(store, "nginx")
+            await store.moreResults()
+            let last = try #require(server.state.search.params("search.query").last)
+            #expect(last["words"]?.stringValue == "multipart" && last["offset"]?.intValue == 1)
+            #expect(store.search.results?.hits.count == 2)
+        }
+    }
+
+    @Test func theMatchChosenLastWinsAndAFailedReadPutsTheCounterBack() async throws {
+        try await setup { server, store in
+            var messages: [(kind: MessageKind, text: String)] = (0..<5000).map { (.agent, "message \($0)") }
+            for n in [40, 2000] { messages[n].text += " needle" }
+            server.state.search.conversations = [FakeSearch.Conversation(key: "claude:long", title: "Long", folder: "/tmp/p", messages: messages)]
+            type(store, "needle")
+            #expect(await waitUntil { store.search.results != nil })
+            await store.readConversation("claude:long", at: 40)
+            server.state.search.failure = RPCFailure(-32603, "the index is being built")
+            await store.stepMatch(1)
+            #expect(store.search.match == 0 && store.search.problem == "the index is being built")
+
+            server.delays["search.conversation"] = .milliseconds(300)
+            let next = Task { await store.stepMatch(1) }
+            try await Task.sleep(for: .milliseconds(80))
+            await store.stepMatch(-1)
+            await next.value
+            #expect(store.search.match == 0 && store.search.scroll.n == 40)
+            #expect(store.search.conversation?.messages.contains { $0.n == 40 } == true)
+        }
+    }
+
+    @Test func afterContinueTheResultAndTheConversationOfferTheAgent() async throws {
+        try await setup { _, store in
+            store.route = .search
+            type(store, "multipart")
+            #expect(await waitUntil { store.search.results != nil })
+            await store.readConversation("claude:cc3", at: 0)
+            await store.continueConversation("claude:cc3")
+            #expect(store.search.results?.hits.first { $0.key == "claude:cc3" }?.sessionId == "found-claude:cc3")
+            #expect(store.search.conversation?.sessionId == "found-claude:cc3")
+        }
+    }
 }
