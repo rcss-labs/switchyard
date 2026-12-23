@@ -80,6 +80,14 @@ extension AppStore {
 
     public func questionTextTyped(at now: TimeInterval) { questions.typedAt = now }
 
+    /// For a key that lands outside every field. Shortly after typing in one it is still a letter of the
+    /// sentence, whose question may have ended under it: the key does nothing, and the pause starts again.
+    public func holdsKeyAfterTyping(at now: TimeInterval) -> Bool {
+        guard let typed = questions.typedAt, now < typed + QuestionsModel.typingPause else { return false }
+        questions.typedAt = now
+        return true
+    }
+
     /// Whether a press that began then may answer: never one that began before the question was drawn, or a
     /// held key. A question that came up by itself also waits half a second, as in the dropdown.
     public func takesAnswer(_ id: String, began: TimeInterval, isRepeat: Bool = false) -> Bool {
@@ -89,14 +97,13 @@ extension AppStore {
 
     @discardableResult
     public func pressQuestionKey(_ key: QuestionKeyPress, began: TimeInterval, isRepeat: Bool = false) -> Task<Void, Never>? {
-        guard let active = activeQuestion, !isRepeat else { return nil }
+        guard let active = activeQuestion, !isRepeat, !holdsKeyAfterTyping(at: began) else { return nil }
         if key == .skip { skipQuestion(); return nil }
         let id = active.session.id, ask = active.ask
         var draft = questions.draft(id, ask.key)
         let controls = AnswerControls.of(ask, agent: active.session.agent, canType: true, terminalOnly: false,
                                          busy: questions.isBusy(id) || questions.phase(id, ask.key) == .sent, draft: draft)
-        let typing = questions.typedAt.map { began < $0 + QuestionsModel.typingPause } ?? false
-        let answerable = canAnswerHere(active) && takesAnswer(active.id, began: began) && !typing
+        let answerable = canAnswerHere(active) && takesAnswer(active.id, began: began)
         var answer: QuestionAnswer?
         switch key {
         case .yes, .no:

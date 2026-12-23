@@ -73,6 +73,26 @@ extension AppStore {
         }
     }
 
+    /// Its field is gone with the question: what was typed waits in the field for the next message.
+    @Test func textOfAQuestionThatEndedElsewhereIsKeptForTheNextMessage() async throws {
+        try await setup { t in
+            t.core.ask("s1", message)
+            #expect(await t.shows("s1", "m1"))
+            var draft = AnswerDraft(); draft.text = "only to dev"
+            t.store.questions.setDraft(draft, "s1", "m1")
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            #expect(t.store.questions.draft("s1", "finished").text == "only to dev")
+            #expect(t.store.questions.draft("s1", "p1") == AnswerDraft(), "never under another question")
+            #expect(t.store.toast?.message.contains("kept") == true)
+            // Answered from here, the text that was not sent with it is not wanted.
+            t.store.questions.setDraft(draft, "s1", "p1")
+            await t.store.answer(.yes(auto: false), session: "s1")
+            #expect(await waitUntil { t.store.session("s1")?.question == nil })
+            #expect(t.store.questions.draft("s1", "finished").text == "only to dev")
+        }
+    }
+
     /// A key held down, or one that was already down when the next question came up, answers nothing.
     @Test func aKeyAnswersOnlyTheQuestionThatWasDrawnWhenItWentDown() async throws {
         try await setup { t in

@@ -164,6 +164,48 @@ import FakeCoreKit
         }
     }
 
+    /// The owner types into a question's field on the Questions screen and it ends: the rest of the sentence
+    /// neither answers the question that took its place nor gets into its field.
+    @Test func theRestOfASentenceDoesNothingToTheNextQuestionOfTheScreen() async throws {
+        try await withTerminal { shown in
+            shown.server.state.ask("s1", message)
+            #expect(await waitUntil { shown.store.session("s1")?.question?.id == "m1" })
+            shown.store.route = .questions
+            try await shown.settle()
+            func event(_ characters: String, code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+                try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: shown.window.windowNumber, context: nil, characters: characters,
+                                              charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+            }
+            func press(_ characters: String, code: UInt16) async throws { try await shown.send(try event(characters, code: code)) }
+            try await press("t", code: 17)
+            try #require(shown.window.firstResponder is NSTextView, "T goes into the field")
+            try await press("o", code: 31)
+            var next = permission; next.id = "p2"
+            shown.server.state.ask("s1", next)
+            #expect(await waitUntil { shown.store.session("s1")?.question?.id == "p2" })
+            try await shown.settle()
+            try #require(!(shown.window.firstResponder is NSTextView))
+            try await press("t", code: 17)
+            #expect(!(shown.window.firstResponder is NSTextView), "T is a letter of the sentence")
+            try await press("a", code: 0)
+            try await press("b", code: 11)
+            // More than two seconds after the last letter in the field, less after the last one outside it.
+            try await press("y", code: 16)
+            #expect(shown.server.state.answers.isEmpty, "\(shown.server.state.answers)")
+            var draft = AnswerDraft(); draft.text = "for the next"
+            shown.store.questions.setDraft(draft, "s1", "p2")
+            try await shown.settle()
+            // The monitor takes it, so the card's button never sees it.
+            let send = try event("\r", code: 36, .command)
+            NSApp.sendEvent(send)
+            #expect(shown.store.questions.typedAt == send.timestamp)
+            try await Task.sleep(for: .milliseconds(2100))
+            try await press("y", code: 16)
+            #expect(await waitUntil { shown.server.state.answers.map(\.question) == ["p2"] }, "\(shown.server.state.answers)")
+        }
+    }
+
     @Test func commandReturnSendsWhatIsInTheFieldIntoTheTerminal() async throws {
         try await withTerminal { shown in
             try await shown.open(message)
