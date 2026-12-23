@@ -219,6 +219,9 @@ enum Snapshotter {
             write(host, to: "\(dir)/menubar-popover.png")
         }
         store.toolFiles.revert()   // quitting asks about unsaved edits
+        // And about working agents, which nobody is there to answer: close what was opened and go.
+        await model.terminals.endAll()
+        AppQuit.phase = .ready
         AppQuit.request()
     }
 

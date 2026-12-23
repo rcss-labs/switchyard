@@ -26,8 +26,11 @@ extension AppStore {
         for session in sessions {
             guard let had = before[session.id], had != AgentAsk.of(session)?.key else { continue }
             questions.changed(session.id)
-            // Not `closeQuestion`: a failure that the owner has not seen stays.
-            if session.id == onScreenAgent { questionOpen = false }
+            // Not `closeQuestion`: a failure that the owner has not seen stays. One in the open dropdown was seen.
+            if session.id == onScreenAgent {
+                if questionOpen { questions.seen(session.id) }
+                questionOpen = false
+            }
         }
     }
 
