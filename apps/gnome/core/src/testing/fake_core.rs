@@ -192,6 +192,8 @@ pub struct FakeData {
     pub open_errors: HashMap<String, String>,
     /// How long `inbox.open` takes for an item; other calls are not held up.
     pub open_delays: HashMap<String, Duration>,
+    /// How late `inbox.list` is answered, with the list as it was when it was asked.
+    pub list_delay: Duration,
     /// False makes `sessions.workers` and `sessions.worker` answer method-not-found, like an older Core.
     pub workers_supported: bool,
     /// What `sessions.workers` answers for an agent. Made on the first question, so that asked again
@@ -288,6 +290,7 @@ impl Default for FakeData {
             open_supported: true,
             open_errors: HashMap::new(),
             open_delays: HashMap::new(),
+            list_delay: Duration::ZERO,
             requests: vec![],
             failing_methods: vec![],
             failing_after_first: vec![],
@@ -592,6 +595,33 @@ fn serve_connection(
                         guard.requests.push((name.clone(), params.clone()));
                         handle(&mut guard, &name, &params)
                     };
+                    let reply = match outcome {
+                        Ok(value) => Response::ok(id, value),
+                        Err((code, message)) => Response::err(Some(id), code, message),
+                    };
+                    let _ = writeln!(late, "{}", serde_json::to_string(&reply).unwrap());
+                });
+                continue;
+            }
+        }
+        let late_list = {
+            let mut guard = data.lock().unwrap();
+            let delay = guard.list_delay;
+            (request.method == method::INBOX_LIST && !delay.is_zero()).then(|| {
+                guard
+                    .requests
+                    .push((request.method.clone(), request.params.clone()));
+                (
+                    delay,
+                    handle(&mut guard, &request.method, &request.params).0,
+                )
+            })
+        };
+        if let Some((delay, outcome)) = late_list {
+            if let Ok(mut late) = writer.try_clone() {
+                let id = request.id;
+                std::thread::spawn(move || {
+                    std::thread::sleep(delay);
                     let reply = match outcome {
                         Ok(value) => Response::ok(id, value),
                         Err((code, message)) => Response::err(Some(id), code, message),
