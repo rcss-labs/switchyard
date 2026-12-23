@@ -117,6 +117,19 @@ import FakeCoreKit
         #expect(store.attaching.isEmpty)
     }
 
+    @Test func whatCannotGoToARunningAgentIsSaidAndAPastedPictureIsRemovedAfterTheCall() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        store.questions.terminal = { _ in RecordingTerminal() }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        await store.give(.files([folder.path]), to: "s1", cache: folder)
+        #expect(store.toast?.message == "\(folder.lastPathComponent): A folder cannot be attached.")
+        #expect(count(server, "sessions.attach") == 0)
+        await store.give(.picture(Data([137, 80, 78, 71])), to: "s1", cache: folder)
+        #expect(count(server, "sessions.attach") == 1)
+        let left = FileManager.default.enumerator(atPath: folder.path)?.compactMap { $0 as? String }.filter { $0.hasSuffix(".png") }
+        #expect(left == [])
+    }
+
     @Test func nothingIsCopiedWhileADialogIsOpenOrForAnOlderCore() async throws {
         let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
         store.questions.terminal = { _ in RecordingTerminal() }

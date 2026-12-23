@@ -176,6 +176,21 @@ extension AppStore {
         }
     }
 
+    /// What was dropped or pasted on an agent's terminal. A pasted picture is written for this call only.
+    public func give(_ content: PasteContent, to id: String, cache: URL? = nil) async {
+        let files = cache.map { AttachedFiles(cache: $0) } ?? AttachedFiles()
+        switch content {
+        case .files(let paths): files.add(paths)
+        case .picture(let png): files.addPicture(png)
+        case .text, .nothing: return
+        }
+        if let chip = files.chips.first(where: { $0.problem != nil }), let problem = chip.problem {
+            showToast("\(chip.name): \(problem)", isError: true)
+        }
+        await files.sending { await attach(files.paths, to: id) }
+        files.discard()
+    }
+
     /// Files dropped or pasted on a running agent: copied, their paths pasted into its input, nothing sent.
     public func attach(_ paths: [String], to id: String) async {
         guard attachmentsSupported, !paths.isEmpty, let terminal = questions.terminal?(id), let session = session(id) else { return }
