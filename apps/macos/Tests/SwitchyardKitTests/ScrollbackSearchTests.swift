@@ -53,3 +53,22 @@ import Testing
         #expect(row("Is this the row?", in: rows, height: 50) == 12_345)
     }
 }
+
+/// Not one of the critical suites: a time depends on the Mac.
+@Suite struct ScrollbackSpeedTests {
+    /// It runs on the main thread, so a full scrollback must not hold it up.
+    /// This takes 0.7 s in a debug build; comparing the text as `String` took 1.7 s.
+    @Test func aFullScrollbackIsSearchedQuickly() {
+        var rows = (0..<200_000).map { "⏺ │ output number \($0), with some more words on it" }
+        rows[199_900] = "Is this the row?"
+        let everything = rows.joined(separator: "\n")
+        let time = ContinuousClock().measure {
+            let found = ScrollbackSearch.row(of: "Is this the row?", in: everything, height: 50) { top, count in
+                let first = max(0, min(top, rows.count - 50))
+                return rows[first..<min(rows.count, first + min(count, 50))].joined(separator: "\n")
+            }
+            #expect(found == 199_900)
+        }
+        #expect(time < .seconds(1.2), "\(time)")
+    }
+}
