@@ -176,3 +176,52 @@ fn a_closed_line_says_what_it_is_about() {
     assert_eq!(summaries[3], "Should I apply it to the dev account now?");
     assert!(!summaries[4].contains('\n'), "one line");
 }
+
+/// The field of the question before is gone, and the owner is still typing its words.
+#[test]
+fn a_key_outside_a_field_keeps_the_pause_running() {
+    let start = Instant::now();
+    let mut screen = Screen::default();
+    assert!(!screen.stray(start), "nothing was being typed");
+    screen.typed(start);
+    let later = |seconds: u64| start + Duration::from_millis(seconds * 1_000);
+    assert!(screen.stray(later(1)));
+    assert!(screen.stray(later(2)), "it began to run again");
+    assert!(screen.stray(later(3)));
+    assert!(!screen.stray(later(6)));
+}
+
+#[test]
+fn an_agent_that_was_interrupted_is_a_line_without_answers() {
+    let mut state = state(&["q-command"]);
+    let session = state.agents.get_mut("q-command").unwrap();
+    session.waiting_reason = Some(switchyard_proto::WaitingReason::Interrupted);
+    session.question = None;
+    let lines = Screen::default().lines(&state);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].ask.kind, AskKind::Terminal);
+    assert_eq!(state.waiting_count(), lines.len());
+    let mut screen = Screen::default();
+    assert_eq!(
+        pressed(&mut screen, &state, Key::Yes, true),
+        Effect::Nothing
+    );
+}
+
+/// A key that answers nothing leaves no trace: the next question still has to settle.
+#[test]
+fn a_key_that_sends_nothing_does_not_count_as_an_answer() {
+    for (id, key) in [("q-command", Key::Digit(1)), ("q-choice", Key::Yes)] {
+        let state = state(&[id, "q-plan"]);
+        let mut screen = Screen::default();
+        let now = Instant::now();
+        let first = screen.active(&state).unwrap().id();
+        screen.drawn(&first, now);
+        let mut questions = Questions::default();
+        let effect = screen.press(key, now + SETTLE, &state, &mut questions, |_| true);
+        assert_eq!(effect, Effect::Nothing);
+        let next = screen.lines(&state)[1].id();
+        screen.drawn(&next, now);
+        assert!(!screen.takes_answer(&next, now));
+    }
+}

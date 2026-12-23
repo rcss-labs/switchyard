@@ -267,8 +267,8 @@ impl AppState {
         self.agents = sessions.into_iter().map(|s| (s.id.clone(), s)).collect();
     }
 
-    /// Agents that need an answer from me: the number on the app's icon and on the tray. A finished
-    /// turn is listed with them but not counted.
+    /// Every agent that waits for the owner, except finished turns: the number on the app's icon
+    /// and on the tray, and the lines of the Questions page.
     pub fn waiting_count(&self) -> usize {
         self.agents
             .values()
@@ -485,6 +485,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::questions::screen::open_questions;
     use crate::testing::sample_data;
     use switchyard_proto::WaitingReason;
 
@@ -515,7 +516,7 @@ mod tests {
         state.apply_event(Event::SessionChanged(s.clone()));
         assert_eq!(state.waiting_count(), 0);
 
-        // Everything else that waits is counted: each of these needs the owner.
+        // Everything else that waits is counted and listed: each of these needs the owner.
         let mut data = sample_data();
         crate::testing::enable_questions(&mut data);
         let asked = data.sessions.into_iter().find_map(|s| s.question);
@@ -529,6 +530,7 @@ mod tests {
             s.question = question;
             state.apply_event(Event::SessionChanged(s.clone()));
             assert_eq!(state.waiting_count(), 1, "{reason:?}");
+            assert_eq!(open_questions(&state).len(), 1, "{reason:?}");
         }
 
         s.waiting_reason = Some(WaitingReason::Question);

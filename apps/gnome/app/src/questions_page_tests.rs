@@ -180,6 +180,64 @@ pub(crate) fn the_questions_page() {
     y_answers_and_a_key_held_down_does_not_answer_the_next();
     an_agent_whose_terminal_is_not_shown_is_typed_into();
     where_typing_is_needed_and_no_terminal_runs_here_the_agent_is_opened();
+    words_typed_for_a_question_that_ended_answer_nothing_and_are_kept();
+}
+
+fn words_typed_for_a_question_that_ended_answer_nothing_and_are_kept() {
+    let rig = rig(&["q-message"], |_| {});
+    let session = rig.controller.snapshot().agents["q-message"].clone();
+    rig.terminals.show(&session, false);
+    rig.terminals.run_for_test("q-message", vec!["cat".into()]);
+    rig.follow("the program", |r| {
+        r.terminals.typable("q-message").is_some()
+    });
+    rig.settle();
+    rig.tap(gdk::Key::t, 28);
+    let field = || {
+        named(&rig.root(), "sy-ask-field")
+            .downcast::<gtk::TextView>()
+            .unwrap()
+    };
+    assert!(field().has_focus());
+    rig.tap(gdk::Key::a, 38);
+    field().buffer().set_text("use the small one");
+    pump_until_idle();
+
+    // It ends elsewhere, and another takes its place.
+    {
+        let mut data = rig.core.data();
+        let session = data
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == "q-message")
+            .unwrap();
+        session.question.as_mut().unwrap().id = "another".into();
+        rig.core
+            .push_event(&switchyard_proto::Event::SessionChanged(session.clone()));
+    }
+    rig.follow("the next question", |r| {
+        r.controller.snapshot().agents["q-message"]
+            .question
+            .as_ref()
+            .is_some_and(|q| q.id == "another")
+    });
+    rig.settle();
+    assert!(!field().has_focus(), "it takes no text by itself");
+    // The words go on: none of them does anything, the ones that lead into the field included.
+    assert!(rig.key_down(gdk::Key::t, 28));
+    rig.key_up(gdk::Key::t, 28);
+    assert!(rig.key_down(gdk::Key::Tab, 23));
+    rig.key_up(gdk::Key::Tab, 23);
+    rig.tap(gdk::Key::y, Y);
+    assert!(!field().has_focus() && rig.answered().is_empty());
+    let until = std::time::Instant::now() + Duration::from_millis(2_200);
+    pump_until("the pause to pass", || std::time::Instant::now() >= until);
+    rig.tap(gdk::Key::t, 28);
+    assert!(field().has_focus());
+    // What was typed waits under the finished turn, not under this question.
+    let buffer = field().buffer();
+    assert_eq!(buffer.char_count(), 0);
+    rig.close();
 }
 
 fn the_oldest_is_open_the_others_are_lines_and_finished_turns_wait_closed() {

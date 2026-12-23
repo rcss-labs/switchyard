@@ -576,10 +576,16 @@ impl QuestionsPage {
             self.screen.borrow_mut().typed(Instant::now());
             return false;
         }
-        let chord = gdk::ModifierType::CONTROL_MASK
+        let command = gdk::ModifierType::CONTROL_MASK
             | gdk::ModifierType::ALT_MASK
-            | gdk::ModifierType::SUPER_MASK
-            | gdk::ModifierType::SHIFT_MASK;
+            | gdk::ModifierType::SUPER_MASK;
+        // Words still being typed for a field that is gone, T and Tab among them.
+        let typed = !modifiers.intersects(command)
+            && (key.to_unicode().is_some_and(|c| !c.is_control()) || key == gdk::Key::Tab);
+        if typed && self.screen.borrow_mut().stray(Instant::now()) {
+            return true;
+        }
+        let chord = command | gdk::ModifierType::SHIFT_MASK;
         if modifiers.intersects(chord) {
             return false;
         }

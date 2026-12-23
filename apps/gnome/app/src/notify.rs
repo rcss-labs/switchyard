@@ -115,6 +115,14 @@ pub struct Notifications {
 
 impl Notifications {
     pub fn new(sink: Rc<dyn Sink>, ctx: Rc<Ctx>, answering: Rc<Answering>) -> Rc<Notifications> {
+        // Nothing answers the buttons of an earlier run's questions.
+        let left = std::mem::take(&mut ctx.view.borrow_mut().question_notifications);
+        if !left.is_empty() {
+            for id in &left {
+                sink.withdraw(id);
+            }
+            ctx.save_view();
+        }
         Rc::new(Notifications {
             sink,
             ctx,
@@ -179,6 +187,7 @@ impl Notifications {
                 self.sink.withdraw(&ask_id(&session.id, &before));
             }
             self.sink.post(&id, &posted);
+            self.remember();
         } else {
             self.post_for_a_while(&id, &posted);
         }
@@ -233,9 +242,24 @@ impl Notifications {
             }
             still
         });
-        for id in ended {
-            self.sink.withdraw(&id);
+        for id in &ended {
+            self.sink.withdraw(id);
         }
+        if !ended.is_empty() {
+            self.remember();
+        }
+    }
+
+    /// Keeps the ids of the questions that are out, for a next run.
+    fn remember(&self) {
+        let ids: Vec<String> = self
+            .out
+            .borrow()
+            .iter()
+            .map(|(session, key)| ask_id(session, key))
+            .collect();
+        self.ctx.view.borrow_mut().question_notifications = ids;
+        self.ctx.save_view();
     }
 
     /// The app goes: nothing could answer them.
@@ -244,6 +268,7 @@ impl Notifications {
         for (id, key) in out {
             self.sink.withdraw(&ask_id(&id, &key));
         }
+        self.remember();
     }
 
     /// A button of a notification. The answer goes to the question that it showed, or nowhere.
@@ -276,6 +301,7 @@ impl Notifications {
         };
         // Acted on: the question's end must not take away what is said about it.
         self.out.borrow_mut().remove(&id);
+        self.remember();
         self.answering.sync();
         let (this, session_id, question) = (self.clone(), id.clone(), key.clone());
         self.answering

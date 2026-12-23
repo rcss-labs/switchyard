@@ -80,6 +80,9 @@ pub struct ViewState {
     pub agent_grouping: Option<String>,
     /// The agents looked at, the last first.
     pub recent_agents: Vec<String>,
+    /// The notifications of questions that are on the desktop. A run that ended without quitting
+    /// left them there.
+    pub question_notifications: Vec<String>,
     /// The Core version this app already restarted itself for after an update, so it never does so
     /// twice for the same version.
     pub relaunched_for: Option<String>,

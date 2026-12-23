@@ -40,6 +40,51 @@ impl Screen {
         screen
     }
 
+    /// Waits for the item the app picked to be read.
+    fn read(&self) {
+        pump_until("the picked item to be read", || {
+            self.view.refresh(&self.controller.snapshot());
+            !self.opened().is_empty()
+        });
+        self.settle();
+    }
+
+    fn row(&self, id: &str) -> gtk::ListBoxRow {
+        named(&self.root(), id).downcast().unwrap()
+    }
+
+    fn row_ids(&self) -> Vec<String> {
+        all(&self.root(), &|w| {
+            w.is::<gtk::ListBoxRow>() && w.widget_name().starts_with("item-")
+        })
+        .into_iter()
+        .map(|w| w.widget_name().to_string())
+        .collect()
+    }
+
+    fn selected(&self) -> String {
+        self.view.selected_id().unwrap_or_default()
+    }
+
+    fn dismiss(&self, id: &str) {
+        self.controller.request::<serde_json::Value>(
+            switchyard_proto::method::INBOX_DISMISS,
+            serde_json::json!({"id": id}),
+            |_| {},
+        );
+        pump_until("the item to leave the list", || {
+            self.view.refresh(&self.controller.snapshot());
+            !self.row_ids().iter().any(|row| row == id)
+        });
+    }
+
+    /// Lets this much time pass, drawing as the window does.
+    fn pass(&self, millis: u64) {
+        let until = Instant::now() + std::time::Duration::from_millis(millis);
+        pump_until("time to pass", || Instant::now() >= until);
+        self.settle();
+    }
+
     /// As the window does: draws again after whatever Core answered.
     fn settle(&self) {
         for _ in 0..6 {
@@ -91,13 +136,63 @@ impl Screen {
     }
 }
 
+/// The app picks an item by itself on opening the inbox and after a dismissal: it is read, and
+/// so marked seen, only once it has stayed there.
+fn what_the_app_picks_is_read_only_after_a_moment() {
+    let started = Instant::now();
+    let screen = Screen::new(Default::default(), |_| {});
+    let ids = screen.row_ids();
+    assert_eq!(screen.selected(), ids[0]);
+    screen.read();
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(1_500),
+        "not at once"
+    );
+    assert_eq!(screen.opened(), [ids[0].clone()]);
+
+    // The neighbour of a dismissed item is selected; dismissing on opens nothing in between.
+    screen.dismiss(&ids[0]);
+    assert_eq!(screen.selected(), ids[1]);
+    screen.dismiss(&ids[1]);
+    assert_eq!(screen.selected(), ids[2]);
+    screen.pass(1_700);
+    assert_eq!(screen.opened(), [ids[0].clone(), ids[2].clone()]);
+
+    // A click, or an arrow key, opens at once.
+    let list = screen
+        .row(&ids[4])
+        .parent()
+        .and_downcast::<gtk::ListBox>()
+        .unwrap();
+    list.select_row(Some(&screen.row(&ids[4])));
+    pump_until_idle();
+    assert_eq!(screen.opened().last(), Some(&ids[4]));
+
+    // The one above, when the last one goes.
+    let last = screen.row_ids().pop().unwrap();
+    list.select_row(Some(&screen.row(&last)));
+    pump_until_idle();
+    let before = screen.row_ids();
+    screen.dismiss(&last);
+    assert_eq!(screen.selected(), before[before.len() - 2]);
+
+    // Leaving the inbox before the moment is over reads nothing.
+    let count = screen.opened().len();
+    screen.window.set_child(gtk::Widget::NONE);
+    screen.pass(1_700);
+    assert_eq!(screen.opened().len(), count);
+    screen.close();
+}
+
 pub(crate) fn the_inbox_page() {
+    what_the_app_picks_is_read_only_after_a_moment();
     // With "Unseen only", opening an item makes it seen: it stays, and no other one is opened for it.
     let filter = ViewState {
         inbox_unseen_only: true,
         ..Default::default()
     };
     let screen = Screen::new(filter, |_| {});
+    screen.read();
     assert_eq!(screen.opened(), ["item-do-4710"]);
     assert_eq!(
         screen.text_of("sy-item-title"),
@@ -111,6 +206,7 @@ pub(crate) fn the_inbox_page() {
 
     // The page keeps its place when the same item is drawn again, and a summary stays closed or open.
     let screen = Screen::new(Default::default(), |_| {});
+    screen.read();
     let adjustment = screen.view.page_adjustment();
     pump_until("a page longer than the window", || {
         adjustment.upper() > adjustment.page_size() + 300.0

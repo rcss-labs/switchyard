@@ -38,7 +38,7 @@ fn waiting(state: &AppState, finished: bool) -> Vec<OpenQuestion> {
         .filter_map(|s| {
             Some(OpenQuestion {
                 session_id: s.id.clone(),
-                ask: AgentAsk::of(s)?,
+                ask: AgentAsk::listed(s)?,
                 since: s
                     .question
                     .as_ref()
@@ -149,6 +149,20 @@ impl Screen {
         self.typed_at = Some(at);
     }
 
+    /// A key that went to no field. While the owner was typing a moment ago it belongs to those
+    /// words: it starts the pause again and is used for nothing. True then.
+    pub fn stray(&mut self, at: Instant) -> bool {
+        let typing = self.typing(at);
+        if typing {
+            self.typed_at = Some(at);
+        }
+        typing
+    }
+
+    fn typing(&self, at: Instant) -> bool {
+        self.typed_at.is_some_and(|typed| at < typed + TYPING_PAUSE)
+    }
+
     /// Whether a press that began then may answer: never one that began before the question was
     /// drawn. A question that came up by itself also waits half a second, as in the dropdown.
     pub fn takes_answer(&self, id: &str, began: Instant) -> bool {
@@ -190,10 +204,7 @@ impl Screen {
             busy,
             &draft,
         );
-        let typing = self
-            .typed_at
-            .is_some_and(|typed| began < typed + TYPING_PAUSE);
-        let takes = self.takes_answer(&active.id(), began) && !typing;
+        let takes = self.takes_answer(&active.id(), began) && !self.typing(began);
         // Only what a button of the dropdown would send now.
         let usable = |answer: Answer| {
             controls

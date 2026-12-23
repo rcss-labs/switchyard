@@ -78,7 +78,8 @@ pub fn opens_from_text(url: &str) -> bool {
 const MAX_DEPTH: usize = 8;
 /// A very long text becomes plain from here on, so that the page stays quick.
 const MAX_BLOCKS: usize = 1_500;
-const MAX_TABLE_ROWS: usize = 200;
+/// The longest text one label gets.
+pub const PIECE: usize = 4_000;
 
 fn clean(text: &str) -> String {
     let kept: String = text
@@ -113,6 +114,53 @@ fn words(markup: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// A very long text in pieces of about `PIECE`, so that it can be shown one part at a time. It is
+/// cut between words where no markup is open; a stretch without such a place loses its formatting.
+fn pieces(markup: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if markup.is_empty() {
+        return out;
+    }
+    let (mut start, mut safe, mut open, mut tag) = (0, None, 0usize, None);
+    for (at, c) in markup.char_indices() {
+        match c {
+            '<' => tag = Some(at),
+            '>' => match tag.take() {
+                Some(from) if markup[from..].starts_with("</") => open = open.saturating_sub(1),
+                Some(_) => open += 1,
+                None => {}
+            },
+            ' ' | '\n' if open == 0 && tag.is_none() => safe = Some(at),
+            _ => {}
+        }
+        if at - start >= PIECE {
+            if let Some(cut) = safe.take() {
+                push_piece(&mut out, &markup[start..cut]);
+                start = cut + 1;
+            }
+        }
+    }
+    push_piece(&mut out, &markup[start..]);
+    out
+}
+
+fn push_piece(out: &mut Vec<String>, piece: &str) {
+    if piece.len() <= 2 * PIECE {
+        out.push(piece.to_string());
+        return;
+    }
+    let plain = words(piece);
+    let mut rest = plain.as_str();
+    while !rest.is_empty() {
+        let mut cut = PIECE.min(rest.len());
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.push(clean(&rest[..cut]));
+        rest = &rest[cut..];
+    }
+}
+
 enum Frame {
     Root(Vec<Block>),
     Quote(Vec<Block>),
@@ -127,7 +175,7 @@ struct Builder {
     inline: String,
     /// The text of the open code block.
     code: Option<(String, String)>,
-    table: Option<(Vec<Align>, Vec<Vec<String>>, usize)>,
+    table: Option<(Vec<Align>, Vec<Vec<String>>)>,
     row: Vec<String>,
     /// Where each open link ends: `None` for one that may not be opened.
     links: Vec<Option<String>>,
@@ -151,10 +199,9 @@ impl Builder {
 
     fn flush(&mut self) {
         let markup = std::mem::take(&mut self.inline);
-        let markup = markup.trim_matches('\n');
-        if !markup.is_empty() {
-            let rtl = is_rtl(&words(markup));
-            self.push(Kind::Text(markup.to_string()), rtl);
+        for piece in pieces(markup.trim_matches('\n')) {
+            let rtl = is_rtl(&words(&piece));
+            self.push(Kind::Text(piece), rtl);
         }
     }
 
@@ -250,7 +297,7 @@ impl Builder {
                         _ => Align::Start,
                     })
                     .collect();
-                self.table = Some((aligns, Vec::new(), 0));
+                self.table = Some((aligns, Vec::new()));
             }
             Tag::TableHead | Tag::TableRow => self.row.clear(),
             Tag::Emphasis => self.inline.push_str("<i>"),
@@ -313,22 +360,14 @@ impl Builder {
             }
             TagEnd::TableHead | TagEnd::TableRow => {
                 let row = std::mem::take(&mut self.row);
-                if let Some((_, rows, left_out)) = &mut self.table {
-                    if rows.len() <= MAX_TABLE_ROWS {
-                        rows.push(row);
-                    } else {
-                        *left_out += 1;
-                    }
+                if let Some((_, rows)) = &mut self.table {
+                    rows.push(row);
                 }
             }
             TagEnd::Table => {
-                if let Some((aligns, rows, left_out)) = self.table.take() {
+                if let Some((aligns, rows)) = self.table.take() {
                     let rtl = rows.first().is_some_and(|r| is_rtl(&words(&r.join(" "))));
                     self.push(Kind::Table { aligns, rows }, rtl);
-                    if left_out > 0 {
-                        let note = format!("<i>{left_out} more rows are not shown here.</i>");
-                        self.push(Kind::Text(note), false);
-                    }
                 }
             }
             TagEnd::Emphasis => self.inline.push_str("</i>"),
@@ -456,8 +495,10 @@ pub fn blocks(text: &str) -> Vec<Block> {
         builder.close_frame();
     }
     if let Some(rest) = rest {
-        let rtl = is_rtl(rest);
-        builder.push(Kind::Text(clean(rest)), rtl);
+        for piece in pieces(&clean(rest)) {
+            let rtl = is_rtl(&words(&piece));
+            builder.push(Kind::Text(piece), rtl);
+        }
     }
     match builder.stack.pop() {
         Some(Frame::Root(blocks)) => blocks,
@@ -613,7 +654,7 @@ mod tests {
         assert!(depth(&deep) <= 8);
         let long = "Paragraph with **bold** and `code`.\n\n".repeat(3_000);
         let found = blocks(&long);
-        assert!(found.len() <= 1_501, "{}", found.len());
+        assert!(found.len() <= 1_550, "{}", found.len());
         assert!(
             text(found.last().unwrap()).contains("Paragraph with **bold**"),
             "the rest is there as plain text"
@@ -622,8 +663,119 @@ mod tests {
         let Kind::Table { rows, .. } = &table[0].kind else {
             panic!("{table:?}")
         };
-        assert!(rows.len() <= 201);
-        assert!(table.len() >= 2, "a line says that rows are left out");
+        assert_eq!(
+            rows.len(),
+            5_001,
+            "every row is there: the page shows them in parts"
+        );
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    /// Outside text runs on the GTK thread: nothing in it may overflow the stack or take for ever.
+    #[test]
+    fn nesting_that_never_ends_is_cut_and_read_on_a_small_stack() {
+        let small = std::thread::Builder::new().stack_size(256 * 1024);
+        let read = small.spawn(|| {
+            for text in [
+                ">".repeat(30_000),
+                "> ".repeat(30_000),
+                "- ".repeat(30_000),
+                "1. ".repeat(30_000),
+                "> - ".repeat(15_000),
+                format!("{}x{}", "*_".repeat(15_000), "_*".repeat(15_000)),
+                format!("{}x{}", "[".repeat(30_000), "](u)".repeat(30_000)),
+            ] {
+                let found = blocks(&text);
+                assert!(open_tags(&found) <= 20, "{}", &text[..8]);
+                preview(&text);
+                super::super::to_pango(&text);
+            }
+        });
+        read.unwrap().join().unwrap();
+    }
+
+    /// The most markup tags open at once in any text.
+    fn open_tags(blocks: &[Block]) -> usize {
+        let of = |markup: &str| {
+            let (mut open, mut most) = (0usize, 0);
+            for tag in markup.split('<').skip(1) {
+                match tag.starts_with('/') {
+                    true => open = open.saturating_sub(1),
+                    false => open += 1,
+                }
+                most = most.max(open);
+            }
+            most
+        };
+        blocks
+            .iter()
+            .map(|b| match &b.kind {
+                Kind::Text(m) | Kind::Heading(_, m) => of(m),
+                Kind::Quote(_, inner) => open_tags(inner),
+                Kind::List(items) => items
+                    .iter()
+                    .map(|i| open_tags(&i.blocks))
+                    .max()
+                    .unwrap_or(0),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn a_preview_takes_no_longer_however_deep_the_text_nests() {
+        let started = std::time::Instant::now();
+        for deep in [60, 30_000] {
+            for marker in [">", "> ", "- ", "1. "] {
+                preview(&format!("{}deep", marker.repeat(deep)));
+            }
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn comments_that_never_close_take_linear_time() {
+        let started = std::time::Instant::now();
+        for text in [
+            "<!--",
+            "a <!-- ",
+            "<!--\n",
+            "- <!--\n",
+            "<![CDATA[",
+            "<?",
+            "<a ",
+        ] {
+            let text = text.repeat(100_000);
+            blocks(&text);
+            preview(&text);
+            super::super::to_pango(&text[..100_000.min(text.len())]);
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn dense_text_comes_in_pieces_that_can_be_shown_one_part_at_a_time() {
+        let dense = "word **bold** ".repeat(80_000);
+        for text in [dense.clone(), "Short.\n\n".repeat(2_000) + &dense] {
+            let found = blocks(&text);
+            let markups: Vec<&String> = found
+                .iter()
+                .filter_map(|b| match &b.kind {
+                    Kind::Text(m) => Some(m),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                markups.iter().all(|m| m.len() <= 2 * PIECE),
+                "too long for one label"
+            );
+            let words: usize = markups.iter().map(|m| m.matches("bold").count()).sum();
+            assert_eq!(words, 80_000, "nothing is dropped");
+        }
     }
 }

@@ -37,6 +37,8 @@ impl Sink for Recorded {
 }
 
 struct Rig {
+    ctx: Rc<crate::ctx::Ctx>,
+    answering: Rc<Answering>,
     core: FakeCore,
     controller: Controller,
     desktop: Rc<Recorded>,
@@ -57,8 +59,10 @@ fn rig(edit: impl FnOnce(&mut FakeData)) -> Rig {
     let terminals = Terminals::new(ctx.clone());
     let answering = Answering::new(ctx.clone(), terminals);
     let desktop = Rc::new(Recorded::default());
-    let notifications = Notifications::new(desktop.clone(), ctx, answering);
+    let notifications = Notifications::new(desktop.clone(), ctx.clone(), answering.clone());
     Rig {
+        ctx,
+        answering,
         core,
         controller,
         desktop,
@@ -110,6 +114,22 @@ pub fn the_notifications_of_questions() {
     a_button_answers_the_question_shown_and_the_notification_goes();
     a_question_that_ends_takes_its_notification_and_its_buttons_send_nothing();
     a_failure_is_said();
+    questions_are_withdrawn_at_quit_and_what_an_earlier_run_left_at_start();
+}
+
+fn questions_are_withdrawn_at_quit_and_what_an_earlier_run_left_at_start() {
+    let rig = rig(|_| {});
+    rig.waits("q-command");
+    rig.notifications.withdraw_questions();
+    assert!(rig.desktop.out.borrow().is_empty());
+    // A run that ended without quitting leaves them on the desktop.
+    rig.waits("q-command");
+    let left = rig.desktop.out.borrow().clone();
+    assert_eq!(left.len(), 1);
+    let desktop = Rc::new(Recorded::default());
+    *desktop.out.borrow_mut() = left;
+    let _next = Notifications::new(desktop.clone(), rig.ctx.clone(), rig.answering.clone());
+    assert!(desktop.out.borrow().is_empty());
 }
 
 fn a_button_answers_the_question_shown_and_the_notification_goes() {

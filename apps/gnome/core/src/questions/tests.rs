@@ -971,3 +971,30 @@ fn what_core_sends_and_the_app_cannot_follow_may_have_arrived() {
         assert!(why.ends_with(lost), "{why}");
     }
 }
+
+#[test]
+fn what_was_typed_for_a_question_that_ended_waits_for_the_finished_turn() {
+    let mut data = crate::testing::sample_data();
+    crate::testing::enable_questions(&mut data);
+    let mut session = data
+        .sessions
+        .into_iter()
+        .find(|s| s.id == "q-message")
+        .unwrap();
+    let id = session.id.clone();
+    let key = AgentAsk::of(&session).unwrap().key;
+    let mut questions = Questions::default();
+    questions.note(&[&session]);
+    questions.set_draft(
+        &id,
+        &key,
+        AnswerDraft {
+            text: "use the small one".into(),
+            ..AnswerDraft::default()
+        },
+    );
+    session.question.as_mut().unwrap().id = "another".into();
+    questions.note(&[&session]);
+    assert_eq!(questions.draft(&id, "another"), AnswerDraft::default());
+    assert_eq!(questions.draft(&id, "finished").text, "use the small one");
+}
