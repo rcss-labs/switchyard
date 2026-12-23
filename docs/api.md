@@ -241,7 +241,7 @@ On your own pull request there is no `approve` and no `request_changes`. A revie
 
 ## Pull requests
 
-A Core with `pulls` in its `capabilities` follows the pull request of each agent. It learns it from `Session.pr_url`, which is set by "Finish" with a draft pull request, by `pulls.set_url`, or by Core itself, which looks for a pull request of the pushed branch of the agent's worktree. Core asks GitHub with the saved token, also for an agent on another computer. Nothing is followed without a GitHub connection.
+A Core with `pulls` in its `capabilities` follows the pull request of each agent. It learns it from `Session.pr_url`, which is set by "Finish" with a draft pull request, by `pulls.set_url`, or by Core itself, which looks for a pull request of the pushed branch of the agent's worktree. Core asks GitHub with the saved token, also for an agent on another computer. Nothing is followed without a GitHub connection. A pull request is followed until it is merged or closed, also when its agent is done. A branch that has none is asked about less and less often and then no more, until the agent does something or a panel is opened.
 
 ```
 PullView    {session_id, pull?: PullRequest, problem?}
@@ -259,6 +259,9 @@ PullSend    {text, type: Step[], continued}
 - `threads` holds only conversations that are not resolved, by file and line.
 - `merge_methods` (`merge`, `squash`, `rebase`) is what the repository allows; offer the first.
 - While a panel is open, call `pulls.get` every 30 s: that keeps Core asking GitHub every 30 s, as it also does while checks run. Otherwise it asks every 5 minutes, and stops when the pull request is merged or closed. `refresh: true` asks now. `pull_request_changed` follows every change.
+- While GitHub limits requests nothing is asked of it; `problem` says for how long. Up to 1000 checks and 1000 review conversations are read; `notes` says what is left out.
+- A second `pulls.send` while an ended agent is being continued is -32005.
+- There is no `pull_request_merged` notice for a merge made with `pulls.merge`.
 - `pulls.log` gives the lines around the error of the failed step, at most 200.
 - `pulls.send` writes the message for the agent: what failed, file, line, the part of the log. Type `type` into the agent's terminal as for `sessions.answer`. An agent that had ended is continued with the message instead: `type` is then empty and `continued` true.
 - `pulls.ready` and `pulls.merge` are sent to GitHub once. When no answer arrives, `problem` says so; look at the pull request before trying again. Confirm a merge with what is merged into what (`branch`, `base_branch`, `repo`), and send back the `head_sha` shown. After `merged`, offer "Finish agent".
@@ -280,9 +283,11 @@ ConversationView {key, agent, title, project, folder, gone, folder_exists, sessi
 
 - All words must occur in the conversation. A word also matches as the start of a longer one; a Hebrew word also matches behind its prefixes (ו, ה, ב, ל, מ, ש, כ). Vowel points are ignored.
 - Searched is what the owner wrote and what the agent answered; with `in_output` also commands and their output.
+- At most 64 different words (-32602). `search.rebuild` also repairs an index that cannot be opened.
 - The index keeps of a message at most 64 KB, of a command or an output 16 KB (`cut`). A line of a file over 8 MB is passed over, and so is what a subagent wrote in its own file.
 - The first look starts some seconds after Core, or at the first `search.query`; after that, one a minute and one after each search.
 - Conversations with all words in one message come first, then the newest.
+- `claude --resume` and `codex resume` find a conversation by its id from any folder, so one can be continued in another folder than its own.
 - `gone`: the tool has deleted the original; show "The original is gone", offer no "Continue".
 - Offer "Open agent" when `session_id` is set, else "Continue from here" (`search.continue`, which answers with the new session). When `folder_exists` is false, say so and ask for another folder.
 - `message` of a hit is `around` for `search.conversation`; `matches` are the messages to jump between; `kind` is `owner`, `agent`, `command` or `output`.

@@ -72,12 +72,36 @@ impl Term {
     }
 }
 
-/// The words of a query, without doubles, at most twelve.
+/// `text` as a panel may show it: without the colour and cursor sequences of a terminal, and
+/// without control characters but line breaks and tabs.
+pub fn clean(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // `ESC [ ... letter`; of another sequence only the escape goes.
+            if chars.next_if_eq(&'[').is_some() {
+                for c in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if !c.is_control() || matches!(c, '\n' | '\t') {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The words of a query, without doubles.
 pub fn terms(query: &str) -> Vec<Term> {
     let mut words: Vec<String> = Vec::new();
     for word in query.split(|c| !part_of_word(c)) {
         let word = folded(word);
-        if !word.is_empty() && !words.contains(&word) && words.len() < 12 {
+        if !word.is_empty() && !words.contains(&word) {
             words.push(word);
         }
     }

@@ -15,7 +15,7 @@ mod parse;
 mod text;
 
 use chrono::{DateTime, TimeZone, Utc};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -30,8 +30,10 @@ use switchyard_proto::{
 const LINE_BYTES: usize = 8 * 1024 * 1024;
 /// How much is read between two commits.
 const BATCH_BYTES: u64 = 16 * 1024 * 1024;
-const HEAD_BYTES: u64 = 256;
+const END_BYTES: u64 = 256;
 const PAGE: u32 = 30;
+/// As many as there are bits to tell them apart.
+const MOST_WORDS: usize = 64;
 const CONVERSATION_PAGE: u32 = 60;
 /// The bits of a message id below the conversation.
 const MESSAGE_BITS: u32 = 24;
@@ -56,6 +58,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(
 
 #[derive(Debug, thiserror::Error)]
 pub enum SearchError {
+    #[error("search for at most 64 different words at once")]
+    TooManyWords,
     #[error("search index: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("search index: {0}")]
@@ -95,6 +99,24 @@ pub struct Index {
     write: Mutex<Connection>,
     /// Searches are answered while the index is written.
     read: Mutex<Connection>,
+}
+
+fn about_in(db: &Connection, key: &str) -> rusqlite::Result<Option<About>> {
+    db.query_row(
+        "SELECT agent, conversation, folder, title, first, gone FROM conversations
+         WHERE key = ?1",
+        [key],
+        |r| {
+            Ok(About {
+                agent: agent_of(&r.get::<_, String>(0)?),
+                conversation: r.get(1)?,
+                folder: r.get(2)?,
+                title: title_of(r.get(3)?, r.get(4)?),
+                gone: r.get(5)?,
+            })
+        },
+    )
+    .optional()
 }
 
 fn connect(path: &Path) -> Result<Connection> {
@@ -281,6 +303,57 @@ struct Conversation {
     messages: i64,
 }
 
+impl Conversation {
+    fn of(tx: &Transaction, id: i64) -> rusqlite::Result<Self> {
+        let messages = tx.query_row(
+            "SELECT messages FROM conversations WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        Ok(Conversation { id, messages })
+    }
+}
+
+fn file_row(db: &Connection, path: &str) -> rusqlite::Result<Option<FileRow>> {
+    db.prepare_cached("SELECT conv, size, mtime, offset, head FROM files WHERE path = ?1")?
+        .query_row([path], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .optional()
+}
+
+/// The first and the last bytes of what was read, the first `offset` of a file: a file that was
+/// only added to still has both.
+fn ends_of(file: &mut std::fs::File, offset: u64) -> std::io::Result<Vec<u8>> {
+    let length = offset.min(END_BYTES);
+    let mut out = Vec::new();
+    for from in [0, offset - length] {
+        file.seek(SeekFrom::Start(from))?;
+        file.by_ref().take(length).read_to_end(&mut out)?;
+    }
+    Ok(out)
+}
+
+/// Whether a file other than `path` that is still there holds the conversation. What was known
+/// of files that are not is dropped.
+fn held_elsewhere(tx: &Transaction, conv: i64, path: &str) -> rusqlite::Result<bool> {
+    let others: Vec<String> = {
+        let mut all = tx.prepare("SELECT path FROM files WHERE conv = ?1 AND path != ?2")?;
+        let rows = all.query_map(params![conv, path], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut held = false;
+    for other in others {
+        match Path::new(&other).try_exists() {
+            Ok(false) => {
+                tx.execute("DELETE FROM files WHERE path = ?1", [&other])?;
+            }
+            _ => held = true,
+        }
+    }
+    Ok(held)
+}
+
 fn conversation_row(
     tx: &Transaction,
     agent: AgentKind,
@@ -301,14 +374,15 @@ fn conversation_row(
 fn add(tx: &Transaction, conv: &mut Conversation, line: parse::Line) -> rusqlite::Result<()> {
     if let Some(folder) = &line.folder {
         tx.prepare_cached("UPDATE conversations SET folder = ?2 WHERE id = ?1 AND folder = ''")?
-            .execute(params![conv.id, folder])?;
+            .execute(params![conv.id, text::clean(folder)])?;
     }
     if let Some(title) = &line.title {
         tx.prepare_cached("UPDATE conversations SET title = ?2 WHERE id = ?1")?
-            .execute(params![conv.id, cut(title, 200).0])?;
+            .execute(params![conv.id, cut(&text::clean(title), 200).0])?;
     }
     let at = line.at.map(|at| at.timestamp_millis());
     for (kind, text) in line.messages {
+        let text = text::clean(&text);
         if text.trim().is_empty() || conv.messages > MOST_MESSAGES {
             continue;
         }
@@ -369,6 +443,19 @@ impl Index {
         })
     }
 
+    /// Deletes the files of the index at `path`, also of one that cannot be opened.
+    pub fn remove(path: &Path) -> Result<()> {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            match std::fs::remove_file(name) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn write(&self) -> MutexGuard<'_, Connection> {
         self.write.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -414,16 +501,12 @@ impl Index {
         going_on: &mut dyn FnMut(&Progress) -> bool,
     ) -> Result<()> {
         let path = file.path.to_string_lossy().into_owned();
-        let row: Option<FileRow> = self
-            .write()
-            .prepare_cached("SELECT conv, size, mtime, offset, head FROM files WHERE path = ?1")?
-            .query_row([&path], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-            })
-            .optional()?;
-        let (mut conv, size, mtime, mut offset, head) = row.unwrap_or((None, -1, 0, 0, Vec::new()));
-        if size == file.size as i64 && mtime == file.mtime {
-            if let Some(conv) = conv {
+        // Most files have not changed: that is seen without waiting to write.
+        let unchanged = |row: &FileRow| row.1 == file.size as i64 && row.2 == file.mtime;
+        // The lock is given back before the row is looked at.
+        let known = file_row(&self.write(), &path)?;
+        if let Some(row) = known.filter(unchanged) {
+            if let Some(conv) = row.0 {
                 self.write().execute(
                     "UPDATE conversations SET gone = 0 WHERE id = ?1 AND gone = 1",
                     [conv],
@@ -432,35 +515,30 @@ impl Index {
             return Ok(());
         }
         let mut handle = std::fs::File::open(&file.path)?;
-        let mut start = Vec::new();
-        (&mut handle).take(HEAD_BYTES).read_to_end(&mut start)?;
-        let rewritten = offset as u64 > file.size || !start.starts_with(&head);
-        if rewritten {
-            if let Some(conv) = conv {
-                let mut db = self.write();
-                let tx = db.transaction()?;
-                forget(&tx, conv)?;
-                tx.commit()?;
-            }
-            offset = 0;
-        }
-        handle.seek(SeekFrom::Start(offset as u64))?;
-        let mut reader = BufReader::with_capacity(256 * 1024, handle);
-        let mut offset = offset as u64;
         let mut line = Vec::new();
         let mut whole = false;
         while !whole {
             let mut db = self.write();
-            let tx = db.transaction()?;
+            // Another writer of this index waits, and then sees what was read here.
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let row = file_row(&tx, &path)?;
+            if row.as_ref().is_some_and(unchanged) {
+                break;
+            }
+            let (conv, _, _, offset, ends) = row.unwrap_or((None, -1, 0, 0, Vec::new()));
+            let mut offset = offset as u64;
+            // Written anew, not only added to.
+            if offset > file.size || (offset > 0 && ends != ends_of(&mut handle, offset)?) {
+                if let Some(conv) = conv {
+                    forget(&tx, conv)?;
+                }
+                offset = 0;
+            }
+            let from_start = offset == 0;
+            handle.seek(SeekFrom::Start(offset))?;
+            let mut reader = BufReader::with_capacity(256 * 1024, &mut handle);
             let mut current = match conv {
-                Some(id) => Some(Conversation {
-                    id,
-                    messages: tx.query_row(
-                        "SELECT messages FROM conversations WHERE id = ?1",
-                        [id],
-                        |r| r.get(0),
-                    )?,
-                }),
+                Some(id) => Some(Conversation::of(&tx, id)?),
                 None => None,
             };
             let mut batch = 0;
@@ -484,25 +562,20 @@ impl Index {
                         AgentKind::Codex => parsed.conversation.clone(),
                     };
                     if let Some(id) = id {
-                        current = Some(Conversation {
-                            id: conversation_row(&tx, file.agent, &id)?,
-                            messages: 0,
-                        });
-                        if let Some(c) = &mut current {
-                            c.messages = tx.query_row(
-                                "SELECT messages FROM conversations WHERE id = ?1",
-                                [c.id],
-                                |r| r.get(0),
-                            )?;
+                        let id = conversation_row(&tx, file.agent, &id)?;
+                        if from_start && !held_elsewhere(&tx, id, &path)? {
+                            forget(&tx, id)?;
                         }
+                        current = Some(Conversation::of(&tx, id)?);
                     }
                 }
                 if let Some(current) = &mut current {
                     add(&tx, current, parsed)?;
                 }
             }
+            drop(reader);
+            let conv = current.as_ref().map(|c| c.id);
             if let Some(current) = &current {
-                conv = Some(current.id);
                 tx.execute(
                     "UPDATE conversations SET messages = ?2, gone = 0,
                      at = CASE WHEN at = 0 THEN ?3 ELSE at END WHERE id = ?1",
@@ -515,11 +588,11 @@ impl Index {
             } else {
                 (-1, 0)
             };
-            let kept = start.len().min(offset as usize);
+            let ends = ends_of(&mut handle, offset)?;
             tx.execute(
                 "INSERT OR REPLACE INTO files (path, conv, size, mtime, offset, head)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![path, conv, size, mtime, offset as i64, &start[..kept]],
+                params![path, conv, size, mtime, offset as i64, ends],
             )?;
             tx.commit()?;
             drop(db);
@@ -536,7 +609,7 @@ impl Index {
     /// Marks the conversations of which no file is left.
     fn mark_gone(&self) -> Result<()> {
         let mut db = self.write();
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let known: Vec<(String, Option<i64>)> = {
             let mut all = tx.prepare("SELECT path, conv FROM files")?;
             let rows = all.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -566,14 +639,7 @@ impl Index {
         // The files go, so that nothing of the text stays in free pages.
         *write = Connection::open_in_memory()?;
         *read = Connection::open_in_memory()?;
-        for suffix in ["", "-wal", "-shm"] {
-            let mut name = self.path.clone().into_os_string();
-            name.push(suffix);
-            match std::fs::remove_file(name) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            }
-        }
+        Self::remove(&self.path)?;
         *write = connect(&self.path)?;
         *read = connect(&self.path)?;
         Ok(())
@@ -626,9 +692,14 @@ impl Index {
         if terms.is_empty() || query.host.as_deref().is_some_and(|h| h != LOCAL_HOST) {
             return Ok(results);
         }
+        if terms.len() > MOST_WORDS {
+            return Err(SearchError::TooManyWords);
+        }
         let db = self.read();
+        // All of it sees the index as it is now, whatever is written meanwhile.
+        let _view = db.unchecked_transaction()?;
         // For every message with a word: which of the words it has.
-        let mut messages: HashMap<i64, u16> = HashMap::new();
+        let mut messages: HashMap<i64, u64> = HashMap::new();
         for (place, term) in terms.iter().enumerate() {
             let mut matching = db.prepare_cached("SELECT rowid FROM words WHERE words MATCH ?1")?;
             let mut rows = matching.query([term.query()])?;
@@ -641,7 +712,7 @@ impl Index {
         }
         struct Match {
             /// Every word there is in the conversation.
-            words: u16,
+            words: u64,
             /// The message that says most: how many words, whether it was said, how late.
             best: (u32, bool, i64),
         }
@@ -655,7 +726,7 @@ impl Index {
             entry.words |= words;
             entry.best = entry.best.max(here);
         }
-        let all = (1u16 << terms.len()) - 1;
+        let all = u64::MAX >> (64 - terms.len());
         let mut found: Vec<(bool, i64, i64, i64)> = Vec::new();
         let mut about =
             db.prepare_cached("SELECT agent, folder, at FROM conversations WHERE id = ?1")?;
@@ -706,32 +777,16 @@ impl Index {
     }
 
     pub fn about(&self, key: &str) -> Result<Option<About>> {
-        let db = self.read();
-        let about = db
-            .query_row(
-                "SELECT agent, conversation, folder, title, first, gone FROM conversations
-                 WHERE key = ?1",
-                [key],
-                |r| {
-                    Ok(About {
-                        agent: agent_of(&r.get::<_, String>(0)?),
-                        conversation: r.get(1)?,
-                        folder: r.get(2)?,
-                        title: title_of(r.get(3)?, r.get(4)?),
-                        gone: r.get(5)?,
-                    })
-                },
-            )
-            .optional()?;
-        Ok(about)
+        Ok(about_in(&self.read(), key)?)
     }
 
     /// A page of a conversation. `folder_exists` and `session_id` are left to the caller.
     pub fn conversation(&self, ask: &SearchConversation) -> Result<Option<ConversationView>> {
-        let Some(about) = self.about(&ask.key)? else {
+        let db = self.read();
+        let _view = db.unchecked_transaction()?;
+        let Some(about) = about_in(&db, &ask.key)? else {
             return Ok(None);
         };
-        let db = self.read();
         let conv: i64 = db.query_row(
             "SELECT id FROM conversations WHERE key = ?1",
             [&ask.key],

@@ -327,3 +327,134 @@ fn the_index_is_for_the_owner_only() {
         assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{name}");
     }
 }
+
+/// How often `word` is in the one conversation that has it.
+fn times(home: &Home, word: &str) -> usize {
+    let keys = home.keys(word);
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    home.index
+        .conversation(&SearchConversation {
+            key: keys[0].clone(),
+            words: word.into(),
+            ..SearchConversation::default()
+        })
+        .unwrap()
+        .unwrap()
+        .matches
+        .len()
+}
+
+#[test]
+fn a_file_that_comes_back_or_moves_does_not_double_the_conversation() {
+    let home = two();
+    let path = home.claude(A);
+    let aside = home.dir.path().join("aside.jsonl");
+    std::fs::rename(&path, &aside).unwrap();
+    home.update();
+    std::fs::rename(&aside, &path).unwrap();
+    home.update();
+    assert_eq!(times(&home, "empty"), 1);
+
+    let moved = home.dir.path().join("claude/projects/-work-other");
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::rename(&path, moved.join(format!("{A}.jsonl"))).unwrap();
+    home.update();
+    assert_eq!(times(&home, "empty"), 1);
+
+    // A whole root that is away for one look.
+    let root = home.dir.path().join("claude");
+    let away = home.dir.path().join("away");
+    std::fs::rename(&root, &away).unwrap();
+    home.update();
+    std::fs::rename(&away, &root).unwrap();
+    home.update();
+    assert_eq!(times(&home, "empty"), 1);
+    let found = home
+        .index
+        .search(&SearchQuery {
+            words: "empty".into(),
+            ..SearchQuery::default()
+        })
+        .unwrap();
+    assert!(!found.hits[0].gone);
+}
+
+#[test]
+fn a_rewrite_that_keeps_the_beginning_is_noticed() {
+    let home = Home::new();
+    let start = owner(&"same beginning ".repeat(40), "2026-12-01T10:00:00Z");
+    let write = |last: &str| {
+        let line = owner(last, "2026-12-01T10:00:01Z");
+        std::fs::write(home.claude(A), format!("{start}\n{line}\n")).unwrap();
+    };
+    write("walrus");
+    home.update();
+    write("a longer pelican");
+    home.update();
+    assert!(home.keys("walrus").is_empty());
+    assert_eq!(times(&home, "pelican"), 1);
+}
+
+#[test]
+fn every_word_of_a_long_query_counts() {
+    let home = two();
+    let mut words = "export ".repeat(3);
+    words.push_str("the now handles empty rows done and tested please fix invoice");
+    assert_eq!(home.keys(&words).len(), 1);
+    words.push_str(" nowhere");
+    assert!(home.keys(&words).is_empty());
+}
+
+#[test]
+fn control_characters_do_not_reach_the_panels() {
+    let home = Home::new();
+    append(
+        &home.claude(A),
+        &[
+            owner("red \u{1b}[31mwalrus\u{1b}[0m\u{7}", "2026-12-01T10:00:00Z"),
+            json!({"type": "custom-title", "customTitle": "A\u{1b}[1m title"}),
+        ],
+    );
+    home.update();
+    let found = home
+        .index
+        .search(&SearchQuery {
+            words: "walrus".into(),
+            ..SearchQuery::default()
+        })
+        .unwrap();
+    let view = home
+        .index
+        .conversation(&SearchConversation {
+            key: found.hits[0].key.clone(),
+            ..SearchConversation::default()
+        })
+        .unwrap()
+        .unwrap();
+    let said: String = found.hits[0].lines[0]
+        .iter()
+        .chain(&view.messages[0].text)
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(said, "red walrusred walrus");
+    assert_eq!(view.title, "A title");
+}
+
+#[test]
+fn two_that_fill_one_index_at_once_keep_each_message_once() {
+    for _ in 0..5 {
+        let home = Home::new();
+        let lines: Vec<Value> = (0..3000)
+            .map(|n| owner(&format!("walrus {n}"), "2026-12-01T10:00:00Z"))
+            .collect();
+        append(&home.claude(A), &lines);
+        let other = Index::open(&home.dir.path().join("search.db")).unwrap();
+        let roots = home.roots();
+        std::thread::scope(|s| {
+            let second = s.spawn(|| other.update(&roots, &mut |_| true));
+            home.update();
+            second.join().unwrap().unwrap();
+        });
+        assert_eq!(times(&home, "walrus"), 3000);
+    }
+}

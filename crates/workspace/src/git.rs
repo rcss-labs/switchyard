@@ -334,12 +334,36 @@ impl Git {
         if self.commit_of(path, &there).is_some() {
             return Some(current);
         }
-        // Pushed under another name. A branch that only started from one of origin's tracks
-        // that one, which the caller knows as the default branch.
         let upstream = self
             .run(path, &["rev-parse", "--abbrev-ref", "@{upstream}"])
             .ok()?;
-        upstream.strip_prefix("origin/").map(str::to_string)
+        let name = upstream.strip_prefix("origin/")?;
+        self.pushed_under(path, &current, &upstream)
+            .then(|| name.to_string())
+    }
+
+    /// Whether `upstream` is where the work of the branch `current` was pushed, and not only
+    /// what it started from: a branch made from `origin/develop` tracks that one.
+    fn pushed_under(&self, path: &Path, current: &str, upstream: &str) -> bool {
+        let contains = ["merge-base", "--is-ancestor", "HEAD", upstream];
+        if self.run(path, &contains).is_err() {
+            return false;
+        }
+        let branch = format!("refs/heads/{current}");
+        let Ok(log) = self.run(path, &["reflog", "show", "--format=%gs", &branch]) else {
+            return false;
+        };
+        let from_it = |entry: &str| {
+            entry
+                .strip_prefix("branch: Created from ")
+                .is_some_and(|base| base.strip_prefix("refs/remotes/").unwrap_or(base) == upstream)
+        };
+        let own = |entry: &str| {
+            ["commit", "cherry-pick", "revert", "am:"]
+                .iter()
+                .any(|made| entry.starts_with(made))
+        };
+        log.lines().any(own) && !log.lines().any(from_it)
     }
 
     /// Pushes `branch` to `origin` under the same name.
@@ -865,5 +889,57 @@ mod tests {
             fs::read_link(dst.join("l")).unwrap(),
             PathBuf::from("/nonexistent-target")
         );
+    }
+    #[test]
+    fn a_branch_is_pushed_under_its_upstream_name_only_when_its_own_work_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repo(dir.path());
+        let remote = dir.path().join("remote.git");
+        run(
+            dir.path(),
+            &["init", "-q", "--bare", &remote.display().to_string()],
+        );
+        run(
+            &repo,
+            &["remote", "add", "origin", &remote.display().to_string()],
+        );
+        run(&repo, &["push", "-q", "origin", "main", "main:develop"]);
+        let commit = |message: &str| {
+            run(&repo, &["commit", "-q", "--allow-empty", "-m", message]);
+        };
+        let pushed = || git().pushed_branch(&repo);
+
+        // Started from a branch of origin: its pull request is not the agent's.
+        run(
+            &repo,
+            &["checkout", "-q", "-b", "fix-export", "origin/develop"],
+        );
+        assert_eq!(pushed(), None);
+        commit("work");
+        assert_eq!(pushed(), None);
+        // Even when the work went straight onto the branch it started from.
+        run(&repo, &["push", "-q", "origin", "HEAD:develop"]);
+        assert_eq!(pushed(), None);
+
+        // Pushed under another name.
+        run(
+            &repo,
+            &["push", "-q", "-u", "origin", "fix-export:dana/fix"],
+        );
+        assert_eq!(pushed(), Some("dana/fix".into()));
+        // More work that has not been pushed there yet.
+        commit("more");
+        assert_eq!(pushed(), None);
+        // Pushed under its own name.
+        run(&repo, &["push", "-q", "origin", "fix-export"]);
+        assert_eq!(pushed(), Some("fix-export".into()));
+
+        // A branch without a commit of its own that follows another one.
+        run(&repo, &["checkout", "-q", "-b", "look", "main"]);
+        run(
+            &repo,
+            &["branch", "-q", "--set-upstream-to", "origin/develop"],
+        );
+        assert_eq!(pushed(), None);
     }
 }

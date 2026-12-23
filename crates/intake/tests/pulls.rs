@@ -176,8 +176,18 @@ async fn the_pull_request_of_a_fork_branch_is_found_in_the_parent() {
         let body = if url == "/repos/dana/tool" {
             json!({"default_branch": "main", "fork": true, "parent": {"full_name": "acme/tool"}})
         } else if url.starts_with("/repos/acme/tool/pulls?head=dana:fix%2Fcsv") {
-            json!([{"number": 3, "state": "closed", "created_at": "2025-01-01T00:00:00Z"},
-                   {"number": 7, "state": "open", "created_at": "2026-12-20T00:00:00Z"}])
+            let pull = |number: u64, state: &str, at: &str, branch: &str, owner: &str| {
+                json!({"number": number, "state": state, "created_at": at, "head":
+                       {"ref": branch, "user": {"login": owner},
+                        "repo": {"full_name": format!("{owner}/tool")}}})
+            };
+            // What a filter that did not apply would give comes first.
+            json!([
+                pull(1, "open", "2026-12-20T00:00:00Z", "develop", "dana"),
+                pull(2, "open", "2026-12-20T00:00:00Z", "fix/csv", "evil"),
+                pull(3, "closed", "2025-01-01T00:00:00Z", "fix/csv", "dana"),
+                pull(7, "open", "2026-12-20T00:00:00Z", "fix/csv", "Dana")
+            ])
         } else {
             json!([])
         };
@@ -267,5 +277,180 @@ async fn a_merge_is_sent_once_with_the_commit_that_was_shown() {
     assert_eq!(
         body["variables"],
         json!({"id": "PR_1", "sha": "abc123", "method": "SQUASH"})
+    );
+}
+
+fn run(id: u64, conclusion: &str) -> Value {
+    json!({"id": id, "name": format!("check {id}"), "status": "completed",
+           "conclusion": conclusion, "app": {"slug": "ci"}, "output": {}})
+}
+
+#[tokio::test]
+async fn further_pages_of_checks_and_conversations_are_read() {
+    let http = Arc::new(FakeHttp::new(|r| {
+        if r.url.contains("/check-runs") {
+            let runs: Vec<Value> = if r.url.ends_with("page=2") {
+                vec![run(101, "failure")]
+            } else {
+                (1..=100).map(|n| run(n, "success")).collect()
+            };
+            return HttpResponse::json(200, &json!({"total_count": 101, "check_runs": runs}));
+        }
+        if r.url.ends_with("/graphql") {
+            let after = r.body_json().unwrap()["variables"]["after"].clone();
+            let mut answer = threads_json();
+            let threads = &mut answer["data"]["repository"]["pullRequest"]["reviewThreads"];
+            if after == "next" {
+                threads["nodes"] = json!([{"id": "T_far", "isResolved": false, "path": "src/far.rs",
+                    "line": 1, "comments": {"nodes": []}}]);
+                threads["pageInfo"] = json!({"hasNextPage": false});
+            } else {
+                threads["pageInfo"] = json!({"hasNextPage": true, "endCursor": "next"});
+            }
+            return HttpResponse::json(200, &answer);
+        }
+        github(r, &[])
+    }));
+    let read = pulls(&http)
+        .read(&pr(), &mut Seen::default(), false)
+        .await
+        .unwrap();
+    assert!(read.pull.checks.iter().any(|c| c.name == "check 101"));
+    assert!(read.pull.threads.iter().any(|t| t.id == "T_far"));
+    assert!(read.pull.notes.is_empty(), "{:?}", read.pull.notes);
+}
+
+#[tokio::test]
+async fn what_is_left_out_is_said() {
+    let http = Arc::new(FakeHttp::new(|r| {
+        if r.url.contains("/check-runs") {
+            let runs: Vec<Value> = (1..=100).map(|n| run(n, "success")).collect();
+            return HttpResponse::json(200, &json!({"total_count": 2000, "check_runs": runs}));
+        }
+        github(r, &[])
+    }));
+    let read = pulls(&http)
+        .read(&pr(), &mut Seen::default(), false)
+        .await
+        .unwrap();
+    assert!(read.pull.checks.len() <= 1001);
+    assert!(
+        read.pull.notes.iter().any(|n| n.contains("of 2000")),
+        "{:?}",
+        read.pull.notes
+    );
+}
+
+#[tokio::test]
+async fn part_of_an_answer_of_graphql_is_used_and_its_error_is_said() {
+    let http = Arc::new(FakeHttp::new(|r| {
+        if r.url.ends_with("/graphql") {
+            let mut answer = threads_json();
+            answer["errors"] = json!([{"message": "Resource not accessible: reviews"}]);
+            return HttpResponse::json(200, &answer);
+        }
+        github(r, &[])
+    }));
+    let client = pulls(&http);
+    let mut seen = Seen::default();
+    for _ in 0..2 {
+        let read = client.read(&pr(), &mut seen, false).await.unwrap();
+        assert_eq!(read.pull.threads.len(), 2);
+        assert!(
+            read.pull
+                .notes
+                .iter()
+                .any(|n| n.contains("Resource not accessible")),
+            "{:?}",
+            read.pull.notes
+        );
+    }
+}
+
+#[tokio::test]
+async fn control_characters_stay_out_of_the_panel() {
+    let http = Arc::new(FakeHttp::new(|r| {
+        let dirty = "bad\u{1b}[31m\u{7}name";
+        if r.url.ends_with("/pulls/7") {
+            let mut pull = pull_json();
+            pull["title"] = json!(dirty);
+            return HttpResponse::json(200, &pull);
+        }
+        if r.url.contains("/check-runs") {
+            let mut check = run(1, "failure");
+            check["name"] = json!(dirty);
+            check["output"] = json!({"summary": dirty});
+            return HttpResponse::json(200, &json!({"check_runs": [check]}));
+        }
+        if r.url.ends_with("/graphql") {
+            let mut answer = threads_json();
+            let comment = &mut answer["data"]["repository"]["pullRequest"]["reviewThreads"]
+                ["nodes"][0]["comments"]["nodes"][0];
+            comment["body"] = json!(dirty);
+            comment["author"]["login"] = json!(dirty);
+            return HttpResponse::json(200, &answer);
+        }
+        github(r, &[])
+    }));
+    let read = pulls(&http)
+        .read(&pr(), &mut Seen::default(), false)
+        .await
+        .unwrap();
+    let shown = serde_json::to_string(&read.pull).unwrap();
+    for part in ["\\u001b", "\\u0007", "[31m"] {
+        assert!(!shown.contains(part), "{part}: {shown}");
+    }
+    assert!(shown.contains("badname"));
+}
+
+#[tokio::test]
+async fn a_log_that_cannot_be_read_says_why_in_githubs_words() {
+    for status in [403, 404, 410, 429] {
+        let http = Arc::new(FakeHttp::new(move |r| {
+            if r.url.ends_with("/logs") {
+                HttpResponse::json(status, &json!({"message": "Invented reason"}))
+            } else {
+                HttpResponse::json(200, &json!({"steps": []}))
+            }
+        }));
+        let error = pulls(&http).log("acme/tool", 12).await.unwrap_err();
+        match error {
+            IntakeError::Refused {
+                status: got,
+                reason,
+                ..
+            } => assert_eq!((got, reason.as_str()), (status, "Invented reason")),
+            IntakeError::RateLimited { .. } => assert_eq!(status, 429),
+            other => panic!("{status}: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_rate_limit_lasts_until_its_reset() {
+    let reset = Utc::now().timestamp() + 1800;
+    let http = Arc::new(FakeHttp::new(move |_| {
+        HttpResponse::json(403, &json!({"message": "API rate limit exceeded"}))
+            .with_header("x-ratelimit-remaining", "0")
+            .with_header("x-ratelimit-reset", &reset.to_string())
+    }));
+    let error = pulls(&http)
+        .read(&pr(), &mut Seen::default(), false)
+        .await
+        .unwrap_err();
+    let IntakeError::RateLimited { retry_after, .. } = error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        (1700..=1800).contains(&retry_after.as_secs()),
+        "{retry_after:?}"
+    );
+}
+
+#[test]
+fn there_is_no_pull_request_number_zero() {
+    assert_eq!(
+        PullRef::from_url("https://github.com/acme/tool/pull/0"),
+        None
     );
 }

@@ -84,6 +84,7 @@ impl Engine {
         }
         // The usage history keeps what it needs: the store's delete_session sees to that.
         let freed = self.free_inbox_item(&session);
+        self.pulls.forget(|other| other != id);
         self.bus
             .publish(&Event::SessionRemoved { id: id.to_string() });
         if freed {
@@ -106,6 +107,7 @@ impl Engine {
                 }
             }
             let freed = self.free_inbox_item(&session);
+            self.pulls.forget(|other| other != id);
             self.bus.publish(&Event::SessionRemoved { id });
             if freed {
                 self.publish_unseen();
