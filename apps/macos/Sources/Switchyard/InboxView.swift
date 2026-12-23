@@ -53,7 +53,7 @@ struct InboxView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if items.isEmpty {
                 EmptyState(title: store.inbox.isEmpty ? "Inbox is empty" : "Nothing matches", symbol: "tray",
-                           message: store.inbox.isEmpty ? "New tickets, pull requests and saved Slack messages appear here after the next poll (every \(store.settings.pollIntervalSeconds) seconds)." : "Change the filters or the search to see more.")
+                           message: store.inbox.isEmpty ? "New tickets, pull requests and marked Slack messages appear here after the next poll (every \(store.settings.pollIntervalSeconds) seconds)." : "Change the filters or the search to see more.")
             } else {
                 HStack(spacing: 0) {
                     List(items, selection: $selection) { item in

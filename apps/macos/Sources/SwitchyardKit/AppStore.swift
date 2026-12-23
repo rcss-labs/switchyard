@@ -202,6 +202,19 @@ public final class AppStore {
     public var includeDismissed = false { didSet { persist() } }
     public var inboxSource: SourceKind? { didSet { persist() } }
     public var inboxUnseenOnly = false { didSet { persist() } }
+    /// The item whose details the Inbox shows.
+    public var inboxSelection: String?
+    /// What `inbox.open` answered, by item: the list has only the short form of an item.
+    private var openedDetails: [String: ItemDetail] = [:]
+    public private(set) var openingItems: Set<String> = []
+    /// Why the last reading of an item did not work.
+    public private(set) var openErrors: [String: String] = [:]
+    /// What had changed when the owner opened the item: opening marks it seen, and Core then forgets it.
+    public private(set) var openedChanges: [String: [String]] = [:]
+    private var openRequests: [String: Int] = [:]
+    private var watchedItem: (id: String, signature: ItemSignature)?
+    /// False once this Core said it cannot open items; asked again after a new connection.
+    private var openSupported = true
     public var extensionFilter = ExtensionFilter() { didSet { persist() } }
     public var sidebarWidth: Double? { didSet { persist() } }
     /// Which list the Skills & Plugins screen shows.
@@ -454,7 +467,7 @@ public final class AppStore {
             for await state in client.states {
                 guard let self else { return }
                 self.connection = state
-                if state == .connected { self.endRestartWait(); await self.reloadAll() }
+                if state == .connected { self.openSupported = true; self.endRestartWait(); await self.reloadAll() }
                 else { self.beginRestartWaitIfInstalling() }
             }
         })
@@ -784,7 +797,7 @@ public final class AppStore {
     }
 
     public func reloadInbox() async {
-        if let iv = try? await client.listInbox(includeDismissed: includeDismissed) { inbox = iv }
+        if let iv = try? await client.listInbox(includeDismissed: includeDismissed) { inbox = iv; readAgainIfChanged() }
     }
 
     func apply(_ event: Event) {
@@ -927,6 +940,84 @@ public final class AppStore {
         let r = await run { try await client.finishSession(id, steps: steps) }
         if let r { upsert(r.session) }
         return r
+    }
+
+    /// The item as the detail shows it: what the list says now, with everything that was read of it.
+    public func shownItem(_ id: String?) -> SourceItem? {
+        guard var item = sourceItem(id) else { return nil }
+        if let detail = openedDetails[item.id] { item.detail = detail }
+        return item
+    }
+
+    /// The owner looks at this item: it is read whole. What is there already stays on screen meanwhile.
+    public func openItem(_ id: String) async {
+        guard let item = sourceItem(id) else { return }
+        watchedItem = (id, ItemSignature(item))
+        if !item.changes.isEmpty { openedChanges[id] = item.changes }
+        else if !item.seen { openedChanges[id] = nil }
+        setSeen(id)
+        guard openSupported else { return await markSeenOnly(item) }
+        let request = (openRequests[id] ?? 0) + 1
+        openRequests[id] = request
+        openingItems.insert(id)
+        do {
+            let answer = try await client.openItem(id)
+            // A later request for this item has the newer answer.
+            guard openRequests[id] == request else { return }
+            openErrors[id] = answer.detailError
+            keep(answer.item)
+        } catch let e as CoreError where e.isMethodNotFound {
+            openSupported = false
+            await markSeenOnly(item)
+        } catch {
+            guard openRequests[id] == request else { return }
+            openErrors[id] = error.localizedDescription
+        }
+        openingItems.remove(id)
+    }
+
+    /// The detail of no item is on screen.
+    public func closeItem() { watchedItem = nil }
+
+    /// Has a Slack conversation read and summarized again.
+    public func retrySummary(_ id: String) async {
+        openErrors[id] = nil
+        openedDetails[id]?.digest = Digest(.working)
+        do {
+            let answer = try await client.digestItem(id)
+            keep(answer)
+            if watchedItem?.id == id { watchedItem = (id, ItemSignature(answer)) }
+        } catch {
+            openErrors[id] = error.localizedDescription
+        }
+    }
+
+    /// Puts an answer about one item in its place. It never brings back an item that left the list.
+    private func keep(_ answer: SourceItem) {
+        guard let i = inbox.firstIndex(where: { $0.id == answer.id }) else { return }
+        var item = answer
+        item.dismissed = item.dismissed || inbox[i].dismissed
+        // The short form of the answer has no sections: what was read before is not thrown away for it.
+        if let detail = item.detail, !detail.sections.isEmpty || openedDetails[item.id] == nil { openedDetails[item.id] = detail }
+        inbox[i] = item
+    }
+
+    private func setSeen(_ id: String) {
+        guard let i = inbox.firstIndex(where: { $0.id == id }), !inbox[i].seen else { return }
+        inbox[i].seen = true
+    }
+
+    /// For a Core that cannot open an item.
+    private func markSeenOnly(_ item: SourceItem) async {
+        openingItems.remove(item.id)
+        guard !item.seen else { return }
+        if let updated = await run({ try await client.markSeen(item.id) }), let i = inbox.firstIndex(where: { $0.id == item.id }) { inbox[i] = updated }
+    }
+
+    /// The item on screen is read again when the list says that it changed, for example when its summary is ready.
+    private func readAgainIfChanged() {
+        guard let watched = watchedItem, let item = sourceItem(watched.id), ItemSignature(item) != watched.signature else { return }
+        Task { await openItem(watched.id) }
     }
 
     public func markSeen(_ item: SourceItem) async {
@@ -1120,5 +1211,19 @@ public final class AppStore {
         guard let saved else { return false }
         if let i = repos.firstIndex(where: { $0.path == saved.path }) { repos[i] = saved } else { repos.append(saved) }
         return true
+    }
+}
+
+/// What of an item in the list says that its details are out of date. Seeing it is no such change.
+private struct ItemSignature: Equatable {
+    var updatedAt: Date
+    var title: String
+    var body: String
+    var status: String
+    var chips: [ItemChip]
+    var digest: Digest?
+    init(_ item: SourceItem) {
+        updatedAt = item.updatedAt; title = item.title; body = item.body; status = item.status
+        chips = item.detail?.chips ?? []; digest = item.detail?.digest
     }
 }
