@@ -7,6 +7,8 @@
 
 #include "models/question.h"
 #include "models/questionscontroller.h"
+#include "models/questionspage.h"
+#include "models/noticeplan.h"
 
 using namespace sy;
 
@@ -1178,6 +1180,141 @@ private slots:
         t.c.showInTerminal();
         QCOMPARE(t.terminals.shown, (QStringList{"s1:Should I apply it?", "s2:"}));
     }
+
+    void thePageListsWhatIsOpenOldestFirstAndAnswersThroughTheSamePath()
+    {
+        Setup t;
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        QuestionsPage page(t.c, [&] { return t.core.sessions.values(); }, [](const Session &s) { return QVariantMap{{"name", s.name}}; });
+        QObject::connect(&t.c, &QuestionsController::changed, &page, &QuestionsPage::refresh);
+        auto at = [&](Question q, int age) { q.askedAt = now.addSecs(-age); return q; };
+        auto open = [&] { return page.current().value("agentId").toString(); };
+        auto lines = [&] { QStringList out; for (const auto &l : page.lines()) out << l.toMap().value("agentId").toString(); return out; };
+        auto titles = [&] { QStringList out; for (const auto &b : page.buttons()) out << b.toMap().value("title").toString() + ":" + b.toMap().value("hint").toString(); return out; };
+        t.core.ask("s1", at(permission("p1"), 10));
+        t.core.ask("s2", at(plan(), 60));
+        t.core.finishTurn("s3", "Done.");
+        page.refresh();
+        QCOMPARE(page.count(), 2);
+        QCOMPARE(open(), QString("s2"));
+        QCOMPARE(lines(), QStringList{"s1"});
+        QCOMPARE(page.finished(), QStringList{"s3"});
+        QCOMPARE(titles(), QStringList({"Yes, auto mode:", "Yes, ask me about edits:Y", "No:N"}));
+        const QString stale = page.card().value("key").toString();
+
+        // Skipped: to the end, nothing sent.
+        page.skip();
+        QCOMPARE(open(), QString("s1"));
+        QCOMPARE(lines(), QStringList{"s2"});
+        QVERIFY(t.core.answers.isEmpty());
+        page.press(true, stale); // pressed for the question that was there before
+        QVERIFY(t.core.answers.isEmpty());
+
+        page.press(true, page.card().value("key").toString());
+        QCOMPARE(t.core.answers.size(), 1);
+        QCOMPARE(t.core.answers[0].first, QString("s1/p1"));
+        page.refresh(); // the app does it when a session changes
+        QCOMPARE(open(), QString("s2"));
+        page.press(false);
+        QCOMPARE(t.core.answers[1].first, QString("s2/q2"));
+        QVERIFY(t.core.answers[1].second.contains("no"));
+        page.refresh();
+        QCOMPARE(page.count(), 0);
+        QVERIFY(page.current().isEmpty());
+
+        // A line says what it is about.
+        t.core.ask("s1", at(permission("p5"), 1));
+        t.core.ask("s2", at(oneChoice(), 9));
+        t.core.ask("s3", at(permission("p6"), 5));
+        page.refresh();
+        QStringList about;
+        for (const auto &l : page.lines()) about << l.toMap().value("title").toString();
+        about << page.card().value("title").toString();
+        QVERIFY2(about.contains("Wants to run a command: ls -la"), qPrintable(about.join(" | ")));
+        page.openLine("s3");
+        about.clear();
+        for (const auto &l : page.lines()) about << l.toMap().value("title").toString();
+        QVERIFY2(about.contains("Which database?"), qPrintable(about.join(" | ")));
+
+        // The open card shows the command itself, so its heading does not repeat it.
+        page.openLine("s1");
+        QCOMPARE(page.current().value("title").toString(), QString("Wants to run a command"));
+
+        // Claude's hook takes a yes without the terminal here; a typed text does not go.
+        t.terminals.here.remove("s1");
+        page.openLine("s1");
+        QVERIFY(!page.openOnly());
+        QVERIFY(page.controls().value("buttons").toList().first().toMap().value("enabled").toBool());
+        QVERIFY(!page.controls().value("fieldEnabled").toBool());
+
+        // What only a terminal takes: "Open agent", and no key answers.
+        t.core.ask("s1", at(message("m9"), 1));
+        page.refresh();
+        page.openLine("s1");
+        QVERIFY(page.openOnly());
+        QVERIFY(page.buttons().isEmpty());
+        page.press(true);
+        QCOMPARE(t.core.answers.size(), 2);
+    }
+
+    void digitsPickOptionsOfAChoice()
+    {
+        Setup t;
+        QuestionsPage page(t.c, [&] { return t.core.sessions.values(); }, [](const Session &) { return QVariantMap{}; });
+        QObject::connect(&t.c, &QuestionsController::changed, &page, &QuestionsPage::refresh);
+        t.core.ask("s1", twoChoices());
+        page.refresh();
+        page.pick(1);
+        page.pick(2);
+        QVERIFY(t.core.answers.isEmpty());
+        QVERIFY(page.controls().value("sendEnabled").toBool());
+        t.c.sendFor("s1", page.card().value("key").toString());
+        const auto chosen = t.core.answers.value(0).second.value("choices").toObject();
+        QCOMPARE(chosen.value("Which region?").toString(), QString("us-east-1"));
+        QCOMPARE(chosen.value("What to add?").toString(), QString("Logs"));
+    }
+
+
+    void aNotificationOffersWhatTheQuestionCanBeAnsweredWith()
+    {
+        auto labels = [](const NoticePlan &p) { QStringList out; for (const auto &b : p.buttons) out << b.label; return out; };
+        auto plan = [&](const Question &q, bool canType = true, const QString &id = {}) {
+            return noticePlan(waitingSession(q), id.isEmpty() ? q.id : id, "body", canType);
+        };
+        const NoticePlan command = plan(permission());
+        QCOMPARE(labels(command), QStringList({"Yes", "No"}));
+        QVERIFY(command.reply && command.stays);
+        QCOMPARE(command.body, QString("Wants to run a command: ls -la"));
+
+        Question choice = oneChoice();
+        choice.questions[0].options = {{"R&D", ""}, {"Ops", ""}, {"Both", ""}};
+        QCOMPARE(labels(plan(choice)), QStringList({"R\uFF06D", "Ops", "Both"}));
+        QCOMPARE(plan(choice).buttons[0].answer.value("choices").toObject().value("Which database?").toString(), QString("R&D"));
+        choice.questions[0].options << QuestionOption{"Neither", ""};
+        QCOMPARE(labels(plan(choice)), QStringList({"R\uFF06D", "Ops", "Open"}));
+        QVERIFY(plan(choice).buttons[2].answer.isEmpty());
+        QVERIFY(plan(twoChoices()).buttons.isEmpty());
+
+        // Another app runs the terminal: what Claude's hook takes is still offered, a text is not.
+        QCOMPARE(labels(plan(permission(), false)), QStringList({"Yes", "No"}));
+        QVERIFY(!plan(permission(), false).reply);
+        QCOMPARE(labels(plan(oneChoice(), false)), QStringList({"DocumentDB", "Mongo"}));
+        QVERIFY(!plan(oneChoice(), false).reply);
+        QCOMPARE(labels(plan(message(), false)), QStringList{"Open"});
+        Session codex = waitingSession(permission());
+        codex.agent = AgentKind::Codex;
+        QCOMPARE(labels(noticePlan(codex, "p1", "body", false)), QStringList{"Open"});
+        // The question is not that one any more: nothing to answer, and it goes by itself.
+        const NoticePlan old = plan(permission("p2"), true, "p1");
+        QVERIFY(old.buttons.isEmpty() && !old.reply && !old.stays);
+
+        const Session finished = waitingSession(std::nullopt, WaitingReason::Question);
+        const NoticePlan turn = noticePlan(finished, {}, "Finished, your turn", true);
+        QVERIFY(turn.reply && turn.buttons.isEmpty() && !turn.stays);
+        QVERIFY(stillAsked(finished, {}));
+        QVERIFY(!stillAsked(waitingSession(permission("p2")), "p1"));
+    }
+
 };
 
 QTEST_GUILESS_MAIN(TstQuestions)

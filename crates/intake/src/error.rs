@@ -47,10 +47,45 @@ pub enum IntakeError {
     /// Not sent, or refused for a reason told in words.
     #[error("{0}")]
     Declined(String),
+    /// What had to be read before writing was not read, so nothing was written.
+    #[error("{0}")]
+    NotSent(Box<IntakeError>),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("command `{program}` failed: {message}")]
     Command { program: String, message: String },
+}
+
+impl IntakeError {
+    /// The same error when nothing was written yet: what leaves a write in doubt does not here.
+    fn before_writing(self) -> Self {
+        match self {
+            Self::Transport(_)
+            | Self::BadResponse { .. }
+            | Self::Unavailable { .. }
+            | Self::RateLimited { .. }
+            | Self::Status {
+                status: 500..=599, ..
+            }
+            | Self::Refused {
+                status: 500..=599, ..
+            } => Self::NotSent(Box::new(self)),
+            other => other,
+        }
+    }
+}
+
+/// How long all that is read before a write may take.
+const FIRST_READ: Duration = Duration::from_secs(8);
+
+/// Reads what a write depends on.
+pub(crate) async fn first_read<T>(
+    read: impl std::future::Future<Output = Result<T, IntakeError>>,
+) -> Result<T, IntakeError> {
+    match tokio::time::timeout(FIRST_READ, read).await {
+        Ok(read) => read.map_err(IntakeError::before_writing),
+        Err(_) => Err(IntakeError::Transport("no answer in time".into()).before_writing()),
+    }
 }
 
 /// The service as the owner knows it.
@@ -71,7 +106,7 @@ fn unavailable(service: &str, reason: Option<&str>) -> String {
 }
 
 /// A wait, rounded up to the unit it is said in.
-fn in_words(wait: &Duration) -> String {
+pub fn in_words(wait: &Duration) -> String {
     let seconds = wait.as_secs();
     let (count, unit) = match seconds {
         0 => return "a moment".into(),

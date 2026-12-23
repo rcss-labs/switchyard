@@ -23,10 +23,10 @@ SyDialog {
                 required property string itemId
                 required property string title
                 required property string source
-                required property string externalId
+                required property string readableId
                 width: ListView.view.width
                 enabled: !dialog.busy
-                text: app.plainText(externalId + "  " + title)
+                text: app.plainText(readableId + "  " + title)
                 onClicked: {
                     dialog.busy = true
                     app.call("sessions.link_source", { id: dialog.agent.id, source_item_id: itemId }, function(ok, r, m) {

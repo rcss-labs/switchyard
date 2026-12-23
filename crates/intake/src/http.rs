@@ -239,6 +239,9 @@ impl Default for RetryPolicy {
     }
 }
 
+/// The longest a write waits in all for a service that asks for time.
+const WRITE_WAIT: Duration = Duration::from_secs(5);
+
 /// Sends a request that only reads, honouring `Retry-After` on 429 and 503. Any other non-2xx
 /// answer becomes `IntakeError::Status`.
 pub async fn send_checked(
@@ -269,6 +272,7 @@ async fn send(
     write: bool,
 ) -> Result<HttpResponse, IntakeError> {
     let mut attempt = 0;
+    let mut waited = Duration::ZERO;
     loop {
         let response = client.send(request.clone()).await?;
         // 304 answers only a request that says what it has already.
@@ -276,6 +280,7 @@ async fn send(
             return Ok(response);
         }
         let repeatable = match write {
+            // Whoever clicked is waiting; a change that arrives minutes later surprises.
             true => response.status == 429 && response.header("retry-after").is_some(),
             false => response.status == 429 || response.status == 503,
         };
@@ -286,8 +291,14 @@ async fn send(
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .map(Duration::from_secs)
                 .unwrap_or(Duration::from_secs(1));
-            if repeatable && attempt < policy.max_retries && retry_after <= policy.max_wait {
+            let too_long = write && waited + retry_after > WRITE_WAIT;
+            if repeatable
+                && !too_long
+                && attempt < policy.max_retries
+                && retry_after <= policy.max_wait
+            {
                 attempt += 1;
+                waited += retry_after;
                 tokio::time::sleep(retry_after).await;
                 continue;
             }
@@ -577,7 +588,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn how_long_to_wait_is_said_in_words() {
         for (seconds, words) in [
             ("0", "a moment"),
@@ -592,5 +603,14 @@ mod tests {
                 format!("Jira is limiting requests; try again in {words}")
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_write_waits_only_a_few_seconds_in_all() {
+        let (sent, error) = written(429, Some("30")).await;
+        assert_eq!(sent, 1);
+        assert!(matches!(error, IntakeError::RateLimited { .. }), "{error}");
+        // Twice three seconds would be more than a write may wait.
+        assert_eq!(written(429, Some("3")).await.0, 2);
     }
 }
