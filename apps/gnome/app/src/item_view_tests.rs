@@ -240,7 +240,60 @@ fn long_content_comes_in_parts() {
     assert!(leaving.elapsed().as_secs() < 4, "{:?}", leaving.elapsed());
 }
 
+fn a_very_wide_table_shows_its_first_columns() {
+    let text = format!(
+        "|{}\n|{}\n{}",
+        "c|".repeat(2_000),
+        "-|".repeat(2_000),
+        "|x|\n".repeat(20)
+    );
+    let started = Instant::now();
+    let view = crate::markdown_view::view(&text);
+    let window = gtk::Window::new();
+    window.set_child(Some(&crate::util::scrolled(&view)));
+    window.present();
+    pump_until("the table", || view.is_mapped());
+    pump_until_idle();
+    assert!(started.elapsed().as_secs() < 4, "{:?}", started.elapsed());
+    let root: gtk::Widget = view.upcast();
+    let cells = all(&root, &|w| w.has_css_class("sy-cell")).len();
+    assert!(cells <= 4_000, "{cells}");
+    assert!(
+        all(&root, &|w| w
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|l| l.text() == "+1940 columns"))
+        .len()
+            == 1
+    );
+    window.destroy();
+}
+
+fn an_item_that_is_asked_for_shows_although_a_filter_hides_it() {
+    let filter = ViewState {
+        inbox_source: Some("jira".into()),
+        inbox_unseen_only: true,
+        ..Default::default()
+    };
+    let screen = Screen::new(filter, |_| {});
+    screen.read();
+    screen.view.show_item("item-gh-240");
+    screen.settle();
+    assert_eq!(screen.selected(), "item-gh-240");
+    assert!(screen.row_ids().contains(&"item-gh-240".to_string()));
+    let all_sources = all(&screen.root(), &|w| {
+        w.downcast_ref::<gtk::ToggleButton>()
+            .is_some_and(|b| b.label().is_some_and(|l| l == "All"))
+    });
+    assert!(all_sources[0]
+        .downcast_ref::<gtk::ToggleButton>()
+        .unwrap()
+        .is_active());
+    screen.close();
+}
+
 pub(crate) fn the_inbox_page() {
+    a_very_wide_table_shows_its_first_columns();
+    an_item_that_is_asked_for_shows_although_a_filter_hides_it();
     long_content_comes_in_parts();
     what_the_app_picks_is_read_only_after_a_moment();
     // With "Unseen only", opening an item makes it seen: it stays, and no other one is opened for it.

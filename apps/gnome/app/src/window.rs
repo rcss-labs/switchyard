@@ -328,6 +328,8 @@ impl MainWindow {
                     });
                     return gtk::glib::Propagation::Stop;
                 }
+                // The app goes with this window.
+                win.notifications.withdraw_questions();
             }
             gtk::glib::Propagation::Proceed
         });
@@ -1096,7 +1098,10 @@ impl MainWindow {
         }
         self.ctx.save_view();
         match crate::updates::start_again_after_exit() {
-            Ok(()) => self.app.quit(),
+            Ok(()) => {
+                self.notifications.withdraw_questions();
+                self.app.quit()
+            }
             Err(message) => {
                 self.quit_gate.reset();
                 // An automatic restart that failed is not tried again on every refresh.
