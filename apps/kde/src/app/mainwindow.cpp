@@ -278,7 +278,7 @@ void MainWindow::rebuildTrayMenu()
     m_trayMenu->addAction(QStringLiteral("Quit"), this, [this] { requestQuit(); });
 }
 
-void MainWindow::showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId)
+void MainWindow::showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector)
 {
     ++m_shownNotifications;
     auto *n = new KNotification(QStringLiteral("agent-event"), KNotification::CloseOnTimeout);
@@ -290,6 +290,10 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
     if (!sessionId.isEmpty()) {
         auto *open = n->addDefaultAction(QStringLiteral("Open"));
         connect(open, &KNotificationAction::activated, this, [this, sessionId] { showAgent(sessionId, QStringLiteral("terminal")); });
+    }
+    if (!connector.isEmpty()) {
+        auto *open = n->addDefaultAction(QStringLiteral("Open settings"));
+        connect(open, &KNotificationAction::activated, this, [this, connector] { showMainWindow(); m_controller->showConnector(connector); });
     }
     if (kind == QLatin1String("update_available")) {
         auto *open = n->addDefaultAction(QStringLiteral("Open Switchyard"));

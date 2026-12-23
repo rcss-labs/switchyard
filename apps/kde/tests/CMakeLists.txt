@@ -14,6 +14,7 @@ sy_test(tst_insight switchyard_client)
 sy_test(tst_suggest switchyard_client)
 sy_test(tst_workers switchyard_client)
 sy_test(tst_questions switchyard_client)
+sy_test(tst_connectors switchyard_client switchyard_testing)
 sy_test(tst_terminal switchyard_kde)
 sy_test(tst_controller switchyard_kde switchyard_testing)
 

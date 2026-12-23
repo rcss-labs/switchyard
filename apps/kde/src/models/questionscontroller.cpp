@@ -1,6 +1,7 @@
 #include "models/questionscontroller.h"
 
 #include <QDateTime>
+#include <QPointer>
 #include <QTimer>
 #include <memory>
 
@@ -15,6 +16,7 @@ QString kindName(AgentAsk::Kind kind)
     static const QStringList names{"permission", "choice", "plan", "message", "finished", "terminal", "unknown"};
     return names.at(int(kind));
 }
+bool hasEnded(const Session &s) { return s.state == SessionState::Done || s.state == SessionState::Failed; }
 bool hasDialog(const std::optional<Session> &s) { return s && s->question && s->question->kind != QLatin1String("message"); }
 }
 
@@ -92,6 +94,7 @@ void QuestionsController::sessionChanged(const Session &session)
             else setOpen(false);
         }
     }
+    if (hasEnded(session)) dropDrafts(session.id);
     if (session.id == m_agent) refresh();
 }
 
@@ -164,6 +167,21 @@ void QuestionsController::setDraft(const AnswerDraft &draft, const QString &id, 
     if (id == m_agent) refresh();
 }
 
+void QuestionsController::forget(const QString &id)
+{
+    stopWaiting(id);
+    dropDrafts(id);
+    m_phases.removeIf([&](auto it) { return it.key().first == id; });
+    m_failures.remove(id);
+    m_keys.remove(id);
+    m_busy.remove(id);
+}
+
+void QuestionsController::dropDrafts(const QString &id)
+{
+    m_drafts.removeIf([&](auto it) { return it.key().first == id; });
+}
+
 void QuestionsController::toggle()
 {
     if (m_open) return close();
@@ -219,8 +237,14 @@ void QuestionsController::setOwn(int question, const QString &text)
     });
 }
 
-void QuestionsController::pickOption(int question, int option)
+bool QuestionsController::isStale(const QString &clicked) const
 {
+    return !clicked.isEmpty() && clicked != m_card.value("key").toString();
+}
+
+void QuestionsController::pickOption(int question, int option, const QString &clicked)
+{
+    if (isStale(clicked)) return;
     const auto s = m_session(m_agent);
     const auto a = s ? askOf(*s) : std::nullopt;
     if (!a || question < 0 || question >= a->questions.size() || option < 0 || option >= a->questions[question].options.size()) return;
@@ -232,8 +256,9 @@ void QuestionsController::pickOption(int question, int option)
     else editDraft([&](AnswerDraft &d, const AgentAsk &) { d.pick(label, question, q.multi); });
 }
 
-void QuestionsController::clickButton(int index)
+void QuestionsController::clickButton(int index, const QString &clicked)
 {
+    if (isStale(clicked)) return;
     const auto s = m_session(m_agent);
     const auto a = s ? askOf(*s) : std::nullopt;
     if (!a) return;
@@ -241,8 +266,9 @@ void QuestionsController::clickButton(int index)
     if (index >= 0 && index < c.buttons.size() && c.buttons[index].enabled) answerAgent(c.buttons[index].answer, m_agent);
 }
 
-void QuestionsController::send()
+void QuestionsController::send(const QString &clicked)
 {
+    if (isStale(clicked)) return;
     const auto s = m_session(m_agent);
     const auto a = s ? askOf(*s) : std::nullopt;
     if (!a) return;
@@ -329,11 +355,35 @@ void QuestionsController::stopWaiting(const QString &id)
 void QuestionsController::deliver(std::shared_ptr<Typing> typing)
 {
     const QString id = typing->id;
+    // Another question may have taken its place since the click, also during the wait for the dialog.
+    if (const auto a = ask(id); !a || a->key != typing->key) {
+        ended(id, typing->key, {ready, {}});
+        return report(QStringLiteral("The answer was not sent: the agent asks something else now."), id, typing->key, typing->answer);
+    }
     const QJsonValue question = typing->questionId.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(typing->questionId);
     const QJsonObject params{{"id", id}, {"question_id", question}, {"answer", typing->answer}};
-    m_rpc(kAnswer, params, [this, typing](const RpcResult &r) {
+    auto unknown = [this, typing](const QString &why) {
+        ended(typing->id, typing->key, {ready, {}});
+        report(why + " It is not known whether the answer arrived.", typing->id, typing->key, typing->answer);
+    };
+    // One of the two counts: the reply, or the time that ran out.
+    auto *limit = new QTimer(this);
+    limit->setSingleShot(true);
+    auto waiting = std::make_shared<bool>(true);
+    connect(limit, &QTimer::timeout, this, [limit, waiting, unknown] {
+        limit->deleteLater();
+        *waiting = false;
+        unknown(QStringLiteral("Switchyard Core did not answer in time."));
+    });
+    limit->start(m_answerLimit);
+    m_rpc(kAnswer, params, [this, typing, limit = QPointer<QTimer>(limit), waiting, unknown](const RpcResult &r) {
+        if (!*waiting) return;
+        *waiting = false;
+        if (limit) { limit->stop(); limit->deleteLater(); }
         const QString &id = typing->id, &key = typing->key;
-        if (!r.ok && r.errorCode == error_code::QuestionGone) {
+        if (!r.ok && r.sent) {
+            unknown(QStringLiteral("The connection to Switchyard Core was lost."));
+        } else if (!r.ok && r.errorCode == error_code::QuestionGone) {
             ended(id, key, {ready, {}});
             if (m_agent == id) close();
             const QString sentence = QStringLiteral("That question was already answered. Nothing was sent.");
@@ -358,7 +408,8 @@ void QuestionsController::deliver(std::shared_ptr<Typing> typing)
 void QuestionsController::report(const QString &sentence, const QString &id, const QString &sentKey, const QJsonObject &unsent)
 {
     const auto a = ask(id);
-    if (const QString text = unsent.value("text").toString(); !text.isEmpty()) {
+    const auto s = m_session(id);
+    if (const QString text = unsent.value("text").toString(); !text.isEmpty() && s && !hasEnded(*s)) {
         // Never under another question: then it waits for the finished turn.
         const QString key = a && a->key == sentKey ? sentKey : QStringLiteral("finished");
         AnswerDraft d = draft(id, key);

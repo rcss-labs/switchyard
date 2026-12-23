@@ -91,9 +91,9 @@ struct AnswerControls {
 };
 
 /// Whether `text` is in the last five lines of a screen that are not empty, joined over line ends; only letters and
-/// digits count, in any case. Codex may ask for several commands at once and shows their dialogs in its own order, so
-/// where there is a `dialogCommand` and the screen has command lines ("$ ..."), one of them must be its start, or it
-/// theirs.
+/// digits count, in any case. Codex may ask for several commands at once and shows their dialogs in its own order:
+/// with a `dialogCommand`, the last command line ("$ ...") of the screen has to be that command, wrapped or not;
+/// without one, the dialog must not be a command's.
 bool showsDialog(const QStringList &screen, const QString &text, const QString &dialogCommand = {});
 
 /// The row of a terminal where `needle` begins, the last time it shows. A CLI wraps and indents what it prints and

@@ -4,12 +4,14 @@ add_library(switchyard_client STATIC
     client/wire.h
     client/coreclient.cpp
     client/coreclient.h
+    client/oneshotcall.cpp client/oneshotcall.h
     models/listmodels.cpp
     models/listmodels.h
     models/insight.cpp models/insight.h models/rowsmodel.cpp models/rowsmodel.h
     models/insightcontrollers.cpp models/insightcontrollers.h
     models/suggest.cpp models/suggest.h
     models/question.cpp models/question.h models/questionscontroller.cpp models/questionscontroller.h
+    models/connectors.cpp models/connectors.h models/connectorscontroller.cpp models/connectorscontroller.h
     models/workerslayout.cpp models/workerslayout.h models/workerscontroller.cpp models/workerscontroller.h
 )
 target_include_directories(switchyard_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -72,7 +74,9 @@ qt_add_qml_module(switchyard_ui
         qml/Brand.qml
         qml/BriefTab.qml
         qml/Chip.qml
-        qml/ConnectorTokenRow.qml
+        qml/ConnectorCard.qml
+        qml/ConnectorForm.qml
+        qml/FormField.qml
         qml/ProgramRow.qml
         qml/CredentialsPane.qml
         qml/DialogButtons.qml

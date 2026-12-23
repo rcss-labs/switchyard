@@ -24,14 +24,25 @@ FocusScope {
     readonly property bool fieldReady: shown && !!controls.field && !!controls.fieldEnabled
     onFieldReadyChanged: if (fieldReady) Qt.callLater(() => field.forceActiveFocus())
 
-    // Ctrl+Return sends; Return alone is a line break. A held one sends once: not the question that follows.
+    // A held key sends once: not the question that follows.
+    function isReturn(event) { return event.key === Qt.Key_Return || event.key === Qt.Key_Enter }
     function sendKey(event) {
-        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ControlModifier)) {
-            event.accepted = true
-            if (!event.isAutoRepeat) app.question.send()
+        event.accepted = true
+        if (!event.isAutoRepeat) app.question.send(card.key)
+    }
+    // In a field Return sends, as in the terminal, and Shift+Return is the field's own: a new line. While an input
+    // method composes, Return is its own, and from an empty field nothing is sent.
+    function fieldKey(event, field) {
+        if (!isReturn(event) || field.inputMethodComposing) return
+        const modifiers = event.modifiers & ~Qt.KeypadModifier
+        if (modifiers === Qt.ControlModifier) sendKey(event)
+        else if (modifiers === Qt.NoModifier) {
+            if (field.text.trim() !== "") sendKey(event)
+            else event.accepted = true
         }
     }
-    Keys.onPressed: (event) => sendKey(event)
+    // Outside the fields only Ctrl+Return sends.
+    Keys.onPressed: (event) => { if (isReturn(event) && (event.modifiers & Qt.ControlModifier)) sendKey(event) }
 
     /// The field shows the draft of the question on screen, also after it was sent or given back.
     function syncDraft() {
@@ -165,7 +176,9 @@ FocusScope {
                             Accessible.name: modelData.label + (modelData.description ? ". " + modelData.description : "")
                             Accessible.checkable: !drop.controls.sendsOnPick
                             Accessible.checked: chosen
-                            onClicked: app.question.pickOption(one.index, index)
+                            property string clicked
+                            onPressed: clicked = drop.card.key
+                            onClicked: app.question.pickOption(one.index, index, clicked)
                             background: Rectangle {
                                 radius: Kirigami.Units.cornerRadius
                                 color: option.hovered && option.enabled ? Qt.tint(drop.colors.box, Qt.rgba(0.96, 0.45, 0, 0.14)) : drop.colors.box
@@ -220,16 +233,22 @@ FocusScope {
                             }
                         }
                     }
-                    QQC2.TextField {
+                    QQC2.TextArea {
                         id: own
                         objectName: "own_" + one.index
                         Layout.fillWidth: true
                         enabled: !!drop.controls.choicesEnabled
+                        textFormat: TextEdit.PlainText
+                        wrapMode: TextEdit.Wrap
+                        KeyNavigation.priority: KeyNavigation.BeforeItem
+                        // Tab goes on to what follows, as from a field of one line.
+                        Keys.onTabPressed: own.nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+                        Keys.onBacktabPressed: own.nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
                         placeholderText: "Or type your own answer\u2026"
                         Accessible.name: "Your own answer to: " + app.plainText(one.modelData.question)
                         Component.onCompleted: text = app.question.draftOwn(one.index)
-                        onTextEdited: app.question.setOwn(one.index, text)
-                        Keys.onPressed: (event) => drop.sendKey(event)
+                        onTextChanged: if (drop.shown && text !== app.question.draftOwn(one.index)) app.question.setOwn(one.index, text)
+                        Keys.onPressed: (event) => drop.fieldKey(event, own)
                         Connections {
                             target: app.question
                             function onChanged() {
@@ -278,7 +297,9 @@ FocusScope {
                             objectName: "answer_" + slot.index
                             text: slot.modelData.title
                             enabled: slot.modelData.enabled
-                            onClicked: app.question.clickButton(slot.index)
+                            property string clicked
+                            onPressed: clicked = drop.card.key
+                            onClicked: app.question.clickButton(slot.index, clicked)
                         }
                     }
                     Component {
@@ -288,7 +309,9 @@ FocusScope {
                             objectName: "answer_" + slot.index
                             text: slot.modelData.title
                             enabled: slot.modelData.enabled
-                            onClicked: app.question.clickButton(slot.index)
+                            property string clicked
+                            onPressed: clicked = drop.card.key
+                            onClicked: app.question.clickButton(slot.index, clicked)
                         }
                     }
                 }
@@ -311,7 +334,7 @@ FocusScope {
                     placeholderText: drop.controls.placeholder || ""
                     Accessible.name: placeholderText
                     onTextChanged: if (drop.shown && text !== app.question.draftText()) app.question.setText(text)
-                    Keys.onPressed: (event) => drop.sendKey(event)
+                    Keys.onPressed: (event) => drop.fieldKey(event, field)
                     KeyNavigation.priority: KeyNavigation.BeforeItem
                 }
             }
@@ -347,7 +370,9 @@ FocusScope {
             objectName: "answerSend"
             text: "Send"
             enabled: !!drop.controls.sendEnabled
-            onClicked: app.question.send()
+            property string clicked
+            onPressed: clicked = drop.card.key
+            onClicked: app.question.send(clicked)
         }
     }
     Component {
@@ -356,7 +381,9 @@ FocusScope {
             objectName: "answerSend"
             text: "Send"
             enabled: !!drop.controls.sendEnabled
-            onClicked: app.question.send()
+            property string clicked
+            onPressed: clicked = drop.card.key
+            onClicked: app.question.send(clicked)
         }
     }
 }

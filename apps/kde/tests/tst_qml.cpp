@@ -19,6 +19,7 @@
 #include <QQuickStyle>
 #include <QTemporaryDir>
 #include <QTextDocument>
+#include <QClipboard>
 #include <QtTest>
 
 #include "app/appcontroller.h"
@@ -179,6 +180,8 @@ static void clickTerminal(Harness &s)
     QTest::mouseClick(target, Qt::LeftButton, Qt::NoModifier, target->mapFrom(s.window->terminalHost(), inHost));
     s.settle(400);
 }
+
+static QString textOf(Harness &s, const char *name) { auto *item = s.itemNamed(name); return item ? item->property("text").toString() : QString(); }
 
 class TstQml : public QObject {
     Q_OBJECT
@@ -2583,27 +2586,371 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
-    void connectorTokenFieldIsMaskedAndClearedAfterSaving()
+    // ---- connecting Jira, GitHub, Slack and 1Password (docs/superpowers/specs/2026-12-23-connectors-design.md) ----
+
+    void theCardsSayTheStateAndTheFormConnects()
     {
         Harness s;
         QVERIFY(s.waitConnected());
         s.openSettings("sources");
-        auto *root = s.window->quickWidget()->rootObject();
-        QQuickItem *field = nullptr;
-        for (auto *item : visualItems(root)) {
-            if (item->property("echoMode").isValid() && item->property("placeholderText").toString() == "Paste a new token") { field = item; break; }
+        QTRY_COMPARE(::textOf(s, "connectorWords-jira"), QString::fromUtf8("Connected as Sam Example \u00b7 acme.atlassian.net"));
+        QCOMPARE(::textOf(s, "connectorWords-slack"), "Not connected");
+        QVERIFY(!s.itemNamed("connectorWords-onepassword") || !s.itemNamed("connectorWords-onepassword")->isVisible());
+        for (auto *item : visualItems(s.window->quickWidget()->rootObject()))
+            QVERIFY(item->property("placeholderText").toString() != "Paste a new token");
+        s.scrollTo("connector-connect-slack");
+        click(s, "connector-connect-slack");
+        QVERIFY(shown(s, "connectorToken"));
+        QVERIFY(!shown(s, "connectorSite"));
+        auto *token = s.itemNamed("connectorToken");
+        QTRY_VERIFY(token->hasActiveFocus());
+        QVERIFY(!s.itemNamed("connectorSubmit")->isEnabled());
+        QCOMPARE(token->property("echoMode").toInt(), 2); // TextInput.Password
+        QVERIFY(!s.itemNamed("connectorReveal")->isEnabled());
+        QTest::keyClicks(s.window->quickWidget(), "made up token");
+        QCOMPARE(token->property("text").toString(), "madeuptoken");
+        click(s, "connectorReveal");
+        QCOMPARE(token->property("echoMode").toInt(), 0);
+        QCOMPARE(token->property("selectedText").toString(), "");
+        QTRY_VERIFY(token->hasActiveFocus());
+        // The label is above the field, the field takes the width of the form, the link and its help are under it.
+        auto *label = s.itemNamed("connectorLabel-token");
+        QVERIFY(sceneRect(label).bottom() <= sceneRect(token).top());
+        QVERIFY(token->width() > 300);
+        QVERIFY(sceneRect(s.itemNamed("connectorTokenPage")).top() >= sceneRect(token).bottom());
+        QVERIFY(sceneRect(s.itemNamed("connectorPermissions")).top() >= sceneRect(s.itemNamed("connectorTokenPage")).bottom());
+        FakeOpener opener;
+        s.controller.setLinkOpener(&opener);
+        click(s, "connectorTokenPage");
+        QCOMPARE(opener.urls.size(), 1);
+        QVERIFY(opener.urls.first().toString(QUrl::FullyEncoded).startsWith("https://api.slack.com/apps?new_app=1&manifest_yaml=display"));
+        click(s, "connectorSubmit");
+        QTRY_VERIFY(!shown(s, "connectorToken"));
+        QCOMPARE(s.daemon.receivedTokens.value("slack"), "madeuptoken");
+        QTRY_COMPARE(::textOf(s, "connectorWords-slack"), QString::fromUtf8("Connected as sam \u00b7 Acme workspace"));
+        QCOMPARE(s.controller.connectors()->token(), "");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aRefusedFieldGetsTheKeyboardWithItsTextSelected()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.setConnector("jira", "not_set");
+        s.openSettings("sources");
+        QTRY_COMPARE(::textOf(s, "connectorWords-jira"), "Not connected");
+        click(s, "connector-connect-jira");
+        QTRY_VERIFY(shown(s, "connectorSite"));
+        auto *site = s.itemNamed("connectorSite"), *email = s.itemNamed("connectorEmail"), *token = s.itemNamed("connectorToken");
+        QCOMPARE(site->property("text").toString(), "example.atlassian.net"); // the stored setting
+        QTRY_VERIFY(token->hasActiveFocus());
+        QTest::keyClicks(s.window->quickWidget(), "bad-made-up");
+        click(s, "connectorSubmit");
+        QTRY_VERIFY(shown(s, "connectorError-token"));
+        QTRY_VERIFY(token->hasActiveFocus());
+        QCOMPARE(token->property("selectedText").toString().size(), token->property("text").toString().size());
+        QVERIFY(token->property("refused").toBool());
+        QVERIFY(!site->property("refused").toBool());
+        QCOMPARE(sceneRect(s.itemNamed("connectorError-token")).left(), sceneRect(token).left());
+        QVERIFY(sceneRect(s.itemNamed("connectorError-token")).top() >= sceneRect(token).bottom());
+        QCOMPARE(token->property("text").toString(), "bad-made-up");
+        QVERIFY(!shown(s, "connectorUnchecked"));
+        // A paste into Site becomes the host at once; a refused site takes the keyboard.
+        site->setProperty("text", "https://nosuch.atlassian.net/jira/your-work");
+        QMetaObject::invokeMethod(site, "textEdited");
+        QCOMPARE(site->property("text").toString(), "nosuch.atlassian.net");
+        QVERIFY(!shown(s, "connectorError-token"));
+        click(s, "connectorSubmit");
+        QTRY_VERIFY(shown(s, "connectorError-site"));
+        QTRY_VERIFY(site->hasActiveFocus());
+        QVERIFY(sceneRect(s.itemNamed("connectorError-site")).bottom() <= sceneRect(email).top());
+    }
+
+    void onlyAnUnreachableServiceOffersSavingWithoutChecking()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_COMPARE(::textOf(s, "connectorWords-slack"), "Not connected");
+        s.scrollTo("connector-connect-slack");
+        click(s, "connector-connect-slack");
+        QTRY_VERIFY(shown(s, "connectorToken") && s.itemNamed("connectorToken")->hasActiveFocus());
+        QTest::keyClicks(s.window->quickWidget(), "offline-made-up");
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Return);
+        QTRY_VERIFY(shown(s, "connectorFailure"));
+        s.settle(300);
+        click(s, "connectorUnchecked");
+        QTRY_VERIFY(!shown(s, "connectorToken"));
+        QTRY_COMPARE(::textOf(s, "connectorWords-slack"), "Saved, not checked yet");
+    }
+
+    void cancelEndsTheCheckAndWipesWhatWasTyped()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.server.setHandler("connectors.connect", [](const QJsonObject &) { return FakeReply::defer(); });
+        s.openSettings("sources");
+        QTRY_COMPARE(::textOf(s, "connectorWords-slack"), "Not connected");
+        s.scrollTo("connector-connect-slack");
+        click(s, "connector-connect-slack");
+        QTRY_VERIFY(shown(s, "connectorToken") && s.itemNamed("connectorToken")->hasActiveFocus());
+        QTest::keyClicks(s.window->quickWidget(), "made-up-token");
+        click(s, "connectorSubmit");
+        QCOMPARE(::textOf(s, "connectorSubmit"), QString::fromUtf8("Checking\u2026"));
+        QCOMPARE(s.server.clientCount(), 2);
+        click(s, "connectorCancel");
+        QTRY_VERIFY(!shown(s, "connectorToken"));
+        QTRY_COMPARE(s.server.clientCount(), 1);
+        click(s, "connector-connect-slack");
+        QTRY_VERIFY(shown(s, "connectorToken"));
+        QCOMPARE(s.itemNamed("connectorToken")->property("text").toString(), "");
+        QCOMPARE(s.itemNamed("connectorToken")->property("echoMode").toInt(), 2);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(!shown(s, "connectorToken"));
+        QCOMPARE(s.controller.connectors()->formService(), "");
+    }
+
+    void disconnectingAsksOnce()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "connector-disconnect-jira"));
+        click(s, "connector-disconnect-jira");
+        QVERIFY(shown(s, "connectorDisconnectButtonsAccept"));
+        QCOMPARE(s.server.countOf("connectors.disconnect"), 0);
+        click(s, "connectorDisconnectButtonsAccept");
+        QTRY_COMPARE(::textOf(s, "connectorWords-jira"), "Not connected");
+        QTRY_VERIFY(!s.itemNamed("sourceSwitch-jira")->property("checked").toBool());
+        QCOMPARE(s.daemon.settings.jiraBaseUrl, "https://example.atlassian.net"); // kept
+    }
+
+    void theQueryIsTestedOnItsCard()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "jiraTest"));
+        click(s, "jiraTest");
+        QTRY_COMPARE(::textOf(s, "jqlResult"), "Finds 23 tickets");
+        s.itemNamed("jiraJql")->setProperty("text", "a === b");
+        QVERIFY(!shown(s, "jqlResult"));
+        click(s, "jiraTest");
+        QTRY_VERIFY(::textOf(s, "jqlResult").startsWith("Error in the JQL query"));
+    }
+
+    void settingsAreSavedOnTopOfFreshOnesSoAnOldSiteNeverComesBack()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "jiraJql"));
+        s.itemNamed("jiraJql")->setProperty("text", "project = ABC");
+        // A connect elsewhere changes the site; an event reaches the open page and keeps what the owner typed.
+        s.daemon.settings.jiraBaseUrl = "https://new.atlassian.net";
+        s.daemon.setConnector("jira", "connected");
+        QTRY_COMPARE(s.controller.settings().value("jira_base_url").toString(), "https://new.atlassian.net");
+        QCOMPARE(s.itemNamed("jiraJql")->property("text").toString(), "project = ABC");
+        // Changed again, with no event at all.
+        s.daemon.settings.jiraBaseUrl = "https://newer.atlassian.net";
+        s.daemon.settings.jiraEmail = "other@acme.example";
+        s.scrollTo("sourcesSave");
+        click(s, "sourcesSave");
+        QTRY_COMPARE(s.daemon.settings.jiraJql, "project = ABC");
+        QCOMPARE(s.daemon.settings.jiraBaseUrl, "https://newer.atlassian.net");
+        QCOMPARE(s.daemon.settings.jiraEmail, "other@acme.example");
+        const auto sent = s.server.requests().last().second.value("settings").toObject();
+        QVERIFY2(!sent.contains("jira_base_url") && !sent.contains("jira_email"), qPrintable(sent.keys().join(' ')));
+    }
+
+    void theInboxSaysWhatIsWrongWithASourceAndGoesToItsCard()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.settings.enabledSources = {SourceKind::Jira, SourceKind::Github, SourceKind::Slack};
+        auto jira = FakeDaemon::connectorEntry("jira", "connected");
+        jira["problem"] = "The value 'ABX' does not exist for the field 'project'.";
+        s.daemon.connectors["jira"] = jira;
+        s.daemon.setConnector("github", "refused");
+        s.daemon.setConnector("slack", "incomplete");
+        s.smallestWindow();
+        s.openInbox();
+        QTRY_VERIFY(shown(s, "sourceProblem-slack"));
+        QCOMPARE(::textOf(s, "sourceProblem-github"), "GitHub no longer accepts this token.");
+        QVERIFY(::textOf(s, "sourceProblem-jira").startsWith("Jira does not accept the query"));
+        for (const char *name : {"sourceProblemButton-jira", "sourceProblemButton-github", "sourceProblemButton-slack"})
+            QVERIFY2(sceneRect(s.itemNamed(name)).right() <= s.window->width() && shown(s, name), name);
+        QVERIFY2(s.itemNamed("inboxList")->height() >= 200, qPrintable(QString::number(s.itemNamed("inboxList")->height())));
+        click(s, "sourceProblemButton-slack");
+        QTRY_VERIFY(shown(s, "connectorWords-slack"));
+        s.settle(600);
+        const QRect card = sceneRect(s.itemNamed("connectorWords-slack"));
+        QVERIFY2(card.top() > 0 && card.bottom() < s.window->height(), qPrintable(QString::number(card.top())));
+    }
+
+    void theCredentialsPageFitsTheSmallestWindowAndShowsAValueOnRequest()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.smallestWindow();
+        s.openSettings("credentials");
+        QTRY_COMPARE(::textOf(s, "connectorWords-onepassword"), QString::fromUtf8("Connected as service account \u00b7 3 vaults"));
+        for (const char *name : {"connectorWords-onepassword", "connector-disconnect-onepassword", "connector-edit-onepassword"}) {
+            const QRect r = sceneRect(s.itemNamed(name));
+            QVERIFY2(r.right() <= s.window->width() && r.bottom() <= s.window->height(), name);
         }
-        QVERIFY(field);
-        QCOMPARE(field->property("echoMode").toInt(), 2); // TextInput.Password
-        field->setProperty("text", "super-secret-token");
-        // find the Save token button next to it and click it
-        QQuickItem *save = nullptr;
-        for (auto *item : field->parentItem()->childItems())
-            if (item->property("text").toString() == "Save token") save = item;
-        QVERIFY(save);
-        QMetaObject::invokeMethod(save, "clicked");
-        QVERIFY(QTest::qWaitFor([&] { return s.daemon.receivedTokens.value("jira") == "super-secret-token"; }, 3000));
-        QVERIFY(field->property("text").toString().isEmpty());
+        s.scrollTo("credentialNew");
+        click(s, "credentialNew");
+        auto *value = s.itemNamed("credentialValue");
+        QCOMPARE(value->property("echoMode").toInt(), 2);
+        // Nothing to show yet.
+        QVERIFY(!s.itemNamed("credentialReveal")->isEnabled());
+        // A value of more than one line (a key, a certificate) is pasted: the lines inside stay.
+        QGuiApplication::clipboard()->setText("\n  first line\nsecond line  \r\n");
+        value->forceActiveFocus();
+        QMetaObject::invokeMethod(value, "paste");
+        s.scrollTo("credentialReveal");
+        click(s, "credentialReveal");
+        QCOMPARE(value->property("echoMode").toInt(), 0);
+        QCOMPARE(value->property("selectedText").toString(), "");
+        click(s, "credentialReveal");
+        QCOMPARE(value->property("echoMode").toInt(), 2);
+        QCOMPARE(value->property("selectedText").toString(), "");
+        // The same field as the connector form's: its label above, a border.
+        QVERIFY(value->property("refused").isValid());
+        s.itemNamed("credentialName")->setProperty("text", "made-up");
+        s.itemNamed("credentialEnvVar")->setProperty("text", "MADE_UP");
+        s.scrollTo("credentialsSave");
+        click(s, "credentialsSave");
+        QTRY_COMPARE(s.daemon.lastCredentialSave.value("secret").toString(), "  first line\nsecond line  ");
+        QTRY_COMPARE(value->property("text").toString(), "");
+    }
+
+    void anOlderCoreOnlySaysWhetherATokenIsThere()
+    {
+        Harness s(true, true, false);
+        s.daemon.connectMethod = false;
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_COMPARE(::textOf(s, "connectorWords-jira"), "Saved, not checked");
+        QVERIFY(shown(s, "connector-edit-jira"));
+        QVERIFY(!shown(s, "connector-disconnect-jira"));
+        QVERIFY(!shown(s, "jiraTest"));
+    }
+
+    void connectorPictures()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        auto put = [&](const QJsonObject &e) { s.daemon.setConnector(e); };
+        auto entry = [](const char *name, const char *state) { return FakeDaemon::connectorEntry(name, state); };
+        s.daemon.settings.enabledSources = {SourceKind::Jira, SourceKind::Github, SourceKind::Slack};
+        s.daemon.settings.jiraBaseUrl.clear();
+        s.daemon.settings.jiraEmail.clear();
+        put(entry("jira", "connected")); put(entry("github", "not_set")); put(entry("slack", "unreachable"));
+        s.openSettings("sources");
+        QTRY_VERIFY(::textOf(s, "connectorWords-slack").startsWith("Slack cannot be reached"));
+        s.settle(500);
+        s.shot("sources-connected-notset-unreachable");
+        put(entry("jira", "refused")); put(entry("github", "unchecked")); put(entry("slack", "incomplete"));
+        s.settle(600);
+        s.shot("sources-refused-unchecked-incomplete");
+        const QSize size = s.window->size();
+        s.smallestWindow();
+        s.shot("sources-narrow");
+        s.window->resize(size);
+        s.settle(400);
+
+        put(entry("jira", "connected")); put(entry("github", "connected")); put(entry("slack", "connected"));
+        s.openSettings("credentials");
+        s.settle(500);
+        s.shot("credentials-1password-connected");
+        put(entry("onepassword", "not_set"));
+        s.settle(500);
+        s.shot("credentials-1password-notset");
+
+        put(entry("jira", "not_set")); put(entry("slack", "not_set"));
+        s.openSettings("sources");
+        QTRY_COMPARE(::textOf(s, "connectorWords-jira"), "Not connected");
+        auto *c = s.controller.connectors();
+        auto open = [&](const char *service) {
+            c->close();
+            s.settle(500);
+            c->open(service);
+            s.settle(600);
+        };
+        auto jiraFilled = [&](const char *token, const char *site = "https://acme.atlassian.net/jira/your-work") {
+            c->setSite(site);
+            c->setEmail("sam@acme.example");
+            c->setToken(token);
+            s.settle(300);
+        };
+        open("jira");
+        s.shot("form-jira-empty");
+        jiraFilled("made-up-token-1234567890");
+        s.shot("form-jira-filled");
+        s.server.setHandler("connectors.connect", [](const QJsonObject &) { return FakeReply::defer(); });
+        c->submit();
+        s.settle(400);
+        s.shot("form-jira-checking");
+        c->close();
+        s.daemon.reinstallConnect();
+        const struct { const char *name, *token, *site; } cases[] = {
+            {"form-jira-refused-token", "bad-made-up-token", "acme.atlassian.net"},
+            {"form-jira-refused-site", "made-up-token", "nosuch.atlassian.net"},
+            {"form-jira-unreachable", "offline-made-up-token", "acme.atlassian.net"}};
+        for (const auto &x : cases) {
+            open("jira");
+            jiraFilled(x.token, x.site);
+            c->submit();
+            QTRY_VERIFY(!c->checking());
+            s.settle(500);
+            s.shot(x.name);
+        }
+        open("slack");
+        s.shot("form-slack-empty");
+        c->setToken("xoxb-bad-made-up");
+        c->submit();
+        QTRY_VERIFY(!c->checking());
+        s.settle(500);
+        s.shot("form-slack-bot-token");
+        c->close();
+        put(entry("github", "refused"));
+        s.settle(400);
+        open("github");
+        s.shot("form-github-replace");
+        c->close();
+        s.settle(500);
+
+        put(entry("jira", "connected")); put(entry("github", "connected")); put(entry("slack", "connected"));
+        QTRY_VERIFY(shown(s, "jiraTest"));
+        click(s, "jiraTest");
+        s.shot("jql-count");
+        s.itemNamed("jiraJql")->setProperty("text", "assignee === me");
+        click(s, "jiraTest");
+        s.shot("jql-error");
+
+        auto wrong = entry("jira", "connected");
+        wrong["problem"] = "The value 'ABX' does not exist for the field 'project'.";
+        put(wrong); put(entry("github", "refused")); put(entry("slack", "incomplete"));
+        s.settle(400);
+        s.shot("sources-wrong-query");
+        s.openInbox();
+        s.settle(500);
+        s.shot("inbox-problem-rows");
+        put(entry("jira", "connected")); put(entry("slack", "connected"));
+        s.daemon.inbox.clear();
+        s.controller.refreshInbox();
+        s.settle(600);
+        s.shot("inbox-empty-with-problem");
+        put(entry("slack", "incomplete"));
+        s.smallestWindow();
+        s.openInbox();
+        QTRY_VERIFY(shown(s, "sourceProblemButton-slack"));
+        click(s, "sourceProblemButton-slack");
+        s.settle(600);
+        s.shot("sources-opened-from-inbox-slack");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
     // ---- the orange bar and its dropdown (docs/superpowers/specs/2026-12-23-answer-questions-design.md) ----
@@ -2620,7 +2967,6 @@ private slots:
         q.id = "m1"; q.kind = "message"; q.title = q.text = "Should I apply it to the dev account now?"; q.yesNo = true;
         return q;
     }
-    static QString textOf(Harness &s, const char *name) { auto *item = s.itemNamed(name); return item ? item->property("text").toString() : QString(); }
 
     void theOrangeBarSaysWhatIsAskedInTheSameWordsEverywhere()
     {
@@ -2628,8 +2974,8 @@ private slots:
         openTerminalRunning(s, "exec sleep 100000");
         s.daemon.ask("s3", commandQuestion());
         QTRY_VERIFY(shown(s, "askBar"));
-        QCOMPARE(textOf(s, "askTitle"), QString("Wants to run a command"));
-        QCOMPARE(textOf(s, "askVerb"), QString("Answer"));
+        QCOMPARE(::textOf(s, "askTitle"), QString("Wants to run a command"));
+        QCOMPARE(::textOf(s, "askVerb"), QString("Answer"));
         QVERIFY2(!shown(s, "bannerMessage"), "the old words are still there");
         QCOMPARE(s.itemNamed("headerChip")->property("label").toString(), QString("Wants to run a command"));
         QVERIFY2(visibleText(s).contains(" - Wants to run a command"), "the sidebar");
@@ -2639,11 +2985,11 @@ private slots:
         choice.id = "c"; choice.kind = "choice"; choice.title = choice.text = "Which database?";
         choice.questions = {{"Which database?", "Database", false, {{"A", ""}, {"B", ""}}}};
         s.daemon.ask("s3", choice);
-        QTRY_COMPARE(textOf(s, "askTitle"), QString("Which database?"));
+        QTRY_COMPARE(::textOf(s, "askTitle"), QString("Which database?"));
         QCOMPARE(s.itemNamed("headerChip")->property("label").toString(), QString("Asks you"));
         s.daemon.finishTurn("s3", "All done.");
-        QTRY_COMPARE(textOf(s, "askTitle"), QString("Finished, your turn"));
-        QCOMPARE(textOf(s, "askVerb"), QString("Reply"));
+        QTRY_COMPARE(::textOf(s, "askTitle"), QString("Finished, your turn"));
+        QCOMPARE(::textOf(s, "askVerb"), QString("Reply"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -2677,7 +3023,7 @@ private slots:
             QVERIFY2(d.height() > 60, qPrintable(QString::number(d.height())));
             QVERIFY2(d.height() <= host.height() * 6 / 10 + 1, qPrintable(QString("%1 of %2").arg(d.height()).arg(host.height())));
             if (tall) QVERIFY2(d.height() >= host.height() * 6 / 10 - 2, "a long command takes all it may and scrolls");
-            QCOMPARE(textOf(s, "askVerb"), QString("Hide"));
+            QCOMPARE(::textOf(s, "askVerb"), QString("Hide"));
             QCOMPARE(terminal->geometry(), host);
             QCOMPARE(view->size(), viewSize);
             QVERIFY(!terminalAt(s, d.center()));
@@ -2738,9 +3084,9 @@ private slots:
         auto *button = s.itemNamed("answer_0");
         const QPoint yes = sceneRect(button).center();
         QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, yes);
-        QTRY_COMPARE(textOf(s, "askPlace"), QString("2 of 3"));
+        QTRY_COMPARE(::textOf(s, "askPlace"), QString("2 of 3"));
         QVERIFY(shown(s, "questionDropdown"));
-        QCOMPARE(textOf(s, "answerField"), QString());
+        QCOMPARE(::textOf(s, "answerField"), QString());
         // The second of a double click, and a press that is held until the question takes answers.
         QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(s.itemNamed("answer_0")).center());
         QTest::mousePress(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(s.itemNamed("answer_0")).center());
@@ -2750,7 +3096,7 @@ private slots:
         QCOMPARE(s.daemon.answers.size(), 1);
         QVERIFY2(s.itemNamed("answerField")->hasActiveFocus(), "the keyboard is back in the field");
         click(s, "answer_0");
-        QTRY_COMPARE(textOf(s, "askPlace"), QString("3 of 3"));
+        QTRY_COMPARE(::textOf(s, "askPlace"), QString("3 of 3"));
         s.settle(700);
         click(s, "answer_0");
         QTRY_VERIFY(!shown(s, "questionDropdown"));
@@ -2769,7 +3115,7 @@ private slots:
         click(s, "askBar");
         QWidget *scene = s.window->quickWidget();
         for (const char c : QByteArray("use find")) QTest::keyClick(scene, c);
-        QTest::keyClick(scene, Qt::Key_Return); // a line break, not "send"
+        QTest::keyClick(scene, Qt::Key_Return, Qt::ShiftModifier); // a new line, not "send"
         for (const char c : QByteArray("instead")) QTest::keyClick(scene, c);
         s.settle(200);
         QVERIFY(s.daemon.answers.isEmpty());
@@ -2779,6 +3125,83 @@ private slots:
         QCOMPARE(s.daemon.answers.size(), 1);
         QCOMPARE(s.daemon.answers[0].value("question_id").toString(), QString("m1"));
         QVERIFY(!shown(s, "questionDropdown"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    /// As in the terminal: Return and the keypad's Enter send, Shift+Return makes a new line.
+    void returnSendsFromTheAnswerFieldAndShiftReturnMakesANewLine()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("stty raw -echo; exec cat >%1").arg(typed));
+        s.daemon.ask("s3", messageQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QWidget *scene = s.window->quickWidget();
+        QQuickItem *field = s.itemNamed("answerField");
+        QTRY_VERIFY(field->hasActiveFocus());
+        QTest::keyClick(scene, Qt::Key_Return);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QCOMPARE(::textOf(s, "answerField"), QString());
+        for (const char c : QByteArray("ni")) QTest::keyClick(scene, c);
+        // While an input method composes, Return is its own.
+        QInputMethodEvent composing("hao", {});
+        QCoreApplication::sendEvent(scene, &composing);
+        QVERIFY(field->property("inputMethodComposing").toBool());
+        QTest::keyClick(scene, Qt::Key_Return);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QInputMethodEvent done;
+        done.setCommitString("hao");
+        QCoreApplication::sendEvent(scene, &done);
+        QTRY_VERIFY(!field->property("inputMethodComposing").toBool());
+        field->setProperty("text", "ni");
+        field->setProperty("cursorPosition", 2);
+        QTest::keyClick(scene, Qt::Key_Return, Qt::ShiftModifier);
+        for (const char c : QByteArray("hao")) QTest::keyClick(scene, c);
+        QCOMPARE(::textOf(s, "answerField"), QString("ni\nhao"));
+        QVERIFY(s.daemon.answers.isEmpty());
+        QTest::keyClick(scene, Qt::Key_Enter, Qt::KeypadModifier);
+        QTRY_COMPARE(fileContent(typed), QByteArray("\x1b[200~ni\rhao\x1b[201~\r"));
+        QCOMPARE(s.daemon.answers.size(), 1);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    /// For choices, Return in an own answer sends only when everything is answered, as the Send button.
+    void returnInAnOwnAnswerSendsOnlyWhenEverythingIsAnswered()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        Question choice;
+        choice.id = "c2"; choice.kind = "choice"; choice.title = choice.text = "Which region?";
+        choice.questions = {{"Which region?", "", false, {{"eu-west-1", ""}}}, {"Which name?", "", false, {{"dev", ""}}}};
+        s.daemon.ask("s3", choice);
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QWidget *scene = s.window->quickWidget();
+        QTRY_VERIFY(s.itemNamed("own_0") && s.itemNamed("own_0")->isVisible());
+        s.scrollTo("own_0");
+        click(s, "own_0");
+        for (const char c : QByteArray("us-east-1")) QTest::keyClick(scene, c);
+        QTest::keyClick(scene, Qt::Key_Return);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QCOMPARE(::textOf(s, "own_0"), QString("us-east-1"));
+        s.scrollTo("own_1");
+        click(s, "own_1");
+        QTest::keyClick(scene, Qt::Key_Return); // empty: nothing, though the other one is answered
+        for (const char c : QByteArray("one")) QTest::keyClick(scene, c);
+        QTest::keyClick(scene, Qt::Key_Return, Qt::ShiftModifier);
+        for (const char c : QByteArray("two")) QTest::keyClick(scene, c);
+        QCOMPARE(::textOf(s, "own_1"), QString("one\ntwo"));
+        QVERIFY(s.daemon.answers.isEmpty());
+        QTest::keyClick(scene, Qt::Key_Return);
+        QTRY_COMPARE(s.daemon.answers.size(), 1);
+        const QJsonObject chosen = s.daemon.answers[0].value("answer").toObject().value("choices").toObject();
+        QCOMPARE(chosen.value("Which region?").toString(), QString("us-east-1"));
+        QCOMPARE(chosen.value("Which name?").toString(), QString("one\ntwo"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -2851,7 +3274,7 @@ private slots:
             click(s, "answer_0");
             s.settle(600);
             QVERIFY(s.daemon.answers.isEmpty());
-            QCOMPARE(textOf(s, "questionNote"), QString("Sending\u2026"));
+            QCOMPARE(::textOf(s, "questionNote"), QString("Sending\u2026"));
             QFile file(go);
             QVERIFY(file.open(QIODevice::WriteOnly));
             file.close();
@@ -2883,7 +3306,7 @@ private slots:
         QCOMPARE(QApplication::focusWidget(), terminal->display("s3"));
         // A dialog is open at the bottom.
         s.daemon.ask("s3", commandQuestion());
-        QTRY_COMPARE(textOf(s, "askTitle"), QString("Wants to run a command"));
+        QTRY_COMPARE(::textOf(s, "askTitle"), QString("Wants to run a command"));
         click(s, "askBar");
         click(s, "showInTerminal");
         QCOMPARE(bar->value(), bar->maximum());
@@ -2896,7 +3319,7 @@ private slots:
         openTerminalRunning(s, "exec sleep 100000");
         s.daemon.setState("s3", SessionState::WaitingOnMe, WaitingReason::Question);
         QTRY_VERIFY(shown(s, "askBar"));
-        QCOMPARE(textOf(s, "askTitle"), QString("Finished, your turn"));
+        QCOMPARE(::textOf(s, "askTitle"), QString("Finished, your turn"));
         QVERIFY(!shown(s, "askVerb"));
         click(s, "askBar");
         QVERIFY(!shown(s, "questionDropdown"));
@@ -2911,7 +3334,7 @@ private slots:
         s.daemon.failingAnswers << "s3";
         click(s, "askBar");
         click(s, "answer_0");
-        QTRY_VERIFY(textOf(s, "questionNote").startsWith("The answer was not sent: "));
+        QTRY_VERIFY(::textOf(s, "questionNote").startsWith("The answer was not sent: "));
         QVERIFY(shown(s, "questionDropdown"));
         QVERIFY(s.itemNamed("answer_0")->isEnabled());
     }
@@ -3002,7 +3425,7 @@ private slots:
             if (QByteArray(id) == "q-elsewhere") {
                 QVERIFY(!s.window->terminalHost()->hasTerminal(id));
                 QVERIFY2(!s.itemNamed("answer_0")->isEnabled(), "nothing can be typed there from here");
-                QVERIFY(textOf(s, "questionNote").contains("not open here"));
+                QVERIFY(::textOf(s, "questionNote").contains("not open here"));
             }
             if (QByteArray(id) == "q-choices") {
                 click(s, "option_0_0");

@@ -20,6 +20,7 @@ Item {
     ]
     readonly property int index: Math.max(0, sections.findIndex(s => s.id === section))
 
+    ConnectorForm {}
     ColumnLayout {
         anchors.fill: parent
         spacing: 0

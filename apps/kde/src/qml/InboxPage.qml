@@ -50,6 +50,42 @@ Item {
         anchors.fill: parent
         spacing: 0
 
+        // Sources that are on and need the owner. An empty inbox never hides them.
+        Rectangle {
+            Layout.fillWidth: true
+            visible: app.connectors.problems.length > 0
+            implicitHeight: problemRows.implicitHeight + Kirigami.Units.smallSpacing * 2
+            color: Qt.alpha(Brand.signalOrange, 0.12)
+            ColumnLayout {
+                id: problemRows
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: Kirigami.Units.largeSpacing; rightMargin: Kirigami.Units.largeSpacing }
+                spacing: Kirigami.Units.smallSpacing
+                Repeater {
+                    model: app.connectors.problems
+                    RowLayout {
+                        id: problem
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+                        QQC2.Label { text: "\u25b2"; color: Brand.status(Kirigami.Theme.backgroundColor.hslLightness < 0.5).problem; Accessible.ignored: true }
+                        QQC2.Label {
+                            objectName: "sourceProblem-" + problem.modelData.service
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 3
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            text: problem.modelData.line
+                        }
+                        QQC2.Button {
+                            objectName: "sourceProblemButton-" + problem.modelData.service
+                            text: problem.modelData.button
+                            onClicked: { app.connectors.focus(problem.modelData.service); page.openSettings("sources") }
+                        }
+                    }
+                }
+            }
+        }
         Flow {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
