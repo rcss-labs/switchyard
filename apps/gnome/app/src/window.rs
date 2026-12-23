@@ -498,6 +498,11 @@ impl MainWindow {
                         std::time::Duration::from_secs(3),
                         move || match then.as_str() {
                             "bottom" => agent.scroll_info_to_end(),
+                            "ask" => agent.open_question(),
+                            "answer" => {
+                                agent.open_question();
+                                agent.answer_question();
+                            }
                             what => agent.workers_screen(what),
                         },
                     );

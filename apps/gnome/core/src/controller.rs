@@ -249,6 +249,7 @@ impl Controller {
                 });
                 self.register_terminals();
                 self.load_all();
+                self.probe_answer_support();
             }
             ClientEvent::Disconnected { error } => {
                 self.update(|s| {
@@ -315,6 +316,24 @@ impl Controller {
             json!({"include_dismissed": true}),
             Area::Inbox,
             |s, v: Vec<SourceItem>| s.inbox = v,
+        );
+    }
+
+    /// An older Core answers method-not-found; a current one refuses a call without parameters, so
+    /// asking changes nothing.
+    fn probe_answer_support(&self) {
+        let this = self.clone();
+        self.inner.client.call_typed(
+            method::SESSIONS_ANSWER,
+            json!({}),
+            move |result: RpcResult<Value>| {
+                let supported = match result {
+                    Ok(_) => true,
+                    Err(e @ RpcError::Rpc { .. }) => !e.is_method_not_found(),
+                    Err(_) => return,
+                };
+                this.update(|s| s.answers_supported = supported);
+            },
         );
     }
 

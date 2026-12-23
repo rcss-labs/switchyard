@@ -15,6 +15,9 @@ mod panel;
 #[cfg(test)]
 mod panel_tests;
 mod programs;
+mod question;
+#[cfg(test)]
+mod question_tests;
 mod quit;
 mod runterm;
 mod settings;
@@ -49,7 +52,7 @@ fn main() -> glib::ExitCode {
         glib::Char::from(0u8),
         glib::OptionFlags::NONE,
         glib::OptionArg::String,
-        "Open straight to a screen: inbox, usage, machine, files, agent:ID[:PANEL[:bottom|filled|fit|WORKER]], settings[:PAGE], new-agent, send:ITEM",
+        "Open straight to a screen: inbox, usage, machine, files, agent:ID[:PANEL[:bottom|filled|fit|WORKER]|::ask|::answer], settings[:PAGE], new-agent, send:ITEM",
         Some("SCREEN"),
     );
     let screen: Rc<RefCell<Option<String>>> = Rc::default();
