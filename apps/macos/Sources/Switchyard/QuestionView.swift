@@ -77,6 +77,7 @@ private struct QuestionCard: View {
     @FocusState private var focus: Spot?
     @State private var contentHeight: CGFloat = 0
     @State private var footerHeight: CGFloat = 0
+    @State private var windowBox = WindowBox()
 
     private var draft: AnswerDraft { store.questions.draft(session.id, ask.key) }
     private var phase: AnswerPhase { store.questions.phase(session.id, ask.key) }
@@ -130,7 +131,7 @@ private struct QuestionCard: View {
         }
         .overlay(alignment: .leading) { Rectangle().fill(Brand.signalOrange).frame(width: 3) }
         .overlay(alignment: .bottom) { Rectangle().fill(Brand.signalOrange).frame(height: 2) }
-        .background { KeyboardHolder(questions: store.questions) }
+        .background { KeyboardHolder(questions: store.questions, windowBox: windowBox) }
         .contentShape(Rectangle())
         // Not the terminal's text cursor, which its view below would ask for.
         .pointerStyle(.default)
@@ -276,13 +277,30 @@ private struct QuestionCard: View {
         else { button.buttonStyle(OutlineButtonStyle()).keyboardReachable(spot, focus: $focus, action: action) }
     }
 
-    /// Return is a new line or nothing; Command-Return sends.
+    /// Return sends, as in the terminal, and Shift-Return makes a new line. Command-Return sends by the Send button.
+    private func returned(_ press: KeyPress) -> KeyPress.Result {
+        let editor = windowBox.window?.firstResponder as? NSTextView
+        // While an input method composes, Return is its own.
+        if editor?.hasMarkedText() == true { return .ignored }
+        // The keypad's Enter says where it is, and Caps Lock changes nothing.
+        let modifiers = press.modifiers.subtracting([.numericPad, .capsLock])
+        if modifiers == .shift {
+            editor?.insertNewlineIgnoringFieldEditor(nil)
+            return .handled
+        }
+        guard modifiers.isEmpty else { return .ignored }
+        // A held key sends once, and nothing to send adds no line.
+        if press.phase == .down, let button = controls.send, button.enabled { send(button.answer) }
+        return .handled
+    }
+
     private func field(_ placeholder: String, spot: Spot, enabled: Bool, text: Binding<String>) -> some View {
         TextField("", text: text, prompt: Text(placeholder).foregroundStyle(Brand.askQuietText), axis: .vertical)
             .textFieldStyle(.plain)
             .lineLimit(1...4)
             .font(.callout)
             .focused($focus, equals: spot)
+            .onKeyPress(keys: [.return, KeyEquivalent("\u{3}")], phases: [.down, .repeat], action: returned)
             .padding(.horizontal, 8).padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 6).fill(Brand.askBox))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(focus == spot ? Brand.signalOrange : Brand.askEdge, lineWidth: focus == spot ? 2 : 1))
@@ -331,22 +349,28 @@ private struct OptionButtonStyle: ButtonStyle {
     }
 }
 
+/// The window the card is in, for its field editor.
+private final class WindowBox { weak var window: NSWindow? }
+
 /// Takes the keyboard from the terminal when the dropdown opens, so that Escape and Tab are the dropdown's.
 private struct KeyboardHolder: NSViewRepresentable {
     let questions: QuestionsModel
+    let windowBox: WindowBox
 
-    func makeNSView(context: Context) -> Holder { Holder(questions: questions) }
+    func makeNSView(context: Context) -> Holder { Holder(questions: questions, windowBox: windowBox) }
     func updateNSView(_ view: Holder, context: Context) {}
 
     final class Holder: NSView {
         private let questions: QuestionsModel
-        init(questions: QuestionsModel) { self.questions = questions; super.init(frame: .zero) }
+        private let windowBox: WindowBox
+        init(questions: QuestionsModel, windowBox: WindowBox) { self.questions = questions; self.windowBox = windowBox; super.init(frame: .zero) }
         required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
         override var acceptsFirstResponder: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
+            windowBox.window = window
             questions.keyboardInDropdown = true
             if window.firstResponder is GhosttyTerminalView { window.makeFirstResponder(self) }
         }
