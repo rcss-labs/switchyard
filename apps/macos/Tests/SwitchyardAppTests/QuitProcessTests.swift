@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 import FakeCoreKit
 import SwitchyardKit
@@ -48,6 +49,61 @@ import SwitchyardKit
         defer { window.endSheet(open) }
         try await Task.sleep(for: .milliseconds(300))
         #expect(!open.preventsApplicationTerminationWhenModal)
+    }
+
+    /// Every text view and editable field of a view.
+    private func inputs(_ view: NSView) -> [NSView] {
+        if view is NSTextView || (view as? NSTextField)?.isEditable == true { return [view] }
+        return view.subviews.flatMap(inputs)
+    }
+
+    private func type(_ text: String, into input: NSView, of window: NSWindow) throws {
+        #expect(window.makeFirstResponder(input))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+    }
+
+    /// Cmd+Q works with a sheet open, so what was typed into it is asked about like every other unsaved text.
+    @Test func whatWasTypedIntoASheetIsUnsavedWork() async throws {
+        let server = FakeCoreServer(socketPath: "/tmp/sy-sheets-\(getpid()).sock")
+        try server.start(); defer { server.stop() }
+        let store = AppStore(client: CoreClient(socketPath: server.socketPath), notifier: SilentNotifier())
+        store.start(); defer { store.stop() }
+        for _ in 0..<100 where !store.hasLoaded { try await Task.sleep(for: .milliseconds(50)) }
+        let window = window(); defer { window.orderOut(nil) }
+        func settle() async throws { try await Task.sleep(for: .milliseconds(600)) }
+        func show(_ view: some View) async throws -> [NSView] {
+            window.contentViewController = NSHostingController(rootView: AnyView(view.environment(store)))
+            window.setContentSize(NSSize(width: 960, height: 760))
+            try await settle()
+            return inputs(window.contentView!)
+        }
+        func check(_ sheet: some View, sentence: String, typing: (([NSView]) throws -> Void)) async throws {
+            let inputs = try await show(sheet)
+            #expect(store.unsavedWork.isEmpty, "untouched")
+            try typing(inputs)
+            try await settle()
+            #expect(store.unsavedWork == [sentence])
+            _ = try await show(Color.clear)
+            #expect(store.unsavedWork.isEmpty, "the sheet is gone")
+        }
+
+        try await check(NewAgentSheet(), sentence: "A new agent is not started.") { inputs in
+            try type("Fix the alarm", into: try #require(inputs.first { $0 is NSTextView }), of: window)
+        }
+        let item = try #require(store.shownItem("i6"))
+        try await check(SendToAgentSheet(item: item), sentence: "An agent for a ticket is not started.") { inputs in
+            let branch = try #require(inputs.first { ($0 as? NSTextField)?.stringValue == BranchNaming.suggest(for: item) })
+            try type("-mine", into: branch, of: window)
+        }
+        let plan = store.makeStartPlan(["i6", "i7"])
+        try await check(StartAgentsSheet(plan: plan), sentence: "The agents you set up are not started.") { _ in
+            plan.values["bug"] = "the port alarm"
+        }
+        let template = AgentTemplate(name: "Fix", firstPrompt: "Fix it.")
+        try await check(SaveTemplateSheet(template: template), sentence: "A template is not saved.") { inputs in
+            try type(" all", into: try #require(inputs.first { ($0 as? NSTextField)?.stringValue == "Fix" }), of: window)
+        }
     }
 
     @Test func stoppingBeforeARestartIsNotWaitedForForEver() async {
@@ -231,3 +287,5 @@ private func isRunning(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
         try? FileManager.default.removeItem(at: folder)
     }
 }
+
+private struct SilentNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) {} }

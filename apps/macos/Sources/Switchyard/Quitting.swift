@@ -86,6 +86,23 @@ enum UnsavedEdits {
     }
 }
 
+extension View {
+    /// What this sheet would lose if the app quit now; nil: nothing.
+    func countsAsUnsaved(_ sentence: String?) -> some View { modifier(UnsavedSheet(sentence: sentence)) }
+}
+
+private struct UnsavedSheet: ViewModifier {
+    @Environment(AppStore.self) private var store
+    @State private var id = UUID()
+    let sentence: String?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: sentence, initial: true) { _, now in store.keepTyped(now, of: id) }
+            .onDisappear { store.keepTyped(nil, of: id) }
+    }
+}
+
 /// Replaces the running app by the version that was installed over it. The agents run in this app's terminals, so
 /// they stop first; the new app is started only then, and Core offers them to it.
 @MainActor

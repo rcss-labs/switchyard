@@ -260,6 +260,9 @@ struct SendToAgentSheet: View {
     /// What the template or the ticket makes, until it is edited.
     private var autoBranch: String { fill?.branch ?? BranchNaming.suggest(for: item) }
     private var branch: String { branchField.shown(autoBranch) }
+    private var hasTyped: Bool {
+        branchField.isTyped || !folder.isEmpty || !files.chips.isEmpty || fill?.hasTyped == true
+    }
     private var ready: Bool { (fill?.isComplete ?? true) && (!needsRepo || (!repoPath.isEmpty && !branch.isEmpty)) && (!needsFolder || !folder.isEmpty) }
 
     var body: some View {
@@ -330,6 +333,7 @@ struct SendToAgentSheet: View {
             }
         }
         .padding(20).frame(width: 520)
+        .countsAsUnsaved(hasTyped ? "An agent for a ticket is not started." : nil)
         .takesFiles(store.attachmentsSupported ? files : nil)
         .onDisappear { files.discard() }
         .onAppear { prefill(); startSuggesting() }
@@ -433,6 +437,12 @@ struct NewAgentSheet: View {
         Binding(get: { branch.isEmpty ? fill?.branch ?? "" : branch }, set: { branch = $0 == fill?.branch ? "" : $0 })
     }
 
+    private var hasTyped: Bool {
+        let template = fill?.template
+        let written = [prompt, branch, name == template?.name ? "" : name, folder == template?.repoPath ? "" : folder]
+        return written.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } || !files.chips.isEmpty || fill?.hasTyped == true
+    }
+
     private var valid: Bool {
         if let fill, !fill.isComplete { return false }
         switch kind {
@@ -507,6 +517,7 @@ struct NewAgentSheet: View {
             }
         }
         .padding(16).frame(width: offersTemplates ? 620 : 540)
+        .countsAsUnsaved(hasTyped ? "A new agent is not started." : nil)
         .takesFiles(store.attachmentsSupported ? files : nil)
         .onDisappear { files.discard() }
         .sheet(item: $saving) { SaveTemplateSheet(template: $0) }

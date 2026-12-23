@@ -599,6 +599,11 @@ public final class AppStore {
     }
 
     public func session(_ id: String) -> Session? { sessions.first { $0.id == id } }
+    /// What is typed or attached in an open sheet, one sentence by sheet.
+    @ObservationIgnored private var sheetWork: [UUID: String] = [:]
+    /// nil: nothing of this sheet would be lost.
+    public func keepTyped(_ sentence: String?, of sheet: UUID) { sheetWork[sheet] = sentence }
+
     /// What quitting would lose, one sentence each.
     public var unsavedWork: [String] {
         var out: [String] = []
@@ -609,6 +614,7 @@ public final class AppStore {
         if itemActions.hasTypedText { out.append("A comment you typed is not sent.") }
         if ticketChecks.typed.contains(where: { sourceItem($0) != nil }) { out.append("A question for a ticket is not sent.") }
         if teach.hasTypedLines { out.append("A line for your agents is not added.") }
+        out += Set(sheetWork.values).sorted()
         return out
     }
 
