@@ -6,9 +6,9 @@ use std::time::Duration;
 use switchyard_intake::check::{poll_failure, PollFailure};
 use switchyard_intake::github::GithubSource;
 use switchyard_intake::jira::JiraSource;
-use switchyard_intake::slack::SlackSource;
+use switchyard_intake::slack::{mention_cutoff, SlackOptions, SlackSource};
 use switchyard_intake::{Source, Token};
-use switchyard_proto::{SourceItem, SourceKind};
+use switchyard_proto::{Settings, SourceItem, SourceKind};
 use switchyard_secrets::Secret;
 
 pub(super) async fn poll_loop(engine: Arc<Engine>) {
@@ -27,6 +27,24 @@ pub(super) fn kind_name(kind: SourceKind) -> &'static str {
         SourceKind::Jira => "jira",
         SourceKind::Github => "github",
         SourceKind::Slack => "slack",
+    }
+}
+
+/// Whether the Slack settings let an item through. They apply to what was fetched earlier too, so
+/// a changed setting works at once; an item a session works on is always listed.
+fn listed(item: &SourceItem, settings: &Settings) -> bool {
+    if item.source != SourceKind::Slack || item.session_id.is_some() {
+        return true;
+    }
+    match item.status.as_str() {
+        "mention" => {
+            settings.slack_mentions
+                && mention_cutoff(settings.slack_mention_days)
+                    .is_none_or(|cutoff| item.updated_at >= cutoff)
+        }
+        "saved" => settings.slack_saved,
+        "reacted" => settings.slack_reactions,
+        _ => true,
     }
 }
 
@@ -58,9 +76,16 @@ impl Engine {
                 .map_err(|e| format!("Jira: {e}"))?,
             ),
             SourceKind::Github => Box::new(GithubSource::new(http, token)),
-            SourceKind::Slack => {
-                Box::new(SlackSource::new(http, token, &settings.slack_trigger_emoji))
-            }
+            SourceKind::Slack => Box::new(
+                SlackSource::new(http, token, &settings.slack_trigger_emoji).with_options(
+                    SlackOptions {
+                        mentions: settings.slack_mentions,
+                        saved: settings.slack_saved,
+                        reactions: settings.slack_reactions,
+                        mention_days: settings.slack_mention_days,
+                    },
+                ),
+            ),
         };
         Ok((source, secret))
     }
@@ -72,7 +97,8 @@ impl Engine {
 
     pub(crate) fn inbox_list(&self, include_dismissed: bool) -> ApiResult {
         let mut items = self.store.list_source_items().map_err(store_err)?;
-        items.retain(|i| include_dismissed || !i.dismissed);
+        let settings = self.settings();
+        items.retain(|i| (include_dismissed || !i.dismissed) && listed(i, &settings));
         items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         to_value(&items)
     }
@@ -98,11 +124,12 @@ impl Engine {
     }
 
     pub(crate) fn publish_unseen(&self) {
+        let settings = self.settings();
         let unseen = self
             .store
             .list_source_items()
             .map(|items| {
-                let unseen = |i: &&SourceItem| !i.seen && !i.dismissed;
+                let unseen = |i: &&SourceItem| !i.seen && !i.dismissed && listed(i, &settings);
                 items.iter().filter(unseen).count() as u32
             })
             .unwrap_or(0);
@@ -129,6 +156,12 @@ impl Engine {
                     continue;
                 }
             };
+            // With every type off, Slack is not asked, so nothing is learnt about it.
+            let settings = self.settings();
+            let asked = kind != SourceKind::Slack
+                || settings.slack_mentions
+                || settings.slack_saved
+                || settings.slack_reactions;
             let failure = match source.poll().await {
                 Ok(items) => {
                     for item in items {
@@ -158,8 +191,10 @@ impl Engine {
                 }
                 other => other,
             });
-            self.source_polled(kind, generation, &token, failure.as_ref())
-                .await;
+            if asked {
+                self.source_polled(kind, generation, &token, failure.as_ref())
+                    .await;
+            }
         }
         self.publish_unseen();
         Ok(json!({"errors": errors}))

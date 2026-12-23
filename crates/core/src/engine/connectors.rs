@@ -162,13 +162,17 @@ pub(super) fn jira_lacks(settings: &Settings) -> Option<&'static str> {
 
 /// The permissions a token lacks for what the settings ask of it. A service that lists none for
 /// this token says nothing about them.
-fn missing(name: &str, record: &Record, _settings: &Settings) -> Vec<String> {
+fn missing(name: &str, record: &Record, settings: &Settings) -> Vec<String> {
     let Some(granted) = &record.scopes else {
         return Vec::new();
     };
     let needed: &[(bool, &str)] = match name {
         "github" => &[(true, "repo")],
-        "slack" => &[(true, "reactions:read")],
+        "slack" => &[
+            (settings.slack_mentions, "search:read"),
+            (settings.slack_saved, "todos:read"),
+            (settings.slack_reactions, "reactions:read"),
+        ],
         _ => &[],
     };
     needed
@@ -707,6 +711,10 @@ impl Engine {
                     record.problem = None;
                 }
             });
+        }
+        let types = |s: &Settings| (s.slack_mentions, s.slack_saved, s.slack_reactions);
+        if types(before) != types(after) {
+            self.bus.publish(&Event::ConnectorsChanged {});
         }
     }
 
