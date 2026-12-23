@@ -33,8 +33,10 @@ import SwitchyardKit
             if index == 0 && confirmation.buttons.count > 1 && button.role == .cancel { added.keyEquivalent = "\u{1b}" }
         }
         self.alert = alert; shown = confirmation; Self.current = alert
-        confirmation.isShown = true
-        alert.beginSheetModal(for: window) { [weak self] response in
+        // A window shows one sheet at a time: on a window that has one, this would wait behind it, unseen.
+        var target = window
+        while let sheet = target.attachedSheet { target = sheet }
+        alert.beginSheetModal(for: target) { [weak self] response in
             MainActor.assumeIsolated {
                 let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
                 let answer: ConfirmationResponse = response == Self.closedByCode || index < 0 ? .closedByCode : .button(index)
@@ -44,6 +46,7 @@ import SwitchyardKit
                 if answer != .closedByCode { onEnded() }
             }
         }
+        confirmation.isShown = target.attachedSheet === alert.window
     }
 
     /// Takes the sheet away without answering it.

@@ -382,3 +382,21 @@ import SwitchyardKit
         #expect(terminal.view.grid.cell == CGSize(width: look.cell.width * scale, height: look.cell.height * scale))
     }
 }
+
+/// What a drop gives an agent, from a pasteboard of the test's own.
+@MainActor @Suite struct AgentDropTests {
+    @Test func aPictureFromABrowserIsTakenInADropAndItsAddressInAPaste() {
+        let pasteboard = NSPasteboard.withUniqueName(); defer { pasteboard.releaseGlobally() }
+        let image = NSImage(size: NSSize(width: 4, height: 4), flipped: false) { rect in NSColor.red.setFill(); rect.fill(); return true }
+        pasteboard.declareTypes([.tiff, .string], owner: nil)
+        pasteboard.setData(image.tiffRepresentation, forType: .tiff)
+        pasteboard.setString("https://example.com/a.png", forType: .string)
+        if case .picture = pasteboard.dropContent {} else { Issue.record("a drop took \(pasteboard.dropContent)") }
+        #expect(pasteboard.takesDrop)
+        #expect(pasteboard.agentContent == .text)
+
+        pasteboard.declareTypes([.string], owner: nil)
+        pasteboard.setString("some words", forType: .string)
+        #expect(!pasteboard.takesDrop)
+    }
+}

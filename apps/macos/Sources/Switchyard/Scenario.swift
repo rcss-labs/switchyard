@@ -25,6 +25,8 @@ enum Scenario {
             await ConnectorTour.run(model: model, dir: dir)
         case "tickets":
             await TicketsTour.run(model: model, dir: dir)
+        case "next":
+            await NextTour.run(model: model, dir: dir)
         case "inbox":
             await InboxTour.run(model: model, dir: dir)
         case "quit":

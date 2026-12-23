@@ -9,6 +9,8 @@ public enum CoreError: Error, Equatable, Sendable, LocalizedError {
     case cancelledByUser
     /// -32011: a service (or Jira's query) refused what was sent. `message` is the sentence to show.
     case refused(field: String, message: String)
+    /// -32602 about one of the attached files: which one, and why.
+    case fileRefused(path: String, reason: String)
 
     /// `connectors.connect` and `connectors.test_query`: refused, and the service cannot be reached.
     public static let refusedCode = -32011
@@ -38,6 +40,7 @@ public enum CoreError: Error, Equatable, Sendable, LocalizedError {
         case .decoding(let m): return "Unexpected reply from Core: \(m)"
         case .cancelledByUser: return "Cancelled."
         case .refused(_, let message): return message
+        case .fileRefused(let path, let reason): return "\((path as NSString).lastPathComponent): \(reason)"
         }
     }
 }
@@ -211,7 +214,7 @@ public actor CoreClient {
         let params: JSONValue?
     }
     private struct ErrorBody: Decodable {
-        struct Details: Decodable { let field: String? }
+        struct Details: Decodable { let field: String?; let path: String?; let reason: String? }
         let code: Int
         let message: String
         let data: Details?
@@ -255,6 +258,7 @@ public actor CoreClient {
         do {
             let envelope = try CoreJSON.decoder.decode(ResponseEnvelope<R>.self, from: data)
             if let e = envelope.error {
+                if e.code == -32602, let path = e.data?.path, let reason = e.data?.reason { throw CoreError.fileRefused(path: path, reason: reason) }
                 if e.code == CoreError.refusedCode { throw CoreError.refused(field: e.data?.field ?? "", message: e.message) }
                 throw CoreError.rpc(code: e.code, message: e.message)
             }

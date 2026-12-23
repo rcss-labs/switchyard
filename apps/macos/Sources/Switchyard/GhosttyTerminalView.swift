@@ -10,6 +10,9 @@ import SwitchyardKit
 final class GhosttyTerminalView: NSView {
     /// The program ended by itself, with this status.
     var onExit: ((Int32) -> Void)?
+    /// Whether dropped or pasted files can be given to this agent, and what to do with them.
+    var takesFiles: (() -> Bool)?
+    var onFiles: ((PasteContent) -> Void)?
     /// What Ghostty was last told about this view being on screen.
     private(set) var isDrawing = false
     private(set) var look: TerminalLook?
@@ -31,6 +34,7 @@ final class GhosttyTerminalView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.textArea)
         setAccessibilityLabel("Agent terminal")
+        registerForDraggedTypes(NSPasteboard.agentDragTypes)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .inVisibleRect, .activeAlways], owner: self))
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(windowVisibilityChanged), name: NSWindow.didChangeOcclusionStateNotification, object: nil)
@@ -393,9 +397,31 @@ final class GhosttyTerminalView: NSView {
     }
     override func selectAll(_ sender: Any?) { run("select_all") }
     @objc func paste(_ sender: Any?) {
+        // Files and pictures are copied to the agent; a paste of text stays the terminal's own.
+        if takeFiles(from: GhosttyRuntime.shared.pasteboard) { return }
         guard let surface, let text = GhosttyRuntime.shared.pasteboard.string(forType: .string) else { return }
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
     }
+
+    private func files(on pasteboard: NSPasteboard, dropped: Bool = false) -> PasteContent? {
+        guard takesFiles?() == true else { return nil }
+        switch dropped ? pasteboard.dropContent : pasteboard.agentContent {
+        case .text, .nothing: return nil
+        case let content: return content
+        }
+    }
+
+    private func takeFiles(from pasteboard: NSPasteboard, dropped: Bool = false) -> Bool {
+        guard let content = files(on: pasteboard, dropped: dropped) else { return false }
+        onFiles?(content)
+        return true
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        takesFiles?() == true && sender.draggingPasteboard.takesDrop ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { takeFiles(from: sender.draggingPasteboard, dropped: true) }
 
     // MARK: Keyboard
 
@@ -586,7 +612,7 @@ extension GhosttyTerminalView: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(copy(_:)): return surface.map { ghostty_surface_has_selection($0) } ?? false
-        case #selector(paste(_:)): return GhosttyRuntime.shared.pasteboard.availableType(from: [.string]) != nil
+        case #selector(paste(_:)): return GhosttyRuntime.shared.pasteboard.availableType(from: [.string]) != nil || files(on: GhosttyRuntime.shared.pasteboard) != nil
         default: return true
         }
     }

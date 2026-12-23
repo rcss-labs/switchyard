@@ -127,6 +127,16 @@ private struct GeneralPane: View {
                 Toggle("Suggest the repository for a new agent", isOn: $draft.suggestWorkspace)
                 Text("Sends the ticket's text and the names, origins and short descriptions of your repositories to Claude Code or Codex")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if draft.ticketCheck != nil {
+                    Toggle("Check whether a ticket is ready for an agent", isOn: Binding(get: { draft.ticketCheck ?? true }, set: { draft.ticketCheck = $0 }))
+                    Text("Sends the text of a ticket you open, with its comments, to Claude Code or Codex through your own login.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if draft.teachSuggestions != nil {
+                    Toggle("Look each week for what agents should know", isOn: Binding(get: { draft.teachSuggestions ?? true }, set: { draft.teachSuggestions = $0 }))
+                    Text("For projects with an agent in the last 7 days. Off: only when you press Look again.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
         } right: {
             UpdateSettingsSection(draft: $draft)
@@ -193,6 +203,11 @@ private struct AgentsPane: View {
             FormColumns {
                 Section("Defaults") {
                     Picker("Agent", selection: draft.defaultAgent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
+                    if draft.wrappedValue.stepLists != nil {
+                        Toggle("Let agents keep a list of their steps", isOn: Binding(get: { draft.wrappedValue.stepLists ?? true }, set: { draft.wrappedValue.stepLists = $0 }))
+                        Text("Applies to agents started or continued from now on. Nothing is written into the settings of Claude Code or Codex.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                     // An older Core does not know the setting: the switch is not shown, and nothing is saved for it.
                     if draft.wrappedValue.remoteControl != nil {
                         Toggle("Remote control for new Claude Code agents", isOn: Binding(get: { draft.wrappedValue.remoteControl ?? true }, set: { draft.wrappedValue.remoteControl = $0 }))

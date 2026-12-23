@@ -5,9 +5,11 @@ import Observation
 
 extension CoreClient {
     /// Sent once. Whoever calls never calls it again by itself.
-    public func actOnItem(_ id: String, action: String, value: String?) async throws -> OpenedItem {
+    /// `asks`: the words are the question of `inbox.ready`, and Core remembers that it was asked.
+    public func actOnItem(_ id: String, action: String, value: String?, asks: Bool = false) async throws -> OpenedItem {
         var o: [String: JSONValue] = ["id": .string(id), "action": .string(action)]
         if let value { o["value"] = .string(value) }
+        if asks { o["asks"] = .bool(true) }
         return try await call("inbox.act", params: .object(o))
     }
 

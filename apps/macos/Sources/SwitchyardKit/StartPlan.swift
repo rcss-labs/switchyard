@@ -21,6 +21,8 @@ public final class StartPlan: Identifiable {
     public var values: [String: String] = [:]
     /// For an "Existing folder" template that names none.
     public var folder = ""
+    /// Files that every agent of this start gets.
+    public let files = AttachedFiles()
 
     @ObservationIgnored private weak var store: AppStore?
     private var repos: [String: String] = [:]
@@ -33,6 +35,9 @@ public final class StartPlan: Identifiable {
     /// Lines of which nobody knows whether their agent was made, with the agents their item had before the start.
     private var unsure: [String: Set<String>] = [:]
     @ObservationIgnored private var closed = false
+    /// Lines whose computer cannot take files, and those the owner starts without them.
+    private var needsUpdate: Set<String> = []
+    private var withoutFiles: Set<String> = []
 
     init(_ ids: [String], store: AppStore) {
         self.store = store
@@ -67,6 +72,13 @@ public final class StartPlan: Identifiable {
         if let typed = branches[id] { return typed }
         guard let item = line(id)?.item else { return "" }
         return fill(item)?.branch ?? BranchNaming.suggest(for: item)
+    }
+
+    public func asksToStartWithoutFiles(_ id: String) -> Bool { needsUpdate.contains(id) }
+    public func startWithoutFiles(_ id: String) async {
+        withoutFiles.insert(id)
+        needsUpdate.remove(id)
+        await retry(id)
     }
 
     public func setRepo(_ path: String, for id: String) { repos[id] = path; errors[id] = nil }
@@ -148,6 +160,7 @@ public final class StartPlan: Identifiable {
 
     public func close() {
         closed = true
+        files.discard()
         for i in lines.indices { lines[i].looking = false }
     }
 
@@ -212,12 +225,18 @@ public final class StartPlan: Identifiable {
                 remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: template?.remoteControl))
             return (id, line.sessionId, request)
         }
-        for item in work {
+        let attached = store.attachmentsSupported ? files.paths : []
+        let outgoing: [(id: String, session: String?, request: CreateSession)] = work.map { item in
+            var request = item.request
+            if !attached.isEmpty, !withoutFiles.contains(item.id) { request.attachments = attached }
+            return (item.id, item.session, request)
+        }
+        for item in outgoing {
             starting.insert(item.id); errors[item.id] = nil
             unsure[item.id] = nil
         }
-        let sends = work.map { item in Task { await self.send(item.id, retrying: item.session, item.request) } }
-        for sending in sends { await sending.value }
+        let sends = outgoing.map { item in Task { await self.send(item.id, retrying: item.session, item.request) } }
+        await files.sending { for sending in sends { await sending.value } }
     }
 
     private func suggestionsOff(_ ids: [String]) {
@@ -235,6 +254,12 @@ public final class StartPlan: Identifiable {
             else { made = try await store.client.createSession(request) }
             starting.remove(id)
             took(made, for: id)
+        } catch CoreError.rpc(let code, let message) where code == CoreError.conflictCode && request.attachments != nil && message.contains("Update Switchyard") {
+            errors[id] = message
+            needsUpdate.insert(id)
+        } catch CoreError.fileRefused(let path, let reason) {
+            files.refused(path, reason)
+            errors[id] = CoreError.fileRefused(path: path, reason: reason).localizedDescription
         } catch CoreError.timeout, CoreError.notConnected {
             errors[id] = "Not sure whether it started. Look at the agents before you try again."
             unsure[id] = before

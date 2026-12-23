@@ -67,6 +67,7 @@ struct InboxDetail: View {
                 }
                 InboxActionBar(item: item, send: send).id(item.id).padding(.top, 2)
                 InboxWriting(item: item).id(item.id)
+                TicketCheckCard(item: item, start: send).id(item.id)
                 Divider()
                 if let problem = store.openErrors[item.id] { problemLine(problem) }
                 if let digest = item.detail?.digest, digest.state != .ready { InboxDigestBanner(digest: digest) { Task { await store.retrySummary(item.id) } } }
@@ -77,6 +78,10 @@ struct InboxDetail: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Color(nsColor: .textBackgroundColor))
+        // Asked when the item is opened, and again when it changed at its source; Core keeps the answer.
+        .task(id: "\(item.id) \(item.updatedAt.timeIntervalSince1970) \(store.ticketChecks.generation) \(store.ticketChecks.isShown(for: item))") {
+            await store.ticketChecks.load(item.id)
+        }
     }
 
     @ViewBuilder private var content: some View {

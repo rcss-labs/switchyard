@@ -253,6 +253,7 @@ struct SendToAgentSheet: View {
     @State private var suggestedRepos: [RepoCandidate] = []
     /// The chosen template, with what the ticket filled. nil: the ticket's brief alone.
     @State private var fill: TemplateFill?
+    @State private var files = AttachedFiles()
 
     private var needsRepo: Bool { (fill?.template.workspace ?? .worktree) == .worktree }
     private var needsFolder: Bool { TemplateFill.needsFolder(fill?.template) }
@@ -315,6 +316,10 @@ struct SendToAgentSheet: View {
             }
             }
             }
+            if store.attachmentsSupported {
+                AttachmentsField(files: files)
+                if let message = files.askWithoutFiles { WithoutFilesNote(message: message) { Task { await create(withoutFiles: true) } } }
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -325,6 +330,8 @@ struct SendToAgentSheet: View {
             }
         }
         .padding(20).frame(width: 520)
+        .takesFiles(store.attachmentsSupported ? files : nil)
+        .onDisappear { files.discard() }
         .onAppear { prefill(); startSuggesting() }
         .onDisappear { suggester?.close() }
         .onChange(of: repoPath) { _, new in
@@ -379,7 +386,8 @@ struct SendToAgentSheet: View {
         Task { if await store.saveRepo(repo) { chose(repo: path) } }
     }
 
-    private func create() async {
+    private func create(withoutFiles: Bool = false) async {
+        guard !working else { return }
         working = true
         // What is on screen is what is sent: the suggestion is never waited for, and a late answer changes nothing.
         suggester?.close()
@@ -387,7 +395,7 @@ struct SendToAgentSheet: View {
                                     workspace: TemplateFill.workspace(fill?.template, repo: repoPath, branch: branch, baseBranch: baseBranch, folder: folder),
                                     sourceItemId: item.id, agent: agent, host: host, firstPrompt: fill.map(\.message),
                                     remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: remoteControl))
-        if await store.createAgent(request) != nil { dismiss() }
+        if await store.startAgent(request, with: files, withoutThem: withoutFiles) { dismiss() }
         working = false
     }
 }
@@ -417,6 +425,7 @@ struct NewAgentSheet: View {
     @State private var fill: TemplateFill?
     @State private var baseBranch: String?
     @State private var saving: AgentTemplate?
+    @State private var files = AttachedFiles()
 
     private var offersTemplates: Bool { store.templates.supported == true && !store.templates.list.isEmpty }
     /// What is typed, else what the pattern makes.
@@ -436,7 +445,7 @@ struct NewAgentSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("New agent").font(.title3.weight(.semibold)).onAppear(perform: takeTask)
-            SheetBody(height: offersTemplates ? 480 : nil) {
+            SheetBody(height: offersTemplates ? (store.attachmentsSupported ? 524 : 480) : nil) {
             if offersTemplates {
                 TemplateCards(templates: store.templates.list, selected: fill?.template.id) { use($0) }
             }
@@ -450,6 +459,7 @@ struct NewAgentSheet: View {
                 Text("Leave it empty to start at a blank terminal.").font(.caption).foregroundStyle(.secondary)
             }
             }
+            if store.attachmentsSupported { AttachmentsField(files: files) }
             Form {
                 TextField("Name", text: $name, prompt: Text("Untitled agent"))
                 Picker("Workspace", selection: Binding(get: { kind }, set: { chose(kind: $0) })) { ForEach(Kind.allCases) { Text($0.rawValue).tag($0) } }
@@ -483,6 +493,7 @@ struct NewAgentSheet: View {
             // With cards and blanks above it, the form keeps its own height instead of scrolling in a slit.
             .fixedSize(horizontal: false, vertical: offersTemplates)
             }
+            if let message = files.askWithoutFiles { WithoutFilesNote(message: message) { Task { await create(withoutFiles: true) } } }
             HStack {
                 if store.templates.supported == true {
                     Button("Save as template…") { saving = asTemplate() }
@@ -496,6 +507,8 @@ struct NewAgentSheet: View {
             }
         }
         .padding(16).frame(width: offersTemplates ? 620 : 540)
+        .takesFiles(store.attachmentsSupported ? files : nil)
+        .onDisappear { files.discard() }
         .sheet(item: $saving) { SaveTemplateSheet(template: $0) }
         .onAppear {
             agent = store.settings.defaultAgent
@@ -565,7 +578,8 @@ struct NewAgentSheet: View {
         Task { if await store.saveRepo(repo) { chose(repo: path) } }
     }
 
-    private func create() async {
+    private func create(withoutFiles: Bool = false) async {
+        guard !working else { return }
         working = true
         let workspace: WorkspaceRequest
         switch kind {
@@ -582,7 +596,7 @@ struct NewAgentSheet: View {
         let request = CreateSession(name: name.isEmpty ? nil : name, workspace: workspace, agent: agent, host: host,
                                     firstPrompt: text.isEmpty ? nil : text,
                                     remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: remoteControl))
-        if await store.createAgent(request) != nil { dismiss() }
+        if await store.startAgent(request, with: files, withoutThem: withoutFiles) { dismiss() }
         working = false
     }
 }
