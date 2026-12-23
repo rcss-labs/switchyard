@@ -4,7 +4,9 @@
 
 use crate::adf;
 use crate::error::IntakeError;
-use crate::http::{send_checked, HttpClient, HttpRequest, RetryPolicy};
+use crate::http::{
+    percent_encode, send_checked, send_write, HttpClient, HttpRequest, Method, RetryPolicy,
+};
 use crate::source::{day, ensure_kind, Source, Token};
 use async_trait::async_trait;
 use base64::Engine;
@@ -12,14 +14,15 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use switchyard_proto::model::{
-    ItemChip, ItemComment, ItemDetail, ItemFact, ItemLink, ItemSection, SourceItem, SourceKind,
-    Tone,
+    ActionInput, ActionOption, ItemAction, ItemChip, ItemComment, ItemDetail, ItemFact, ItemLink,
+    ItemSection, Person, SourceItem, SourceKind, Tone,
 };
 
 const SERVICE: &str = "jira";
 const PAGE_SIZE: u32 = 50;
 const MAX_PAGES: usize = 100;
 const COMMENTS: usize = 20;
+const PEOPLE: usize = 20;
 const SPRINT: &str = "com.pyxis.greenhopper.jira:gh-sprint";
 
 pub struct JiraSource {
@@ -140,7 +143,8 @@ impl Source for JiraSource {
             ))
             .await?;
         let mut read = self.parse_issue(&issue)?;
-        let detail = self.laid_out(key, &issue).await;
+        let mut detail = self.laid_out(key, &issue).await;
+        detail.actions = self.actions(key).await;
         read.id = item.id.clone();
         read.seen = item.seen;
         read.dismissed = item.dismissed;
@@ -150,18 +154,59 @@ impl Source for JiraSource {
         Ok(read)
     }
 
+    async fn act(&self, item: &SourceItem, action: &str, value: &str) -> Result<(), IntakeError> {
+        let key = self.key_of(item)?;
+        let wanted = || match value {
+            "" => Err(IntakeError::Invalid(format!("{action} needs a value"))),
+            value => Ok(value),
+        };
+        match action {
+            "comment" => self.comment(item, wanted()?).await,
+            "status" => {
+                let transition = wanted()?;
+                self.still_in(key, &item.status).await?;
+                let body = json!({"transition": {"id": transition}});
+                self.write(Method::Post, key, "transitions", &body).await
+            }
+            "assign" => {
+                let account = match wanted()? {
+                    "me" => Some(self.own_account().await?),
+                    "nobody" => None,
+                    account => Some(account.to_string()),
+                };
+                let body = json!({ "accountId": account });
+                self.write(Method::Put, key, "assignee", &body).await
+            }
+            _ => Err(IntakeError::Invalid(format!("no such action: {action}"))),
+        }
+    }
+
+    async fn people(&self, item: &SourceItem, query: &str) -> Result<Vec<Person>, IntakeError> {
+        let key = self.key_of(item)?;
+        let found = self
+            .get(&format!(
+                "{}/rest/api/3/user/assignable/search?issueKey={key}&query={}&maxResults={PEOPLE}",
+                self.base_url,
+                percent_encode(query)
+            ))
+            .await?;
+        let users = found.as_array().into_iter().flatten();
+        Ok(users
+            .filter(|u| u["active"] != false && u["accountType"] != "app")
+            .filter_map(|u| {
+                Some(Person {
+                    id: u["accountId"].as_str()?.to_string(),
+                    name: u["displayName"].as_str()?.to_string(),
+                })
+            })
+            .take(PEOPLE)
+            .collect())
+    }
+
     async fn comment(&self, item: &SourceItem, body: &str) -> Result<(), IntakeError> {
-        self.key_of(item)?;
-        let url = format!(
-            "{}/rest/api/3/issue/{}/comment",
-            self.base_url, item.external_id
-        );
-        let payload = json!({ "body": adf_paragraphs(body) });
-        let request = HttpRequest::post_json(url, &payload)
-            .header("Authorization", self.auth_header())
-            .header("Accept", "application/json");
-        send_checked(self.client.as_ref(), SERVICE, request, &self.retry).await?;
-        Ok(())
+        let key = self.key_of(item)?;
+        let body = json!({ "body": adf::from_markdown(body) });
+        self.write(Method::Post, key, "comment", &body).await
     }
 }
 
@@ -203,6 +248,114 @@ impl JiraSource {
         send_checked(self.client.as_ref(), SERVICE, request, &self.retry)
             .await?
             .parse_json(SERVICE)
+    }
+
+    async fn write(
+        &self,
+        method: Method,
+        key: &str,
+        part: &str,
+        body: &Value,
+    ) -> Result<(), IntakeError> {
+        let url = format!("{}/rest/api/3/issue/{key}/{part}", self.base_url);
+        let request = HttpRequest::json(method, url, body)
+            .header("Authorization", self.auth_header())
+            .header("Accept", "application/json");
+        send_write(self.client.as_ref(), SERVICE, request, &self.retry).await?;
+        Ok(())
+    }
+
+    /// Fails when somebody moved the ticket since the owner saw it.
+    async fn still_in(&self, key: &str, shown: &str) -> Result<(), IntakeError> {
+        let url = format!("{}/rest/api/3/issue/{key}?fields=status", self.base_url);
+        let now = self.get(&url).await?;
+        match now["fields"]["status"]["name"].as_str() {
+            Some(now) if !shown.is_empty() && now != shown => Err(IntakeError::Declined(format!(
+                "{key} was changed to {now} meanwhile. Look at it and choose again."
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    async fn own_account(&self) -> Result<String, IntakeError> {
+        let me = self
+            .get(&format!("{}/rest/api/3/myself", self.base_url))
+            .await?;
+        me["accountId"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| IntakeError::BadResponse {
+                service: SERVICE,
+                message: "no account id".into(),
+            })
+    }
+
+    /// What the account may do to this ticket. A right that cannot be asked about is taken as
+    /// given: Jira then says no when it is used.
+    async fn actions(&self, key: &str) -> Vec<ItemAction> {
+        let base = &self.base_url;
+        let rights = self
+            .get(&format!(
+                "{base}/rest/api/3/mypermissions?issueKey={key}\
+                 &permissions=TRANSITION_ISSUES,ASSIGN_ISSUES,ADD_COMMENTS"
+            ))
+            .await
+            .unwrap_or_default();
+        let blocked = |permission: &str, words: &str| {
+            (rights["permissions"][permission]["havePermission"] == false)
+                .then(|| format!("Your Jira account may not {words} this ticket."))
+        };
+        let option = |value: &str, label: &str| ActionOption {
+            value: value.into(),
+            label: label.into(),
+            url: None,
+        };
+        let action = |id: &str, label: &str, input, blocked| ItemAction {
+            id: id.into(),
+            label: label.into(),
+            input,
+            blocked,
+            ..Default::default()
+        };
+
+        let listed = self
+            .get(&format!(
+                "{base}/rest/api/3/issue/{key}/transitions?expand=transitions.fields"
+            ))
+            .await
+            .unwrap_or_default();
+        let moves: Vec<ActionOption> = listed["transitions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| t["isAvailable"] != false)
+            .filter_map(|t| {
+                let mut fields = t["fields"].as_object().into_iter().flatten();
+                let asks =
+                    fields.any(|(_, f)| f["required"] == true && f["hasDefaultValue"] != true);
+                Some(ActionOption {
+                    url: asks.then(|| format!("{base}/browse/{key}")),
+                    ..option(t["id"].as_str()?, t["name"].as_str()?)
+                })
+            })
+            .collect();
+
+        let mut actions = Vec::new();
+        let may_move = blocked("TRANSITION_ISSUES", "change the status of");
+        if may_move.is_some() || !moves.is_empty() {
+            actions.push(ItemAction {
+                options: moves,
+                ..action("status", "Status", ActionInput::Choice, may_move)
+            });
+        }
+        let may_assign = blocked("ASSIGN_ISSUES", "assign");
+        actions.push(ItemAction {
+            options: vec![option("me", "Assign to me"), option("nobody", "Unassigned")],
+            ..action("assign", "Assign", ActionInput::Person, may_assign)
+        });
+        let may_comment = blocked("ADD_COMMENTS", "comment on");
+        actions.push(action("comment", "Comment", ActionInput::Text, may_comment));
+        actions
     }
 
     async fn laid_out(&self, key: &str, issue: &Value) -> ItemDetail {
@@ -538,26 +691,6 @@ fn size(bytes: u64) -> String {
         1_000..999_500 => format!("{:.0} KB", bytes as f64 / 1e3),
         _ => format!("{:.1} MB", bytes as f64 / 1e6),
     }
-}
-
-fn adf_paragraphs(text: &str) -> Value {
-    let content: Vec<Value> = text
-        .split("\n\n")
-        .filter(|p| !p.trim().is_empty())
-        .map(|paragraph| {
-            let mut nodes = Vec::new();
-            for (i, line) in paragraph.lines().enumerate() {
-                if i > 0 {
-                    nodes.push(json!({"type": "hardBreak"}));
-                }
-                if !line.is_empty() {
-                    nodes.push(json!({"type": "text", "text": line}));
-                }
-            }
-            json!({"type": "paragraph", "content": nodes})
-        })
-        .collect();
-    json!({"type": "doc", "version": 1, "content": content})
 }
 
 #[cfg(test)]
@@ -1024,6 +1157,194 @@ mod tests {
         assert_eq!(
             detail.chips.iter().map(chip).collect::<Vec<_>>(),
             [("Done", Tone::Good), ("Low", Tone::Neutral)]
+        );
+    }
+
+    fn transition(id: &str, to: &str, fields: Value) -> Value {
+        json!({"id": id, "name": to, "isAvailable": true, "to": {"name": to}, "fields": fields})
+    }
+
+    fn may(transition: bool, assign: bool, comment: bool) -> Value {
+        json!({"permissions": {
+            "TRANSITION_ISSUES": {"havePermission": transition},
+            "ASSIGN_ISSUES": {"havePermission": assign},
+            "ADD_COMMENTS": {"havePermission": comment}}})
+    }
+
+    async fn actions(transitions: Value, rights: Value) -> Vec<ItemAction> {
+        let fake = Arc::new(FakeHttp::new(move |req| {
+            if req.url.contains("/transitions?expand=transitions.fields") {
+                HttpResponse::json(200, &json!({"transitions": transitions}))
+            } else if req
+                .url
+                .contains("/mypermissions?issueKey=DO-7&permissions=")
+            {
+                HttpResponse::json(200, &rights)
+            } else {
+                HttpResponse::json(200, &issue("DO-7", "t"))
+            }
+        }));
+        let src = source(fake);
+        let item = src.parse_issue(&issue("DO-7", "t")).unwrap();
+        src.detail(&item).await.unwrap().detail.unwrap().actions
+    }
+
+    #[tokio::test]
+    async fn a_ticket_offers_its_transitions_assigning_and_commenting() {
+        let listed = json!([
+            transition("11", "Done", json!({})),
+            transition("21", "Blocked", json!({"resolution": {"required": true}})),
+            transition(
+                "31",
+                "Review",
+                json!({"x": {"required": true, "hasDefaultValue": true}})
+            ),
+        ]);
+        let found = actions(listed, may(true, true, true)).await;
+        let ids: Vec<_> = found.iter().map(|a| (a.id.as_str(), a.input)).collect();
+        assert_eq!(
+            ids,
+            [
+                ("status", ActionInput::Choice),
+                ("assign", ActionInput::Person),
+                ("comment", ActionInput::Text)
+            ]
+        );
+        let options: Vec<_> = found[0]
+            .options
+            .iter()
+            .map(|o| (o.value.as_str(), o.label.as_str(), o.url.as_deref()))
+            .collect();
+        assert_eq!(
+            options,
+            [
+                ("11", "Done", None),
+                (
+                    "21",
+                    "Blocked",
+                    Some("https://example.atlassian.net/browse/DO-7")
+                ),
+                ("31", "Review", None),
+            ]
+        );
+        let people: Vec<_> = found[1].options.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(people, ["me", "nobody"]);
+        assert!(found.iter().all(|a| a.blocked.is_none()));
+    }
+
+    #[tokio::test]
+    async fn what_the_account_may_not_do_is_said_at_the_action() {
+        let found = actions(json!([]), may(false, false, true)).await;
+        let blocked: Vec<_> = found
+            .iter()
+            .map(|a| (a.id.as_str(), a.blocked.is_some()))
+            .collect();
+        assert_eq!(
+            blocked,
+            [("status", true), ("assign", true), ("comment", false)]
+        );
+    }
+
+    /// Runs an action on DO-7, whose status at Jira is `now`; answers the writes made.
+    async fn act(
+        now: &'static str,
+        action: &str,
+        value: &str,
+    ) -> (
+        Result<(), IntakeError>,
+        Vec<(crate::http::Method, String, Value)>,
+    ) {
+        let fake = Arc::new(FakeHttp::new(move |req| {
+            if req.method != crate::http::Method::Get {
+                HttpResponse::json(204, &json!(null))
+            } else if req.url.ends_with("/myself") {
+                HttpResponse::json(200, &json!({"accountId": "acc-me"}))
+            } else {
+                HttpResponse::json(200, &json!({"fields": {"status": {"name": now}}}))
+            }
+        }));
+        let src = source(fake.clone());
+        let item = src.parse_issue(&issue("DO-7", "t")).unwrap();
+        let answer = src.act(&item, action, value).await;
+        let writes = fake
+            .requests()
+            .into_iter()
+            .filter(|r| r.method != crate::http::Method::Get)
+            .map(|r| {
+                let path = r.url.split("/issue/DO-7/").nth(1).unwrap().to_string();
+                (r.method, path, r.body_json().unwrap())
+            })
+            .collect();
+        (answer, writes)
+    }
+
+    #[tokio::test]
+    async fn each_action_writes_once_what_it_says() {
+        use crate::http::Method::{Post, Put};
+        let (answer, writes) = act("In Progress", "status", "11").await;
+        answer.unwrap();
+        assert_eq!(
+            writes,
+            [(
+                Post,
+                "transitions".into(),
+                json!({"transition": {"id": "11"}})
+            )]
+        );
+        for (value, account) in [
+            ("me", json!("acc-me")),
+            ("nobody", json!(null)),
+            ("acc-7", json!("acc-7")),
+        ] {
+            let (answer, writes) = act("x", "assign", value).await;
+            answer.unwrap();
+            assert_eq!(
+                writes,
+                [(Put, "assignee".into(), json!({"accountId": account}))]
+            );
+        }
+        let (answer, writes) = act("x", "comment", "**ok**").await;
+        answer.unwrap();
+        assert_eq!(
+            writes[0].2["body"]["content"][0]["content"][0]["marks"][0]["type"],
+            "strong"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_status_somebody_else_changed_meanwhile_is_not_overwritten() {
+        let (answer, writes) = act("Done", "status", "11").await;
+        let error = answer.unwrap_err().to_string();
+        assert!(error.contains("changed to Done"), "{error}");
+        assert!(writes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn people_are_searched_among_the_assignable_without_apps() {
+        let fake = Arc::new(FakeHttp::new(|_| {
+            HttpResponse::json(
+                200,
+                &json!([
+                    {"accountId": "a1", "displayName": "Dana", "active": true,
+                     "accountType": "atlassian"},
+                    {"accountId": "a2", "displayName": "Robot", "active": true,
+                     "accountType": "app"},
+                    {"accountId": "a3", "displayName": "Gone", "active": false}
+                ]),
+            )
+        }));
+        let src = source(fake.clone());
+        let item = src.parse_issue(&issue("DO-7", "t")).unwrap();
+        let found = src.people(&item, "da na&x").await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].id.as_str(), found[0].name.as_str()),
+            ("a1", "Dana")
+        );
+        let url = &fake.requests()[0].url;
+        assert!(
+            url.contains("/rest/api/3/user/assignable/search?issueKey=DO-7&query=da%20na%26x"),
+            "{url}"
         );
     }
 

@@ -8,7 +8,7 @@
 //! See docs/slack.md.
 
 use crate::error::IntakeError;
-use crate::http::{send_checked, HttpClient, HttpRequest, RetryPolicy};
+use crate::http::{percent_encode, send_checked, HttpClient, HttpRequest, RetryPolicy};
 use crate::mrkdwn;
 use crate::source::{ensure_kind, truncate_title, Source, Token};
 use async_trait::async_trait;
@@ -516,18 +516,6 @@ fn message_item(channel: &str, ts: &str, title: &str, body: &str, permalink: &st
         detail: None,
         updated_at: time_of(ts).unwrap_or_else(Utc::now),
     }
-}
-
-fn percent_encode(text: &str) -> String {
-    let mut out = String::new();
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 #[cfg(test)]

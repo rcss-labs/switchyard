@@ -4,7 +4,8 @@ use crate::markdown::{
     code_block, code_span, destination, escape, escape_line_starts, link, quote, ZERO_WIDTH,
 };
 use chrono::DateTime;
-use serde_json::Value;
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use serde_json::{json, Value};
 
 /// Markdown of an ADF document. Jira Server and v2 answers give plain strings.
 pub fn to_markdown(node: &Value) -> String {
@@ -12,6 +13,194 @@ pub fn to_markdown(node: &Value) -> String {
         Some(text) => escape_line_starts(&escape(text.trim())),
         None => block(node),
     }
+}
+
+/// A node of the document being written.
+struct Node {
+    value: Value,
+    content: Vec<Value>,
+    /// A paragraph made around inline text that stands directly in a list item or quote.
+    loose: Option<Vec<Value>>,
+}
+
+impl Node {
+    fn new(value: Value) -> Self {
+        Self {
+            value,
+            content: Vec::new(),
+            loose: None,
+        }
+    }
+
+    fn kind(&self) -> &str {
+        self.value["type"].as_str().unwrap_or("")
+    }
+
+    fn takes_inline(&self) -> bool {
+        matches!(self.kind(), "paragraph" | "heading" | "codeBlock")
+    }
+
+    fn end_loose(&mut self) {
+        if let Some(inline) = self.loose.take() {
+            self.content
+                .push(json!({"type": "paragraph", "content": inline}));
+        }
+    }
+
+    fn inline(&mut self, node: Value) {
+        if self.takes_inline() {
+            self.content.push(node);
+        } else {
+            self.loose.get_or_insert_default().push(node);
+        }
+    }
+
+    fn block(&mut self, node: Value) {
+        self.end_loose();
+        self.content.push(node);
+    }
+
+    fn finish(mut self) -> Value {
+        self.end_loose();
+        self.value["content"] = Value::Array(self.content);
+        self.value
+    }
+}
+
+/// A code block is one text, without the line end that closes it.
+fn trim_code(content: &mut Vec<Value>) {
+    let code: String = content.iter().filter_map(|n| n["text"].as_str()).collect();
+    content.clear();
+    let code = code.strip_suffix('\n').unwrap_or(&code);
+    if !code.is_empty() {
+        content.push(json!({"type": "text", "text": code}));
+    }
+}
+
+/// The ADF document of a comment written in Markdown. A new line is a line break, as in a comment
+/// field; HTML stays text. Jira allows no heading, quote or rule inside a list item or a quote.
+pub fn from_markdown(text: &str) -> Value {
+    let mut open = vec![Node::new(json!({"type": "doc", "version": 1}))];
+    let mut marks: Vec<Value> = Vec::new();
+    for event in Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH) {
+        let inside = open
+            .iter()
+            .any(|n| matches!(n.kind(), "listItem" | "blockquote"));
+        let Some(node) = open.last_mut() else {
+            break;
+        };
+        let words = |text: &str, marks: &[Value]| {
+            let mut value = json!({"type": "text", "text": text});
+            if !marks.is_empty() {
+                value["marks"] = Value::Array(marks.to_vec());
+            }
+            value
+        };
+        match event {
+            Event::Start(tag) => {
+                let value = match tag {
+                    Tag::Paragraph => json!({"type": "paragraph"}),
+                    Tag::Heading { level, .. } if !inside => {
+                        json!({"type": "heading", "attrs": {"level": level as u8}})
+                    }
+                    Tag::Heading { .. } => json!({"type": "paragraph"}),
+                    // A quote inside a list item or quote gives up its frame.
+                    Tag::BlockQuote(_) if inside => json!({"type": ""}),
+                    Tag::BlockQuote(_) => json!({"type": "blockquote"}),
+                    Tag::CodeBlock(kind) => match kind {
+                        CodeBlockKind::Fenced(language) if !language.is_empty() => {
+                            json!({"type": "codeBlock", "attrs": {"language": &*language}})
+                        }
+                        _ => json!({"type": "codeBlock"}),
+                    },
+                    Tag::List(Some(first)) => {
+                        json!({"type": "orderedList", "attrs": {"order": first}})
+                    }
+                    Tag::List(None) => json!({"type": "bulletList"}),
+                    Tag::Item => json!({"type": "listItem"}),
+                    Tag::Emphasis => {
+                        marks.push(json!({"type": "em"}));
+                        continue;
+                    }
+                    Tag::Strong => {
+                        marks.push(json!({"type": "strong"}));
+                        continue;
+                    }
+                    Tag::Strikethrough => {
+                        marks.push(json!({"type": "strike"}));
+                        continue;
+                    }
+                    Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
+                        marks.push(json!({"type": "link", "attrs": {"href": &*dest_url}}));
+                        continue;
+                    }
+                    _ => continue,
+                };
+                node.end_loose();
+                open.push(Node::new(value));
+            }
+            Event::End(end) => match end {
+                TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Link
+                | TagEnd::Image => {
+                    marks.pop();
+                }
+                TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::BlockQuote(_)
+                | TagEnd::CodeBlock
+                | TagEnd::List(_)
+                | TagEnd::Item => {
+                    let Some(mut done) = open.pop() else {
+                        continue;
+                    };
+                    let Some(parent) = open.last_mut() else {
+                        break;
+                    };
+                    if done.kind() == "codeBlock" {
+                        trim_code(&mut done.content);
+                    }
+                    if done.kind().is_empty() {
+                        done.end_loose();
+                        for child in done.content {
+                            parent.block(child);
+                        }
+                    } else {
+                        parent.block(done.finish());
+                    }
+                }
+                _ => {}
+            },
+            Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
+                // A code block comes line by line; only its last line end is left out.
+                let text = if node.kind() == "codeBlock" {
+                    &*text
+                } else {
+                    text.trim_end_matches('\n')
+                };
+                if !text.is_empty() {
+                    node.inline(words(text, &marks));
+                }
+            }
+            Event::Code(code) => {
+                // Code takes no other mark but a link.
+                let mut kept: Vec<Value> = marks
+                    .iter()
+                    .filter(|m| m["type"] == "link")
+                    .cloned()
+                    .collect();
+                kept.push(json!({"type": "code"}));
+                node.inline(words(&code, &kept));
+            }
+            Event::SoftBreak | Event::HardBreak => node.inline(json!({"type": "hardBreak"})),
+            Event::Rule if !inside => node.block(json!({"type": "rule"})),
+            _ => {}
+        }
+    }
+    let doc = open.swap_remove(0);
+    doc.finish()
 }
 
 fn kind(node: &Value) -> &str {
@@ -404,7 +593,6 @@ fn inline(nodes: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn doc(content: Value) -> String {
         to_markdown(&json!({"type": "doc", "version": 1, "content": content}))
@@ -622,5 +810,58 @@ mod tests {
             item(&[paragraph(&[text("three")])]),
         ]}]));
         assert_eq!(md, "- one\n\n  two\n- three");
+    }
+
+    fn written(markdown: &str) -> Value {
+        let mut doc = from_markdown(markdown);
+        assert_eq!((&doc["type"], &doc["version"]), (&json!("doc"), &json!(1)));
+        doc["content"].take()
+    }
+
+    #[test]
+    fn a_comment_keeps_paragraphs_lists_code_links_and_marks() {
+        let link = |href: &str| json!({"type": "link", "attrs": {"href": href}});
+        assert_eq!(
+            written(
+                "one **bold** _it_ ~~gone~~ `a*b`\ntwo [here](https://x.test/a)\n\n\
+                 - first\n- second\n  1. deep\n\n```rust\nlet a = 1;\n```"
+            ),
+            json!([
+                paragraph(&[
+                    text("one "),
+                    marked("bold", &["strong"]),
+                    text(" "),
+                    marked("it", &["em"]),
+                    text(" "),
+                    marked("gone", &["strike"]),
+                    text(" "),
+                    marked("a*b", &["code"]),
+                    json!({"type": "hardBreak"}),
+                    text("two "),
+                    json!({"type": "text", "text": "here", "marks": [link("https://x.test/a")]}),
+                ]),
+                {"type": "bulletList", "content": [
+                    item(&[paragraph(&[text("first")])]),
+                    item(&[paragraph(&[text("second")]), json!({"type": "orderedList",
+                        "attrs": {"order": 1},
+                        "content": [item(&[paragraph(&[text("deep")])])]})]),
+                ]},
+                {"type": "codeBlock", "attrs": {"language": "rust"},
+                 "content": [text("let a = 1;")]},
+            ])
+        );
+    }
+
+    #[test]
+    fn what_jira_cannot_nest_is_flattened_and_html_stays_text() {
+        assert_eq!(
+            written("> # Head\n> > inner\n\n- ## in a list\n\n<b>x</b>"),
+            json!([
+                {"type": "blockquote", "content": [
+                    paragraph(&[text("Head")]), paragraph(&[text("inner")])]},
+                {"type": "bulletList", "content": [item(&[paragraph(&[text("in a list")])])]},
+                paragraph(&[text("<b>"), text("x"), text("</b>")]),
+            ])
+        );
     }
 }

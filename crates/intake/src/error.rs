@@ -38,6 +38,9 @@ pub enum IntakeError {
     Config(String),
     #[error("invalid input: {0}")]
     Invalid(String),
+    /// Not sent, or refused for a reason told in words.
+    #[error("{0}")]
+    Declined(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("command `{program}` failed: {message}")]
