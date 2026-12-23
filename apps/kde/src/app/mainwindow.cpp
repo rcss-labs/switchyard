@@ -401,7 +401,8 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
         if (const auto old = m_pullNotices.value({sessionId, kind})) m_closer(old);
         m_pullNotices.insert({sessionId, kind}, n);
     } else if (!plan.stays) {
-        QTimer::singleShot(5000, n, [this, n] { m_closer(n); });
+        // Tied to the window: a notification can outlive it.
+        QTimer::singleShot(5000, this, [this, n = QPointer<KNotification>(n)] { if (n) m_closer(n); });
     }
     m_sender(n);
 }
