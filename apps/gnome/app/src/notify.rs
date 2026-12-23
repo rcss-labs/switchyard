@@ -3,13 +3,19 @@
 //! sidebar and the tray keep the count.
 
 use adw::prelude::*;
+use app_core::connectors::Service;
 use app_core::state::Notice;
 use gtk::{gio, glib};
 use switchyard_proto::NoticeKind;
 
 const DISMISS_AFTER_SECONDS: u32 = 5;
 
-pub fn show(app: &impl IsA<gio::Application>, notice: &Notice, counter: u64) {
+pub fn show(
+    app: &impl IsA<gio::Application>,
+    notice: &Notice,
+    connector: Option<Service>,
+    counter: u64,
+) {
     let notification = gio::Notification::new(&notice.title);
     notification.set_body(Some(&notice.body));
     notification.set_icon(&gio::ThemedIcon::new("com.rcsslabs.switchyard"));
@@ -17,6 +23,9 @@ pub fn show(app: &impl IsA<gio::Application>, notice: &Notice, counter: u64) {
     if notice.kind == NoticeKind::UpdateAvailable {
         // Nothing to open but the window: its banner offers the update.
         notification.set_default_action("app.show-window");
+    } else if let Some(service) = connector {
+        let target = service.name().to_variant();
+        notification.set_default_action_and_target_value("app.open-connector", Some(&target));
     } else if let Some(session) = &notice.session_id {
         // The agent opens at its terminal, where it is answered or read.
         let target = session.to_variant();

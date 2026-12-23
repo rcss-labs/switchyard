@@ -505,18 +505,28 @@ pub fn sample_data() -> FakeData {
         ConnectorStatus {
             name: "jira".into(),
             is_set: true,
+            state: ConnectorState::Connected,
+            account: Some("Sam Example".into()),
+            place: Some("acme.atlassian.net".into()),
+            ..ConnectorStatus::default()
         },
         ConnectorStatus {
             name: "github".into(),
             is_set: false,
+            state: ConnectorState::NotSet,
+            ..ConnectorStatus::default()
         },
         ConnectorStatus {
             name: "slack".into(),
             is_set: false,
+            state: ConnectorState::NotSet,
+            ..ConnectorStatus::default()
         },
         ConnectorStatus {
             name: "onepassword".into(),
             is_set: false,
+            state: ConnectorState::NotSet,
+            ..ConnectorStatus::default()
         },
     ]);
     data.unpriced_models = Some(vec![]);

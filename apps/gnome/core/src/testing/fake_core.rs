@@ -1,10 +1,11 @@
 use crate::api_types::{Credential, UsageHistory};
+use crate::connectors::Service;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use switchyard_proto::*;
@@ -137,6 +138,14 @@ pub struct FakeData {
     pub diffs: HashMap<String, String>,
     /// `None` makes `connectors.*` answer method-not-found, like a Core that predates them.
     pub connectors: Option<Vec<ConnectorStatus>>,
+    /// False answers method-not-found to the calls about connectors that are newer than
+    /// `connectors.list` and `connectors.set_token`, like an older Core.
+    pub connect_supported: bool,
+    /// How long the check of `connectors.connect` takes. A connection that closes meanwhile saves
+    /// nothing.
+    pub connect_delay: Duration,
+    /// Methods that are taken and never answered.
+    pub silent: Vec<String>,
     pub extensions: Vec<Extension>,
     /// What `agents.programs` finds when no path is set. `None` answers method-not-found.
     pub programs: Option<Vec<AgentProgram>>,
@@ -228,6 +237,9 @@ impl Default for FakeData {
             briefs: HashMap::new(),
             diffs: HashMap::new(),
             connectors: None,
+            connect_supported: true,
+            connect_delay: Duration::ZERO,
+            silent: vec![],
             extensions: vec![],
             programs: Some(found_programs()),
             available: vec![],
@@ -278,6 +290,7 @@ pub struct FakeCore {
     subscribers: Arc<Mutex<Vec<UnixStream>>>,
     stopping: Arc<AtomicBool>,
     refusing: Arc<AtomicBool>,
+    open: Arc<AtomicUsize>,
 }
 
 impl FakeCore {
@@ -291,8 +304,10 @@ impl FakeCore {
             subscribers: Arc::new(Mutex::new(vec![])),
             stopping: Arc::new(AtomicBool::new(false)),
             refusing: Arc::new(AtomicBool::new(false)),
+            open: Arc::default(),
         };
         let runs: Streams = Arc::default();
+        let open = core.open.clone();
         let (data, clients, subscribers, stopping, refusing) = (
             core.data.clone(),
             core.clients.clone(),
@@ -319,8 +334,11 @@ impl FakeCore {
                     clients.clone(),
                     runs.clone(),
                 );
+                let open = open.clone();
                 std::thread::spawn(move || {
-                    serve_connection(stream, data, subscribers, clients, runs)
+                    open.fetch_add(1, Ordering::SeqCst);
+                    serve_connection(stream, data, subscribers, clients, runs);
+                    open.fetch_sub(1, Ordering::SeqCst);
                 });
             }
         });
@@ -333,6 +351,11 @@ impl FakeCore {
 
     pub fn data(&self) -> std::sync::MutexGuard<'_, FakeData> {
         self.data.lock().unwrap()
+    }
+
+    /// Connections that are open now.
+    pub fn open_connections(&self) -> usize {
+        self.open.load(Ordering::SeqCst)
     }
 
     /// Methods called so far, in order.
@@ -493,6 +516,7 @@ fn serve_connection(
         return;
     };
     let mut writer = stream;
+    let gone = Arc::new(AtomicBool::new(false));
     for line in BufReader::new(read_half).lines() {
         let Ok(line) = line else { break };
         let Ok(request) = serde_json::from_str::<Request>(&line) else {
@@ -523,6 +547,15 @@ fn serve_connection(
                 stopped_runs = Some(live.len());
             }
         }
+        {
+            let mut guard = data.lock().unwrap();
+            if guard.silent.contains(&request.method) {
+                guard
+                    .requests
+                    .push((request.method.clone(), request.params.clone()));
+                continue;
+            }
+        }
         let delay = {
             let guard = data.lock().unwrap();
             (request.method == method::WORKSPACE_SUGGEST).then_some(guard.suggest_delay)
@@ -549,6 +582,43 @@ fn serve_connection(
                 continue;
             }
         }
+        let delay = {
+            let guard = data.lock().unwrap();
+            (request.method == method::CONNECTORS_CONNECT && request.params.get("name").is_some())
+                .then_some(guard.connect_delay)
+        };
+        if let Some(delay) = delay.filter(|d| !d.is_zero()) {
+            let (data, id, params, gone) = (
+                data.clone(),
+                request.id,
+                request.params.clone(),
+                gone.clone(),
+            );
+            let subscribers = subscribers.clone();
+            data.lock()
+                .unwrap()
+                .requests
+                .push((request.method.clone(), request.params.clone()));
+            if let Ok(mut late) = writer.try_clone() {
+                std::thread::spawn(move || {
+                    std::thread::sleep(delay);
+                    if gone.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let (outcome, events) =
+                        handle(&mut data.lock().unwrap(), &request.method, &params);
+                    let _ = writeln!(
+                        late,
+                        "{}",
+                        serde_json::to_string(&response(id, outcome)).unwrap()
+                    );
+                    for event in events {
+                        broadcast(&subscribers, &event);
+                    }
+                });
+                continue;
+            }
+        }
         let (outcome, events) = {
             let mut guard = data.lock().unwrap();
             guard
@@ -560,10 +630,7 @@ fn serve_connection(
             (Ok(_), Some(n)) => Ok(json!({"stopped": n, "remaining": 0})),
             (other, _) => other,
         };
-        let reply = match outcome {
-            Ok(value) => Response::ok(request.id, value),
-            Err((code, message)) => Response::err(Some(request.id), code, message),
-        };
+        let reply = response(request.id, outcome);
         if request.method == method::RUNS_CLAIM && reply.error.is_none() {
             if let Ok(clone) = writer.try_clone() {
                 runs.lock().unwrap().push(clone);
@@ -587,6 +654,7 @@ fn serve_connection(
             play_script(steps, data.clone(), subscribers.clone(), clients.clone());
         }
     }
+    gone.store(true, Ordering::SeqCst);
 }
 
 type Outcome = Result<Value, (i64, String)>;
@@ -722,6 +790,134 @@ fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, (i64, String)>
         .get(key)
         .and_then(Value::as_str)
         .ok_or((error_code::INVALID_PARAMS, format!("missing {key}")))
+}
+
+/// A refusal of a connector carries its field: the handler writes it in front of the message.
+fn response(id: u64, outcome: Outcome) -> Response {
+    match outcome {
+        Ok(value) => Response::ok(id, value),
+        Err((code, message)) => match message.split_once(FIELD_MARK) {
+            Some((field, reason)) if code == error_code::CONNECTOR_REFUSED => Response::failure(
+                Some(id),
+                switchyard_proto::RpcError {
+                    code,
+                    message: reason.into(),
+                    data: Some(json!({"field": field, "reason": reason})),
+                },
+            ),
+            _ => Response::err(Some(id), code, message),
+        },
+    }
+}
+
+const FIELD_MARK: char = '\u{1}';
+
+fn refused(field: &str, reason: impl std::fmt::Display) -> (i64, String) {
+    (
+        error_code::CONNECTOR_REFUSED,
+        format!("{field}{FIELD_MARK}{reason}"),
+    )
+}
+
+/// The services as the Mac's tests have them: a token with "bad" is refused, one with "offline"
+/// finds no service, one with "limited" lacks a permission, and there is no site "nosuch".
+fn connect(data: &mut FakeData, params: &Value, events: &mut Vec<Event>) -> Outcome {
+    let name = str_param(params, "name")?.to_string();
+    let Some(service) = Service::from_name(&name) else {
+        return Err((error_code::INVALID_PARAMS, "no such connector".into()));
+    };
+    let title = service.title();
+    let text = |key: &str| params.get(key).and_then(Value::as_str).map(str::to_string);
+    let unchecked = params.get("unchecked") == Some(&json!(true));
+    let token = text("token").unwrap_or_default();
+    let saved = data
+        .connectors
+        .iter()
+        .flatten()
+        .any(|c| c.name == name && c.is_set);
+    if token.is_empty() && !saved {
+        return Err(refused("token", "Paste a token first."));
+    }
+    let site = text("site").map(|s| format!("https://{s}"));
+    if site.as_deref().is_some_and(|s| s.contains("nosuch")) {
+        let host = text("site").unwrap_or_default();
+        return Err(refused("site", format!("There is no Jira site at {host}.")));
+    }
+    if !unchecked && token.starts_with("xoxb") {
+        return Err(refused(
+            "token",
+            "This is a bot token. Copy the User OAuth Token.",
+        ));
+    }
+    if !unchecked && token.contains("bad") {
+        let words = if service == Service::Jira {
+            "Jira did not accept this email and token.".to_string()
+        } else {
+            format!("{title} did not accept this token.")
+        };
+        return Err(refused("token", words));
+    }
+    if !unchecked && token.contains("offline") {
+        return Err((
+            error_code::CONNECTOR_UNREACHABLE,
+            format!("{title} cannot be reached."),
+        ));
+    }
+    if service == Service::Jira {
+        if let Some(site) = site {
+            data.settings.jira_base_url = site;
+        }
+        if let Some(email) = text("email") {
+            data.settings.jira_email = email;
+        }
+    }
+    if let Some(source) = service.source() {
+        if !data.settings.enabled_sources.contains(&source) {
+            data.settings.enabled_sources.push(source);
+        }
+    }
+    let limited = !unchecked && token.contains("limited");
+    let mut entry = ConnectorStatus {
+        name: name.clone(),
+        is_set: true,
+        ..ConnectorStatus::default()
+    };
+    if limited {
+        entry.state = ConnectorState::Incomplete;
+        entry.missing = match service {
+            Service::Github => vec!["repo".into()],
+            _ => vec!["search:read".into()],
+        };
+    } else if !unchecked {
+        entry.state = ConnectorState::Connected;
+    }
+    if !unchecked {
+        let (account, place) = match service {
+            Service::Jira => (
+                "Sam Example",
+                data.settings
+                    .jira_base_url
+                    .trim_start_matches("https://")
+                    .to_string(),
+            ),
+            Service::Github => ("sam-example", "github.com".into()),
+            Service::Slack => ("sam", "Acme workspace".into()),
+            Service::Onepassword => ("service account", "3 vaults".into()),
+        };
+        entry.account = Some(account.into());
+        entry.place = Some(place);
+    }
+    put_connector(data, entry.clone());
+    events.push(Event::ConnectorsChanged {});
+    Ok(json!(entry))
+}
+
+fn put_connector(data: &mut FakeData, entry: ConnectorStatus) {
+    let list = data.connectors.get_or_insert_with(Vec::new);
+    match list.iter_mut().find(|c| c.name == entry.name) {
+        Some(slot) => *slot = entry,
+        None => list.push(entry),
+    }
 }
 
 fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, Vec<Event>) {
@@ -1166,9 +1362,15 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             ok(answer)
         }
         SETTINGS_SAVE => {
-            let new: Settings =
-                serde_json::from_value(params.get("settings").cloned().unwrap_or(Value::Null))
-                    .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            let mut merged = json!(data.settings);
+            if let (Some(all), Some(sent)) = (
+                merged.as_object_mut(),
+                params.get("settings").and_then(Value::as_object),
+            ) {
+                all.extend(sent.clone());
+            }
+            let new: Settings = serde_json::from_value(merged)
+                .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
             if let Some(problem) = path_setting_problem("Claude Code", &new.claude_path)
                 .or_else(|| path_setting_problem("Codex", &new.codex_path))
             {
@@ -1501,6 +1703,53 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             Some(list) => ok(json!(list)),
             None => Err((error_code::METHOD_NOT_FOUND, "method not found".into())),
         },
+        "connectors.connect"
+        | "connectors.check"
+        | "connectors.disconnect"
+        | "connectors.test_query"
+            if data.connectors.is_none() || !data.connect_supported =>
+        {
+            Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
+        }
+        "connectors.connect" => connect(data, params, events),
+        "connectors.check" | "connectors.disconnect" => {
+            let n = str_param(params, "name")?.to_string();
+            let Some(mut entry) = data
+                .connectors
+                .iter()
+                .flatten()
+                .find(|c| c.name == n)
+                .cloned()
+            else {
+                return Err((error_code::INVALID_PARAMS, "no such connector".into()));
+            };
+            if name == "connectors.check" {
+                entry.state = ConnectorState::Connected;
+            } else {
+                entry = ConnectorStatus {
+                    name: n.clone(),
+                    state: ConnectorState::NotSet,
+                    ..ConnectorStatus::default()
+                };
+                if let Some(source) = Service::from_name(&n).and_then(Service::source) {
+                    data.settings.enabled_sources.retain(|s| *s != source);
+                }
+            }
+            put_connector(data, entry.clone());
+            events.push(Event::ConnectorsChanged {});
+            ok(json!(entry))
+        }
+        "connectors.test_query" => {
+            let jql = str_param(params, "jql")?;
+            if jql.contains("nonsense") || jql.contains("===") {
+                Err(refused(
+                    "jql",
+                    "Error in the JQL query: expecting an operator but got '='.",
+                ))
+            } else {
+                ok(json!({"count": 23}))
+            }
+        }
         "connectors.set_token" => {
             if data.connectors.is_none() {
                 return Err((error_code::METHOD_NOT_FOUND, "method not found".into()));

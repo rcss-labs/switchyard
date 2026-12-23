@@ -745,8 +745,7 @@ fn the_dialog_is_the_one_of_the_questions_command() {
         &dialog_of("kubectl -n ci rollout restart deploy/runner"),
         asked
     ));
-    // Cut short by the CLI, or wrapped: what there is of it fits.
-    assert!(fits(&dialog_of("kubectl -n ci rollout res…"), asked));
+    // Wrapped: the line and those below it hold the command.
     assert!(fits(
         &dialog_of("kubectl -n ci rollout\n  restart deploy/runner"),
         asked
@@ -778,4 +777,120 @@ fn a_key_under_another_questions_dialog_ends_nothing() {
         q.answered_in_terminal(&s, &dialog_of("aws eks list-clusters")),
         Some("q1".into())
     );
+}
+
+#[test]
+fn two_commands_with_one_beginning_are_not_taken_for_each_other() {
+    let (short, long) = ("rm -rf build", "rm -rf build/cache");
+    assert!(!fits(&dialog_of(long), Some(short)), "more than was asked");
+    assert!(!fits(&dialog_of(short), Some(long)), "less than was asked");
+    assert!(fits(&dialog_of(short), Some(short)));
+    assert!(fits(&dialog_of(long), Some(long)));
+}
+
+#[test]
+fn only_the_last_command_on_the_screen_is_the_dialogs() {
+    let screen = format!("  $ rm -rf build\n  done\n{}", dialog_of("ls -la"));
+    assert!(!fits(&screen, Some("rm -rf build")), "an older line");
+    assert!(fits(&screen, Some("ls -la")));
+}
+
+#[test]
+fn a_long_wrapped_command_is_compared_by_its_beginning() {
+    let command = format!("echo {}", "abcdefghij ".repeat(30));
+    let wrapped = format!("echo {}", "abcdefghij\n  ".repeat(30));
+    assert!(fits(&dialog_of(&wrapped), Some(&command)));
+    // Only its first 120 letters and digits have to show.
+    let cut = format!("echo {}…", "abcdefghij\n  ".repeat(13));
+    assert!(fits(&dialog_of(&cut), Some(&command)));
+}
+
+#[test]
+fn an_edit_is_not_answered_in_a_commands_dialog() {
+    let command = "  Would you like to run the following command?\n\n  $ ls\n  esc to cancel\n";
+    assert!(!fits(command, None));
+    // Said long ago, above the last twelve lines: not the dialog that is up.
+    let old = format!(
+        "  Would you like to run the following command?\n{}  Would you like to edit main.tf?\n  esc to cancel\n",
+        "  line\n".repeat(12)
+    );
+    assert!(fits(&old, None));
+    let mut q = Questions::default();
+    assert_eq!(q.answered_in_terminal(&waiting(codex(None)), command), None);
+}
+
+#[test]
+fn an_answer_is_for_the_question_that_was_clicked() {
+    let first = waiting(permission());
+    let key = ask(permission()).key;
+    assert!(still_asks(Some(&first), &key));
+    assert!(!still_asks(Some(&waiting(plan())), &key), "another one");
+    assert!(!still_asks(None, &key), "the agent is gone");
+}
+
+#[test]
+fn an_answer_that_got_no_reply_may_have_arrived() {
+    for (error, why) in [
+        (
+            RpcError::TimedOut,
+            "Switchyard Core did not answer in time.",
+        ),
+        (
+            RpcError::Disconnected,
+            "The connection to Switchyard Core was lost.",
+        ),
+    ] {
+        assert_eq!(
+            refusal(&error),
+            Refusal::Failed(format!(
+                "{why} It is not known whether the answer arrived: look in the terminal."
+            ))
+        );
+    }
+}
+
+#[test]
+fn drafts_of_ended_sessions_are_dropped() {
+    let mut q = Questions::default();
+    let mut done = waiting(permission());
+    done.id = "done".into();
+    done.state = SessionState::Done;
+    done.question = None;
+    let open = waiting(permission());
+    for id in ["s", "done", "gone"] {
+        q.set_draft(id, "k", typed("half a sentence"));
+    }
+    q.note(&[&open, &done]);
+    assert_eq!(q.draft("s", "k").text, "half a sentence");
+    assert!(q.draft("done", "k").text.is_empty());
+    assert!(q.draft("gone", "k").text.is_empty());
+}
+
+#[test]
+fn the_latest_message_is_found_without_reading_the_whole_scrollback() {
+    let mut rows: Vec<String> = (0..100_000).map(|i| format!("line {i}")).collect();
+    rows[99_700] = "Is this the row?".into();
+    rows[10] = "Is this the row?".into();
+    let mut read = 0;
+    let found = find_row("Is this the row?", rows.len(), 50, |first, count| {
+        read += count;
+        rows[first..(first + count).min(rows.len())].join("\n")
+    });
+    assert_eq!(found, Some(99_700));
+    assert!(read <= 2000, "{read} rows read");
+}
+
+#[test]
+fn a_message_across_two_pieces_of_the_scrollback_is_found() {
+    let mut rows: Vec<String> = (0..3000).map(|i| format!("line {i}")).collect();
+    // Pieces are counted from the end: this one is cut in two.
+    rows[1999] = "Should I apply it".into();
+    rows[2000] = "to the dev account now?".into();
+    let found = find_row(
+        "Should I apply it to the dev account now?",
+        rows.len(),
+        50,
+        |first, count| rows[first..(first + count).min(rows.len())].join("\n"),
+    );
+    assert_eq!(found, Some(1999));
 }

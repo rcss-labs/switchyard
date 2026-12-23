@@ -1,10 +1,12 @@
 //! Inbox (design 12.5 screen 1): items from Jira, GitHub and Slack with filters and "Send to agent".
 
+use crate::connectors::plain;
 use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::RefreshResult;
-use app_core::state::{AppState, Area};
+use app_core::connectors::{source_problems, SourceProblem};
+use app_core::state::{AppState, Area, Connectors};
 use app_core::viewmodel::*;
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
@@ -17,6 +19,9 @@ pub struct InboxView {
     pub split: adw::NavigationSplitView,
     ctx: Rc<Ctx>,
     banner: adw::Banner,
+    /// A source that is on and needs the owner, above everything, an empty inbox included.
+    problems: gtk::Box,
+    problems_scroll: gtk::ScrolledWindow,
     stack: gtk::Stack,
     list: gtk::ListBox,
     detail: gtk::Box,
@@ -90,13 +95,26 @@ impl InboxView {
             icon_button("view-refresh-symbolic", "Check the sources for new items");
         refresh_button.add_css_class("flat");
         bar.append(&refresh_button);
-        root.append(&bar);
+        // In the smallest window the filters scroll sideways, and do not widen the page.
+        let filters = gtk::ScrolledWindow::new();
+        filters.set_child(Some(&bar));
+        filters.set_policy(gtk::PolicyType::External, gtk::PolicyType::Never);
+        filters.set_propagate_natural_height(true);
+        root.append(&filters);
 
         let banner = adw::Banner::new("");
         // Source errors come from outside: plain text.
         banner.set_use_markup(false);
         banner.set_button_label(Some("Dismiss"));
         root.append(&banner);
+        let problems = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let problems_scroll = scrolled(&problems);
+        // Three rows of a small window scroll rather than push the list away.
+        problems_scroll.set_vexpand(false);
+        problems_scroll.set_propagate_natural_height(true);
+        problems_scroll.set_max_content_height(180);
+        problems_scroll.set_visible(false);
+        root.append(&problems_scroll);
 
         let list = gtk::ListBox::new();
         list.add_css_class("navigation-sidebar");
@@ -138,6 +156,8 @@ impl InboxView {
             split,
             ctx,
             banner,
+            problems,
+            problems_scroll,
             stack,
             list,
             detail,
@@ -282,7 +302,14 @@ impl InboxView {
             .as_ref()
             .map(|s| s.enabled_sources.len())
             .unwrap_or(0);
+        let problems = match (&state.connectors, &state.settings) {
+            (Connectors::Loaded(list), Some(settings)) if state.connect_supported => {
+                source_problems(list, &settings.enabled_sources, &chrono::Local::now())
+            }
+            _ => vec![],
+        };
         let sig = signature(&(
+            &problems,
             &state.inbox,
             &filter,
             &errors,
@@ -296,6 +323,7 @@ impl InboxView {
             return;
         }
         self.last_signature.set(sig);
+        self.show_problems(&problems);
 
         let message = load_error
             .map(|e| format!("The inbox could not be loaded: {e}"))
@@ -343,6 +371,31 @@ impl InboxView {
         self.rebuilding.set(false);
         if let Some(item) = items.iter().find(|i| i.id == open) {
             self.show_item(item, now);
+        }
+    }
+
+    fn show_problems(&self, problems: &[SourceProblem]) {
+        clear_box(&self.problems);
+        self.problems_scroll.set_visible(!problems.is_empty());
+        for problem in problems {
+            let name = problem.service.name();
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            row.add_css_class("sy-problem");
+            let glyph = gtk::Label::new(Some("▲"));
+            glyph.add_css_class("sy-conn-problem");
+            glyph.set_valign(gtk::Align::Center);
+            let words = plain(&problem.line());
+            words.set_hexpand(true);
+            words.set_widget_name(&format!("sy-problem-{name}"));
+            let open = gtk::Button::with_label(&problem.button());
+            open.set_valign(gtk::Align::Center);
+            open.set_widget_name(&format!("sy-problem-open-{name}"));
+            let (ctx, service) = (self.ctx.clone(), problem.service);
+            open.connect_clicked(move |_| ctx.command(UiCommand::OpenConnector(service)));
+            row.append(&glyph);
+            row.append(&words);
+            row.append(&open);
+            self.problems.append(&row);
         }
     }
 

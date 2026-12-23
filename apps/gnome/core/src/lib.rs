@@ -3,6 +3,7 @@
 
 pub mod api_types;
 pub mod client;
+pub mod connectors;
 pub mod containers;
 pub mod controller;
 pub mod error;

@@ -1,5 +1,6 @@
 //! Brand colors on top of libadwaita (design 21). Text on Signal Orange is always Carbon Black.
 
+use app_core::connectors;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -53,6 +54,12 @@ fn stylesheet(dark: bool) -> String {
     } else {
         ("#D96100", "#1c71d8")
     };
+    let ink = |i: connectors::Ink| format!("#{:06x}", if dark { i.dark } else { i.light });
+    let (ok, problem, quiet_ink) = (
+        ink(connectors::OK),
+        ink(connectors::PROBLEM),
+        ink(connectors::QUIET),
+    );
     let ask = ask_colours(dark);
     let Ask {
         fill,
@@ -107,6 +114,16 @@ fn stylesheet(dark: bool) -> String {
 .sy-title {{ font-weight: 700; }}
 .sy-terminal-frame {{ background: {CARBON_BLACK}; }}
 .sy-mono {{ font-family: monospace; }}
+.sy-conn-ok {{ color: {ok}; }}
+.sy-conn-problem {{ color: {problem}; }}
+.sy-conn-quiet {{ color: {quiet_ink}; }}
+entry.sy-field, .sy-field-box {{ border: 1px solid alpha(currentColor, 0.3); border-radius: 6px; }}
+entry.sy-field {{ min-height: 34px; }}
+entry.sy-field.sy-bad {{ border-color: {problem}; }}
+.sy-field-box textview, .sy-field-box textview text {{ background: transparent; }}
+.sy-field-box textview {{ padding: 6px 8px; }}
+button.sy-link {{ padding-left: 0; padding-right: 0; }}
+.sy-problem {{ padding: 6px 12px; border-bottom: 1px solid alpha(currentColor, 0.12); }}
 .sy-ask {{ background-color: {fill}; color: {text}; border-left: 3px solid {SIGNAL_ORANGE}; }}
 .sy-ask-bar {{ padding: 6px 12px; min-height: 24px; border-radius: 0; font-weight: normal; }}
 button.sy-ask-bar:hover {{ background-image: image(alpha({SIGNAL_ORANGE}, 0.10)); }}

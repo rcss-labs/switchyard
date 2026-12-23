@@ -109,6 +109,8 @@ fn read(file: &std::path::Path) -> String {
 
 pub(crate) fn the_orange_bar_and_its_dropdown() {
     the_dropdown_lies_over_the_terminal();
+    an_answer_does_not_go_to_the_question_that_took_its_place();
+    a_codex_key_is_not_sent_for_the_question_that_took_its_place();
     an_own_answer_has_a_field_to_type_in();
     a_short_dropdown_shows_all_it_says();
     the_field_below_the_question_grows_with_its_lines();
@@ -116,6 +118,7 @@ pub(crate) fn the_orange_bar_and_its_dropdown() {
     nothing_is_typed_into_another_terminal();
     the_next_question_follows_an_answer();
     a_codex_key_waits_for_its_dialog();
+    return_sends_and_shift_return_does_not();
     show_in_terminal_finds_the_question();
     an_older_core_has_the_words_only();
 }
@@ -525,7 +528,7 @@ fn codex_asking(id: &str, dir: &std::path::Path) -> (Page, vte::Terminal) {
             Some("aws docdb create-db-cluster --db-cluster-identifier dev-docdb".into());
     });
     let script = format!(
-        "stty raw -echo; printf 'Esc to cancel\\r\\n1\\r\\n2\\r\\n3\\r\\n4\\r\\n5\\r\\n'; : > '{0}/ready'; (while [ ! -e '{0}/other' ] && [ ! -e '{0}/dialog' ]; do sleep 0.05; done; [ -e '{0}/other' ] && printf '$ rm -rf build\\r\\nesc to cancel\\r\\n'; while [ ! -e '{0}/dialog' ]; do sleep 0.05; done; printf '\\033[2J\\033[H$ aws docdb create-db-cluster --db-cluster\\r\\nRun it? (esc to\\r\\ncancel)\\r\\n') & exec cat > '{0}/typed'",
+        "stty raw -echo; printf 'Esc to cancel\\r\\n1\\r\\n2\\r\\n3\\r\\n4\\r\\n5\\r\\n'; : > '{0}/ready'; (while [ ! -e '{0}/other' ] && [ ! -e '{0}/dialog' ]; do sleep 0.05; done; [ -e '{0}/other' ] && printf '$ rm -rf build\\r\\nesc to cancel\\r\\n'; while [ ! -e '{0}/dialog' ]; do sleep 0.05; done; printf '\\033[2J\\033[H$ aws docdb create-db-cluster --db-cluster\\r\\n-identifier dev-docdb (esc to\\r\\ncancel)\\r\\n') & exec cat > '{0}/typed'",
         dir.display()
     );
     page.terminals
@@ -576,6 +579,58 @@ fn a_codex_key_waits_for_its_dialog() {
     press(&terminal, gdk::Key::y);
     follow(&page, "Core to be told", || !answers(&page).is_empty());
     assert_eq!(answers(&page)[0].2, serde_json::json!({"in_terminal": {}}));
+    page.close();
+}
+
+/// The question changes between the click and the call, before the window has followed.
+fn an_answer_does_not_go_to_the_question_that_took_its_place() {
+    let page = page("q-command", 1200, |_| {});
+    running_terminal(&page);
+    open(&page);
+    pump_for(&page, Duration::from_millis(700));
+    ask_again(&page, enabled_question("q-choice"));
+    let id = enabled_question("q-choice").id;
+    // Core's news is taken in, and the window does not look yet.
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while page.controller.snapshot().agents[&page.id]
+        .question
+        .as_ref()
+        .map(|q| &q.id)
+        != Some(&id)
+    {
+        assert!(std::time::Instant::now() < end, "the news");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    page.click("sy-ask-answer-0");
+    pump_for(&page, Duration::from_millis(500));
+    // The call with nothing in it asks whether Core can take answers at all.
+    let sent = page
+        ._core
+        .data()
+        .requests
+        .iter()
+        .any(|(method, params)| method == "sessions.answer" && params.get("id").is_some());
+    assert!(!sent, "Core was asked");
+    page.close();
+}
+
+/// Another question takes its place while the key waits for the dialog, which then comes.
+fn a_codex_key_is_not_sent_for_the_question_that_took_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let (page, _terminal) = codex_asking("q-command", dir.path());
+    open(&page);
+    page.click("sy-ask-answer-0");
+    ask_again(&page, enabled_question("q-choice"));
+    std::fs::write(dir.path().join("dialog"), "").unwrap();
+    pump_for(&page, Duration::from_millis(800));
+    let sent = page
+        ._core
+        .data()
+        .requests
+        .iter()
+        .any(|(method, params)| method == "sessions.answer" && params.get("id").is_some());
+    assert!(!sent, "Core was asked");
+    assert_eq!(read(&dir.path().join("typed")), "");
     page.close();
 }
 
@@ -650,5 +705,54 @@ fn the_field_below_the_question_grows_with_its_lines() {
             scroll.page_size()
         );
     }
+    page.close();
+}
+
+/// True when the field's own rule kept the key from doing what it does in a text. Only that rule is
+/// asked: the text view's own controllers take every Return.
+fn key_in_field(view: &gtk::TextView, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+    let controllers = view.observe_controllers();
+    (0..controllers.n_items())
+        .filter_map(|i| controllers.item(i))
+        .filter_map(|c| c.downcast::<gtk::EventControllerKey>().ok())
+        .find(|c| c.name().as_deref() == Some("sy-ask-send-keys"))
+        .expect("the field's keys")
+        .emit_by_name::<bool>(
+            "key-pressed",
+            &[
+                &glib::translate::IntoGlib::into_glib(key),
+                &0u32,
+                &modifiers,
+            ],
+        )
+}
+
+fn return_sends_and_shift_return_does_not() {
+    let page = page("q-message", 1200, |_| {});
+    running_terminal(&page);
+    open(&page);
+    let view = named(&page.root(), "sy-ask-field")
+        .downcast::<gtk::TextView>()
+        .unwrap();
+    let none = gdk::ModifierType::empty();
+    let enter = gdk::Key::Return;
+    assert!(
+        key_in_field(&view, enter, none),
+        "no new line in an empty field"
+    );
+    view.buffer().set_text("go on");
+    assert!(
+        !key_in_field(&view, enter, gdk::ModifierType::SHIFT_MASK),
+        "Shift+Return is a new line"
+    );
+    // While an input method composes, Return belongs to it.
+    view.emit_by_name::<()>("preedit-changed", &[&"ni"]);
+    assert!(!key_in_field(&view, enter, none));
+    view.emit_by_name::<()>("preedit-changed", &[&""]);
+    pump_until_idle();
+    assert!(answers(&page).is_empty(), "{:?}", answers(&page));
+    assert!(key_in_field(&view, enter, none));
+    follow(&page, "the answer", || !answers(&page).is_empty());
+    assert_eq!(answers(&page)[0].2, serde_json::json!({"text": "go on"}));
     page.close();
 }

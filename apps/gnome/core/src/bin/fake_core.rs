@@ -1,5 +1,5 @@
 //! Serves sample data on a socket so the app can be run and screenshotted without a real Core.
-//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--empty]
+//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty]
 
 use app_core::testing::{
     enable_questions, sample_data, sample_suggestion, FakeCore, FakeData, FakeDocker, FakeSuggest,
@@ -19,6 +19,73 @@ fn offered() -> AvailableUpdate {
         published_at: Some(chrono::Utc::now()),
         size: 48_000_000,
     }
+}
+
+/// The states of the connector cards that the pictures show, the same as the Mac's.
+fn connectors(data: &mut FakeData, set: &str) {
+    use switchyard_proto::{ConnectorState, ConnectorState::*, ConnectorStatus, SourceKind};
+    let entry = |name: &str, state: ConnectorState| {
+        let (account, place) = match name {
+            "jira" => ("Sam Example", "acme.atlassian.net"),
+            "github" => ("sam-example", "github.com"),
+            "slack" => ("sam", "Acme workspace"),
+            _ => ("service account", "3 vaults"),
+        };
+        ConnectorStatus {
+            name: name.into(),
+            is_set: state != NotSet,
+            state,
+            account: matches!(state, Connected | Incomplete).then(|| account.into()),
+            place: (state == Connected).then(|| place.into()),
+            worked_at: (state == Unreachable)
+                .then(|| chrono::Utc::now() - chrono::Duration::minutes(90)),
+            ..ConnectorStatus::default()
+        }
+    };
+    let (mut jira, mut github, mut slack, mut one) = (
+        entry("jira", Connected),
+        entry("github", Connected),
+        entry("slack", Connected),
+        entry("onepassword", Connected),
+    );
+    match set {
+        "mixed" => {
+            github = entry("github", NotSet);
+            slack = entry("slack", Unreachable);
+        }
+        "bad" => {
+            jira = entry("jira", Refused);
+            jira.problem = Some("Jira no longer accepts this email and token.".into());
+            github = entry("github", Unchecked);
+            slack = entry("slack", Incomplete);
+            slack.missing = vec!["search:read".into(), "todos:read".into()];
+        }
+        "no-onepassword" => one = entry("onepassword", NotSet),
+        "form" => {
+            jira = entry("jira", NotSet);
+            slack = entry("slack", NotSet);
+            data.settings.jira_base_url = String::new();
+            data.settings.jira_email = String::new();
+        }
+        "replace" => {
+            github = entry("github", Refused);
+            github.problem = Some("GitHub no longer accepts this token.".into());
+        }
+        "problems" => {
+            jira.problem = Some("The value 'ABX' does not exist for the field 'project'.".into());
+            github = entry("github", Refused);
+            github.problem = Some("GitHub no longer accepts this token.".into());
+            slack = entry("slack", Incomplete);
+            slack.missing = vec!["todos:read".into()];
+        }
+        _ => {}
+    }
+    if set != "form" {
+        data.settings.jira_base_url = "https://acme.atlassian.net".into();
+        data.settings.jira_email = "sam@acme.example".into();
+    }
+    data.connectors = Some(vec![jira, github, slack, one]);
+    data.settings.enabled_sources = vec![SourceKind::Jira, SourceKind::Github, SourceKind::Slack];
 }
 
 fn main() {
@@ -53,6 +120,22 @@ fn main() {
     if flags.iter().any(|f| f == "--old-core") {
         // A Core without the direct terminal: the app can only tell the owner to update it.
         data.direct_terminal = false;
+    }
+    let value_of = |flag: &str| {
+        let at = flags.iter().position(|f| f == flag)?;
+        flags.get(at + 1).map(String::as_str)
+    };
+    if let Some(set) = value_of("--connectors") {
+        connectors(&mut data, set);
+    }
+    if let Some(ms) = value_of("--connect-delay").and_then(|v| v.parse().ok()) {
+        data.connect_delay = std::time::Duration::from_millis(ms);
+    }
+    if flags.iter().any(|f| f == "--no-connect") {
+        data.connect_supported = false;
+    }
+    if flags.iter().any(|f| f == "--empty-inbox") {
+        data.inbox.clear();
     }
     if flags.iter().any(|f| f == "--no-connectors") {
         data.connectors = None;

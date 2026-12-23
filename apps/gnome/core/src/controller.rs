@@ -7,13 +7,16 @@ use crate::api_types::{
     Credential, FinishResult, ToolFile, ToolFileContent, UsageHistory, CONNECTOR_NAMES,
 };
 use crate::client::{Client, ClientConfig, ClientEvent};
+use crate::connectors::{settings_to_save, tolerate_states, ConnectRequest, Service};
 use crate::error::{RpcError, RpcResult};
 use crate::secret::Secret;
 use crate::state::{AppState, Area, Connection, Connectors, Notice, Programs, Remote};
 use crate::updates;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 use std::time::Instant;
 use switchyard_proto::*;
 
@@ -89,6 +92,37 @@ struct Inner {
     /// Names this app to Core as a host of agent terminals.
     client_id: String,
     on_screen: Mutex<Option<String>>,
+    /// How long `connectors.connect` may take before this app gives up.
+    connect_timeout: Mutex<Duration>,
+    answer_timeout: Mutex<Duration>,
+    /// Numbers the questions about connectors: an older answer does not win over a newer one.
+    connectors_asked: AtomicU64,
+}
+
+type Done = Box<dyn FnOnce(RpcResult<()>) + Send>;
+
+/// One `connectors.connect` and the connection it runs on.
+struct Attempt {
+    client: Client,
+    done: Mutex<Option<Done>>,
+}
+
+/// Closing joins the connection thread, so it is never done on that thread or the main loop.
+fn close(attempt: Arc<Attempt>) {
+    std::thread::spawn(move || attempt.client.stop());
+}
+
+/// A running `connectors.connect`. An older Core has nothing to cancel.
+pub struct ConnectHandle(Option<Arc<Attempt>>);
+
+impl ConnectHandle {
+    /// Closes the connection, which makes Core drop the check; nothing is answered after this.
+    pub fn cancel(&self) {
+        if let Some(attempt) = &self.0 {
+            attempt.done.lock().unwrap().take();
+            close(attempt.clone());
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -111,6 +145,9 @@ impl Controller {
                 listener: Mutex::new(None),
                 client_id: new_client_id(),
                 on_screen: Mutex::new(None),
+                connect_timeout: Mutex::new(Duration::from_secs(90)),
+                answer_timeout: Mutex::new(Duration::from_secs(30)),
+                connectors_asked: AtomicU64::new(0),
             }
         });
         Controller { inner }
@@ -250,6 +287,7 @@ impl Controller {
                 self.register_terminals();
                 self.load_all();
                 self.probe_answer_support();
+                self.probe_connect_support();
             }
             ClientEvent::Disconnected { error } => {
                 self.update(|s| {
@@ -264,6 +302,7 @@ impl Controller {
                 }
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
                 let reload_extensions = matches!(event, Event::ExtensionsChanged {});
+                let reload_connectors = matches!(event, Event::ConnectorsChanged {});
                 let was_replaced = self.snapshot().being_replaced();
                 let notice = self.inner.state.lock().unwrap().apply_event(event);
                 self.emit(Change::State);
@@ -280,8 +319,239 @@ impl Controller {
                 if reload_extensions {
                     self.load_extensions();
                 }
+                if reload_connectors {
+                    self.load_connectors();
+                    self.load_settings();
+                }
             }
         }
+    }
+
+    // ----- connectors -----
+
+    /// `connectors.connect` on a connection of its own: cancelling closes it, which makes Core drop
+    /// the check and save nothing. An older Core is sent the calls there were before.
+    pub fn connect(
+        &self,
+        request: ConnectRequest,
+        done: impl FnOnce(RpcResult<()>) + Send + 'static,
+    ) -> ConnectHandle {
+        if !self.snapshot().connect_supported {
+            self.connect_as_before(request, Box::new(done));
+            return ConnectHandle(None);
+        }
+        let config = ClientConfig::new(self.inner.client.socket_path());
+        let params = Mutex::new(Some(request.params()));
+        let this = self.clone();
+        let attempt = Arc::new_cyclic(|weak: &Weak<Attempt>| {
+            let weak = weak.clone();
+            let handler = Arc::new(move |event: ClientEvent| {
+                let Some(attempt) = weak.upgrade() else {
+                    return;
+                };
+                match event {
+                    ClientEvent::Ready { .. } => {
+                        let Some(params) = params.lock().unwrap().take() else {
+                            return;
+                        };
+                        let (this, weak) = (this.clone(), weak.clone());
+                        attempt
+                            .client
+                            .call(method::CONNECTORS_CONNECT, params, move |result| {
+                                this.connect_answered(&weak, result)
+                            });
+                    }
+                    ClientEvent::Disconnected { .. } => {
+                        this.connect_answered(&weak, Err(RpcError::Disconnected));
+                    }
+                    _ => {}
+                }
+            });
+            Attempt {
+                client: Client::new(config, handler),
+                done: Mutex::new(Some(Box::new(done))),
+            }
+        });
+        attempt.client.start();
+        let (this, weak) = (self.clone(), Arc::downgrade(&attempt));
+        let limit = *self.inner.connect_timeout.lock().unwrap();
+        std::thread::spawn(move || {
+            let end = Instant::now() + limit;
+            let waiting = || {
+                weak.upgrade()
+                    .is_some_and(|a| a.done.lock().unwrap().is_some())
+            };
+            while waiting() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let late = RpcError::Local("Switchyard Core did not answer in time.".into());
+            this.connect_answered(&weak, Err(late));
+        });
+        ConnectHandle(Some(attempt))
+    }
+
+    /// The first answer counts; the connection of the check is closed with it.
+    fn connect_answered(&self, attempt: &Weak<Attempt>, result: RpcResult<Value>) {
+        let Some(attempt) = attempt.upgrade() else {
+            return;
+        };
+        let Some(done) = attempt.done.lock().unwrap().take() else {
+            return;
+        };
+        close(attempt);
+        if let Ok(entry) = &result {
+            self.took_connector(entry);
+        }
+        done(result.map(|_| ()));
+    }
+
+    /// With a Core without `connectors.connect`: the token, then the settings, then the list.
+    fn connect_as_before(&self, request: ConnectRequest, done: Done) {
+        let this = self.clone();
+        let service = request.service;
+        let (site, email) = (request.site, request.email);
+        let save_settings = move |done: Done| {
+            let Some(source) = service.source() else {
+                return this.list_after(done);
+            };
+            let Some(base) = this.snapshot().settings else {
+                let message = "Settings have not loaded yet.";
+                return done(Err(RpcError::Local(message.into())));
+            };
+            let mut draft = base.clone();
+            if let Some(site) = site {
+                draft.jira_base_url = format!("https://{site}");
+            }
+            if let Some(email) = email {
+                draft.jira_email = email;
+            }
+            if !draft.enabled_sources.contains(&source) {
+                draft.enabled_sources.push(source);
+            }
+            let after = this.clone();
+            this.save_settings(draft, base, move |result| match result {
+                Ok(()) => after.list_after(done),
+                Err(e) => done(Err(e)),
+            });
+        };
+        let Some(token) = request.token else {
+            return save_settings(done);
+        };
+        self.request(
+            method::CONNECTORS_SET_TOKEN,
+            json!({"name": service.name(), "token": token.expose()}),
+            move |result: RpcResult<Value>| match result {
+                Ok(_) => save_settings(done),
+                Err(e) => done(Err(e)),
+            },
+        );
+    }
+
+    fn list_after(&self, done: Done) {
+        self.load_connectors_then(move || done(Ok(())));
+    }
+
+    pub fn set_connect_timeout(&self, limit: Duration) {
+        *self.inner.connect_timeout.lock().unwrap() = limit;
+    }
+
+    /// How long `sessions.answer` may take.
+    pub fn set_answer_timeout(&self, limit: Duration) {
+        *self.inner.answer_timeout.lock().unwrap() = limit;
+    }
+
+    pub fn check_connector(
+        &self,
+        service: Service,
+        done: impl FnOnce(RpcResult<()>) + Send + 'static,
+    ) {
+        self.change_connector(method::CONNECTORS_CHECK, service, done);
+    }
+
+    pub fn disconnect_connector(
+        &self,
+        service: Service,
+        done: impl FnOnce(RpcResult<()>) + Send + 'static,
+    ) {
+        self.change_connector(method::CONNECTORS_DISCONNECT, service, done);
+    }
+
+    fn change_connector(
+        &self,
+        method: &str,
+        service: Service,
+        done: impl FnOnce(RpcResult<()>) + Send + 'static,
+    ) {
+        let this = self.clone();
+        self.inner
+            .client
+            .call(method, json!({"name": service.name()}), move |result| {
+                if let Ok(entry) = &result {
+                    this.took_connector(entry);
+                }
+                done(result.map(|_| ()));
+            });
+    }
+
+    /// An entry Core just answered with: shown at once, and everything it changes is read again.
+    fn took_connector(&self, entry: &Value) {
+        let mut list = json!([entry]);
+        tolerate_states(&mut list);
+        if let Ok(mut list) = serde_json::from_value::<Vec<ConnectorStatus>>(list) {
+            let ticket = self.ticket();
+            if let Some(entry) = list.pop() {
+                self.update(|s| s.take_connector(ticket, entry));
+            }
+        }
+        self.load_connectors();
+        self.load_settings();
+        self.load_inbox();
+    }
+
+    pub fn test_query(&self, jql: &str, done: impl FnOnce(RpcResult<u64>) + Send + 'static) {
+        self.inner.client.call_typed(
+            method::CONNECTORS_TEST_QUERY,
+            json!({"jql": jql}),
+            move |result: RpcResult<Value>| {
+                done(result.and_then(|v| {
+                    v.get("count")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| RpcError::Decode("no count".into()))
+                }));
+            },
+        );
+    }
+
+    /// Saves what `draft` changed from `base`, on top of the settings as they are stored now.
+    pub fn save_settings(
+        &self,
+        draft: Settings,
+        base: Settings,
+        done: impl FnOnce(RpcResult<()>) + Send + 'static,
+    ) {
+        let this = self.clone();
+        self.inner.client.call_typed(
+            method::SETTINGS_GET,
+            json!({}),
+            move |result: RpcResult<Value>| {
+                let fresh: Settings = match result.and_then(|v| {
+                    serde_json::from_value(v).map_err(|e| RpcError::Decode(e.to_string()))
+                }) {
+                    Ok(fresh) => fresh,
+                    Err(e) => return done(Err(e)),
+                };
+                let changes = settings_to_save(&draft, &base, &fresh);
+                if changes.is_empty() {
+                    this.load_settings();
+                    return done(Ok(()));
+                }
+                this.request(
+                    method::SETTINGS_SAVE,
+                    json!({"settings": changes}),
+                    move |result: RpcResult<Value>| done(result.map(|_| ())),
+                );
+            },
+        );
     }
 
     // ----- loading -----
@@ -308,6 +578,31 @@ impl Controller {
                     }
                 });
             });
+    }
+
+    pub fn load_settings(&self) {
+        let this = self.clone();
+        self.inner.client.call_typed(
+            method::SETTINGS_GET,
+            json!({}),
+            move |result: RpcResult<Value>| {
+                this.update(|s| match result {
+                    Ok(answer) => match apply_settings(s, answer) {
+                        Ok(()) => {
+                            s.load_errors.remove(&Area::Settings);
+                        }
+                        Err(e) => {
+                            s.load_errors
+                                .insert(Area::Settings, RpcError::Decode(e).user_message());
+                        }
+                    },
+                    Err(RpcError::Disconnected) => {}
+                    Err(e) => {
+                        s.load_errors.insert(Area::Settings, e.user_message());
+                    }
+                })
+            },
+        );
     }
 
     pub fn load_inbox(&self) {
@@ -486,27 +781,60 @@ impl Controller {
         );
     }
 
+    fn ticket(&self) -> u64 {
+        self.inner.connectors_asked.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
     pub fn load_connectors(&self) {
+        self.load_connectors_then(|| {});
+    }
+
+    fn load_connectors_then(&self, then: impl FnOnce() + Send + 'static) {
         let this = self.clone();
+        let ticket = self.ticket();
         self.inner.client.call_typed(
-            "connectors.list",
+            method::CONNECTORS_LIST,
             json!({}),
-            move |result: RpcResult<Vec<ConnectorStatus>>| {
+            move |result: RpcResult<Value>| {
+                let result = result.and_then(|mut v| {
+                    tolerate_states(&mut v);
+                    serde_json::from_value::<Vec<ConnectorStatus>>(v)
+                        .map_err(|e| RpcError::Decode(e.to_string()))
+                });
                 this.update(|s| match result {
                     Ok(list) => {
                         s.load_errors.remove(&Area::Connectors);
-                        s.connectors = Connectors::Loaded(list);
+                        s.take_connectors(ticket, Connectors::Loaded(list));
                     }
                     // A Core that predates the method is not an error, just a feature it lacks.
                     Err(e) if e.is_method_not_found() => {
                         s.load_errors.remove(&Area::Connectors);
-                        s.connectors = Connectors::Unsupported;
+                        s.take_connectors(ticket, Connectors::Unsupported);
                     }
                     Err(RpcError::Disconnected) => {}
                     Err(e) => {
                         s.load_errors.insert(Area::Connectors, e.user_message());
                     }
                 });
+                then();
+            },
+        );
+    }
+
+    /// An older Core answers method-not-found; a current one refuses a call without a name, so
+    /// asking changes nothing.
+    fn probe_connect_support(&self) {
+        let this = self.clone();
+        self.inner.client.call_typed(
+            method::CONNECTORS_CONNECT,
+            json!({}),
+            move |result: RpcResult<Value>| {
+                let supported = match result {
+                    Ok(_) => true,
+                    Err(e @ RpcError::Rpc { .. }) => !e.is_method_not_found(),
+                    Err(_) => return,
+                };
+                this.update(|s| s.connect_supported = supported);
             },
         );
     }
@@ -647,28 +975,7 @@ impl Controller {
             Area::Hosts,
             |s, v: Vec<Host>| s.hosts = v,
         );
-        let this = self.clone();
-        self.inner.client.call_typed(
-            method::SETTINGS_GET,
-            json!({}),
-            move |result: RpcResult<Value>| {
-                this.update(|s| match result {
-                    Ok(answer) => match apply_settings(s, answer) {
-                        Ok(()) => {
-                            s.load_errors.remove(&Area::Settings);
-                        }
-                        Err(e) => {
-                            s.load_errors
-                                .insert(Area::Settings, RpcError::Decode(e).user_message());
-                        }
-                    },
-                    Err(RpcError::Disconnected) => {}
-                    Err(e) => {
-                        s.load_errors.insert(Area::Settings, e.user_message());
-                    }
-                })
-            },
-        );
+        self.load_settings();
         self.load(
             method::REPOS_LIST,
             json!({}),
@@ -741,7 +1048,9 @@ impl Controller {
             .or_else(|| params.get("id"))
             .and_then(Value::as_str)
             .map(str::to_string);
-        self.inner.client.call(method, params, move |result| {
+        let limit =
+            (method == method::SESSIONS_ANSWER).then(|| *self.inner.answer_timeout.lock().unwrap());
+        let done = move |result: RpcResult<Value>| {
             if let Ok(value) = &result {
                 this.apply_result(&method_name, key.as_deref(), value);
                 // The Slack settings decide what Core lists.
@@ -752,7 +1061,11 @@ impl Controller {
             done(result.and_then(|v| {
                 serde_json::from_value(v).map_err(|e| RpcError::Decode(e.to_string()))
             }));
-        });
+        };
+        match limit {
+            Some(limit) => self.inner.client.call_within(method, params, limit, done),
+            None => self.inner.client.call(method, params, done),
+        }
     }
 
     /// Keeps the local lists in step with what Core just confirmed, without waiting for an event.
