@@ -14,9 +14,13 @@ mod fit;
 mod graph;
 mod icon_count;
 mod inbox;
+mod item_actions;
+#[cfg(test)]
+mod item_actions_tests;
 mod item_view;
 #[cfg(test)]
 mod item_view_tests;
+mod leaving;
 mod machine;
 mod markdown_view;
 mod notify;

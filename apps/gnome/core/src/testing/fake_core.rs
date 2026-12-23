@@ -214,6 +214,8 @@ pub struct FakeData {
     pub holds_prompt: bool,
     /// Agents whose terminal Core asks for as soon as an app registers.
     pub wanted_on_register: Vec<String>,
+    /// Changing items and templates.
+    pub tickets: super::FakeTickets,
     /// Every request seen, in order. Parameters are kept so tests can check what was sent.
     pub requests: Vec<(String, Value)>,
     /// Methods that answer with an internal error, to exercise error states.
@@ -272,6 +274,7 @@ impl Default for FakeData {
             queued_questions: BTreeMap::new(),
             holds_prompt: false,
             wanted_on_register: vec![],
+            tickets: Default::default(),
             workers: BTreeMap::new(),
             tool_files: vec![],
             extension_warnings: Some(vec![]),
@@ -577,7 +580,7 @@ fn serve_connection(
                 method::INBOX_OPEN => request.params["id"]
                     .as_str()
                     .and_then(|id| guard.open_delays.get(id).copied()),
-                _ => None,
+                other => guard.tickets.delay(other, &request.params),
             }
         };
         if let Some(delay) = delay.filter(|d| !d.is_zero()) {
@@ -790,7 +793,7 @@ fn slim(item: &SourceItem) -> SourceItem {
     item
 }
 
-fn inbox_changed(data: &FakeData) -> Event {
+pub(super) fn inbox_changed(data: &FakeData) -> Event {
     let unseen = data
         .inbox
         .iter()
@@ -1439,6 +1442,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 events.push(inbox_changed(data));
             }
             ok(json!({"dismissed": dismissed}))
+        }
+        INBOX_ACT | INBOX_PEOPLE | INBOX_DRAFT_COMMENT => {
+            super::fake_tickets::dispatch(data, name, params, events)
         }
         SETTINGS_GET => {
             let mut answer = json!(data.settings);

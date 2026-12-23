@@ -320,7 +320,10 @@ impl AppState {
         if let Some(reading) = self.readings.get_mut(&item.id) {
             // An answer without sections does not throw away what was read before.
             if let Some(detail) = item.detail.clone() {
-                if !detail.sections.is_empty() || reading.detail.is_none() {
+                if !detail.sections.is_empty()
+                    || !detail.actions.is_empty()
+                    || reading.detail.is_none()
+                {
                     reading.detail = Some(detail);
                 } else if let Some(kept) = reading.detail.as_mut() {
                     kept.digest = detail.digest;
@@ -328,6 +331,18 @@ impl AppState {
             }
         }
         *slot = item;
+    }
+
+    /// The item as its source returned it after a change.
+    pub(crate) fn keep_acted(&mut self, item: SourceItem, detail_error: Option<String>) {
+        let reading = self.readings.entry(item.id.clone()).or_default();
+        // An item that was asked for before the change must not come back over it.
+        reading.asked += 1;
+        reading.opening = false;
+        reading.stale = false;
+        reading.error = detail_error;
+        reading.listed = Some(Listed::from(&item));
+        self.keep_opened(item);
     }
 
     /// Takes what Core says the projects' colours are.
@@ -452,7 +467,9 @@ impl AppState {
             // The controller hands this to the window, which owns the terminals.
             Event::TerminalWanted { .. } => None,
             // The controller re-lists the inbox and the extensions.
-            Event::InboxChanged { .. } | Event::ExtensionsChanged {} => None,
+            Event::InboxChanged { .. }
+            | Event::ExtensionsChanged {}
+            | Event::TemplatesChanged {} => None,
             // The controller lists them again.
             Event::ProjectsChanged {} => None,
             Event::UpdateChanged(status) => {

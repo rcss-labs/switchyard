@@ -7,6 +7,7 @@ use crate::dialogs;
 use crate::disconnected::DisconnectedView;
 use crate::extensions::ExtensionsView;
 use crate::inbox::InboxView;
+use crate::leaving::Leaving;
 use crate::machine::MachineView;
 use crate::notify::{Desktop, Notifications};
 use crate::questions_page::QuestionsPage;
@@ -67,6 +68,10 @@ pub struct MainWindow {
     hold: RefCell<Option<gtk::gio::ApplicationHoldGuard>>,
     /// Every way of quitting passes it, so the question about unsaved edits is never skipped.
     quit_gate: QuitGate,
+    /// The question about typed words that are not sent or saved.
+    leaving: Leaving,
+    /// The owner let the typed words go, for the window that is being closed.
+    discarded: Cell<bool>,
     /// The question about unsaved edits was already asked for the automatic restart after an update.
     restart_asked: Cell<bool>,
     /// The terminals of the agents. Core can ask for one while its page is not shown (direct terminal).
@@ -278,6 +283,8 @@ impl MainWindow {
             restart_fallback_armed: Cell::new(false),
             hold: RefCell::new(None),
             quit_gate: QuitGate::default(),
+            leaving: Leaving::new(),
+            discarded: Cell::new(false),
             restart_asked: Cell::new(false),
             terminals,
             stopping: Cell::new(false),
@@ -305,6 +312,16 @@ impl MainWindow {
                             win.quit_gate.answered();
                         }
                         window.close();
+                    });
+                    return gtk::glib::Propagation::Stop;
+                }
+                if !win.discarded.get() && !crate::leaving::unsaved(&win.ctx).is_empty() {
+                    let (weak, window) = (Rc::downgrade(&win), window.clone());
+                    win.leaving.ask(&win.ctx, &window.clone(), move |discard| {
+                        if let Some(win) = weak.upgrade().filter(|_| discard) {
+                            win.discarded.set(true);
+                            window.close();
+                        }
                     });
                     return gtk::glib::Propagation::Stop;
                 }
@@ -977,15 +994,30 @@ impl MainWindow {
         then: impl FnOnce(&Rc<Self>) + 'static,
     ) {
         // Whatever the owner answered about the edits, the agents are dealt with before `then`.
-        let then = move |win: &Rc<Self>| win.stop_agents_then(reason, then);
-        if self.quit_gate.request(self.extensions.files.leaving()) == QuitStep::Quit {
-            then(self);
-            return;
-        }
+        let then = move |win: &Rc<Self>| {
+            let weak = Rc::downgrade(win);
+            win.leaving.ask(&win.ctx, &win.window, move |discard| {
+                let Some(win) = weak.upgrade() else { return };
+                match discard {
+                    true => win.stop_agents_then(reason, then),
+                    false => win.quit_gate.reset(),
+                }
+            });
+        };
+        let files_free = self.quit_gate.request(self.extensions.files.leaving()) == QuitStep::Quit;
         if let Some(asked) = on_ask {
-            if asked.replace(true) {
+            let asks = !files_free || !crate::leaving::unsaved(&self.ctx).is_empty();
+            if asks && asked.replace(true) {
                 return;
             }
+        }
+        if files_free {
+            // The question about typed words needs its window.
+            if !crate::leaving::unsaved(&self.ctx).is_empty() {
+                self.window.present();
+            }
+            then(self);
+            return;
         }
         let win = self.clone();
         self.window.present();

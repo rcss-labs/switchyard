@@ -493,6 +493,7 @@ impl InboxView {
         };
         let reading = state.readings.get(id);
         self.detail.set_reading(reading.is_some_and(|r| r.opening));
+        self.detail.sync_actions();
         let jira_base = state.settings.as_ref().map(|s| &s.jira_base_url);
         // Being seen and being read change nothing on the page.
         let mut drawn = item.clone();

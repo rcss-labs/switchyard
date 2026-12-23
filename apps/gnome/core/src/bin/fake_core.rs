@@ -2,8 +2,8 @@
 //! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down]
 
 use app_core::testing::{
-    enable_projects, enable_questions, sample_data, sample_suggestion, FakeCore, FakeData,
-    FakeDocker, FakeSuggest, Insight,
+    enable_projects, enable_questions, enable_tickets, sample_data, sample_suggestion, FakeCore,
+    FakeData, FakeDocker, FakeSuggest, Insight,
 };
 use std::path::PathBuf;
 use switchyard_proto::{
@@ -266,6 +266,10 @@ fn main() {
             "This copy of Switchyard was not installed from a package, so it cannot update itself."
                 .into(),
         );
+    }
+    // Items can be changed, unless the screen is one of an older Core.
+    if !flags.iter().any(|f| f == "--no-tickets") {
+        enable_tickets(&mut data);
     }
     let core = FakeCore::start(&PathBuf::from(&path), data);
     eprintln!("fake core listening on {}", core.path().display());

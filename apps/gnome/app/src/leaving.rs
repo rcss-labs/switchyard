@@ -1,0 +1,63 @@
+//! What quitting, or starting again for an update, would lose of what the owner typed: comments
+//! not sent and templates not saved. Asked about before the app goes.
+
+use crate::ctx::Ctx;
+use adw::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// What would be lost, one sentence each.
+pub fn unsaved(ctx: &Ctx) -> Vec<String> {
+    let mut lost = vec![];
+    if ctx.actions.borrow().has_typed_text() {
+        lost.push("A comment you typed is not sent.".to_string());
+    }
+    lost
+}
+
+/// Asks before the typed words go. `then` gets true when nothing would be lost or the owner lets
+/// it go, false when they keep editing. A question that is open already is not asked again.
+pub struct Leaving {
+    open: Rc<Cell<bool>>,
+}
+
+impl Leaving {
+    pub fn new() -> Leaving {
+        Leaving {
+            open: Rc::default(),
+        }
+    }
+
+    pub fn ask(
+        &self,
+        ctx: &Ctx,
+        parent: &impl IsA<gtk::Widget>,
+        then: impl FnOnce(bool) + 'static,
+    ) -> Option<adw::AlertDialog> {
+        let lost = unsaved(ctx);
+        if lost.is_empty() {
+            then(true);
+            return None;
+        }
+        if self.open.replace(true) {
+            return None;
+        }
+        let dialog = adw::AlertDialog::new(Some("Discard what you typed?"), Some(&lost.join("\n")));
+        // Names of templates are the owner's or somebody else's words.
+        dialog.set_body_use_markup(false);
+        dialog.add_responses(&[("keep", "Keep Editing"), ("discard", "Discard")]);
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("keep"));
+        dialog.set_close_response("keep");
+        let (open, then) = (self.open.clone(), RefCell::new(Some(then)));
+        dialog.connect_response(None, move |_, response| {
+            open.set(false);
+            let then = then.borrow_mut().take();
+            if let Some(then) = then {
+                then(response == "discard");
+            }
+        });
+        dialog.present(Some(parent));
+        Some(dialog)
+    }
+}

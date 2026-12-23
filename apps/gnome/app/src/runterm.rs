@@ -294,6 +294,7 @@ echo THE-LAST-LINE
         crate::sidebar_tests::the_sidebar();
         crate::questions_page_tests::the_questions_page();
         crate::notify_tests::the_notifications_of_questions();
+        crate::item_actions_tests::changing_items();
     }
 
     fn a_chosen_container_survives_a_refresh_and_the_filter_works() {

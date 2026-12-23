@@ -98,6 +98,8 @@ pub struct Ctx {
     /// What is remembered between runs (selection, filters, sizes).
     pub view: RefCell<ViewState>,
     view_path: PathBuf,
+    /// What is typed on inbox items and what is being sent, by item.
+    pub actions: RefCell<app_core::itemactions::ItemActions>,
 }
 
 impl Ctx {
@@ -114,6 +116,7 @@ impl Ctx {
             toasts,
             view: RefCell::new(view),
             view_path,
+            actions: RefCell::default(),
         }
     }
 

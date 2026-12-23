@@ -333,6 +333,7 @@ fn inbox_css(dark: bool) -> String {
 .sy-info-text {{ color: {info_text}; }}
 .sy-bad-text {{ color: {bad_text}; }}
 .sy-inbox-row {{ padding: 4px 0; }}
+.sy-writing {{ padding: 12px; border-radius: 12px; background-color: alpha(currentColor, 0.05); }}
 button.sy-row-link {{ min-height: 0; min-width: 0; padding: 2px; margin: -3px -2px -3px 0; -gtk-icon-size: 13px; opacity: 0.55; }}
 button.sy-row-link:hover, button.sy-row-link:focus-visible {{ opacity: 1; }}
 .sy-item-title {{ font-size: 1.55em; font-weight: 800; line-height: 1.2; }}

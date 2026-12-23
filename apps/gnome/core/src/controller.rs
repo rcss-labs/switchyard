@@ -112,6 +112,8 @@ fn close(attempt: Arc<Attempt>) {
     std::thread::spawn(move || attempt.client.stop());
 }
 
+mod tickets;
+
 /// A running `connectors.connect`. An older Core has nothing to cancel.
 pub struct ConnectHandle(Option<Arc<Attempt>>);
 

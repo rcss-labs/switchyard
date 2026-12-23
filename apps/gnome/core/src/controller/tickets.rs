@@ -1,0 +1,70 @@
+//! Changing an item and the templates (docs/api.md, "Changing an item" and "Templates").
+
+use super::*;
+use crate::itemactions::Outgoing;
+
+/// Core said that the change was made and the item could not be read: it is read once more.
+const READ_AGAIN_AFTER: Duration = Duration::from_secs(3);
+
+impl Controller {
+    /// `inbox.act`, sent once. After an error the item is read again; nothing is sent again.
+    pub fn act_item(&self, sent: &Outgoing, done: impl FnOnce(RpcResult<()>) + Send + 'static) {
+        let mut params = json!({"id": sent.item, "action": sent.action});
+        if let Some(value) = &sent.value {
+            params["value"] = json!(value);
+        }
+        let (this, id) = (self.clone(), sent.item.clone());
+        self.inner
+            .client
+            .call(method::INBOX_ACT, params, move |result| {
+                let answer = result.and_then(|value| {
+                    let detail_error = value
+                        .get("detail_error")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    serde_json::from_value::<SourceItem>(value)
+                        .map(|item| (item, detail_error))
+                        .map_err(|e| RpcError::Decode(e.to_string()))
+                });
+                match answer {
+                    Ok((item, detail_error)) => {
+                        let again = detail_error.is_some();
+                        this.update(|s| s.keep_acted(item, detail_error));
+                        done(Ok(()));
+                        if again {
+                            std::thread::spawn(move || {
+                                std::thread::sleep(READ_AGAIN_AFTER);
+                                this.open_item(&id);
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        done(Err(error));
+                        this.open_item(&id);
+                    }
+                }
+            });
+    }
+
+    pub fn people(
+        &self,
+        id: &str,
+        query: &str,
+        done: impl FnOnce(RpcResult<Vec<Person>>) + Send + 'static,
+    ) {
+        self.request(
+            method::INBOX_PEOPLE,
+            json!({"id": id, "query": query}),
+            done,
+        );
+    }
+
+    /// Core gives the agent 90 s to write it; no limit of this app's own.
+    pub fn draft_comment(
+        &self,
+        id: &str,
+        done: impl FnOnce(RpcResult<CommentDraft>) + Send + 'static,
+    ) {
+        self.request(method::INBOX_DRAFT_COMMENT, json!({"id": id}), done);
+    }
+}
