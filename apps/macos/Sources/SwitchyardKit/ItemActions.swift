@@ -56,6 +56,8 @@ public final class ItemActions {
         let typed = action.input == .text || action.input == .optionalText
         let sent = text(item)
         let words = sent.trimmingCharacters(in: .whitespacesAndNewlines)
+        // "Done" takes the item off the list: the selection moves on as after "Dismiss".
+        let move = action.id == "done" ? store.moveOn(from: [item]) : nil
         sending[item] = action.id
         problems[item] = nil
         defer { sending[item] = nil }
@@ -66,6 +68,7 @@ public final class ItemActions {
             store.applyActed(answer)
         } catch {
             problems[item] = Self.words(for: error)
+            store.comeBack(move)
             await store.readAgain(item)
         }
     }

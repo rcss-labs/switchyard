@@ -18,4 +18,21 @@ import UserNotifications
         #expect(SystemNotifier.reply(category.actions[2].identifier, text: "no, ask") == .text("no, ask"))
         #expect(SystemNotifier.reply(UNNotificationDefaultActionIdentifier, text: nil) == nil, "a click opens")
     }
+
+    /// The notification goes to macOS a moment after it was asked for, and what an earlier run left is found by
+    /// its id. Handing it to the system itself needs a bundle.
+    @Test func onlyAWantedQuestionIsDeliveredAndAnEarlierRunsAreFound() {
+        let first = AskNotice.of(Session(id: "s", name: "n", agent: .claude, state: .waitingOnMe, waitingReason: .question),
+                                 ask: AgentAsk(key: "finished", kind: .finished, title: "t"), id: "ask-s-1", name: "n", canType: true)
+        var asked = AskedNotices()
+        asked.put(first)
+        #expect(asked.wants(first))
+        asked.remove(first.id)
+        #expect(!asked.wants(first), "its question ended meanwhile")
+        var newer = first
+        newer.body = "another"
+        asked.put(newer)
+        #expect(!asked.wants(first) && asked.wants(newer), "replaced")
+        #expect(asked.leftOver(["ask-old-1", newer.id, "0C2E-44"]) == ["ask-old-1"])
+    }
 }
