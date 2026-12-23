@@ -238,6 +238,15 @@ private slots:
         QCOMPARE(notice->noticeKind, NoticeKind::UpdateAvailable);
     }
 
+    void connectorEventsAndNoticesAreRead()
+    {
+        const auto changed = Event::fromJson(obj(R"({"type":"connectors_changed","data":{}})"));
+        QVERIFY(changed && changed->type == Event::Type::ConnectorsChanged);
+        const auto notice = Event::fromJson(obj(R"({"type":"notice","data":{"kind":"connector_refused","title":"GitHub is not connected any more","body":"B","session_id":null,"connector":"github"}})"));
+        QVERIFY(notice && notice->noticeKind == NoticeKind::ConnectorRefused);
+        QCOMPARE(notice->connector, "github");
+    }
+
     void aNoticeOfAnUnknownKindIsIgnoredNotShownAsSomethingElse()
     {
         QVERIFY(!Event::fromJson(obj(R"({"type":"notice","data":{"kind":"from_the_future","title":"T","body":"B"}})")));

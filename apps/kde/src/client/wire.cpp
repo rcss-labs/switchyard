@@ -443,6 +443,9 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
         e.title = str(data, "title");
         e.body = str(data, "body");
         e.sessionId = str(data, "session_id");
+        e.connector = str(data, "connector");
+    } else if (type == QLatin1String("connectors_changed")) {
+        e.type = Type::ConnectorsChanged;
     } else {
         return std::nullopt; // unknown event from a newer daemon: ignore
     }

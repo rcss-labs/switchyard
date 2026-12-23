@@ -14,6 +14,7 @@
 #include "themeapplier.h"
 #include "client/coreclient.h"
 #include "client/links.h"
+#include "models/connectorscontroller.h"
 #include "models/questionscontroller.h"
 #include "models/workerscontroller.h"
 #include "models/insightcontrollers.h"
@@ -50,8 +51,8 @@ class AppController : public QObject {
     Q_PROPERTY(QVariantMap loadErrors READ loadErrors NOTIFY loadErrorsChanged)
     Q_PROPERTY(QVariantMap usageToday READ usageToday NOTIFY configChanged)
     Q_PROPERTY(int hostCount READ hostCount NOTIFY configChanged)
-    Q_PROPERTY(QVariantList connectors READ connectors NOTIFY configChanged)
-    Q_PROPERTY(bool connectorsSupported READ connectorsSupported NOTIFY configChanged)
+    // The connector cards, their form, the JQL test and the Inbox rows.
+    Q_PROPERTY(sy::ConnectorsController *connectors READ connectors CONSTANT)
     Q_PROPERTY(QVariantMap groupCounts READ groupCounts NOTIFY countsChanged)
     // False when Core has no sessions.remove (an older Core): every "Remove from list" control is hidden.
     Q_PROPERTY(bool removeSupported READ removeSupported NOTIFY configChanged)
@@ -113,6 +114,7 @@ public:
     sy::WorkersController *workers() { return &m_workers; }
     sy::QuestionsController *question() { return &m_questions; }
     sy::WorkersController m_workers;
+    sy::ConnectorsController m_connectorCards;
     sy::QuestionsController m_questions;
     sy::ToolFilesController *toolFiles() { return &m_toolFiles; }
     sy::WorkspaceSuggestController *suggest() { return &m_suggest; }
@@ -219,8 +221,7 @@ public:
     QVariantMap loadErrors() const { return m_loadErrors; }
     QVariantMap usageToday() const { return m_usage; }
     int hostCount() const { return m_hosts.rowCount(); }
-    QVariantList connectors() const { return m_connectors; }
-    bool connectorsSupported() const { return m_connectorsSupported; }
+    sy::ConnectorsController *connectors() { return &m_connectorCards; }
     bool removeSupported() const { return m_removeSupported; }
     QVariantMap groupCounts() const;
     bool coreStarting() const { return m_coreStarting; }
@@ -245,7 +246,14 @@ public:
     Q_INVOKABLE void showInbox();
     Q_INVOKABLE void createAgent(const QVariantMap &request, const QJSValue &callback = {});
     Q_INVOKABLE void refreshAll();
-    Q_INVOKABLE void refreshConnectors();
+    Q_INVOKABLE void refreshConnectors() { m_connectorCards.refresh(); }
+    /// The card of a connector: on Sources, or on Credentials for 1Password.
+    Q_INVOKABLE void showConnector(const QString &service);
+    /// settings.save of what the owner changed only, on top of freshly read settings, so that a site or email that a
+    /// connect saved meanwhile does not come back. `callback(ok, message)`.
+    Q_INVOKABLE void saveSettings(const QVariantMap &patch, const QJSValue &callback);
+    /// A page's unsaved `draft`, made from `old`, moved onto `newer`.
+    Q_INVOKABLE QVariantMap rebasedSettings(const QVariantMap &draft, const QVariantMap &old, const QVariantMap &newer) const;
     Q_INVOKABLE void refreshInbox(const QJSValue &callback = {});
     Q_INVOKABLE void startCore();
     Q_INVOKABLE void installUpdate();
@@ -297,7 +305,7 @@ Q_SIGNALS:
     /// Core asks this app for a terminal for the session (`terminal_wanted`); make one, shown or not.
     void terminalWanted(const QString &sessionId);
     /// A native notification should be shown.
-    void notify(const QString &kind, const QString &title, const QString &body, const QString &sessionId);
+    void notify(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector = {});
     void agentRemoved(const QString &id);
     /// Something went wrong that the user should see, outside any one screen.
     void errorMessage(const QString &text);
@@ -320,6 +328,7 @@ private:
     void dropAgent(const QString &id);
     void probeRemoveSupport();
     QVariantMap agentMap(const sy::Session &session) const;
+    void loadSettings();
     void setLoadError(const QString &area, const QString &message);
     static QJsonObject objectFromVariant(const QVariantMap &map);
 
@@ -352,8 +361,6 @@ private:
     QMap<QString, sy::RepoConfig> m_repos;
     QMap<QString, sy::CredentialBinding> m_credentials;
     QVariantMap m_usage, m_loadErrors;
-    QVariantList m_connectors;
-    bool m_connectorsSupported = true;
     bool m_removeSupported = true;
     QSet<QString> m_removing; // being removed: never picked as the next agent to show
     QString m_selected, m_panel;

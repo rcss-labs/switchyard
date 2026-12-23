@@ -32,6 +32,8 @@ AppController::AppController(QObject *parent)
       m_usageHistory([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_machine([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                 [this](const QString &id) { return m_agents.find(id); }),
+      m_connectorCards([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+                       [this] { return m_client.socketPath(); }),
       m_workers([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_questions([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                   [this](const QString &id) { return m_agents.find(id); }),
@@ -49,6 +51,11 @@ AppController::AppController(QObject *parent)
     connect(&m_agents, &QAbstractItemModel::rowsInserted, this, sessionsChanged);
     connect(&m_agents, &QAbstractItemModel::modelReset, this, sessionsChanged);
     connect(this, &AppController::selectedAgentChanged, this, [this] { m_questions.setAgent(m_selected); });
+    connect(this, &AppController::settingsChanged, this, [this] { m_connectorCards.setSettings(m_settings.toJson()); });
+    connect(&m_connectorCards, &ConnectorsController::settingsStale, this, [this] { loadSettings(); });
+    connect(&m_connectorCards, &ConnectorsController::loadFailed, this, [this](const QString &message) { setLoadError(QStringLiteral("connectors"), message); });
+    connect(&m_connectorCards, &ConnectorsController::failed, this, &AppController::errorMessage);
+    connect(&m_connectorCards, &ConnectorsController::openLink, this, [this](const QString &url) { openWebLink(url); });
     connect(&m_questions, &QuestionsController::openChanged, this, [this] { if (m_questions.open()) closePanel(); });
     connect(this, &AppController::panelChanged, this, [this] { if (!m_panel.isEmpty()) m_questions.close(); });
     connect(&m_questions, &QuestionsController::failed, this, [this](const QString &id, const QString &sentence, bool onScreen) {
@@ -158,10 +165,7 @@ void AppController::refreshAll()
     refreshConnectors();
     refreshExtensions();
     refreshUpdate();
-    load(method::SettingsGet, "settings", {}, [this](const QJsonValue &v) {
-        m_settings = Settings::fromJson(v.toObject());
-        Q_EMIT settingsChanged();
-    });
+    loadSettings();
     load(method::UsageSummary, "usage", {}, [this](const QJsonValue &v) {
         const auto total = TokenUsage::fromJson(v.toObject().value("total").toObject());
         QStringList unpriced;
@@ -173,24 +177,49 @@ void AppController::refreshAll()
     });
 }
 
-void AppController::refreshConnectors()
+void AppController::loadSettings()
 {
-    // Older Cores do not have connectors.*: answer method-not-found means "not supported", not an error.
-    m_client.call(QLatin1String(method::ConnectorsList), {}, this, [this](const RpcResult &r) {
-        if (!r.ok) {
-            m_connectorsSupported = r.errorCode != error_code::MethodNotFound ? m_connectorsSupported : false;
-            if (r.errorCode != error_code::MethodNotFound) setLoadError(QStringLiteral("connectors"), r.errorMessage);
-            m_connectors.clear();
-            Q_EMIT configChanged();
+    load(method::SettingsGet, "settings", {}, [this](const QJsonValue &v) {
+        m_settings = Settings::fromJson(v.toObject());
+        Q_EMIT settingsChanged();
+    });
+}
+
+void AppController::showConnector(const QString &service)
+{
+    requestLeave([this, service] {
+        m_connectorCards.focus(service);
+        setSettingsSection(service == QLatin1String("onepassword") ? QStringLiteral("credentials") : QStringLiteral("sources"));
+        selectAgent({});
+        setSection(QStringLiteral("settings"));
+    });
+}
+
+void AppController::saveSettings(const QVariantMap &patch, const QJSValue &callback)
+{
+    const QJsonObject base = m_settings.toJson();
+    QJsonObject wanted = base;
+    const QJsonObject edited = QJsonObject::fromVariantMap(patch);
+    for (auto it = edited.begin(); it != edited.end(); ++it) wanted.insert(it.key(), it.value());
+    QJSValue cb = callback;
+    auto report = [cb](bool ok, const QString &message) mutable { if (cb.isCallable()) cb.call({ok, message}); };
+    callRpc(QLatin1String(method::SettingsGet), {}, [this, base, wanted, report](const RpcResult &stored) mutable {
+        if (!stored.ok) { report(false, stored.errorMessage); return; }
+        const QJsonObject fresh = stored.result.toObject();
+        const QJsonObject changed = sy::connectors::changes(sy::connectors::rebased(wanted, base, fresh), fresh);
+        if (changed.isEmpty()) {
+            m_settings = Settings::fromJson(fresh);
+            Q_EMIT settingsChanged();
+            report(true, {});
             return;
         }
-        setLoadError(QStringLiteral("connectors"), {});
-        m_connectorsSupported = true;
-        m_connectors.clear();
-        for (const auto &x : r.result.toArray())
-            m_connectors << QVariantMap{{"name", x.toObject().value("name").toString()}, {"configured", x.toObject().value("is_set").toBool()}};
-        Q_EMIT configChanged();
+        callRpc(QLatin1String(method::SettingsSave), {{"settings", changed}}, [report](const RpcResult &r) mutable { report(r.ok, r.errorMessage); });
     });
+}
+
+QVariantMap AppController::rebasedSettings(const QVariantMap &draft, const QVariantMap &old, const QVariantMap &newer) const
+{
+    return sy::connectors::rebased(QJsonObject::fromVariantMap(draft), QJsonObject::fromVariantMap(old), QJsonObject::fromVariantMap(newer)).toVariantMap();
 }
 
 void AppController::refreshInbox(const QJSValue &callback)
@@ -344,8 +373,13 @@ void AppController::onEvent(const Event &event)
         m_hosts.upsert(event.host);
         Q_EMIT configChanged();
         break;
+    case Event::Type::ConnectorsChanged:
+        refreshConnectors();
+        loadSettings(); // a connect or a disconnect changes them
+        break;
     case Event::Type::Notice:
-        Q_EMIT notify(toWire(event.noticeKind), event.title, event.body, event.sessionId);
+        Q_EMIT notify(toWire(event.noticeKind), event.title, event.body, event.sessionId,
+                      event.noticeKind == NoticeKind::ConnectorRefused ? m_connectorCards.noticeService(event.connector, event.title) : QString());
         break;
     }
 }
@@ -407,8 +441,6 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
             m_hosts.setAll(list);
             Q_EMIT configChanged();
         });
-    } else if (method == QLatin1String(method::ConnectorsSetToken)) {
-        refreshConnectors();
     } else if (method == QLatin1String(method::UpdatesStatus) || method == QLatin1String(method::UpdatesCheck)
                || method == QLatin1String(method::UpdatesInstall)) {
         if (method == QLatin1String(method::UpdatesInstall)) m_installRequested = true;

@@ -9,6 +9,7 @@ ColumnLayout {
     property string title
     property bool showSave: true
     property string saveText: "Save"
+    property alias saveName: saveButton.objectName
     property bool saving: false
     property string message: ""
     property bool failed: false
@@ -19,7 +20,7 @@ ColumnLayout {
     function saveSettings(patch, done) {
         saving = true
         message = ""
-        app.call("settings.save", { settings: Object.assign({}, app.settings, patch) }, function(ok, r, m) {
+        app.saveSettings(patch, function(ok, m) {
             report(ok, ok ? "Saved" : m)
             if (done) done(ok)
         })
@@ -31,7 +32,7 @@ ColumnLayout {
     ColumnLayout { id: body; Layout.fillWidth: true; spacing: Kirigami.Units.largeSpacing }
     RowLayout {
         visible: pane.showSave
-        PrimaryButton { text: pane.saving ? "Saving..." : pane.saveText; enabled: !pane.saving; onClicked: pane.saveRequested() }
+        PrimaryButton { id: saveButton; text: pane.saving ? "Saving..." : pane.saveText; enabled: !pane.saving; onClicked: pane.saveRequested() }
         QQC2.Label {
             textFormat: Text.PlainText
             Layout.fillWidth: true

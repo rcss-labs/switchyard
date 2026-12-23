@@ -14,6 +14,7 @@ struct FakeReply {
     QJsonValue result;
     int errorCode = 0; // non-zero: send an error
     QString errorMessage;
+    QJsonValue errorData; // the `data` of an error, when it has one
     bool deferred = false; // hold the answer until release()
     static FakeReply ok(const QJsonValue &v = QJsonObject()) { FakeReply r; r.result = v; return r; }
     static FakeReply error(int code, const QString &message) { FakeReply r; r.errorCode = code; r.errorMessage = message; return r; }

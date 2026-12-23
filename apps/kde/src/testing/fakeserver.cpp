@@ -78,7 +78,7 @@ void FakeServer::onReadyRead(QLocalSocket *socket)
         if (reply.deferred) {
             m_deferred.append({socket, id, method});
         } else if (reply.errorCode != 0) {
-            send(socket, {{"jsonrpc", "2.0"}, {"id", id}, {"error", QJsonObject{{"code", reply.errorCode}, {"message", reply.errorMessage}}}});
+            send(socket, {{"jsonrpc", "2.0"}, {"id", id}, {"error", QJsonObject{{"code", reply.errorCode}, {"message", reply.errorMessage}, {"data", reply.errorData}}}});
         } else {
             send(socket, {{"jsonrpc", "2.0"}, {"id", id}, {"result", reply.result}});
         }
@@ -91,7 +91,7 @@ bool FakeServer::release(const QString &method, const FakeReply &reply)
         if (m_deferred[i].method != method) continue;
         const auto d = m_deferred.takeAt(i);
         if (reply.errorCode != 0)
-            send(d.socket, {{"jsonrpc", "2.0"}, {"id", d.id}, {"error", QJsonObject{{"code", reply.errorCode}, {"message", reply.errorMessage}}}});
+            send(d.socket, {{"jsonrpc", "2.0"}, {"id", d.id}, {"error", QJsonObject{{"code", reply.errorCode}, {"message", reply.errorMessage}, {"data", reply.errorData}}}});
         else
             send(d.socket, {{"jsonrpc", "2.0"}, {"id", d.id}, {"result", reply.result}});
         return true;

@@ -14,7 +14,7 @@ options=() targets=()
 if $critical; then
     # Nobody debugs this build. The fake Core is not needed, nor are the tests that are not run.
     options=(-DCMAKE_CXX_FLAGS_DEBUG=)
-    targets=(--target switchyard tst_wire tst_client tst_models tst_markdown tst_links tst_insight tst_suggest tst_workers tst_questions tst_controller tst_qml)
+    targets=(--target switchyard tst_wire tst_client tst_models tst_markdown tst_links tst_insight tst_suggest tst_workers tst_questions tst_connectors tst_controller tst_qml)
 fi
 cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Debug "${options[@]}"
 cmake --build "$build_dir" "${targets[@]}"

@@ -65,6 +65,7 @@ static QJsonArray demoWorkers(const Session &session, int count)
 
 FakeDaemon::FakeDaemon(FakeServer &server, QObject *parent) : QObject(parent), m_server(server)
 {
+    for (const char *name : {"jira", "github", "slack", "onepassword"}) connectors.insert(name, connectorEntry(name, "not_set"));
     Host local;
     local.name = "local";
     local.status = HostStatus::Connected;
@@ -106,6 +107,38 @@ void FakeDaemon::finishTurn(const QString &id, const QString &saying)
     s.question.reset();
     s.lastMessage = saying;
     pushSession(s);
+}
+
+QJsonObject FakeDaemon::connectorEntry(const QString &name, const QString &state)
+{
+    QJsonObject e{{"name", name}, {"is_set", state != "not_set"}, {"state", state}};
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    const QString title = name == "jira" ? "Jira" : name == "github" ? "GitHub" : name == "slack" ? "Slack" : "1Password";
+    const QString account = name == "jira" ? "Sam Example" : name == "github" ? "sam-example" : name == "slack" ? "sam" : "service account";
+    const QString place = name == "jira" ? "acme.atlassian.net" : name == "github" ? "github.com" : name == "slack" ? "Acme workspace" : "3 vaults";
+    auto at = [](const QDateTime &when) { return when.toString(Qt::ISODate); };
+    if (state == "connected" || state == "incomplete") {
+        e["account"] = account;
+        e["place"] = place;
+        e["checked_at"] = at(now);
+        e["worked_at"] = at(state == "connected" ? now : now.addSecs(-7200));
+    }
+    if (state == "refused") e["problem"] = name == "jira" ? "Jira no longer accepts this email and token." : title + " no longer accepts this token.";
+    if (state == "incomplete")
+        e["missing"] = name == "slack" ? QJsonArray{"search:read", "todos:read"} : name == "github" ? QJsonArray{"repo"} : QJsonArray{"read:jira-work"};
+    if (state == "unreachable") {
+        e["problem"] = title + " cannot be reached.";
+        e["worked_at"] = at(now.addSecs(-7200));
+    }
+    return e;
+}
+
+void FakeDaemon::reinstallConnect() { m_server.setHandler("connectors.connect", m_connect); }
+
+void FakeDaemon::setConnector(const QJsonObject &entry)
+{
+    connectors.insert(entry.value("name").toString(), entry);
+    m_server.pushEvent({{"type", "connectors_changed"}, {"data", QJsonObject()}});
 }
 
 void FakeDaemon::seedQuestions()
@@ -576,7 +609,12 @@ void FakeDaemon::install()
             if (brokenPrograms.contains(path))
                 return FakeReply::error(error_code::InvalidParams, QString("%1 is not an executable file").arg(path));
         }
-        settings = Settings::fromJson(incoming);
+        QJsonObject merged = settings.toJson(); // what is not sent stays as it is stored
+        for (auto it = incoming.begin(); it != incoming.end(); ++it) merged.insert(it.key(), it.value());
+        const auto before = settings;
+        settings = Settings::fromJson(merged);
+        if ((settings.jiraBaseUrl != before.jiraBaseUrl || settings.jiraEmail != before.jiraEmail) && connectors.value("jira").value("is_set").toBool())
+            setConnector("jira", "unchecked");
         return FakeReply::ok(settings.toJson());
     });
     s.setHandler("agents.programs", [this](const QJsonObject &) {
@@ -708,17 +746,87 @@ void FakeDaemon::install()
         ++it->revision;
         return FakeReply::ok(ToolFileContent{it->file, it->content, QStringLiteral("r%1").arg(it->revision)}.toJson());
     });
-    s.setHandler("connectors.list", [this](const QJsonObject &) {
+    auto missing = [](const QString &method) { return FakeReply::error(error_code::MethodNotFound, "method not found: " + method); };
+    s.setHandler("connectors.list", [this, missing](const QJsonObject &) {
+        if (!connectorsMethod) return missing("connectors.list");
         QJsonArray out;
-        for (auto it = connectors.cbegin(); it != connectors.cend(); ++it) out.append(QJsonObject{{"name", it.key()}, {"is_set", it.value()}});
+        for (const auto &e : std::as_const(connectors))
+            out.append(connectMethod ? e : QJsonObject{{"name", e.value("name")}, {"is_set", e.value("is_set")}});
         return FakeReply::ok(out);
     });
-    s.setHandler("connectors.set_token", [this](const QJsonObject &p) {
+    s.setHandler("connectors.set_token", [this, missing](const QJsonObject &p) {
+        if (!connectorsMethod) return missing("connectors.set_token");
         const QString name = p.value("name").toString();
         if (!connectors.contains(name)) return FakeReply::error(error_code::InvalidParams, "unknown connector");
         receivedTokens.insert(name, p.value("token").toString());
-        connectors[name] = true;
+        setConnector(name, "unchecked");
         return FakeReply::ok();
+    });
+    auto turn = [this](const QString &name, bool on) {
+        const auto kind = fromWire<SourceKind>(name);
+        if (!kind) return;
+        settings.enabledSources.removeAll(*kind);
+        if (on) settings.enabledSources << *kind;
+    };
+    m_connect = [this, missing, turn](const QJsonObject &p) {
+        if (!connectorsMethod || !connectMethod) return missing("connectors.connect");
+        const QString name = p.value("name").toString(), token = p.value("token").toString(), site = p.value("site").toString();
+        if (!connectors.contains(name)) return FakeReply::error(error_code::NotFound, "no such connector");
+        const bool unchecked = p.value("unchecked").toBool();
+        const QString title = name == "jira" ? "Jira" : name == "github" ? "GitHub" : name == "slack" ? "Slack" : "1Password";
+        auto refused = [](const QString &field, const QString &why) {
+            FakeReply r = FakeReply::error(error_code::ConnectorRefused, why);
+            r.errorData = QJsonObject{{"field", field}, {"reason", why}};
+            return r;
+        };
+        if (token.isEmpty() && !connectors.value(name).value("is_set").toBool()) return refused("token", "Enter a token.");
+        if (!unchecked) {
+            if (site.contains("nosuch")) return refused("site", "There is no Jira site at " + site + ".");
+            if (token.contains("bad"))
+                return refused("token", name == "jira" ? "Jira did not accept this email and token. A token made \"with scopes\" does not work here."
+                    : name == "slack" && token.startsWith("xoxb") ? "This is a bot token. Copy the User OAuth Token."
+                    : title + " did not accept this token.");
+            if (token.contains("offline") || site.contains("offline"))
+                return FakeReply::error(error_code::ConnectorUnreachable, title + " cannot be reached: the connection timed out.");
+        }
+        if (!token.isEmpty()) receivedTokens.insert(name, token);
+        QJsonObject entry = connectorEntry(name, unchecked ? "unchecked" : token.contains("limited") ? "incomplete" : "connected");
+        if (name == "jira" && !site.isEmpty()) {
+            settings.jiraBaseUrl = "https://" + site;
+            settings.jiraEmail = p.value("email").toString();
+            if (entry.contains("place")) entry["place"] = site;
+        }
+        turn(name, true);
+        setConnector(entry);
+        return FakeReply::ok(entry);
+    };
+    reinstallConnect();
+    s.setHandler("connectors.check", [this, missing](const QJsonObject &p) {
+        if (!connectorsMethod || !connectMethod) return missing("connectors.check");
+        const QString name = p.value("name").toString(), state = connectors.value(name).value("state").toString();
+        if (!connectors.contains(name)) return FakeReply::error(error_code::NotFound, "no such connector");
+        if (state != "refused" && state != "incomplete") setConnector(name, connectors.value(name).value("is_set").toBool() ? "connected" : "not_set");
+        return FakeReply::ok(connectors.value(name));
+    });
+    s.setHandler("connectors.disconnect", [this, missing, turn](const QJsonObject &p) {
+        if (!connectorsMethod || !connectMethod) return missing("connectors.disconnect");
+        const QString name = p.value("name").toString();
+        if (!connectors.contains(name)) return FakeReply::error(error_code::NotFound, "no such connector");
+        turn(name, false);
+        setConnector(name, "not_set");
+        return FakeReply::ok(connectors.value(name));
+    });
+    s.setHandler("connectors.test_query", [this, missing](const QJsonObject &p) {
+        if (!connectorsMethod || !connectMethod) return missing("connectors.test_query");
+        const QString jql = p.value("jql").toString();
+        if (jql.contains("===")) {
+            const QString why = "Error in the JQL query: expecting an operator but got '='.";
+            FakeReply r = FakeReply::error(error_code::ConnectorRefused, why);
+            r.errorData = QJsonObject{{"field", "jql"}, {"reason", why}};
+            return r;
+        }
+        if (jql.contains("offline")) return FakeReply::error(error_code::ConnectorUnreachable, "Jira cannot be reached.");
+        return FakeReply::ok(QJsonObject{{"count", 23}});
     });
     // ---- skills and plugins ----
     auto findExt = [this](const QString &id) -> QJsonObject * {
@@ -1131,6 +1239,8 @@ void FakeDaemon::seedDemo()
     settings.enabledSources = {SourceKind::Jira, SourceKind::Github};
     settings.jiraBaseUrl = "https://example.atlassian.net";
     settings.jiraEmail = "sam@example.com";
+    for (const auto &[name, state] : {std::pair{"jira", "connected"}, {"github", "connected"}, {"slack", "not_set"}, {"onepassword", "connected"}})
+        connectors.insert(name, connectorEntry(name, state));
     auto ext = [&](const QString &id, const QString &kind, const QString &agent, const QString &scope, const QString &name, const QString &desc,
                    const QString &version, const QString &source, bool enabled, bool toggle, bool remove, const QString &plugin, const QStringList &runs) {
         QJsonObject e{{"id", id}, {"kind", kind}, {"agent", agent}, {"scope", scope}, {"name", name}, {"description", desc},

@@ -19,6 +19,7 @@ struct RpcResult {
     QJsonValue result;
     int errorCode = 0;
     QString errorMessage;
+    QJsonValue errorData; // the `data` of an error, when it has one
 };
 
 class CoreClient : public QObject {

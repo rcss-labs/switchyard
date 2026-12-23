@@ -62,7 +62,7 @@ private:
     void relaunchNow(const QString &version);
     void placeTerminal();
     void updateTray();
-    void showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId);
+    void showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector = {});
     void rebuildTrayMenu();
 
     AppController *m_controller;
