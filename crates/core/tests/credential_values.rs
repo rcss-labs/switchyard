@@ -49,7 +49,6 @@ struct Rig {
     _core: CoreHandle,
     client: Client,
     keychain: Arc<MemoryKeychain>,
-    token: Value,
 }
 
 async fn rig() -> Rig {
@@ -68,25 +67,23 @@ async fn rig() -> Rig {
     let core = app::start(cfg.clone(), store, broker, http)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    let mut client = Client::connect(&cfg.socket_path).await;
-    let token = client.call(1, "admin.unlock", Value::Null).await["result"]["admin_token"].clone();
+    let client = Client::connect(&cfg.socket_path).await;
     Rig {
         _dir: dir,
         _core: core,
         client,
         keychain,
-        token,
     }
 }
 
 impl Rig {
     async fn save(&mut self, extra: Value, secret: &str) -> Value {
         let mut binding = json!({"name": "api", "kind": "keychain", "reference": "",
-            "ttl_seconds": 900, "visibility": "env_visible", "env_var": "API_TOKEN"});
+            "ttl_seconds": 900, "env_var": "API_TOKEN"});
         for (k, v) in extra.as_object().unwrap() {
             binding[k] = v.clone();
         }
-        let params = json!({"binding": binding, "secret": secret, "admin_token": self.token});
+        let params = json!({"binding": binding, "secret": secret});
         self.client.call(2, "credentials.save", params).await
     }
 

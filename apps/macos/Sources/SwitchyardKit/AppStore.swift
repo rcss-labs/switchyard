@@ -761,7 +761,7 @@ public final class AppStore {
     /// What a click on a notification shows.
     public func openFromNotice(kind: NoticeKind, sessionId: String?) {
         if let sessionId { open(agent: sessionId, tab: kind == .waitingOnYou ? .terminal : nil) }
-        else if kind != .updateAvailable { route = kind == .ssoLoginNeeded || kind == .credentialsExpiring ? .settings : .inbox }
+        else if kind != .updateAvailable { route = kind == .credentialUnavailable ? .settings : .inbox }
         onShowMainWindow?()
     }
 

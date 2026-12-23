@@ -3,29 +3,18 @@
 use super::*;
 use switchyard_proto::{HostStatus, NoticeKind, SessionState, WaitingReason};
 
+/// Of an agent's message in a notice; the whole one is in the session.
+const LONGEST_QUESTION: usize = 500;
+
 pub(super) async fn monitor_loop(engine: Arc<Engine>) {
     let mut ticker = tokio::time::interval(engine.cfg.monitor_interval);
-    let mut connected: Vec<String> = Vec::new();
     loop {
         ticker.tick().await;
-        let hosts = engine.links().map(|l| l.hosts()).unwrap_or_default();
-        let up = hosts
-            .into_iter()
-            .filter(|h| h.status == HostStatus::Connected);
-        let up: Vec<String> = up.map(|h| h.name).collect();
-        for host in up.iter().filter(|h| !connected.contains(h)) {
-            let (engine, host) = (engine.clone(), host.clone());
-            tokio::spawn(async move { engine.release_left_git_on(&host).await });
-        }
-        connected = up;
         let Ok(sessions) = engine.store.list_sessions() else {
             continue;
         };
         for s in sessions {
-            if matches!(
-                s.state,
-                SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
-            ) {
+            if super::runs::is_live(s.state) {
                 engine.watch_direct(&s);
             }
         }
@@ -42,28 +31,42 @@ impl Engine {
             })
     }
 
-    /// `seen` is the session the screen was read for; one that has moved on is left alone.
+    /// `seen` is the session the caller judged; one that has moved on is left alone. `question`:
+    /// what the agent asks, when it is known.
     pub(super) fn set_waiting(
         &self,
         seen: &Session,
         reason: WaitingReason,
-        notice: Option<(NoticeKind, &str)>,
+        question: Option<String>,
     ) {
-        let mut moved = false;
-        let updated = self.update_session(&seen.id, |s| {
+        let _ = self.update_session_asking(&seen.id, question, |s| {
             if (s.state, s.waiting_reason) != (seen.state, seen.waiting_reason)
                 || (s.state == SessionState::WaitingOnMe && s.waiting_reason == Some(reason))
             {
                 return false;
             }
-            moved = true;
             s.state = SessionState::WaitingOnMe;
             s.waiting_reason = Some(reason);
             true
         });
-        if let (true, Ok(s), Some((kind, text))) = (moved, updated, notice) {
-            self.notice(kind, &s, text, "");
-        }
+    }
+
+    /// One notice each time a session starts to wait for the owner.
+    pub(super) fn publish_waiting(&self, session: &Session, question: Option<String>) {
+        let body = question.unwrap_or_else(|| {
+            match session.waiting_reason {
+                Some(WaitingReason::Terminal) => "It asks something in its terminal.",
+                Some(WaitingReason::Interrupted) => "It was interrupted. Continue it to go on.",
+                _ => "It waits for your next message.",
+            }
+            .to_string()
+        });
+        self.bus.publish(&Event::Notice {
+            kind: NoticeKind::WaitingOnYou,
+            title: session.name.clone(),
+            body: shortened(&body),
+            session_id: Some(session.id.clone()),
+        });
     }
 
     pub(crate) fn finish_quietly(&self, id: &str) {
@@ -81,4 +84,13 @@ impl Engine {
             );
         }
     }
+}
+
+fn shortened(text: &str) -> String {
+    let text = text.trim();
+    if text.chars().count() <= LONGEST_QUESTION {
+        return text.to_string();
+    }
+    let start: String = text.chars().take(LONGEST_QUESTION).collect();
+    format!("{}...", start.trim_end())
 }

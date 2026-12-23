@@ -14,7 +14,6 @@ Rectangle {
         if (!a || a.state === undefined) return ""
         if (app.directTerminal && a.waitingReason === "interrupted") return "interrupted"
         if (app.directTerminal && a.waitingReason === "terminal") return "terminal"
-        if (a.waitingReason === "credentials_unavailable") return "credentials"
         if (a.waitingReason === "question") return "question"
         if (a.state === "failed" && !a.failureReason) return "failed" // with a reason, AgentPage shows it in full, with Retry
         if (a.state === "waiting_on_me") return "waiting" // no reason this app knows, such as one stored by an older version
@@ -28,7 +27,7 @@ Rectangle {
     implicitHeight: visible ? rowHeight : 0
     property string errorMessage: ""
     // Tinted background with a coloured accent bar. Orange is kept for the one primary button.
-    readonly property color accent: kind === "failed" || kind === "credentials" ? Kirigami.Theme.negativeTextColor
+    readonly property color accent: kind === "failed" ? Kirigami.Theme.negativeTextColor
          : kind === "review" || kind === "preparing" || kind === "interrupted" ? Brand.infoBlue
          : Kirigami.Theme.neutralTextColor
     color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.rgba(accent.r, accent.g, accent.b, 0.16))
@@ -58,7 +57,6 @@ Rectangle {
                 switch (banner.kind) {
                 case "interrupted": return "This agent was stopped while it was working. A step may be half done."
                 case "terminal": return (banner.agent.agent === "codex" ? "Codex" : "Claude Code") + " is asking something. Answer it in the terminal."
-                case "credentials": return "Credentials unavailable: the agent is paused until credentials can be issued again"
                 case "question": return "The agent has a question. Answer it in the terminal."
                 case "failed": return "This agent failed. Retry it or check the terminal output."
                 case "waiting": return "This agent is waiting for you. Answer it in the terminal."

@@ -273,7 +273,7 @@ fn exists(root: &Path, rel: &str) -> bool {
 
 const ORDER: [&str; 5] = ["hooks", "mcp_servers", "lsp_servers", "executables", "apps"];
 
-/// Parts of a plugin folder that run code outside the agent's sandbox.
+/// Parts of a plugin folder that are programs.
 pub fn scan_runs_code(dir: &Path) -> Vec<String> {
     let mut found = BTreeSet::new();
     for manifest in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"] {

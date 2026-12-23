@@ -35,7 +35,7 @@ pub enum StoreError {
     /// The requested row does not exist.
     #[error("not found: {0}")]
     NotFound(String),
-    /// The write lost a race or repeats a one-shot action (for example a second approval decision).
+    /// The write lost a race or repeats a one-shot action.
     #[error("conflict: {0}")]
     Conflict(String),
     /// The database was written by a newer Switchyard.
@@ -454,24 +454,6 @@ impl Store {
         Ok(())
     }
 
-    // ---- Policy profiles (keyed by name) ----
-
-    pub fn get_policy_profile(&self, name: &str) -> Result<Option<PolicyProfile>> {
-        get_doc(&self.conn(), "policy_profiles", "name", name)
-    }
-
-    pub fn list_policy_profiles(&self) -> Result<Vec<PolicyProfile>> {
-        list_docs(&self.conn(), "policy_profiles", "name", "ORDER BY name", [])
-    }
-
-    pub fn upsert_policy_profile(&self, profile: &PolicyProfile) -> Result<()> {
-        self.upsert_named("policy_profiles", "name", &profile.name, profile)
-    }
-
-    pub fn delete_policy_profile(&self, name: &str) -> Result<()> {
-        delete_doc(&self.conn(), "policy_profiles", "name", name)
-    }
-
     // ---- Credential bindings (keyed by name) ----
 
     pub fn get_credential(&self, name: &str) -> Result<Option<CredentialBinding>> {
@@ -576,108 +558,6 @@ impl Store {
 
     pub fn delete_note(&self, id: &str) -> Result<()> {
         delete_doc(&self.conn(), "notes", "id", id)
-    }
-
-    // ---- Approvals ----
-
-    pub fn get_approval(&self, id: &str) -> Result<Option<Approval>> {
-        get_doc(&self.conn(), "approvals", "id", id)
-    }
-
-    /// All approvals, oldest request first.
-    pub fn list_approvals(&self) -> Result<Vec<Approval>> {
-        list_docs(
-            &self.conn(),
-            "approvals",
-            "id",
-            "ORDER BY requested_at, id",
-            [],
-        )
-    }
-
-    /// Approvals still waiting for a decision, oldest request first.
-    pub fn list_pending_approvals(&self) -> Result<Vec<Approval>> {
-        list_docs(
-            &self.conn(),
-            "approvals",
-            "id",
-            "WHERE decision IS NULL ORDER BY requested_at, id",
-            [],
-        )
-    }
-
-    /// Stores a request. A decision already recorded in the database is never
-    /// overwritten by this call; use [`decide_approval`](Self::decide_approval).
-    pub fn upsert_approval(&self, approval: &Approval) -> Result<()> {
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let decided: Option<Option<String>> = tx
-            .query_row(
-                "SELECT decision FROM approvals WHERE id = ?1",
-                [&approval.id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if matches!(decided, Some(Some(_))) {
-            return Err(StoreError::Conflict(format!(
-                "approval {} is already decided",
-                approval.id
-            )));
-        }
-        let data = replacement(&tx, "approvals", "id", &approval.id, approval)?;
-        tx.execute(
-            "INSERT INTO approvals (id, session_id, decision, requested_at, data)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET session_id = excluded.session_id,
-               decision = excluded.decision, requested_at = excluded.requested_at,
-               data = excluded.data",
-            params![
-                approval.id,
-                approval.session_id,
-                approval.decision.as_ref().map(enum_text),
-                timestamp(approval.requested_at),
-                data
-            ],
-        )?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub fn delete_approval(&self, id: &str) -> Result<()> {
-        delete_doc(&self.conn(), "approvals", "id", id)
-    }
-
-    /// Records the single decision for a pending approval and returns it.
-    /// Atomic: of several concurrent callers exactly one succeeds; the others get
-    /// `StoreError::Conflict`. An unknown id is `NotFound`.
-    pub fn decide_approval(
-        &self,
-        id: &str,
-        decision: ApprovalDecision,
-        answered_from: AnsweredFrom,
-        note: Option<&str>,
-        decided_at: DateTime<Utc>,
-    ) -> Result<Approval> {
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut approval: Approval = get_doc(&tx, "approvals", "id", id)?
-            .ok_or_else(|| StoreError::NotFound(format!("approvals {id}")))?;
-        if approval.decision.is_some() {
-            return Err(StoreError::Conflict(format!(
-                "approval {id} is already decided"
-            )));
-        }
-        approval.decision = Some(decision);
-        approval.answered_from = Some(answered_from);
-        approval.note = note.map(str::to_owned);
-        approval.decided_at = Some(decided_at);
-        let data = replacement(&tx, "approvals", "id", id, &approval)?;
-        tx.execute(
-            "UPDATE approvals SET decision = ?2, data = ?3 WHERE id = ?1 AND decision IS NULL",
-            params![id, enum_text(&decision), data],
-        )?;
-        tx.commit()?;
-        Ok(approval)
     }
 
     // ---- Usage ----

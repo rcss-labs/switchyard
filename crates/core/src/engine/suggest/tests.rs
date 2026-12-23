@@ -810,7 +810,7 @@ fn at_most_two_hundred_candidates_and_descriptions_are_cut() {
 fn session(host: &str, kind: &str, path: &str, repo: Option<&str>) -> switchyard_proto::Session {
     serde_json::from_value(json!({
         "id": path, "name": "n", "agent": "claude", "host": host, "workspace_kind": kind,
-        "path": path, "repo_path": repo, "tmux_target": "t", "policy": "balanced",
+        "path": path, "repo_path": repo, "tmux_target": "t",
         "state": "running", "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"
     }))
     .unwrap()

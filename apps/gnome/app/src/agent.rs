@@ -513,14 +513,6 @@ impl AgentView {
         let id = session.id.clone();
         let this = Rc::downgrade(self);
         match banner {
-            Banner::Credentials => {
-                self.banner.add_css_class("error");
-                text.set_text("Credentials unavailable: the agent is paused until credentials can be issued again");
-                self.banner.append(&text);
-                let retry = button("Retry");
-                retry.connect_clicked(move |_| retry_agent(&ctx, &id));
-                self.banner.append(&retry);
-            }
             Banner::Question => {
                 self.banner.add_css_class("info");
                 text.set_text("The agent has a question. Answer it in the terminal.");

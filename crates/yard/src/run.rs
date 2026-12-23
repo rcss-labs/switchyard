@@ -146,7 +146,7 @@ const TERMINAL_VARS: &[&str] = &[
 ];
 
 /// The variables that describe this terminal, from our own environment: the CLI must see the
-/// terminal a shell in this window would see, and nothing else of ours.
+/// terminal a shell in this window would see, whatever the launch says.
 pub fn terminal_env() -> Vec<(String, String)> {
     std::env::vars_os()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
@@ -157,26 +157,16 @@ pub fn terminal_env() -> Vec<(String, String)> {
 // ------------------------------------------------------------------ spawning and stopping
 
 /// Starts the launch as a child on this terminal: its own process group, the terminal's
-/// foreground group, default signal handling, and nothing of ours inherited but the terminal.
-///
-/// `Local`: the environment is exactly the launch's plus `terminal_env`. `Ssh`: ssh needs the
-/// owner's own environment (HOME, the agent socket), and the launch holds nothing secret.
+/// foreground group, default signal handling. Its environment is the one of this terminal with
+/// what the launch says, which is what the owner's shell would add and what Switchyard does.
 pub fn spawn_on_tty(launch: &Launch, terminal_env: &[(String, String)]) -> std::io::Result<Child> {
     let Some((program, args)) = launch.argv.split_first() else {
         return Err(std::io::Error::other("the launch has no program"));
     };
     let mut cmd = Command::new(program);
     cmd.args(args);
-    match launch.kind {
-        LaunchKind::Local => {
-            cmd.env_clear();
-            cmd.envs(&launch.env);
-            cmd.envs(terminal_env.iter().map(|(k, v)| (k, v)));
-        }
-        LaunchKind::Ssh => {
-            cmd.envs(&launch.env);
-        }
-    }
+    cmd.envs(&launch.env);
+    cmd.envs(terminal_env.iter().map(|(k, v)| (k, v)));
     if !launch.cwd.is_empty() {
         cmd.current_dir(&launch.cwd);
     }

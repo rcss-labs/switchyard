@@ -191,7 +191,7 @@ pub fn terminal_view(
         && unused_for_days(session, Utc::now())
         && matches!(
             session.state,
-            SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
+            SessionState::Running | SessionState::WaitingOnMe
         )
     {
         return TerminalView::Asleep {
@@ -206,7 +206,7 @@ pub fn terminal_view(
     }
     let working = matches!(
         session.state,
-        SessionState::Preparing | SessionState::Running | SessionState::Planning
+        SessionState::Preparing | SessionState::Running
     );
     if session.terminal == TerminalStatus::Wanted || working {
         return waiting(waited);
@@ -318,17 +318,12 @@ impl QuitAnswer {
     }
 }
 
-/// The agents that stopping interrupts: running, planning or preparing.
+/// The agents that stopping interrupts: running or preparing.
 pub fn working_agents(state: &AppState) -> Vec<&Session> {
     let mut working: Vec<&Session> = state
         .agents
         .values()
-        .filter(|s| {
-            matches!(
-                s.state,
-                SessionState::Running | SessionState::Planning | SessionState::Preparing
-            )
-        })
+        .filter(|s| matches!(s.state, SessionState::Running | SessionState::Preparing))
         .collect();
     working.sort_by_key(|s| (s.name.to_lowercase(), s.id.clone()));
     working
@@ -675,7 +670,7 @@ mod tests {
             agent("Rotate certs", SessionState::Running, TerminalStatus::Live),
             agent(
                 "Fix retry test",
-                SessionState::Planning,
+                SessionState::Running,
                 TerminalStatus::Live,
             ),
             agent("Idle one", SessionState::WaitingOnMe, TerminalStatus::Live),

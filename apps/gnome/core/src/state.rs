@@ -321,9 +321,6 @@ impl AppState {
                 body,
                 session_id,
             }),
-            // Events of an older Core.
-            #[allow(unreachable_patterns)]
-            _ => None,
         }
     }
 }

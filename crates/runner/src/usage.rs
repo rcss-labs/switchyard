@@ -1,7 +1,7 @@
 //! The CLIs' own logs of a session: token totals per day, and whether a conversation exists. They
 //! are read on the computer that has them; only totals leave it, never what was said.
 
-use crate::gitrec::session_dir;
+use crate::ops::session_dir;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -17,6 +17,9 @@ pub type DayTotals = BTreeMap<NaiveDate, (TokenUsage, BTreeMap<String, TokenUsag
 pub struct UsageAsk {
     pub id: String,
     pub agent: AgentKind,
+    /// Codex's own ids of the conversations, which their logs in the owner's `CODEX_HOME` are named
+    /// by.
+    pub conversations: Vec<String>,
     /// The mark of what was read last; logs that still look like it are not read again.
     pub seen: Option<String>,
 }
@@ -52,16 +55,17 @@ pub fn collect_rollouts(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Does Codex have this conversation in the session's private directory? A resume names the file.
-pub fn has_conversation(session_dir: &Path, conversation: &str) -> bool {
+/// Codex's logs of one conversation below a `CODEX_HOME`. A resume names the file.
+pub fn rollouts_of(codex_home: &Path, conversation: &str) -> Vec<PathBuf> {
     let ending = format!("-{conversation}.jsonl");
     let mut files = Vec::new();
-    collect_rollouts(&session_dir.join(".switchyard/sessions"), 0, &mut files);
-    files.iter().any(|f| {
+    collect_rollouts(&codex_home.join("sessions"), 0, &mut files);
+    files.retain(|f| {
         f.file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.ends_with(&ending))
-    })
+    });
+    files
 }
 
 /// `<projects>/<project-dir>/<session-id>.jsonl`; Claude names the file after `--session-id`.
@@ -74,10 +78,10 @@ fn find_transcript(projects: &Path, session_id: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Claude: the transcript named after the session. Codex: the rollout files in the session's
-/// private CODEX_HOME (`sessions/YYYY/MM/DD/rollout-*.jsonl`); after a resume there are several,
-/// read in order as one log so cumulative totals carry on.
-fn session_logs(home: &Path, data_dir: &Path, ask: &UsageAsk) -> Vec<PathBuf> {
+/// Claude: the transcript named after the session. Codex: the rollout files of the conversations in
+/// the owner's `CODEX_HOME`, and all that an earlier version kept in a `CODEX_HOME` of the
+/// session's own. Several are read in order as one log, so cumulative totals carry on.
+fn session_logs(home: &Path, codex_home: &Path, data_dir: &Path, ask: &UsageAsk) -> Vec<PathBuf> {
     // a plain id, or no file at all
     let Some(dir) = session_dir(data_dir, &ask.id) else {
         return Vec::new();
@@ -89,6 +93,9 @@ fn session_logs(home: &Path, data_dir: &Path, ask: &UsageAsk) -> Vec<PathBuf> {
         AgentKind::Codex => {
             let mut files = Vec::new();
             collect_rollouts(&dir.join(".switchyard/sessions"), 0, &mut files);
+            for conversation in &ask.conversations {
+                files.extend(rollouts_of(codex_home, conversation));
+            }
             files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
             files
         }
@@ -99,12 +106,13 @@ fn session_logs(home: &Path, data_dir: &Path, ask: &UsageAsk) -> Vec<PathBuf> {
 /// be read, or it still is what `ask.seen` says. `zone` names the calendar in the mark.
 pub fn read(
     home: &Path,
+    codex_home: &Path,
     data_dir: &Path,
     ask: &UsageAsk,
     zone: &str,
     days: &dyn DayZone,
 ) -> Option<UsageRead> {
-    let files = session_logs(home, data_dir, ask);
+    let files = session_logs(home, codex_home, data_dir, ask);
     if files.is_empty() {
         return None;
     }
@@ -157,9 +165,12 @@ mod tests {
         let mut ask = UsageAsk {
             id: "s-1".into(),
             agent: AgentKind::Claude,
+            conversations: Vec::new(),
             seen: None,
         };
-        let look = |ask: &UsageAsk, zone_id| read(home.path(), home.path(), ask, zone_id, &zone);
+        let look = |ask: &UsageAsk, zone_id| {
+            read(home.path(), home.path(), home.path(), ask, zone_id, &zone)
+        };
         let found = look(&ask, "here").unwrap();
         let (_, (total, _)) = found.days.iter().next().unwrap();
         assert_eq!((found.days.len(), total.input_tokens), (1, 7));
@@ -175,5 +186,37 @@ mod tests {
             ..ask
         };
         assert!(look(&ask, "here").is_none(), "not an id");
+    }
+
+    #[test]
+    fn codex_logs_are_found_in_the_owners_home_and_in_an_old_one_of_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (codex, data) = (dir.path().join("codex"), dir.path().join("data"));
+        let day = codex.join("sessions/2026/01/02");
+        let old = data.join("sessions/s-1/.switchyard/sessions/2026/01/01");
+        for (folder, name) in [
+            (&day, "rollout-2026-01-02T00-00-00-mine.jsonl"),
+            (&day, "rollout-2026-01-02T00-00-01-other.jsonl"),
+            (&old, "rollout-2026-01-01T00-00-00-before.jsonl"),
+        ] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+        let mut ask = UsageAsk {
+            id: "s-1".into(),
+            agent: AgentKind::Codex,
+            conversations: vec!["mine".into()],
+            seen: None,
+        };
+        let logs = |ask: &UsageAsk| session_logs(dir.path(), &codex, &data, ask);
+        assert_eq!(
+            logs(&ask),
+            [
+                old.join("rollout-2026-01-01T00-00-00-before.jsonl"),
+                day.join("rollout-2026-01-02T00-00-00-mine.jsonl")
+            ]
+        );
+        ask.conversations.clear();
+        assert_eq!(logs(&ask).len(), 1);
     }
 }

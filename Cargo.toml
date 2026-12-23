@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/proto",
-    "crates/policies",
     "crates/store",
     "crates/workspace",
     "crates/secrets",
@@ -35,7 +34,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3"
 switchyard-proto = { path = "crates/proto" }
-switchyard-policies = { path = "crates/policies" }
 switchyard-store = { path = "crates/store" }
 switchyard-workspace = { path = "crates/workspace" }
 switchyard-secrets = { path = "crates/secrets" }

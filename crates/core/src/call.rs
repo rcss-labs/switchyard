@@ -5,11 +5,9 @@
 
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
 use switchyard_proto::{
-    error_code, AgentKind, Capability, CreateSession, CredentialBinding, DecideApproval,
-    FinishSteps, HookCheck, HookEvent, HookPermission, InstallUpdate, PolicyProfile, RepoConfig,
-    RpcError, RuleMode, Settings,
+    error_code, AgentKind, CreateSession, CredentialBinding, FinishSteps, HookEvent, InstallUpdate,
+    RepoConfig, RpcError, Settings,
 };
 use switchyard_proto::{AdoptRun, ClaimRun, RegisterTerminal, RunExited, RunStarted, StopAll};
 use switchyard_secrets::Secret;
@@ -38,11 +36,6 @@ pub struct HostsRemoveParams {
     pub drop_agents: bool,
 }
 #[derive(Debug, Clone, Deserialize)]
-pub struct PlanChangesParams {
-    pub id: String,
-    pub note: String,
-}
-#[derive(Debug, Clone, Deserialize)]
 pub struct FinishParams {
     pub id: String,
     #[serde(default)]
@@ -58,18 +51,6 @@ pub struct GraduateParams {
 pub struct LinkSourceParams {
     pub id: String,
     pub source_item_id: String,
-}
-#[derive(Debug, Clone, Deserialize)]
-pub struct SetOverridesParams {
-    pub id: String,
-    pub overrides: BTreeMap<Capability, RuleMode>,
-}
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ApprovalsListParams {
-    #[serde(default)]
-    pub session_id: Option<String>,
-    #[serde(default)]
-    pub pending_only: Option<bool>,
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct CredsAwsParams {
@@ -96,10 +77,6 @@ pub struct WorkspaceSuggestParams {
 pub struct InboxListParams {
     #[serde(default)]
     pub include_dismissed: Option<bool>,
-}
-#[derive(Debug, Clone, Deserialize)]
-pub struct SaveProfileParams {
-    pub profile: PolicyProfile,
 }
 /// The settings of a save. A key the request does not have keeps its stored value (an older app
 /// does not know the newer settings and must not reset them), so the keys it did send are kept.
@@ -194,19 +171,6 @@ pub struct RetryParams {
     /// Run the original first prompt again in a fresh agent, giving up the old conversation.
     #[serde(default)]
     pub start_over: bool,
-    /// As in `sessions.create`; stored for later resumes too.
-    #[serde(default)]
-    pub trust_project_hooks: Option<bool>,
-    #[serde(default)]
-    pub isolate_project: Option<bool>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct KnownGapsParams {
-    pub agent: switchyard_proto::AgentKind,
-    /// `local` (default) or a host name.
-    #[serde(default)]
-    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -316,10 +280,8 @@ calls! {
     none {
         SystemPing = "system.ping",
         EventsSubscribe = "events.subscribe",
-        AdminUnlock = "admin.unlock",
         SessionsList = "sessions.list",
         InboxRefresh = "inbox.refresh",
-        PoliciesList = "policies.list",
         SettingsGet = "settings.get",
         CredentialsList = "credentials.list",
         HostsList = "hosts.list",
@@ -336,22 +298,15 @@ calls! {
         SessionsGet(IdParams) = "sessions.get",
         SessionsCreate(CreateSession) = "sessions.create",
         SessionsAttachCommand(IdParams) = "sessions.attach_command",
-        SessionsApprovePlan(IdParams) = "sessions.approve_plan",
-        SessionsRequestPlanChanges(PlanChangesParams) = "sessions.request_plan_changes",
         SessionsRetry(RetryParams) = "sessions.retry",
         SessionsFinish(FinishParams) = "sessions.finish",
         SessionsGraduate(GraduateParams) = "sessions.graduate",
         SessionsDiscard(IdParams) = "sessions.discard",
         SessionsRemove(IdsParams) = "sessions.remove",
         SessionsLinkSource(LinkSourceParams) = "sessions.link_source",
-        SessionsSetOverrides(SetOverridesParams) = "sessions.set_overrides",
         SessionsBrief(IdParams) = "sessions.brief",
-        SessionsPlan(IdParams) = "sessions.plan",
         SessionsDiff(IdParams) = "sessions.diff",
         SessionsRules(IdParams) = "sessions.rules",
-        ApprovalsList(ApprovalsListParams) = "approvals.list",
-        ApprovalsDecide(DecideApproval) = "approvals.decide",
-        HookCheck(HookCheck) = "hook.check",
         HookEvent(HookEvent) = "hook.event",
         SessionsContinue(IdParams) = "sessions.continue",
         RunsClaim(ClaimRun) = "runs.claim",
@@ -360,15 +315,12 @@ calls! {
         RunsAdopt(AdoptRun) = "runs.adopt",
         RunsStopAll(StopAll) = "runs.stop_all",
         TerminalsRegister(RegisterTerminal) = "terminals.register",
-        HookPermission(HookPermission) = "hook.permission",
         CredsAws(CredsAwsParams) = "creds.aws",
         CredsGit(CredsGitParams) = "creds.git",
         InboxList(InboxListParams) = "inbox.list",
         InboxMarkSeen(IdParams) = "inbox.mark_seen",
         InboxDismiss(IdParams) = "inbox.dismiss",
         InboxDismissMany(IdsParams) = "inbox.dismiss_many",
-        PoliciesSave(SaveProfileParams) = "policies.save",
-        PoliciesDelete(NameParams) = "policies.delete",
         SettingsSave(SaveSettingsParams) = "settings.save",
         CredentialsSave(SaveBindingParams) = "credentials.save",
         CredentialsDelete(NameParams) = "credentials.delete",
@@ -385,7 +337,6 @@ calls! {
         ToolFilesSave(ToolFileSaveParams) = "tool_files.save",
         ConnectorsSetToken(SetTokenParams) = "connectors.set_token",
         ExtensionsList(ExtensionsListParams) = "extensions.list",
-        PoliciesKnownGaps(KnownGapsParams) = "policies.known_gaps",
         ExtensionsGet(IdParams) = "extensions.get",
         ExtensionsSetEnabled(ExtensionEnableParams) = "extensions.set_enabled",
         ExtensionsAvailable(ExtensionsAvailableParams) = "extensions.available",
@@ -398,34 +349,6 @@ calls! {
         WorkspaceSuggest(WorkspaceSuggestParams) = "workspace.suggest",
     }
 }
-
-/// What an agent may still ask on the owner's socket: calls that decide and change nothing. What
-/// it needs beyond that is on its own socket. Everything not named here is the owner's alone, so a
-/// new method is refused until someone has thought about it.
-pub const OPEN_TO_AGENTS: &[&str] = &[
-    "agents.programs",
-    "connectors.list",
-    "extensions.available",
-    "extensions.get",
-    "extensions.list",
-    "extensions.warnings",
-    "hosts.list",
-    "machine.status",
-    "marketplaces.list",
-    "policies.known_gaps",
-    "policies.list",
-    "repos.list",
-    "sessions.attach_command",
-    "sessions.brief",
-    "sessions.get",
-    "sessions.list",
-    "sessions.plan",
-    "sessions.rules",
-    "settings.get",
-    "system.ping",
-    "tool_files.list",
-    "tool_files.read",
-];
 
 fn err(code: i64, message: impl Into<String>) -> RpcError {
     RpcError {
@@ -447,30 +370,6 @@ fn parse_params<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, Rpc
 }
 
 impl Call {
-    /// Methods that need an admin token (`docs/api.md`). `approvals.decide` needs one only for
-    /// `always`.
-    pub fn requires_admin(&self) -> bool {
-        match self {
-            Call::PoliciesSave(_)
-            | Call::PoliciesDelete(_)
-            | Call::SettingsSave(_)
-            | Call::CredentialsSave(_)
-            | Call::CredentialsDelete(_)
-            | Call::HostsAdd(_)
-            | Call::HostsRemove(_)
-            | Call::ConnectorsSetToken(_)
-            | Call::ExtensionsSetEnabled(_)
-            | Call::ExtensionsInstall(_)
-            | Call::ExtensionsUpdate(_)
-            | Call::ExtensionsRemove(_)
-            | Call::MarketplacesAdd(_)
-            | Call::ToolFilesSave(_)
-            | Call::MarketplacesRemove(_) => true,
-            Call::ApprovalsDecide(d) => d.decision == switchyard_proto::ApprovalDecision::Always,
-            _ => false,
-        }
-    }
-
     /// Calls whose meaning depends on the connection they arrive on.
     pub fn belongs_to_connection(&self) -> bool {
         matches!(
@@ -487,11 +386,9 @@ impl Call {
     /// The session a call acts on behalf of, for host scoping.
     pub fn session_id(&self) -> Option<&str> {
         match self {
-            Call::HookCheck(h) => Some(&h.session_id),
             Call::HookEvent(h) => Some(&h.session_id),
             Call::RunsExited(r) => Some(&r.session_id),
             Call::RunsAdopt(a) => Some(&a.session_id),
-            Call::HookPermission(h) => Some(&h.session_id),
             Call::CredsAws(c) => Some(&c.session_id),
             Call::CredsGit(c) => Some(&c.session_id),
             _ => None,
@@ -505,10 +402,8 @@ impl Call {
         match self {
             Call::SessionsGet(p)
             | Call::SessionsAttachCommand(p)
-            | Call::SessionsApprovePlan(p)
             | Call::SessionsDiscard(p)
             | Call::SessionsBrief(p)
-            | Call::SessionsPlan(p)
             | Call::SessionsDiff(p)
             | Call::SessionsRules(p)
             | Call::InboxMarkSeen(p)
@@ -557,14 +452,8 @@ impl Call {
             {
                 bad("source_item_id or text is required")
             }
-            Call::HookCheck(h) if !id_ok(&h.session_id) || h.tool_name.is_empty() => {
-                bad("session_id and tool_name are required")
-            }
             Call::HookEvent(h) if !id_ok(&h.session_id) || h.event.is_empty() => {
                 bad("session_id and event are required")
-            }
-            Call::HookPermission(h) if !id_ok(&h.session_id) || h.tool_name.is_empty() => {
-                bad("session_id and tool_name are required")
             }
             Call::CredsAws(c) if !id_ok(&c.session_id) || c.binding.is_empty() => {
                 bad("session_id and binding are required")
@@ -631,67 +520,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn extension_methods_parse_and_the_changing_ones_need_admin() {
-        let agent = json!({"agent": "claude"});
-        let reads = [
-            ("extensions.list", json!({})),
-            ("extensions.get", json!({"id": "x"})),
-            ("extensions.available", json!({"query": "q"})),
-            ("marketplaces.list", Value::Null),
-            ("updates.status", Value::Null),
-            ("updates.check", Value::Null),
-            ("agents.programs", Value::Null),
-            ("extensions.warnings", Value::Null),
-            ("updates.install", json!({"version": "0.2.0"})),
-        ];
-        for (method, params) in reads {
-            let call = Call::parse(method, &params).unwrap_or_else(|e| panic!("{method}: {e:?}"));
-            assert!(!call.requires_admin(), "{method}");
-        }
-        let writes = [
-            (
-                "extensions.set_enabled",
-                json!({"id": "x", "enabled": true}),
-            ),
-            (
-                "extensions.install",
-                json!({"agent": "claude", "name": "p", "marketplace": "m"}),
-            ),
-            ("extensions.update", json!({"id": "x"})),
-            ("extensions.remove", json!({"id": "x"})),
-            (
-                "marketplaces.add",
-                json!({"agent": "claude", "source": "o/r"}),
-            ),
-            (
-                "marketplaces.remove",
-                json!({"agent": "claude", "name": "m"}),
-            ),
-        ];
-        for (method, params) in writes {
-            let call = Call::parse(method, &params).unwrap_or_else(|e| panic!("{method}: {e:?}"));
-            assert!(call.requires_admin(), "{method}");
-        }
-        let _ = agent;
-    }
-
-    #[test]
     fn every_contract_method_parses() {
         // Params that satisfy each typed method; none-methods accept null.
         let id = json!({"id": "s1"});
         let cases: Vec<(&str, Value)> = vec![
             ("system.ping", Value::Null),
             ("events.subscribe", Value::Null),
-            ("admin.unlock", Value::Null),
             ("sessions.list", Value::Null),
             ("sessions.get", id.clone()),
             ("sessions.create", json!({"workspace": {"kind": "scratch"}})),
             ("sessions.attach_command", id.clone()),
-            ("sessions.approve_plan", id.clone()),
-            (
-                "sessions.request_plan_changes",
-                json!({"id": "s", "note": "n"}),
-            ),
             ("sessions.retry", id.clone()),
             ("sessions.finish", id.clone()),
             ("sessions.graduate", id.clone()),
@@ -701,28 +539,10 @@ mod tests {
                 "sessions.link_source",
                 json!({"id": "s", "source_item_id": "i"}),
             ),
-            (
-                "sessions.set_overrides",
-                json!({"id": "s", "overrides": {"aws_read": "allow"}}),
-            ),
             ("sessions.brief", id.clone()),
-            ("sessions.plan", id.clone()),
             ("sessions.diff", id.clone()),
             ("sessions.rules", id.clone()),
-            ("approvals.list", Value::Null),
-            (
-                "approvals.decide",
-                json!({"id": "a", "decision": "once", "answered_from": "terminal"}),
-            ),
-            (
-                "hook.check",
-                json!({"session_id": "s", "tool_name": "Bash", "tool_input": {}}),
-            ),
             ("hook.event", json!({"session_id": "s", "event": "Stop"})),
-            (
-                "hook.permission",
-                json!({"session_id": "s", "tool_name": "Bash", "tool_input": {}}),
-            ),
             ("creds.aws", json!({"session_id": "s", "binding": "b"})),
             (
                 "creds.git",
@@ -733,8 +553,6 @@ mod tests {
             ("inbox.mark_seen", id.clone()),
             ("inbox.dismiss", id.clone()),
             ("inbox.dismiss_many", json!({"ids": []})),
-            ("policies.list", Value::Null),
-            ("policies.delete", json!({"name": "n"})),
             ("settings.get", Value::Null),
             ("credentials.list", Value::Null),
             ("credentials.delete", json!({"name": "n"})),
@@ -752,6 +570,33 @@ mod tests {
             (
                 "tool_files.save",
                 json!({"id": "x", "content": "", "revision": null}),
+            ),
+            ("agents.programs", Value::Null),
+            ("updates.status", Value::Null),
+            ("updates.check", Value::Null),
+            ("updates.install", json!({"version": "0.2.0"})),
+            ("extensions.list", json!({})),
+            ("extensions.get", id.clone()),
+            ("extensions.available", json!({"query": "q"})),
+            ("extensions.warnings", Value::Null),
+            (
+                "extensions.set_enabled",
+                json!({"id": "x", "enabled": true}),
+            ),
+            (
+                "extensions.install",
+                json!({"agent": "claude", "name": "p", "marketplace": "m"}),
+            ),
+            ("extensions.update", id.clone()),
+            ("extensions.remove", id.clone()),
+            ("marketplaces.list", Value::Null),
+            (
+                "marketplaces.add",
+                json!({"agent": "claude", "source": "o/r"}),
+            ),
+            (
+                "marketplaces.remove",
+                json!({"agent": "claude", "name": "m"}),
             ),
             ("connectors.list", Value::Null),
             (
@@ -774,28 +619,19 @@ mod tests {
         for m in [
             SYSTEM_PING,
             EVENTS_SUBSCRIBE,
-            ADMIN_UNLOCK,
             SESSIONS_LIST,
             SESSIONS_GET,
             SESSIONS_CREATE,
             SESSIONS_ATTACH_COMMAND,
-            SESSIONS_APPROVE_PLAN,
-            SESSIONS_REQUEST_PLAN_CHANGES,
             SESSIONS_RETRY,
             SESSIONS_FINISH,
             SESSIONS_GRADUATE,
             SESSIONS_DISCARD,
             SESSIONS_LINK_SOURCE,
-            SESSIONS_SET_OVERRIDES,
             SESSIONS_BRIEF,
-            SESSIONS_PLAN,
             SESSIONS_DIFF,
             SESSIONS_RULES,
-            APPROVALS_LIST,
-            APPROVALS_DECIDE,
-            HOOK_CHECK,
             HOOK_EVENT,
-            HOOK_PERMISSION,
             CREDS_AWS,
             CREDS_GIT,
             INBOX_LIST,
@@ -803,9 +639,6 @@ mod tests {
             INBOX_MARK_SEEN,
             INBOX_DISMISS,
             INBOX_DISMISS_MANY,
-            POLICIES_LIST,
-            POLICIES_SAVE,
-            POLICIES_DELETE,
             SETTINGS_GET,
             SETTINGS_SAVE,
             CREDENTIALS_LIST,
@@ -894,7 +727,7 @@ mod tests {
     #[test]
     fn credential_values_never_appear_in_debug_output_or_errors() {
         let binding = json!({"name": "n", "kind": "aws_secrets_manager", "reference": "",
-            "ttl_seconds": 900, "visibility": "env_visible"});
+            "ttl_seconds": 900});
         let params = json!({"binding": binding, "secret": "hunter2-value"});
         let call = Call::parse("credentials.save", &params).unwrap();
         assert!(!format!("{call:?}").contains("hunter2-value"));
@@ -906,31 +739,5 @@ mod tests {
             "{}",
             refused.message
         );
-    }
-
-    #[test]
-    fn admin_requirement_matches_the_contract() {
-        let admin = [
-            ("policies.delete", json!({"name": "n"})),
-            ("credentials.delete", json!({"name": "n"})),
-            ("tool_files.save", json!({"id": "x", "content": "c"})),
-            ("hosts.remove", json!({"name": "n"})),
-            (
-                "approvals.decide",
-                json!({"id": "a", "decision": "always", "answered_from": "app"}),
-            ),
-        ];
-        for (m, p) in admin {
-            assert!(Call::parse(m, &p).unwrap().requires_admin(), "{m}");
-        }
-        let open = Call::parse(
-            "approvals.decide",
-            &json!({"id": "a", "decision": "once", "answered_from": "app"}),
-        )
-        .unwrap();
-        assert!(!open.requires_admin());
-        assert!(!Call::parse("sessions.list", &Value::Null)
-            .unwrap()
-            .requires_admin());
     }
 }

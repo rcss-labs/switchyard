@@ -1,7 +1,6 @@
 use super::FakeData;
 use crate::api_types::Credential;
 use chrono::{Duration, Utc};
-use std::collections::BTreeMap;
 use switchyard_proto::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -33,31 +32,19 @@ fn session(
         base_branch: branch.map(|_| "main".to_string()),
         graduated_to: None,
         tmux_target: String::new(),
-        policy: String::new(),
-        overrides: BTreeMap::new(),
         state,
         waiting_reason: reason,
         pr_url: None,
         failure_reason: None,
         conversation_id: None,
-        needs_project_consent: false,
+        earlier_conversations: vec![],
         agent_started: true,
-        plan_first: false,
         remote_control: false,
-        plan_approved: false,
-        unreviewable_files: vec![],
-        consented_hooks: None,
-        known_gaps: vec![],
-        outside_policy: vec![],
-        uses_lfs: false,
         terminal: TerminalStatus::None,
         interruption: None,
         last_message: None,
         last_event_at: None,
-        extra_folders: vec![],
-        extra_folder_git: Default::default(),
         other_agents: vec![],
-        folders_in_agent: vec![],
         created_at: Utc::now() - Duration::minutes(age_minutes),
         ended_at: None,
         usage: TokenUsage {
@@ -107,7 +94,7 @@ pub fn sample_data() -> FakeData {
     let mut data = FakeData::default();
     // Agents run in the app's own terminals: a Core without this cannot run them at all.
     data.direct_terminal = true;
-    let mut docdb = session(
+    let docdb = session(
         "ag-docdb",
         "Move dev Mongo to DocumentDB",
         AgentKind::Claude,
@@ -186,7 +173,6 @@ pub fn sample_data() -> FakeData {
         400,
     );
     failed.failure_reason = Some("Could not resume: the workspace folder no longer exists, so the branch DO-4688-ci-cache cannot be checked out again. Retry to create it from main.".into());
-    docdb.uses_lfs = true;
     data.sessions = vec![docdb, flaky, scratch, certs, review, failed, done];
 
     data.inbox = vec![
@@ -322,7 +308,6 @@ pub fn sample_data() -> FakeData {
         path: "/home/dev/IdeaProjects/infra".into(),
         default_base_branch: "main".into(),
         default_agent: AgentKind::Claude,
-        default_policy: String::new(),
         worktree_root: "/home/dev/switchyard/worktrees".into(),
     }];
     data.credentials = vec![Credential {

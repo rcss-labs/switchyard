@@ -1,4 +1,4 @@
-//! Native notifications (design 13): waiting for you, finished, failed, credentials and SSO. Every
+//! Native notifications (design 13): waiting for you, finished, failed, a credential that cannot be read. Every
 //! notification is withdrawn after about five seconds so it never sits on top of the controls; the
 //! sidebar and the tray keep the count.
 
@@ -11,9 +11,7 @@ const DISMISS_AFTER_SECONDS: u32 = 5;
 
 fn tab_for(kind: NoticeKind) -> &'static str {
     match kind {
-        NoticeKind::CredentialsExpiring
-        | NoticeKind::SsoLoginNeeded
-        | NoticeKind::UpdateAvailable => "info",
+        NoticeKind::CredentialUnavailable | NoticeKind::UpdateAvailable => "info",
         // Answered in the agent's terminal, or read there.
         _ => "terminal",
     }

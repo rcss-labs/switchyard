@@ -103,27 +103,17 @@ async fn serve() -> i32 {
         .map(std::path::PathBuf::from)
         .unwrap_or_default();
     let yard = home.join(".local/bin/yard");
-    let sockets = switchyard_runner::agents::AgentSockets::new(
-        default_dir(),
-        config.expected_uid,
-        config.upstream_timeout,
-    );
     let programs = Arc::new(switchyard_runner::programs::ProgramFinder::from_env(&home));
     config.programs = Some(programs.clone());
-    config.sweeper = Arc::new(switchyard_runner::runs::MarkerSweeper::new(
-        default_dir().join("agents"),
-    ));
-    let facts = switchyard_runner::host::runner_facts(&home, &default_dir());
+    config.sweeper = Arc::new(switchyard_runner::runs::MarkerSweeper::new(default_dir()));
     let backend = LocalBackend::new(home)
-        .with_facts(facts)
         .with_programs(programs)
         .with_agent_socket(config.agent_socket.clone())
-        .with_agent_sockets(sockets.clone())
         .with_yard(yard);
     let executor = Arc::new(OpExecutor(Arc::new(backend)));
     // Before the first Core can offer a launch.
-    config.old_agents = end_old_agents(default_dir().join("agents")).await;
-    let runner = match Runner::bind_with(config, executor, sockets) {
+    config.old_agents = end_old_agents(default_dir()).await;
+    let runner = match Runner::bind(config, executor) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("switchyard-runner: {e}");

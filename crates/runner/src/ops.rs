@@ -3,22 +3,19 @@
 //! the local host ([`LocalBackend`]) and travel over the link for remote hosts, where the
 //! Runner executes them with [`OpExecutor`].
 
-use crate::gitrec::{self, GitRecord, GitSession, SessionGit};
-use crate::host::{
-    self, AgentFolders, CallToClassify, CheckedFolder, ClassifiedCall, FolderToOffer, SandboxFiles,
-    SandboxRequest, StoredFolder, UsableFolders,
-};
+use crate::programs::ProgramFinder;
 use crate::server::Executor;
 use crate::usage::{self, UsageAsk, UsageRead};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use switchyard_policies::SandboxPaths;
 use switchyard_proto::{error_code, AgentKind, RpcError, RuleFile};
 use switchyard_usage::DayTable;
-use switchyard_workspace::{git, rules};
+use switchyard_workspace::git::{self, Git};
+use switchyard_workspace::rules;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpError(pub String);
@@ -48,20 +45,28 @@ impl From<RpcError> for OpError {
 
 pub type OpResult<T> = Result<T, OpError>;
 
-/// One Claude settings file as read on a host.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SettingsFile {
-    pub path: String,
-    /// None when the file does not exist.
-    pub text: Option<String>,
-    /// Why it exists but could not be read.
-    pub error: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiffResult {
     pub base: String,
     pub patch: String,
+}
+
+/// A profile that a session's AWS configuration gets besides the owner's.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AwsProfile {
+    pub name: String,
+    /// Its whole section.
+    pub text: String,
+}
+
+/// Where a Codex conversation is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodexConversation {
+    /// In the owner's `CODEX_HOME`.
+    Owners,
+    /// In the `CODEX_HOME` that an earlier version of Switchyard made for the session.
+    OfTheSession(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,13 +75,6 @@ pub enum Op {
     Home,
     /// Where `yard` on that host finds Core (the Runner's agent socket for remote hosts).
     AgentSocket,
-    /// Opens the agent socket of one session on this host; returns its path.
-    OpenAgentSocket {
-        session_id: String,
-    },
-    CloseAgentSocket {
-        session_id: String,
-    },
     /// Absolute path of the `yard` executable on that host.
     YardPath,
     CreateWorktree {
@@ -87,7 +85,6 @@ pub enum Op {
     },
     RemoveWorktree {
         repo: String,
-        root: String,
         path: String,
         force: bool,
     },
@@ -118,40 +115,29 @@ pub enum Op {
         #[serde(default)]
         exact: bool,
     },
-    /// Against the repository recorded for the session, when there is one.
     Diff {
-        session_id: String,
         path: String,
         base: String,
     },
-    /// Pins the git layout and push URL of a new workspace; returns the URL.
-    RecordGit {
-        session: GitSession,
+    /// The URL of the repository's `origin`.
+    OriginUrl {
+        path: String,
     },
-    /// Pushes the session's branch with this computer's own git access. `url` is the origin Core
-    /// wrote down when the session was made: another one than recorded here is refused.
+    /// Pushes a branch to `origin` as `git push` does in a terminal there.
     PushBranch {
-        session_id: String,
-        url: String,
+        path: String,
         branch: String,
     },
-    /// What the sandbox may write of the session's repository; makes its layout safe for that.
-    SessionGit {
-        session: GitSession,
-    },
-    /// An agent ended: its repository gets its layout back unless others work in it.
-    ReleaseGit {
-        session: GitSession,
-        in_use: Vec<String>,
-    },
-    /// The same for what a crash or a lost connection left; each with whether an agent may run.
-    ReleaseLeftGit {
-        sessions: Vec<(GitSession, bool)>,
-    },
-    /// Does Codex have this conversation in the session's private `CODEX_HOME`?
-    HasCodexConversation {
+    /// Where Codex has this conversation; null when it does not.
+    FindCodexConversation {
         session_id: String,
         id: String,
+    },
+    /// Writes the owner's AWS configuration and `profiles` after it to `path`. Answers the names
+    /// that were left out because the owner has a profile of that name.
+    WriteAwsConfig {
+        path: String,
+        profiles: Vec<AwsProfile>,
     },
     /// Token totals per day of these sessions, from the CLIs' own logs. `days` is the calendar of
     /// Core's computer, `zone` its name in the marks.
@@ -175,10 +161,6 @@ pub enum Op {
     IsDir {
         path: String,
     },
-    /// Hooks, MCP servers and LFS use of a repository.
-    ProjectScan {
-        path: String,
-    },
     /// Does Claude have a transcript for this conversation under `~/.claude/projects`?
     HasTranscript {
         id: String,
@@ -187,40 +169,10 @@ pub enum Op {
     RemoveFile {
         path: String,
     },
-    /// Symlink `link` (inside a `.switchyard` dir) to an existing absolute `target`; skipped if the target is absent.
-    LinkFile {
-        target: String,
-        link: String,
-    },
     Rules {
         agent: AgentKind,
         repo: String,
         cwd: String,
-    },
-    /// The files of an agent's sandbox, made from the facts of this computer.
-    SandboxFiles {
-        request: Box<SandboxRequest>,
-    },
-    /// What a tool call would touch, as this computer's disk shows it.
-    ClassifyCall {
-        call: Box<CallToClassify>,
-    },
-    /// Opened folders, looked at again.
-    UsableFolders {
-        folders: Vec<StoredFolder>,
-    },
-    /// A folder the owner named, resolved.
-    CheckFolder {
-        folder: String,
-    },
-    /// The folder an approval for writing `path` could open.
-    FolderToOffer {
-        path: String,
-    },
-    /// Which of these agents work in one of `folders`.
-    AgentsIn {
-        folders: Vec<String>,
-        agents: Vec<AgentFolders>,
     },
     /// Claude Code and Codex on this host: found, version, logged in (`hosts.check`). A path is
     /// the owner's choice for this host, as `check_program` answered it.
@@ -240,11 +192,6 @@ pub enum Op {
         agent: AgentKind,
         executable: Option<String>,
         flag: String,
-    },
-    /// The owner's Claude settings (`~/.claude/settings.json`, `settings.local.json`) and, when
-    /// given, the project's own, to find the folders they open for writing.
-    ClaudeSettings {
-        project: Option<String>,
     },
 }
 
@@ -306,6 +253,13 @@ impl Backend for RemoteBackend {
     }
 }
 
+/// The private directory of a session under Switchyard's data folder. Ids Core made are plain;
+/// anything else is none.
+pub fn session_dir(data_dir: &Path, id: &str) -> Option<PathBuf> {
+    let plain = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    plain.then(|| data_dir.join("sessions").join(id))
+}
+
 /// Files Core may write or read on a host live in a `.switchyard` directory.
 fn checked_state_path(raw: &str) -> OpResult<PathBuf> {
     let path = PathBuf::from(raw);
@@ -330,26 +284,24 @@ fn checked_state_path(raw: &str) -> OpResult<PathBuf> {
 pub struct LocalBackend {
     home: PathBuf,
     agent_socket: PathBuf,
-    sockets: Option<Arc<crate::agents::AgentSockets>>,
     yard: PathBuf,
-    programs: Option<Arc<crate::programs::ProgramFinder>>,
-    facts: SandboxPaths,
+    programs: Arc<ProgramFinder>,
+    data_dir: PathBuf,
 }
 
 impl LocalBackend {
-    /// Agents get the owner's own `PATH`, and a program given by name is looked up there.
-    pub fn with_programs(mut self, programs: Arc<crate::programs::ProgramFinder>) -> Self {
-        self.programs = Some(programs);
+    /// Says the environment of the owner's terminal on this computer.
+    pub fn with_programs(mut self, programs: Arc<ProgramFinder>) -> Self {
+        self.programs = programs;
         self
     }
 
     pub fn new(home: PathBuf) -> Self {
         Self {
-            programs: None,
-            facts: host::runner_facts(&home, &home.join(".local/state/switchyard-runner")),
+            programs: Arc::new(ProgramFinder::from_env(&home)),
+            data_dir: home.join(".local/share/switchyard"),
             home,
             agent_socket: PathBuf::new(),
-            sockets: None,
             yard: PathBuf::from("yard"),
         }
     }
@@ -359,15 +311,9 @@ impl LocalBackend {
         self
     }
 
-    pub fn with_agent_sockets(mut self, sockets: Arc<crate::agents::AgentSockets>) -> Self {
-        self.sockets = Some(sockets);
-        self
-    }
-
-    /// What the sandboxes of this computer's agents are made from: its system, sockets and
-    /// Switchyard's own places.
-    pub fn with_facts(mut self, facts: SandboxPaths) -> Self {
-        self.facts = facts;
+    /// Switchyard's own data folder on this computer.
+    pub fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
+        self.data_dir = data_dir;
         self
     }
 
@@ -376,27 +322,53 @@ impl LocalBackend {
         self
     }
 
+    /// Git with the environment of the owner's terminal.
+    fn git(&self) -> Git {
+        Git::new(self.programs.environment())
+    }
+
+    /// The owner's own AWS configuration; nothing when they have none.
+    fn aws_config(&self) -> std::io::Result<String> {
+        let file = match self.programs.environment().get("AWS_CONFIG_FILE") {
+            Some(file) if !file.is_empty() => match file.strip_prefix("~/") {
+                Some(rest) => self.home.join(rest),
+                None => PathBuf::from(file),
+            },
+            _ => self.home.join(".aws/config"),
+        };
+        match std::fs::read_to_string(file) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+            read => read,
+        }
+    }
+
+    /// Where the conversation is, looked for in the session's old `CODEX_HOME` first. That one had
+    /// only the owner's login; the rest of what they have in their own is linked into it as well.
+    fn find_codex_conversation(&self, session_id: &str, id: &str) -> Option<CodexConversation> {
+        let owners = self.programs.codex_home(&self.home);
+        let old = session_dir(&self.data_dir, session_id)?.join(".switchyard");
+        if usage::rollouts_of(&old, id).is_empty() {
+            let found = !usage::rollouts_of(&owners, id).is_empty();
+            return found.then_some(CodexConversation::Owners);
+        }
+        for entry in std::fs::read_dir(&owners).into_iter().flatten().flatten() {
+            let link = old.join(entry.file_name());
+            if entry.file_name() == "config.toml" && link.is_file() && !link.is_symlink() {
+                let _ = std::fs::rename(&link, old.join("config.toml.before"));
+            }
+            // What is there already, such as the conversations, stays.
+            let _ = std::os::unix::fs::symlink(entry.path(), link);
+        }
+        Some(CodexConversation::OfTheSession(
+            old.to_string_lossy().into_owned(),
+        ))
+    }
+
     fn execute(&self, op: Op) -> OpResult<Value> {
         let p = |s: &str| PathBuf::from(s);
         Ok(match op {
             Op::Home => json!(self.home.to_string_lossy()),
             Op::AgentSocket => json!(self.agent_socket.to_string_lossy()),
-            Op::OpenAgentSocket { session_id } => {
-                let sockets = self
-                    .sockets
-                    .as_ref()
-                    .ok_or_else(|| OpError("per-session sockets are not available".into()))?;
-                json!(sockets
-                    .open(&session_id)
-                    .map_err(|e| OpError(e.to_string()))?
-                    .to_string_lossy())
-            }
-            Op::CloseAgentSocket { session_id } => {
-                if let Some(sockets) = &self.sockets {
-                    sockets.close(&session_id);
-                }
-                json!({})
-            }
             Op::YardPath => json!(self.yard.to_string_lossy()),
             Op::CreateWorktree {
                 repo,
@@ -404,31 +376,27 @@ impl LocalBackend {
                 branch,
                 base,
             } => {
-                json!(git::create_worktree(&p(&repo), &p(&root), &branch, &base)?.to_string_lossy())
+                json!(self
+                    .git()
+                    .create_worktree(&p(&repo), &p(&root), &branch, &base)?
+                    .to_string_lossy())
             }
-            Op::RemoveWorktree {
-                repo,
-                root,
-                path,
-                force,
-            } => {
-                git::remove_worktree(&p(&repo), &p(&root), &p(&path), force)?;
+            Op::RemoveWorktree { repo, path, force } => {
+                self.git().remove_worktree(&p(&repo), &p(&path), force)?;
                 json!({})
             }
             Op::DeleteBranch { repo, branch, base } => {
-                json!(git::delete_branch_without_commits(
-                    &p(&repo),
-                    &branch,
-                    &base
-                )?)
+                json!(self
+                    .git()
+                    .delete_branch_without_commits(&p(&repo), &branch, &base)?)
             }
             Op::NextScratchBranch { repo, day } => {
                 let day = chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d")
                     .map_err(|_| OpError("day must be YYYY-MM-DD".into()))?;
-                json!(git::next_scratch_branch(&p(&repo), day)?)
+                json!(self.git().next_scratch_branch(&p(&repo), day)?)
             }
             Op::InitScratch { root, id } => {
-                json!(git::init_scratch(&p(&root), &id)?.to_string_lossy())
+                json!(self.git().init_scratch(&p(&root), &id)?.to_string_lossy())
             }
             Op::DiscardScratch { root, path } => {
                 git::discard_scratch(&p(&root), &p(&path))?;
@@ -441,121 +409,76 @@ impl LocalBackend {
                 name,
                 exact,
             } => {
-                let graduate = if exact {
-                    git::graduate_as
-                } else {
-                    git::graduate
-                };
-                json!(
-                    graduate(&p(&scratch_root), &p(&path), &p(&graduate_root), &name)?
-                        .to_string_lossy()
-                )
+                let folder = if exact { name } else { git::slugify(&name) };
+                json!(self
+                    .git()
+                    .graduate(&p(&scratch_root), &p(&path), &p(&graduate_root), &folder)?
+                    .to_string_lossy())
             }
-            Op::Diff {
-                session_id,
-                path,
-                base,
-            } => {
-                let d = match GitRecord::load(&self.facts.data_dir, &session_id) {
-                    Some(record) => git::diff_checkout_vs_base(&record.checkout, &base)?,
-                    None => git::diff_vs_base(&p(&path), &base)?,
-                };
+            Op::Diff { path, base } => {
+                let d = self.git().diff_vs_base(&p(&path), &base)?;
                 json!(DiffResult {
                     base: d.base,
                     patch: d.patch
                 })
+            }
+            Op::OriginUrl { path } => json!(self.git().origin_url(&p(&path))),
+            Op::PushBranch { path, branch } => {
+                self.git().push(&p(&path), &branch)?;
+                json!({})
             }
             Op::WriteFile {
                 path,
                 content,
                 mode,
             } => {
-                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-                let path = checked_state_path(&path)?;
-                let dir = path.parent().ok_or_else(|| OpError("no parent".into()))?;
-                std::fs::create_dir_all(dir)?;
-                // Write to a temp name and rename so readers never see half a file.
-                let tmp = dir.join(format!(".tmp-{}", uuid_like()));
-                let mut file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(&tmp)?;
-                std::io::Write::write_all(&mut file, content.as_bytes())?;
-                std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
-                std::fs::rename(&tmp, &path)?;
+                write_state_file(&path, &content, mode)?;
                 json!({})
+            }
+            Op::WriteAwsConfig { path, profiles } => {
+                let mut text = self.aws_config()?;
+                let taken: Vec<String> = text
+                    .lines()
+                    .filter_map(|line| line.trim().strip_prefix("[profile")?.split_once(']'))
+                    .map(|(name, _)| name.trim().trim_matches(['"', '\'']).to_string())
+                    .collect();
+                let (left_out, added): (Vec<_>, Vec<_>) =
+                    profiles.into_iter().partition(|p| taken.contains(&p.name));
+                for profile in &added {
+                    text.push_str("\n\n");
+                    text.push_str(profile.text.trim_end());
+                }
+                text.push('\n');
+                write_state_file(&path, &text, 0o600)?;
+                json!(left_out.into_iter().map(|p| p.name).collect::<Vec<_>>())
             }
             Op::ReadFile { path } => {
                 let path = checked_state_path(&path)?;
                 match std::fs::read(&path) {
                     Ok(bytes) if bytes.len() <= 4 << 20 => json!(String::from_utf8_lossy(&bytes)),
                     Ok(_) => return Err(OpError("file too large".into())),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
+                    Err(e) if e.kind() == ErrorKind::NotFound => Value::Null,
                     Err(e) => return Err(e.into()),
                 }
             }
-            Op::LinkFile { target, link } => {
-                let link = checked_state_path(&link)?;
-                let linked = Path::new(&target).is_absolute() && Path::new(&target).is_file();
-                if linked {
-                    let _ = std::fs::remove_file(&link);
-                    std::os::unix::fs::symlink(&target, &link)?;
-                }
-                json!(linked)
-            }
-            Op::ProjectScan { path } => json!(switchyard_workspace::project::scan(&p(&path))),
-            Op::RecordGit { session } => {
-                let record = GitRecord::capture(&self.facts.data_dir, &session);
-                json!(record.and_then(|r| r.push_url))
-            }
-            Op::PushBranch {
-                session_id,
-                url,
-                branch,
-            } => {
-                let record = GitRecord::load(&self.facts.data_dir, &session_id)
-                    .ok_or_else(|| OpError("no git layout was recorded for this session".into()))?;
-                let recorded = record.remote().map_err(OpError)?;
-                if recorded.as_str() != url {
-                    return Err(OpError(
-                        "the repository recorded here for this session is another one".into(),
-                    ));
-                }
-                record.checkout.push(&recorded, &branch)?;
-                json!({})
-            }
-            Op::SessionGit { session } => json!(gitrec::session_git(
-                &self.facts.data_dir,
-                &session,
-                self.facts.platform
-            )),
-            Op::ReleaseGit { session, in_use } => {
-                gitrec::release_git(&session, &in_use);
-                json!({})
-            }
-            Op::ReleaseLeftGit { sessions } => {
-                let (git, runs): (Vec<GitSession>, Vec<bool>) = sessions.into_iter().unzip();
-                gitrec::release_left_git(&self.facts.data_dir, &git, |at| runs[at]);
-                json!({})
-            }
-            Op::HasCodexConversation { session_id, id } => {
-                let dir = gitrec::session_dir(&self.facts.data_dir, &session_id);
-                json!(dir.is_some_and(|dir| crate::usage::has_conversation(&dir, &id)))
+            Op::FindCodexConversation { session_id, id } => {
+                json!(self.find_codex_conversation(&session_id, &id))
             }
             Op::Usage {
                 sessions,
                 zone,
                 days,
             } => {
-                let read = |ask| usage::read(&self.home, &self.facts.data_dir, ask, &zone, &days);
+                let codex_home = self.programs.codex_home(&self.home);
+                let read =
+                    |ask| usage::read(&self.home, &codex_home, &self.data_dir, ask, &zone, &days);
                 json!(sessions.iter().filter_map(read).collect::<Vec<_>>())
             }
             Op::ForgetSession { session_id } => {
-                let dir = gitrec::session_dir(&self.facts.data_dir, &session_id)
+                let dir = session_dir(&self.data_dir, &session_id)
                     .ok_or_else(|| OpError("that is not the id of a session".into()))?;
                 match std::fs::remove_dir_all(dir) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
                     _ => json!({}),
                 }
             }
@@ -571,7 +494,7 @@ impl LocalBackend {
             Op::RemoveFile { path } => {
                 let path = checked_state_path(&path)?;
                 match std::fs::remove_file(path) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
                     _ => json!({}),
                 }
             }
@@ -581,15 +504,12 @@ impl LocalBackend {
             }
             Op::CheckProgram { path } => json!(crate::programs::check_typed(&path, &self.home)),
             Op::CheckClis { claude, codex } => {
-                let programs = self.programs.clone().unwrap_or_else(|| {
-                    Arc::new(crate::programs::ProgramFinder::from_env(&self.home))
-                });
                 json!(crate::check::check_clis(
                     [
                         claude.as_deref().map(Path::new),
                         codex.as_deref().map(Path::new)
                     ],
-                    &programs,
+                    &self.programs,
                     std::time::Duration::from_secs(8)
                 ))
             }
@@ -598,60 +518,36 @@ impl LocalBackend {
                 executable,
                 flag,
             } => {
-                let programs = self.programs.clone().unwrap_or_else(|| {
-                    Arc::new(crate::programs::ProgramFinder::from_env(&self.home))
-                });
                 let chosen = executable.map(PathBuf::from).filter(|p| p.is_file());
                 json!(crate::check::help_names_flag(
                     agent,
                     chosen.as_deref(),
-                    &programs,
+                    &self.programs,
                     &self.home,
                     &flag,
                     std::time::Duration::from_secs(3)
                 ))
             }
-            Op::SandboxFiles { request } => {
-                json!(host::sandbox_files(*request, &self.facts, &self.home))
-            }
-            Op::ClassifyCall { call } => {
-                json!(host::classify_call(*call, &self.facts, &self.home))
-            }
-            Op::UsableFolders { folders } => {
-                json!(host::usable_folders(&folders, &self.facts.own_places))
-            }
-            Op::CheckFolder { folder } => {
-                json!(host::check_folder(
-                    &folder,
-                    &self.facts.own_places,
-                    &self.home
-                ))
-            }
-            Op::FolderToOffer { path } => json!(host::folder_to_offer(
-                &p(&path),
-                &self.facts.own_places,
-                &self.home,
-                self.programs.clone()
-            )),
-            Op::AgentsIn { folders, agents } => {
-                json!(host::agents_in(&folders, agents, &self.home))
-            }
-            Op::ClaudeSettings { project } => {
-                let mut files = vec![
-                    self.home.join(".claude/settings.json"),
-                    self.home.join(".claude/settings.local.json"),
-                ];
-                if let Some(project) = project {
-                    files.push(Path::new(&project).join(".claude/settings.json"));
-                    files.push(Path::new(&project).join(".claude/settings.local.json"));
-                }
-                json!(files
-                    .into_iter()
-                    .map(|path| read_settings_file(&path))
-                    .collect::<Vec<_>>())
-            }
         })
     }
+}
+
+fn write_state_file(path: &str, content: &str, mode: u32) -> OpResult<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let path = checked_state_path(path)?;
+    let dir = path.parent().ok_or_else(|| OpError("no parent".into()))?;
+    std::fs::create_dir_all(dir)?;
+    // Write to a temp name and rename so readers never see half a file.
+    let tmp = dir.join(format!(".tmp-{}", uuid_like()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    std::io::Write::write_all(&mut file, content.as_bytes())?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
 }
 
 fn uuid_like() -> String {
@@ -705,20 +601,6 @@ impl Workspace {
     pub async fn agent_socket(&self) -> OpResult<String> {
         self.typed(Op::AgentSocket).await
     }
-    /// This session's own agent socket on the host (the Runner's shared one serves no session).
-    pub async fn open_agent_socket(&self, session_id: &str) -> OpResult<String> {
-        self.typed(Op::OpenAgentSocket {
-            session_id: session_id.into(),
-        })
-        .await
-    }
-    pub async fn close_agent_socket(&self, session_id: &str) -> OpResult<()> {
-        self.typed::<Value>(Op::CloseAgentSocket {
-            session_id: session_id.into(),
-        })
-        .await
-        .map(|_| ())
-    }
     pub async fn yard_path(&self) -> OpResult<String> {
         self.typed(Op::YardPath).await
     }
@@ -737,16 +619,9 @@ impl Workspace {
         })
         .await
     }
-    pub async fn remove_worktree(
-        &self,
-        repo: &str,
-        root: &str,
-        path: &str,
-        force: bool,
-    ) -> OpResult<()> {
+    pub async fn remove_worktree(&self, repo: &str, path: &str, force: bool) -> OpResult<()> {
         self.typed::<Value>(Op::RemoveWorktree {
             repo: repo.into(),
-            root: root.into(),
             path: path.into(),
             force,
         })
@@ -800,32 +675,35 @@ impl Workspace {
         })
         .await
     }
-    pub async fn record_git(&self, session: GitSession) -> OpResult<Option<String>> {
-        self.typed(Op::RecordGit { session }).await
+    pub async fn origin_url(&self, path: &str) -> OpResult<Option<String>> {
+        self.typed(Op::OriginUrl { path: path.into() }).await
     }
-    pub async fn push_branch(&self, session_id: &str, url: &str, branch: &str) -> OpResult<()> {
+    pub async fn push_branch(&self, path: &str, branch: &str) -> OpResult<()> {
         let done = self.typed::<Value>(Op::PushBranch {
-            session_id: session_id.into(),
-            url: url.into(),
+            path: path.into(),
             branch: branch.into(),
         });
         done.await.map(|_| ())
     }
-    pub async fn session_git(&self, session: GitSession) -> OpResult<SessionGit> {
-        self.typed(Op::SessionGit { session }).await
-    }
-    pub async fn release_git(&self, session: GitSession, in_use: Vec<String>) -> OpResult<()> {
-        let done = self.typed::<Value>(Op::ReleaseGit { session, in_use });
-        done.await.map(|_| ())
-    }
-    pub async fn release_left_git(&self, sessions: Vec<(GitSession, bool)>) -> OpResult<()> {
-        let done = self.typed::<Value>(Op::ReleaseLeftGit { sessions });
-        done.await.map(|_| ())
-    }
-    pub async fn has_codex_conversation(&self, session_id: &str, id: &str) -> OpResult<bool> {
-        self.typed(Op::HasCodexConversation {
+    pub async fn find_codex_conversation(
+        &self,
+        session_id: &str,
+        id: &str,
+    ) -> OpResult<Option<CodexConversation>> {
+        self.typed(Op::FindCodexConversation {
             session_id: session_id.into(),
             id: id.into(),
+        })
+        .await
+    }
+    pub async fn write_aws_config(
+        &self,
+        path: &str,
+        profiles: Vec<AwsProfile>,
+    ) -> OpResult<Vec<String>> {
+        self.typed(Op::WriteAwsConfig {
+            path: path.into(),
+            profiles,
         })
         .await
     }
@@ -848,9 +726,8 @@ impl Workspace {
         });
         done.await.map(|_| ())
     }
-    pub async fn diff(&self, session_id: &str, path: &str, base: &str) -> OpResult<DiffResult> {
+    pub async fn diff(&self, path: &str, base: &str) -> OpResult<DiffResult> {
         self.typed(Op::Diff {
-            session_id: session_id.into(),
             path: path.into(),
             base: base.into(),
         })
@@ -867,19 +744,6 @@ impl Workspace {
     }
     pub async fn read_file(&self, path: &str) -> OpResult<Option<String>> {
         self.typed(Op::ReadFile { path: path.into() }).await
-    }
-    pub async fn link_file(&self, target: &str, link: &str) -> OpResult<bool> {
-        self.typed(Op::LinkFile {
-            target: target.into(),
-            link: link.into(),
-        })
-        .await
-    }
-    pub async fn project_scan(
-        &self,
-        path: &str,
-    ) -> OpResult<switchyard_workspace::project::ProjectScan> {
-        self.typed(Op::ProjectScan { path: path.into() }).await
     }
     pub async fn has_transcript(&self, id: &str) -> OpResult<bool> {
         self.typed(Op::HasTranscript { id: id.into() }).await
@@ -926,78 +790,5 @@ impl Workspace {
             cwd: cwd.into(),
         })
         .await
-    }
-    pub async fn sandbox_files(&self, request: SandboxRequest) -> OpResult<SandboxFiles> {
-        self.typed(Op::SandboxFiles {
-            request: Box::new(request),
-        })
-        .await
-    }
-    pub async fn classify_call(&self, call: CallToClassify) -> OpResult<ClassifiedCall> {
-        self.typed(Op::ClassifyCall {
-            call: Box::new(call.without_contents()),
-        })
-        .await
-    }
-    pub async fn usable_folders(&self, folders: Vec<StoredFolder>) -> OpResult<UsableFolders> {
-        self.typed(Op::UsableFolders { folders }).await
-    }
-    /// The inner error is a refusal, in words for the owner.
-    pub async fn check_folder(&self, folder: &str) -> OpResult<Result<CheckedFolder, String>> {
-        self.typed(Op::CheckFolder {
-            folder: folder.into(),
-        })
-        .await
-    }
-    pub async fn folder_to_offer(&self, path: &Path) -> OpResult<Option<FolderToOffer>> {
-        self.typed(Op::FolderToOffer {
-            path: path.to_string_lossy().into_owned(),
-        })
-        .await
-    }
-    pub async fn agents_in(
-        &self,
-        folders: Vec<String>,
-        agents: Vec<AgentFolders>,
-    ) -> OpResult<Vec<String>> {
-        self.typed(Op::AgentsIn { folders, agents }).await
-    }
-    pub async fn claude_settings(&self, project: Option<&str>) -> OpResult<Vec<SettingsFile>> {
-        self.typed(Op::ClaudeSettings {
-            project: project.map(String::from),
-        })
-        .await
-    }
-}
-
-/// Reads one settings file for the extra-folder scan: absent is fine, a symlink or anything
-/// unreadable is reported (it is never followed, since it could point anywhere).
-fn read_settings_file(path: &Path) -> SettingsFile {
-    let shown = path.to_string_lossy().into_owned();
-    let outcome = match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
-        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
-            Err("not a regular file".to_string())
-        }
-        Ok(meta) if meta.len() > 1 << 20 => Err("larger than 1 MiB".to_string()),
-        Ok(_) => match std::fs::read(path) {
-            Ok(bytes) => String::from_utf8(bytes)
-                .map(Some)
-                .map_err(|_| "not UTF-8".to_string()),
-            Err(e) => Err(e.to_string()),
-        },
-    };
-    match outcome {
-        Ok(text) => SettingsFile {
-            path: shown,
-            text,
-            error: None,
-        },
-        Err(error) => SettingsFile {
-            path: shown,
-            text: None,
-            error: Some(error),
-        },
     }
 }

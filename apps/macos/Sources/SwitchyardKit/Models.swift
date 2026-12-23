@@ -14,7 +14,7 @@ public enum SessionState: String, Codable, Sendable, CaseIterable, Hashable {
     }
 }
 public enum WaitingReason: String, Codable, Sendable, CaseIterable, Hashable {
-    case question, credentialsUnavailable = "credentials_unavailable"
+    case question
     /// The CLI asks something Core cannot see (trust dialog, login): answered in the terminal.
     case terminal
     /// Stopped in the middle of its work; waits for Continue.
@@ -114,7 +114,7 @@ public enum NoteKind: String, Codable, Sendable, CaseIterable, Hashable { case p
 public enum RuleScope: String, Codable, Sendable, CaseIterable, Hashable { case global, repo, folder }
 public enum NoticeKind: String, Codable, Sendable, CaseIterable, Hashable {
     case agentFinished = "agent_finished"
-    case agentFailed = "agent_failed", credentialsExpiring = "credentials_expiring", ssoLoginNeeded = "sso_login_needed"
+    case agentFailed = "agent_failed", credentialUnavailable = "credential_unavailable"
     case updateAvailable = "update_available"
     case waitingOnYou = "waiting_on_you"
     /// A kind from a newer Core. Still shown as a plain notification.

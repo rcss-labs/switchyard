@@ -159,7 +159,6 @@ fn sanitize_heading(name: &str) -> String {
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
-    use std::collections::BTreeMap;
     use switchyard_proto::model::{SessionState, TokenUsage, WorkspaceKind};
 
     fn session(name: &str) -> Session {
@@ -176,31 +175,19 @@ mod tests {
             base_branch: Some("main".into()),
             graduated_to: None,
             tmux_target: "t".into(),
-            policy: "balanced".into(),
-            overrides: BTreeMap::new(),
             state: SessionState::Done,
             waiting_reason: None,
             pr_url: Some("https://github.com/o/r/pull/9".into()),
             failure_reason: None,
             conversation_id: None,
-            known_gaps: Vec::new(),
             agent_started: false,
-            needs_project_consent: false,
-            plan_first: false,
             remote_control: false,
-            plan_approved: false,
-            consented_hooks: None,
-            outside_policy: Vec::new(),
-            unreviewable_files: Vec::new(),
-            uses_lfs: false,
+            other_agents: Vec::new(),
+            earlier_conversations: Vec::new(),
             terminal: Default::default(),
             interruption: None,
             last_message: None,
             last_event_at: None,
-            extra_folders: Vec::new(),
-            extra_folder_git: Default::default(),
-            folders_in_agent: Vec::new(),
-            other_agents: Vec::new(),
             created_at: Utc.with_ymd_and_hms(2026, 3, 4, 10, 0, 0).unwrap(),
             ended_at: None,
             usage: TokenUsage::default(),

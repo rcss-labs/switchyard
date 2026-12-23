@@ -30,25 +30,25 @@ enum class AgentKind { Claude, Codex };
 enum class SuggestConfidence { High, Medium, Low, None };
 enum class WorkspaceKind { Worktree, Folder, Scratch };
 enum class SessionState { Preparing, WaitingOnMe, Running, Review, Done, Failed };
-enum class WaitingReason { Question, CredentialsUnavailable, Terminal, Interrupted };
+enum class WaitingReason { Question, Terminal, Interrupted };
 enum class TerminalStatus { None, Wanted, Live, Elsewhere };
 enum class HostStatus { Connected, Connecting, Disconnected, NeedsUpdate };
 enum class NoteKind { Plan, Decision, Summary };
 enum class RuleScope { Global, Repo, Folder };
-enum class NoticeKind { AgentFinished, AgentFailed, CredentialsExpiring, SsoLoginNeeded, UpdateAvailable, WaitingOnYou };
+enum class NoticeKind { AgentFinished, AgentFailed, CredentialUnavailable, UpdateAvailable, WaitingOnYou };
 enum class UpdatePhase { Idle, Checking, Downloading, Installing };
 
 SY_WIRE_ENUM(SourceKind, "jira", "github", "slack")
 SY_WIRE_ENUM(AgentKind, "claude", "codex")
 SY_WIRE_ENUM(WorkspaceKind, "worktree", "folder", "scratch")
 SY_WIRE_ENUM(SessionState, "preparing", "waiting_on_me", "running", "review", "done", "failed")
-SY_WIRE_ENUM(WaitingReason, "question", "credentials_unavailable", "terminal", "interrupted")
+SY_WIRE_ENUM(WaitingReason, "question", "terminal", "interrupted")
 SY_WIRE_ENUM(TerminalStatus, "none", "wanted", "live", "elsewhere")
 SY_WIRE_ENUM(HostStatus, "connected", "connecting", "disconnected", "needs_update")
 SY_WIRE_ENUM(NoteKind, "plan", "decision", "summary")
 SY_WIRE_ENUM(RuleScope, "global", "repo", "folder")
-SY_WIRE_ENUM(NoticeKind, "agent_finished", "agent_failed", "credentials_expiring",
-             "sso_login_needed", "update_available", "waiting_on_you")
+SY_WIRE_ENUM(NoticeKind, "agent_finished", "agent_failed", "credential_unavailable",
+             "update_available", "waiting_on_you")
 SY_WIRE_ENUM(UpdatePhase, "idle", "checking", "downloading", "installing")
 SY_WIRE_ENUM(SuggestConfidence, "high", "medium", "low", "none")
 

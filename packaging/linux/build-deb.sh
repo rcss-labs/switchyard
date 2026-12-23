@@ -103,8 +103,7 @@ Version: $version
 Architecture: $arch
 Maintainer: RCSS Labs <rcss-labs@users.noreply.github.com>
 Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
-Depends: git, openssh-client, bubblewrap, socat, pkexec, systemd, $store_tool, $libraries${modules:+, $modules}
-Recommends: apparmor-profiles
+Depends: git, openssh-client, pkexec, systemd, $store_tool, $libraries${modules:+, $modules}
 Provides: switchyard
 Conflicts: switchyard-$other
 Replaces: switchyard-$other
@@ -113,7 +112,7 @@ Priority: optional
 Homepage: https://github.com/rcss-labs/switchyard
 Description: control room for AI coding agents ($summary)
  Runs Claude Code and Codex agents side by side, each in its own workspace and
- terminal, within configurable guardrails and with short-lived credentials.
+ terminal, with the credentials that you keep in Switchyard.
  .
  Includes the $summary desktop app, the Switchyard Core background service and the
  yard command-line tool.

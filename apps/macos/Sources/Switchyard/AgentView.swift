@@ -102,8 +102,7 @@ private struct BannerRow: View {
         } else if session.state == .waitingOnMe {
             row(tint: Brand.signalOrange, icon: "questionmark.bubble.fill") {
                 Text(session.waitingReason?.label ?? "Waiting for you").fontWeight(.semibold)
-                Text(session.waitingReason == .credentialsUnavailable ? "Sign in again (for example aws sso login), then continue in the terminal."
-                     : session.waitingReason == .terminal ? DirectWording.answerInTerminal(session.agent.label)
+                Text(session.waitingReason == .terminal ? DirectWording.answerInTerminal(session.agent.label)
                      : session.waitingReason == .interrupted ? DirectWording.interrupted : "Answer in the terminal.")
                     .foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             } actions: {

@@ -12,19 +12,10 @@ Covers M1 to M7 of [design.md](design.md). [api.md](api.md) and `crates/proto` a
 
 ## Tasks
 
-### T1 `crates/policies`
-- `balanced_profile() -> PolicyProfile`: exactly the table in design 8.1. Blocked rows are not approvable; ask rows are.
-- `classify(&HookCheck, &Context) -> Vec<Classified{capability, detail}>` for Claude and Codex tool names. `Context` has workspace root, own branch, profile. Shell commands are split on operators, substitutions and wrappers (`env`, `sudo`, `bash -c`, `xargs`); every part is classified.
-- `evaluate(&HookCheck, &Context, overrides, session_grants) -> HookVerdict`: strictest result wins (block > ask > allow). Unparseable commands and unknown tools are `ask`.
-- `validate_overrides(profile, overrides) -> Result<(), PolicyError>`: rejects loosening a non-approvable rule.
-- `claude_settings(...) -> serde_json::Value` and `codex_config(...) -> CodexLaunch{args, config_toml}`. Hook command path is a parameter.
-- Cases: path traversal and symlink escape; `git push origin HEAD:main`; `git -C`; `gh pr merge`; `aws` read vs write verbs with prod and non-prod profiles; `terraform apply` behind `bash -c`; `op read`; `aws secretsmanager get-secret-value`; `yard approve`.
-
 ### T2 `crates/store`
 - `Store::open(path)`, `Store::open_in_memory()`, `Send + Sync`, versioned migrations, WAL, file mode 0600.
 - get/list/upsert/delete for every entity; `Settings` as a single row; seeds nothing itself.
 - `upsert_source_item` preserves seen/dismissed and fills `changes` when title, status or body differ (which also clears seen).
-- `decide_approval` is atomic: the second decision returns `StoreError::Conflict`.
 - `append_usage(session_id, day, usage)` and `usage_for_day(day)`.
 
 ### T3 `crates/workspace`
@@ -42,7 +33,7 @@ Covers M1 to M7 of [design.md](design.md). [api.md](api.md) and `crates/proto` a
 
 ### T5 `crates/intake`
 - `Source` trait with `JiraSource`, `GithubSource`, `SlackSource` over an injectable HTTP client: `poll() -> Vec<SourceItem>`, `comment(item, body)`. Pagination, `Retry-After`, tokens only in headers.
-- `brief::render(item, related) -> String`, with source content fenced as untrusted data.
+- `brief::render(item, related) -> String`, with the source content marked as written by others.
 - `finish`: `draft_pr(...)`, `tagged_comment(...)` ending in "🤖 via Switchyard".
 - `obsidian::export(dir, session, notes) -> PathBuf`: frontmatter as in design 14, sanitized filename, no silent overwrite.
 - `usage`: parse Claude transcripts and Codex sessions into `TokenUsage`. Unknown model means zero cost, not a guess.
@@ -70,18 +61,17 @@ Covers M1 to M7 of [design.md](design.md). [api.md](api.md) and `crates/proto` a
 - launchd plist, systemd user units for Core and Runner, `.deb` metadata, Homebrew cask template, install script. CI: Rust on macOS and Linux, Swift build and test, KDE container build.
 
 ### T9 `crates/core`, `crates/yard`, `crates/runner`
-- Core: server, event bus, orchestration, approvals, pollers, SSO watch, restart recovery.
-- `yard`: `attach`, `new`, `list`, `approve`, `deny`, `host add|list|remove`, `hook check|event`, `creds aws|git`.
+- Core: server, event bus, orchestration, pollers, restart recovery.
+- `yard`: `attach`, `new`, `list`, `host add|list|remove`, `hook event`, `creds aws|git`.
 - Runner: executes workspace operations for a remote Core over an SSH-forwarded socket and forwards hook and credential calls back. Stores nothing.
-- Starts with the server, `yard` and runner transport against the contract, then integrates T1 to T5 once merged.
+- Starts with the server, `yard` and runner transport against the contract, then integrates T2 to T5 once merged.
 
 ## Acceptance
 
 1. `cargo test --workspace` and clippy pass on macOS and Linux.
-2. End to end with a fake agent binary in real terminals and real git: create scratch, gated call, approve, finish, discard; create worktree, diff, finish; restart Core and recover.
+2. End to end with a fake agent binary in real terminals and real git: create scratch, a call, a question in the terminal, finish, discard; create worktree, diff, finish; restart Core and recover.
 3. The macOS app builds, launches and shows live sessions from a running Core.
 4. The KDE app builds and its tests pass in the container.
 5. The GNOME app builds and its tests pass in the container; the package installs on Ubuntu 24.04, Ubuntu 26.04 and Debian 13.
-6. An independent review of security-sensitive paths has no open important findings.
 
 Needs the owner's accounts, so not verifiable here: live Jira and Slack polling, AWS agent roles, 1Password service account, signing and notarization, and a real remote host.

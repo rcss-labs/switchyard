@@ -1356,11 +1356,11 @@ dependencies = [
  "libc",
  "reqwest",
  "ring",
+ "rusqlite",
  "serde",
  "serde_json",
  "switchyard-extensions",
  "switchyard-intake",
- "switchyard-policies",
  "switchyard-proto",
  "switchyard-runner",
  "switchyard-secrets",
@@ -1407,18 +1407,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "switchyard-policies"
-version = "0.1.4"
-dependencies = [
- "serde",
- "serde_json",
- "switchyard-proto",
- "tempfile",
- "thiserror",
- "toml",
-]
-
-[[package]]
 name = "switchyard-proto"
 version = "0.1.4"
 dependencies = [
@@ -1440,14 +1428,12 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
- "switchyard-policies",
  "switchyard-proto",
  "switchyard-usage",
  "switchyard-workspace",
  "tempfile",
  "thiserror",
  "tokio",
- "toml",
  "tracing",
  "tracing-subscriber",
  "yard",
@@ -1513,6 +1499,7 @@ version = "0.1.4"
 dependencies = [
  "chrono",
  "libc",
+ "ring",
  "serde",
  "serde_json",
  "switchyard-proto",
@@ -2159,7 +2146,6 @@ dependencies = [
  "serde_json",
  "switchyard-core",
  "switchyard-intake",
- "switchyard-policies",
  "switchyard-proto",
  "switchyard-runner",
  "switchyard-secrets",

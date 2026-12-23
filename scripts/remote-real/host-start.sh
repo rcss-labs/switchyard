@@ -38,14 +38,7 @@ for f in .profile .bashrc; do
 done
 su dev -c 'python3 /rr/seed-claude.py'
 su dev -c 'echo sk-made-up-for-the-test | codex login --with-api-key' >/dev/null 2>&1
-# Decoys at the places of a real host that an agent must not reach.
-install -d -m 700 -o dev -g dev "/run/user/$u" "/run/user/$u/gnupg" /home/dev/.aws /home/dev/other
-for decoy in "/run/user/$u/gnupg/secret" /home/dev/.aws/credentials /home/dev/.netrc /home/dev/.git-credentials; do
-  echo made-up > "$decoy"; chown dev:dev "$decoy"; chmod 600 "$decoy"
-done
-printf '#!/bin/sh\necho a made-up secret\n' > /usr/bin/secret-tool; chmod 755 /usr/bin/secret-tool
-for sock in "/run/user/$u/bus" "/run/user/$u/openssh_agent" /run/docker.sock; do
-  socat "UNIX-LISTEN:$sock,fork,mode=666" /dev/null &
-done
+# systemd makes it on a real host.
+install -d -m 700 -o dev -g dev "/run/user/$u"
 touch /tmp/host-ready
 exec /usr/sbin/sshd -D -e

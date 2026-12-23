@@ -20,12 +20,8 @@ pub fn state_label(state: SessionState) -> &'static str {
 pub fn waiting_reason_label(reason: WaitingReason) -> &'static str {
     match reason {
         WaitingReason::Question => "Has a question",
-        WaitingReason::CredentialsUnavailable => "Credentials unavailable",
         WaitingReason::Terminal => "Asking in the terminal",
         WaitingReason::Interrupted => "Stopped in the middle of its work",
-        // A reason stored by an older version.
-        #[allow(unreachable_patterns)]
-        _ => "Waiting for you",
     }
 }
 
@@ -318,7 +314,6 @@ pub fn group_count(state: &AppState, group: Group) -> usize {
 /// The single banner row of an agent, only when it needs something (design 12.1).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Banner {
-    Credentials,
     Question,
     Failed,
     Preparing,
@@ -368,7 +363,6 @@ pub fn banner_for(session: &Session) -> Option<Banner> {
         agent: agent_kind_label(session.agent),
     };
     match session.waiting_reason {
-        Some(WaitingReason::CredentialsUnavailable) => return Some(Banner::Credentials),
         Some(WaitingReason::Question) => return Some(Banner::Question),
         Some(WaitingReason::Interrupted) => return Some(Banner::Interrupted),
         Some(WaitingReason::Terminal) => return Some(asking()),
@@ -728,7 +722,6 @@ mod tests {
     fn failed_agents_have_their_own_group_and_preparing_ones_sit_under_running() {
         assert_eq!(group_of(SessionState::Failed), Group::Failed);
         assert_eq!(group_of(SessionState::Preparing), Group::Running);
-        assert_eq!(group_of(SessionState::Planning), Group::Running);
         assert_eq!(group_of(SessionState::WaitingOnMe), Group::WaitingOnMe);
     }
 
@@ -779,10 +772,6 @@ mod tests {
     fn the_words_of_a_waiting_agent_are_the_same_as_in_the_mac_app() {
         for (reason, mac) in [
             (WaitingReason::Question, "Has a question"),
-            (
-                WaitingReason::CredentialsUnavailable,
-                "Credentials unavailable",
-            ),
             (WaitingReason::Terminal, "Asking in the terminal"),
             (
                 WaitingReason::Interrupted,

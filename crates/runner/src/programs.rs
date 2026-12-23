@@ -1,10 +1,12 @@
-//! Where the owner's own programs are (`claude`, `codex`, and what they start in turn).
+//! The environment of the owner's terminal, and where their own programs are (`claude`, `codex`,
+//! and what they start in turn).
 //!
-//! A program started by launchd, systemd or ssh gets a short `PATH`. The one the owner knows is
-//! put together by their shell's start-up files, so it is read from there.
+//! A program started by launchd, systemd or ssh gets a short environment. The one the owner knows
+//! is put together by their shell's start-up files, so it is read from there.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,12 +14,16 @@ use std::sync::mpsc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const BEGIN: &str = "__switchyard_path_begin__";
-const END: &str = "__switchyard_path_end__";
+const BEGIN: &str = "__switchyard_env_begin__\n";
+const END: &str = "__switchyard_env_end__\n";
 /// Start-up files print little; a shell that prints without end is not listened to for ever.
-const MAX_OUTPUT_BYTES: u64 = 1024 * 1024;
-/// A missing program makes the shell be asked again, but not for every call.
+const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+/// The shell is asked again for a new launch and for a missing program, but not for every call.
 const ASK_AGAIN_AFTER: Duration = Duration::from_secs(5);
+/// What belongs to the shell that was asked, not to the owner's environment.
+const OF_THE_SHELL: &[&str] = &["TERM", "PWD", "OLDPWD", "SHLVL", "_"];
+
+type Env = BTreeMap<String, String>;
 
 #[derive(Debug)]
 pub struct ProgramFinder {
@@ -27,7 +33,19 @@ pub struct ProgramFinder {
     /// The `PATH` of this process.
     base: OsString,
     timeout: Duration,
-    known: Mutex<Option<(String, Instant)>>,
+    known: Mutex<Option<Known>>,
+}
+
+struct Known {
+    env: Env,
+    at: Instant,
+}
+
+// Not derived: the owner's environment can hold secrets.
+impl std::fmt::Debug for Known {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Known({} variables)", self.env.len())
+    }
 }
 
 impl ProgramFinder {
@@ -60,60 +78,99 @@ impl ProgramFinder {
         self
     }
 
+    /// The environment that a new terminal of the owner has now. Blocks while the shell starts.
+    pub fn environment(&self) -> Env {
+        self.ask(|known| known.at.elapsed() < ASK_AGAIN_AFTER)
+    }
+
+    /// Where the owner's Codex keeps its things, as the last answer of the shell says: this is
+    /// looked up every minute, and a shell is not started for that.
+    pub fn codex_home(&self, home: &Path) -> PathBuf {
+        match self.ask(|_| true).get("CODEX_HOME") {
+            Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+            _ => home.join(".codex"),
+        }
+    }
+
+    /// [`Self::environment`] with what a launch adds to it, for a program chosen by its full path.
+    /// Settings that git reads from the environment (`GIT_CONFIG_COUNT`) come after the owner's.
+    pub fn environment_for(&self, program: &Path, added: Env) -> Env {
+        let mut env = self.environment();
+        let count = |env: &Env| -> usize {
+            env.get("GIT_CONFIG_COUNT")
+                .and_then(|n| n.trim().parse().ok())
+                .unwrap_or(0)
+        };
+        let (owners, ours) = (count(&env), count(&added));
+        for (name, value) in added {
+            let place = ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"]
+                .iter()
+                .find_map(|kind| Some((*kind, name.strip_prefix(kind)?.parse::<usize>().ok()?)));
+            match place {
+                Some((kind, at)) => env.insert(format!("{kind}{}", owners + at), value),
+                None => env.insert(name, value),
+            };
+        }
+        if ours > 0 {
+            env.insert("GIT_CONFIG_COUNT".into(), (owners + ours).to_string());
+        }
+        env.insert("PATH".into(), beside(env["PATH"].clone(), program));
+        env
+    }
+
     /// The owner's `PATH`, then what this process has besides. Blocks while the shell starts.
     pub fn path(&self) -> String {
-        let mut known = self.known.lock().unwrap();
-        if let Some((path, _)) = &*known {
-            return path.clone();
-        }
-        let path = self.read();
-        *known = Some((path.clone(), Instant::now()));
-        path
+        self.ask(|_| true)["PATH"].clone()
     }
 
     /// Absolute path of `name`. Asks the shell again when it is missing, because the owner may
     /// just have installed it.
     pub fn find(&self, name: &str) -> Option<PathBuf> {
-        let search = |path: String| crate::tools::locate_in(name, None, Some(path.into()));
-        if let Some(found) = search(self.path()) {
-            return Some(found);
-        }
-        let mut known = self.known.lock().unwrap();
-        match &*known {
-            Some((path, at)) if at.elapsed() < ASK_AGAIN_AFTER => search(path.clone()),
-            _ => {
-                let path = self.read();
-                *known = Some((path.clone(), Instant::now()));
-                search(path)
-            }
-        }
+        let search =
+            |env: Env| crate::tools::locate_in(name, None, Some(env["PATH"].clone().into()));
+        search(self.ask(|_| true)).or_else(|| search(self.environment()))
     }
 
     /// `path()` for a program chosen by its full path: what lies beside it (such as `node`) is
     /// found as well.
     pub fn path_for(&self, program: &Path) -> String {
-        let path = self.path();
-        match program.parent().and_then(Path::to_str) {
-            Some(dir) if dir.starts_with('/') && !path.split(':').any(|p| p == dir) => {
-                format!("{path}:{dir}")
-            }
-            _ => path,
-        }
+        beside(self.path(), program)
     }
 
-    fn read(&self) -> String {
-        let shell = self.shell.as_deref().and_then(|shell| {
+    /// What is known when it is `good` enough, else what the shell says now. A shell that does not
+    /// answer this time does not take away what it said before.
+    fn ask(&self, good: impl Fn(&Known) -> bool) -> Env {
+        let mut known = self.known.lock().unwrap();
+        if let Some(known) = known.as_ref().filter(|k| good(k)) {
+            return known.env.clone();
+        }
+        let said = self.shell.as_deref().and_then(|shell| {
             // zsh and bash read the files that most installers change only when interactive.
             [&["-l", "-i", "-c"][..], &["-l", "-c"]]
                 .iter()
                 .find_map(|flags| ask_shell(shell, flags, &self.home, &self.base, self.timeout))
         });
-        if shell.is_none() && self.shell.is_some() {
-            tracing::warn!("the shell did not say its PATH; using the default folders");
+        if said.is_none() && self.shell.is_some() {
+            tracing::warn!("the shell did not say its environment; using what is known");
         }
+        let env = match (said, known.take()) {
+            (None, Some(before)) => before.env,
+            (said, _) => self.complete(said.unwrap_or_else(own_environment)),
+        };
+        *known = Some(Known {
+            env: env.clone(),
+            at: Instant::now(),
+        });
+        env
+    }
+
+    fn complete(&self, mut env: Env) -> Env {
+        env.retain(|name, _| !OF_THE_SHELL.contains(&name.as_str()));
+        env.insert("HOME".into(), self.home.to_string_lossy().into_owned());
         let mut dirs: Vec<PathBuf> = Vec::new();
         let own = [".local/bin", "bin"].map(|d| self.home.join(d));
-        let all = std::env::split_paths(shell.as_deref().unwrap_or_default())
+        let theirs = env.remove("PATH").unwrap_or_default();
+        let all = std::env::split_paths(&theirs)
             .chain(std::env::split_paths(&self.base))
             .chain(own);
         for dir in all.filter(|d| d.is_absolute()) {
@@ -121,10 +178,29 @@ impl ProgramFinder {
                 dirs.push(dir);
             }
         }
-        std::env::join_paths(dirs)
+        let path = std::env::join_paths(dirs)
             .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        env.insert("PATH".into(), path);
+        env
     }
+}
+
+fn beside(path: String, program: &Path) -> String {
+    match program.parent().and_then(Path::to_str) {
+        Some(dir) if dir.starts_with('/') && !path.split(':').any(|p| p == dir) => {
+            format!("{path}:{dir}")
+        }
+        _ => path,
+    }
+}
+
+/// The environment of this process, without its `PATH`, which is added in its place.
+fn own_environment() -> Env {
+    std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .filter(|(name, _)| name != "PATH")
+        .collect()
 }
 
 fn ask_shell(
@@ -133,13 +209,15 @@ fn ask_shell(
     home: &Path,
     base: &OsString,
     timeout: Duration,
-) -> Option<String> {
+) -> Option<Env> {
     let mut command = Command::new(shell);
     command
         .args(flags)
-        // printenv prints the exported value the same way in every shell.
+        // env prints the exported values the same way in every shell; a value can have lines.
         .arg(format!(
-            "echo; echo {BEGIN}; /usr/bin/printenv PATH; echo {END}"
+            "echo; printf '{}'; /usr/bin/env -0; printf '{}'",
+            BEGIN.replace('\n', "\\n"),
+            END.replace('\n', "\\n")
         ))
         .env("HOME", home)
         .env("PATH", base)
@@ -158,33 +236,47 @@ fn ask_shell(
         });
     }
     let mut child = command.spawn().ok()?;
-    let stdout = child.stdout.take()?;
+    let mut stdout = child.stdout.take()?;
     let (tx, rx) = mpsc::channel();
     // Not joined: something the start-up files left running could hold the pipe open.
     std::thread::spawn(move || {
-        let lines = BufReader::new(stdout.take(MAX_OUTPUT_BYTES)).split(b'\n');
-        let mut found: Option<String> = None;
-        let mut inside = false;
-        for line in lines.map_while(Result::ok) {
-            let line = String::from_utf8_lossy(&line).trim().to_string();
-            if line == END {
+        let mut text = Vec::new();
+        let mut part = [0u8; 16 * 1024];
+        while text.len() < MAX_OUTPUT_BYTES {
+            match stdout.read(&mut part) {
+                Ok(n) if n > 0 => text.extend_from_slice(&part[..n]),
+                _ => break,
+            }
+            if let Some(env) = between(&text) {
+                let _ = tx.send(env);
                 break;
-            } else if line == BEGIN {
-                inside = true;
-            } else if inside && found.is_none() {
-                found = Some(line);
             }
         }
-        let _ = tx.send(found);
     });
-    let path = rx.recv_timeout(timeout).ok().flatten();
+    let env = rx.recv_timeout(timeout).ok();
     // SAFETY: the child leads a group of its own (setsid); an error only means it is gone.
     unsafe {
         libc::killpg(child.id() as i32, libc::SIGKILL);
     }
     let _ = child.kill();
     let _ = child.wait();
-    path.filter(|p| !p.is_empty())
+    env.filter(|env| env.get("PATH").is_some_and(|p| !p.is_empty()))
+}
+
+/// The variables between the two marks, once both are there.
+fn between(text: &[u8]) -> Option<Env> {
+    let find = |what: &str, from: usize| {
+        let what = what.as_bytes();
+        let at = text[from..].windows(what.len()).position(|w| w == what)?;
+        Some(from + at)
+    };
+    let start = find(BEGIN, 0)? + BEGIN.len();
+    let end = find(END, start)?;
+    let env = text[start..end].split(|b| *b == 0).filter_map(|entry| {
+        let (name, value) = std::str::from_utf8(entry).ok()?.split_once('=')?;
+        Some((name.to_string(), value.to_string()))
+    });
+    Some(env.collect())
 }
 
 /// The full path of a program the owner typed for this computer, or why it cannot be used.
@@ -249,6 +341,53 @@ mod tests {
             "{path}"
         );
         assert!(!path.contains("relative"), "{path}");
+    }
+
+    #[test]
+    fn the_environment_is_the_one_of_a_new_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = finder(
+            dir.path(),
+            "export LINES_OF='one\ntwo=2' EMPTY= AWS_PROFILE=work; NOT_EXPORTED=1; TERM=x",
+        );
+        let env = f.environment();
+        assert_eq!(env["LINES_OF"], "one\ntwo=2");
+        assert_eq!(env["EMPTY"], "");
+        assert_eq!(env["AWS_PROFILE"], "work");
+        assert_eq!(env["HOME"], dir.path().join("home").display().to_string());
+        for none in ["NOT_EXPORTED", "TERM", "PWD", "SHLVL", "_"] {
+            assert!(!env.contains_key(none), "{none}");
+        }
+    }
+
+    #[test]
+    fn what_a_launch_adds_comes_after_the_owners_git_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let theirs = "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=a.b GIT_CONFIG_VALUE_0=c";
+        let added = || {
+            [
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", "x.y"),
+                ("GIT_CONFIG_VALUE_0", "z"),
+                ("MINE", "1"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .into()
+        };
+        let env = finder(dir.path(), theirs).environment_for(Path::new("/n/bin/x"), added());
+        for (name, value) in [
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "a.b"),
+            ("GIT_CONFIG_VALUE_0", "c"),
+            ("GIT_CONFIG_KEY_1", "x.y"),
+            ("GIT_CONFIG_VALUE_1", "z"),
+            ("MINE", "1"),
+        ] {
+            assert_eq!(env[name], value, "{name}");
+        }
+        assert!(env["PATH"].ends_with(":/n/bin"));
+        let env = finder(dir.path(), "").environment_for(Path::new("/n/bin/x"), added());
+        assert_eq!(env["GIT_CONFIG_KEY_0"], "x.y");
     }
 
     #[test]

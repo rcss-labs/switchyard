@@ -2,7 +2,7 @@ use chrono::{DateTime, Duration, Utc};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use switchyard_proto::{CredentialBinding, CredentialKind, CredentialVisibility, SourceKind};
+use switchyard_proto::{CredentialBinding, CredentialKind, SourceKind};
 use switchyard_secrets::*;
 
 const SECRET_KEY: &str = "SUPERSECRETKEY123";
@@ -106,7 +106,6 @@ fn binding(kind: CredentialKind, reference: &str) -> CredentialBinding {
         kind,
         reference: reference.into(),
         ttl_seconds: 900,
-        visibility: CredentialVisibility::HelperOnly,
         env_var: None,
         aws_source_profile: Some("dev-sso".into()),
         aws_region: Some("eu-west-1".into()),

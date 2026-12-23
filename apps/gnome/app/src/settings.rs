@@ -814,7 +814,6 @@ fn repo_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, existing: Option<&RepoConfig>) 
             path: path.text().trim().to_string(),
             default_base_branch: base.text().trim().to_string(),
             default_agent: AGENTS[agent.selected() as usize % 2],
-            default_policy: String::new(),
             worktree_root: root.text().trim().to_string(),
         };
         if let Err(message) = validate_repo(&repo) {

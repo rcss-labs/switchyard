@@ -81,15 +81,9 @@ impl NewAgentForm {
             workspace,
             source_item_id: None,
             agent: Some(self.agent),
-            policy: None,
             host: Some(self.host.clone()),
-            plan_first: None,
             remote_control: remote_control_for(self.agent, self.remote_control),
             first_prompt,
-            overrides: Default::default(),
-            isolate_project: None,
-            trust_project_hooks: None,
-            extra_folders: vec![],
         })
     }
 }
@@ -166,15 +160,9 @@ impl SendToAgentForm {
             },
             source_item_id: Some(self.source_item_id.clone()),
             agent: Some(self.agent),
-            policy: None,
             host: Some(self.host.clone()),
             first_prompt: None,
-            plan_first: None,
             remote_control: remote_control_for(self.agent, self.remote_control),
-            overrides: Default::default(),
-            isolate_project: None,
-            trust_project_hooks: None,
-            extra_folders: vec![],
         })
     }
 }
@@ -411,7 +399,6 @@ mod tests {
             path: "/home/u/code/app".into(),
             default_base_branch: "main".into(),
             default_agent: AgentKind::Codex,
-            default_policy: String::new(),
             worktree_root: "/home/u/wt".into(),
         };
         let form = SendToAgentForm::new(&item, &Settings::default(), std::slice::from_ref(&repo));

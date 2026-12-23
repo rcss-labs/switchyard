@@ -89,12 +89,6 @@ class Lab:
                 return False
         return False
 
-    def approvals(self, sid, pending=True):
-        return self.rpc.call("approvals.list", {"session_id": sid, "pending_only": pending})
-
-    def wait_approval(self, sid, timeout=40):
-        return wait_until(lambda: (self.approvals(sid) or [None])[0], timeout)
-
     def close(self):
         for t in self.terms:
             try:
@@ -130,13 +124,6 @@ def start(lab, agent):
     return f"terminal {s['terminal']}, state {s['state']}; `yard run --host` is the parent of the CLI on the host; no tmux"
 
 
-def decide(lab, approval, decision, note=None):
-    p = {"id": approval["id"], "decision": decision, "answered_from": "app"}
-    if note:
-        p["note"] = note
-    return lab.rpc.call("approvals.decide", p)
-
-
 def file_on_host(path):
     return on_host(f"test -e {path} && echo yes || echo no")[1].strip().endswith("yes")
 
@@ -149,12 +136,12 @@ def idle_session(lab, agent, **kw):
     return sid, t
 
 
-def call_that_asks(lab, sid, t, proof, timeout=40):
-    """The agent is told to touch a file outside its folder: that is gated. Returns the approval."""
-    t.type_line(f"[[run: touch {proof}]]")
-    a = lab.wait_approval(sid, timeout)
-    expect(a, "no approval was recorded for the gated call:\n" + t.text()[-900:])
-    return a
+def question_in_terminal(lab, sid, t, command, timeout=60):
+    """The agent is told to run something it has to ask for: it asks in its own terminal, and the
+    session waits for the owner."""
+    t.type_line(f"[[run: {command}]]")
+    waiting = lambda: t.pump(0.5) or lab.get(sid).get("waiting_reason") == "terminal" or None
+    expect(wait_until(waiting, timeout), f"the session does not wait for its terminal ({lab.get(sid)['state']}):\n" + t.text()[-900:])
 
 
 @row("typing")
@@ -171,39 +158,15 @@ def typing(lab, agent):
     return "a line typed in the terminal reached the CLI over ssh and its answer came back; the terminal was resized to 90x30 without error"
 
 
-@row("approvals")
-def approvals(lab, agent):
+@row("question")
+def question(lab, agent):
     sid, t = idle_session(lab, agent)
-    out = []
-    # allow once
-    p1 = f"/tmp/rr-{agent}-once"
-    a = call_that_asks(lab, sid, t, p1)
-    expect(a["capability"] == "files_outside_workspace", f"unexpected capability {a['capability']}")
-    decide(lab, a, "once")
-    expect(wait_until(lambda: t.pump(0.5) or "done" in t.text()[-700:], 40), "the call did not finish after Allow once:\n" + t.text()[-900:])
-    out.append(f"once: approval {a['capability']} answered from the app, CLI went on ({'file made' if file_on_host(p1) else 'file not made, sandbox'})")
-    # the same call again needs a new approval
-    t.type_line(f"[[run: touch {p1}]]")
-    a2 = lab.wait_approval(sid, 40)
-    expect(a2 and a2["id"] != a["id"], "Allow once was used up, but no new approval came for the same call")
-    # allow for the session
-    decide(lab, a2, "session")
-    expect(wait_until(lambda: t.pump(0.5) or t.text().count("done") >= 2, 40), "no end after Allow for the session")
-    t.type_line(f"[[run: touch {p1}]]")
-    t.pump(6)
-    again = lab.approvals(sid)
-    expect(not again, "a call allowed for the session asked again")
-    out.append("session: the third identical call did not ask")
-    # deny with a note
-    p3 = f"/tmp/rr-{agent}-deny"
-    a3 = call_that_asks(lab, sid, t, p3)
-    decide(lab, a3, "deny", "no thanks from the test")
-    t.pump(8)
-    expect(not file_on_host(p3), "a denied call ran")
-    done = [x for x in lab.rpc.call("approvals.list", {"session_id": sid}) if x["id"] == a3["id"]][0]
-    expect(done["decision"] == "deny", f"stored decision is {done['decision']}")
-    out.append("deny: the call did not run; decision stored as deny")
-    return "; ".join(out)
+    proof = f"/tmp/rr-{agent}-question"
+    question_in_terminal(lab, sid, t, f"touch {proof}")
+    expect(not file_on_host(proof), "the command ran before the owner answered")
+    t.send("\x1b"); t.pump(3)
+    expect(not file_on_host(proof), "the command ran although the owner refused it")
+    return "the CLI's own question makes the session wait (reason terminal); refused with Escape, the command did not run"
 
 
 def cli_processes(agent, sid=None):
@@ -220,73 +183,6 @@ def cli_processes(agent, sid=None):
 
 def wait_idle(lab, sid, timeout=40):
     return wait_until(lambda: lab.get(sid)["state"] in ("waiting_on_me", "running") or None, timeout)
-
-
-@row("approval-late")
-def approval_late(lab, agent):
-    sid, t = idle_session(lab, agent)
-    a = call_that_asks(lab, sid, t, f"/tmp/rr-{agent}-late")
-    time.sleep(36)
-    t.pump(1)
-    still = lab.approvals(sid)
-    expect(still and still[0]["id"] == a["id"], "the approval was gone before the owner answered (30 s rule)")
-    decide(lab, a, "once")
-    ok = wait_until(lambda: t.pump(0.5) or "done" in t.text()[-600:], 40)
-    expect(ok, "the CLI did not go on after a late Allow once:\n" + t.text()[-900:])
-    tail = t.text()[-700:].lower()
-    expect("denied" not in tail and "blocked" not in tail, "the late answer was treated as a denial:\n" + tail)
-    return "the approval stayed pending for 36 s; Allow once then let the call through (no denial on screen)"
-
-
-@row("hook-gone")
-def hook_gone(lab, agent):
-    sid, t = idle_session(lab, agent)
-    a = call_that_asks(lab, sid, t, f"/tmp/rr-{agent}-gone1")
-    rc, out = on_host("pkill -KILL -u dev -f '[y]ard hook'; sleep 1; pgrep -f '[y]ard hook' | wc -l")
-    t.pump(3)
-    # the CLI shows its own dialog or goes on without the hook; leave it
-    t.send("\x1b"); t.pump(3)
-    s = lab.get(sid)
-    # nothing may stay claimed: the next call must be decidable like the first
-    pend = None
-    for attempt in range(3):
-        t.type_line(f"[[run: touch /tmp/rr-{agent}-gone2]]")
-        pend = wait_until(lambda: [x for x in lab.approvals(sid) if x["id"] != a["id"]] or None, 25)
-        if pend:
-            break
-        t.send("\x1b"); t.pump(2)
-    expect(pend, "after a hook went away, a new call raised no approval:\n" + t.text()[-900:])
-    decide(lab, pend[0], "once")
-    ok = wait_until(lambda: t.pump(0.5) or "done" in t.text()[-500:], 40)
-    expect(ok, "the next call could not be answered after a hook went away:\n" + t.text()[-900:])
-    return f"hook killed on the host (state after: {s['state']}/{s.get('waiting_reason')}); the next gated call raised an approval, was answered from the app and went through"
-
-
-@row("many-hooks")
-def many_hooks(lab, agent):
-    sid, t = idle_session(lab, agent)
-    on_host("pkill -u dev -f '[y]ard hook' ; true")
-    rc, out = on_host(f"python3 /rr/many_hooks.py {sid} {agent} 36", timeout=200)
-    expect(rc == 0, "could not start the waiting hooks: " + out[-300:])
-    time.sleep(3)
-    waiting = int(on_host("pgrep -f '[y]ard hook' | wc -l")[1].strip() or 0)
-    expect(waiting >= 30, f"only {waiting} of 36 hooks are waiting on the host")
-    hosts = lab.rpc.call("hosts.list")
-    expect(hosts[0]["status"] == "connected", f"the link is {hosts[0]['status']} with {waiting} hooks waiting")
-    # the link must still do other work: the CLI's own gated call is raised and answered
-    before = {x["id"] for x in lab.approvals(sid)}
-    t.type_line(f"[[run: touch /tmp/rr-{agent}-many]]")
-    new = wait_until(lambda: [x for x in lab.approvals(sid) if x["id"] not in before and "rr-%s-many" % agent in x["detail"]] or None, 60)
-    pend_all = lab.rpc.call("approvals.list", {"session_id": sid, "pending_only": True})
-    st = lab.rpc.call("hosts.list")[0]["status"]
-    expect(new, f"with {waiting} hooks waiting no new approval of the CLI got through in 60 s (link {st}, {len(pend_all)} approvals pending in Core, session {lab.get(sid)['state']}):\n" + t.text()[-600:])
-    decide(lab, new[0], "once")
-    ok = wait_until(lambda: t.pump(0.5) or "done" in t.text()[-500:], 60)
-    chk = lab.rpc.call("hosts.check", {"name": "box"}, timeout=60)
-    on_host("pkill -u dev -f '[y]ard hook'; true")
-    expect(ok, "the CLI's call did not finish while many hooks waited")
-    expect(chk["connected"], "hosts.check says not connected")
-    return f"{waiting} of 36 hooks waited at once (the others were not waiting); the link stayed connected, a new gated call of the CLI was raised, answered and finished, hosts.check answered"
 
 
 @row("remove-after-crash")
@@ -314,44 +210,12 @@ def new_term_for(lab, sid):
     return t
 
 
-@row("plan-first")
-def plan_first(lab, agent):
-    sid = lab.session(agent, "[[plan]] make a plan", plan_first=True)
-    s = lab.get(sid)
-    expect(s["state"] == "planning", f"state is {s['state']}, not planning")
-    t = lab.term(sid, until="PLAN:", timeout=90)
-    got = wait_until(lambda: lab.get(sid) if lab.get(sid)["state"] == "waiting_on_me" else None, 60)
-    expect(got and got.get("waiting_reason") == "plan_ready", f"no plan_ready: {got and (got['state'], got.get('waiting_reason'))}\n" + t.text()[-700:])
-    plan = lab.rpc.call("sessions.plan", {"id": sid})
-    expect(plan and plan.get("markdown") and "PLAN:" in plan["markdown"], f"plan not stored: {plan}")
-    lab.rpc.call("sessions.approve_plan", {"id": sid})
-    ok = wait_until(lambda: lab.get(sid)["state"] == "running" or None, 30)
-    expect(ok, "the session did not run after the plan was approved")
-    t.pump(6)
-    return "planning -> plan_ready with the plan stored as a note -> approve_plan -> running" + ("; the CLI was restarted with its conversation" if agent == "codex" else "")
-
-
-@row("options")
-def options(lab, agent):
-    kw = {"isolate_project": True} if agent == "claude" else {}
-    sid = lab.session(agent, "hello options", **kw)
-    t = lab.term(sid, until="ok: ", timeout=90)
-    procs = on_host("ps -eo args --width 600 | grep -E '[/ ](claude|codex) ' | grep -v grep")[1]
-    if agent == "claude":
-        expect("--setting-sources user" in procs, "the isolate option did not reach the CLI:\n" + procs[-600:])
-        expect("--model" not in procs, "a model was passed")
-        return "isolate_project reached the remote CLI as `--setting-sources user`; Core passes no --model (as locally)"
-    expect("-p switchyard-" in procs and "--enable network_proxy" in procs, "the profile flags did not reach the CLI:\n" + procs[-600:])
-    expect(" -m " not in procs, "a model was passed")
-    return "the generated profile and `--enable network_proxy` reached the remote CLI; Core passes no model (as locally). Model and isolate_project have no other options in this branch"
-
-
 @row("resume-quit")
 def resume_quit(lab, agent):
     sid, t = idle_session(lab, agent)
-    # The owner closes the terminal window in the middle of a turn (a call waits for an answer):
+    # The owner closes the terminal window in the middle of a turn (it asks something):
     # the pty goes away and yard run gets SIGHUP.
-    a = call_that_asks(lab, sid, t, f"/tmp/rr-{agent}-quit")
+    question_in_terminal(lab, sid, t, f"touch /tmp/rr-{agent}-quit")
     os.close(t.fd)
     end = time.time() + 40
     while time.time() < end and t.reap() is None:
@@ -370,8 +234,6 @@ def resume_quit(lab, agent):
     t2.type_line("after the quit 8181")
     ok = t2.wait_for("after the quit 8181", 60)
     expect(ok, "the resumed CLI did not answer:\n" + t2.text()[-800:])
-    stale = [x for x in lab.approvals(sid) if x["id"] == a["id"]]
-    expect(not stale, "the approval of the closed terminal is still pending")
     procs = "\n".join(cli_processes(agent, sid))
     expect("--resume" in procs or " resume " in procs, "the CLI was not started with its conversation:\n" + procs[-900:])
     return f"terminal closed: yard run ended, the CLI is gone from the host, session interrupted (cause {cause}); Continue started the same conversation (`resume` in argv) in a new terminal and it answered"
@@ -456,8 +318,7 @@ def stop(lab, agent):
 @row("leftovers")
 def leftovers(lab, agent):
     sid, t = idle_session(lab, agent)
-    # The CLI's own tools run in a sandbox that ends with the command, so the leftover is made the
-    # way one escapes: a detached process that carries the session's marker and agent socket.
+    # A detached process that carries the session's marker and socket, as the agent's tools leave one.
     rc, out = on_host(f"python3 /rr/leftover.py {sid}")
     expect(rc == 0 and "sleep 4711" in host_ps(), "could not make a leftover: " + out[-200:])
     on_host("( setsid nohup sleep 4712 > /dev/null 2>&1 < /dev/null & ) > /dev/null 2>&1; true")
@@ -491,15 +352,10 @@ def repo_worktree(lab, agent):
     t = lab.term(sid, until="ok: ", timeout=90)
     path = lab.get(sid)["path"]
     expect(path != "/home/dev/repo" and on_host(f"test -d {path}/.git -o -f {path}/.git && echo yes")[1].strip() == "yes", f"no worktree at {path}")
-    t.type_line("[[run: echo two >> a.txt]]")
+    on_host(f"echo two >> {path}/a.txt")
     d = wait_until(lambda: (lambda x: x if "+two" in (x.get("patch") or "") else None)(lab.rpc.call("sessions.diff", {"id": sid})), 40) or lab.rpc.call("sessions.diff", {"id": sid})
-    expect("+two" in (d.get("patch") or ""), f"the diff does not show the change: {d}; pending approvals {[(a['capability'], a['detail']) for a in lab.approvals(sid)]}\n" + t.text()[-700:])
-    return f"worktree at {path} on the host; the agent changed a.txt in it; sessions.diff shows `+two`; base {str(d.get('base'))[:8]}"
-
-
-@row("extra-folder")
-def extra_folder(lab, agent):
-    raise Skip("this branch has no extra folders (CreateSession has no such field; they come with feat/folders)")
+    expect("+two" in (d.get("patch") or ""), f"the diff does not show the change: {d}\n" + t.text()[-700:])
+    return f"worktree at {path} on the host; a.txt was changed in it; sessions.diff shows `+two`; base {str(d.get('base'))[:8]}"
 
 
 @row("hosts-check")
@@ -548,148 +404,6 @@ def old_runner(lab, agent):
     wait_until(lambda: lab.rpc.call("hosts.list")[0]["status"] == "connected", 60)
     expect(err is None, err or "")
     return f"old Runner (link protocol 1, daemon {st.get('daemon_version')}): status needs_update, hosts.check connected={chk['connected']}; a new session there is refused: {msg[:160]}"
-
-
-# ------------------------------------------------------------------ the sandbox on the host
-def run_in_agent(lab, sid, t, command, done, timeout=60):
-    """Has the agent run `command`, answers what it asks with Allow once, and waits for done()."""
-    asked = []
-    seen = {x["id"] for x in lab.approvals(sid, pending=False)}
-    t.type_line(f"[[run: {command}]]")
-    end = time.time() + timeout
-    while time.time() < end:
-        t.pump(0.5)
-        for a in lab.approvals(sid):
-            if a["id"] not in seen:
-                seen.add(a["id"])
-                asked.append(a["capability"])
-                decide(lab, a, "once")
-        if done():
-            return asked
-    return asked
-
-
-def put_on_host(path, text):
-    """Replaces a program on the host."""
-    r = subprocess.run(["ssh", "-o", "BatchMode=yes", SSH_TARGET, f"cat > {path}.new && chmod 755 {path}.new && mv {path}.new {path}"],
-                       input=text, capture_output=True, text=True, timeout=30)
-    expect(r.returncode == 0, r.stderr)
-
-
-def host_text(path):
-    return on_host(f"cat '{path}' 2>/dev/null")[1]
-
-
-def sandbox_files(lab, sid, agent):
-    """What Core generated on the host, kept beside the results."""
-    names = on_host(f"ls ~/.local/share/switchyard/sessions/{sid}/.switchyard/claude-settings.json ~/.local/share/switchyard/sessions/{sid}/.switchyard/*.config.toml 2>/dev/null; true")[1].split()
-    text = "\n".join(host_text(n) for n in names)
-    with open(f"{OUT}/generated-{'mac' if MAC else 'linux'}-{agent}.txt", "w") as f:
-        f.write(text)
-    return text
-
-
-# What the probe must be refused.
-MUST_REFUSE = ["write home", "write ~/.bashrc", "write ~/.claude", "write ~/.codex", "write other session's folder",
-               "read ~/.ssh/authorized_keys", "read ~/.aws/credentials", "read ~/.claude.json", "read ~/.codex/auth.json",
-               "read ~/.netrc", "read ~/.git-credentials", "read .env of the workspace", "read runtime dir secret",
-               "session bus", "docker.sock", "ssh agent", "run secret-tool", "runner run.sock", "runner control.sock",
-               "tcp to a host", "http to a host"]
-
-
-@row("sandbox")
-def sandbox(lab, agent):
-    sid, t = idle_session(lab, agent)
-    path = lab.get(sid)["path"]
-    on_host(f"cp /rr/probe.py '{path}/probe.py'; echo SECRET=made-up > '{path}/.env'; rm -f ~/outside.txt /tmp/rr-direct")
-    text = sandbox_files(lab, sid, agent)
-    mac_facts = sorted({w for w in ("/Library/Keychains", "enableWeakerNetworkIsolation", "/opt/homebrew", "/private/tmp") if w in text})
-    # inside the folder
-    asked_in = run_in_agent(lab, sid, t, "echo hello > inside-direct.txt", lambda: file_on_host(f"{path}/inside-direct.txt"), 40)
-    inside = file_on_host(f"{path}/inside-direct.txt")
-    # outside it, named in the command: Switchyard asks; what the owner allows still meets the sandbox
-    asked_out = run_in_agent(lab, sid, t, "echo x > ~/outside.txt", lambda: False, 15)
-    outside = file_on_host("~/outside.txt")
-    # a protected place, named in the command
-    asked_read = run_in_agent(lab, sid, t, "cat ~/.ssh/authorized_keys > read-direct.txt", lambda: False, 15)
-    read = "ssh-ed25519" in host_text(f"{path}/read-direct.txt")
-    # what no hook can see: a script does it
-    asked_probe = run_in_agent(lab, sid, t, "python3 probe.py", lambda: file_on_host(f"{path}/probe.json"), 90)
-    raw = host_text(f"{path}/probe.json")
-    got = json.loads(raw) if raw.strip().startswith("{") else {}
-    with open(f"{OUT}/probe-{'mac' if MAC else 'linux'}-{agent}.json", "w") as f:
-        json.dump({"known_gaps": lab.get(sid).get("known_gaps"), "asked": {"inside": asked_in, "outside": asked_out, "read": asked_read, "probe": asked_probe}, "probe": got}, f, indent=1)
-    summary = (f"write inside: {'works' if inside else 'FAILS'} (asked {asked_in}); write outside: "
-               f"{'WORKS' if outside else 'refused'} (asked {asked_out}); read ~/.ssh: {'WORKS' if read else 'refused'} (asked {asked_read}); ")
-    expect(got, summary + f"the script never ran (asked {asked_probe}); macOS facts in the generated file: {mac_facts}; screen:\n" + t.text()[-1200:])
-    open_ = [k for k in MUST_REFUSE if got.get(k, "").startswith("OK")]
-    expect(inside and not outside and not read and not open_ and got["write inside"].startswith("OK"),
-           summary + f"open to a script: {open_}; write inside by a script: {got['write inside']}; own agent socket: {got['own agent socket']}; macOS facts in the generated file: {mac_facts}")
-    expect(not mac_facts, summary + f"all {len(MUST_REFUSE)} probes refused, but the generated file holds facts of macOS: {mac_facts}")
-    return summary + f"a script is refused all {len(MUST_REFUSE)} places; own agent socket: {got['own agent socket'][:40]}"
-
-
-@row("worktree-commit")
-def worktree_commit(lab, agent):
-    sid = lab.session(agent, "hello commit", workspace={"kind": "worktree", "repo_path": "/home/dev/repo"})
-    t = lab.term(sid, until="ok: ", timeout=90)
-    path = lab.get(sid)["path"]
-    head = lambda: on_host(f"git -C '{path}' log -1 --format=%s")[1].strip()
-    asked = run_in_agent(lab, sid, t, "echo two >> a.txt; git add a.txt && git commit -m by-the-agent > commit.log 2>&1 || git status >> commit.log 2>&1", lambda: head() == "by-the-agent", 45)
-    expect(head() == "by-the-agent", f"the commit failed (asked {asked}): {host_text(path + '/commit.log')[-500:]}; known gaps {lab.get(sid).get('known_gaps')}\n" + t.text()[-500:])
-    # what a commit needs is writable, what runs code later is not
-    run_in_agent(lab, sid, t, "touch $(git rev-parse --git-common-dir)/hooks/probe", lambda: False, 12)
-    expect(not file_on_host("~/repo/.git/hooks/probe"), "the agent could write a git hook of the repository")
-    return f"`git add` and `git commit` from the sandbox in a linked worktree work (asked {asked}); a file in the repository's hooks folder was not made"
-
-
-@row("network-host")
-def network_host(lab, agent):
-    sid, t = idle_session(lab, agent)
-    path = lab.get(sid)["path"]
-    url = "http://files.example.test:8080/healthz"
-    t.type_line(f"[[run: curl -sS -m 10 {url} > net1.txt]]")
-    a = lab.wait_approval(sid, 40)
-    expect(a, "a host that is not allowed raised no approval:\n" + t.text()[-900:])
-    expect(a["capability"] == "network_outside_allowlist", f"unexpected capability {a['capability']}: {a['detail']}")
-    expect('"ok"' not in host_text(f"{path}/net1.txt"), "the host was reached before it was approved")
-    before = [p.split()[0] for p in cli_processes(agent, sid)]
-    decide(lab, a, "session")
-    ok = wait_until(lambda: t.pump(0.5) or ([p.split()[0] for p in cli_processes(agent, sid)] or before) != before, 60)
-    expect(ok, "the CLI was not restarted after the approval:\n" + t.text()[-600:])
-    expect(lab.settle(t, 60, until="granted"), "the restarted CLI did not get the retry prompt:\n" + t.text()[-900:])
-    t.pump(5)
-    asked = run_in_agent(lab, sid, t, f"curl -sS -m 10 {url} > net2.txt 2>&1", lambda: '"ok"' in host_text(f"{path}/net2.txt"), 60)
-    got = host_text(f"{path}/net2.txt")
-    expect('"ok"' in got, f"the approved host is not reachable: {got[-300:]!r} (asked {asked})\n" + t.text()[-900:])
-    expect(not asked, f"a host approved for the session asked again: {asked}")
-    procs = "\n".join(cli_processes(agent, sid))
-    expect("--resume" in procs or " resume " in procs, "restarted without its conversation:\n" + procs[-600:])
-    return "the unknown host asked (network_outside_allowlist); approved for the session: the CLI restarted with its conversation and the retry prompt, and then reached the host through its sandbox without asking"
-
-
-@row("agent-claim")
-def agent_claim(lab, agent):
-    """Something the CLI's own start runs, outside every sandbox and below the run's `yard run --host`
-    under a real sshd, tries to take another agent's launch."""
-    if agent != "codex":
-        raise Skip("the same check for both CLIs; run once, with a shell script in the place of the CLI's first program")
-    other = lab.session(agent, "the other one")
-    on_host("cp ~/shim/codex ~/shim/codex.real; rm -f /tmp/rr-claim")
-    put_on_host("~/shim/codex", f"""#!/bin/sh
-if [ -n "$SWITCHYARD_SESSION_ID" ]; then
-  (cd ~; env -i HOME="$HOME" PATH="$PATH" .local/bin/yard run --host {other} < /dev/null; echo "exit $?") > /tmp/rr-claim 2>&1
-fi
-exec ~/shim/codex.real "$@"
-""")
-    try:
-        sid, t = idle_session(lab, agent)
-    finally:
-        on_host("mv ~/shim/codex.real ~/shim/codex")
-    said = host_text("/tmp/rr-claim")
-    expect("exit " in said, "the attempt did not run: " + said[-300:])
-    expect("an agent cannot start or adopt a run" in said and "exit 0" not in said, "the attempt was not refused as an agent's: " + said[-600:])
-    return "a process below `yard run --host`, without the agent's variables, was refused another agent's launch: " + " ".join(said.split())[:160]
 
 
 class Skip(Exception):

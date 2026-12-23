@@ -896,31 +896,19 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 base_branch: Some("main".into()),
                 graduated_to: None,
                 tmux_target: String::new(),
-                policy: String::new(),
-                overrides: Default::default(),
                 state: SessionState::Preparing,
                 waiting_reason: None,
                 pr_url: None,
                 failure_reason: None,
                 conversation_id: None,
-                needs_project_consent: false,
+                earlier_conversations: vec![],
                 agent_started: false,
-                plan_first: false,
                 remote_control,
-                plan_approved: false,
-                unreviewable_files: vec![],
-                consented_hooks: None,
-                known_gaps: vec![],
-                outside_policy: vec![],
-                uses_lfs: false,
                 terminal: TerminalStatus::None,
                 interruption: None,
                 last_message: None,
                 last_event_at: None,
-                extra_folders: vec![],
-                extra_folder_git: Default::default(),
                 other_agents: vec![],
-                folders_in_agent: vec![],
                 created_at: chrono::Utc::now(),
                 ended_at: None,
                 usage: TokenUsage::default(),
@@ -1049,24 +1037,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             events.push(Event::SessionChanged(s.clone()));
             ok(json!(s))
         }
-        SESSIONS_SET_OVERRIDES => {
-            let id = str_param(params, "id")?.to_string();
-            let overrides =
-                serde_json::from_value(params.get("overrides").cloned().unwrap_or(json!({})))
-                    .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
-            let s = session_mut(data, &id)?;
-            s.overrides = overrides;
-            let s = s.clone();
-            events.push(Event::SessionChanged(s.clone()));
-            ok(json!(s))
-        }
         SESSIONS_BRIEF => {
             let id = str_param(params, "id")?;
             ok(json!({"markdown": data.briefs.get(id)}))
-        }
-        SESSIONS_PLAN => {
-            let id = str_param(params, "id")?;
-            ok(json!({"markdown": data.plans.get(id)}))
         }
         SESSIONS_DIFF => {
             let id = str_param(params, "id")?;
@@ -1383,7 +1356,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 .find(|e| e.id == id)
                 .ok_or_else(|| not_found("extension"))?;
             if !e.can_toggle {
-                return Err((error_code::POLICY_DENIED, "cannot be toggled".into()));
+                return Err((error_code::CONFLICT, "cannot be toggled".into()));
             }
             e.enabled = enabled;
             let e = e.clone();
@@ -1436,7 +1409,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 .find(|e| e.id == id)
                 .ok_or_else(|| not_found("extension"))?;
             if !e.can_remove {
-                return Err((error_code::POLICY_DENIED, "cannot be removed".into()));
+                return Err((error_code::CONFLICT, "cannot be removed".into()));
             }
             data.extensions.retain(|e| e.id != id);
             events.push(Event::ExtensionsChanged {});

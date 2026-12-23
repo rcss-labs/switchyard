@@ -7,7 +7,7 @@
 
 A native desktop control room for AI coding agents (Claude Code and Codex) on macOS and Linux (KDE and GNOME).
 
-A railway switchyard is where many trains are coordinated, routed, separated and dispatched safely. Switchyard does that for agents: it takes work from Jira, GitHub and Slack (or starts a blank agent), gives each agent its own workspace and terminal, keeps it inside configurable guardrails with short-lived scoped credentials, and shows in one window which agents are running and which are waiting on you.
+A railway switchyard is where many trains are coordinated, routed, separated and dispatched safely. Switchyard does that for agents: it takes work from Jira, GitHub and Slack (or starts a blank agent), gives each agent its own workspace and terminal, hands it the credentials you stored, and shows in one window which agents are running and which are waiting on you.
 
 ## Components
 
@@ -16,14 +16,17 @@ A railway switchyard is where many trains are coordinated, routed, separated and
 | Desktop app (SwiftUI on macOS, Qt 6 + Kirigami on KDE, GTK 4 + libadwaita on GNOME) | **Switchyard** |
 | Rust daemon | **Switchyard Core** |
 | Remote execution component | **Switchyard Runner** |
-| Guardrails and permissions | **Switchyard Policies** |
 | CLI | **`yard`** |
+
+## What an agent may do
+
+An agent runs as if you had started `claude` or `codex` yourself in a terminal: your configuration, your logins, your environment. Switchyard manages the sessions and does not check, limit or approve anything an agent does. Your limits belong in your own Claude Code and Codex configuration (`~/.claude`, `~/.codex`) and in the configuration in your repositories.
 
 ## Status
 
 Early version, in testing: see the [releases](https://github.com/rcss-labs/switchyard/releases). Not yet recommended for important accounts or repositories.
 
-Real Claude Code and Codex sessions have been run through Core on macOS (arm64): folder trust, approvals, plan first, and resuming the conversation after Core and the agent were killed. Not yet tested: the Jira, GitHub and Slack connectors with real accounts, AWS role credentials, 1Password and KWallet, a Runner on a real remote host, the packages on real desktops (the Linux ones were installed in clean containers, x86-64 under emulation; the macOS one was unpacked and its signature checked), Codex's sandbox on Linux, and any sandbox on a real Linux desktop (Claude's was checked in a container). The last independent security review was not completed. The macOS package is not signed or notarized with an Apple Developer ID.
+Real Claude Code and Codex sessions have been run through Core on macOS (arm64): folder trust, and resuming the conversation after Core and the agent were killed. Not yet tested: the Jira, GitHub and Slack connectors with real accounts, AWS role credentials, 1Password and KWallet, a Runner on a real remote host, the packages on real desktops (the Linux ones were installed in clean containers, x86-64 under emulation; the macOS one was unpacked and its signature checked). The macOS package is not signed or notarized with an Apple Developer ID.
 
 ## Packages
 
@@ -40,9 +43,8 @@ An installed copy tells you when a new version is released here, and **Update No
 ## Documentation
 
 - [Core API](docs/api.md)
-- [Sandbox, and what it does not cover](docs/sandbox.md)
 - [Remote hosts](docs/remote.md)
-- [Workspaces and folders](docs/workspaces.md)
+- [The suggested repository](docs/workspaces.md)
 - [How agents run in the app's terminals](docs/direct-terminal.md)
 - [Slack setup](docs/slack.md)
 - [Releasing](docs/releasing.md)

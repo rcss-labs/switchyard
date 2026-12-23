@@ -1,33 +1,29 @@
-//! Git worktrees, scratch folders, diffs, graduate and discard.
+//! Git worktrees, scratch folders, diffs, graduate and discard, with the owner's own `git`.
 //!
-//! Git is never run against the live repository configuration, which the agent
-//! can rewrite at any moment. Reads, commits and pushes run in a private
-//! [`View`] (see `view.rs`); refs and worktree administration files are written by
-//! this crate directly. No git subcommand loads agent-writable config.
-//!
-//! **Precondition:** worktree creation, removal and scratch graduation happen when
-//! no agent is running in that checkout (they write the index and refs by file
-//! replacement, not through git's locking).
-//!
-//! Every function that
-//! deletes or moves a directory first calls [`contained_in`], which resolves
-//! symlinks and compares by file identity, so it also holds on case-insensitive
-//! filesystems.
+//! Git runs as it does in the owner's terminal: their configuration, hooks and filters apply. It
+//! only never asks on a terminal, ignores `GIT_*` variables of whoever started Switchyard, and
+//! does not run for ever.
 
-use crate::refs;
-use crate::safegit::{base_command, is_strictly_inside, same_file};
-use crate::safeio::Dir;
-use crate::view::{owner_identity, View};
 use crate::{Result, WorkspaceError};
 use chrono::NaiveDate;
+use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-
-pub use crate::safegit::{Checkout, Git, RemoteUrl};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const EXCLUDE_LINE: &str = ".switchyard/";
-const MAX_EXCLUDE_BYTES: u64 = 1024 * 1024;
+const QUICK: Duration = Duration::from_secs(60);
+/// For what copies files or talks to another computer.
+const LONG: Duration = Duration::from_secs(600);
+const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+/// Untracked files larger than this are listed, not diffed.
+const MAX_UNTRACKED_FILE: u64 = 1024 * 1024;
+const MAX_UNTRACKED_FILES: usize = 500;
+const IMPORT_MESSAGE: &str = "chore: import scratch folder into a repository";
 
 fn invalid(what: &'static str, reason: impl Into<String>) -> WorkspaceError {
     WorkspaceError::Invalid {
@@ -82,675 +78,331 @@ pub fn scratch_branch_name(date: NaiveDate, n: u32) -> String {
     format!("scratch/{}-{}", date.format("%Y-%m-%d"), n)
 }
 
-/// First `scratch/<date>-<n>` that does not exist as a local branch of `repo`.
-pub fn next_scratch_branch(repo: &Path, date: NaiveDate) -> Result<String> {
-    let main = Checkout::open_main(repo)?;
-    for n in 1..10_000 {
-        let name = scratch_branch_name(date, n);
-        if refs::resolve(&main.common_dir, &format!("refs/heads/{name}"))?.is_none() {
-            return Ok(name);
-        }
-    }
-    Err(invalid("scratch branch", "no free number"))
-}
-
-fn validate_branch(branch: &str) -> Result<()> {
-    if branch.starts_with('-') {
-        return Err(invalid("branch", "must not start with '-'"));
-    }
-    // Names git reserves or treats specially (`HEAD`, `FETCH_HEAD`, `@`, ...).
-    // Compared case-insensitively because APFS maps `head` and `HEAD` together.
-    if branch == "@"
-        || branch.to_ascii_uppercase().ends_with("_HEAD")
-        || branch.split('/').any(|c| c.eq_ignore_ascii_case("head"))
-    {
-        return Err(invalid("branch", format!("{branch:?} is a reserved name")));
-    }
-    refs::check_ref_name(&format!("refs/heads/{branch}"))
-        .map_err(|_| invalid("branch", format!("{branch:?} is not a valid branch name")))?;
-    // git's own rules too; needs no repository.
-    let dir = tempfile::tempdir()?;
-    let mut cmd = base_command(false);
-    cmd.current_dir(dir.path())
-        .env("GIT_CEILING_DIRECTORIES", "/")
-        .args(["check-ref-format", &format!("refs/heads/{branch}")]);
-    let out = crate::view::run_bounded(cmd, 4096, std::time::Duration::from_secs(10))?;
-    if out.code == 0 {
-        Ok(())
-    } else {
-        Err(invalid(
-            "branch",
-            format!("{branch:?} is not a valid branch name"),
-        ))
-    }
-}
-
-fn validate_id(what: &'static str, id: &str) -> Result<()> {
-    let ok = !id.is_empty()
-        && id.len() <= 64
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    if ok {
-        Ok(())
-    } else {
-        Err(invalid(what, "must match [A-Za-z0-9_-]{1,64}"))
-    }
-}
-
-// ---------------------------------------------------------------- containment
-
-/// Returns the canonical form of `path` if it exists, is not itself a symlink and
-/// lies strictly inside `root` once every symlink on both sides is resolved.
-/// Containment is decided by file identity (device and inode of the ancestors), not
-/// by comparing path strings, so `/x/WT` and `/x/wt` are the same on APFS.
-pub fn contained_in(root: &Path, path: &Path) -> Result<PathBuf> {
-    let root_canon = fs::canonicalize(root)?;
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() {
-        return Err(WorkspaceError::Refused(
-            path.to_path_buf(),
-            "path is a symlink".into(),
-        ));
-    }
-    let canon = fs::canonicalize(path)?;
-    if !is_strictly_inside(&root_canon, &canon) {
-        return Err(WorkspaceError::OutsideRoot {
-            path: canon,
-            root: root_canon,
-        });
-    }
-    Ok(canon)
-}
-
-// ---------------------------------------------------------------- excludes
-
-/// Adds `.switchyard/` to the repository's `info/exclude` in the common git
-/// directory (where git resolves `--git-path info/exclude`, also for linked
-/// worktrees). Refuses if `info` or `exclude` is a symlink.
-pub fn ensure_switchyard_ignored(checkout: &Checkout) -> Result<()> {
-    checkout.verify()?;
-    let info = Dir::open(&checkout.common_dir)?.sub_or_create("info")?;
-    let existing = info
-        .read("exclude", MAX_EXCLUDE_BYTES)?
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default();
-    if existing.lines().any(|l| l.trim() == EXCLUDE_LINE) {
-        return Ok(());
-    }
-    let mut updated = existing;
-    if !updated.is_empty() && !updated.ends_with('\n') {
-        updated.push('\n');
-    }
-    updated.push_str(EXCLUDE_LINE);
-    updated.push('\n');
-    info.atomic_write("exclude", updated.as_bytes())
-}
-
-// ---------------------------------------------------------------- worktrees
-
-fn remove_if_exists(path: &Path) {
-    let _ = fs::remove_dir_all(path);
-}
-
-/// Creates `<worktree_root>/<branch with '/' as '-'>` on a new `branch` from `base`
-/// and returns the pinned [`Checkout`]. Store it with the session.
-///
-/// Equivalent to `git worktree add -b <branch> <path> <base>`, but done without
-/// running `worktree add` (which would load the live config): the branch ref and
-/// the `.git/worktrees/<name>` administrative files are written here, and files
-/// are checked out by `read-tree -u` in a private view. Consequently no clean or
-/// smudge filter runs: git-lfs files are checked out as pointer files.
-pub fn create_worktree_checkout(
-    repo: &Path,
-    worktree_root: &Path,
-    branch: &str,
-    base: &str,
-) -> Result<Checkout> {
-    let main = Checkout::open_main(repo)?;
-    validate_branch(branch)?;
-    if base.is_empty() || base.starts_with('-') {
-        return Err(invalid("base branch", "empty or starts with '-'"));
-    }
-    let base_sha = refs::resolve_any(&main.common_dir, base)?
-        .ok_or_else(|| invalid("base branch", format!("{base:?} does not exist")))?;
-    let ref_name = format!("refs/heads/{branch}");
-    if refs::resolve(&main.common_dir, &ref_name)?.is_some() {
-        return Err(WorkspaceError::DestinationExists(
-            main.common_dir.join(&ref_name),
-        ));
-    }
-    // Peel tags and check it is a commit, using the view's object store.
-    let commit = View::for_repo(&main.common_dir, None, false)?
-        .run(&[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{base_sha}^{{commit}}"),
-        ])
-        .map_err(|_| invalid("base branch", format!("{base:?} is not a commit")))?;
-
-    fs::create_dir_all(worktree_root)?;
-    let destination = fs::canonicalize(worktree_root)?.join(branch.replace('/', "-"));
-    // By filesystem lookup, so `Feat` and `feat` collide on APFS as they should.
-    if fs::symlink_metadata(&destination).is_ok() {
-        return Err(WorkspaceError::DestinationExists(destination));
-    }
-    let admin_root = Dir::open(&main.common_dir)?.sub_or_create("worktrees")?;
-    let base_name = slugify(branch.rsplit('/').next().unwrap_or(branch));
-    let base_name = if base_name.is_empty() {
-        "wt".to_string()
-    } else {
-        base_name
-    };
-    let mut admin_name = None;
-    for n in 0..100 {
-        let candidate = if n == 0 {
-            base_name.clone()
-        } else {
-            format!("{base_name}{n}")
-        };
-        if admin_root.mkdir(&candidate).is_ok() {
-            admin_name = Some(candidate);
-            break;
-        }
-    }
-    let admin_name =
-        admin_name.ok_or_else(|| invalid("worktree name", "no free administrative name"))?;
-    let admin_path = main.common_dir.join("worktrees").join(&admin_name);
-
-    let built = (|| -> Result<()> {
-        fs::create_dir(&destination)?;
-        let work = Dir::open(&destination)?;
-        let admin = admin_root.sub(&admin_name)?;
-        work.write_new(
-            ".git",
-            format!("gitdir: {}\n", admin_path.display()).as_bytes(),
-        )?;
-        admin.write_new("HEAD", format!("ref: {ref_name}\n").as_bytes())?;
-        admin.write_new("commondir", b"../..\n")?;
-        admin.write_new(
-            "gitdir",
-            format!("{}\n", destination.join(".git").display()).as_bytes(),
-        )?;
-        refs::write_ref(&main.common_dir, &ref_name, &commit, Some(None))?;
-        let view = View::for_new_tree(&main.common_dir, &destination, &commit)?;
-        view.run(&["read-tree", "--reset", "-u", &commit])?;
-        view.install_index(&admin_path.join("index"))?;
-        Ok(())
-    })();
-    if let Err(e) = built {
-        let _ = refs::delete_loose_ref(&main.common_dir, &ref_name);
-        remove_if_exists(&destination);
-        remove_if_exists(&admin_path);
-        return Err(e);
-    }
-    let checkout = Checkout::open_worktree(repo, &destination, None)?;
-    ensure_switchyard_ignored(&checkout)?;
-    Ok(checkout)
-}
-
-/// Path-only form of [`create_worktree_checkout`].
-pub fn create_worktree(
-    repo: &Path,
-    worktree_root: &Path,
-    branch: &str,
-    base: &str,
-) -> Result<PathBuf> {
-    Ok(create_worktree_checkout(repo, worktree_root, branch, base)?.path)
-}
-
-/// Whether the work tree differs from HEAD, including untracked files. Submodules
-/// are not entered. Output is capped, so a huge change set still answers.
-pub fn is_dirty_checkout(checkout: &Checkout) -> Result<bool> {
-    is_dirty_with_limits(
-        checkout,
-        crate::view::DEFAULT_MAX_OUTPUT,
-        crate::view::DEFAULT_TIMEOUT,
-    )
-}
-
-pub(crate) fn is_dirty_with_limits(
-    checkout: &Checkout,
-    max_output: usize,
-    timeout: std::time::Duration,
-) -> Result<bool> {
-    let view = View::for_checkout(checkout, false)?;
-    let out = view.output_with(
-        &[
-            "status",
-            "--porcelain",
-            "--untracked-files=all",
-            "--ignore-submodules=all",
-        ],
-        &[],
-        max_output,
-        timeout,
-        true,
-    )?;
-    // Output past the cap is non-empty by definition: dirty. A timeout is an
-    // error (unknown), never "clean".
-    Ok(out.over_cap || !out.stdout.is_empty())
-}
-
-/// Path-only form; see [`Checkout::open_standalone`] for what it can verify.
-pub fn is_dirty(path: &Path) -> Result<bool> {
-    is_dirty_checkout(&Checkout::open_standalone(path)?)
-}
-
-/// Removes a linked worktree. Refuses anything outside `worktree_root`, symlinks,
-/// the main checkout, unregistered directories, and (unless `force`) dirty trees.
-/// Deletion is done here (`remove_dir_all` on the verified canonical path and on
-/// its `.git/worktrees/<name>` directory), not by `git worktree remove`, which
-/// would load the live config. The branch is kept. Call only when no agent runs.
-pub fn remove_worktree_checkout(
-    main: &Checkout,
-    worktree: &Checkout,
-    worktree_root: &Path,
-    force: bool,
-) -> Result<()> {
-    let canonical = contained_in(worktree_root, &worktree.path)?;
-    if !same_file(&canonical, &worktree.path) {
-        return Err(WorkspaceError::Refused(canonical, "path changed".into()));
-    }
-    if worktree.git_dir == worktree.common_dir || same_file(&worktree.git_dir, &main.git_dir) {
-        return Err(WorkspaceError::Refused(canonical, "main checkout".into()));
-    }
-    if !same_file(&worktree.common_dir, &main.common_dir) {
-        return Err(WorkspaceError::Refused(
-            canonical,
-            "not a worktree of this repository".into(),
-        ));
-    }
-    worktree.verify()?;
-    if !force && is_dirty_checkout(worktree)? {
-        return Err(WorkspaceError::Dirty(canonical));
-    }
-    let admin = worktree.git_dir.clone();
-    fs::remove_dir_all(&canonical)?;
-    // `verify` established that `admin` is a direct child of <common>/worktrees.
-    fs::remove_dir_all(&admin)?;
-    Ok(())
-}
-
-/// Deletes `branch` only when it holds nothing of its own: every commit on it is already in
-/// `base`. Used to undo a worktree that never ran an agent. Returns whether it was deleted.
-pub fn delete_branch_without_commits(repo: &Path, branch: &str, base: &str) -> Result<bool> {
-    let main = Checkout::open_main(repo)?;
-    validate_branch(branch)?;
-    let ref_name = format!("refs/heads/{branch}");
-    let Some(tip) = refs::resolve(&main.common_dir, &ref_name)? else {
-        return Ok(false);
-    };
-    let Some(base_sha) = refs::resolve_any(&main.common_dir, base)? else {
-        return Ok(false);
-    };
-    let view = View::for_repo(&main.common_dir, None, false)?;
-    let range = format!("{base_sha}..{tip}");
-    let own = view.run(&["rev-list", "--count", "--end-of-options", &range])?;
-    if own.trim() != "0" {
-        return Ok(false);
-    }
-    refs::delete_loose_ref(&main.common_dir, &ref_name)?;
-    Ok(true)
-}
-
-/// Path-only form of [`remove_worktree_checkout`], anchored on `repo`.
-pub fn remove_worktree(repo: &Path, worktree_root: &Path, path: &Path, force: bool) -> Result<()> {
-    let main = Checkout::open_main(repo)?;
-    let canonical = contained_in(worktree_root, path)?;
-    let worktree = Checkout::open_worktree(repo, &canonical, None)?;
-    remove_worktree_checkout(&main, &worktree, worktree_root, force)
-}
-
-// ---------------------------------------------------------------- diff
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diff {
-    /// Merge base commit the patch is relative to.
+    /// The commit the patch is relative to.
     pub base: String,
     pub patch: String,
 }
 
-/// Untracked files larger than this are listed, not diffed.
-const MAX_UNTRACKED_FILE: u64 = 1024 * 1024;
-const MAX_UNTRACKED_FILES: usize = 500;
-const MAX_PATCH_BYTES: usize = 16 * 1024 * 1024;
+/// The owner's `git`.
+#[derive(Debug, Clone, Default)]
+pub struct Git {
+    env: BTreeMap<String, String>,
+}
 
-/// Patch of the working tree against the merge base with `base_branch`, including
-/// untracked regular files and symlinks. Nothing in the repository is modified.
-///
-/// No filter or diff driver can run (none is defined in the private view).
-/// Submodules are not entered. Files marked `filter=lfs` are not diffed (their
-/// content would be compared against a pointer): they are listed as
-/// "LFS object changed". FIFOs and devices are skipped, large files are listed
-/// rather than diffed, and total output is capped.
-pub fn diff_checkout_vs_base(checkout: &Checkout, base_branch: &str) -> Result<Diff> {
-    if base_branch.is_empty() || base_branch.starts_with('-') {
-        return Err(invalid("base branch", "empty or starts with '-'"));
+impl Git {
+    /// `env` is what the owner's shell adds to the environment of this process, so that git finds
+    /// the filters and credential helpers it finds in their terminal.
+    pub fn new(env: BTreeMap<String, String>) -> Self {
+        Self { env }
     }
-    let view = View::for_checkout(checkout, false)?;
-    // The comparison point: merge base with `base_branch`. If the base branch or
-    // HEAD does not exist (a scratch repository with no `main`, or no commits yet)
-    // compare against the empty tree, so everything shows as added.
-    let base_sha = refs::resolve_any(&checkout.common_dir, base_branch)?;
-    let head = refs::head_commit(&checkout.git_dir, &checkout.common_dir)?;
-    let merge_base = match (&base_sha, &head) {
-        (Some(base), Some(head)) => view.run(&["merge-base", base, head])?,
-        _ => view.run(&["hash-object", "-t", "tree", "/dev/null"])?,
-    };
-    let base_is_commit = base_sha.is_some() && head.is_some();
 
-    // Changed paths whose *base* version really is a git-lfs pointer. The
-    // attribute alone is not enough: an in-tree .gitattributes could claim any
-    // file is LFS to hide its changes.
-    let mut lfs_paths: Vec<String> = Vec::new();
-    if base_is_commit {
-        let names = view.output(
-            &[
-                "diff",
-                "--name-only",
-                "-z",
-                "--ignore-submodules=all",
-                &merge_base,
-            ],
-            &[],
-        )?;
-        let changed: Vec<String> = names
-            .stdout
-            .split(|b| *b == 0)
-            .filter(|n| !n.is_empty())
-            .take(1000)
-            .map(|n| String::from_utf8_lossy(n).into_owned())
-            .collect();
-        if !changed.is_empty() {
-            let mut args: Vec<&str> = vec!["check-attr", "-z", "filter", "--"];
-            args.extend(changed.iter().map(String::as_str));
-            let attrs = view.output(&args, &[])?;
-            let fields: Vec<String> = attrs
-                .stdout
-                .split(|b| *b == 0)
-                .map(|f| String::from_utf8_lossy(f).into_owned())
-                .collect();
-            for triple in fields.chunks(3) {
-                if let [path, _, value] = triple {
-                    if value == "lfs"
-                        && (base_blob_is_lfs_pointer(&view, &merge_base, path)?
-                            || head.as_deref().is_some_and(|h| {
-                                base_blob_is_lfs_pointer(&view, h, path).unwrap_or(false)
-                            }))
-                    {
-                        lfs_paths.push(path.clone());
-                    }
-                }
+    fn command(&self, dir: &Path) -> Command {
+        let mut cmd = Command::new("git");
+        cmd.envs(&self.env);
+        let inherited = std::env::vars_os().map(|(name, _)| name);
+        for name in inherited.chain(self.env.keys().map(Into::into)) {
+            if name.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(name);
             }
         }
+        cmd.env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
+            .current_dir(dir)
+            .arg("--no-pager");
+        switchyard_proto::process::close_inherited_fds(&mut cmd);
+        cmd
     }
 
-    let excludes: Vec<String> = lfs_paths
-        .iter()
-        .map(|p| format!(":(exclude,literal){p}"))
-        .collect();
-    let mut args: Vec<&str> = vec![
-        "diff",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--ignore-submodules=all",
-        &merge_base,
-        "--",
-        ".",
-    ];
-    args.extend(excludes.iter().map(String::as_str));
-    let tracked = view.output_with(
-        &args,
-        &[],
-        MAX_PATCH_BYTES,
-        crate::view::DEFAULT_TIMEOUT,
-        true,
-    )?;
-    let mut patch = String::from_utf8_lossy(&tracked.stdout).into_owned();
-    if tracked.over_cap {
-        patch.push_str("\n[diff truncated]\n");
-    }
-    for path in &lfs_paths {
-        patch.push_str(&format!("LFS object changed (content not shown): {path}\n"));
-    }
-
-    let untracked = view.output_with(
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-        &[],
-        MAX_PATCH_BYTES,
-        crate::view::DEFAULT_TIMEOUT,
-        true,
-    )?;
-    if untracked.over_cap {
-        patch.push_str("[untracked file list truncated]\n");
-    }
-    for (count, name) in untracked
-        .stdout
-        .split(|b| *b == 0)
-        .filter(|n| !n.is_empty())
-        .enumerate()
-    {
-        let name = String::from_utf8_lossy(name).into_owned();
-        if count >= MAX_UNTRACKED_FILES {
-            patch.push_str("[more untracked files not shown]\n");
-            break;
+    /// Runs git; exit codes in `ok_codes` count as success besides 0.
+    fn output(&self, dir: &Path, args: &[&str], ok_codes: &[i32], limit: Duration) -> Result<Out> {
+        let mut cmd = self.command(dir);
+        cmd.args(args);
+        let out = run_bounded(cmd, MAX_OUTPUT, limit)?;
+        if out.over_cap || out.code == 0 || ok_codes.contains(&out.code) {
+            return Ok(out);
         }
-        // Skip FIFOs, sockets and devices (reading could block) and nested repos.
-        match fs::symlink_metadata(checkout.path.join(&name)) {
-            Ok(m) if m.file_type().is_symlink() => {}
-            Ok(m) if m.file_type().is_file() => {
-                if m.len() > MAX_UNTRACKED_FILE {
+        let message = if out.timed_out {
+            "took too long".to_string()
+        } else {
+            String::from_utf8_lossy(&out.stderr).trim().to_string()
+        };
+        Err(WorkspaceError::Command {
+            program: format!("git {}", args.first().copied().unwrap_or("")),
+            message,
+        })
+    }
+
+    fn run(&self, dir: &Path, args: &[&str]) -> Result<String> {
+        Ok(self.output(dir, args, &[], QUICK)?.text())
+    }
+
+    fn commit_of(&self, dir: &Path, name: &str) -> Option<String> {
+        let name = format!("{name}^{{commit}}");
+        let args = [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &name,
+        ];
+        self.run(dir, &args).ok()
+    }
+
+    /// First `scratch/<date>-<n>` that does not exist as a local branch of `repo`.
+    pub fn next_scratch_branch(&self, repo: &Path, date: NaiveDate) -> Result<String> {
+        let taken = self.run(
+            repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads/scratch",
+            ],
+        )?;
+        (1..10_000)
+            .map(|n| scratch_branch_name(date, n))
+            .find(|name| !taken.lines().any(|t| t == name))
+            .ok_or_else(|| invalid("scratch branch", "no free number"))
+    }
+
+    /// Keeps Switchyard's own files in a workspace out of `git status`.
+    fn ignore_state_dir(&self, dir: &Path) -> Result<()> {
+        let file = dir.join(self.run(dir, &["rev-parse", "--git-path", "info/exclude"])?);
+        let mut text = fs::read_to_string(&file).unwrap_or_default();
+        if text.lines().any(|l| l.trim() == EXCLUDE_LINE) {
+            return Ok(());
+        }
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(EXCLUDE_LINE);
+        text.push('\n');
+        if let Some(info) = file.parent() {
+            fs::create_dir_all(info)?;
+        }
+        Ok(fs::write(file, text)?)
+    }
+
+    /// Creates `<worktree_root>/<branch with '/' as '-'>` on a new `branch` from `base`.
+    pub fn create_worktree(
+        &self,
+        repo: &Path,
+        worktree_root: &Path,
+        branch: &str,
+        base: &str,
+    ) -> Result<PathBuf> {
+        if self.commit_of(repo, base).is_none() {
+            return Err(invalid("base branch", format!("{base:?} does not exist")));
+        }
+        fs::create_dir_all(worktree_root)?;
+        let destination = fs::canonicalize(worktree_root)?.join(branch.replace('/', "-"));
+        if fs::symlink_metadata(&destination).is_ok() {
+            return Err(WorkspaceError::DestinationExists(destination));
+        }
+        let path = destination.to_string_lossy();
+        let args = [
+            "worktree",
+            "add",
+            "--no-track",
+            "-b",
+            branch,
+            "--",
+            &path,
+            base,
+        ];
+        self.output(repo, &args, &[], LONG)?;
+        self.ignore_state_dir(&destination)?;
+        Ok(destination)
+    }
+
+    /// Whether the work tree differs from HEAD, including untracked files.
+    pub fn is_dirty(&self, path: &Path) -> Result<bool> {
+        let args = ["status", "--porcelain", "--untracked-files=all"];
+        let out = self.output(path, &args, &[], QUICK)?;
+        Ok(out.over_cap || !out.stdout.is_empty())
+    }
+
+    /// Removes a linked worktree and keeps its branch. One with uncommitted changes is only
+    /// removed with `force`.
+    pub fn remove_worktree(&self, repo: &Path, path: &Path, force: bool) -> Result<()> {
+        if !force && path.exists() && self.is_dirty(path)? {
+            return Err(WorkspaceError::Dirty(path.to_path_buf()));
+        }
+        let shown = path.to_string_lossy();
+        let mut args = vec!["worktree", "remove"];
+        if force {
+            args.push("--force");
+        }
+        args.extend(["--", &shown]);
+        self.output(repo, &args, &[], LONG)?;
+        Ok(())
+    }
+
+    /// Deletes `branch` only when it holds nothing of its own: every commit on it is already in
+    /// `base`. Used to undo a worktree that never ran an agent. Returns whether it was deleted.
+    pub fn delete_branch_without_commits(
+        &self,
+        repo: &Path,
+        branch: &str,
+        base: &str,
+    ) -> Result<bool> {
+        let tip = self.commit_of(repo, &format!("refs/heads/{branch}"));
+        let (Some(tip), Some(base)) = (tip, self.commit_of(repo, base)) else {
+            return Ok(false);
+        };
+        let own = self.run(repo, &["rev-list", "--count", &format!("{base}..{tip}")])?;
+        if own != "0" {
+            return Ok(false);
+        }
+        self.run(repo, &["branch", "-D", "--", branch])?;
+        Ok(true)
+    }
+
+    /// Patch of the working tree against the merge base with `base_branch`, including untracked
+    /// files. Large files are listed rather than diffed, and the total is capped.
+    pub fn diff_vs_base(&self, path: &Path, base_branch: &str) -> Result<Diff> {
+        // Paths in the patch and of the untracked files are relative to the top of the work tree.
+        let top = PathBuf::from(self.run(path, &["rev-parse", "--show-toplevel"])?);
+        // Without the base branch or a first commit everything shows as added.
+        let base = match (
+            self.commit_of(&top, base_branch),
+            self.commit_of(&top, "HEAD"),
+        ) {
+            (Some(base), Some(head)) => self.run(&top, &["merge-base", &base, &head])?,
+            _ => self.run(&top, &["hash-object", "-t", "tree", "/dev/null"])?,
+        };
+        let plain = ["--no-color", "--no-ext-diff"];
+        let tracked = self.output(&top, &["diff", plain[0], plain[1], &base], &[], QUICK)?;
+        let mut patch = String::from_utf8_lossy(&tracked.stdout).into_owned();
+        if tracked.over_cap {
+            patch.push_str("\n[diff truncated]\n");
+        }
+        let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+        let untracked = self.output(&top, &args, &[], QUICK)?;
+        if untracked.over_cap {
+            patch.push_str("[untracked file list truncated]\n");
+        }
+        let names = untracked.stdout.split(|b| *b == 0);
+        for (count, name) in names.filter(|n| !n.is_empty()).enumerate() {
+            let name = String::from_utf8_lossy(name).into_owned();
+            if count >= MAX_UNTRACKED_FILES {
+                patch.push_str("[more untracked files not shown]\n");
+                break;
+            }
+            // A pipe or a device would never end, and a nested repository is a folder.
+            match fs::symlink_metadata(top.join(&name)) {
+                Ok(m) if m.is_symlink() => {}
+                Ok(m) if m.is_file() && m.len() > MAX_UNTRACKED_FILE => {
                     patch.push_str(&format!("[untracked file too large to show: {name}]\n"));
                     continue;
                 }
+                Ok(m) if m.is_file() => {}
+                _ => continue,
             }
-            _ => continue,
-        }
-        // `--no-index` exits with 1 when the files differ.
-        let out = view.output(
-            &[
+            // `--no-index` exits with 1 when the files differ.
+            let args = [
                 "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
+                plain[0],
+                plain[1],
                 "--no-index",
                 "--",
                 "/dev/null",
                 &name,
-            ],
-            &[1],
-        )?;
-        patch.push_str(&String::from_utf8_lossy(&out.stdout));
-        if patch.len() > MAX_PATCH_BYTES {
-            patch.push_str("\n[diff truncated]\n");
-            break;
+            ];
+            let out = self.output(&top, &args, &[1], QUICK)?;
+            patch.push_str(&String::from_utf8_lossy(&out.stdout));
+            if patch.len() > MAX_OUTPUT {
+                patch.push_str("\n[diff truncated]\n");
+                break;
+            }
         }
+        Ok(Diff { base, patch })
     }
-    Ok(Diff {
-        base: merge_base,
-        patch,
-    })
-}
 
-const LFS_POINTER_PREFIX: &[u8] = b"version https://git-lfs.github.com/spec/v1";
+    /// Where `origin` of the repository at `path` is.
+    pub fn origin_url(&self, path: &Path) -> Option<String> {
+        self.run(path, &["remote", "get-url", "origin"]).ok()
+    }
 
-/// Whether the blob at `path` in `commit` is a git-lfs pointer file (checked for
-/// the merge base and for HEAD).
-fn base_blob_is_lfs_pointer(view: &View, commit: &str, path: &str) -> Result<bool> {
-    let spec = format!("{commit}:{path}");
-    let out = view.output_with(
-        &["cat-file", "blob", &spec],
-        &[128],
-        LFS_POINTER_PREFIX.len() + 512,
-        crate::view::DEFAULT_TIMEOUT,
-        true,
-    )?;
-    Ok(out.stdout.starts_with(LFS_POINTER_PREFIX))
-}
+    /// Pushes `branch` to `origin` under the same name.
+    pub fn push(&self, path: &Path, branch: &str) -> Result<()> {
+        let branch = format!("refs/heads/{branch}");
+        self.output(path, &["push", "origin", &branch], &[], LONG)?;
+        Ok(())
+    }
 
-/// Path-only form of [`diff_checkout_vs_base`].
-pub fn diff_vs_base(path: &Path, base_branch: &str) -> Result<Diff> {
-    diff_checkout_vs_base(&Checkout::open_standalone(path)?, base_branch)
-}
+    /// Creates the repository `<scratch_root>/<id>`.
+    pub fn init_scratch(&self, scratch_root: &Path, id: &str) -> Result<PathBuf> {
+        fs::create_dir_all(scratch_root)?;
+        let dir = fs::canonicalize(scratch_root)?.join(id);
+        fs::create_dir(&dir).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                WorkspaceError::DestinationExists(dir.clone())
+            } else {
+                e.into()
+            }
+        })?;
+        self.run(&dir, &["init", "--quiet", "--initial-branch=main"])?;
+        self.ignore_state_dir(&dir)?;
+        Ok(dir)
+    }
 
-// ---------------------------------------------------------------- scratch
-
-/// Creates `<scratch_root>/<id>` with `git init` and `.switchyard/` ignored.
-pub fn init_scratch_checkout(scratch_root: &Path, id: &str) -> Result<Checkout> {
-    validate_id("scratch id", id)?;
-    fs::create_dir_all(scratch_root)?;
-    let dir = fs::canonicalize(scratch_root)?.join(id);
-    fs::create_dir(&dir).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
-            WorkspaceError::DestinationExists(dir.clone())
-        } else {
-            e.into()
+    /// Moves a scratch folder to `<graduate_root>/<folder>`, keeping its history, and records an
+    /// import commit. Returns the new path.
+    pub fn graduate(
+        &self,
+        scratch_root: &Path,
+        scratch_path: &Path,
+        graduate_root: &Path,
+        folder: &str,
+    ) -> Result<PathBuf> {
+        if folder.is_empty() || matches!(folder, "." | "..") || folder.contains('/') {
+            return Err(invalid("name", "not a folder name"));
         }
-    })?;
-    // `--template=` so no hooks are copied in from the system or user templates.
-    let out = base_command(false)
-        .current_dir(&dir)
-        .env("GIT_CEILING_DIRECTORIES", "/")
-        .args(["init", "--quiet", "--initial-branch=main", "--template="])
-        .stdout(Stdio::null())
-        .output()?;
-    if !out.status.success() {
-        return Err(WorkspaceError::Command {
-            program: "git init".into(),
-            message: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        });
+        let source = scratch_folder(scratch_root, scratch_path)?;
+        fs::create_dir_all(graduate_root)?;
+        let graduate_root = fs::canonicalize(graduate_root)?;
+        if graduate_root.starts_with(fs::canonicalize(scratch_root)?) {
+            return Err(invalid("destination", "it is inside the scratch root"));
+        }
+        let destination = graduate_root.join(folder);
+        if fs::symlink_metadata(&destination).is_ok() {
+            return Err(WorkspaceError::DestinationExists(destination));
+        }
+        move_dir(&source, &destination)?;
+        self.output(&destination, &["add", "-A"], &[], LONG)?;
+        let mut commit = vec!["commit", "--quiet", "--allow-empty", "-m", IMPORT_MESSAGE];
+        // An owner who never told git their name can still keep a scratch folder.
+        if self.run(&destination, &["config", "user.email"]).is_err() {
+            commit.splice(
+                0..0,
+                [
+                    "-c",
+                    "user.name=Switchyard",
+                    "-c",
+                    "user.email=switchyard@localhost",
+                ],
+            );
+        }
+        self.output(&destination, &commit, &[], LONG)?;
+        Ok(destination)
     }
-    let checkout = Checkout::open_main(&dir)?;
-    ensure_switchyard_ignored(&checkout)?;
-    Ok(checkout)
 }
 
-/// Path-only form of [`init_scratch_checkout`].
-pub fn init_scratch(scratch_root: &Path, id: &str) -> Result<PathBuf> {
-    Ok(init_scratch_checkout(scratch_root, id)?.path)
+/// The real path of a scratch folder. Only a repository directly under `scratch_root` is one:
+/// what is discarded is deleted with everything in it.
+fn scratch_folder(scratch_root: &Path, path: &Path) -> Result<PathBuf> {
+    let real = fs::canonicalize(path)?;
+    if real.parent() != Some(&fs::canonicalize(scratch_root)?) || !real.join(".git").is_dir() {
+        return Err(invalid("scratch folder", path.display().to_string()));
+    }
+    Ok(real)
 }
 
-fn scratch_dir_checked(scratch_root: &Path, path: &Path) -> Result<PathBuf> {
-    let canonical = contained_in(scratch_root, path)?;
-    let root = fs::canonicalize(scratch_root)?;
-    if !canonical.parent().is_some_and(|p| same_file(p, &root)) {
-        return Err(WorkspaceError::Refused(
-            canonical,
-            "not a direct child of the scratch root".into(),
-        ));
-    }
-    let dot_git = canonical.join(".git");
-    if !fs::symlink_metadata(&dot_git).is_ok_and(|m| m.file_type().is_dir()) {
-        return Err(WorkspaceError::Refused(
-            canonical,
-            "not a scratch git repository".into(),
-        ));
-    }
-    Ok(canonical)
-}
-
-/// Deletes a scratch folder. Only direct children of `scratch_root` that are git
-/// repositories qualify.
+/// Deletes a scratch folder.
 pub fn discard_scratch(scratch_root: &Path, path: &Path) -> Result<()> {
-    let canonical = scratch_dir_checked(scratch_root, path)?;
-    fs::remove_dir_all(canonical)?;
-    Ok(())
-}
-
-/// Moves a scratch folder to `<graduate_root>/<slug(name)>`, keeping its history,
-/// and records an import commit. Returns the new path.
-///
-/// The commit is made in a private view: `add -A`, `write-tree`, `commit-tree`
-/// (no hooks, no signing, no filters), then the branch ref and the index are
-/// replaced by file writes. Call only when no agent runs in the folder.
-pub fn graduate(
-    scratch_root: &Path,
-    scratch_path: &Path,
-    graduate_root: &Path,
-    name: &str,
-) -> Result<PathBuf> {
-    let slug = slugify(name);
-    if slug.is_empty() {
-        return Err(invalid("name", "no usable characters"));
-    }
-    graduate_as(scratch_root, scratch_path, graduate_root, &slug)
-}
-
-/// The same, to the folder `<graduate_root>/<folder>` with exactly that name.
-pub fn graduate_as(
-    scratch_root: &Path,
-    scratch_path: &Path,
-    graduate_root: &Path,
-    folder: &str,
-) -> Result<PathBuf> {
-    if folder.is_empty()
-        || matches!(folder, "." | "..")
-        || folder.chars().any(|c| c == '/' || c.is_control())
-    {
-        return Err(invalid("name", "not a folder name"));
-    }
-    let source = scratch_dir_checked(scratch_root, scratch_path)?;
-    fs::create_dir_all(graduate_root)?;
-    let graduate_root = fs::canonicalize(graduate_root)?;
-    let scratch_root = fs::canonicalize(scratch_root)?;
-    if same_file(&graduate_root, &scratch_root) || is_strictly_inside(&scratch_root, &graduate_root)
-    {
-        return Err(WorkspaceError::Refused(
-            graduate_root,
-            "graduate root is inside the scratch root".into(),
-        ));
-    }
-    let destination = graduate_root.join(folder);
-    if fs::symlink_metadata(&destination).is_ok() {
-        return Err(WorkspaceError::DestinationExists(destination));
-    }
-    move_dir(&source, &destination)?;
-
-    let checkout = Checkout::open_main(&destination)?;
-    checkout.settle_pointers(false, true)?;
-    checkout.release_pointers()?;
-    let view = View::for_checkout(&checkout, false)?;
-    let long = std::time::Duration::from_secs(600);
-    view.output_with(&["add", "-A"], &[], 1024 * 1024, long, false)?;
-    let tree = view.run(&["write-tree"])?;
-    let parent = refs::head_commit(&checkout.git_dir, &checkout.common_dir)?;
-    let (author, email) = owner_identity();
-    let message = "chore: import scratch folder into a repository";
-    let mut args: Vec<&str> = vec!["commit-tree"];
-    if let Some(parent) = &parent {
-        args.extend(["-p", parent]);
-    }
-    args.extend(["-m", message, &tree]);
-    let mut cmd = view.command();
-    cmd.args(&args)
-        .env("GIT_AUTHOR_NAME", &author)
-        .env("GIT_AUTHOR_EMAIL", &email)
-        .env("GIT_COMMITTER_NAME", &author)
-        .env("GIT_COMMITTER_EMAIL", &email);
-    let out = crate::view::run_bounded(cmd, 4096, crate::view::DEFAULT_TIMEOUT)?;
-    if out.code != 0 {
-        return Err(WorkspaceError::Command {
-            program: "git commit-tree".into(),
-            message: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        });
-    }
-    let commit = out.text();
-    match refs::read_head(&checkout.git_dir)? {
-        refs::Head::Branch(name) => refs::write_ref(
-            &checkout.common_dir,
-            &name,
-            &commit,
-            Some(parent.as_deref()),
-        )?,
-        refs::Head::Detached(_) => {
-            return Err(WorkspaceError::Refused(destination, "detached HEAD".into()))
-        }
-    }
-    view.install_index(&checkout.git_dir.join("index"))?;
-    Ok(destination)
+    Ok(fs::remove_dir_all(scratch_folder(scratch_root, path)?)?)
 }
 
 fn move_dir(source: &Path, destination: &Path) -> Result<()> {
@@ -770,7 +422,7 @@ fn move_dir(source: &Path, destination: &Path) -> Result<()> {
 }
 
 /// Recursive copy that recreates symlinks instead of following them.
-pub(crate) fn copy_dir(source: &Path, destination: &Path) -> std::io::Result<()> {
+fn copy_dir(source: &Path, destination: &Path) -> std::io::Result<()> {
     fs::create_dir(destination)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
@@ -786,6 +438,85 @@ pub(crate) fn copy_dir(source: &Path, destination: &Path) -> std::io::Result<()>
     }
     fs::set_permissions(destination, fs::metadata(source)?.permissions())?;
     Ok(())
+}
+
+// ---------------------------------------------------------------- processes
+
+struct Out {
+    code: i32,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    /// The command was killed at the time limit: its result is unknown.
+    timed_out: bool,
+    /// Standard output hit the size cap: it is incomplete but non-empty.
+    over_cap: bool,
+}
+
+impl Out {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).trim_end().to_string()
+    }
+}
+
+fn read_capped(mut reader: impl Read, max: usize, over: Arc<AtomicBool>) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if buf.len() + n > max {
+                    buf.extend_from_slice(&chunk[..max - buf.len()]);
+                    over.store(true, Ordering::Relaxed);
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+        }
+    }
+    buf
+}
+
+/// Runs a command with capped output and a time limit; kills it past either.
+fn run_bounded(mut cmd: Command, max_output: usize, timeout: Duration) -> Result<Out> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let over = Arc::new(AtomicBool::new(false));
+    let stdout = child.stdout.take().expect("piped");
+    let stderr = child.stderr.take().expect("piped");
+    let out_thread = {
+        let over = over.clone();
+        std::thread::spawn(move || read_capped(stdout, max_output, over))
+    };
+    let err_thread = {
+        let over = Arc::new(AtomicBool::new(false));
+        std::thread::spawn(move || read_capped(stderr, 64 * 1024, over))
+    };
+    let start = Instant::now();
+    let mut killed = false;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if over.load(Ordering::Relaxed) || start.elapsed() > timeout {
+            killed = true;
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+    let over_cap = over.load(Ordering::Relaxed);
+    Ok(Out {
+        code: status.code().unwrap_or(-1),
+        timed_out: killed && !over_cap,
+        over_cap,
+        stdout,
+        stderr,
+    })
 }
 
 #[cfg(test)]
@@ -811,6 +542,10 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn git() -> Git {
+        Git::default()
     }
 
     /// A repo with one commit on `main`.
@@ -847,7 +582,7 @@ mod tests {
         let date = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
         run(&repo, &["branch", "scratch/2026-12-21-1"]);
         assert_eq!(
-            next_scratch_branch(&repo, date).unwrap(),
+            git().next_scratch_branch(&repo, date).unwrap(),
             "scratch/2026-12-21-2"
         );
     }
@@ -857,14 +592,21 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let repo = repo(tmp.path());
         let root = tmp.path().join("wt");
-        let wt = create_worktree(&repo, &root, "feat/x", "main").unwrap();
+        let wt = git()
+            .create_worktree(&repo, &root, "feat/x", "main")
+            .unwrap();
         assert_eq!(wt.file_name().unwrap(), "feat-x");
         assert_eq!(run(&wt, &["branch", "--show-current"]), "feat/x");
         fs::create_dir(wt.join(".switchyard")).unwrap();
         fs::write(wt.join(".switchyard/brief.md"), "brief").unwrap();
-        assert!(!is_dirty(&wt).unwrap(), ".switchyard must be git-ignored");
-        // idempotent
-        ensure_switchyard_ignored(&Checkout::open_standalone(&wt).unwrap()).unwrap();
+        assert!(
+            !git().is_dirty(&wt).unwrap(),
+            ".switchyard must be git-ignored"
+        );
+        // Once for the repository, however many worktrees it gets.
+        git()
+            .create_worktree(&repo, &root, "feat/y", "main")
+            .unwrap();
         let exclude = run(&wt, &["rev-parse", "--git-path", "info/exclude"]);
         let exclude = if Path::new(&exclude).is_relative() {
             wt.join(exclude)
@@ -885,12 +627,18 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let repo = repo(tmp.path());
         let root = tmp.path().join("wt");
-        assert!(create_worktree(&repo, &root, "-evil", "main").is_err());
-        assert!(create_worktree(&repo, &root, "bad name", "main").is_err());
-        assert!(create_worktree(&repo, &root, "ok", "--upload-pack=x").is_err());
-        create_worktree(&repo, &root, "ok", "main").unwrap();
+        assert!(git()
+            .create_worktree(&repo, &root, "-evil", "main")
+            .is_err());
+        assert!(git()
+            .create_worktree(&repo, &root, "bad name", "main")
+            .is_err());
+        assert!(git()
+            .create_worktree(&repo, &root, "ok", "--upload-pack=x")
+            .is_err());
+        git().create_worktree(&repo, &root, "ok", "main").unwrap();
         // Same directory name again (the branch differs only by '/' vs '-').
-        assert!(create_worktree(&repo, &root, "ok", "main").is_err());
+        assert!(git().create_worktree(&repo, &root, "ok", "main").is_err());
     }
 
     #[test]
@@ -898,57 +646,23 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let repo = repo(tmp.path());
         let root = tmp.path().join("wt");
-        let clean = create_worktree(&repo, &root, "clean", "main").unwrap();
-        remove_worktree(&repo, &root, &clean, false).unwrap();
+        let clean = git()
+            .create_worktree(&repo, &root, "clean", "main")
+            .unwrap();
+        git().remove_worktree(&repo, &clean, false).unwrap();
         assert!(!clean.exists());
 
-        let dirty = create_worktree(&repo, &root, "dirty", "main").unwrap();
+        let dirty = git()
+            .create_worktree(&repo, &root, "dirty", "main")
+            .unwrap();
         fs::write(dirty.join("new.txt"), "x").unwrap();
         assert!(matches!(
-            remove_worktree(&repo, &root, &dirty, false),
+            git().remove_worktree(&repo, &dirty, false),
             Err(WorkspaceError::Dirty(_))
         ));
         assert!(dirty.exists());
-        remove_worktree(&repo, &root, &dirty, true).unwrap();
+        git().remove_worktree(&repo, &dirty, true).unwrap();
         assert!(!dirty.exists());
-    }
-
-    #[test]
-    fn removal_refuses_paths_outside_the_root() {
-        let tmp = TempDir::new().unwrap();
-        let repo = repo(tmp.path());
-        let root = tmp.path().join("wt");
-        fs::create_dir(&root).unwrap();
-        // The main checkout, the root itself and an unrelated directory.
-        let other = tmp.path().join("other");
-        fs::create_dir(&other).unwrap();
-        fs::write(other.join("keep"), "x").unwrap();
-        for target in [&repo, &root, &other] {
-            assert!(remove_worktree(&repo, &root, target, true).is_err());
-        }
-        assert!(repo.join("a.txt").exists() && other.join("keep").exists());
-        // `..` traversal resolves outside the root.
-        assert!(remove_worktree(&repo, &root, &root.join("../other"), true).is_err());
-        assert!(other.join("keep").exists());
-    }
-
-    #[test]
-    fn removal_refuses_symlinks_that_point_outside_the_root() {
-        let tmp = TempDir::new().unwrap();
-        let repo = repo(tmp.path());
-        let root = tmp.path().join("wt");
-        let outside =
-            create_worktree(&repo, &tmp.path().join("elsewhere"), "outside", "main").unwrap();
-        fs::create_dir(&root).unwrap();
-        // A link inside the root to a real worktree outside it.
-        let link = root.join("link");
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
-        assert!(remove_worktree(&repo, &root, &link, true).is_err());
-        // A real directory reached through a symlinked parent.
-        let parent_link = root.join("parent");
-        std::os::unix::fs::symlink(outside.parent().unwrap(), &parent_link).unwrap();
-        assert!(remove_worktree(&repo, &root, &parent_link.join("outside"), true).is_err());
-        assert!(outside.join("a.txt").exists());
     }
 
     #[test]
@@ -959,7 +673,7 @@ mod tests {
         let stray = root.join("stray");
         fs::create_dir_all(&stray).unwrap();
         fs::write(stray.join("keep"), "x").unwrap();
-        assert!(remove_worktree(&repo, &root, &stray, true).is_err());
+        assert!(git().remove_worktree(&repo, &stray, true).is_err());
         assert!(stray.join("keep").exists());
     }
 
@@ -967,7 +681,9 @@ mod tests {
     fn diff_includes_committed_modified_and_untracked_files() {
         let tmp = TempDir::new().unwrap();
         let repo = repo(tmp.path());
-        let wt = create_worktree(&repo, &tmp.path().join("wt"), "work", "main").unwrap();
+        let wt = git()
+            .create_worktree(&repo, &tmp.path().join("wt"), "work", "main")
+            .unwrap();
         fs::write(wt.join("b.txt"), "committed\n").unwrap();
         run(&wt, &["add", "b.txt"]);
         run(&wt, &["commit", "-q", "-m", "b"]);
@@ -976,7 +692,7 @@ mod tests {
         fs::create_dir(wt.join(".switchyard")).unwrap();
         fs::write(wt.join(".switchyard/brief.md"), "secret brief").unwrap();
 
-        let diff = diff_vs_base(&wt, "main").unwrap();
+        let diff = git().diff_vs_base(&wt, "main").unwrap();
         assert_eq!(diff.base, run(&repo, &["rev-parse", "main"]));
         assert!(diff.patch.contains("+committed"));
         assert!(diff.patch.contains("+two"));
@@ -990,14 +706,13 @@ mod tests {
     fn scratch_is_a_git_repo_and_can_be_discarded() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("scratch");
-        let dir = init_scratch(&root, "abc-1").unwrap();
+        let dir = git().init_scratch(&root, "abc-1").unwrap();
         assert!(dir.join(".git").is_dir());
         fs::write(dir.join("f"), "x").unwrap();
         assert!(matches!(
-            init_scratch(&root, "abc-1"),
+            git().init_scratch(&root, "abc-1"),
             Err(WorkspaceError::DestinationExists(_))
         ));
-        assert!(init_scratch(&root, "../x").is_err());
         discard_scratch(&root, &dir).unwrap();
         assert!(!dir.exists());
         assert!(root.exists());
@@ -1007,7 +722,7 @@ mod tests {
     fn discard_refuses_everything_but_scratch_repos_directly_under_the_root() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("scratch");
-        let dir = init_scratch(&root, "one").unwrap();
+        let dir = git().init_scratch(&root, "one").unwrap();
         let precious = tmp.path().join("precious");
         fs::create_dir(&precious).unwrap();
         fs::write(precious.join("keep"), "x").unwrap();
@@ -1037,18 +752,16 @@ mod tests {
     fn graduate_moves_the_folder_keeps_history_and_adds_an_import_commit() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("scratch");
-        let dir = init_scratch(&root, "one").unwrap();
+        let dir = git().init_scratch(&root, "one").unwrap();
         fs::write(dir.join("main.rs"), "fn main(){}\n").unwrap();
         run(&dir, &["add", "."]);
         run(&dir, &["commit", "-q", "-m", "early work"]);
         fs::write(dir.join("later.txt"), "uncommitted\n").unwrap();
-        fs::write(dir.join(".git/commondir"), "./\n").unwrap();
 
         let groot = tmp.path().join("projects");
-        let dest = graduate(&root, &dir, &groot, "My Cool Tool").unwrap();
+        let dest = git().graduate(&root, &dir, &groot, "my-cool-tool").unwrap();
         assert_eq!(dest.file_name().unwrap(), "my-cool-tool");
         assert!(!dir.exists());
-        assert!(!dest.join(".git/commondir").exists(), "a normal repository");
         let log = run(&dest, &["log", "--format=%s"]);
         assert!(
             log.contains("early work") && log.starts_with("chore: import"),
@@ -1056,11 +769,11 @@ mod tests {
         );
         assert_eq!(run(&dest, &["status", "--porcelain"]), "");
         assert!(matches!(
-            graduate(
+            git().graduate(
                 &root,
-                &init_scratch(&root, "two").unwrap(),
+                &git().init_scratch(&root, "two").unwrap(),
                 &groot,
-                "My Cool Tool"
+                "my-cool-tool"
             ),
             Err(WorkspaceError::DestinationExists(_))
         ));
@@ -1070,9 +783,55 @@ mod tests {
     fn graduate_refuses_a_destination_inside_the_scratch_root() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("scratch");
-        let dir = init_scratch(&root, "one").unwrap();
-        assert!(graduate(&root, &dir, &root.join("nested"), "x").is_err());
+        let dir = git().init_scratch(&root, "one").unwrap();
+        assert!(git()
+            .graduate(&root, &dir, &root.join("nested"), "x")
+            .is_err());
         assert!(dir.exists());
+    }
+
+    #[test]
+    fn hooks_and_filters_of_the_repository_run_as_in_a_terminal() {
+        let tmp = TempDir::new().unwrap();
+        let repo = repo(tmp.path());
+        let hook = repo.join(".git/hooks/post-checkout");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, "#!/bin/sh\ntouch hook-ran\n").unwrap();
+        fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        run(&repo, &["config", "filter.up.smudge", "tr a-z A-Z"]);
+        fs::write(repo.join(".gitattributes"), "*.txt filter=up\n").unwrap();
+        run(&repo, &["add", "."]);
+        run(&repo, &["commit", "-q", "-m", "filter"]);
+        let root = tmp.path().join("wt");
+        let wt = git().create_worktree(&repo, &root, "x", "main").unwrap();
+        assert!(wt.join("hook-ran").exists());
+        assert_eq!(fs::read_to_string(wt.join("a.txt")).unwrap(), "ONE\n");
+    }
+
+    #[test]
+    fn a_push_goes_to_origin_and_the_url_is_the_one_git_uses() {
+        let tmp = TempDir::new().unwrap();
+        let repo = repo(tmp.path());
+        let bare = tmp.path().join("bare.git");
+        run(tmp.path(), &["init", "-q", "--bare", "bare.git"]);
+        assert_eq!(git().origin_url(&repo), None);
+        run(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        assert_eq!(git().origin_url(&repo), Some(bare.display().to_string()));
+        let root = tmp.path().join("wt");
+        let wt = git().create_worktree(&repo, &root, "x", "main").unwrap();
+        git().push(&wt, "x").unwrap();
+        assert_eq!(
+            run(&bare, &["rev-parse", "x"]),
+            run(&repo, &["rev-parse", "x"])
+        );
+    }
+
+    #[test]
+    fn a_command_that_does_not_end_is_stopped() {
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("30");
+        let out = run_bounded(cmd, 10, Duration::from_millis(100)).unwrap();
+        assert!(out.timed_out && !out.over_cap);
     }
 
     #[test]

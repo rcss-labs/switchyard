@@ -14,16 +14,13 @@
 //!   never inherits them and never hears about them.
 //! - When the link has been down for 60 s every run is stopped. A link that comes back while that
 //!   stop runs does not undo it.
-//! - A Runner that was restarted knows no run, only which processes hosted them (`yards.json`, so
-//!   that nothing below them can claim). Those whose `yard run --host` finds it again are
+//! - A Runner that was restarted knows no run. Those whose `yard run --host` finds it again are
 //!   held until Core is back, which then says for each whether it goes on.
 //! - Nothing here logs, formats or keeps a launch's environment longer than the offer's life.
 
-use crate::agents::{AgentSockets, Controller};
-use crate::caller::{speaks_for, RunProcesses};
 use crate::peer::{rpc_error, Peer, WeakPeer};
-use crate::procinfo::{is_agent_process, is_below, lineage, marked_session, Process, RunProcess};
 use crate::programs::ProgramFinder;
+use crate::server::Controller;
 use crate::LINK_PROTOCOL;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -52,17 +49,17 @@ pub trait Sweeper: Send + Sync + 'static {
 }
 
 /// The real sweep. It ends only what is provably this Runner's own: the marker AND a
-/// `SWITCHYARD_SOCKET` below the Runner's per-session socket directory. A Mac that is also a remote
+/// `SWITCHYARD_SOCKET` in the Runner's directory. A Mac that is also a remote
 /// host, or a second Core of the same user, has agents with the same marker that are not ours.
 pub struct MarkerSweeper {
     scope: PathBuf,
 }
 
 impl MarkerSweeper {
-    /// `agents_dir` is where `AgentSockets` puts the per-session sockets: `<runner dir>/agents`.
-    pub fn new(agents_dir: impl Into<PathBuf>) -> Self {
+    /// `runner_dir` holds the Runner's sockets.
+    pub fn new(runner_dir: impl Into<PathBuf>) -> Self {
         Self {
-            scope: agents_dir.into(),
+            scope: runner_dir.into(),
         }
     }
 }
@@ -144,6 +141,13 @@ struct Offer {
     claiming: bool,
 }
 
+/// A run's CLI, as its `yard run --host` reported it.
+#[derive(Clone, Copy)]
+struct RunProcess {
+    pid: u32,
+    pgid: u32,
+}
+
 struct Run {
     session_id: String,
     generation: u64,
@@ -151,8 +155,6 @@ struct Run {
     owner: Option<String>,
     conn: Option<u64>,
     peer: Option<WeakPeer>,
-    /// Its `yard run --host`.
-    yard: Process,
     process: Option<(RunProcess, u64)>,
     stop_plan: StopPlan,
     stopping: Option<ExitCause>,
@@ -171,9 +173,6 @@ struct State {
     /// The newest generation seen for each session: an older or equal one is not accepted again.
     generations: HashMap<String, u64>,
     loss_timer: Option<AbortHandle>,
-    /// The `yard run --host` processes of the Runner before this one that still live, with their
-    /// sessions.
-    earlier_yards: Vec<(String, Process)>,
     /// Without a Core, until when runs may go on.
     may_wait_until: Option<Instant>,
     next_conn: u64,
@@ -184,10 +183,8 @@ struct State {
 pub struct Hub {
     timings: RunTimings,
     controller: Controller,
-    sockets: Arc<AgentSockets>,
     sweeper: Arc<dyn Sweeper>,
     programs: Option<Arc<ProgramFinder>>,
-    check_marker: bool,
     state: Mutex<State>,
     /// Held while leftovers are swept and while a claim registers its run, so a sweep can never
     /// run against a session whose new run it did not see.
@@ -215,34 +212,19 @@ fn valid_core_id(id: &str) -> bool {
 
 impl Hub {
     pub fn new(
-        sockets: Arc<AgentSockets>,
+        controller: Controller,
         sweeper: Arc<dyn Sweeper>,
         programs: Option<Arc<ProgramFinder>>,
         timings: RunTimings,
-        check_marker: bool,
     ) -> Arc<Hub> {
-        let earlier_yards = std::fs::read(sockets.yards_file())
-            .ok()
-            .and_then(|text| serde_json::from_slice::<Vec<(String, Process)>>(&text).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(_, yard)| yard.is_there())
-            .collect();
-        let hub = Arc::new(Hub {
+        Arc::new(Hub {
             timings,
-            controller: sockets.controller(),
-            sockets: sockets.clone(),
+            controller,
             sweeper,
             programs,
-            check_marker,
-            state: Mutex::new(State {
-                earlier_yards,
-                ..State::default()
-            }),
+            state: Mutex::default(),
             sweep_gate: tokio::sync::Mutex::new(()),
-        });
-        sockets.set_hub(&hub);
-        hub
+        })
     }
 
     /// After a restart: when Core has not come back within the link-loss time, the runs that were
@@ -556,10 +538,7 @@ impl Hub {
             return Err(bad_params("argv is empty"));
         }
         if !self.is_controller(conn) {
-            return Err(rpc_error(
-                error_code::POLICY_DENIED,
-                "not the Core of this host",
-            ));
+            return Err(rpc_error(error_code::CONFLICT, "not the Core of this host"));
         }
         let hub = self.clone();
         launch = tokio::task::spawn_blocking(move || hub.resolve_program(launch))
@@ -570,10 +549,7 @@ impl Hub {
         {
             let mut st = self.state.lock().unwrap();
             if st.controller.as_ref().is_none_or(|c| c.conn != conn) {
-                return Err(rpc_error(
-                    error_code::POLICY_DENIED,
-                    "not the Core of this host",
-                ));
+                return Err(rpc_error(error_code::CONFLICT, "not the Core of this host"));
             }
             let seen = st.generations.get(&session_id).copied();
             match seen {
@@ -635,7 +611,8 @@ impl Hub {
         Ok(json!({"expires_in_ms": ttl.as_millis() as u64}))
     }
 
-    /// Agents get the owner's own `PATH`, and a program given by name is looked up there.
+    /// Agents get the owner's environment on this host, and a program given by name is looked up
+    /// in its `PATH`.
     fn resolve_program(&self, mut launch: Launch) -> Result<Launch, RpcError> {
         let name = launch.argv[0].clone();
         let Some(programs) = &self.programs else {
@@ -656,10 +633,7 @@ impl Hub {
         if !program.is_absolute() {
             return Err(bad_params("the program must be an absolute path"));
         }
-        launch
-            .env
-            .entry("PATH".into())
-            .or_insert_with(|| programs.path_for(&program));
+        launch.env = programs.environment_for(&program, launch.env);
         launch.argv[0] = program.to_string_lossy().into_owned();
         Ok(launch)
     }
@@ -671,13 +645,11 @@ impl Hub {
         self: &Arc<Self>,
         conn: u64,
         peer: WeakPeer,
-        peer_pid: Option<u32>,
         params: Value,
     ) -> Result<Launch, RpcError> {
         let claim: ClaimRun =
             serde_json::from_value(params).map_err(|_| bad_params("bad claim"))?;
         let session_id = claim.session_id;
-        let yard = self.refuse_agents(peer_pid).await?;
 
         // Take the offer for this claimer and tell the old run of the session to stop.
         let (token, waits, detached) = {
@@ -781,7 +753,6 @@ impl Hub {
                 owner,
                 conn: Some(conn),
                 peer: Some(peer),
-                yard,
                 process: None,
                 stop_plan: launch.stop,
                 stopping: None,
@@ -789,27 +760,7 @@ impl Hub {
                 detached_timer: None,
             },
         );
-        // Before the launch is handed out: from then on there can be something below it.
-        self.note_yards(&st);
         Ok(launch)
-    }
-
-    /// Notes the `yard run --host` processes for the next Runner. It then knows what an agent is
-    /// from its first moment, before they have come back to it.
-    fn note_yards(&self, st: &State) {
-        let runs = st.runs.values().map(|r| (&r.session_id, &r.yard));
-        let earlier = st
-            .earlier_yards
-            .iter()
-            .map(|(session, yard)| (session, yard));
-        let yards: Vec<(&String, &Process)> = runs.chain(earlier).collect();
-        let file = self.sockets.yards_file();
-        let new = file.with_extension("new");
-        let written = std::fs::write(&new, json!(yards).to_string())
-            .and_then(|()| std::fs::rename(&new, &file));
-        if let Err(e) = written {
-            tracing::warn!("the running agents could not be noted: {e}");
-        }
     }
 
     /// Whether anything of the session's earlier runs is there, after one more sweep if so. The
@@ -832,97 +783,6 @@ impl Hub {
         if let Some(o) = st.offers.get_mut(session_id).filter(|o| o.token == token) {
             o.claiming = false;
         }
-    }
-
-    /// Refuses a peer that is, or runs under, an agent. Returns the process that is not.
-    async fn refuse_agents(&self, peer_pid: Option<u32>) -> Result<Process, RpcError> {
-        let Some(pid) = peer_pid else {
-            return Err(rpc_error(
-                error_code::POLICY_DENIED,
-                "the caller could not be identified",
-            ));
-        };
-        let (runs, yards): (Vec<Option<RunProcess>>, Vec<Process>) = {
-            let st = self.state.lock().unwrap();
-            st.runs
-                .values()
-                .map(|r| (r.process.map(|(p, _)| p), r.yard.clone()))
-                .chain(
-                    st.earlier_yards
-                        .iter()
-                        .map(|(_, yard)| (None, yard.clone())),
-                )
-                .unzip()
-        };
-        let runs: Vec<RunProcess> = runs.into_iter().flatten().collect();
-        let marker = self.check_marker;
-        tokio::task::spawn_blocking(move || {
-            // A `yard run --host` itself may call; everything it started may not, also before it
-            // has said which process its CLI is.
-            let agent = is_agent_process(pid, &runs, marker) || is_below(pid, &yards);
-            Process::of(pid).filter(|_| !agent)
-        })
-        .await
-        .unwrap_or(None)
-        .ok_or_else(|| {
-            rpc_error(
-                error_code::POLICY_DENIED,
-                "an agent cannot start or adopt a run (and `yard run --host` is only recognised when OpenSSH's sshd logged it in: agents on this computer need OpenSSH's server)",
-            )
-        })
-    }
-
-    /// Refuses a caller on an agent socket that does not belong to the agent of `session_id`.
-    pub(crate) async fn refuse_strangers(
-        &self,
-        peer_pid: Option<u32>,
-        session_id: &str,
-    ) -> Result<(), RpcError> {
-        let known: Vec<(String, Option<u32>, Process)> = {
-            let st = self.state.lock().unwrap();
-            st.runs
-                .values()
-                .map(|r| {
-                    let cli = r.process.map(|(p, _)| p.pid);
-                    (r.session_id.clone(), cli, r.yard.clone())
-                })
-                .chain(
-                    st.earlier_yards
-                        .iter()
-                        .map(|(s, y)| (s.clone(), None, y.clone())),
-                )
-                .collect()
-        };
-        let session = session_id.to_owned();
-        let check_marker = self.check_marker;
-        let its_own = tokio::task::spawn_blocking(move || {
-            let Some(pid) = peer_pid else { return false };
-            let (chain, _) = lineage(pid);
-            let runs: Vec<RunProcesses> = known
-                .into_iter()
-                .map(|(session, cli, yard)| {
-                    let yard = Some(yard).filter(|y| chain.contains(&y.pid) && y.is_there());
-                    RunProcesses {
-                        session,
-                        // The CLI's own end is reported at once, and its pid with it.
-                        pids: cli.into_iter().chain(yard.map(|y| y.pid)).collect(),
-                    }
-                })
-                .collect();
-            speaks_for(&session, &chain, &runs, |pid| match check_marker {
-                true => marked_session(pid),
-                false => Some(session.clone()),
-            })
-        })
-        .await
-        .unwrap_or(false);
-        if its_own {
-            return Ok(());
-        }
-        Err(rpc_error(
-            error_code::POLICY_DENIED,
-            "this socket serves only the agent it belongs to",
-        ))
     }
 
     // ----- reports from `yard run --host` ---------------------------------------------------
@@ -982,12 +842,10 @@ impl Hub {
         self: &Arc<Self>,
         conn: u64,
         peer: WeakPeer,
-        peer_pid: Option<u32>,
         params: Value,
     ) -> Result<Value, RpcError> {
         let adopt: AdoptRun =
             serde_json::from_value(params).map_err(|_| bad_params("bad adopt"))?;
-        let yard = self.refuse_agents(peer_pid).await?;
         let mut st = loop {
             let (known, asked) = {
                 let st = self.state.lock().unwrap();
@@ -1024,14 +882,12 @@ impl Hub {
             },
             adopt.process_start_time,
         ));
-        let found = !st.runs.contains_key(&adopt.run_id);
         let run = st.runs.entry(adopt.run_id.clone()).or_insert_with(|| Run {
             session_id: adopt.session_id.clone(),
             generation: adopt.generation,
             owner,
             conn: None,
             peer: None,
-            yard: yard.clone(),
             process: None,
             stop_plan: StopPlan::default(),
             stopping: None,
@@ -1043,16 +899,7 @@ impl Hub {
         }
         run.conn = Some(conn);
         run.peer = Some(peer);
-        run.yard = yard;
         run.process = process;
-        self.note_yards(&st);
-        drop(st);
-        if found {
-            // The agent's own socket went with the Runner that opened it.
-            if let Err(e) = self.sockets.open_if_closed(&adopt.session_id) {
-                tracing::warn!("the socket of a running agent was not opened again: {e}");
-            }
-        }
         Ok(json!({}))
     }
 
@@ -1085,7 +932,6 @@ impl Hub {
             if let Some(t) = run.detached_timer {
                 t.abort();
             }
-            self.note_yards(&st);
             (run.session_id, run.owner, run.ended)
         };
         {
@@ -1284,15 +1130,15 @@ mod sweep_tests {
     fn the_runners_own_leftover_ends_and_a_marked_process_of_another_socket_survives() {
         let tmp = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(tmp.path()).unwrap();
-        for d in ["agents", "agents-other"] {
+        for d in ["runner", "runner-other"] {
             std::fs::create_dir(base.join(d)).unwrap();
         }
         let session = "0a1b2c3d-1111-4222-8333-444455556666";
-        let mut ours = start(session, Some(&base.join("agents/x.sock")));
-        let mut other_socket = start(session, Some(&base.join("agents-other/x.sock")));
+        let mut ours = start(session, Some(&base.join("runner/agent.sock")));
+        let mut other_socket = start(session, Some(&base.join("runner-other/agent.sock")));
         let mut none = start(session, None);
         std::thread::sleep(Duration::from_millis(200));
-        let sweeper = MarkerSweeper::new(base.join("agents"));
+        let sweeper = MarkerSweeper::new(base.join("runner"));
         assert!(sweeper.sweep_session(session, &HashSet::new()) >= 1);
         assert!(gone(&mut ours));
         assert!(other_socket.0.try_wait().unwrap().is_none());

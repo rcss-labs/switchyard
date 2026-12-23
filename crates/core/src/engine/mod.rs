@@ -2,25 +2,18 @@
 //! secrets broker and intake. Split by concern; this file holds shared state and helpers.
 
 mod admin;
-mod approvals;
-pub(crate) mod asked;
 mod creds;
 mod ext;
-pub(crate) mod extradirs;
-pub(crate) mod folders;
-mod gitrec;
 mod hooks;
 mod inbox;
 mod machine;
 mod monitor;
-mod nethosts;
 mod oldtmux;
 mod procs;
 mod programs;
 mod remove;
 pub(crate) mod runs;
 mod sessions;
-mod statusline;
 mod suggest;
 mod tool_files;
 pub mod updates;
@@ -41,7 +34,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use switchyard_intake::HttpClient;
 use switchyard_proto::SessionState;
-use switchyard_proto::{error_code, Event, PolicyProfile, RpcError, Session, Settings};
+use switchyard_proto::{error_code, Event, RpcError, Session, Settings};
 use switchyard_runner::ops::{Backend, LocalBackend, RemoteBackend, Workspace};
 use switchyard_secrets::Broker;
 use switchyard_store::{Store, StoreError};
@@ -80,23 +73,12 @@ pub(crate) fn store_err(e: StoreError) -> RpcError {
     }
 }
 
-/// The agent has ended (or the owner is reviewing its result), so its hooks have no use for Core.
+/// The agent has ended (or the owner is reviewing its result).
 fn is_over(state: SessionState) -> bool {
     matches!(
         state,
         SessionState::Done | SessionState::Failed | SessionState::Review
     )
-}
-
-/// An approved-once call waiting for its single retry.
-pub(crate) struct Armed {
-    /// The whole call; `None` when it is not known any more (Core was restarted since).
-    pub call: Option<asked::ToolCall>,
-    pub session_id: String,
-    pub capability: switchyard_proto::Capability,
-    pub detail: String,
-    pub host: Option<String>,
-    pub expires: std::time::Instant,
 }
 
 pub struct Engine {
@@ -111,40 +93,19 @@ pub struct Engine {
     pub(crate) last_events: Mutex<HashMap<String, String>>,
     /// Which directly run agents have said their first hook event since their run started.
     pub(crate) direct_watch: Mutex<hooks::DirectWatch>,
-    pub(crate) armed: Mutex<Vec<Armed>>,
     /// Sessions being resumed right now, and recent resume times (to stop a crash loop).
     pub(crate) resuming: Mutex<std::collections::HashSet<String>>,
-    /// Sessions whose agent is being started (one entry for each start).
-    pub(crate) starting: Mutex<Vec<String>>,
-    /// Held while the layout of a repository is made or given back.
-    pub(crate) git_layout: Mutex<()>,
-    /// The same for each other host, held while it is asked.
-    pub(crate) git_turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// What became of the tmux server of an earlier version when Core started.
     old_tmux: Mutex<switchyard_proto::oldtmux::OldServer>,
-    /// Folders (session, path) that an approval opened and that the restart of the agent, which is
-    /// still to come, puts into its sandbox.
-    pub(crate) opening_folder: Mutex<std::collections::HashSet<(String, PathBuf)>>,
-    /// Sessions that restart on purpose with their once-hosts (an approval or the closing of a
-    /// spent host): any other resume drops them.
-    pub(crate) keeping_once: Mutex<std::collections::HashSet<String>>,
-    /// Sessions with a watcher that closes their once-hosts when the approved call expires.
-    pub(crate) watching: Mutex<std::collections::HashSet<String>>,
-    /// Hosts a session may not call because a spent once-host is being closed before its turn.
-    pub(crate) refusing: Mutex<std::collections::HashMap<String, Vec<String>>>,
     pub(crate) runs: runs::RunTable,
-    pub(crate) asked: Mutex<asked::AskedCalls>,
     /// Set once Core knows again what it knew before its start.
     recovered: tokio::sync::watch::Sender<bool>,
-    /// Six characters that stand for this Core's data folder.
-    folder_tag: String,
+    /// Credentials (session, name) whose failure the owner was told and that did not work since.
+    told_credentials: Mutex<std::collections::HashSet<(String, String)>>,
     /// What `hosts.check` last found on each host.
     host_clis: Mutex<HashMap<String, Vec<switchyard_proto::CliCheck>>>,
     pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
     pub(crate) resume_notes: Mutex<HashMap<String, String>>,
-    pub(crate) dispatcher: OnceLock<Arc<crate::dispatch::Dispatcher>>,
-    /// Per-session agent sockets of local sessions.
-    pub(crate) agent_sockets: Mutex<HashMap<String, crate::server::AgentSocket>>,
     /// Serialises read-modify-write of session rows.
     pub(crate) session_lock: Mutex<()>,
     pub(crate) stop: watch::Sender<bool>,
@@ -175,7 +136,6 @@ impl Engine {
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
-            folder_tag: folder_tag(&cfg.data_dir),
             suggest,
             cfg,
             store,
@@ -186,24 +146,14 @@ impl Engine {
             links: OnceLock::new(),
             last_events: Mutex::new(HashMap::new()),
             direct_watch: Mutex::new(Default::default()),
-            armed: Mutex::new(Vec::new()),
             resuming: Mutex::new(Default::default()),
-            starting: Mutex::default(),
-            git_layout: Mutex::default(),
-            git_turns: Mutex::default(),
             old_tmux: Mutex::new(switchyard_proto::oldtmux::OldServer::None),
-            opening_folder: Mutex::default(),
-            keeping_once: Mutex::new(Default::default()),
-            watching: Mutex::new(Default::default()),
-            refusing: Mutex::new(Default::default()),
             runs: runs::RunTable::new(),
-            asked: Mutex::new(Default::default()),
+            told_credentials: Mutex::default(),
             recovered: tokio::sync::watch::channel(false).0,
             host_clis: Mutex::new(HashMap::new()),
             resume_log: Mutex::new(HashMap::new()),
             resume_notes: Mutex::new(HashMap::new()),
-            dispatcher: OnceLock::new(),
-            agent_sockets: Mutex::new(HashMap::new()),
             session_lock: Mutex::new(()),
             stop: watch::channel(false).0,
             usage_ingest: usage::IngestState::default(),
@@ -215,25 +165,6 @@ impl Engine {
     /// Connects the host links (built from the server's dispatcher) to the engine.
     pub fn set_links(&self, links: Arc<HostLinks>) {
         let _ = self.links.set(links);
-    }
-
-    /// The server's dispatcher, which per-session agent sockets serve through.
-    pub fn set_dispatcher(&self, dispatcher: Arc<crate::dispatch::Dispatcher>) {
-        let _ = self.dispatcher.set(dispatcher);
-    }
-
-    /// Deterministic path, so a recovered session's socket reappears where its agent expects it.
-    pub(crate) fn agent_socket_path(&self, session_id: &str) -> PathBuf {
-        let short: String = session_id
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .take(10)
-            .collect();
-        // A process that has this path in its environment belongs to this Core, not to another
-        // one of the same user that knows the same session (from a copied data folder).
-        self.cfg
-            .agent_socket_dir
-            .join(format!("{short}{}.sock", self.folder_tag))
     }
 
     /// The name that agents in tmux had, which only depends on the session.
@@ -254,35 +185,6 @@ impl Engine {
             recovered.wait_for(|done| *done),
         )
         .await;
-    }
-
-    /// Starts (or keeps) the session's own socket and returns its path.
-    pub fn open_agent_socket(&self, session_id: &str) -> Result<PathBuf, String> {
-        use std::os::unix::fs::DirBuilderExt;
-        let path = self.agent_socket_path(session_id);
-        let mut sockets = self.agent_sockets.lock().unwrap();
-        if sockets.contains_key(session_id) {
-            return Ok(path);
-        }
-        let dispatcher = self
-            .dispatcher
-            .get()
-            .ok_or("the server is not running")?
-            .clone();
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.cfg.agent_socket_dir)
-            .map_err(|e| format!("cannot create the agent socket directory: {e}"))?;
-        let uid = switchyard_runner::secure_socket::current_uid();
-        let socket = crate::server::bind_agent_socket(&path, session_id, dispatcher, uid)
-            .map_err(|e| format!("cannot open the agent socket: {e}"))?;
-        sockets.insert(session_id.to_string(), socket);
-        Ok(path)
-    }
-
-    pub(crate) fn close_agent_socket(&self, session_id: &str) {
-        self.agent_sockets.lock().unwrap().remove(session_id);
     }
 
     pub(crate) fn arc(&self) -> Arc<Engine> {
@@ -308,7 +210,6 @@ impl Engine {
         }
         self.end_old_tmux().await;
         self.recover().await;
-        self.release_left_git().await;
         self.recovered.send_replace(true);
         let mut tasks = self.tasks.lock().unwrap();
         tasks.push(tokio::spawn(runs::runs_loop(self.clone())));
@@ -329,10 +230,6 @@ impl Engine {
                 other => Ok(other?.is_none()),
             }
         }
-        if missing(self.store.get_policy_profile("balanced"))? {
-            self.store
-                .upsert_policy_profile(&crate::policy::balanced_profile())?;
-        }
         if missing(self.store.get_settings())? {
             self.store.put_settings(&Settings::default())?;
         }
@@ -347,39 +244,11 @@ impl Engine {
         self.store.get_settings().ok().flatten().unwrap_or_default()
     }
 
-    pub(crate) fn profile(&self, name: &str) -> Result<PolicyProfile, RpcError> {
-        self.store
-            .get_policy_profile(name)
-            .map_err(store_err)?
-            .ok_or_else(|| invalid(format!("unknown policy profile {name}")))
-    }
-
     pub(crate) fn session(&self, id: &str) -> Result<Session, RpcError> {
         self.store
             .get_session(id)
             .map_err(store_err)?
             .ok_or_else(|| not_found("session"))
-    }
-
-    /// Closes the session's agent socket, here or on its host.
-    pub(crate) fn close_session_socket(&self, session: &Session) {
-        self.close_agent_socket(&session.id);
-        if session.host == switchyard_proto::LOCAL_HOST && !session.path.is_empty() {
-            self.release_git_of(session);
-        } else if session.host != switchyard_proto::LOCAL_HOST {
-            if let (Ok(ws), Ok(runtime)) = (
-                self.workspace(&session.host),
-                tokio::runtime::Handle::try_current(),
-            ) {
-                let (engine, session) = (self.arc(), session.clone());
-                runtime.spawn(async move {
-                    let _ = ws.close_agent_socket(&session.id).await;
-                    if !session.path.is_empty() {
-                        engine.release_git_on_host(&session, &ws).await;
-                    }
-                });
-            }
-        }
     }
 
     pub(crate) fn emit_session(&self, session: &Session) {
@@ -392,17 +261,25 @@ impl Engine {
         id: &str,
         change: impl FnOnce(&mut Session) -> bool,
     ) -> Result<Session, RpcError> {
+        self.update_session_asking(id, None, change)
+    }
+
+    /// The same for a change that may make the session wait for the owner, with what it asks.
+    pub(crate) fn update_session_asking(
+        &self,
+        id: &str,
+        question: Option<String>,
+        change: impl FnOnce(&mut Session) -> bool,
+    ) -> Result<Session, RpcError> {
         let _guard = self.session_lock.lock().unwrap();
         let mut session = self.session(id)?;
-        let was_over = is_over(session.state);
+        let waited = session.state == SessionState::WaitingOnMe;
         if change(&mut session) {
             self.store.upsert_session(&session).map_err(store_err)?;
-            // Only when it ends. A retry updates the session while it still says failed, after its
-            // new socket was opened; closing on every such update cut the new agent off.
-            if is_over(session.state) && !was_over {
-                self.close_session_socket(&session);
-            }
             self.emit_session(&session);
+            if session.state == SessionState::WaitingOnMe && !waited {
+                self.publish_waiting(&session, question);
+            }
         }
         Ok(session)
     }
@@ -418,7 +295,7 @@ impl Engine {
     pub(crate) fn workspace(&self, host: &str) -> Result<Workspace, RpcError> {
         if host == switchyard_proto::LOCAL_HOST {
             let backend = LocalBackend::new(self.cfg.home.clone())
-                .with_facts(self.local_facts())
+                .with_data_dir(self.cfg.data_dir.clone())
                 .with_programs(self.cfg.programs.clone())
                 .with_agent_socket(self.cfg.socket_path.clone())
                 .with_yard(self.cfg.yard_binary.clone());
@@ -434,7 +311,6 @@ impl Engine {
 
     /// Stops background work. Running agents are left alone: they outlive Core by design.
     pub fn stop_background(&self) {
-        self.agent_sockets.lock().unwrap().clear();
         self.stop.send_replace(true);
         for task in self.tasks.lock().unwrap().drain(..) {
             task.abort();
@@ -452,45 +328,17 @@ impl Api for Engine {
         self.runs_call(conn, call).await
     }
 
-    async fn call_for(&self, scope: &Scope, call: Call, agent: bool) -> ApiResult {
-        match call {
-            Call::MachineStatus(p) => self.machine_status(p.period, agent).await,
-            other => self.call(scope, other).await,
-        }
-    }
-
-    async fn is_agent(&self, conn: &crate::dispatch::Conn) -> bool {
-        // Looking up processes reads the system's tables: not on an async thread.
-        let (engine, peer) = (self.arc(), conn.peer_pid);
-        tokio::task::spawn_blocking(move || peer.is_none_or(|pid| engine.peer_is_agent(pid)))
-            .await
-            .unwrap_or(true)
-    }
-
-    async fn speaks_for(&self, conn: &crate::dispatch::Conn, session_id: &str) -> bool {
-        let (engine, peer, session) = (self.arc(), conn.peer_pid, session_id.to_string());
-        tokio::task::spawn_blocking(move || {
-            peer.is_some_and(|pid| engine.peer_speaks_for(pid, &session))
-        })
-        .await
-        .unwrap_or(false)
-    }
-
     fn disconnected(&self, conn: &crate::dispatch::Conn, core_is_stopping: bool) {
         self.connection_ended(conn, core_is_stopping);
     }
 
     async fn call(&self, scope: &Scope, call: Call) -> ApiResult {
-        // Remote links only ever reach hook and credential methods (enforced by the dispatcher).
+        // A remote link only reaches its own methods (the dispatcher sees to it).
         match call {
             Call::SessionsList => self.sessions_list(),
             Call::SessionsGet(p) => to_value(&self.session(&p.id)?),
             Call::SessionsCreate(req) => self.sessions_create(req).await,
             Call::SessionsAttachCommand(p) => self.sessions_attach_command(&p.id),
-            Call::SessionsApprovePlan(p) => self.sessions_approve_plan(&p.id).await,
-            Call::SessionsRequestPlanChanges(p) => {
-                self.sessions_request_plan_changes(&p.id, &p.note).await
-            }
             Call::SessionsContinue(p) => self.sessions_continue(&p.id).await,
             // From a Runner's link: the dispatcher checked that the session is on that host.
             Call::RunsExited(p) => {
@@ -513,46 +361,22 @@ impl Api for Engine {
                 Err(unknown_method(&call))
             }
             Call::SessionsRetry(p) => self.sessions_retry(p).await,
-            Call::PoliciesKnownGaps(p) => {
-                let platform = match p.host.as_deref() {
-                    None | Some(switchyard_proto::LOCAL_HOST) => {
-                        switchyard_policies::SandboxPlatform::host()
-                    }
-                    // Remote hosts run the Linux Runner.
-                    Some(_) => switchyard_policies::SandboxPlatform::Linux,
-                };
-                to_value(&switchyard_policies::known_gaps(p.agent, platform))
-            }
             Call::SessionsFinish(p) => self.sessions_finish(&p.id, p.steps).await,
             Call::SessionsGraduate(p) => self.sessions_graduate(&p.id, p.destination).await,
             Call::SessionsDiscard(p) => self.sessions_discard(&p.id).await,
             Call::SessionsRemove(p) => self.sessions_remove(p.ids).await,
             Call::SessionsLinkSource(p) => self.sessions_link_source(&p.id, &p.source_item_id),
-            Call::SessionsSetOverrides(p) => self.sessions_set_overrides(&p.id, p.overrides),
             Call::SessionsBrief(p) => self.session_markdown(&p.id, "brief.md").await,
-            Call::SessionsPlan(p) => self.sessions_plan(&p.id).await,
             Call::SessionsDiff(p) => self.sessions_diff(&p.id).await,
             Call::SessionsRules(p) => self.sessions_rules(&p.id).await,
-            Call::ApprovalsList(p) => self.approvals_list(p),
-            Call::ApprovalsDecide(d) => self.approvals_decide(d).await,
-            Call::HookCheck(check) => self.hook_check(check).await,
             Call::HookEvent(event) => self.hook_event(event).await,
-            // Only the session's own agent socket (or its host's link) waits on its approvals.
-            Call::HookPermission(_) if matches!(scope, Scope::Local) => Err(rpc(
-                error_code::POLICY_DENIED,
-                "hook.permission is served on the agent's own socket only",
-            )),
-            Call::HookPermission(p) => self.hook_permission(p).await,
-            Call::CredsAws(p) => self.creds_aws(scope, p).await,
+            Call::CredsAws(p) => self.creds_aws(p).await,
             Call::CredsGit(p) => self.creds_git(p).await,
             Call::InboxList(p) => self.inbox_list(p.include_dismissed.unwrap_or(false)),
             Call::InboxRefresh => self.inbox_refresh().await,
             Call::InboxMarkSeen(p) => self.inbox_flags(&p.id, Some(true), None),
             Call::InboxDismiss(p) => self.inbox_flags(&p.id, None, Some(true)),
             Call::InboxDismissMany(p) => self.inbox_dismiss_many(&p.ids),
-            Call::PoliciesList => to_value(&self.store.list_policy_profiles().map_err(store_err)?),
-            Call::PoliciesSave(p) => self.policies_save(p.profile),
-            Call::PoliciesDelete(p) => self.policies_delete(&p.name),
             Call::SettingsGet => to_value(&self.settings()),
             Call::SettingsSave(p) => self.settings_save(p.settings, &p.sent),
             Call::CredentialsList => to_value(&self.store.list_credentials().map_err(store_err)?),
@@ -569,8 +393,7 @@ impl Api for Engine {
             Call::NotesExport(p) => self.notes_export(&p.session_id),
             Call::UsageSummary(p) => self.usage_summary(p.day.as_deref()),
             Call::UsageHistory(p) => self.usage_history(p.days).await,
-            // Whoever asks through here cannot be told from an agent: the dispatcher says when it is the owner.
-            Call::MachineStatus(p) => self.machine_status(p.period, true).await,
+            Call::MachineStatus(p) => self.machine_status(p.period).await,
             Call::ToolFilesList => self.tool_files_list().await,
             Call::ToolFilesRead(p) => self.tool_files_read(p.id).await,
             Call::ToolFilesSave(p) => self.tool_files_save(p).await,
@@ -610,9 +433,7 @@ impl Api for Engine {
             }
             Call::WorkspaceSuggest(p) => self.workspace_suggest(p).await,
             Call::UpdatesInstall(p) => self.arc().install_update(&p.version, p.stop_agents),
-            Call::SystemPing | Call::EventsSubscribe | Call::AdminUnlock => {
-                Err(internal("handled by the dispatcher"))
-            }
+            Call::SystemPing | Call::EventsSubscribe => Err(internal("handled by the dispatcher")),
         }
     }
 
@@ -628,14 +449,6 @@ impl Api for Engine {
         self.suggest.stop();
         self.stop_background();
     }
-}
-
-fn folder_tag(data_dir: &std::path::Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
-    let real = crate::paths::real(data_dir);
-    let mut hash = switchyard_proto::linkkey::sha256_hex(real.as_os_str().as_bytes());
-    hash.truncate(6);
-    hash
 }
 
 fn unknown_method(call: &Call) -> RpcError {
