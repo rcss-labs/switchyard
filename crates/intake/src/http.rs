@@ -185,6 +185,10 @@ impl HttpClient for ReqwestClient {
         if let Some(body) = request.body {
             builder = builder.body(body);
         }
+        if request.keep_tail.is_some() {
+            // A log of hundreds of megabytes takes longer than any other answer.
+            builder = builder.timeout(Duration::from_secs(600));
+        }
         let response = builder
             .send()
             .await
@@ -281,11 +285,7 @@ async fn send(
         };
         // A 503 to a write stays what it is: it says nothing about what was done.
         if response.status == 429 || (response.status == 503 && !write) {
-            let retry_after = response
-                .header("retry-after")
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .map(Duration::from_secs)
-                .unwrap_or(Duration::from_secs(1));
+            let retry_after = wait_of(&response, Duration::from_secs(1));
             if repeatable && attempt < policy.max_retries && retry_after <= policy.max_wait {
                 attempt += 1;
                 tokio::time::sleep(retry_after).await;
@@ -302,27 +302,42 @@ async fn send(
                 },
             });
         }
-        if response.status == 403 && is_rate_limit(&response) {
-            let retry_after = response
-                .header("retry-after")
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .map_or(Duration::from_secs(60), Duration::from_secs);
-            return Err(IntakeError::RateLimited {
-                service,
-                retry_after,
-            });
-        }
-        return Err(match reason(&response) {
-            Some(reason) => IntakeError::Refused {
-                service,
-                status: response.status,
-                reason,
-            },
-            None => IntakeError::Status {
-                service,
-                status: response.status,
-            },
-        });
+        return Err(refusal(service, &response));
+    }
+}
+
+/// What an answer that is not a success says.
+pub(crate) fn refusal(service: &'static str, response: &HttpResponse) -> IntakeError {
+    let status = response.status;
+    if status == 429 || (status == 403 && is_rate_limit(response)) {
+        return IntakeError::RateLimited {
+            service,
+            retry_after: wait_of(response, Duration::from_secs(60)),
+        };
+    }
+    match reason(response) {
+        Some(reason) => IntakeError::Refused {
+            service,
+            status,
+            reason,
+        },
+        None => IntakeError::Status { service, status },
+    }
+}
+
+/// How long to wait: `Retry-After`, else until the reset of a spent rate limit, else `otherwise`.
+pub(crate) fn wait_of(response: &HttpResponse, otherwise: Duration) -> Duration {
+    let number = |name: &str| response.header(name)?.trim().parse::<u64>().ok();
+    if let Some(seconds) = number("retry-after") {
+        return Duration::from_secs(seconds);
+    }
+    let reset = number("x-ratelimit-reset").filter(|_| number("x-ratelimit-remaining") == Some(0));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    match reset {
+        Some(reset) => Duration::from_secs(reset.saturating_sub(now)),
+        None => otherwise,
     }
 }
 

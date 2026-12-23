@@ -5,12 +5,13 @@
 //! the pull request or its review comments changed, or when the caller wants everything again.
 
 use crate::error::IntakeError;
-use crate::http::{send_checked, HttpClient, HttpRequest, HttpResponse, RetryPolicy};
+use crate::http::{refusal, send_checked, wait_of, HttpClient, HttpRequest, RetryPolicy};
 use crate::source::Token;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use switchyard_proto::{
     CheckState, MergeMethod, MergeState, PullCheck, PullRequest, PullState, ReviewComment,
     ReviewThread,
@@ -24,13 +25,21 @@ const LOG_LINES: usize = 200;
 const LINE_CHARS: usize = 400;
 const LOG_TEXT_BYTES: usize = 32 * 1024;
 const CHECK_TEXT_CHARS: usize = 4000;
+/// Pages of 100: of checks, of commit statuses and of review conversations.
+const PAGES: usize = 10;
 
 const READ: &str = "query($owner:String!,$name:String!,$number:Int!){viewer{login} \
 repository(owner:$owner,name:$name){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed \
 viewerDefaultMergeMethod pullRequest(number:$number){reviewDecision \
 reviews(last:30){nodes{id state author{login}}} \
-reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine \
-comments(first:30){nodes{author{login} body createdAt url}}}}}}}";
+reviewThreads(first:100){pageInfo{hasNextPage endCursor} \
+nodes{id isResolved isOutdated path line originalLine \
+comments(first:30){pageInfo{hasNextPage} nodes{author{login} body createdAt url}}}}}}}";
+const MORE_THREADS: &str = "query($owner:String!,$name:String!,$number:Int!,$after:String){\
+repository(owner:$owner,name:$name){pullRequest(number:$number){\
+reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} \
+nodes{id isResolved isOutdated path line originalLine \
+comments(first:30){pageInfo{hasNextPage} nodes{author{login} body createdAt url}}}}}}}";
 const READY: &str = "mutation($id:ID!){markPullRequestReadyForReview(\
 input:{pullRequestId:$id}){clientMutationId}}";
 const MERGE: &str = "mutation($id:ID!,$sha:GitObjectID!,$method:PullRequestMergeMethod!){\
@@ -54,7 +63,7 @@ impl PullRef {
         let (owner, name, pull) = (parts.next()?, parts.next()?, parts.next()?);
         let number = parts.next()?.parse().ok()?;
         let repo = format!("{owner}/{name}");
-        (pull == "pull" && is_repo(&repo)).then_some(PullRef { repo, number })
+        (pull == "pull" && number > 0 && is_repo(&repo)).then_some(PullRef { repo, number })
     }
 
     pub fn url(&self) -> String {
@@ -89,6 +98,8 @@ fn is_head_of(pull: &Value, owner: &str, branch: &str) -> bool {
 pub struct Seen {
     answers: HashMap<String, (String, Value)>,
     graph: Option<Value>,
+    /// What was missing of that answer.
+    graph_notes: Vec<String>,
 }
 
 /// A pull request as read, with what the caller needs beside what is shown.
@@ -120,7 +131,11 @@ impl GithubPulls {
         Self {
             client,
             token,
-            retry: RetryPolicy::default(),
+            // Nothing here waits: a limit is told to the caller, which leaves GitHub alone.
+            retry: RetryPolicy {
+                max_retries: 0,
+                ..RetryPolicy::default()
+            },
         }
     }
 
@@ -159,30 +174,130 @@ impl GithubPulls {
         Ok((value, true))
     }
 
-    /// Sent once: a write whose answer is lost may still have happened.
-    async fn graphql(&self, query: &str, variables: Value) -> Result<Value, IntakeError> {
+    /// The data of an answer and, beside it, what GitHub says went wrong.
+    async fn ask(
+        &self,
+        query: &str,
+        variables: Value,
+    ) -> Result<(Value, Option<String>), IntakeError> {
         let body = json!({"query": query, "variables": variables});
         let request = self.authed(HttpRequest::post_json(format!("{API}/graphql"), &body));
-        let once = RetryPolicy {
-            max_retries: 0,
-            ..self.retry.clone()
-        };
-        let answer = send_checked(self.client.as_ref(), SERVICE, request, &once)
-            .await?
-            .parse_json(SERVICE)?;
-        if let Some(error) = answer["errors"].get(0) {
+        // Sent once: a write whose answer is lost may still have happened.
+        let response = send_checked(self.client.as_ref(), SERVICE, request, &self.retry).await?;
+        let answer = response.parse_json(SERVICE)?;
+        let error = answer["errors"].get(0).map(|error| {
+            if error["type"] == "RATE_LIMITED" {
+                return Err(IntakeError::RateLimited {
+                    service: SERVICE,
+                    retry_after: wait_of(&response, Duration::from_secs(60)),
+                });
+            }
             let reason = error["message"].as_str().unwrap_or("GitHub refused it");
+            Ok(one_line(reason, 300))
+        });
+        Ok((answer["data"].clone(), error.transpose()?))
+    }
+
+    async fn write(&self, query: &str, variables: Value) -> Result<(), IntakeError> {
+        match self.ask(query, variables).await? {
+            (_, None) => Ok(()),
+            (_, Some(reason)) => Err(IntakeError::Refused {
+                service: SERVICE,
+                status: 200,
+                reason,
+            }),
+        }
+    }
+
+    /// The review conversations and what the repository allows. What could be read is used,
+    /// and the rest is said in `seen.graph_notes`.
+    async fn read_graph(&self, pr: &PullRef, seen: &mut Seen) -> Result<(), IntakeError> {
+        let (owner, name) = pr.repo.split_once('/').unwrap_or_default();
+        let mut variables = json!({"owner": owner, "name": name, "number": pr.number});
+        let (mut data, error) = self.ask(READ, variables.clone()).await?;
+        if !data["repository"]["pullRequest"].is_object() {
             return Err(IntakeError::Refused {
                 service: SERVICE,
                 status: 200,
-                reason: one_line(reason, 300),
+                reason: error.unwrap_or_else(|| "it gave no pull request".into()),
             });
         }
-        Ok(answer["data"].clone())
+        let mut notes: Vec<String> = error
+            .into_iter()
+            .map(|error| format!("GitHub could not give all of the review comments: {error}"))
+            .collect();
+        let threads = &mut data["repository"]["pullRequest"]["reviewThreads"];
+        let mut page = threads["pageInfo"].take();
+        for _ in 1..PAGES {
+            if page["hasNextPage"] != true {
+                break;
+            }
+            variables["after"] = page["endCursor"].clone();
+            let (mut more, error) = self.ask(MORE_THREADS, variables.clone()).await?;
+            let next = &mut more["repository"]["pullRequest"]["reviewThreads"];
+            match (next["nodes"].take(), threads["nodes"].as_array_mut()) {
+                (Value::Array(nodes), Some(all)) => all.extend(nodes),
+                _ => {
+                    let error = error.unwrap_or_else(|| "no answer".into());
+                    notes.push(format!("Some review comments could not be read: {error}"));
+                    break;
+                }
+            }
+            page = next["pageInfo"].take();
+        }
+        if page["hasNextPage"] == true {
+            notes.push("There are more review conversations than are shown.".into());
+        }
+        let long = threads["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|t| t["comments"]["pageInfo"]["hasNextPage"] == true);
+        if long {
+            notes.push("Long review conversations are shown in part.".into());
+        }
+        seen.graph = Some(data);
+        seen.graph_notes = notes;
+        Ok(())
+    }
+
+    /// All pages of a list whose answer has `total_count` and the items under `key`.
+    async fn get_pages(
+        &self,
+        path: &str,
+        key: &str,
+        what: &str,
+        seen: &mut Seen,
+        notes: &mut Vec<String>,
+    ) -> Result<Vec<Value>, IntakeError> {
+        let mut all = Vec::new();
+        let mut total = 0;
+        for page in 1..=PAGES {
+            let path = match page {
+                1 => path.to_string(),
+                _ => format!("{path}&page={page}"),
+            };
+            let answer = self.get_seen(&path, seen).await;
+            let value = part(answer, what, notes)?;
+            total = total.max(value["total_count"].as_u64().unwrap_or(0) as usize);
+            let items = value[key].as_array().cloned().unwrap_or_default();
+            let got = items.len();
+            all.extend(items);
+            if got == 0 || all.len() >= total {
+                break;
+            }
+        }
+        if all.len() < total {
+            notes.push(format!(
+                "Only {} of {total} {what} are shown; a failed one may be missing.",
+                all.len()
+            ));
+        }
+        Ok(all)
     }
 
     pub async fn ready(&self, node_id: &str) -> Result<(), IntakeError> {
-        self.graphql(READY, json!({"id": node_id})).await.map(drop)
+        self.write(READY, json!({"id": node_id})).await
     }
 
     /// Merges only while the head is still `head_sha`.
@@ -198,7 +313,7 @@ impl GithubPulls {
             MergeMethod::Rebase => "REBASE",
         };
         let variables = json!({"id": node_id, "sha": head_sha, "method": method});
-        self.graphql(MERGE, variables).await.map(drop)
+        self.write(MERGE, variables).await
     }
 
     /// The pull request of `branch` of `repo`: there, or in the repository it is a fork of. An
@@ -271,19 +386,23 @@ impl GithubPulls {
             .to_string();
         let mut notes = Vec::new();
         let runs = self
-            .get_seen(
+            .get_pages(
                 &format!("/repos/{repo}/commits/{sha}/check-runs?per_page=100"),
+                "check_runs",
+                "checks",
                 seen,
+                &mut notes,
             )
-            .await;
-        let runs = part(runs, "the checks", &mut notes)?;
+            .await?;
         let statuses = self
-            .get_seen(
+            .get_pages(
                 &format!("/repos/{repo}/commits/{sha}/status?per_page=100"),
+                "statuses",
+                "commit statuses",
                 seen,
+                &mut notes,
             )
-            .await;
-        let statuses = part(statuses, "the commit statuses", &mut notes)?;
+            .await?;
         // Only its ETag matters: it says that a review comment is new or changed.
         let comments = self
             .get_seen(
@@ -295,14 +414,14 @@ impl GithubPulls {
             .await;
         let comments_changed = matches!(comments, Ok((_, true)));
         if full || pull_changed || comments_changed || seen.graph.is_none() {
-            let (owner, name) = repo.split_once('/').unwrap_or_default();
-            let variables = json!({"owner": owner, "name": name, "number": number});
-            match self.graphql(READ, variables).await {
-                Ok(data) => seen.graph = Some(data),
+            match self.read_graph(pr, seen).await {
+                Ok(()) => {}
                 Err(error) if is_refused_login(&error) => return Err(error),
+                Err(error @ IntakeError::RateLimited { .. }) => return Err(error),
                 Err(error) => notes.push(format!("Could not read the review comments: {error}")),
             }
         }
+        notes.extend(seen.graph_notes.iter().cloned());
         let graph = seen.graph.clone().unwrap_or_default();
         let repository = &graph["repository"];
         let reviewed = &repository["pullRequest"];
@@ -353,7 +472,7 @@ impl GithubPulls {
         let head_repo = pull["head"]["repo"]["full_name"].as_str();
         let base_repo = pull["base"]["repo"]["full_name"].as_str();
         Ok(PullRead {
-            node_id: text(&pull["node_id"]),
+            node_id: raw(&pull["node_id"]),
             review_marks,
             pull: PullRequest {
                 url: pr.url(),
@@ -406,7 +525,9 @@ impl GithubPulls {
             there.keep_tail = Some(LOG_BYTES);
             response = self.client.send(there).await?;
         }
-        ok(&response)?;
+        if !(200..300).contains(&response.status) {
+            return Err(refusal(SERVICE, &response));
+        }
         let log = String::from_utf8_lossy(&response.body);
         let (started, completed) = match failed {
             Some(step) => (time(&step["started_at"]), time(&step["completed_at"])),
@@ -414,20 +535,10 @@ impl GithubPulls {
         };
         let (cut, truncated) = cut_log(&log, started, completed);
         Ok(JobLog {
-            step: failed.and_then(|s| s["name"].as_str()).map(str::to_string),
+            step: failed.and_then(|s| s["name"].as_str()).map(clean),
             text: cut,
             truncated: truncated || response.body.len() >= LOG_BYTES,
         })
-    }
-}
-
-fn ok(response: &HttpResponse) -> Result<(), IntakeError> {
-    match response.status {
-        200..=299 => Ok(()),
-        status => Err(IntakeError::Status {
-            service: SERVICE,
-            status,
-        }),
     }
 }
 
@@ -459,8 +570,37 @@ fn part(
     }
 }
 
-fn text(value: &Value) -> String {
+/// A value that is not shown, such as an id.
+fn raw(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_string()
+}
+
+/// A value for the panel.
+fn text(value: &Value) -> String {
+    clean(value.as_str().unwrap_or_default())
+}
+
+/// Without the colour sequences of a terminal and without control characters but line breaks
+/// and tabs.
+fn clean(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.next_if_eq(&'[').is_some() {
+                for c in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if !c.is_control() || matches!(c, '\n' | '\t') {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn time(value: &Value) -> Option<DateTime<Utc>> {
@@ -489,9 +629,9 @@ fn encoded(value: &str) -> String {
         .collect()
 }
 
-fn checks(runs: &Value, statuses: &Value) -> Vec<PullCheck> {
+fn checks(runs: &[Value], statuses: &[Value]) -> Vec<PullCheck> {
     let mut out = Vec::new();
-    for run in runs["check_runs"].as_array().into_iter().flatten() {
+    for run in runs {
         let state = match (run["status"].as_str(), run["conclusion"].as_str()) {
             (Some("in_progress"), _) => CheckState::Running,
             (Some("completed"), Some("success")) => CheckState::Passed,
@@ -524,12 +664,15 @@ fn checks(runs: &Value, statuses: &Value) -> Vec<PullCheck> {
             name: text(&run["name"]),
             state,
             duration_seconds: took,
-            url: run["html_url"].as_str().map(str::to_string),
-            text: said.join("\n\n").chars().take(CHECK_TEXT_CHARS).collect(),
+            url: run["html_url"].as_str().map(clean),
+            text: clean(&said.join("\n\n"))
+                .chars()
+                .take(CHECK_TEXT_CHARS)
+                .collect(),
             has_log: job.is_some(),
         });
     }
-    for status in statuses["statuses"].as_array().into_iter().flatten() {
+    for status in statuses {
         let name = text(&status["context"]);
         out.push(PullCheck {
             id: format!("status:{name}"),
@@ -539,7 +682,7 @@ fn checks(runs: &Value, statuses: &Value) -> Vec<PullCheck> {
                 _ => CheckState::Failed,
             },
             duration_seconds: None,
-            url: status["target_url"].as_str().map(str::to_string),
+            url: status["target_url"].as_str().map(clean),
             text: text(&status["description"]),
             has_log: false,
             name,
@@ -568,7 +711,7 @@ fn threads(nodes: &Value) -> Vec<ReviewThread> {
                 url: comments
                     .and_then(|c| c.first())
                     .and_then(|c| c["url"].as_str())
-                    .map(str::to_string),
+                    .map(clean),
                 comments: comments
                     .into_iter()
                     .flatten()
