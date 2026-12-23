@@ -8,8 +8,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use switchyard_proto::{
     HookEvent, Progress, ProgressList, ProgressStep, SessionProgress, SessionState, StepState,
     WaitingReason,
@@ -23,16 +23,50 @@ const SENT_STEPS: usize = 100;
 /// Steps of a list that are kept.
 const KEPT_STEPS: usize = 2000;
 const MAIN: &str = "main";
+/// Lists of subagents that are kept besides that of the agent.
+const SUBAGENTS: usize = 20;
 
 #[derive(Default)]
 pub(super) struct Board {
-    known: Mutex<HashMap<String, Known>>,
+    /// Held only to read or change what is in memory, never over a disk.
+    known: Mutex<HashMap<String, Entry>>,
     gate: Mutex<Gate>,
+}
+
+struct Entry {
+    known: Known,
+    /// What the files do not have yet.
+    lists_unwritten: bool,
+    activity_unwritten: bool,
+    activity_written: Option<Instant>,
+    /// A task writes the files, or will when the pace allows.
+    writing: bool,
+    later: bool,
+    /// One writer of the files at a time; only the thread that writes waits for it.
+    disk: Arc<Mutex<()>>,
+}
+
+impl Entry {
+    fn new(known: Known) -> Self {
+        Self {
+            known,
+            lists_unwritten: false,
+            activity_unwritten: false,
+            activity_written: None,
+            writing: false,
+            later: false,
+            disk: Arc::default(),
+        }
+    }
 }
 
 impl Board {
     pub(super) fn forget(&self, session: &str) {
-        self.known.lock().unwrap().remove(session);
+        let gone = self.known.lock().unwrap().remove(session);
+        // A write that runs ends before the folder is removed.
+        if let Some(gone) = gone {
+            drop(gone.disk.lock().unwrap());
+        }
         let mut gate = self.gate.lock().unwrap();
         gate.told.remove(session);
         gate.due.remove(session);
@@ -46,16 +80,27 @@ struct Gate {
     due: HashSet<String>,
 }
 
-/// What is known of one session; the file holds exactly this.
+/// What is known of one session. `progress.json` holds it without the last action, which changes
+/// with every tool call and is in `activity.json`.
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Known {
     lists: Vec<List>,
+    #[serde(skip_serializing)]
     activity: Option<String>,
+    #[serde(skip_serializing)]
     activity_at: Option<DateTime<Utc>>,
     working_since: Option<DateTime<Utc>>,
     /// The conversation started anew: the lists go with the next new step.
     stale: bool,
+}
+
+/// `activity.json`.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Activity {
+    activity: Option<String>,
+    activity_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -108,7 +153,24 @@ impl Known {
         let list = &mut self.lists[at];
         list.role = role.or(list.role.take());
         list.updated_at = now;
-        list
+        self.cap(worker);
+        let at = self.lists.iter().position(|l| l.worker == worker);
+        &mut self.lists[at.expect("the list that was just touched")]
+    }
+
+    /// Keeps the lists of the last subagents: finished ones go first, the oldest of them.
+    fn cap(&mut self, touched: &str) {
+        while self.lists.iter().filter(|l| l.worker != MAIN).count() > SUBAGENTS {
+            let finished = |l: &List| l.counted().all(|s| s.state == StepState::Done);
+            let oldest = self
+                .lists
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.worker != MAIN && l.worker != touched)
+                .min_by_key(|(_, l)| (!finished(l), l.updated_at));
+            let Some((at, _)) = oldest else { return };
+            self.lists.remove(at);
+        }
     }
 
     /// The list that has this step: the worker's own first.
@@ -400,74 +462,174 @@ fn action(tool: &str, input: &Value, folder: &str) -> String {
     })
 }
 
+fn write(file: &Path, what: &impl Serialize) {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let Some(dir) = file.parent() else { return };
+    let new = file.with_extension("new");
+    let written = std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .and_then(|()| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&new)
+        })
+        .and_then(|out| Ok(serde_json::to_writer(out, what)?))
+        .and_then(|()| std::fs::rename(&new, file));
+    if let Err(e) = written {
+        tracing::warn!("the progress of a session is not kept: {e}");
+    }
+}
+
+fn read<T: serde::de::DeserializeOwned + Default>(file: &Path) -> T {
+    std::fs::read(file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
 impl Engine {
-    fn progress_file(&self, session: &str) -> PathBuf {
-        self.cfg
-            .data_dir
-            .join("sessions")
-            .join(session)
-            .join("progress.json")
+    fn progress_dir(&self, session: &str) -> PathBuf {
+        self.cfg.data_dir.join("sessions").join(session)
     }
 
-    /// Runs `look` on what is known of a session, read from its file the first time.
-    fn knowing<T>(&self, session: &str, look: impl FnOnce(&mut Known) -> T) -> T {
-        let mut known = self.progress.known.lock().unwrap();
-        let known = known.entry(session.to_string()).or_insert_with(|| {
-            std::fs::read(self.progress_file(session))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default()
+    /// Runs `look` on what is known of a session, read from its files the first time.
+    fn knowing<T>(&self, session: &str, look: impl FnOnce(&mut Entry) -> T) -> T {
+        if !self.progress.known.lock().unwrap().contains_key(session) {
+            let dir = self.progress_dir(session);
+            let mut known: Known = read(&dir.join("progress.json"));
+            let activity: Activity = read(&dir.join("activity.json"));
+            known.activity = activity.activity;
+            known.activity_at = activity.activity_at;
+            let mut all = self.progress.known.lock().unwrap();
+            all.entry(session.to_string())
+                .or_insert_with(|| Entry::new(known));
+        }
+        let mut all = self.progress.known.lock().unwrap();
+        let entry = all
+            .entry(session.to_string())
+            .or_insert_with(|| Entry::new(Known::default()));
+        look(entry)
+    }
+
+    /// Writes what the files of a session do not have yet. Blocks, on the disk alone.
+    fn write_progress(&self, session: &str) {
+        let of = |all: &HashMap<String, Entry>| all.get(session).map(|e| e.disk.clone());
+        let Some(disk) = of(&self.progress.known.lock().unwrap()) else {
+            return;
+        };
+        let _one = disk.lock().unwrap();
+        let (lists, activity) = {
+            let mut all = self.progress.known.lock().unwrap();
+            // Forgotten meanwhile.
+            let Some(entry) = all.get_mut(session) else {
+                return;
+            };
+            let lists = std::mem::take(&mut entry.lists_unwritten).then(|| entry.known.clone());
+            let activity = std::mem::take(&mut entry.activity_unwritten).then(|| {
+                entry.activity_written = Some(Instant::now());
+                Activity {
+                    activity: entry.known.activity.clone(),
+                    activity_at: entry.known.activity_at,
+                }
+            });
+            (lists, activity)
+        };
+        let dir = self.progress_dir(session);
+        if let Some(lists) = lists {
+            write(&dir.join("progress.json"), &lists);
+        }
+        if let Some(activity) = activity {
+            write(&dir.join("activity.json"), &activity);
+        }
+    }
+
+    /// Has the files written, off the path of the hook: changed lists at once, a new last action
+    /// alone at the pace of the updates.
+    fn keep_progress(&self, session: &str) {
+        let pace = self.cfg.progress_interval;
+        let wait = self.knowing(session, |entry| {
+            if entry.writing {
+                return None;
+            }
+            let due = entry.activity_written.map(|at| at + pace);
+            let wait = due
+                .filter(|_| !entry.lists_unwritten)
+                .and_then(|due| due.checked_duration_since(Instant::now()))
+                .filter(|wait| !wait.is_zero());
+            match wait {
+                Some(_) if entry.later => return None,
+                Some(_) => entry.later = true,
+                None if entry.lists_unwritten || entry.activity_unwritten => entry.writing = true,
+                None => return None,
+            }
+            Some(wait)
         });
-        look(known)
+        let Some(wait) = wait else { return };
+        let engine = self.arc();
+        let session = session.to_string();
+        tokio::spawn(async move {
+            if let Some(wait) = wait {
+                tokio::time::sleep(wait).await;
+                engine.knowing(&session, |entry| entry.later = false);
+                engine.keep_progress(&session);
+                return;
+            }
+            let (writer, id) = (engine.clone(), session.clone());
+            let _ = tokio::task::spawn_blocking(move || writer.write_progress(&id)).await;
+            engine.knowing(&session, |entry| entry.writing = false);
+            // What changed while it was written.
+            engine.keep_progress(&session);
+        });
     }
 
-    fn keep(&self, session: &str, known: &Known) {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        let file = self.progress_file(session);
-        let Some(dir) = file.parent() else { return };
-        let new = file.with_extension("new");
-        let written = std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .and_then(|()| {
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .mode(0o600)
-                    .open(&new)
-            })
-            .and_then(|out| Ok(serde_json::to_writer(out, known)?))
-            .and_then(|()| std::fs::rename(&new, &file));
-        if let Err(e) = written {
-            tracing::warn!("the progress of a session is not kept: {e}");
+    /// Everything that is not written yet, before Core ends.
+    pub(super) fn progress_flush(&self) {
+        let unwritten: Vec<String> = {
+            let all = self.progress.known.lock().unwrap();
+            all.iter()
+                .filter(|(_, e)| e.writing || e.lists_unwritten || e.activity_unwritten)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        for session in unwritten {
+            self.write_progress(&session);
         }
     }
 
     pub(super) fn progress_event(&self, session: &Session, event: &HookEvent) {
         let now = self.now();
-        let changed = self.knowing(&session.id, |known| {
-            let before = known.clone();
-            known.apply(event, &session.path, now);
-            let changed = *known != before;
-            if changed {
-                self.keep(&session.id, known);
-            }
-            changed
+        let changed = self.knowing(&session.id, |entry| {
+            let before = entry.known.clone();
+            entry.known.apply(event, &session.path, now);
+            let known = &entry.known;
+            let lists = known.lists != before.lists
+                || known.working_since != before.working_since
+                || known.stale != before.stale;
+            let activity =
+                known.activity != before.activity || known.activity_at != before.activity_at;
+            entry.lists_unwritten |= lists;
+            entry.activity_unwritten |= activity;
+            lists || activity
         });
         if changed {
+            self.keep_progress(&session.id);
             self.tell_progress(&session.id);
         }
     }
 
     /// A new run: what the last one was working on is over.
     pub(super) fn progress_run_began(&self, session: &str) {
-        self.knowing(session, |known| {
-            if known.working_since.take().is_some() {
-                self.keep(session, known);
+        self.knowing(session, |entry| {
+            if entry.known.working_since.take().is_some() {
+                entry.lists_unwritten = true;
             }
         });
+        self.keep_progress(session);
     }
 
     /// `session_changed` for progress: at once, or when the pace allows the next one.
@@ -530,8 +692,8 @@ impl Engine {
         if !super::runs::is_live(session.state) {
             return None;
         }
-        let mut shown = self.knowing(&session.id, |known| {
-            (*known != Known::default()).then(|| known.shown())
+        let mut shown = self.knowing(&session.id, |entry| {
+            (entry.known != Known::default()).then(|| entry.known.shown())
         })?;
         // It does not work while it waits for the owner's next message.
         if matches!(
@@ -546,6 +708,6 @@ impl Engine {
 
     pub(super) fn sessions_progress(&self, id: &str) -> ApiResult {
         self.session(id)?;
-        to_value(&self.knowing(id, |known| known.whole()))
+        to_value(&self.knowing(id, |entry| entry.known.whole()))
     }
 }

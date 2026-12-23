@@ -15,6 +15,14 @@ fn refused(message: impl Into<String>) -> WorkspaceError {
     }
 }
 
+/// The branch a commit goes to.
+#[derive(Debug, Clone, Copy)]
+pub struct OwnBranch<'a> {
+    pub name: &'a str,
+    /// Its tip when it was last pushed.
+    pub published: Option<&'a str>,
+}
+
 /// The base branch of a repository: its name, and the revision to start from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Base {
@@ -78,18 +86,45 @@ impl Git {
         Some(self.output(repo, &args, &[], LIMIT).ok()?.text())
     }
 
+    /// Removes a worktree that `commit_on_branch` made and did not get to remove.
+    pub fn remove_leftover_worktree(&self, worktree: &Path) -> Result<()> {
+        let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+        let repository = PathBuf::from(self.run(worktree, &args)?);
+        let folder = worktree.to_string_lossy();
+        self.run(&repository, &["worktree", "remove", "--force", &folder])?;
+        Ok(())
+    }
+
+    pub fn branch_tip(&self, repo: &Path, branch: &str) -> Option<String> {
+        self.commit_of(repo, &format!("refs/heads/{branch}"))
+    }
+
+    /// Whether `origin` answers that it has no such branch. No answer is no.
+    fn gone_from_origin(&self, repo: &Path, full: &str) -> bool {
+        self.origin_url(repo).is_some()
+            && self
+                .run(repo, &["ls-remote", "origin", full])
+                .is_ok_and(|listed| listed.is_empty())
+    }
+
     /// Commits what `write` changes on `branch`, which starts at `base` or goes on where it is,
-    /// with `base` merged in. `write` answers the files it wrote; with none, nothing changes.
+    /// with `base` merged in. A branch that was pushed at `published` and is gone from `origin`
+    /// was closed there: it starts from `base` again, and `write` is told. `write` answers the
+    /// files it wrote; with none, a branch that goes on does not change.
     /// `scratch` is a folder that does not exist yet, outside the repository.
     pub fn commit_on_branch(
         &self,
         repo: &Path,
         scratch: &Path,
-        branch: &str,
+        branch: OwnBranch<'_>,
         base: &str,
         message: &str,
-        write: impl FnOnce(&Path) -> std::io::Result<Vec<String>>,
+        write: impl FnOnce(&Path, bool) -> std::io::Result<Vec<String>>,
     ) -> Result<Vec<String>> {
+        let OwnBranch {
+            name: branch,
+            published,
+        } = branch;
         let full = format!("refs/heads/{branch}");
         let listed = self.run(repo, &["worktree", "list", "--porcelain"])?;
         if listed.lines().any(|l| l == format!("branch {full}")) {
@@ -103,7 +138,11 @@ impl Git {
             self.run(repo, &["merge-base", "--is-ancestor", b, a])
                 .is_ok()
         };
+        let anew = published
+            .is_some_and(|sent| old.as_ref().is_some_and(|old| contains(old, sent)))
+            && self.gone_from_origin(repo, &full);
         let start = match (&old, &there) {
+            _ if anew => base.to_string(),
             (Some(old), Some(there)) if contains(there, old) => there.clone(),
             (Some(old), _) => old.clone(),
             (None, Some(there)) => there.clone(),
@@ -116,9 +155,9 @@ impl Git {
             &[],
             LIMIT,
         )?;
-        let done = self.commit_there(scratch, base, message, write);
+        let done = self.commit_there(scratch, base, message, |dir| write(dir, anew));
         let done = done.and_then(|files| {
-            if !files.is_empty() {
+            if !files.is_empty() || anew {
                 let new = self.run(scratch, &["rev-parse", "HEAD"])?;
                 // Only when the branch is still where it was.
                 let old = old.clone().unwrap_or_default();

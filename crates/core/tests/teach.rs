@@ -87,7 +87,7 @@ struct Rig {
     _dir: tempfile::TempDir,
     root: PathBuf,
     cfg: CoreConfig,
-    _core: CoreHandle,
+    core: Option<CoreHandle>,
     client: Client,
     repo: PathBuf,
     github: Arc<Mutex<Github>>,
@@ -183,7 +183,7 @@ cat "$d/codex.json""#,
         _dir: dir,
         root,
         cfg,
-        _core: core,
+        core: Some(core),
         client,
         repo,
         github,
@@ -206,6 +206,60 @@ impl Rig {
         let answer = self.call(method, params).await;
         assert!(answer.get("error").is_none(), "{method} failed: {answer}");
         answer["result"].clone()
+    }
+
+    async fn stop(&mut self) {
+        self.core.take().unwrap().stop().await;
+    }
+
+    /// Core again, on the same data.
+    async fn start(&mut self) {
+        let store = Arc::new(Store::open(self.cfg.db_path()).unwrap());
+        let broker = Arc::new(
+            Broker::new(Arc::new(NoCommands))
+                .with_platform(Platform::MacOs)
+                .with_keychain(Arc::new(Keychain::default())),
+        );
+        let http = Arc::new(FakeHttp::new(|_| HttpResponse::json(404, &json!({}))));
+        let core = app::start(self.cfg.clone(), store, broker, http).await;
+        self.core = Some(core.unwrap_or_else(|e| panic!("{e}")));
+        self.client = Client::connect(&self.cfg.socket_path).await;
+    }
+
+    fn kept_file(&self) -> PathBuf {
+        self.cfg.data_dir.join("teach.json")
+    }
+
+    /// Connects GitHub to a repository whose pushes go to a local folder, which is returned.
+    async fn github_on(&mut self) -> PathBuf {
+        let bare = self.root.join("shop.git");
+        git(&self.root, &["init", "-q", "--bare", "shop.git"]);
+        // What Core reads is GitHub; what is pushed to and fetched from is the folder. Nothing
+        // goes on the network: the stand-in for ssh serves the folder itself.
+        let ssh = script(
+            &self.root.join("ssh-stand-in"),
+            &format!(
+                r#"case "$*" in
+*receive-pack*) exec git receive-pack '{bare}' ;;
+*) exec git upload-pack '{bare}' ;;
+esac"#,
+                bare = bare.display()
+            ),
+        );
+        for (key, value) in [
+            ("remote.origin.url", "git@github.com:example/shop.git"),
+            ("remote.origin.pushurl", bare.to_str().unwrap()),
+            ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+            ("core.sshCommand", &ssh),
+        ] {
+            git(&self.repo, &["config", key, value]);
+        }
+        self.ok(
+            "connectors.set_token",
+            json!({"name": "github", "token": "ghp_invented"}),
+        )
+        .await;
+        bare
     }
 
     fn judges(&self, tool: &str, groups: Value) {
@@ -575,22 +629,7 @@ async fn an_import_of_agents_md_writes_one_file() {
 #[tokio::test]
 async fn with_github_the_branch_is_pushed_and_one_pull_request_is_opened() {
     let mut rig = rig(&[]).await;
-    let bare = rig.root.join("shop.git");
-    git(&rig.root, &["init", "-q", "--bare", "shop.git"]);
-    // What Core reads is GitHub; what is pushed to is the folder. Nothing goes on the network.
-    for (key, value) in [
-        ("remote.origin.url", "git@github.com:example/shop.git"),
-        ("remote.origin.pushurl", bare.to_str().unwrap()),
-        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
-        ("core.sshCommand", "false"),
-    ] {
-        git(&rig.repo, &["config", key, value]);
-    }
-    rig.ok(
-        "connectors.set_token",
-        json!({"name": "github", "token": "ghp_invented"}),
-    )
-    .await;
+    let bare = rig.github_on().await;
     let id = rig.proposed().await;
 
     rig.github.lock().unwrap().down = true;
@@ -639,4 +678,173 @@ async fn a_line_must_be_one_line_and_a_plain_folder_is_written_directly() {
         let text = std::fs::read_to_string(rig.repo.join(file)).unwrap();
         assert_eq!(text, "## From your corrections\n\n- Branches only.\n");
     }
+}
+
+/// The entry with this line, after another look that finds it.
+async fn proposed_line(rig: &mut Rig, said: &str, line: &str) -> String {
+    rig.claude_said(said);
+    rig.claude_said(said);
+    rig.judges("claude", json!([group(said, &["c1", "c2"], line)]));
+    let view = rig.look().await;
+    let found = view["entries"].as_array().unwrap().iter();
+    let mut found = found.filter(|e| e["line"] == line);
+    found.next().unwrap_or_else(|| panic!("{view}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn a_closed_pull_request_and_its_deleted_branch_do_not_come_back() {
+    let mut rig = rig(&[]).await;
+    let bare = rig.github_on().await;
+    let id = rig.proposed().await;
+    assert_eq!(rig.add(&id).await["state"], "pull_request");
+    // The owner closed it and deleted the branch there.
+    git(&bare, &["branch", "-D", BRANCH]);
+    git(
+        &rig.repo,
+        &["update-ref", "-d", &format!("refs/remotes/origin/{BRANCH}")],
+    );
+    rig.github.lock().unwrap().opened.clear();
+    let other = proposed_line(&mut rig, "run the linter first", "Run the linter.").await;
+    assert_eq!(rig.add(&other).await["state"], "pull_request");
+    for place in [&rig.repo, &bare] {
+        let text = git(place, &["show", &format!("{BRANCH}:CLAUDE.md")]);
+        assert!(text.contains("Run the linter."), "{text}");
+        assert!(!text.contains(LINE), "the refused line came back: {text}");
+    }
+}
+
+#[tokio::test]
+async fn an_entry_left_in_adding_by_a_restart_can_be_added_again() {
+    let mut rig = rig(&[]).await;
+    let id = rig.proposed().await;
+    let not_yet = proposed_line(&mut rig, "run the linter first", "Run the linter.").await;
+    rig.add(&id).await;
+    rig.stop().await;
+    let text = std::fs::read_to_string(rig.kept_file()).unwrap();
+    let mut kept: Value = serde_json::from_str(&text).unwrap();
+    let project = rig.repo.to_str().unwrap().to_string();
+    for entry in kept[&project]["entries"].as_array_mut().unwrap() {
+        entry["state"] = json!("adding");
+    }
+    std::fs::write(rig.kept_file(), kept.to_string()).unwrap();
+    rig.start().await;
+    let view = rig.ok("teach.list", rig.project()).await;
+    // One was committed before Core stopped, the other was not.
+    assert_eq!(entry(&view, &id)["state"], "branch", "{view}");
+    assert_eq!(entry(&view, &not_yet)["state"], "open", "{view}");
+}
+
+#[tokio::test]
+async fn an_entry_of_a_later_version_is_kept_in_a_private_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = rig(&[]).await;
+    let id = rig.proposed().await;
+    let mode = std::fs::metadata(rig.kept_file()).unwrap().permissions();
+    assert_eq!(mode.mode() & 0o777, 0o600);
+    rig.stop().await;
+    let text = std::fs::read_to_string(rig.kept_file()).unwrap();
+    let mut kept: Value = serde_json::from_str(&text).unwrap();
+    let project = rig.repo.to_str().unwrap().to_string();
+    let entries = kept[&project]["entries"].as_array_mut().unwrap();
+    entries.push(
+        json!({"id": "later", "said": "something else", "conversations": 2,
+                        "line": "A line.", "state": "from_a_later_version"}),
+    );
+    std::fs::write(rig.kept_file(), kept.to_string()).unwrap();
+    rig.start().await;
+    let view = rig.ok("teach.list", rig.project()).await;
+    assert_eq!(view["entries"].as_array().unwrap().len(), 1, "{view}");
+    assert_eq!(view["entries"][0]["id"], id);
+    rig.ok("teach.refuse", json!({"project": rig.repo, "id": id}))
+        .await;
+    let text = std::fs::read_to_string(rig.kept_file()).unwrap();
+    assert!(text.contains("from_a_later_version"), "{text}");
+}
+
+#[tokio::test]
+async fn an_open_proposal_stays_when_a_later_look_does_not_name_it() {
+    let mut rig = rig(&[]).await;
+    let id = rig.proposed().await;
+    rig.judges("claude", json!([]));
+    let view = rig.look().await;
+    assert_eq!(entry(&view, &id)["state"], "open", "{view}");
+}
+
+#[tokio::test]
+async fn a_line_of_one_tool_is_not_sent_to_the_other() {
+    let mut rig = rig(&[]).await;
+    let id = rig.proposed().await;
+    rig.ok("teach.refuse", json!({"project": rig.repo, "id": id}))
+        .await;
+    rig.codex_said("said to codex, one");
+    rig.codex_said("said to codex, two");
+    rig.judges("codex", json!([]));
+    rig.look().await;
+    assert!(rig.sent_to("claude").contains(LINE));
+    let sent = rig.sent_to("codex");
+    assert!(sent.contains("said to codex, one"), "{sent}");
+    assert!(!sent.contains(LINE), "{sent}");
+}
+
+#[tokio::test]
+async fn opening_the_panel_fetches_what_was_merged_elsewhere() {
+    let mut rig = rig(&[]).await;
+    let bare = rig.root.join("shop.git");
+    git(&rig.root, &["init", "-q", "--bare", "shop.git"]);
+    git(
+        &rig.repo,
+        &["remote", "add", "origin", bare.to_str().unwrap()],
+    );
+    git(&rig.repo, &["push", "-q", "origin", "main"]);
+    let id = rig.proposed().await;
+    assert_eq!(rig.add(&id).await["state"], "branch");
+    // Merged on another computer.
+    git(
+        &rig.root,
+        &["clone", "-q", "-b", "main", "shop.git", "other"],
+    );
+    let other = rig.root.join("other");
+    std::fs::write(other.join("CLAUDE.md"), format!("- {LINE}\n")).unwrap();
+    git(&other, &["add", "CLAUDE.md"]);
+    git(
+        &other,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "m",
+        ],
+    );
+    git(&other, &["push", "-q", "origin", "main"]);
+    for _ in 0..500 {
+        let view = rig.ok("teach.list", rig.project()).await;
+        if entry(&view, &id)["state"] == "merged" {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the merge was not seen");
+}
+
+#[tokio::test]
+async fn a_worktree_left_by_a_stopped_core_is_removed_at_start() {
+    let mut rig = rig(&[]).await;
+    rig.stop().await;
+    let left = rig.cfg.data_dir.join("teach/wt-left");
+    std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+    git(
+        &rig.repo,
+        &["worktree", "add", "-q", "--detach", left.to_str().unwrap()],
+    );
+    rig.start().await;
+    assert!(!left.exists());
+    let listed = git(&rig.repo, &["worktree", "list"]);
+    assert!(!listed.contains("wt-left"), "{listed}");
 }

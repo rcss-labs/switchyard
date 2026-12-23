@@ -248,6 +248,79 @@ async fn a_start_that_fails_leaves_no_copies_and_retry_brings_them() {
     rig.wait_for(&id, "prepared", |s| s["state"] != "preparing")
         .await;
     assert_eq!(listed(&dir), ["note.txt"]);
+    // Nothing waits to be copied again.
+    assert!(!rig.cfg.data_dir.join("attachments").join(&id).exists());
     let launch = rig.yard(&id).await.launch();
     assert!(prompt_of(&launch.argv).ends_with("note.txt"), "{launch:?}");
+}
+
+#[tokio::test]
+async fn names_that_one_disk_takes_for_the_same_do_not_delete_each_other() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let dir = folder(&s);
+    // The same word with one code point, and with a letter and its accent.
+    for (first, second, content) in [
+        ("Shot.png", "shot.png", "one"),
+        ("caf\u{e9}.txt", "cafe\u{301}.txt", "two"),
+    ] {
+        let one = owned(&rig, first, content.as_bytes());
+        let done = rig
+            .ok("sessions.attach", json!({"id": id, "paths": [one]}))
+            .await;
+        let kept = done["files"][0]["path"].as_str().unwrap().to_string();
+        std::fs::remove_file(&one).unwrap();
+        let other = owned(&rig, second, b"other");
+        let done = rig
+            .ok("sessions.attach", json!({"id": id, "paths": [other]}))
+            .await;
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), content);
+        let name = done["files"][0]["name"].as_str().unwrap();
+        assert!(name.contains("-2."), "{name}");
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"other");
+    }
+}
+
+#[tokio::test]
+async fn a_file_named_like_a_temporary_one_stays() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let odd = [
+        owned(&rig, ".part-note", b"mine"),
+        owned(&rig, ".switchyard-part-note", b"mine too"),
+    ];
+    let done = rig
+        .ok("sessions.attach", json!({"id": id, "paths": odd}))
+        .await;
+    let note = owned(&rig, "note", b"x");
+    rig.ok("sessions.attach", json!({"id": id, "paths": [note]}))
+        .await;
+    for (file, content) in done["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(["mine", "mine too"])
+    {
+        let path = file["path"].as_str().unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), content);
+    }
+}
+
+#[tokio::test]
+async fn a_picture_below_a_comma_is_named_and_not_an_option() {
+    let mut rig = rig().await;
+    let own = rig.root.join("home/a,b");
+    std::fs::create_dir_all(&own).unwrap();
+    let shot = owned(&rig, "shot.png", b"\x89PNG");
+    let s = rig
+        .create(
+            json!({"kind": "folder", "path": own}),
+            json!({"agent": "codex", "attachments": [shot]}),
+        )
+        .await;
+    let launch = rig.yard(&id_of(&s)).await.launch();
+    assert!(!launch.argv.iter().any(|a| a.starts_with("--image")));
+    assert!(prompt_of(&launch.argv).ends_with("shot.png"));
 }

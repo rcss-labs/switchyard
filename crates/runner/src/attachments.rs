@@ -9,7 +9,8 @@ use std::path::{Component, Path, PathBuf};
 
 /// Makes git pass over the whole folder, in every kind of workspace.
 pub const HIDE: &str = ".gitignore";
-const PART: &str = ".part-";
+/// What a file is called while it is written. No copy is given such a name.
+pub const PART: &str = ".switchyard-part-";
 
 fn folder_of(folder: &str) -> OpResult<PathBuf> {
     let folder = Path::new(folder);
@@ -75,8 +76,9 @@ pub(crate) fn put(folder: &str, name: &str, offset: u64, data: &str, last: bool)
     open.open(&part)?.write_all(&data)?;
     if last {
         // Fails when the name is taken.
-        std::fs::hard_link(&part, dir.join(name))?;
+        let named = std::fs::hard_link(&part, dir.join(name));
         std::fs::remove_file(part)?;
+        named?;
     }
     Ok(())
 }
