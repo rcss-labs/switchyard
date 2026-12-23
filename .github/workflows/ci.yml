@@ -36,17 +36,7 @@ jobs:
       # On a pull request HEAD is its merge into main, so the first parent is main.
       - name: Look at the changed files
         id: look
-        run: |
-          set -euo pipefail
-          files="$(git diff --name-only HEAD^1 HEAD)"
-          echo "$files"
-          touched() { if grep -qE "^(\.github/workflows/ci\.yml$|$2)" <<<"$files"; then echo "$1=true"; else echo "$1=false"; fi; }
-          {
-            touched rust 'crates/|Cargo\.|scripts/test-critical\.sh$'
-            touched kde 'apps/kde/|branding/'
-            touched gnome 'apps/gnome/|branding/|crates/|Cargo\.'
-            touched macos 'apps/macos/|branding/|\.github/workflows/terminal\.yml$'
-          } >>"$GITHUB_OUTPUT"
+        run: scripts/ci-changes.sh "$GITHUB_EVENT_NAME" >>"$GITHUB_OUTPUT"
 
   rust-linux:
     name: Rust (ubuntu-26.04)
