@@ -45,6 +45,7 @@ public:
     void showAsked(const QString &agentId, const QString &needle) override;
     /// What the terminal holds, scrollback first, one entry a row; empty when it cannot be read.
     QStringList rows(const QString &agentId) const;
+    QStringList screen(const QString &agentId) const override;
     /// The bar that scrolls the terminal (Konsole keeps one also when it is not shown), and the view it belongs to.
     QScrollBar *scrollBar(const QString &agentId) const;
     QWidget *display(const QString &agentId) const;

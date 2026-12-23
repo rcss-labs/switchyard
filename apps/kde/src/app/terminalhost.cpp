@@ -214,11 +214,11 @@ quint64 TerminalHost::typable(const QString &agentId) const
     return it != m_terminals.constEnd() && !it->exited && it->part && isProcessAlive(agentId) ? it->serial : 0;
 }
 
-QStringList TerminalHost::rows(const QString &agentId) const
+namespace {
+/// The rows from the `first` on, the scrollback counted; the screen begins at the scroll bar's maximum.
+QStringList readRows(QWidget *view, const QScrollBar *bar, int first)
 {
     // Konsole's view offers its text to screen readers, the scrollback included, by line and column.
-    QWidget *view = display(agentId);
-    const QScrollBar *bar = scrollBar(agentId);
     auto *accessible = view ? QAccessible::queryAccessibleInterface(view) : nullptr;
     auto *text = accessible ? accessible->textInterface() : nullptr;
     if (!text || !bar || bar->pageStep() <= 0) return {};
@@ -226,9 +226,21 @@ QStringList TerminalHost::rows(const QString &agentId) const
     if (columns <= 0) return {};
     QStringList out;
     const int count = bar->maximum() + bar->pageStep();
-    out.reserve(count);
-    for (int row = 0; row < count; ++row) out << text->text(row * columns, (row + 1) * columns - 1);
+    out.reserve(count - first);
+    for (int row = first; row < count; ++row) out << text->text(row * columns, (row + 1) * columns - 1);
     return out;
+}
+}
+
+QStringList TerminalHost::rows(const QString &agentId) const
+{
+    return readRows(display(agentId), scrollBar(agentId), 0);
+}
+
+QStringList TerminalHost::screen(const QString &agentId) const
+{
+    const QScrollBar *bar = scrollBar(agentId);
+    return bar ? readRows(display(agentId), bar, bar->maximum()) : QStringList();
 }
 
 void TerminalHost::showAsked(const QString &agentId, const QString &needle)

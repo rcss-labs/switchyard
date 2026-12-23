@@ -70,6 +70,8 @@ struct RecordingTerminals : AnswerTerminals {
     quint64 typable(const QString &agent) const override { return here.value(agent, 0); }
     void type(const QString &agent, const QString &bytes) override { typed[agent] << bytes; if (onType) onType(); }
     void showAsked(const QString &agent, const QString &needle) override { shown << agent + ":" + needle; }
+    QHash<QString, QStringList> screens;
+    QStringList screen(const QString &agent) const override { return screens.value(agent); }
 };
 
 /// A Core that answers as docs/api.md says, at once.
@@ -163,16 +165,38 @@ struct Setup {
 static const QString enter = "\r", escape = "\x1b";
 static QString paste(const QString &text) { return "\x1b[200~" + text + "\x1b[201~"; }
 
+static const QStringList codexDialog{"  Would you like to run the following command?", "", "  $ ls -la", "",
+                                     "  Yes, proceed (y)", "  No, and tell Codex what to do differently (esc)", "",
+                                     "  Press enter to confirm or esc to cancel", ""};
+
+static Question codexPermission(const QString &id = "p1")
+{
+    Question q = permission(id);
+    q.dialog = "esc to cancel";
+    return q;
+}
+
+/// s2 is Codex and asks before its dialog is on the screen.
+static void askCodex(Setup &t, const Question &q = codexPermission(), const QList<Question> &then = {})
+{
+    Session s = t.core.sessions.value("s2");
+    s.agent = AgentKind::Codex;
+    t.core.set(s);
+    t.core.ask("s2", q, then);
+    t.open("s2");
+}
+
 class TstQuestions : public QObject {
     Q_OBJECT
 private slots:
     void aSessionCarriesItsQuestion()
     {
-        const auto s = Session::fromJson(QJsonDocument::fromJson(R"({"id":"s","question":{"id":"q","kind":"choice","title":"Which?","text":"Which?","yes_no":false,"questions":[{"question":"Which?","header":"H","multi":true,"options":[{"label":"A","description":"a"}]}],"from":"Explore","position":2,"count":3,"asked_at":"2026-01-01T00:00:00Z"}})").object());
+        const auto s = Session::fromJson(QJsonDocument::fromJson(R"({"id":"s","question":{"id":"q","kind":"choice","title":"Which?","text":"Which?","yes_no":false,"questions":[{"question":"Which?","header":"H","multi":true,"options":[{"label":"A","description":"a"}]}],"from":"Explore","dialog":"esc to cancel","position":2,"count":3,"asked_at":"2026-01-01T00:00:00Z"}})").object());
         QVERIFY(s && s->question);
         const Question q = *s->question;
         QCOMPARE(q.kind, QString("choice"));
         QCOMPARE(q.from, QString("Explore"));
+        QCOMPARE(q.dialog, QString("esc to cancel"));
         QCOMPARE(q.position, 2);
         QCOMPARE(q.count, 3);
         QVERIFY(q.askedAt.isValid());
@@ -690,6 +714,141 @@ private slots:
             QCOMPARE(t.core.answers.size(), expected ? 1 : 0);
             if (expected) QVERIFY(t.core.answers[0].second == answer::inTerminal());
         }
+    }
+
+    // ---- before a key is typed (Codex) ------------------------------------------------------------------
+
+    void aDialogIsSeenOnlyInTheLastLinesOfTheScreen()
+    {
+        QVERIFY(showsDialog(codexDialog, "esc to cancel"));
+        QVERIFY(showsDialog({"Press enter to confirm or ESC to", "  cancel  "}, "esc to cancel"));
+        QVERIFY2(showsDialog({"esc to cancel", "", "a", "", "b", "c", "d", "", ""}, "esc to cancel"), "empty lines do not count");
+        QVERIFY(!showsDialog({"esc to cancel", "a", "b", "c", "d", "e"}, "esc to cancel"));
+        QVERIFY(!showsDialog({}, "esc to cancel"));
+        QVERIFY(!showsDialog(codexDialog, ""));
+    }
+
+    void aDialogThatIsThereIsAnsweredAtOnce()
+    {
+        Setup t;
+        t.terminals.screens["s2"] = codexDialog;
+        askCodex(t);
+        t.c.clickButton(0);
+        QCOMPARE(t.core.answers.size(), 1);
+        QTRY_COMPARE(t.terminals.typed.value("s2"), QStringList{"y"});
+    }
+
+    void theAnswerWaitsForTheDialog()
+    {
+        Setup t;
+        qint64 now = 1000;
+        t.c.setClock([&] { return now; });
+        t.terminals.screens["s2"] = {"> list the files", "  Running hooks"};
+        askCodex(t);
+        t.c.clickButton(0);
+        now += 9000;
+        QTest::qWait(150);
+        QVERIFY2(t.core.answers.isEmpty(), "a key before the dialog is lost");
+        QVERIFY(t.c.busy("s2"));
+        QCOMPARE(t.c.controls().value("note").toString(), QString("Sending\u2026"));
+        t.terminals.screens["s2"] = {"  Press enter to confirm or esc to", "  cancel"};
+        QTRY_COMPARE(t.core.answers.size(), 1);
+        QTRY_COMPARE(t.terminals.typed.value("s2"), QStringList{"y"});
+    }
+
+    void aDialogThatNeverComesSendsNothing()
+    {
+        Setup t;
+        qint64 now = 1000;
+        t.c.setClock([&] { return now; });
+        askCodex(t);
+        t.c.setText("use find");
+        t.c.send();
+        now += 14900;
+        QTest::qWait(150);
+        QVERIFY(t.c.busy("s2"));
+        now += 100;
+        QTRY_VERIFY(!t.c.busy("s2"));
+        QVERIFY(t.core.answers.isEmpty() && t.terminals.typed.isEmpty());
+        QCOMPARE(t.c.phaseSentence("s2", "p1"), QString("The question has not appeared in the terminal yet. Nothing was sent."));
+        QCOMPARE(t.c.draftText(), QString("use find"));
+        QVERIFY(t.c.open());
+        QVERIFY2(t.c.controls().value("sendEnabled").toBool(), "it can be tried again");
+    }
+
+    void theDialogFurtherUpDoesNotCount()
+    {
+        Setup t;
+        t.terminals.screens["s2"] = codexDialog + QStringList{"> done", "  a", "  b", "  c", "  d"};
+        askCodex(t);
+        t.c.clickButton(0);
+        QTest::qWait(150);
+        QVERIFY(t.core.answers.isEmpty());
+    }
+
+    void nothingIsSentWhenTheQuestionEndsOrTheOwnerLeaves()
+    {
+        {
+            Setup t;
+            askCodex(t, codexPermission(), {});
+            t.c.clickButton(0);
+            t.core.ask("s2", codexPermission("p2")); // the first one was answered in the terminal
+            t.terminals.screens["s2"] = codexDialog;
+            QTest::qWait(150);
+            QVERIFY(t.core.answers.isEmpty() && t.terminals.typed.isEmpty());
+            QVERIFY(!t.c.busy("s2"));
+            QVERIFY2(!t.c.open(), "it did not end here");
+        }
+        {
+            Setup t;
+            askCodex(t);
+            t.c.clickButton(0);
+            t.c.setAgent("s1");
+            t.c.setAgent("s2");
+            t.terminals.screens["s2"] = codexDialog;
+            QTest::qWait(150);
+            QVERIFY(t.core.answers.isEmpty() && t.terminals.typed.isEmpty());
+            QVERIFY(!t.c.busy("s2"));
+            QCOMPARE(t.c.phase("s2", "p1"), QString("ready"));
+        }
+    }
+
+    void theOwnersKeyCountsOnlyWhileTheDialogIsUp()
+    {
+        Setup t;
+        askCodex(t);
+        t.c.ownerAnsweredInTerminal("s2");
+        QVERIFY(t.core.answers.isEmpty());
+        t.terminals.screens["s2"] = codexDialog;
+        t.c.ownerAnsweredInTerminal("s2");
+        QCOMPARE(t.core.answers.size(), 1);
+        QVERIFY(t.core.answers[0].second == answer::inTerminal());
+    }
+
+    void theNextCodexQuestionWaitsForItsDialogToo()
+    {
+        Setup t;
+        t.terminals.screens["s2"] = codexDialog;
+        askCodex(t, codexPermission(), {codexPermission("p2")});
+        t.terminals.onType = [&] { t.terminals.screens["s2"] = {"> ran it"}; };
+        t.c.clickButton(0);
+        QVERIFY(t.c.open());
+        QTRY_VERIFY(!t.c.busy("s2"));
+        QTest::qWait(60);
+        t.c.clickButton(0);
+        QTest::qWait(150);
+        QCOMPARE(t.core.answers.size(), 1);
+        t.terminals.screens["s2"] = codexDialog;
+        QTRY_COMPARE(t.core.answers.size(), 2);
+    }
+
+    void claudeIsAnsweredWithoutWaiting()
+    {
+        Setup t;
+        t.core.ask("s1", permission());
+        t.open("s1");
+        t.c.clickButton(0);
+        QCOMPARE(t.core.answers.size(), 1);
     }
 
     void showInTerminalLooksForTheMessagesQuestion()

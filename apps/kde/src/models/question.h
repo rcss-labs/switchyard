@@ -90,6 +90,10 @@ struct AnswerControls {
     static AnswerControls of(const AgentAsk &ask, AgentKind agent, bool canType, bool terminalOnly, bool busy, const AnswerDraft &draft);
 };
 
+/// Whether `text` is in the last five lines of a screen that are not empty, joined over line ends; only letters and
+/// digits count, in any case.
+bool showsDialog(const QStringList &screen, const QString &text);
+
 /// The row of a terminal where `needle` begins, the last time it shows. A CLI wraps and indents what it prints and
 /// draws Markdown its own way, so only letters and digits are compared.
 std::optional<int> findRow(const QString &needle, const QStringList &rows);

@@ -9,6 +9,7 @@ namespace sy {
 namespace {
 const QString ready = QStringLiteral("ready");
 const QString kAnswer = QStringLiteral("sessions.answer");
+constexpr qint64 kDialogLimit = 15000;
 QString kindName(AgentAsk::Kind kind)
 {
     static const QStringList names{"permission", "choice", "plan", "message", "finished", "terminal", "unknown"};
@@ -20,6 +21,7 @@ bool hasDialog(const std::optional<Session> &s) { return s && s->question && s->
 QuestionsController::QuestionsController(RpcFunction rpc, SessionLookup session, QObject *parent)
     : QObject(parent), m_rpc(std::move(rpc)), m_session(std::move(session))
 {
+    m_clock = [] { return QDateTime::currentMSecsSinceEpoch(); };
     m_settle.setSingleShot(true);
     m_settle.setInterval(500);
     connect(&m_settle, &QTimer::timeout, this, &QuestionsController::refresh);
@@ -64,6 +66,7 @@ void QuestionsController::setAgent(const QString &id)
 {
     if (id == m_agent) return;
     close();
+    stopWaiting(m_agent); // the owner left: nothing is sent
     m_agent = id;
     refresh();
 }
@@ -76,8 +79,9 @@ void QuestionsController::sessionChanged(const Session &session)
     const QString before = m_keys.value(session.id);
     m_keys.insert(session.id, key);
     if (changedQuestion) {
+        stopWaiting(session.id);
         // Answered from the dropdown, and the next question is there with it: it takes the old one's place.
-        const QString was = m_phases.value({session.id, before}).name;
+        const QString was = m_phases.value({session.id, before}).name; // empty for one that still waited
         const bool follows = (was == QLatin1String("sending") || was == QLatin1String("sent")) && a && !a->questionId.isEmpty();
         // What was sent or refused belongs to the old question.
         m_phases.removeIf([&](auto it) { return it.key().first == session.id && it.value().name != QLatin1String("sending"); });
@@ -137,7 +141,7 @@ QVariantMap QuestionsController::controls() const
     const QString now = phase(m_agent, a->key);
     QString note, noteKind = now;
     if (now == QLatin1String("failed") || now == QLatin1String("terminalOnly")) note = phaseSentence(m_agent, a->key);
-    else if (now == QLatin1String("sending")) note = QStringLiteral("Sending\u2026");
+    else if (now == QLatin1String("sending") || now == QLatin1String("waiting")) note = QStringLiteral("Sending\u2026");
     else if (now == QLatin1String("sent")) note = QStringLiteral("Sent. Waiting for the agent\u2026");
     else if (!c.reason.isEmpty()) { note = c.reason; noteKind = QStringLiteral("reason"); }
     return {{"buttons", buttons}, {"field", c.hasField}, {"placeholder", c.placeholder}, {"fieldEnabled", c.fieldEnabled},
@@ -283,8 +287,50 @@ void QuestionsController::answerAgent(const QJsonObject &answer, const QString &
     // Before the call: the steps go to the terminal that was there at the click, or nowhere.
     typing->terminal = m_terminals ? m_terminals->typable(id) : 0;
     began(id, a->key);
-    const QJsonObject params{{"id", id}, {"question_id", a->questionId.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(a->questionId)},
-                             {"answer", answer}};
+    const auto s = m_session(id);
+    if (s && s->question && !s->question->dialog.isEmpty()) {
+        // Codex takes no key before its dialog is there, and the answer must not be taken for given.
+        typing->dialog = s->question->dialog;
+        typing->dialogDeadline = m_clock() + kDialogLimit;
+        m_phases.insert({id, a->key}, {QStringLiteral("waiting"), {}});
+        m_waits.insert(id, typing);
+        refresh();
+        awaitDialog(typing);
+    } else {
+        deliver(typing);
+    }
+}
+
+void QuestionsController::awaitDialog(std::shared_ptr<Typing> typing)
+{
+    const QString &id = typing->id, &key = typing->key;
+    if (m_waits.value(id) != typing) return; // given up
+    if (m_terminals && showsDialog(m_terminals->screen(id), typing->dialog)) {
+        m_waits.remove(id);
+        m_phases.insert({id, key}, {QStringLiteral("sending"), {}});
+        refresh();
+        return deliver(typing);
+    }
+    if (m_clock() >= typing->dialogDeadline) {
+        m_waits.remove(id);
+        ended(id, key, {ready, {}});
+        return report(QStringLiteral("The question has not appeared in the terminal yet. Nothing was sent."), id, key, typing->questionId,
+                      typing->answer);
+    }
+    QTimer::singleShot(50, this, [this, typing] { awaitDialog(typing); });
+}
+
+void QuestionsController::stopWaiting(const QString &id)
+{
+    const auto typing = m_waits.take(id);
+    if (typing) ended(id, typing->key, {ready, {}});
+}
+
+void QuestionsController::deliver(std::shared_ptr<Typing> typing)
+{
+    const QString id = typing->id;
+    const QJsonValue question = typing->questionId.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(typing->questionId);
+    const QJsonObject params{{"id", id}, {"question_id", question}, {"answer", typing->answer}};
     m_rpc(kAnswer, params, [this, typing](const RpcResult &r) {
         const QString &id = typing->id, &key = typing->key;
         if (!r.ok && r.errorCode == error_code::QuestionGone) {
@@ -395,6 +441,8 @@ void QuestionsController::ownerAnsweredInTerminal(const QString &id)
     const auto s = m_session(id);
     if (!m_supported || !s || !s->question) return;
     const Question &q = *s->question;
+    // Codex's dialog is not up yet: that key answered nothing.
+    if (!q.dialog.isEmpty() && !(m_terminals && showsDialog(m_terminals->screen(id), q.dialog))) return;
     if ((q.kind != QLatin1String("permission") && q.kind != QLatin1String("plan")) || m_reported.contains(q.id)) return;
     m_reported.insert(q.id);
     m_rpc(kAnswer, {{"id", id}, {"question_id", q.id}, {"answer", answer::inTerminal()}}, [](const RpcResult &) {});

@@ -266,7 +266,7 @@ void FakeDaemon::install()
             const auto st = sessions.value(onScreen).state;
             // An agent nobody used for days is not brought back for being looked at.
             const bool asleep = unusedForDays(sessions.value(onScreen), QDateTime::currentDateTimeUtc());
-            if (!asleep && (st == SessionState::Running || st == SessionState::WaitingOnMe)) {
+            if (!asleep && sessions.value(onScreen).terminal != TerminalStatus::Elsewhere && (st == SessionState::Running || st == SessionState::WaitingOnMe)) {
                 offered.insert(onScreen);
                 QTimer::singleShot(0, this, [this, onScreen] { m_server.pushEvent({{"type", "terminal_wanted"}, {"data", QJsonObject{{"session_id", onScreen}}}}); });
             }

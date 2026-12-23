@@ -217,6 +217,19 @@ AnswerControls AnswerControls::of(const AgentAsk &ask, AgentKind agent, bool can
     return controls;
 }
 
+bool showsDialog(const QStringList &screen, const QString &text)
+{
+    const QString wanted = lettersAndDigits(text);
+    QString last;
+    int lines = 0;
+    for (auto row = screen.crbegin(); row != screen.crend() && lines < 5; ++row) {
+        if (row->trimmed().isEmpty()) continue;
+        last.prepend(lettersAndDigits(*row));
+        ++lines;
+    }
+    return !wanted.isEmpty() && last.contains(wanted);
+}
+
 std::optional<int> findRow(const QString &needle, const QStringList &rows)
 {
     const QString wanted = lettersAndDigits(needle);

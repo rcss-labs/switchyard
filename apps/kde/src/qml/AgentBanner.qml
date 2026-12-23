@@ -63,12 +63,13 @@ Rectangle {
         }
         contentItem: RowLayout {
             spacing: Kirigami.Units.largeSpacing
-            Kirigami.Icon {
-                source: "dialog-question"
-                isMask: true
-                color: banner.askColors.accent
+            // Drawn here: the theme's question icon keeps its own colour.
+            Rectangle {
                 implicitWidth: Kirigami.Units.iconSizes.smallMedium
                 implicitHeight: implicitWidth
+                radius: width / 2
+                color: Brand.signalOrange
+                QQC2.Label { anchors.centerIn: parent; text: "?"; textFormat: Text.PlainText; color: Brand.carbon; font.bold: true; Accessible.ignored: true }
             }
             QQC2.Label {
                 id: askTitle

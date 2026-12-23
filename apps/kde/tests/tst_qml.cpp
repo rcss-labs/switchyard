@@ -2822,6 +2822,46 @@ private slots:
         QCOMPARE(s.daemon.answers[0].value("question_id").toString(), QString("p1"));
     }
 
+    /// Codex shows its dialog some seconds after it asked; a key before that is lost. The screen is read from the
+    /// terminal itself, also with a scrollback above it and on the alternate screen.
+    void codexIsAnsweredOnceItsDialogIsOnTheScreen()
+    {
+        for (const bool alternate : {false, true}) {
+            Harness s;
+            QTemporaryDir out;
+            const QString typed = out.filePath("typed"), go = out.filePath("go");
+            openTerminalRunning(s, QString("stty raw -echo; for i in $(seq 1 200); do printf 'line %d\\r\\n' $i; done; %3"
+                                           "while [ ! -e %1 ]; do sleep 0.1; done; "
+                                           "printf 'Run ls?\\r\\n\\r\\nPress enter to confirm or esc to cancel\\r\\n'; exec cat >%2")
+                                       .arg(go, typed, alternate ? "printf '\\033[?1049h\\033[H'; " : ""));
+            auto session = s.daemon.sessions.value("s3");
+            session.agent = AgentKind::Codex;
+            s.daemon.pushSession(session);
+            Question q = commandQuestion();
+            q.dialog = "esc to cancel";
+            s.daemon.ask("s3", q);
+            QTRY_VERIFY(shown(s, "askBar"));
+            QScrollBar *bar = s.window->terminalHost()->scrollBar("s3");
+            QVERIFY(bar);
+            s.settle(300);
+            bar->setValue(0); // reading the screen does not depend on where the owner looks
+            QWidget *view = s.window->terminalHost()->display("s3");
+            QTest::keyClick(view, Qt::Key_Y);
+            click(s, "askBar");
+            click(s, "answer_0");
+            s.settle(600);
+            QVERIFY(s.daemon.answers.isEmpty());
+            QCOMPARE(textOf(s, "questionNote"), QString("Sending\u2026"));
+            QFile file(go);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.close();
+            QTRY_COMPARE(s.daemon.answers.size(), 1);
+            QVERIFY2(s.daemon.answers[0].value("answer").toObject().contains("yes"), "the early key counted");
+            // The owner's "y" was typed into the program too; the app's comes after it.
+            QTRY_VERIFY(fileContent(typed).endsWith("y"));
+        }
+    }
+
     void showInTerminalScrollsToWhereTheQuestionIs()
     {
         Harness s;
@@ -2954,6 +2994,16 @@ private slots:
             if (QByteArray(id) == "q-command" || QByteArray(id) == "q-finished") s.shot(QString(name) + "-closed");
             click(s, "askBar");
             QVERIFY2(shown(s, "questionDropdown"), id);
+            // Nothing is pushed out of the window, however long the words are.
+            for (const char *right : {"askVerb", "panelButton-brief", "showInTerminal"}) {
+                const QRect r = sceneRect(s.itemNamed(right));
+                QVERIFY2(r.right() < s.window->quickWidget()->width(), qPrintable(QString("%1: %2 ends at %3 of %4").arg(id, right).arg(r.right()).arg(s.window->quickWidget()->width())));
+            }
+            if (QByteArray(id) == "q-elsewhere") {
+                QVERIFY(!s.window->terminalHost()->hasTerminal(id));
+                QVERIFY2(!s.itemNamed("answer_0")->isEnabled(), "nothing can be typed there from here");
+                QVERIFY(textOf(s, "questionNote").contains("not open here"));
+            }
             if (QByteArray(id) == "q-choices") {
                 click(s, "option_0_0");
                 click(s, "option_1_0");

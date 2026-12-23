@@ -284,6 +284,7 @@ FocusScope {
                     Component {
                         id: plain
                         QQC2.Button {
+                            height: Math.max(implicitHeight, Kirigami.Units.gridUnit * 1.9) // as the primary one
                             objectName: "answer_" + slot.index
                             text: slot.modelData.title
                             enabled: slot.modelData.enabled

@@ -107,6 +107,7 @@ struct ChoiceQuestion {
 /// Core never hides the agent.
 struct Question {
     QString id, kind, title, text, detail, from;
+    QString dialog; // the terminal takes the answer only once this shows (Codex)
     bool yesNo = false;
     QList<ChoiceQuestion> questions;
     int position = 1, count = 1;

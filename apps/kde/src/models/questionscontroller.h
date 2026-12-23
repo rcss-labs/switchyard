@@ -8,6 +8,7 @@
 #include <QTimer>
 #include <QVariantMap>
 #include <functional>
+#include <memory>
 #include <optional>
 
 #include "models/insightcontrollers.h"
@@ -22,6 +23,8 @@ public:
     /// 0 when the agent has no terminal here that takes input; another number once it was replaced.
     virtual quint64 typable(const QString &agent) const = 0;
     virtual void type(const QString &agent, const QString &bytes) = 0;
+    /// The rows of the screen as the program has drawn it, wherever the view is scrolled to.
+    virtual QStringList screen(const QString &agent) const = 0;
     /// Gives the terminal the keyboard and scrolls it to where `needle` begins; to the bottom when it is empty or not there.
     virtual void showAsked(const QString &agent, const QString &needle) = 0;
 };
@@ -53,6 +56,8 @@ public:
 
     /// How long the next question takes no answer after it took the answered one's place.
     void setSettleDelay(int ms) { m_settle.setInterval(ms); }
+    /// Milliseconds, for the 15 s that a dialog is waited for.
+    void setClock(std::function<qint64()> clock) { m_clock = std::move(clock); }
 
     void setAgent(const QString &id);
     /// A session is new or changed: an answer from anywhere, or the next question, closes the dropdown.
@@ -115,7 +120,8 @@ private:
         quint64 terminal = 0;
         int next = 0;
         bool pasted = false, waited = false;
-        qint64 deadline = 0;
+        QString dialog; // to be seen on the screen before anything is sent
+        qint64 deadline = 0, dialogDeadline = 0;
     };
     void setOpen(bool open);
     void refresh();
@@ -123,6 +129,9 @@ private:
     void began(const QString &id, const QString &key);
     void ended(const QString &id, const QString &key, const Phase &phase);
     void report(const QString &sentence, const QString &id, const QString &sentKey, const QString &questionId, const QJsonObject &unsent);
+    void awaitDialog(std::shared_ptr<Typing> typing);
+    void stopWaiting(const QString &id);
+    void deliver(std::shared_ptr<Typing> typing);
     void typeNext(std::shared_ptr<Typing> typing);
     void typed(std::shared_ptr<Typing> typing, const QString &problem);
     bool atPrompt(const QString &id) const;
@@ -133,6 +142,7 @@ private:
     AnswerTerminals *m_terminals = nullptr;
     int m_promptLimit = 5000, m_enterDelay = 120, m_revision = 0;
     bool m_supported = false, m_open = false;
+    std::function<qint64()> m_clock;
     QTimer m_settle; // runs while the next question takes no answer yet
     QString m_agent;
     QVariantMap m_card;
@@ -140,6 +150,7 @@ private:
     QHash<Place, Phase> m_phases;
     QSet<QString> m_busy, m_reported;
     QHash<QString, QString> m_failures, m_keys;
+    QHash<QString, std::shared_ptr<Typing>> m_waits; // answers that wait for their dialog, by agent
 };
 
 } // namespace sy
