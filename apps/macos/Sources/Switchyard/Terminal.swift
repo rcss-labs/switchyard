@@ -4,7 +4,7 @@ import SwiftUI
 import SwitchyardKit
 
 /// One live terminal per agent. The view and its program are owned by the registry, not by SwiftUI,
-/// so switching agents or tabs never restarts a terminal; a hidden one keeps running without drawing.
+/// so switching agents or screens never restarts a terminal; a hidden one keeps running without drawing.
 @MainActor @Observable
 final class AgentTerminal {
     let agentId: String
@@ -172,9 +172,10 @@ struct TerminalHost: NSViewRepresentable {
 struct TerminalPane: View {
     let terminal: AgentTerminal
     let session: Session
+    var takesKeyboard = true
     var body: some View {
         ZStack {
-            TerminalHost(terminal: terminal, focus: true)
+            TerminalHost(terminal: terminal, focus: takesKeyboard)
             if let failure = terminal.failure { notice(icon: "exclamationmark.triangle", title: "Cannot open the agent terminal", detail: failure, action: nil) }
         }
     }

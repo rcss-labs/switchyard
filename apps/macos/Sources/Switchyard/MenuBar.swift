@@ -62,7 +62,7 @@ struct MenuBarView: View {
     }
 
     private func show(_ id: String) {
-        store.open(agent: id, tab: .terminal)
+        store.open(agent: id)
         NSApp.activate()
         openWindow(id: "main")
     }

@@ -33,14 +33,14 @@ import FakeCoreKit
         try await body(AppModel(store: store, terminals: terminals))
     }
 
-    @Test func everyStateOfTheTerminalTabFitsTheSmallestWindow() async throws {
+    @Test func everyStateOfTheTerminalAreaFitsTheSmallestWindow() async throws {
         try await withModel { model in
             let store = model.store, now = Date()
             @MainActor func check(_ expected: DirectPaneState, _ change: (inout Session) -> Void) async throws {
                 var s = try #require(store.session("d1"))
                 s.waitingReason = nil; s.state = .running; s.terminal = .none; s.createdAt = now; s.lastEventAt = now
                 change(&s)
-                store.apply(.sessionChanged(s)); store.open(agent: "d1", tab: .terminal)
+                store.apply(.sessionChanged(s)); store.open(agent: "d1")
                 #expect(DirectPaneState.of(s, in: store, model: model) == expected)
                 #expect(try await height(of: model) == Self.smallest.height, "\(expected)")
             }
@@ -64,7 +64,7 @@ import FakeCoreKit
             let path = "/Users/me/" + (0..<4).map { String(repeating: "folder-\($0)-", count: 28) }.joined(separator: "/")
             var failed = try #require(store.session("s7"))
             failed.failureReason = String(repeating: "Could not make \(path). ", count: 5)
-            store.apply(.sessionChanged(failed)); store.open(agent: "s7", tab: .terminal)
+            store.apply(.sessionChanged(failed)); store.open(agent: "s7")
             #expect(try await height(of: model) == Self.smallest.height, "failure")
         }
     }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// What the terminal tab of an agent shows when terminals run in the app (docs/direct-terminal.md).
+/// What the terminal area of an agent shows when terminals run in the app (docs/direct-terminal.md).
 public enum DirectPaneState: Equatable, Sendable {
     /// The terminal itself.
     case terminal
@@ -32,8 +32,8 @@ public enum DirectPaneState: Equatable, Sendable {
         return .idle
     }
 
-    /// Whether the banner above the tabs offers Continue: always, unless the pane below shows the card with the same
-    /// button. `pane` is what the terminal tab shows, nil on another tab.
+    /// Whether the banner above the terminal offers Continue: always, unless the pane below shows the card with the
+    /// same button. `pane` is what the terminal area shows, nil when it is not on screen.
     public static func bannerOffersContinue(_ session: Session, pane: DirectPaneState?) -> Bool {
         guard session.state == .waitingOnMe, session.waitingReason == .interrupted else { return false }
         return pane != .interrupted

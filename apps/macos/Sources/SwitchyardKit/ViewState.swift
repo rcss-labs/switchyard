@@ -4,8 +4,6 @@ import Foundation
 public struct ViewState: Codable, Equatable, Sendable {
     /// `inbox`, `agent:<id>`, `usage`, `machine`, `hosts`, `settings` or `extensions`.
     public var route = "inbox"
-    /// Selected tab per agent id.
-    public var tabs: [String: String] = [:]
     public var inboxSource: String?
     public var inboxUnseenOnly = false
     public var includeDismissed = false

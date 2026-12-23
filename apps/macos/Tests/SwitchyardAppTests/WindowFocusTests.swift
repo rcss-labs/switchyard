@@ -42,7 +42,7 @@ import SwitchyardKit
             #expect(ids.count == 2)
             for round in 0..<6 {
                 let id = ids[round % 2]
-                model.store.open(agent: id, tab: .terminal)
+                model.store.open(agent: id)
                 model.terminals.start(id)
                 let view = try #require(model.terminals.existing(id)).view
                 for _ in 0..<100 where window.firstResponder !== view { try await Task.sleep(for: .milliseconds(50)) }

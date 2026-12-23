@@ -1,18 +1,32 @@
 import SwiftUI
 import SwitchyardKit
 
-/// The terminal tab when terminals run in the app (docs/direct-terminal.md): the terminal when there is
+/// The terminal area of an agent when terminals run in the app (docs/direct-terminal.md): the terminal when there is
 /// one, otherwise the reason there is none, with the one thing the owner can do about it.
 struct DirectTerminalPane: View {
     @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model
     let session: Session
+    /// The panel open over this area, if any.
+    var panel: AgentPanel?
 
     var body: some View {
         let terminal = model.terminals.existing(session.id)
-        switch DirectPaneState.of(session, in: store, model: model) {
+        let state = DirectPaneState.of(session, in: store, model: model)
+        if state == .terminal {
+            // The keyboard may be in an open panel.
+            if let terminal { TerminalPane(terminal: terminal, session: session, takesKeyboard: panel == nil) } else { Color.clear }
+        } else {
+            GeometryReader { area in
+                content(state).padding(.trailing, AgentPanel.cardInset(for: panel, available: area.size.width))
+            }
+        }
+    }
+
+    @ViewBuilder private func content(_ state: DirectPaneState) -> some View {
+        switch state {
         case .terminal:
-            if let terminal { TerminalPane(terminal: terminal, session: session) } else { Color.clear }
+            EmptyView()
         case .elsewhere:
             card(icon: "macwindow.on.rectangle", text: DirectWording.elsewhere, button: DirectWording.bringHere) { model.terminals.start(session.id, takeOver: true) }
         case .interrupted:
@@ -36,7 +50,7 @@ struct DirectTerminalPane: View {
 }
 
 extension DirectPaneState {
-    /// What the terminal tab shows for `session` now.
+    /// What the terminal area shows for `session` now.
     @MainActor static func of(_ session: Session, in store: AppStore, model: AppModel) -> DirectPaneState {
         let terminal = model.terminals.existing(session.id)
         return .of(session, terminalLive: terminal.map { !$0.exited && $0.failure == nil } ?? false,

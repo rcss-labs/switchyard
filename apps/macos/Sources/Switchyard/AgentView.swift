@@ -1,10 +1,11 @@
 import SwiftUI
 import SwitchyardKit
 
-/// The focus pane. Terminal first: three slim rows on top (header, optional banner, tabs and
-/// context), then the terminal or the selected tab fills everything else.
+/// The focus pane. Terminal first: slim rows on top (header, optional banner), then the terminal
+/// with a thin strip of icons beside it. A panel opens over the terminal and never changes its size.
 struct AgentView: View {
     @Environment(AppStore.self) private var store
+    @Environment(AppModel.self) private var model
     let session: Session
 
     var body: some View {
@@ -18,20 +19,21 @@ struct AgentView: View {
             }
             // Its text is read in full before the page below gets its share of a small window.
             BannerRow(session: session).layoutPriority(1)
-            TabRow(session: session)
             Divider()
-            Group {
-                switch store.tab {
-                case .terminal: DirectTerminalPane(session: session)
-                case .brief: BriefTab(session: session)
-                case .diff: DiffTab(session: session)
-                case .rules: RulesTab(session: session)
-                case .info: InfoTab(session: session)
-                }
+            HStack(spacing: 0) {
+                DirectTerminalPane(session: session, panel: store.panel)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background { PanelEvents(store: store) }
+                    .overlay { AgentPanelOverlay(session: session) }
+                AgentPanelStrip()
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle(session.name)
+        // However the panel was closed, typing goes to the agent again.
+        .onChange(of: store.panel) { _, panel in
+            guard panel == nil, let terminal = model.terminals.existing(session.id)?.view else { return }
+            terminal.window?.makeFirstResponder(terminal)
+        }
     }
 }
 
@@ -92,11 +94,11 @@ private struct BannerRow: View {
     @AppStorage("settings.pane") private var settingsPane = "General"
     @Environment(AppModel.self) private var model
     let session: Session
-    private var pane: DirectPaneState? { store.tab == .terminal ? .of(session, in: store, model: model) : nil }
+    private var pane: DirectPaneState { .of(session, in: store, model: model) }
 
     var body: some View {
         if session.waitingReason == .interrupted, !DirectPaneState.bannerOffersContinue(session, pane: pane) {
-            // The terminal tab says it itself, with the same button.
+            // The terminal area says it itself, with the same button.
             EmptyView()
         } else if session.state == .waitingOnMe {
             row(tint: Brand.signalOrange, icon: "questionmark.bubble.fill") {
@@ -108,7 +110,6 @@ private struct BannerRow: View {
                 if DirectPaneState.bannerOffersContinue(session, pane: pane) {
                     Button(DirectWording.continueLabel) { Task { await store.continueSession(session.id) } }.buttonStyle(SignalButtonStyle(compact: true))
                 }
-                if store.tab != .terminal { Button("Open terminal") { store.tab = .terminal } }
             }
         } else if session.state == .failed {
             // The reason can be long; it gets its own wrapped block instead of a single-line row.
@@ -152,47 +153,6 @@ private struct BannerRow: View {
         .padding(.horizontal, 12).padding(.vertical, 4)
         .background(tint.opacity(0.14))
         .overlay(alignment: .leading) { Rectangle().fill(tint).frame(width: 3) }
-    }
-}
-
-private struct TabRow: View {
-    @Environment(AppStore.self) private var store
-    let session: Session
-    @State private var showLink = false
-    @State private var width: CGFloat = 1200
-
-    var body: some View {
-        @Bindable var store = store
-        HStack(spacing: 12) {
-            Picker("Tab", selection: $store.tab) {
-                ForEach(AgentTab.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 730)
-
-            Spacer(minLength: 0)
-
-            if width < 1000 { EmptyView() } else if let branch = session.branch {
-                Label(branch, systemImage: "arrow.triangle.branch").font(.system(.caption, design: .monospaced)).lineLimit(1).truncationMode(.middle)
-                    .foregroundStyle(.secondary).help("Branch" + (session.baseBranch.map { " (base \($0))" } ?? ""))
-            } else if session.workspaceKind == .scratch {
-                Label("Scratch folder", systemImage: "folder").font(.caption).foregroundStyle(.secondary)
-            } else if session.workspaceKind == .folder {
-                Label(session.path, systemImage: "folder").font(.caption).lineLimit(1).truncationMode(.head).foregroundStyle(.secondary)
-            }
-            if width < 1000 { EmptyView() } else if let item = store.sourceItem(session.sourceItemId) {
-                if let url = ExternalLinks.safeURL(item.url, source: item.source, jiraBaseUrl: store.settings.jiraBaseUrl) {
-                    Link(destination: url) { Label(item.externalId, systemImage: item.source.symbol) }.font(.caption)
-                }
-            } else {
-                HStack(spacing: 4) {
-                    Text("Manual").font(.caption).foregroundStyle(.secondary)
-                    Button("Link to ticket…") { showLink = true }.buttonStyle(.link).font(.caption)
-                }
-            }
-        }
-        .padding(.horizontal, 12).padding(.vertical, 5)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .sheet(isPresented: $showLink) { LinkTicketSheet(session: session) }
     }
 }
 

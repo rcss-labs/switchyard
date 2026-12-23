@@ -158,7 +158,7 @@ Switchyard draws nothing inside the terminal, types nothing into it and adds no 
 
 Core knows whether an agent is running, idle or waiting for input from the agent's own hook events, never from what is on the screen.
 
-**Reopening.** After a quit, a reboot or a crash, Core offers unfinished agents again with the CLI's own resume feature (`claude --resume`, `codex resume`) in the same workspace. The app reopens on the agent and tab that were last open.
+**Reopening.** After a quit, a reboot or a crash, Core offers unfinished agents again with the CLI's own resume feature (`claude --resume`, `codex resume`) in the same workspace. The app reopens on the agent that was last open.
 
 ### 4.3 IPC (call)
 
@@ -310,7 +310,7 @@ Both apps have the same structure and differ only in platform conventions.
   - Hosts
   - Settings
 - **Toolbar**: search, **New agent**.
-- **Focus pane** for the selected agent, with tabs:
+- **Focus pane** for the selected agent: its terminal, and four views of it. In the Mac app the terminal is always there at its full size, and a thin strip of icons on its right opens Brief, Diff, Rules or Info in a panel laid over it (`docs/superpowers/specs/2026-12-23-agent-side-panel-design.md`); GNOME and KDE still show them as tabs, with the terminal as the first one.
   - **Terminal** — the agent's own CLI (Claude Code or Codex), live and interactive
   - **Brief** — the task brief and source link
   - **Diff** — changes in the worktree vs base branch
@@ -318,7 +318,7 @@ Both apps have the same structure and differ only in platform conventions.
   - **Info** — agent, host, branch, tokens and cost
 - **Header** of the focus pane: task title, source link (or "Manual" + Link to ticket…), agent badge, host, state. Scratch agents also show **Graduate to repo…** and **Finish & discard**.
 
-**Terminal first.** The live terminal takes most of the window. Everything else is compressed above it: one header row (key, title, agent, host, state), a banner of one row only when needed, and one row with the tabs plus branch and source. Notifications auto-dismiss after a few seconds so they never sit on top of the controls.
+**Terminal first.** The live terminal takes most of the window. Everything else is compressed above it: one header row (key, title, agent, host, state), a banner of one row only when needed, and in GNOME and KDE one row with the tabs plus branch and source. In the Mac app the branch (or folder) and the source are at the top of Info. Notifications auto-dismiss after a few seconds so they never sit on top of the controls.
 
 ### 12.2 macOS specifics
 
@@ -347,7 +347,7 @@ Both apps have the same structure and differ only in platform conventions.
 1. Inbox — sources, filters, items, "Send to agent".
 2. Send-to-agent sheet (from the inbox) — repo, branch, agent, host, brief preview.
 2a. New agent sheet (blank) — name, workspace (repo / folder / scratch), branch, agent, host, first prompt, remote control.
-3. Agent — header row, banner when needed, tabs as above; terminal fills the rest.
+3. Agent — header row, banner when needed; terminal fills the rest, with the views of 12.1 over it (Mac) or as tabs.
 4. Settings — General, Sources, Agents, Credentials, Hosts, Finish defaults, Obsidian export.
 
 ### 12.6 Skills & Plugins
@@ -362,7 +362,7 @@ Both apps have the same structure and differ only in platform conventions.
 
 - Native notifications for: an agent starts to wait for me, agent finished, agent failed, a credential is not available, a new version.
 - Menu bar / tray badge with the "Waiting on me" count.
-- Clicking a notification opens the agent at the relevant tab.
+- Clicking a notification opens the agent; one that waits for an answer opens at its terminal.
 - Notifications auto-dismiss after about 5 seconds, so they never cover controls for long; the menu bar / tray keeps the waiting count.
 
 ## 14. Knowledge and Obsidian export
