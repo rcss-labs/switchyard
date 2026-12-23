@@ -6,7 +6,7 @@ use adw::prelude::*;
 use app_core::api_types::RefreshResult;
 use app_core::state::{AppState, Area};
 use app_core::viewmodel::*;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use switchyard_proto::*;
@@ -26,6 +26,9 @@ pub struct InboxView {
     rebuilding: Cell<bool>,
     empty: adw::StatusPage,
     refresh_button: gtk::Button,
+    dismiss_all: gtk::Button,
+    /// What "Dismiss all" would dismiss: the listed items that are not dismissed yet.
+    dismissable: RefCell<Vec<String>>,
     filter: RefCell<InboxFilter>,
     refresh_errors: RefCell<Vec<String>>,
     last_signature: Cell<u64>,
@@ -80,6 +83,9 @@ impl InboxView {
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         bar.append(&spacer);
+        let dismiss_all = gtk::Button::with_label("Dismiss all");
+        dismiss_all.set_sensitive(false);
+        bar.append(&dismiss_all);
         let refresh_button =
             icon_button("view-refresh-symbolic", "Check the sources for new items");
         refresh_button.add_css_class("flat");
@@ -140,6 +146,8 @@ impl InboxView {
             rebuilding: Cell::new(false),
             empty,
             refresh_button,
+            dismiss_all,
+            dismissable: RefCell::new(vec![]),
             filter: RefCell::new(saved_filter),
             refresh_errors: RefCell::new(vec![]),
             last_signature: Cell::new(0),
@@ -174,6 +182,12 @@ impl InboxView {
         view.refresh_button.connect_clicked(move |_| {
             if let Some(v) = weak.upgrade() {
                 v.check_sources();
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.dismiss_all.connect_clicked(move |_| {
+            if let Some(v) = weak.upgrade() {
+                v.confirm_dismiss_all();
             }
         });
         let weak = Rc::downgrade(&view);
@@ -219,6 +233,27 @@ impl InboxView {
         self.ctx.save_view();
         self.last_signature.set(0);
         self.refresh(&self.ctx.controller.snapshot());
+    }
+
+    fn confirm_dismiss_all(self: &Rc<Self>) {
+        // Taken now: what arrives while the question is open stays.
+        let ids = self.dismissable.borrow().clone();
+        if ids.is_empty() {
+            return;
+        }
+        let (heading, body) = dismiss_all_question(ids.len());
+        let dialog = adw::AlertDialog::new(Some(&heading), Some(body));
+        dialog.add_responses(&[("cancel", "Cancel"), ("dismiss", "Dismiss")]);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let ctx = self.ctx.clone();
+        dialog.connect_response(Some("dismiss"), move |_, _| {
+            let ctx2 = ctx.clone();
+            ctx.call::<Value>(method::INBOX_DISMISS_MANY, json!({"ids": ids}), move |r| {
+                ctx2.handle(r, |_| {})
+            });
+        });
+        dialog.present(Some(&self.root));
     }
 
     fn check_sources(self: &Rc<Self>) {
@@ -271,6 +306,9 @@ impl InboxView {
         self.banner.set_revealed(message.is_some());
 
         let items = filter_inbox(&state.inbox, &filter, "");
+        let ids = dismissable_ids(&items);
+        self.dismiss_all.set_sensitive(!ids.is_empty());
+        *self.dismissable.borrow_mut() = ids;
         if items.is_empty() {
             self.show_empty(state, &filter, sources_enabled);
             return;

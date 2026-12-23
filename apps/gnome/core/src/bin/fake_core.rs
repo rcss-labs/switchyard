@@ -2,8 +2,7 @@
 //! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--empty]
 
 use app_core::testing::{
-    add_folder_approval, add_special_folder_approval, sample_data, sample_suggestion, FakeCore,
-    FakeData, FakeDocker, FakeSuggest, Insight,
+    sample_data, sample_suggestion, FakeCore, FakeData, FakeDocker, FakeSuggest, Insight,
 };
 use std::path::PathBuf;
 use switchyard_proto::{
@@ -24,7 +23,7 @@ fn offered() -> AvailableUpdate {
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--folder-approval [long] [dirty]] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();
@@ -136,19 +135,6 @@ fn main() {
         if kind == "looking" {
             // Long enough for a screenshot of the field while it is still looking.
             data.suggest_delay = std::time::Duration::from_secs(600);
-        }
-    }
-    if flags.iter().any(|f| f == "--folder-approval") {
-        match ["home", "agents", "whole"]
-            .into_iter()
-            .find(|kind| flags.iter().any(|f| f == kind))
-        {
-            Some(kind) => add_special_folder_approval(&mut data, kind),
-            None => add_folder_approval(
-                &mut data,
-                flags.iter().any(|f| f == "long"),
-                flags.iter().any(|f| f == "dirty"),
-            ),
         }
     }
     if flags.iter().any(|f| f == "--no-updates") {

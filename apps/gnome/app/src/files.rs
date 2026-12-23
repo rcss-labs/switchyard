@@ -2,7 +2,7 @@
 //!
 //! The editor is a plain monospace text view (GtkSourceView is not a dependency of this app). Edits are
 //! never lost silently: leaving a file with unsaved changes asks first, a conflict offers reload or keep
-//! editing, and a refused save shows Core's own message. Saving goes through the admin unlock.
+//! editing, and a refused save shows Core's own message.
 
 use crate::ctx::{on_main, signature, Ctx};
 use crate::util::*;
@@ -607,7 +607,7 @@ impl FilesView {
         }
 
         clear_box(&self.banner);
-        for class in ["approval", "info", "error"] {
+        for class in ["warning", "info", "error"] {
             self.banner.remove_css_class(class);
         }
         let message = |text: &str| {
@@ -620,7 +620,7 @@ impl FilesView {
         match editor.phase() {
             Phase::Conflict(core_message) => {
                 self.banner.set_visible(true);
-                self.banner.add_css_class("approval");
+                self.banner.add_css_class("warning");
                 self.banner.append(&message(&format!(
                     "{core_message} Reload to see the new version, or keep editing: saving then replaces the version on disk (Core keeps a backup)."
                 )));

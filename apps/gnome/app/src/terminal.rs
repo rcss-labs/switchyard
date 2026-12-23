@@ -130,17 +130,18 @@ fn scrolled_window_of(terminal: &vte::Terminal) -> Option<gtk::ScrolledWindow> {
     terminal.parent().and_downcast::<gtk::ScrolledWindow>()
 }
 
-/// What does not depend on the desktop's terminal: size in the layout, and links. A link is only ever
-/// followed by the user's own Ctrl+click, as in GNOME Terminal and Ptyxis, and only if it is a web or mail
-/// address; nothing a program prints opens anything by itself.
+/// What a Ctrl+click on plain text follows. An OSC 8 link needs no pattern: the program says what it is.
+const LINK_PATTERN: &str =
+    r#"(?:[A-Za-z][A-Za-z0-9+.-]*://|mailto:)[^\s<>"'`]*[^\s<>"'`.,;:!?)\]]"#;
+
+/// What does not depend on the desktop's terminal: size in the layout, and links. A link is followed by
+/// the user's own Ctrl+click, as in GNOME Terminal and Ptyxis.
 fn prepare(terminal: &vte::Terminal) {
     terminal.set_hexpand(true);
     terminal.set_vexpand(true);
     terminal.set_allow_hyperlink(true);
     // PCRE2_MULTILINE, which VTE requires of its match expressions.
-    if let Ok(url) =
-        vte::Regex::for_match(r#"https?://[^\s<>"'`]*[^\s<>"'`.,;:!?)\]]"#, 0x0000_0400)
-    {
+    if let Ok(url) = vte::Regex::for_match(LINK_PATTERN, 0x0000_0400) {
         let tag = terminal.match_add_regex(&url, 0);
         terminal.match_set_cursor_name(tag, "pointer");
     }
@@ -158,17 +159,12 @@ fn prepare(terminal: &vte::Terminal) {
             .check_hyperlink_at(x, y)
             .map(|l| l.to_string())
             .or_else(|| target.check_match_at(x, y).0.map(|m| m.to_string()));
-        if let Some(uri) = link.filter(|u| openable(u)) {
+        if let Some(uri) = link {
             let window = target.root().and_downcast::<gtk::Window>();
             gtk::UriLauncher::new(&uri).launch(window.as_ref(), gio::Cancellable::NONE, |_| {});
         }
     });
     terminal.add_controller(click);
-}
-
-fn openable(uri: &str) -> bool {
-    let lower = uri.to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
 }
 
 /// Ctrl+Shift+C and Ctrl+Shift+V, as in every GNOME terminal. Plain Ctrl+C goes to the agent.
@@ -677,6 +673,33 @@ impl Terminals {
                 self.root.remove(&page.outer);
             }
             self.host.borrow_mut().forget(&id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::LINK_PATTERN;
+    use gtk::glib;
+
+    #[test]
+    fn a_link_of_any_scheme_in_plain_text_can_be_clicked() {
+        let whole = format!("^(?:{LINK_PATTERN})$");
+        for link in [
+            "https://example.com/a",
+            "file:///tmp/report.html",
+            "vscode://file/tmp/a.rs",
+            "mailto:dev@example.com",
+        ] {
+            assert!(
+                glib::Regex::match_simple(
+                    whole.as_str(),
+                    link,
+                    glib::RegexCompileFlags::DEFAULT,
+                    glib::RegexMatchFlags::DEFAULT,
+                ),
+                "{link}"
+            );
         }
     }
 }

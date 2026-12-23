@@ -10,7 +10,7 @@ use crate::machine::MachineView;
 use crate::settings::SettingsView;
 use crate::sidebar::{Selection, Sidebar};
 use crate::terminal::Terminals;
-use crate::tray::{TrayApproval, TrayCommand, TrayHandle};
+use crate::tray::{TrayCommand, TrayHandle};
 use crate::updates::UpdateBanner;
 use crate::usage::UsageView;
 use crate::util::*;
@@ -21,13 +21,11 @@ use app_core::terminalhost::{
     close_action, quit_dialog, CloseAction, QuitAnswer, QuitReason, STOP_ALL_LIMIT,
 };
 use app_core::toolfiles::{QuitGate, QuitStep};
-use app_core::viewmodel::*;
 use app_core::viewstate::{self, SavedSelection, ViewState};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
-use switchyard_proto::ApprovalDecision;
 
 pub struct MainWindow {
     pub window: adw::ApplicationWindow,
@@ -208,7 +206,7 @@ impl MainWindow {
                 max_width,
                 adw::LengthUnit::Sp,
             ));
-            // The agent header keeps the state and drops host and policy, which are still on the Info tab.
+            // The agent header keeps the state and drops agent and host, which are still on the Info tab.
             rule.add_setter(&agent.detail_chips, "visible", Some(&false.to_value()));
             if max_width <= 1000.0 {
                 // A slim side menu leaves the room to the terminal.
@@ -516,13 +514,6 @@ impl MainWindow {
                     self.extensions.select(id);
                 }
             }
-            Some("consent") => {
-                let id = parts.next().unwrap_or_default().to_string();
-                self.select(Selection::Agent(id.clone()), None);
-                if let Some(session) = self.ctx.controller.snapshot().agents.get(&id) {
-                    crate::dialogs::project_consent(&self.ctx, &self.window, session);
-                }
-            }
             Some("update-notes") => {
                 self.select(Selection::Inbox, None);
                 let window = self.window.clone();
@@ -700,30 +691,13 @@ impl MainWindow {
 
     fn update_tray(&self, state: &AppState) {
         if let Some(tray) = self.tray.borrow().as_ref() {
-            let approvals = state
-                .pending_approvals()
-                .filter_map(|a| {
-                    let agent = state.agents.get(&a.session_id)?;
-                    Some(TrayApproval {
-                        approval_id: a.id.clone(),
-                        session_id: a.session_id.clone(),
-                        text: format!("{}: {}", agent.name, capability_label(a.capability)),
-                        needs_reading: a.warning.is_some()
-                            || !app_core::viewmodel::allows_once(a.folder.as_ref()),
-                    })
-                })
-                .collect();
-            tray.update(state.waiting_count(), approvals, state.update_menu_entry());
+            tray.update(state.waiting_count(), state.update_menu_entry());
         }
     }
 
     pub fn handle_tray(self: &Rc<Self>, command: TrayCommand) {
         match command {
             TrayCommand::ShowWindow => self.window.present(),
-            TrayCommand::OpenAgent(id) => {
-                self.handle(UiCommand::OpenAgent(id, Some(Tab::Approvals)))
-            }
-            TrayCommand::Decide(id, decision) => self.decide_from_outside(&id, decision),
             TrayCommand::ShowUpdate => {
                 self.ctx.controller.show_update_again();
                 self.window.present();
@@ -731,28 +705,6 @@ impl MainWindow {
             TrayCommand::RestartApp => self.restart_app(None),
             TrayCommand::Quit => self.quit_app(),
         }
-    }
-
-    /// An answer from a notification or the tray, where the owner may not have read the whole request.
-    /// Allowing something that carries a warning, or one file of an approval that can only be allowed
-    /// for the whole folder, opens the app on that agent's approvals instead.
-    pub fn decide_from_outside(self: &Rc<Self>, approval_id: &str, decision: ApprovalDecision) {
-        let state = self.ctx.controller.snapshot();
-        let unreadable =
-            decision != ApprovalDecision::Deny && !state.answerable_without_reading(approval_id);
-        let not_one_file =
-            decision == ApprovalDecision::Once && !state.answerable_once(approval_id);
-        if unreadable || not_one_file {
-            if let Some(approval) = state.approvals.iter().find(|a| a.id == approval_id) {
-                self.handle(UiCommand::OpenAgent(
-                    approval.session_id.clone(),
-                    Some(Tab::Approvals),
-                ));
-                self.window.present();
-            }
-            return;
-        }
-        dialogs::decide(&self.ctx, approval_id, decision, None);
     }
 
     /// After about 90 seconds without Core the page stops saying "restarting" and says what is wrong.

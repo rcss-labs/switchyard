@@ -1,9 +1,8 @@
 #![allow(dead_code)]
 use app_core::client::ClientConfig;
-use app_core::controller::{AdminGate, Change, Controller};
+use app_core::controller::{Change, Controller};
 use app_core::state::{AppState, Connection};
 use app_core::testing::{FakeCore, FakeData};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -11,23 +10,6 @@ pub struct Rig {
     pub dir: tempfile::TempDir,
     pub core: FakeCore,
     pub controller: Controller,
-    pub gate: Arc<CountingGate>,
-}
-
-pub struct CountingGate {
-    pub calls: AtomicUsize,
-    pub allow: std::sync::atomic::AtomicBool,
-}
-
-impl AdminGate for CountingGate {
-    fn authenticate(&self, done: Box<dyn FnOnce(Result<(), String>) + Send>) {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.allow.load(Ordering::SeqCst) {
-            done(Ok(()))
-        } else {
-            done(Err("Authentication was cancelled".into()))
-        }
-    }
 }
 
 pub fn rig(data: FakeData) -> Rig {
@@ -37,16 +19,10 @@ pub fn rig(data: FakeData) -> Rig {
     config.initial_delay = Duration::from_millis(30);
     config.max_delay = Duration::from_millis(100);
     let controller = Controller::new(config);
-    let gate = Arc::new(CountingGate {
-        calls: AtomicUsize::new(0),
-        allow: std::sync::atomic::AtomicBool::new(true),
-    });
-    controller.set_admin_gate(gate.clone());
     Rig {
         dir,
         core,
         controller,
-        gate,
     }
 }
 

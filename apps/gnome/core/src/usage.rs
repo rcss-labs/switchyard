@@ -206,8 +206,6 @@ pub struct ShareRow {
 pub struct Facts {
     pub agents_finished: usize,
     pub pull_requests: usize,
-    pub approvals_answered: u32,
-    pub approvals_denied: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -363,12 +361,6 @@ impl UsageReport {
                 .filter(|s| s.state == UsageState::Known(SessionState::Done))
                 .count(),
             pull_requests: history.sessions.iter().filter(|s| s.pull_request).count(),
-            approvals_answered: history
-                .sessions
-                .iter()
-                .map(|s| s.approvals_allowed + s.approvals_denied)
-                .sum(),
-            approvals_denied: history.sessions.iter().map(|s| s.approvals_denied).sum(),
         };
 
         UsageReport {
@@ -932,17 +924,9 @@ mod tests {
     }
 
     #[test]
-    fn the_facts_count_finished_agents_pull_requests_and_answers() {
+    fn the_facts_count_finished_agents_and_pull_requests() {
         let r = report();
         let history = sample_usage_history();
-        assert_eq!(
-            r.facts.approvals_denied,
-            history
-                .sessions
-                .iter()
-                .map(|s| s.approvals_denied)
-                .sum::<u32>()
-        );
         assert_eq!(
             r.facts.pull_requests,
             history.sessions.iter().filter(|s| s.pull_request).count()
@@ -1070,8 +1054,6 @@ mod tests {
             ended_at: None,
             worked_seconds: Some(60),
             waited_seconds: Some(0),
-            approvals_allowed: 0,
-            approvals_denied: 0,
             pull_request: false,
         }
     }

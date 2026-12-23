@@ -1,6 +1,7 @@
 //! Validation and request building for the sheets and settings forms. Pure, so the rules are tested
 //! without a display.
 
+use crate::api_types::Credential;
 use switchyard_proto::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,16 +20,10 @@ pub struct NewAgentForm {
     pub base_branch: String,
     pub folder_path: String,
     pub agent: AgentKind,
-    pub policy: String,
     pub host: String,
     pub first_prompt: String,
-    pub plan_first: bool,
     /// What the switch says; None when Core has no such setting, so nothing is sent.
     pub remote_control: Option<bool>,
-    /// Ticked repositories and added folders, as on screen; `to_request` cleans them.
-    pub extra_folders: Vec<String>,
-    /// Every folder of the agent's computer is open to it for this session.
-    pub all_folders: bool,
 }
 
 impl NewAgentForm {
@@ -41,13 +36,9 @@ impl NewAgentForm {
             base_branch: String::new(),
             folder_path: String::new(),
             agent: settings.default_agent,
-            policy: settings.default_policy.clone(),
             host: LOCAL_HOST.into(),
             first_prompt: String::new(),
-            plan_first: settings.plan_first_blank,
             remote_control: Some(settings.remote_control),
-            extra_folders: vec![],
-            all_folders: false,
         }
     }
 
@@ -63,9 +54,6 @@ impl NewAgentForm {
         }
         if self.workspace == WorkspaceChoice::ExistingFolder && self.folder_path.trim().is_empty() {
             return Err("Choose the folder the agent should work in.".into());
-        }
-        if self.policy.trim().is_empty() {
-            return Err("Choose a policy.".into());
         }
         Ok(())
     }
@@ -87,27 +75,21 @@ impl NewAgentForm {
             },
             WorkspaceChoice::EmptyScratch => WorkspaceRequest::Scratch,
         };
-        let main = match self.workspace {
-            WorkspaceChoice::RepoWorktree => self.repo_path.as_str(),
-            WorkspaceChoice::ExistingFolder => self.folder_path.as_str(),
-            WorkspaceChoice::EmptyScratch => "",
-        };
         let first_prompt = non_empty(&self.first_prompt);
         Ok(CreateSession {
             name: Some(non_empty(&self.name).unwrap_or_else(|| "Untitled agent".into())),
             workspace,
             source_item_id: None,
             agent: Some(self.agent),
-            policy: Some(self.policy.clone()),
+            policy: None,
             host: Some(self.host.clone()),
-            // Plan first does nothing without a prompt to plan from (design 6.2).
-            plan_first: first_prompt.as_ref().map(|_| self.plan_first),
+            plan_first: None,
             remote_control: remote_control_for(self.agent, self.remote_control),
             first_prompt,
             overrides: Default::default(),
             isolate_project: None,
             trust_project_hooks: None,
-            extra_folders: folders_to_send(self.all_folders, &self.extra_folders, main),
+            extra_folders: vec![],
         })
     }
 }
@@ -119,18 +101,10 @@ pub struct SendToAgentForm {
     pub repo_path: String,
     pub branch: String,
     pub agent: AgentKind,
-    pub policy: String,
     pub host: String,
     /// What the switch says; None when Core has no such setting, so nothing is sent.
     pub remote_control: Option<bool>,
-    pub extra_folders: Vec<String>,
-    /// Every folder of the agent's computer is open to it for this session.
-    pub all_folders: bool,
 }
-
-pub const ALL_FOLDERS: &str = "Allow all folders";
-/// Under the switch: what it opens.
-pub const ALL_FOLDERS_NOTE: &str = "No questions about folders: the agent reads and changes everything on that computer, your logins and keys and Switchyard's own data included. It could approve its own requests.";
 
 pub const REMOTE_CONTROL: &str = "Remote control";
 /// Under the switch for Claude Code: what it does, and what it costs in privacy.
@@ -167,21 +141,15 @@ impl SendToAgentForm {
             agent: repo
                 .map(|r| r.default_agent)
                 .unwrap_or(settings.default_agent),
-            policy: repo
-                .map(|r| r.default_policy.clone())
-                .unwrap_or_else(|| settings.default_policy.clone()),
             host: LOCAL_HOST.into(),
             remote_control: Some(settings.remote_control),
-            extra_folders: vec![],
-            all_folders: false,
         }
     }
 
-    /// Selecting another repo brings its own defaults for agent and policy.
+    /// Selecting another repo brings its own defaults for the agent.
     pub fn choose_repo(&mut self, repo: &RepoConfig) {
         self.repo_path = repo.path.clone();
         self.agent = repo.default_agent;
-        self.policy = repo.default_policy.clone();
     }
 
     pub fn to_request(&self) -> Result<CreateSession, String> {
@@ -198,42 +166,17 @@ impl SendToAgentForm {
             },
             source_item_id: Some(self.source_item_id.clone()),
             agent: Some(self.agent),
-            policy: Some(self.policy.clone()),
+            policy: None,
             host: Some(self.host.clone()),
             first_prompt: None,
-            plan_first: None, // Core applies the admin default for sourced agents
+            plan_first: None,
             remote_control: remote_control_for(self.agent, self.remote_control),
             overrides: Default::default(),
             isolate_project: None,
             trust_project_hooks: None,
-            extra_folders: folders_to_send(self.all_folders, &self.extra_folders, &self.repo_path),
+            extra_folders: vec![],
         })
     }
-}
-
-/// What goes into `extra_folders`. The root folder holds every other one, so nothing else is sent
-/// with it.
-fn folders_to_send(all: bool, chosen: &[String], main: &str) -> Vec<String> {
-    if all {
-        vec!["/".into()]
-    } else {
-        clean_extra_folders(chosen, main)
-    }
-}
-
-/// Folders for `extra_folders` as the owner sees them, without the main folder, empty entries and
-/// repeats. For a remote host they are folders there, which Core looks at when it creates the agent.
-pub fn clean_extra_folders(chosen: &[String], main: &str) -> Vec<String> {
-    let plain = |path: &str| path.trim().trim_end_matches('/').to_string();
-    let main = plain(main);
-    let mut kept: Vec<String> = vec![];
-    for path in chosen {
-        let path = plain(path);
-        if !path.is_empty() && path != main && !kept.contains(&path) {
-            kept.push(path);
-        }
-    }
-    kept
 }
 
 /// Host names are used as identifiers: lowercase letters, digits and hyphens.
@@ -280,31 +223,64 @@ pub fn validate_repo(repo: &RepoConfig) -> Result<(), String> {
     Ok(())
 }
 
-/// A credential binding holds a reference, never a secret value. `op://` references and role ARNs are
-/// fine; something that looks like a raw token is refused so it never gets stored in Core's database.
-pub fn validate_binding(binding: &CredentialBinding) -> Result<(), String> {
-    if binding.name.trim().is_empty() {
-        return Err("Give the binding a name.".into());
+/// True for a credential that reaches the agent in an environment variable: every one but an AWS role
+/// (a profile) and those named `git:<host>` (git asks for them).
+pub fn needs_env_var(kind: &str, name: &str) -> bool {
+    kind != "aws_role" && !name.trim().starts_with("git:")
+}
+
+/// The stores Switchyard can put a value into; the others are only referred to.
+pub fn takes_value(kind: &str) -> bool {
+    matches!(
+        kind,
+        "secret_service" | "keychain" | "kwallet" | "aws_secrets_manager"
+    )
+}
+
+pub fn uses_aws_profile(kind: &str) -> bool {
+    matches!(kind, "aws_secrets_manager" | "aws_role")
+}
+
+/// What goes to `credentials.save` for this form, or what is missing in it.
+pub fn credential_to_save(credential: &Credential) -> Result<Credential, String> {
+    let plain = |text: &Option<String>| {
+        text.as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+    };
+    let mut saved = credential.clone();
+    saved.name = credential.name.trim().to_string();
+    saved.reference = credential.reference.trim().to_string();
+    if saved.name.is_empty() {
+        return Err("Give the credential a name.".into());
     }
-    if binding.reference.trim().is_empty() {
-        return Err("Enter a reference such as a role ARN or an op:// path.".into());
+    let kind = saved.kind.as_str();
+    saved.env_var = plain(&saved.env_var).filter(|_| kind != "aws_role");
+    saved.aws_source_profile = plain(&saved.aws_source_profile).filter(|_| uses_aws_profile(kind));
+    saved.aws_region = plain(&saved.aws_region).filter(|_| uses_aws_profile(kind));
+    if saved.env_var.is_none() && needs_env_var(kind, &saved.name) {
+        return Err("Enter the environment variable agents read it from.".into());
     }
-    if looks_like_raw_secret(&binding.reference) {
+    if saved.reference.is_empty() {
+        saved.reference = match kind {
+            "secret_service" | "keychain" | "kwallet" => saved.name.clone(),
+            "aws_secrets_manager" => return Err("Enter the secret's name or ARN.".into()),
+            "one_password" => return Err("Enter the op:// path.".into()),
+            "aws_role" => return Err("Enter the role's ARN.".into()),
+            _ => return Err("Enter a reference.".into()),
+        };
+    }
+    if looks_like_raw_secret(&saved.reference) {
         return Err("That looks like a secret value. Enter a reference to it instead.".into());
     }
-    if binding.visibility == CredentialVisibility::EnvVisible
-        && binding.env_var.as_deref().unwrap_or("").trim().is_empty()
-    {
-        return Err("An environment-visible binding needs the variable name.".into());
-    }
-    if binding.ttl_seconds == 0 {
+    if saved.ttl_seconds == 0 {
         return Err("The lifetime must be more than zero seconds.".into());
     }
-    Ok(())
+    Ok(saved)
 }
 
 fn looks_like_raw_secret(text: &str) -> bool {
-    let t = text.trim();
     [
         "ghp_",
         "github_pat_",
@@ -315,41 +291,7 @@ fn looks_like_raw_secret(text: &str) -> bool {
         "sk-",
     ]
     .iter()
-    .any(|prefix| t.starts_with(prefix))
-}
-
-fn strictness(mode: RuleMode) -> u8 {
-    match mode {
-        RuleMode::Allow => 0,
-        RuleMode::Ask => 1,
-        RuleMode::Block => 2,
-    }
-}
-
-/// Modes an agent override may pick for a capability: the policy's own mode, or looser when the
-/// policy marks it approvable. A non-approvable rule has no choice (design 8.2).
-pub fn override_choices(rule: &CapabilityRule) -> Vec<RuleMode> {
-    if !rule.approvable {
-        return vec![rule.mode];
-    }
-    [RuleMode::Allow, RuleMode::Ask, RuleMode::Block]
-        .into_iter()
-        .filter(|m| strictness(*m) <= strictness(rule.mode))
-        .collect()
-}
-
-/// Admin policy editor: a non-approvable rule may be tightened or loosened by an admin, but an approvable
-/// flag on a blocked row is meaningless, so it is cleared.
-pub fn set_policy_rule(
-    profile: &mut PolicyProfile,
-    capability: Capability,
-    mode: RuleMode,
-    approvable: bool,
-) {
-    let approvable = approvable && mode != RuleMode::Block;
-    profile
-        .rules
-        .insert(capability, CapabilityRule { mode, approvable });
+    .any(|prefix| text.starts_with(prefix))
 }
 
 pub fn split_lines(text: &str) -> Vec<String> {
@@ -390,18 +332,6 @@ mod tests {
         let request = f.to_request().unwrap();
         assert_eq!(request.workspace, WorkspaceRequest::Scratch);
         assert_eq!(request.name.as_deref(), Some("Untitled agent"));
-    }
-
-    #[test]
-    fn plan_first_is_skipped_without_a_first_prompt() {
-        let mut f = form();
-        f.workspace = WorkspaceChoice::EmptyScratch;
-        f.plan_first = true;
-        assert_eq!(f.to_request().unwrap().plan_first, None);
-        f.first_prompt = "  fix the flaky test ".into();
-        let request = f.to_request().unwrap();
-        assert_eq!(request.plan_first, Some(true));
-        assert_eq!(request.first_prompt.as_deref(), Some("fix the flaky test"));
     }
 
     #[test]
@@ -468,15 +398,10 @@ mod tests {
     fn defaults_come_from_settings() {
         let settings = Settings {
             default_agent: AgentKind::Codex,
-            default_policy: "strict".into(),
-            plan_first_blank: true,
             ..Settings::default()
         };
         let f = NewAgentForm::new(&settings);
-        assert_eq!(
-            (f.agent, f.policy.as_str(), f.plan_first),
-            (AgentKind::Codex, "strict", true)
-        );
+        assert_eq!(f.agent, AgentKind::Codex);
     }
 
     #[test]
@@ -486,90 +411,15 @@ mod tests {
             path: "/home/u/code/app".into(),
             default_base_branch: "main".into(),
             default_agent: AgentKind::Codex,
-            default_policy: "strict".into(),
+            default_policy: String::new(),
             worktree_root: "/home/u/wt".into(),
         };
         let form = SendToAgentForm::new(&item, &Settings::default(), std::slice::from_ref(&repo));
         let request = form.to_request().unwrap();
         assert_eq!(request.source_item_id.as_deref(), Some(item.id.as_str()));
         assert_eq!(request.agent, Some(AgentKind::Codex));
-        assert_eq!(request.policy.as_deref(), Some("strict"));
         let empty = SendToAgentForm::new(&item, &Settings::default(), &[]);
         assert!(empty.to_request().is_err());
-    }
-
-    #[test]
-    fn extra_folders_go_into_the_request_without_the_main_repository_or_repeats() {
-        let mut f = form();
-        f.repo_path = "/home/u/code/app/".into();
-        f.extra_folders = vec![
-            "/home/u/code/infra".into(),
-            "/home/u/code/app".into(),
-            " /home/u/code/infra ".into(),
-            "".into(),
-            "/srv/shared".into(),
-        ];
-        let request = f.to_request().unwrap();
-        assert_eq!(
-            request.extra_folders,
-            vec!["/home/u/code/infra", "/srv/shared"]
-        );
-    }
-
-    #[test]
-    fn allowing_all_folders_is_off_at_first_and_sends_only_the_root_folder() {
-        let mut f = form();
-        f.workspace = WorkspaceChoice::EmptyScratch;
-        f.extra_folders = vec!["/home/u/code/infra".into()];
-        assert!(!f.all_folders);
-        f.all_folders = true;
-        assert_eq!(f.to_request().unwrap().extra_folders, vec!["/"]);
-        let item = crate::testing::sample_data().inbox.remove(0);
-        let mut send = SendToAgentForm::new(&item, &Settings::default(), &[]);
-        send.repo_path = "/home/u/code/app".into();
-        assert!(!send.all_folders);
-        send.all_folders = true;
-        assert_eq!(send.to_request().unwrap().extra_folders, vec!["/"]);
-    }
-
-    #[test]
-    fn a_scratch_folder_and_an_existing_folder_may_have_extra_folders_too() {
-        let mut f = form();
-        f.workspace = WorkspaceChoice::EmptyScratch;
-        f.extra_folders = vec!["/home/u/code/infra".into()];
-        assert_eq!(
-            f.to_request().unwrap().extra_folders,
-            vec!["/home/u/code/infra"]
-        );
-        f.workspace = WorkspaceChoice::ExistingFolder;
-        f.folder_path = "/home/u/notes".into();
-        f.extra_folders = vec!["/home/u/notes".into(), "/home/u/code/infra".into()];
-        assert_eq!(
-            f.to_request().unwrap().extra_folders,
-            vec!["/home/u/code/infra"]
-        );
-    }
-
-    #[test]
-    fn a_remote_host_is_sent_the_folders_named_for_it() {
-        let mut f = form();
-        f.repo_path = "/home/u/code/app".into();
-        f.host = "build-box".into();
-        f.extra_folders = vec!["~/infra".into()];
-        assert_eq!(f.to_request().unwrap().extra_folders, vec!["~/infra"]);
-        let item = crate::testing::sample_data().inbox.remove(0);
-        let mut send = SendToAgentForm::new(&item, &Settings::default(), &[]);
-        send.repo_path = "/home/u/code/app".into();
-        send.extra_folders = vec!["/home/u/code/infra".into(), "/home/u/code/app".into()];
-        assert_eq!(
-            send.to_request().unwrap().extra_folders,
-            vec!["/home/u/code/infra"]
-        );
-        send.host = "build-box".into();
-        assert_eq!(
-            send.to_request().unwrap().extra_folders,
-            vec!["/home/u/code/infra"]
-        );
     }
 
     #[test]
@@ -582,58 +432,53 @@ mod tests {
         assert!(validate_host("dev", "me@host name").is_err());
     }
 
-    #[test]
-    fn bindings_hold_references_not_secrets() {
-        let mut b = CredentialBinding {
-            name: "gh".into(),
-            kind: CredentialKind::OnePassword,
-            reference: "op://Private/github/token".into(),
+    fn credential(name: &str, kind: &str) -> Credential {
+        Credential {
+            name: name.into(),
+            kind: kind.into(),
+            reference: String::new(),
             ttl_seconds: 900,
-            visibility: CredentialVisibility::HelperOnly,
             env_var: None,
             aws_source_profile: None,
             aws_region: None,
-        };
-        assert!(validate_binding(&b).is_ok());
-        b.reference = "ghp_abcdefghijklmnopqrstuvwxyz0123456789".into();
-        assert!(validate_binding(&b).is_err());
-        b.reference = "op://x".into();
-        b.visibility = CredentialVisibility::EnvVisible;
-        assert!(validate_binding(&b).is_err());
-        b.env_var = Some("GH_TOKEN".into());
-        assert!(validate_binding(&b).is_ok());
+        }
     }
 
     #[test]
-    fn overrides_can_only_loosen_approvable_rules() {
-        let ask = CapabilityRule {
-            mode: RuleMode::Ask,
-            approvable: true,
-        };
-        assert_eq!(override_choices(&ask), vec![RuleMode::Allow, RuleMode::Ask]);
-        let blocked = CapabilityRule {
-            mode: RuleMode::Block,
-            approvable: false,
-        };
-        assert_eq!(override_choices(&blocked), vec![RuleMode::Block]);
-        let fixed_ask = CapabilityRule {
-            mode: RuleMode::Ask,
-            approvable: false,
-        };
-        assert_eq!(override_choices(&fixed_ask), vec![RuleMode::Ask]);
+    fn a_credential_needs_a_variable_unless_it_is_a_role_or_for_git() {
+        let mut c = credential("deploy", "secret_service");
+        assert!(credential_to_save(&c).is_err());
+        c.env_var = Some("  DEPLOY_TOKEN ".into());
+        let saved = credential_to_save(&c).unwrap();
+        assert_eq!(saved.env_var.as_deref(), Some("DEPLOY_TOKEN"));
+        assert!(credential_to_save(&credential("git:github.com", "secret_service")).is_ok());
+        let mut role = credential("reader", "aws_role");
+        role.reference = "arn:aws:iam::111111111111:role/reader".into();
+        role.env_var = Some("LEFT_OVER".into());
+        assert_eq!(credential_to_save(&role).unwrap().env_var, None);
     }
 
     #[test]
-    fn a_blocked_rule_cannot_stay_approvable() {
-        let mut profile = crate::testing::sample_data().policies.remove(0);
-        set_policy_rule(
-            &mut profile,
-            Capability::TerraformApply,
-            RuleMode::Block,
-            true,
-        );
-        let rule = &profile.rules[&Capability::TerraformApply];
-        assert_eq!((rule.mode, rule.approvable), (RuleMode::Block, false));
+    fn an_empty_reference_is_the_name_in_the_key_store_and_missing_elsewhere() {
+        let mut c = credential("git:github.com", "secret_service");
+        assert_eq!(credential_to_save(&c).unwrap().reference, "git:github.com");
+        for kind in ["aws_secrets_manager", "one_password", "aws_role"] {
+            c.kind = kind.into();
+            assert!(credential_to_save(&c).is_err(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn only_the_aws_stores_keep_a_profile_and_region() {
+        let mut c = credential("git:github.com", "secret_service");
+        c.aws_source_profile = Some("admin".into());
+        c.aws_region = Some("eu-west-1".into());
+        assert_eq!(credential_to_save(&c).unwrap().aws_region, None);
+        c.kind = "aws_secrets_manager".into();
+        c.reference = "team/token#value".into();
+        let saved = credential_to_save(&c).unwrap();
+        assert_eq!(saved.aws_source_profile.as_deref(), Some("admin"));
+        assert_eq!(saved.aws_region.as_deref(), Some("eu-west-1"));
     }
 
     #[test]

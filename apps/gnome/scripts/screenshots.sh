@@ -66,17 +66,11 @@ for scheme in ${SCHEMES:-light dark}; do
     shot agent-plan "$scheme" "agent:ag-flaky:plan"
     shot agent-brief "$scheme" "agent:ag-docdb:brief"
     shot agent-diff "$scheme" "agent:ag-docdb:diff"
-    shot agent-approvals "$scheme" "agent:ag-docdb:approvals"
-    shot agent-approval-warning "$scheme" "agent:ag-certs:approvals"
     shot agent-rules "$scheme" "agent:ag-docdb:rules"
     shot agent-info "$scheme" "agent:ag-docdb:info" --unpriced gpt-9-codex
     shot agent-info-bottom "$scheme" "agent:ag-docdb:info:bottom"
     shot agent-failed "$scheme" "agent:ag-failed:terminal"
     shot agent-failed-program "$scheme" "agent:ag-failed:terminal" --no-claude --program-failure
-    shot agent-consent "$scheme" "agent:ag-consent:terminal"
-    shot consent-dialog "$scheme" "consent:ag-consent"
-    shot consent-dialog-unreviewable "$scheme" "consent:ag-unreviewable"
-    shot agent-plan-gate "$scheme" "agent:ag-certs:plan"
     shot agent-scratch "$scheme" "agent:ag-scratch:terminal"
     # An older Core cannot run agents: the page says to update it.
     shot old-core "$scheme" "agent:ag-scratch:terminal" --old-core
@@ -111,28 +105,18 @@ for scheme in ${SCHEMES:-light dark}; do
     shot extensions-warnings "$scheme" extensions --warnings
     shot inbox-empty "$scheme" inbox --empty
     shot extensions-empty "$scheme" extensions --empty
-    for page in general sources agents policies credentials hosts finish obsidian; do
+    for page in general sources agents credentials hosts finish obsidian; do
         shot "settings-$page-empty" "$scheme" "settings:$page" --empty
     done
     shot inbox-error "$scheme" inbox --fail inbox.list
     shot send-to-agent "$scheme" "send:item-do-4710"
     shot new-agent "$scheme" new-agent
     shot new-agent-old-core "$scheme" new-agent --no-remote-control
-    # The suggested repository, and approvals that can open a folder.
     shot suggest-found "$scheme" "send:item-do-4710" --suggest found
     shot suggest-looking "$scheme" "send:item-do-4710" --suggest looking
     shot suggest-unsure "$scheme" "send:item-do-4710" --suggest unsure
     shot suggest-problem "$scheme" "send:item-do-4710" --suggest problem
-    shot agent-folder-approval "$scheme" "agent:ag-flaky:terminal" --folder-approval
-    shot agent-folder-approval-dirty-long "$scheme" "agent:ag-flaky:terminal" --folder-approval long dirty
-    shot agent-folder-approvals-tab "$scheme" "agent:ag-flaky:approvals" --folder-approval dirty
-    shot agent-info-folders "$scheme" "agent:ag-docdb:info" --folder-approval
-    # The home folder (a special folder), a folder other agents have open, and one that only opens whole.
-    for kind in home agents whole; do
-        shot "agent-folder-approval-$kind" "$scheme" "agent:ag-flaky:terminal" --folder-approval "$kind"
-        shot "agent-folder-approval-$kind-tab" "$scheme" "agent:ag-flaky:approvals" --folder-approval "$kind"
-    done
-    for page in general sources agents policies credentials hosts finish obsidian; do
+    for page in general sources agents credentials hosts finish obsidian; do
         shot "settings-$page" "$scheme" "settings:$page"
     done
     shot settings-agents-claude-missing "$scheme" "settings:agents" --no-claude

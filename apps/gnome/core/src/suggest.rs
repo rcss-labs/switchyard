@@ -1,11 +1,10 @@
-//! The suggested repository of a new agent: when to ask Core, what to do with the answer, and which
-//! other folders go along. Pure state, so the rules are tested without a display.
+//! The suggested repository of a new agent: when to ask Core and what to do with the answer. Pure
+//! state, so the rules are tested without a display.
 //!
 //! The owner always wins: an answer never replaces something the owner typed or chose, and an
 //! answer for text that has changed since is dropped. Creating the agent never waits for it.
 
 use crate::error::RpcResult;
-use std::collections::HashMap;
 use std::time::Duration;
 use switchyard_proto::*;
 
@@ -14,7 +13,6 @@ pub const MIN_TYPED_CHARS: usize = 20;
 /// How long typing must pause before the typed text is sent.
 pub const TYPING_PAUSE: Duration = Duration::from_millis(1500);
 pub const LOOKING: &str = "Finding the right repository\u{2026}";
-pub const ALSO_ALLOW: &str = "Also allow changes in";
 /// Under the switch in Settings: what turning it on sends, and to whom.
 pub const SUGGEST_SETTING_NOTE: &str = "Sends the ticket's text and the names, origins and short descriptions of your repositories to Claude Code or Codex";
 pub const NOT_SURE: &str = "Not sure which repository this needs";
@@ -41,14 +39,6 @@ pub enum Answer {
     Shown,
 }
 
-/// One other repository the work may touch, offered with a box that starts unticked.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AlsoChoice {
-    pub path: String,
-    pub name: String,
-    pub ticked: bool,
-}
-
 /// What is shown around the repository field.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SuggestView {
@@ -62,13 +52,6 @@ pub struct SuggestView {
     pub candidates: Option<String>,
     /// Why there is no suggestion, one quiet line.
     pub problem: Option<String>,
-    /// Other repositories offered with a box; empty for a remote host.
-    pub also: Vec<AlsoChoice>,
-    /// Folders the owner added with "Add folder...".
-    pub added: Vec<String>,
-    /// The other computer the folders are on. They are typed then: the folder dialog shows only
-    /// this one. None for this computer.
-    pub typed_on: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -105,16 +88,6 @@ pub struct SuggestionField {
     typed_version: u64,
     typed_text: String,
     outcome: Outcome,
-    also: Vec<AlsoChoice>,
-    /// By host: a folder picked on this computer means nothing on another one.
-    folders: HashMap<String, HostFolders>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct HostFolders {
-    added: Vec<String>,
-    /// What stands in the field. It counts even when the owner did not add it to the list.
-    typed: String,
 }
 
 impl SuggestionField {
@@ -131,8 +104,6 @@ impl SuggestionField {
             typed_version: 0,
             typed_text: String::new(),
             outcome: Outcome::Nothing,
-            also: vec![],
-            folders: HashMap::new(),
         }
     }
 
@@ -209,9 +180,8 @@ impl SuggestionField {
         self.outstanding = None;
     }
 
-    /// The computer the agent will run on. Another one gets no suggestion, and only the folders
-    /// named for it. Back on this computer an inbox item is asked about again if it never was
-    /// answered.
+    /// The computer the agent will run on. Another one gets no suggestion. Back on this computer
+    /// an inbox item is asked about again if it never was answered.
     pub fn set_host(&mut self, host: &str) -> Option<SuggestRequest> {
         self.host = host.to_string();
         if self.remote() {
@@ -249,20 +219,6 @@ impl SuggestionField {
         );
         match suggestion.primary {
             Some(primary) if confident => {
-                let mut offered: Vec<AlsoChoice> = vec![];
-                for other in suggestion.also {
-                    let known =
-                        other.path == primary.path || offered.iter().any(|a| a.path == other.path);
-                    if !known {
-                        let ticked = self.also.iter().any(|a| a.path == other.path && a.ticked);
-                        offered.push(AlsoChoice {
-                            path: other.path,
-                            name: other.name,
-                            ticked,
-                        });
-                    }
-                }
-                self.also = offered;
                 self.filled = Some(primary.path.trim().to_string());
                 self.outcome = Outcome::Found { reason };
                 Answer::Filled(primary.path)
@@ -279,78 +235,12 @@ impl SuggestionField {
         }
     }
 
-    pub fn toggle_also(&mut self, path: &str, ticked: bool) {
-        if let Some(choice) = self.also.iter_mut().find(|a| a.path == path) {
-            choice.ticked = ticked;
-        }
-    }
-
-    /// False for an empty or repeated folder.
-    pub fn add_folder(&mut self, path: &str) -> bool {
-        let path = path.trim();
-        let added = &mut self.folders.entry(self.host.clone()).or_default().added;
-        if path.is_empty() || added.iter().any(|a| a == path) {
-            return false;
-        }
-        added.push(path.to_string());
-        true
-    }
-
-    pub fn remove_folder(&mut self, path: &str) {
-        if let Some(folders) = self.folders.get_mut(&self.host) {
-            folders.added.retain(|a| a != path);
-        }
-    }
-
-    /// What stands in the field for a folder on another computer.
-    pub fn typed_folder(&self) -> String {
-        self.here().typed
-    }
-
-    pub fn set_typed_folder(&mut self, text: &str) {
-        self.folders.entry(self.host.clone()).or_default().typed = text.to_string();
-    }
-
-    /// Puts what was typed on the list and empties the field.
-    pub fn add_typed_folder(&mut self) {
-        let typed = self.typed_folder();
-        self.add_folder(&typed);
-        self.set_typed_folder("");
-    }
-
-    fn here(&self) -> HostFolders {
-        self.folders.get(&self.host).cloned().unwrap_or_default()
-    }
-
-    /// Ticked repositories (this computer only), then added folders, as the owner sees them.
-    pub fn chosen_folders(&self) -> Vec<String> {
-        let ticked = self
-            .also
-            .iter()
-            .filter(|a| a.ticked && !self.remote())
-            .map(|a| a.path.clone());
-        let mut chosen: Vec<String> = ticked.collect();
-        let mut here = self.here();
-        here.added.push(here.typed.trim().to_string());
-        for path in here.added {
-            if !path.is_empty() && !chosen.contains(&path) {
-                chosen.push(path);
-            }
-        }
-        chosen
-    }
-
     pub fn view(&self) -> SuggestView {
-        let mut view = SuggestView {
-            added: self.here().added,
-            typed_on: self.remote().then(|| self.host.clone()),
-            ..Default::default()
-        };
+        let mut view = SuggestView::default();
         if self.remote() {
             return view;
         }
         view.looking = self.outstanding.is_some();
-        view.also = self.also.clone();
         match &self.outcome {
             Outcome::Nothing => {}
             Outcome::Found { reason } => {
@@ -360,7 +250,6 @@ impl SuggestionField {
                 view.not_sure = Some(NOT_SURE);
                 view.reason = Some(reason.clone()).filter(|r| !r.is_empty());
                 view.candidates = Some(candidates.join(", ")).filter(|c| !c.is_empty());
-                view.also.clear();
             }
             Outcome::Problem(problem) => view.problem = Some(problem.clone()),
         }
@@ -507,7 +396,6 @@ mod tests {
                 view.candidates.as_deref(),
                 Some("billing, infra-modules, docs")
             );
-            assert!(view.also.is_empty(), "nothing is offered for a guess");
         }
     }
 
@@ -576,7 +464,6 @@ mod tests {
         );
         assert_eq!(answer, Answer::Ignored);
         assert_eq!(field.view().reason, None);
-        assert!(field.view().also.is_empty());
     }
 
     #[test]
@@ -664,104 +551,12 @@ mod tests {
     }
 
     #[test]
-    fn other_repositories_are_offered_unticked_and_only_ticked_ones_are_chosen() {
-        let mut field = SuggestionField::for_item("i");
-        let request = asked(&mut field);
-        field.answer(
-            request.ticket,
-            Ok(suggestion(SuggestConfidence::High, Some("billing"))),
-        );
-        let view = field.view();
-        assert_eq!(
-            view.also
-                .iter()
-                .map(|a| (a.name.as_str(), a.ticked))
-                .collect::<Vec<_>>(),
-            vec![("infra-modules", false), ("docs", false)]
-        );
-        assert!(field.chosen_folders().is_empty());
-        field.toggle_also("/home/dev/docs", true);
-        assert_eq!(field.chosen_folders(), vec!["/home/dev/docs".to_string()]);
-    }
-
-    #[test]
-    fn the_main_repository_is_never_offered_as_another() {
-        let mut field = SuggestionField::for_item("i");
-        let request = asked(&mut field);
-        let mut answer = suggestion(SuggestConfidence::High, Some("billing"));
-        answer.also.insert(0, repo("billing"));
-        field.answer(request.ticket, Ok(answer));
-        assert!(field.view().also.iter().all(|a| a.name != "billing"));
-    }
-
-    #[test]
-    fn added_folders_are_kept_once_and_follow_the_ticked_ones() {
-        let mut field = SuggestionField::for_item("i");
-        let request = asked(&mut field);
-        field.answer(
-            request.ticket,
-            Ok(suggestion(SuggestConfidence::High, Some("billing"))),
-        );
-        field.toggle_also("/home/dev/docs", true);
-        assert!(field.add_folder("/srv/shared"));
-        assert!(!field.add_folder("/srv/shared"), "twice is once");
-        assert!(!field.add_folder("  "));
-        assert_eq!(
-            field.chosen_folders(),
-            vec!["/home/dev/docs".to_string(), "/srv/shared".to_string()]
-        );
-        field.remove_folder("/srv/shared");
-        assert_eq!(field.chosen_folders(), vec!["/home/dev/docs".to_string()]);
-    }
-
-    #[test]
-    fn a_second_answer_keeps_the_boxes_the_owner_ticked() {
+    fn a_remote_host_gets_no_question() {
         let mut field = SuggestionField::for_typing();
-        let v1 = field.text_changed("Fix the rounding of invoices").unwrap();
-        let first = field.typing_paused(v1).unwrap();
-        field.answer(
-            first.ticket,
-            Ok(suggestion(SuggestConfidence::High, Some("billing"))),
-        );
-        field.toggle_also("/home/dev/docs", true);
-        let v2 = field
-            .text_changed("Fix the rounding of invoices in EU")
-            .unwrap();
-        let second = field.typing_paused(v2).unwrap();
-        field.answer(
-            second.ticket,
-            Ok(suggestion(SuggestConfidence::High, Some("billing"))),
-        );
-        assert_eq!(field.chosen_folders(), vec!["/home/dev/docs".to_string()]);
-    }
-
-    #[test]
-    fn a_remote_host_gets_no_question_no_boxes_and_only_the_folders_typed_for_it() {
-        let mut field = SuggestionField::for_item("i");
-        let request = asked(&mut field);
-        field.answer(
-            request.ticket,
-            Ok(suggestion(SuggestConfidence::High, Some("billing"))),
-        );
-        field.toggle_also("/home/dev/docs", true);
-        field.add_folder("/home/dev/here");
-        assert_eq!(field.set_host("build-box"), None);
-        let view = field.view();
-        assert_eq!(view.typed_on.as_deref(), Some("build-box"));
-        assert!(view.also.is_empty() && view.added.is_empty());
-        assert!(field.chosen_folders().is_empty());
-        // Folders are typed on the other computer; what was chosen here never goes there.
-        field.set_typed_folder("~/other");
-        field.add_folder("/srv/second");
-        assert_eq!(field.view().added, ["/srv/second"]);
-        assert_eq!(field.chosen_folders(), ["/srv/second", "~/other"]);
-        field.set_host(LOCAL_HOST);
-        assert_eq!(field.view().typed_on, None);
-        assert_eq!(field.chosen_folders(), ["/home/dev/docs", "/home/dev/here"]);
-        let mut typed = SuggestionField::for_typing();
-        typed.set_host("build-box");
-        let v = typed.text_changed("Fix the rounding of invoices").unwrap();
-        assert_eq!(typed.typing_paused(v), None);
+        field.set_host("build-box");
+        let v = field.text_changed("Fix the rounding of invoices").unwrap();
+        assert_eq!(field.typing_paused(v), None);
+        assert_eq!(SuggestionField::for_item("i").set_host("build-box"), None);
     }
 
     #[test]

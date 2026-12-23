@@ -43,10 +43,26 @@ pub struct FinishResult {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct AdminUnlock {
-    pub admin_token: String,
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+/// A credential Switchyard gives to every agent: where its value lives and the name agents see it by.
+/// Never the value. `kind` is text, so a store this app does not know is still listed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Credential {
+    pub name: String,
+    pub kind: String,
+    #[serde(default)]
+    pub reference: String,
+    #[serde(default = "default_ttl")]
+    pub ttl_seconds: u32,
+    #[serde(default)]
+    pub env_var: Option<String>,
+    #[serde(default)]
+    pub aws_source_profile: Option<String>,
+    #[serde(default)]
+    pub aws_region: Option<String>,
+}
+
+fn default_ttl() -> u32 {
+    900
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -131,10 +147,6 @@ pub struct UsageSession {
     #[serde(default)]
     pub waited_seconds: Option<u64>,
     #[serde(default)]
-    pub approvals_allowed: u32,
-    #[serde(default)]
-    pub approvals_denied: u32,
-    #[serde(default)]
     pub pull_request: bool,
 }
 
@@ -213,7 +225,7 @@ mod tests {
             "id": "s1", "name": "x", "agent": "gemini", "repo": null, "state": "paused",
             "created_at": "2026-12-22T08:00:00Z", "ended_at": null,
             "worked_seconds": null, "waited_seconds": null,
-            "approvals_allowed": 0, "approvals_denied": 0, "pull_request": false
+            "pull_request": false
         }))
         .unwrap();
         assert_eq!(session.agent, None);

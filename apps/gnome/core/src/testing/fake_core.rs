@@ -1,4 +1,4 @@
-use crate::api_types::UsageHistory;
+use crate::api_types::{Credential, UsageHistory};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -126,13 +126,11 @@ pub enum FakeSuggest {
 /// Everything the fake serves. Tests edit it through `FakeCore::data`.
 pub struct FakeData {
     pub sessions: Vec<Session>,
-    pub approvals: Vec<Approval>,
     pub inbox: Vec<SourceItem>,
     pub hosts: Vec<Host>,
     pub settings: Settings,
-    pub policies: Vec<PolicyProfile>,
     pub repos: Vec<RepoConfig>,
-    pub credentials: Vec<CredentialBinding>,
+    pub credentials: Vec<Credential>,
     pub notes: Vec<Note>,
     pub rules: Vec<RuleFile>,
     pub briefs: HashMap<String, String>,
@@ -143,9 +141,6 @@ pub struct FakeData {
     pub extensions: Vec<Extension>,
     /// What `agents.programs` finds when no path is set. `None` answers method-not-found.
     pub programs: Option<Vec<AgentProgram>>,
-    /// Sandbox gaps per agent ("claude", "codex") for `policies.known_gaps`.
-    pub known_gaps: BTreeMap<String, Vec<String>>,
-    pub known_gaps_supported: bool,
     pub available: Vec<AvailablePlugin>,
     pub marketplaces: Vec<Marketplace>,
     /// False makes `extensions.*` and `marketplaces.*` answer method-not-found.
@@ -178,7 +173,6 @@ pub struct FakeData {
     /// How long `workspace.suggest` takes to answer; other calls are not held up.
     pub suggest_delay: Duration,
     pub usage_by_session: BTreeMap<String, TokenUsage>,
-    pub admin_token: String,
     /// False makes `sessions.remove` answer method-not-found, like an older Core.
     pub remove_supported: bool,
     /// Agents whose process is still alive: `sessions.remove` keeps them.
@@ -198,7 +192,6 @@ impl Default for FakeData {
     fn default() -> Self {
         FakeData {
             sessions: vec![],
-            approvals: vec![],
             inbox: vec![],
             hosts: vec![Host {
                 name: LOCAL_HOST.into(),
@@ -210,7 +203,6 @@ impl Default for FakeData {
                 codex_path: None,
             }],
             settings: Settings::default(),
-            policies: vec![],
             repos: vec![],
             credentials: vec![],
             notes: vec![],
@@ -221,8 +213,6 @@ impl Default for FakeData {
             connectors: None,
             extensions: vec![],
             programs: Some(found_programs()),
-            known_gaps: BTreeMap::new(),
-            known_gaps_supported: true,
             available: vec![],
             marketplaces: vec![],
             extensions_supported: true,
@@ -243,7 +233,6 @@ impl Default for FakeData {
             suggest: FakeSuggest::Unsupported,
             suggest_delay: Duration::ZERO,
             usage_by_session: BTreeMap::new(),
-            admin_token: "fake-admin-token".into(),
             remove_supported: true,
             live_agents: vec![],
             inbox_refresh_errors: vec![],
@@ -676,15 +665,30 @@ fn machine_status(data: &FakeData, params: &Value) -> Outcome {
     Ok(json!(status))
 }
 
-fn not_found(what: &str) -> (i64, String) {
-    (error_code::NOT_FOUND, format!("{what} not found"))
+/// The Slack switches of the settings, as Core applies them to the inbox.
+fn listed(settings: &Settings, item: &SourceItem) -> bool {
+    if item.source != SourceKind::Slack || item.session_id.is_some() {
+        return true;
+    }
+    match item.status.as_str() {
+        "mention" => settings.slack_mentions,
+        "saved" => settings.slack_saved,
+        "reacted" => settings.slack_reactions,
+        _ => true,
+    }
 }
 
-fn admin_check(data: &FakeData, params: &Value) -> Result<(), (i64, String)> {
-    match params.get("admin_token").and_then(Value::as_str) {
-        Some(token) if token == data.admin_token => Ok(()),
-        _ => Err((error_code::ADMIN_REQUIRED, "admin unlock required".into())),
-    }
+fn inbox_changed(data: &FakeData) -> Event {
+    let unseen = data
+        .inbox
+        .iter()
+        .filter(|i| !i.seen && !i.dismissed && listed(&data.settings, i))
+        .count() as u32;
+    Event::InboxChanged { unseen }
+}
+
+fn not_found(what: &str) -> (i64, String) {
+    (error_code::NOT_FOUND, format!("{what} not found"))
 }
 
 fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, (i64, String)> {
@@ -825,10 +829,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             ok(json!(update.status))
         }
         EVENTS_SUBSCRIBE => ok(json!({})),
-        ADMIN_UNLOCK => ok(json!({
-            "admin_token": data.admin_token,
-            "expires_at": chrono::Utc::now() + chrono::Duration::minutes(5),
-        })),
         WORKSPACE_SUGGEST => match &data.suggest {
             FakeSuggest::Unsupported => {
                 Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
@@ -844,42 +844,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }
         },
         SESSIONS_LIST => ok(json!(data.sessions)),
-        "policies.known_gaps" if !data.known_gaps_supported => {
-            Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
-        }
-        "policies.known_gaps" => {
-            let agent = str_param(params, "agent")?;
-            ok(json!(data
-                .known_gaps
-                .get(agent)
-                .cloned()
-                .unwrap_or_default()))
-        }
-        SESSIONS_RETRY if session_mut(data, str_param(params, "id")?)?.needs_project_consent => {
-            let trust = params.get("trust_project_hooks").and_then(Value::as_bool) == Some(true);
-            let isolate = params.get("isolate_project").and_then(Value::as_bool) == Some(true);
-            if !trust && !isolate {
-                return Err((
-                    error_code::INVALID_PARAMS,
-                    "the repository has hooks that run outside the policy: choose trust_project_hooks or isolate_project".into(),
-                ));
-            }
-            let id = str_param(params, "id")?.to_string();
-            if trust && !session_mut(data, &id)?.unreviewable_files.is_empty() {
-                return Err((
-                    error_code::CONFLICT,
-                    "some project files cannot be reviewed, so they cannot be trusted".into(),
-                ));
-            }
-            let s = session_mut(data, &id)?;
-            s.unreviewable_files.clear();
-            s.needs_project_consent = false;
-            s.state = SessionState::Running;
-            s.failure_reason = None;
-            let s = s.clone();
-            events.push(Event::SessionChanged(s.clone()));
-            ok(json!(s))
-        }
         SESSIONS_GET => {
             let id = str_param(params, "id")?;
             let s = data
@@ -932,8 +896,8 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 base_branch: Some("main".into()),
                 graduated_to: None,
                 tmux_target: String::new(),
-                policy: request.policy.unwrap_or_else(|| "balanced".into()),
-                overrides: request.overrides,
+                policy: String::new(),
+                overrides: Default::default(),
                 state: SessionState::Preparing,
                 waiting_reason: None,
                 pr_url: None,
@@ -953,7 +917,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 interruption: None,
                 last_message: None,
                 last_event_at: None,
-                extra_folders: request.extra_folders,
+                extra_folders: vec![],
                 extra_folder_git: Default::default(),
                 other_agents: vec![],
                 folders_in_agent: vec![],
@@ -976,12 +940,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 .unwrap_or_default();
             ok(json!({"argv": ["bash", "-c", DEMO_TERMINAL, "demo", name]}))
         }
-        SESSIONS_APPROVE_PLAN | SESSIONS_RETRY | SESSIONS_REQUEST_PLAN_CHANGES => {
+        SESSIONS_RETRY => {
             let id = str_param(params, "id")?.to_string();
             let s = session_mut(data, &id)?;
-            if name == SESSIONS_APPROVE_PLAN {
-                s.plan_approved = true;
-            }
             s.state = SessionState::Running;
             s.waiting_reason = None;
             let s = s.clone();
@@ -1058,7 +1019,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                     continue;
                 }
                 data.sessions.retain(|s| s.id != id);
-                data.approvals.retain(|a| a.session_id != id);
                 for item in data
                     .inbox
                     .iter_mut()
@@ -1115,70 +1075,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             )
         }
         SESSIONS_RULES => ok(json!(data.rules)),
-        APPROVALS_LIST => {
-            let session = params.get("session_id").and_then(Value::as_str);
-            let pending_only = params
-                .get("pending_only")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let list: Vec<&Approval> = data
-                .approvals
-                .iter()
-                .filter(|a| session.is_none_or(|s| a.session_id == s))
-                .filter(|a| !pending_only || a.decision.is_none())
-                .collect();
-            ok(json!(list))
-        }
-        APPROVALS_DECIDE => {
-            let decide: DecideApproval = serde_json::from_value(params.clone())
-                .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
-            if decide.decision == ApprovalDecision::Always {
-                admin_check(data, params)?;
-            }
-            let approval = data
-                .approvals
-                .iter_mut()
-                .find(|a| a.id == decide.id)
-                .ok_or_else(|| not_found("approval"))?;
-            if approval.decision.is_some() {
-                return Err((error_code::CONFLICT, "approval already decided".into()));
-            }
-            let opened = match (&approval.folder, decide.open_folder) {
-                (_, false) => None,
-                (Some(folder), true) if decide.decision == ApprovalDecision::Session => {
-                    Some(folder.path.clone())
-                }
-                _ => {
-                    return Err((
-                        error_code::INVALID_PARAMS,
-                        "open_folder needs a session decision and an approval with a folder".into(),
-                    ))
-                }
-            };
-            approval.decision = Some(decide.decision);
-            approval.answered_from = Some(decide.answered_from);
-            approval.note = decide.note;
-            approval.decided_at = Some(chrono::Utc::now());
-            let approval = approval.clone();
-            let session_id = approval.session_id.clone();
-            if let (Some(path), Ok(s)) = (opened, session_mut(data, &session_id)) {
-                s.extra_folders.push(path);
-                events.push(Event::SessionChanged(s.clone()));
-            }
-            events.push(Event::ApprovalDecided(approval.clone()));
-            let still_pending = data
-                .approvals
-                .iter()
-                .any(|a| a.session_id == session_id && a.decision.is_none());
-            if !still_pending && approval.decision != Some(ApprovalDecision::Deny) {
-                if let Ok(s) = session_mut(data, &session_id) {
-                    s.state = SessionState::Running;
-                    s.waiting_reason = None;
-                    events.push(Event::SessionChanged(s.clone()));
-                }
-            }
-            ok(json!(approval))
-        }
         INBOX_LIST => {
             let include = params
                 .get("include_dismissed")
@@ -1188,6 +1084,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 .inbox
                 .iter()
                 .filter(|i| include || !i.dismissed)
+                .filter(|i| listed(&data.settings, i))
                 .collect();
             ok(json!(list))
         }
@@ -1206,29 +1103,24 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 item.dismissed = true;
             }
             let item = item.clone();
-            let unseen = data
-                .inbox
-                .iter()
-                .filter(|i| !i.seen && !i.dismissed)
-                .count() as u32;
-            events.push(Event::InboxChanged { unseen });
+            events.push(inbox_changed(data));
             ok(json!(item))
         }
-        POLICIES_LIST => ok(json!(data.policies)),
-        POLICIES_SAVE => {
-            admin_check(data, params)?;
-            let profile: PolicyProfile =
-                serde_json::from_value(params.get("profile").cloned().unwrap_or(Value::Null))
+        INBOX_DISMISS_MANY => {
+            let ids: Vec<String> =
+                serde_json::from_value(params.get("ids").cloned().unwrap_or(Value::Null))
                     .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
-            data.policies.retain(|p| p.name != profile.name);
-            data.policies.push(profile.clone());
-            ok(json!(profile))
-        }
-        POLICIES_DELETE => {
-            admin_check(data, params)?;
-            let n = str_param(params, "name")?.to_string();
-            data.policies.retain(|p| p.name != n);
-            ok(json!({}))
+            let mut dismissed = 0;
+            for item in &mut data.inbox {
+                if !item.dismissed && ids.contains(&item.id) {
+                    item.dismissed = true;
+                    dismissed += 1;
+                }
+            }
+            if !ids.is_empty() {
+                events.push(inbox_changed(data));
+            }
+            ok(json!({"dismissed": dismissed}))
         }
         SETTINGS_GET => {
             let mut answer = json!(data.settings);
@@ -1240,7 +1132,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             ok(answer)
         }
         SETTINGS_SAVE => {
-            admin_check(data, params)?;
             let new: Settings =
                 serde_json::from_value(params.get("settings").cloned().unwrap_or(Value::Null))
                     .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
@@ -1279,8 +1170,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         }
         CREDENTIALS_LIST => ok(json!(data.credentials)),
         CREDENTIALS_SAVE => {
-            admin_check(data, params)?;
-            let binding: CredentialBinding =
+            let binding: Credential =
                 serde_json::from_value(params.get("binding").cloned().unwrap_or(Value::Null))
                     .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
             data.credentials.retain(|c| c.name != binding.name);
@@ -1288,14 +1178,12 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             ok(json!(binding))
         }
         CREDENTIALS_DELETE => {
-            admin_check(data, params)?;
             let n = str_param(params, "name")?.to_string();
             data.credentials.retain(|c| c.name != n);
             ok(json!({}))
         }
         HOSTS_LIST => ok(json!(data.hosts)),
         HOSTS_ADD => {
-            admin_check(data, params)?;
             let name = str_param(params, "name")?;
             let known = data.hosts.iter().position(|h| h.name == name);
             let mut host = match known {
@@ -1321,7 +1209,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             ok(json!(host))
         }
         HOSTS_REMOVE => {
-            admin_check(data, params)?;
             let n = str_param(params, "name")?.to_string();
             data.hosts.retain(|h| h.name != n);
             ok(json!({}))
@@ -1388,7 +1275,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             ok(tool_file_content(found))
         }
         TOOL_FILES_SAVE => {
-            admin_check(data, params)?;
             let id = str_param(params, "id")?.to_string();
             let content = str_param(params, "content")?.to_string();
             let revision = params
@@ -1486,7 +1372,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }))
         }
         EXTENSIONS_SET_ENABLED => {
-            admin_check(data, params)?;
             let id = str_param(params, "id")?.to_string();
             let enabled = params
                 .get("enabled")
@@ -1507,7 +1392,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         }
         EXTENSIONS_AVAILABLE => ok(json!(data.available)),
         EXTENSIONS_INSTALL => {
-            admin_check(data, params)?;
             let name = str_param(params, "name")?.to_string();
             let a = data
                 .available
@@ -1536,7 +1420,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             ok(json!(ext))
         }
         EXTENSIONS_UPDATE => {
-            admin_check(data, params)?;
             let id = str_param(params, "id")?;
             let e = data
                 .extensions
@@ -1546,7 +1429,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             ok(json!(e))
         }
         EXTENSIONS_REMOVE => {
-            admin_check(data, params)?;
             let id = str_param(params, "id")?.to_string();
             let e = data
                 .extensions
@@ -1562,7 +1444,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         }
         MARKETPLACES_LIST => ok(json!(data.marketplaces)),
         MARKETPLACES_ADD => {
-            admin_check(data, params)?;
             let agent: AgentKind =
                 serde_json::from_value(params.get("agent").cloned().unwrap_or(Value::Null))
                     .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
@@ -1577,7 +1458,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             ok(json!(m))
         }
         MARKETPLACES_REMOVE => {
-            admin_check(data, params)?;
             let name = str_param(params, "name")?.to_string();
             data.marketplaces.retain(|m| m.name != name);
             events.push(Event::ExtensionsChanged {});
@@ -1591,7 +1471,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             if data.connectors.is_none() {
                 return Err((error_code::METHOD_NOT_FOUND, "method not found".into()));
             }
-            admin_check(data, params)?;
             let n = str_param(params, "name")?.to_string();
             str_param(params, "token")?;
             if let Some(entry) = data

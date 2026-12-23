@@ -1,6 +1,7 @@
 //! Pure view logic: labels, grouping, banners, filters and number formatting.
 //! The UI says "agent", never "session" (design 0); every user-facing string lives here or in the views.
 
+use crate::api_types::Credential;
 use crate::state::{AppState, Programs};
 use chrono::{DateTime, Utc};
 use switchyard_proto::*;
@@ -8,23 +9,23 @@ use switchyard_proto::*;
 pub fn state_label(state: SessionState) -> &'static str {
     match state {
         SessionState::Preparing => "Preparing",
-        SessionState::Planning => "Planning",
         SessionState::WaitingOnMe => "Waiting on me",
-        SessionState::Running => "Running",
         SessionState::Review => "Review",
         SessionState::Done => "Done",
         SessionState::Failed => "Failed",
+        _ => "Running",
     }
 }
 
 pub fn waiting_reason_label(reason: WaitingReason) -> &'static str {
     match reason {
-        WaitingReason::PlanReady => "Plan ready",
-        WaitingReason::Approval => "Approval needed",
         WaitingReason::Question => "Has a question",
         WaitingReason::CredentialsUnavailable => "Credentials unavailable",
         WaitingReason::Terminal => "Asking in the terminal",
         WaitingReason::Interrupted => "Stopped in the middle of its work",
+        // A reason stored by an older version.
+        #[allow(unreachable_patterns)]
+        _ => "Waiting for you",
     }
 }
 
@@ -67,38 +68,45 @@ pub fn host_update_text(host: &Host) -> Option<String> {
     Some(format!("Run this on this computer:\n{command}"))
 }
 
-pub fn rule_mode_label(mode: RuleMode) -> &'static str {
-    match mode {
-        RuleMode::Allow => "Allow",
-        RuleMode::Ask => "Ask",
-        RuleMode::Block => "Block",
-    }
-}
+/// The stores a credential can be given here: what Core calls each and what the owner reads.
+pub const CREDENTIAL_STORES: [(&str, &str); 4] = [
+    ("secret_service", "GNOME Keyring"),
+    ("aws_secrets_manager", "AWS Secrets Manager"),
+    ("one_password", "1Password"),
+    ("aws_role", "AWS role"),
+];
 
-pub fn decision_label(decision: ApprovalDecision) -> &'static str {
-    match decision {
-        ApprovalDecision::Once => "Allowed once",
-        ApprovalDecision::Session => "Allowed for this agent",
-        ApprovalDecision::Always => "Always allowed",
-        ApprovalDecision::Deny => "Denied",
+/// The name of a store, also of one that is only shown because a stored credential has it.
+pub fn credential_store_label(kind: &str) -> String {
+    if let Some((_, label)) = CREDENTIAL_STORES.iter().find(|(k, _)| *k == kind) {
+        return label.to_string();
     }
-}
-
-pub fn answered_from_label(from: AnsweredFrom) -> &'static str {
-    match from {
-        AnsweredFrom::App => "in the app",
-        AnsweredFrom::Terminal => "in the terminal",
-    }
-}
-
-pub fn credential_kind_label(kind: CredentialKind) -> &'static str {
     match kind {
-        CredentialKind::AwsRole => "AWS role",
-        CredentialKind::OnePassword => "1Password",
-        CredentialKind::Keychain => "Keychain",
-        CredentialKind::Kwallet => "KWallet",
-        CredentialKind::SecretService => "Secret Service",
-        CredentialKind::Env => "Environment",
+        "keychain" => "Keychain",
+        "kwallet" => "KDE Wallet",
+        "env" => "Environment",
+        other => other,
+    }
+    .to_string()
+}
+
+/// What a credential's reference is, per store.
+pub fn reference_title(kind: &str) -> &'static str {
+    match kind {
+        "secret_service" | "keychain" | "kwallet" => "Item name (empty: the credential's name)",
+        "aws_secrets_manager" => "Secret name or ARN (name#key picks one key)",
+        "one_password" => "op:// path",
+        "aws_role" => "Role ARN",
+        _ => "Reference",
+    }
+}
+
+/// Store and environment variable of a credential, as one line.
+pub fn credential_line(credential: &Credential) -> String {
+    let store = credential_store_label(&credential.kind);
+    match &credential.env_var {
+        Some(variable) => format!("{store} - {variable}"),
+        None => store,
     }
 }
 
@@ -107,29 +115,6 @@ pub fn rule_scope_label(scope: RuleScope) -> &'static str {
         RuleScope::Global => "Global",
         RuleScope::Repo => "Repository",
         RuleScope::Folder => "Folder",
-    }
-}
-
-pub fn capability_label(c: Capability) -> &'static str {
-    match c {
-        Capability::WorkspaceFiles => "Read and edit files in the workspace",
-        Capability::LocalCommands => "Run local commands in the workspace",
-        Capability::FilesOutsideWorkspace => "Edit files outside the workspace",
-        Capability::GitPushOwnBranch => "Commit and push to the agent's own branch",
-        Capability::OpenDraftPr => "Open draft pull requests",
-        Capability::MarkPrReady => "Mark PR ready, request reviewers",
-        Capability::PushProtectedOrMerge => "Push to protected branches, merge PRs",
-        Capability::AwsRead => "AWS read-only",
-        Capability::AwsWriteNonprod => "AWS writes, non-prod",
-        Capability::AwsWriteProd => "AWS writes, prod",
-        Capability::TerraformPlan => "Terraform and Packer plan and validate",
-        Capability::TerraformApply => "Terraform apply",
-        Capability::UseCredentialHelpers => "Use credentials through helpers",
-        Capability::ReadRawSecrets => "Read raw secret values",
-        Capability::WriteBackComments => "Write comments back to Jira, GitHub and Slack",
-        Capability::NetworkOutsideAllowlist => "Network access outside the allowlist",
-        Capability::InstallSystemPackages => "Install system packages",
-        Capability::TamperWithGuardrails => "Change or bypass the guardrails",
     }
 }
 
@@ -169,7 +154,7 @@ pub fn group_of(state: SessionState) -> Group {
         SessionState::Review => Group::Review,
         SessionState::Failed => Group::Failed,
         SessionState::Done => Group::Done,
-        SessionState::Preparing | SessionState::Planning | SessionState::Running => Group::Running,
+        _ => Group::Running,
     }
 }
 
@@ -331,28 +316,8 @@ pub fn group_count(state: &AppState, group: Group) -> usize {
 }
 
 /// The single banner row of an agent, only when it needs something (design 12.1).
-// One banner is built per refresh and dropped; the approval's folder text makes that variant the large one.
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Banner {
-    Approval {
-        approval_id: String,
-        label: String,
-        detail: String,
-        more: usize,
-        also: Vec<GatedPart>,
-        /// What approving really opens, as Core words it. Shown in full beside the buttons.
-        warning: Option<String>,
-        /// The folder allowing this for the session would open.
-        folder: Option<Box<ApprovalFolder>>,
-    },
-    PlanReady,
-    /// The repository has settings that run outside the policy (hooks, MCP servers, risky settings);
-    /// the owner must choose. `unreviewable` lists files Core cannot show: then trust is not offered.
-    NeedsConsent {
-        settings: Vec<String>,
-        unreviewable: Vec<String>,
-    },
     Credentials,
     Question,
     Failed,
@@ -363,109 +328,11 @@ pub enum Banner {
     /// The run ended in the middle of a turn (the app quit, the connection dropped): the agent waits
     /// for Continue, because a command may have run halfway and the owner decides.
     Interrupted,
-    /// The CLI asks something Core cannot see (trust dialog, login, a network prompt): answered in the
-    /// terminal. Names the program as the owner knows it.
+    /// The agent asks something in its own terminal (a permission, a question, a login): answered
+    /// there. Names the program as the owner knows it.
     AskingInTerminal {
         agent: &'static str,
     },
-}
-
-/// One button of an approval. `main` is the one that looks like the main action.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ApprovalButton {
-    pub label: String,
-    pub decision: ApprovalDecision,
-    /// Sent as `open_folder`: only with `Session` and an approval that has a folder.
-    pub open_folder: bool,
-    pub main: bool,
-    pub tip: Option<&'static str>,
-}
-
-/// The buttons of the banner. Deny is separate: it asks for a note first.
-pub fn approval_buttons(folder: Option<&ApprovalFolder>) -> Vec<ApprovalButton> {
-    let button = |label: &str, decision, main, tip| ApprovalButton {
-        label: label.to_string(),
-        decision,
-        open_folder: false,
-        main,
-        tip,
-    };
-    match folder {
-        Some(folder) => approval_tab_buttons(Some(folder)),
-        None => vec![
-            button("Allow once", ApprovalDecision::Once, true, None),
-            button(
-                "Allow for this agent",
-                ApprovalDecision::Session,
-                false,
-                None,
-            ),
-            button(
-                "Always",
-                ApprovalDecision::Always,
-                false,
-                Some("Adds an allow rule to the policy. Asks you to confirm it is you."),
-            ),
-        ],
-    }
-}
-
-/// The buttons where there is less room (the Approvals tab): the same meaning, fewer of them.
-pub fn approval_tab_buttons(folder: Option<&ApprovalFolder>) -> Vec<ApprovalButton> {
-    match folder {
-        None => vec![ApprovalButton {
-            label: "Allow once".into(),
-            decision: ApprovalDecision::Once,
-            open_folder: false,
-            main: true,
-            tip: None,
-        }],
-        Some(folder) => {
-            let mut buttons = vec![ApprovalButton {
-                label: format!("Allow {} for this session", folder_name(folder)),
-                decision: ApprovalDecision::Session,
-                open_folder: true,
-                main: true,
-                tip: Some("Opens the folder for the rest of this session. The agent restarts with its conversation."),
-            }];
-            // The tool that asked cannot be allowed one file: only the whole folder, or Deny.
-            if !folder.only_whole_folder {
-                buttons.push(ApprovalButton {
-                    label: "Only this file".into(),
-                    decision: ApprovalDecision::Once,
-                    open_folder: false,
-                    main: false,
-                    tip: None,
-                });
-            }
-            buttons
-        }
-    }
-}
-
-/// Whether "Allow once" may be offered anywhere (notification, tray, buttons) for this approval.
-pub fn allows_once(folder: Option<&ApprovalFolder>) -> bool {
-    !folder.is_some_and(|f| f.only_whole_folder)
-}
-
-/// The folder's name from outside as one plain line; without one, the last part of its path.
-fn folder_name(folder: &ApprovalFolder) -> String {
-    let name = crate::suggest::plain_line(&folder.name);
-    if !name.is_empty() {
-        return name;
-    }
-    let last = folder
-        .path
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or("");
-    let last = crate::suggest::plain_line(last);
-    if last.is_empty() {
-        "this folder".into()
-    } else {
-        last
-    }
 }
 
 /// The names of other agents as one plain line: at most three, then how many more.
@@ -482,20 +349,6 @@ fn names_line(names: &[String]) -> String {
     shown
 }
 
-/// "Other agents have it open: A, B", in an approval for a folder they already have.
-pub fn other_agents_line(names: &[String]) -> Option<String> {
-    let list = names_line(names);
-    if list.is_empty() {
-        return None;
-    }
-    let lead = if names.len() == 1 {
-        "Another agent has it open"
-    } else {
-        "Other agents have it open"
-    };
-    Some(format!("{lead}: {list}"))
-}
-
 /// The same for a new agent whose folder others already have. Nothing is blocked.
 pub fn session_other_agents_line(names: &[String]) -> Option<String> {
     let list = names_line(names);
@@ -510,102 +363,19 @@ pub fn session_other_agents_line(names: &[String]) -> Option<String> {
     Some(format!("{lead}: {list}"))
 }
 
-/// What allowing the folder opens: the path as shown (never the real one when they differ), what
-/// access means, what a special folder is, whether it has uncommitted changes, and who else has it.
-/// Empty without a folder. All of it is outside text, shown as plain lines.
-pub fn approval_folder_lines(folder: Option<&ApprovalFolder>) -> Vec<String> {
-    let Some(folder) = folder else { return vec![] };
-    let shown = if folder.shown_path.trim().is_empty() {
-        &folder.path
-    } else {
-        &folder.shown_path
+pub fn banner_for(session: &Session) -> Option<Banner> {
+    let asking = || Banner::AskingInTerminal {
+        agent: agent_kind_label(session.agent),
     };
-    let mut lines = vec![crate::suggest::one_line(shown)];
-    let access = crate::suggest::one_line(&folder.access);
-    if !access.is_empty() {
-        lines.push(access);
-    }
-    if let Some(about) = folder.about.as_deref().map(crate::suggest::one_line) {
-        if !about.is_empty() {
-            lines.push(about);
-        }
-    }
-    if folder.dirty {
-        lines.push("It has uncommitted changes".into());
-    }
-    lines.extend(other_agents_line(&folder.other_agents));
-    lines
-}
-
-/// One line per gated part of the same command. Allow covers the whole command, so each is listed.
-pub fn also_lines(also: &[GatedPart]) -> Vec<String> {
-    also.iter()
-        .map(|part| format!("{}: {}", capability_label(part.capability), part.detail))
-        .collect()
-}
-
-/// What the sandbox cannot cover, one short sentence each, as Core reports it (`known_gaps`).
-/// Blank entries and repeats are dropped so the note is hidden when there is nothing to say.
-pub fn known_gaps_lines(gaps: &[String]) -> Vec<String> {
-    let mut lines: Vec<String> = vec![];
-    for gap in gaps.iter().map(|g| g.trim()).filter(|g| !g.is_empty()) {
-        if !lines.iter().any(|l| l == gap) {
-            lines.push(gap.to_string());
-        }
-    }
-    lines
-}
-
-/// The plan's Approve button stays reachable while a plan-first agent has no approved plan, whatever
-/// else happened (an approval during planning returns the agent to planning, a retry keeps the gate).
-pub fn plan_approval_open(session: &Session) -> bool {
-    let waiting_for_plan = session.waiting_reason == Some(WaitingReason::PlanReady)
-        && session.state == SessionState::WaitingOnMe;
-    let gated = session.plan_first
-        && !session.plan_approved
-        && !matches!(session.state, SessionState::Preparing | SessionState::Done);
-    waiting_for_plan || gated
-}
-
-/// Consent can only be given when every file could be reviewed; Core refuses to trust otherwise.
-pub fn can_trust_project(session: &Session) -> bool {
-    session.unreviewable_files.is_empty()
-}
-
-pub fn banner_for(session: &Session, state: &AppState) -> Option<Banner> {
-    let mut pending = state.pending_for(&session.id);
-    if let Some(first) = pending.next() {
-        return Some(Banner::Approval {
-            approval_id: first.id.clone(),
-            label: capability_label(first.capability).to_string(),
-            detail: first.detail.clone(),
-            more: pending.count(),
-            also: first.also.clone(),
-            warning: first.warning.clone(),
-            folder: first.folder.clone().map(Box::new),
-        });
-    }
     match session.waiting_reason {
-        Some(WaitingReason::PlanReady) if session.state == SessionState::WaitingOnMe => {
-            return Some(Banner::PlanReady)
-        }
         Some(WaitingReason::CredentialsUnavailable) => return Some(Banner::Credentials),
         Some(WaitingReason::Question) => return Some(Banner::Question),
         Some(WaitingReason::Interrupted) => return Some(Banner::Interrupted),
-        Some(WaitingReason::Terminal) => {
-            return Some(Banner::AskingInTerminal {
-                agent: agent_kind_label(session.agent),
-            })
-        }
+        Some(WaitingReason::Terminal) => return Some(asking()),
         _ => {}
     }
-    if state.needs_consent(&session.id) {
-        return Some(Banner::NeedsConsent {
-            settings: session.outside_policy.clone(),
-            unreviewable: session.unreviewable_files.clone(),
-        });
-    }
     match session.state {
+        SessionState::WaitingOnMe => Some(asking()),
         SessionState::Failed => Some(Banner::Failed),
         SessionState::Preparing => Some(Banner::Preparing),
         SessionState::Review => session
@@ -642,6 +412,24 @@ pub fn filter_inbox<'a>(
         .collect();
     list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     list
+}
+
+/// What "Dismiss all" acts on: those of the shown items that are not dismissed yet.
+pub fn dismissable_ids(shown: &[&SourceItem]) -> Vec<String> {
+    shown
+        .iter()
+        .filter(|i| !i.dismissed)
+        .map(|i| i.id.clone())
+        .collect()
+}
+
+/// Heading and text of the question before `count` items are dismissed.
+pub fn dismiss_all_question(count: usize) -> (String, &'static str) {
+    let items = if count == 1 { "item" } else { "items" };
+    (
+        format!("Dismiss {count} {items}?"),
+        "Only the items shown now are dismissed. You can still see them with Show dismissed.",
+    )
 }
 
 pub fn format_tokens(count: u64) -> String {
@@ -967,318 +755,19 @@ mod tests {
     }
 
     #[test]
-    fn pending_approval_wins_over_every_other_banner() {
-        let data = sample_data();
-        let mut state = AppState::default();
-        state.set_agents(data.sessions.clone());
-        state.approvals = data.approvals.clone();
-        let waiting = data
-            .approvals
-            .iter()
-            .find(|a| a.decision.is_none())
-            .map(|a| a.session_id.clone())
-            .unwrap();
-        let banner = banner_for(&state.agents[&waiting], &state).unwrap();
-        assert!(matches!(banner, Banner::Approval { .. }));
-    }
-
-    #[test]
-    fn a_session_needing_consent_gets_the_consent_banner_with_every_hook() {
-        let mut state = AppState::default();
-        let mut s = sample_data().sessions.remove(0);
-        s.state = SessionState::Failed;
-        s.waiting_reason = None;
-        s.outside_policy = vec![
-            "Hook PreToolUse: ./scripts/lint.sh".into(),
-            "MCP server: internal-db".into(),
-        ];
-        s.needs_project_consent = true;
-        state.agents.insert(s.id.clone(), s.clone());
-        match banner_for(&s, &state) {
-            Some(Banner::NeedsConsent {
-                settings,
-                unreviewable,
-            }) => {
-                assert_eq!(settings.len(), 2);
-                assert!(unreviewable.is_empty());
-            }
-            other => panic!("{other:?}"),
-        }
-        s.needs_project_consent = false;
-        state.agents.insert(s.id.clone(), s.clone());
-        assert_eq!(banner_for(&s, &state), Some(Banner::Failed));
-    }
-
-    #[test]
-    fn unreviewable_files_forbid_trusting_the_project() {
-        let mut s = sample_data()
-            .sessions
-            .into_iter()
-            .find(|s| s.id == "ag-consent")
-            .unwrap();
-        assert!(can_trust_project(&s));
-        s.unreviewable_files = vec![".claude/settings.json: is a symlink".into()];
-        assert!(!can_trust_project(&s));
-    }
-
-    #[test]
-    fn the_plan_can_be_approved_in_every_live_state_until_it_is() {
-        let mut s = sample_data()
-            .sessions
-            .into_iter()
-            .find(|s| s.id == "ag-docdb")
-            .unwrap();
-        s.plan_first = false;
-        s.waiting_reason = None;
-        s.state = SessionState::Running;
-        assert!(!plan_approval_open(&s));
-        s.plan_first = true;
-        for state in [
-            SessionState::Planning,
-            SessionState::Running,
-            SessionState::WaitingOnMe,
-            SessionState::Failed,
-        ] {
-            s.state = state;
-            assert!(plan_approval_open(&s), "{state:?}");
-        }
-        s.state = SessionState::Preparing;
-        assert!(!plan_approval_open(&s));
-        s.state = SessionState::Planning;
-        s.plan_approved = true;
-        assert!(!plan_approval_open(&s));
-    }
-
-    #[test]
-    fn the_approval_banner_carries_the_warning() {
-        let mut data = sample_data();
-        let approval = data
-            .approvals
-            .iter()
-            .find(|a| a.id == "appr-2")
-            .unwrap()
-            .clone();
-        let session = data
-            .sessions
-            .iter_mut()
-            .find(|s| s.id == approval.session_id)
-            .unwrap()
-            .clone();
-        let state = AppState {
-            approvals: vec![approval.clone()],
-            ..AppState::default()
-        };
-        match banner_for(&session, &state).unwrap() {
-            Banner::Approval { warning, .. } => assert_eq!(warning, approval.warning),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    fn folder(name: &str, dirty: bool) -> ApprovalFolder {
-        ApprovalFolder {
-            path: format!("/home/dev/code/{name}"),
-            name: name.into(),
-            shown_path: format!("/home/dev/code/{name}"),
-            access: "The agent gets full access to this folder for this session.".into(),
-            about: None,
-            is_repo: true,
-            dirty,
-            other_agents: vec![],
-            only_whole_folder: false,
-            no_dialog: false,
-        }
-    }
-
-    fn captions(buttons: &[ApprovalButton]) -> Vec<(&str, ApprovalDecision, bool)> {
-        buttons
-            .iter()
-            .map(|b| (b.label.as_str(), b.decision, b.open_folder))
-            .collect()
-    }
-
-    #[test]
-    fn an_approval_without_a_folder_keeps_its_buttons() {
-        assert_eq!(
-            captions(&approval_buttons(None)),
-            vec![
-                ("Allow once", ApprovalDecision::Once, false),
-                ("Allow for this agent", ApprovalDecision::Session, false),
-                ("Always", ApprovalDecision::Always, false),
-            ]
-        );
-        assert_eq!(
-            captions(&approval_tab_buttons(None)),
-            vec![("Allow once", ApprovalDecision::Once, false)]
-        );
-        assert!(approval_folder_lines(None).is_empty());
-    }
-
-    #[test]
-    fn an_approval_with_a_folder_offers_the_folder_first_and_only_this_file_second() {
-        let infra = folder("infra", false);
-        let expected = vec![
-            (
-                "Allow infra for this session",
-                ApprovalDecision::Session,
-                true,
-            ),
-            ("Only this file", ApprovalDecision::Once, false),
-        ];
-        assert_eq!(captions(&approval_buttons(Some(&infra))), expected);
-        assert_eq!(captions(&approval_tab_buttons(Some(&infra))), expected);
-        assert!(
-            approval_buttons(Some(&infra))[0].main,
-            "the folder is the main button"
-        );
-    }
-
-    #[test]
-    fn when_one_file_cannot_be_allowed_only_the_whole_folder_is_offered() {
-        let mut whole = folder("infra", false);
-        whole.only_whole_folder = true;
-        let expected = vec![(
-            "Allow infra for this session",
-            ApprovalDecision::Session,
-            true,
-        )];
-        assert_eq!(captions(&approval_buttons(Some(&whole))), expected);
-        assert_eq!(captions(&approval_tab_buttons(Some(&whole))), expected);
-        assert!(!allows_once(Some(&whole)));
-        assert!(allows_once(Some(&folder("infra", false))));
-        assert!(allows_once(None));
-    }
-
-    #[test]
-    fn the_folder_lines_say_the_shown_path_the_access_and_what_else_there_is_to_know() {
-        assert_eq!(
-            approval_folder_lines(Some(&folder("infra", false))),
-            vec![
-                "/home/dev/code/infra",
-                "The agent gets full access to this folder for this session."
-            ]
-        );
-        let mut busy = folder("infra", true);
-        busy.about = Some("This is your home folder.".into());
-        busy.other_agents = vec!["Fix lint".into()];
-        assert_eq!(
-            approval_folder_lines(Some(&busy)),
-            vec![
-                "/home/dev/code/infra",
-                "The agent gets full access to this folder for this session.",
-                "This is your home folder.",
-                "It has uncommitted changes",
-                "Another agent has it open: Fix lint",
-            ]
-        );
-    }
-
-    #[test]
-    fn the_real_path_is_never_shown_when_it_differs_and_an_older_core_shows_the_path() {
-        let mut odd = folder("infra", false);
-        odd.path = "/home/dev/\u{202e}code".into();
-        odd.shown_path = r"/home/dev/\u{202e}code".into();
-        let lines = approval_folder_lines(Some(&odd));
-        assert_eq!(lines[0], r"/home/dev/\u{202e}code");
-        assert!(lines.iter().all(|l| !l.contains('\u{202e}')));
-        let mut older = folder("infra", false);
-        older.shown_path = String::new();
-        older.access = String::new();
-        assert_eq!(
-            approval_folder_lines(Some(&older)),
-            vec!["/home/dev/code/infra"]
-        );
-    }
-
-    #[test]
-    fn other_agents_are_one_plain_line_and_a_long_list_is_cut() {
-        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(other_agents_line(&[]), None);
-        assert_eq!(
-            other_agents_line(&names(&["A"])).as_deref(),
-            Some("Another agent has it open: A")
-        );
-        assert_eq!(
-            other_agents_line(&names(&["A", "B"])).as_deref(),
-            Some("Other agents have it open: A, B")
-        );
-        assert_eq!(
-            other_agents_line(&names(&["A", "B", "C", "D", "E"])).as_deref(),
-            Some("Other agents have it open: A, B, C and 2 more")
-        );
-        assert_eq!(
-            session_other_agents_line(&names(&["A", "B"])).as_deref(),
-            Some("Other agents work in this folder too: A, B")
-        );
-        assert_eq!(
-            session_other_agents_line(&names(&["A"])).as_deref(),
-            Some("Another agent works in this folder too: A")
-        );
-        assert_eq!(session_other_agents_line(&[]), None);
-    }
-
-    #[test]
-    fn a_name_from_outside_is_one_plain_line_and_an_empty_one_falls_back_to_the_folder() {
-        let mut odd = folder("infra", false);
-        odd.name = "<b>in\nfra</b>".into();
-        assert_eq!(
-            approval_buttons(Some(&odd))[0].label,
-            "Allow <b>in fra</b> for this session"
-        );
-        odd.name = "  ".into();
-        assert_eq!(
-            approval_buttons(Some(&odd))[0].label,
-            "Allow infra for this session"
-        );
-        odd.path = "/".into();
-        assert_eq!(
-            approval_buttons(Some(&odd))[0].label,
-            "Allow this folder for this session"
-        );
-    }
-
-    #[test]
-    fn the_approval_banner_carries_the_folder() {
-        let mut data = sample_data();
-        let mut approval = data
-            .approvals
-            .iter()
-            .find(|a| a.id == "appr-1")
-            .unwrap()
-            .clone();
-        approval.folder = Some(folder("infra", true));
-        let session = data
-            .sessions
-            .iter_mut()
-            .find(|s| s.id == approval.session_id)
-            .unwrap()
-            .clone();
-        let state = AppState {
-            approvals: vec![approval.clone()],
-            ..AppState::default()
-        };
-        match banner_for(&session, &state).unwrap() {
-            Banner::Approval { folder, .. } => {
-                assert_eq!(folder.as_deref(), approval.folder.as_ref())
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
     fn interrupted_shows_continue_and_the_terminal_reason_points_at_the_terminal() {
-        let state = AppState::default();
         let mut s = sample_data().sessions.remove(0);
         s.state = SessionState::WaitingOnMe;
         s.waiting_reason = Some(WaitingReason::Interrupted);
         // Stopped, or brought back live and waiting in its terminal: Continue is in the banner.
         for terminal in [TerminalStatus::None, TerminalStatus::Live] {
             s.terminal = terminal;
-            assert_eq!(banner_for(&s, &state), Some(Banner::Interrupted));
+            assert_eq!(banner_for(&s), Some(Banner::Interrupted));
         }
         s.waiting_reason = Some(WaitingReason::Terminal);
         s.agent = AgentKind::Claude;
         assert_eq!(
-            banner_for(&s, &state),
+            banner_for(&s),
             Some(Banner::AskingInTerminal {
                 agent: "Claude Code"
             })
@@ -1289,8 +778,6 @@ mod tests {
     #[test]
     fn the_words_of_a_waiting_agent_are_the_same_as_in_the_mac_app() {
         for (reason, mac) in [
-            (WaitingReason::PlanReady, "Plan ready"),
-            (WaitingReason::Approval, "Approval needed"),
             (WaitingReason::Question, "Has a question"),
             (
                 WaitingReason::CredentialsUnavailable,
@@ -1307,67 +794,42 @@ mod tests {
     }
 
     #[test]
-    fn known_gaps_drop_blanks_and_repeats_so_an_empty_list_hides_the_note() {
-        assert!(known_gaps_lines(&[]).is_empty());
-        let gaps = vec![
-            " ".to_string(),
-            "Outbound traffic is not filtered.".to_string(),
-            "Outbound traffic is not filtered.".to_string(),
-        ];
-        assert_eq!(
-            known_gaps_lines(&gaps),
-            vec!["Outbound traffic is not filtered.".to_string()]
-        );
-    }
-
-    #[test]
-    fn the_approval_banner_carries_every_other_gated_part() {
-        let data = sample_data();
-        let state = AppState {
-            approvals: data.approvals.clone(),
-            ..AppState::default()
-        };
-        let session = data
-            .approvals
-            .iter()
-            .find(|a| a.id == "appr-1")
-            .map(|a| state_agent(&data, &a.session_id))
-            .unwrap();
-        match banner_for(&session, &state).unwrap() {
-            Banner::Approval { also, .. } => {
-                let lines = also_lines(&also);
-                assert_eq!(lines.len(), 1);
-                assert!(lines[0].ends_with("curl https://example.test/upload"));
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    fn state_agent(data: &crate::testing::FakeData, id: &str) -> Session {
-        data.sessions.iter().find(|s| s.id == id).unwrap().clone()
-    }
-
-    #[test]
-    fn plan_ready_failed_and_review_banners() {
-        let mut state = AppState::default();
+    fn a_waiting_agent_without_a_reason_of_its_own_is_answered_in_its_terminal() {
         let mut s = sample_data().sessions.remove(0);
         s.state = SessionState::WaitingOnMe;
-        s.waiting_reason = Some(WaitingReason::PlanReady);
-        assert_eq!(banner_for(&s, &state), Some(Banner::PlanReady));
+        s.waiting_reason = None;
+        assert!(matches!(
+            banner_for(&s),
+            Some(Banner::AskingInTerminal { .. })
+        ));
+    }
+
+    #[test]
+    fn failed_and_review_banners() {
+        let mut s = sample_data().sessions.remove(0);
         s.state = SessionState::Failed;
         s.waiting_reason = None;
-        assert_eq!(banner_for(&s, &state), Some(Banner::Failed));
+        assert_eq!(banner_for(&s), Some(Banner::Failed));
         s.state = SessionState::Review;
         s.pr_url = Some("https://example.test/pr/1".into());
         assert_eq!(
-            banner_for(&s, &state),
+            banner_for(&s),
             Some(Banner::Review {
                 pr_url: "https://example.test/pr/1".into()
             })
         );
         s.state = SessionState::Running;
-        assert_eq!(banner_for(&s, &state), None);
-        state.agents.clear();
+        assert_eq!(banner_for(&s), None);
+    }
+
+    #[test]
+    fn the_dismiss_all_question_counts_the_items() {
+        assert_eq!(dismiss_all_question(1).0, "Dismiss 1 item?");
+        assert_eq!(dismiss_all_question(3).0, "Dismiss 3 items?");
+        assert_eq!(
+            dismiss_all_question(3).1,
+            "Only the items shown now are dismissed. You can still see them with Show dismissed."
+        );
     }
 
     #[test]
@@ -1480,9 +942,6 @@ mod tests {
     fn ui_vocabulary_never_says_session() {
         for state in SessionState::ALL {
             assert!(!state_label(*state).to_lowercase().contains("session"));
-        }
-        for c in Capability::ALL {
-            assert!(!capability_label(*c).to_lowercase().contains("session"));
         }
     }
 

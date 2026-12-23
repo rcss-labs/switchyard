@@ -21,7 +21,7 @@ export CARGO_PROFILE_DEV_DEBUG=0
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 if $critical; then
-    # Forms, approvals and the talk with Core. Clippy above has checked that the app compiles.
+    # Forms and the talk with Core. Clippy above has checked that the app compiles.
     cargo test -p switchyard-app-core
     exit 0
 fi

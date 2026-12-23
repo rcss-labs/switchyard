@@ -223,15 +223,9 @@ impl Sidebar {
     pub fn refresh(&self, state: &AppState) {
         let search = self.search_text();
         let groups = sidebar_groups(state, &search);
-        let pending: Vec<(String, usize)> = state
-            .agents
-            .keys()
-            .map(|id| (id.clone(), state.pending_for(id).count()))
-            .collect();
         let sig = signature(&(
             &groups,
             state.inbox_unseen(),
-            &pending,
             &search,
             state.loaded_once,
             state.remove_supported,
@@ -300,7 +294,7 @@ impl Sidebar {
             }
             self.list.append(&header_row);
             for agent in agents {
-                let row = agent_row(state, agent);
+                let row = agent_row(agent);
                 if can_remove(state, agent) {
                     attach_menu(&self.ctx, &row, "Remove from list", vec![agent.id.clone()]);
                 }
@@ -336,7 +330,7 @@ fn attach_menu(ctx: &Rc<Ctx>, row: &gtk::ListBoxRow, text: &str, ids: Vec<String
     row.connect_destroy(move |_| popover.unparent());
 }
 
-fn agent_row(state: &AppState, agent: &switchyard_proto::Session) -> gtk::ListBoxRow {
+fn agent_row(agent: &switchyard_proto::Session) -> gtk::ListBoxRow {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     line.set_margin_top(6);
     line.set_margin_bottom(6);
@@ -374,14 +368,6 @@ fn agent_row(state: &AppState, agent: &switchyard_proto::Session) -> gtk::ListBo
     text.append(&sub);
     line.append(&text);
 
-    let pending = state.pending_for(&agent.id).count();
-    if pending > 0 {
-        let badge = gtk::Label::new(Some(&pending.to_string()));
-        badge.add_css_class("sy-count");
-        badge.set_valign(gtk::Align::Center);
-        badge.set_tooltip_text(Some("Approvals waiting"));
-        line.append(&badge);
-    }
     let row = gtk::ListBoxRow::new();
     row.set_child(Some(&line));
     row.set_widget_name(&format!("agent:{}", agent.id));
