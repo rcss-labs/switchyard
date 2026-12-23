@@ -1420,6 +1420,7 @@ fn a_claude_sandbox_on_linux_hides_the_sockets_of_the_other_agents() {
         ),
         ("/run/user/1000/switchyard-agents", opened("/")),
     ] {
+        let whole_computer = opened.iter().any(|f| f.path == Path::new("/"));
         let paths = SandboxPaths::new(
             "/d".into(),
             "/d/c.sock".into(),
@@ -1439,6 +1440,11 @@ fn a_claude_sandbox_on_linux_hides_the_sockets_of_the_other_agents() {
             true,
         );
         let files = &settings["sandbox"]["filesystem"];
+        if whole_computer {
+            // the owner opened everything, Switchyard's own sockets included
+            assert_eq!(strings(&files["denyRead"]), Vec::<String>::new());
+            continue;
+        }
         assert!(
             strings(&files["denyRead"]).contains(&dir.to_string()),
             "{files}"
