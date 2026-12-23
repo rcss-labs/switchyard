@@ -18,5 +18,5 @@ pub use insight_sample::{
     FakeToolFile,
 };
 pub use questions_sample::enable_questions;
-pub use sample::{sample_data, sample_suggestion};
+pub use sample::{enable_projects, sample_data, sample_suggestion};
 pub use workers_sample::{sample_worker_detail, sample_workers};

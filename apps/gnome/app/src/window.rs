@@ -1,12 +1,15 @@
 //! The main window: sidebar, content pages and the loop that applies Core changes to the UI.
 
 use crate::agent::AgentView;
+use crate::answering::Answering;
 use crate::ctx::*;
 use crate::dialogs;
 use crate::disconnected::DisconnectedView;
 use crate::extensions::ExtensionsView;
 use crate::inbox::InboxView;
 use crate::machine::MachineView;
+use crate::notify::{Desktop, Notifications};
+use crate::questions_page::QuestionsPage;
 use crate::settings::SettingsView;
 use crate::sidebar::{Selection, Sidebar};
 use crate::terminal::Terminals;
@@ -42,6 +45,8 @@ pub struct MainWindow {
     window_title: adw::WindowTitle,
     actions_slot: gtk::Box,
     inbox: Rc<InboxView>,
+    questions: Rc<QuestionsPage>,
+    answering: Rc<Answering>,
     extensions: Rc<ExtensionsView>,
     usage: Rc<UsageView>,
     machine: Rc<MachineView>,
@@ -51,7 +56,7 @@ pub struct MainWindow {
     disconnected: Rc<DisconnectedView>,
     selection: RefCell<Selection>,
     tray: RefCell<Option<TrayHandle>>,
-    notice_counter: Cell<u64>,
+    notifications: Rc<Notifications>,
     /// The number that the icon in the dock shows.
     icon_count: Cell<usize>,
     update_banner: Rc<UpdateBanner>,
@@ -128,10 +133,14 @@ impl MainWindow {
         // Content
         let terminals = Terminals::new(ctx.clone());
         let inbox = InboxView::new(ctx.clone());
+
         let extensions = ExtensionsView::new(ctx.clone());
         let usage = UsageView::new(ctx.clone());
         let machine = MachineView::new(ctx.clone());
-        let agent = AgentView::new(ctx.clone(), terminals.clone());
+        let answering = Answering::new(ctx.clone(), terminals.clone());
+        let agent = AgentView::new(ctx.clone(), answering.clone());
+        let questions = QuestionsPage::new(ctx.clone(), answering.clone());
+        questions.attach_keys(&window);
         let settings = SettingsView::new(ctx.clone());
         let disconnected = DisconnectedView::new(controller.socket_path());
 
@@ -151,6 +160,7 @@ impl MainWindow {
         stack.add_named(&restarting, Some("restarting"));
         stack.add_named(&inbox.root, Some("inbox"));
         stack.add_named(&agent.root, Some("agent"));
+        stack.add_named(&questions.root, Some("questions"));
         stack.add_named(&settings.root, Some("settings"));
         stack.add_named(&extensions.root, Some("extensions"));
         stack.add_named(&usage.root, Some("usage"));
@@ -233,6 +243,11 @@ impl MainWindow {
             window.add_breakpoint(rule);
         }
 
+        let notifications = Notifications::new(
+            Rc::new(Desktop(app.clone().upcast())),
+            ctx.clone(),
+            answering.clone(),
+        );
         let win = Rc::new(MainWindow {
             window,
             app: app.clone(),
@@ -245,6 +260,8 @@ impl MainWindow {
             window_title,
             actions_slot,
             inbox,
+            questions,
+            answering,
             extensions,
             usage,
             machine,
@@ -254,7 +271,7 @@ impl MainWindow {
             disconnected,
             selection: RefCell::new(Selection::Inbox),
             tray: RefCell::new(None),
-            notice_counter: Cell::new(0),
+            notifications,
             icon_count: Cell::new(0),
             update_banner,
             relaunching: Cell::new(false),
@@ -348,6 +365,14 @@ impl MainWindow {
     fn handle(self: &Rc<Self>, command: UiCommand) {
         match command {
             UiCommand::OpenInbox => self.select(Selection::Inbox, None),
+            UiCommand::OpenQuestions => self.select(Selection::Questions, None),
+            UiCommand::AskAgent(id) => {
+                self.window.present();
+                self.select(Selection::Agent(id), None);
+                // Once the page is on show.
+                let agent = self.agent.clone();
+                glib::idle_add_local_once(move || agent.open_question());
+            }
             UiCommand::OpenAgent(id, panel) => {
                 self.window.present();
                 self.select(Selection::Agent(id), panel)
@@ -408,6 +433,7 @@ impl MainWindow {
     fn remember_selection(&self, selection: &Selection) {
         let saved = match selection {
             Selection::Inbox => SavedSelection::Inbox,
+            Selection::Questions => SavedSelection::Questions,
             Selection::Agent(id) => SavedSelection::Agent { id: id.clone() },
             Selection::Extensions => SavedSelection::Extensions,
             Selection::Usage => SavedSelection::Usage,
@@ -437,15 +463,21 @@ impl MainWindow {
     }
 
     fn go(self: &Rc<Self>, selection: Selection, panel: Option<Panel>) {
+        let arrives = selection == Selection::Questions && self.selected() != Selection::Questions;
         *self.selection.borrow_mut() = selection.clone();
         self.remember_selection(&selection);
         self.sidebar.set_selection(&selection);
         if let Selection::Agent(id) = &selection {
+            self.ctx.view.borrow_mut().looked_at(id);
+            self.ctx.save_view();
             let state = self.ctx.controller.snapshot();
             self.agent.select(id, panel, &state);
         }
         self.split.set_show_content(true);
         self.refresh();
+        if arrives {
+            self.questions.entered();
+        }
     }
 
     /// Where to land after the agents are known: where the person was, or the first agent waiting on me.
@@ -453,6 +485,7 @@ impl MainWindow {
         let saved = self.ctx.view.borrow().selection.clone();
         match viewstate::resolve_selection(saved.as_ref(), state) {
             SavedSelection::Inbox => Selection::Inbox,
+            SavedSelection::Questions => Selection::Questions,
             SavedSelection::Agent { id } => Selection::Agent(id),
             SavedSelection::Extensions => Selection::Extensions,
             SavedSelection::Usage => Selection::Usage,
@@ -525,6 +558,13 @@ impl MainWindow {
                             what => agent.workers_screen(what),
                         },
                     );
+                }
+            }
+            // `questions[:finished]`: the page, with the finished turns open.
+            Some("questions") => {
+                self.select(Selection::Questions, None);
+                if parts.next() == Some("finished") {
+                    self.questions.show_finished();
                 }
             }
             Some("usage") => self.select(Selection::Usage, None),
@@ -676,6 +716,9 @@ impl MainWindow {
 
     pub fn refresh(self: &Rc<Self>) {
         let state = self.ctx.controller.snapshot();
+        // Whatever page is on show: the answers and drafts follow the questions.
+        self.answering.sync();
+        self.notifications.sync();
         self.disconnected.refresh(&state);
         self.sidebar.refresh(&state);
         self.update_tray(&state);
@@ -727,6 +770,10 @@ impl MainWindow {
                     "Inbox",
                     &format!("{} unseen", state.inbox_unseen()),
                 );
+            }
+            Selection::Questions => {
+                self.questions.refresh(&state);
+                self.show_page("questions", "Questions", "");
             }
             Selection::Extensions => {
                 self.extensions.refresh(&state);
@@ -791,7 +838,6 @@ impl MainWindow {
         if looking {
             return;
         }
-        self.notice_counter.set(self.notice_counter.get() + 1);
         let connector = (notice.kind == switchyard_proto::NoticeKind::ConnectorRefused)
             .then(|| {
                 let state = self.ctx.controller.snapshot();
@@ -804,7 +850,12 @@ impl MainWindow {
                 notice_service(notice, &problems)
             })
             .flatten();
-        crate::notify::show(&self.app, notice, connector, self.notice_counter.get());
+        self.notifications.show(notice, connector);
+    }
+
+    /// The action of the buttons of a question's notification.
+    pub fn answer_action(&self) -> gtk::gio::SimpleAction {
+        self.notifications.action()
     }
 
     pub fn attach_tray(self: &Rc<Self>, handle: TrayHandle) {
@@ -854,7 +905,10 @@ impl MainWindow {
     /// Quits the app, after asking about unsaved edits of a global file. The quit action, Ctrl+Shift+Q,
     /// the tray and the restart after an update all come through here or through the window's close.
     pub fn quit_app(self: &Rc<Self>) {
-        self.when_quit_allowed(None, QuitReason::Quit, |win| win.app.quit());
+        self.when_quit_allowed(None, QuitReason::Quit, |win| {
+            win.notifications.withdraw_questions();
+            win.app.quit()
+        });
     }
 
     /// The app has no window to keep it alive: hold it, so the terminals and their agents run on.
