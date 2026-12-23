@@ -144,8 +144,10 @@ impl Engine {
         let outcome = index.update(&self.conversation_roots(), &mut |progress| {
             let going =
                 generation == self.search.generation.load(Ordering::SeqCst) && !*self.stop.borrow();
-            *self.search.progress.lock().unwrap() = (going, *progress);
-            if told.elapsed() >= TELL_EVERY {
+            // A look that only finds everything as it was is not "indexing": an app that hears
+            // of it searches again, which starts the next look.
+            *self.search.progress.lock().unwrap() = (going && progress.changed, *progress);
+            if progress.changed && told.elapsed() >= TELL_EVERY {
                 told = Instant::now();
                 worked = true;
                 self.tell_index();

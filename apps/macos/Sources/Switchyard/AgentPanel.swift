@@ -9,7 +9,7 @@ struct AgentPanelStrip: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            ForEach(AgentPanel.allCases.filter { $0 != .pull || store.hasPull(session) }) { PanelIcon(panel: $0) }
+            ForEach(AgentPanel.allCases.filter { $0 != .pull || store.hasPull(session) }) { PanelIcon(panel: $0, needsOwner: $0 == .pull && store.pullNeedsOwner(session.id)) }
             Spacer(minLength: 0)
         }
         .padding(.vertical, 8)
@@ -23,6 +23,7 @@ struct AgentPanelStrip: View {
 private struct PanelIcon: View {
     @Environment(AppStore.self) private var store
     let panel: AgentPanel
+    var needsOwner = false
     @State private var hovered = false
 
     var body: some View {
@@ -33,12 +34,15 @@ private struct PanelIcon: View {
                 .foregroundStyle(open ? AnyShapeStyle(Brand.orangeText) : AnyShapeStyle(.secondary))
                 .frame(width: 30, height: 30)
                 .background(RoundedRectangle(cornerRadius: 7).fill(open ? AnyShapeStyle(Brand.signalOrange.opacity(0.16)) : AnyShapeStyle(.quaternary.opacity(hovered ? 1 : 0))))
+                .overlay(alignment: .topTrailing) {
+                    if needsOwner { Circle().fill(Brand.signalOrange).frame(width: 7, height: 7).padding(3) }
+                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help(panel.title)
-        .accessibilityLabel(panel.title)
+        .help(needsOwner ? "\(panel.title): it needs you" : panel.title)
+        .accessibilityLabel(needsOwner ? "\(panel.title), needs you" : panel.title)
         .accessibilityAddTraits(open ? .isSelected : [])
     }
 }

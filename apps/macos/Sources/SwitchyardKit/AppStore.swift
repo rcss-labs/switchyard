@@ -939,12 +939,15 @@ public final class AppStore {
             starter.want(id)
             pumpTerminalStarts()
         case .sessionRemoved(let id):
+            if pulls.supported { withdrawPullNotices(id, all: true) }
             if directTerminal { terminalEnded(id) }
             dropFromList([id])
         case .inboxChanged: Task { await reloadInbox() }
         case .extensionsChanged: Task { await reloadExtensions() }
         case .projectsChanged: Task { await reloadProjects() }
-        case .pullRequestChanged(let view): pulls.take(view)
+        case .pullRequestChanged(let view):
+            pulls.take(view)
+            withdrawPullNotices(view.sessionId)
         case .searchIndexChanged(let status): searchIndexChanged(status)
         case .templatesChanged: Task { await templates.reload() }
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
@@ -979,6 +982,7 @@ public final class AppStore {
             activity[s.id] = (s.lastEventAt, s.lastMessage)
             if sessions[i].ignoringActivity == s.ignoringActivity { return }
             sessions[i] = s
+            questionEnded(s.id)
         } else { sessions.append(s); activity[s.id] = (s.lastEventAt, s.lastMessage) }
     }
 
