@@ -4317,6 +4317,29 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void aRequestForChangesHasItsOwnChipInThePullRequestPanel()
+    {
+        Harness s;
+        s.daemon.seedPulls();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.pulls()->supported());
+        s.controller.openAgent("s3", "pull");
+        QTRY_VERIFY(shown(s, "pullChip"));
+        QVERIFY(!shown(s, "pullChangesChip"));
+        QJsonObject pull = s.daemon.pulls.value("s3");
+        pull.insert("changes_requested", true); // with no comment at all
+        pull.insert("fetched_at", "2026-12-23T10:30:00Z");
+        s.daemon.pulls["s3"] = pull;
+        s.daemon.pushPull("s3");
+        QTRY_VERIFY(shown(s, "pullChangesChip"));
+        QCOMPARE(s.itemNamed("pullChangesChip")->property("text").toString(), QString("Changes requested"));
+        pull.insert("state", "merged");
+        pull.insert("fetched_at", "2026-12-23T10:31:00Z");
+        s.daemon.pulls["s3"] = pull;
+        s.daemon.pushPull("s3");
+        QTRY_VERIFY(!shown(s, "pullChangesChip"));
+    }
+
     void thePullRequestPanelFollowsAnotherOrNoneAndMarksWhatNeedsTheOwner()
     {
         Harness s;
