@@ -220,6 +220,10 @@ public final class AppStore {
     public internal(set) var progressSupported = false
     public let ticketChecks = TicketChecks()
     public let teach = TeachModel()
+    public internal(set) var attachmentsSupported = false
+    /// The agents to which files are being copied.
+    public internal(set) var attaching: Set<String> = []
+    @ObservationIgnored var attachingNow: Set<String> = []
     /// Read one by one, never observed as a whole: see `AgentProgress`.
     @ObservationIgnored private var progressByAgent: [String: AgentProgress] = [:]
     private(set) var agentsWithList: Set<String> = []
@@ -343,6 +347,7 @@ public final class AppStore {
         progressSupported = caps.contains(Capabilities.progress)
         ticketChecks.supported = caps.contains(Capabilities.ticketCheck)
         teach.supported = caps.contains(Capabilities.teach)
+        attachmentsSupported = caps.contains(Capabilities.attachments)
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -1009,7 +1014,7 @@ public final class AppStore {
         }
     }
 
-    private func upsert(_ s: Session) {
+    func upsert(_ s: Session) {
         noteProgress(s)
         if let i = sessions.firstIndex(where: { $0.id == s.id }) {
             // Every hook event of a working agent moves its last activity. Nothing shown depends on it, and a

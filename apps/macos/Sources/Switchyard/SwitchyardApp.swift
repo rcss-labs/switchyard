@@ -19,6 +19,16 @@ final class AppModel {
     private func connectAnswers() {
         store.questions.terminal = { [terminals] id in terminals.existing(id) }
         terminals.onAnswerKey = { [store] id in store.ownerPressedAnswerKey(id) }
+        terminals.takesFiles = { [store] in store.attachmentsSupported }
+        terminals.onFiles = { [store] id, content in
+            // A pasted picture is written for the one call and removed after it.
+            let files = AttachedFiles()
+            files.take(content)
+            Task {
+                await files.sending { await store.attach(files.paths, to: id) }
+                files.discard()
+            }
+        }
     }
 
     init() {

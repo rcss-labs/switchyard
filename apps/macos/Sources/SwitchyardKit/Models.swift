@@ -67,7 +67,7 @@ public enum Capabilities {
     /// `system.ping` names it when Core offers launches and serves `runs.*`.
     public static let directTerminal = "direct_terminal"
     public static let pulls = "pulls", search = "search"
-    public static let progress = "progress", ticketCheck = "ticket_check", teach = "teach"
+    public static let progress = "progress", ticketCheck = "ticket_check", teach = "teach", attachments = "attachments"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
     case awsRole = "aws_role", onePassword = "one_password", keychain, kwallet
@@ -844,6 +844,8 @@ public struct CreateSession: Codable, Sendable, Equatable {
     public var firstPrompt: String?
     /// Claude only: follow and steer this agent from claude.ai or the Claude app. nil: Core uses its setting. Never sent for Codex.
     public var remoteControl: Bool?
+    /// Files of this computer that the agent gets with its first message.
+    public var attachments: [String]?
 
     public init(name: String? = nil, workspace: WorkspaceRequest, sourceItemId: String? = nil, agent: AgentKind? = nil,
                 host: String? = nil, firstPrompt: String? = nil, remoteControl: Bool? = nil) {
@@ -853,7 +855,7 @@ public struct CreateSession: Codable, Sendable, Equatable {
     }
     enum CodingKeys: String, CodingKey {
         case name, workspace, sourceItemId = "source_item_id", agent, host
-        case firstPrompt = "first_prompt", remoteControl = "remote_control"
+        case firstPrompt = "first_prompt", remoteControl = "remote_control", attachments
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -865,6 +867,7 @@ public struct CreateSession: Codable, Sendable, Equatable {
         try c.encodeIfPresent(firstPrompt, forKey: .firstPrompt)
         // Codex cannot do it for a single agent; nothing is sent, whatever the form held.
         if agent != .codex { try c.encodeIfPresent(remoteControl, forKey: .remoteControl) }
+        if attachments?.isEmpty == false { try c.encode(attachments, forKey: .attachments) }
     }
 }
 

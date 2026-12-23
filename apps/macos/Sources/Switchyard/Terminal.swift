@@ -80,6 +80,9 @@ final class TerminalRegistry {
     @ObservationIgnored var locateYard: () -> String? = { YardLocator.locate() }
     /// The owner pressed Enter, `y` or a digit in an agent's terminal.
     @ObservationIgnored var onAnswerKey: (@MainActor (String) -> Void)?
+    /// Files and pictures dropped or pasted on an agent's terminal, when Core can take them.
+    @ObservationIgnored var takesFiles: (@MainActor () -> Bool)?
+    @ObservationIgnored var onFiles: (@MainActor (String, PasteContent) -> Void)?
     /// A direct terminal's program ended: the agent may be offered again.
     @ObservationIgnored var onEnded: (@MainActor (String) -> Void)?
     /// Called when the number of live direct terminals changes (the app must not be killed suddenly while any runs).
@@ -103,6 +106,8 @@ final class TerminalRegistry {
         let clientId = self.clientId, locate = locateYard
         let t = AgentTerminal(agentId: id, program: { locate().map { .run(session: id, yard: $0, clientId: clientId, takeOver: takeOver) } })
         t.view.onAnswerKey = { [weak self] in self?.onAnswerKey?(id) }
+        t.view.takesFiles = { [weak self] in self?.takesFiles?() == true }
+        t.view.onFiles = { [weak self] content in self?.onFiles?(id, content) }
         t.onEnded = { [weak self, weak t] in
             self?.recount()
             guard let self, self.terminals[id] === t else { return }
@@ -179,14 +184,24 @@ struct TerminalHost: NSViewRepresentable {
 
 /// The terminal plus an overlay for the case where it could not be started.
 struct TerminalPane: View {
+    @Environment(AppStore.self) private var store
     let terminal: AgentTerminal
     let session: Session
     var takesKeyboard = true
     var body: some View {
         ZStack {
             TerminalHost(terminal: terminal, focus: takesKeyboard)
+            if store.attaching.contains(session.id) { copying }
             if let failure = terminal.failure { notice(icon: "exclamationmark.triangle", title: "Cannot open the agent terminal", detail: failure, action: nil) }
         }
+    }
+
+    private var copying: some View {
+        HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Copying…").font(.callout).foregroundStyle(Brand.offWhite) }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(Capsule().fill(Brand.graphite))
+            .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 14)
+            .allowsHitTesting(false)
     }
 
     private func notice(icon: String, title: String, detail: String, action: (String, () -> Void)?) -> some View {

@@ -70,6 +70,10 @@ public final class FakeCoreState: @unchecked Sendable {
     public var teach: [String: TeachList] = [:]
     /// The line of every `teach.add`.
     public private(set) var teachAdds: [String] = []
+    /// `sessions.attach` and `attachments` of `sessions.create`, offered when set.
+    public var attachmentsEnabled = false
+    /// The files of every `sessions.create`.
+    public private(set) var createdAttachments: [[String]] = []
     /// `search.*`, offered when its `enabled` is set.
     public let search = FakeSearch()
     /// false: pins and project colours answer "method not found", as an older Core does.
@@ -338,6 +342,7 @@ public final class FakeCoreState: @unchecked Sendable {
             var capabilities: [JSONValue] = lock.withLock { directTerminalEnabled } ? [.string(Capabilities.directTerminal)] : []
             if pulls.enabled { capabilities.append(.string(Capabilities.pulls)) }
             if search.enabled { capabilities.append(.string(Capabilities.search)) }
+            if attachmentsEnabled { capabilities.append(.string(Capabilities.attachments)) }
             if teachEnabled { capabilities.append(.string(Capabilities.teach)) }
             if readyEnabled { capabilities.append(.string(Capabilities.ticketCheck)) }
             if progressEnabled { capabilities.append(.string(Capabilities.progress)) }
@@ -406,7 +411,19 @@ public final class FakeCoreState: @unchecked Sendable {
             return try enc(lock.withLock { lists[id] ?? SessionProgress() })
         case "sessions.list": return try enc(lock.withLock { sessions })
         case "sessions.get": return try enc(try find(try str("id")))
-        case "sessions.create": return try create(try dec("workspace", WorkspaceRequest.self), params: params)
+        case "sessions.create":
+            var files: [String] = []
+            if case .array(let list)? = params["attachments"] { files = list.compactMap(\.stringValue) }
+            lock.withLock { createdAttachments.append(files) }
+            return try create(try dec("workspace", WorkspaceRequest.self), params: params)
+        case "sessions.attach":
+            guard attachmentsEnabled else { throw RPCFailure(-32601, "unknown method \(method)") }
+            guard case .array(let list)? = params["paths"] else { throw RPCFailure(-32602, "missing paths") }
+            let names = list.compactMap(\.stringValue).map { ($0 as NSString).lastPathComponent }
+            return .object([
+                "files": .array(names.map { .object(["name": .string($0), "path": .string("/agent/\($0)"), "bytes": 8, "kind": "text"]) }),
+                "type": .array([.object(["paste": .string(names.map { "'/agent/\($0)'" }.joined(separator: " "))])]),
+            ])
         case "sessions.retry":
             lock.withLock { lastRetryParams = { if case .object(let o) = params { return o }; return [:] }() }
             return try enc(try mutate(try str("id")) { $0.failureReason = nil; $0.state = .running })
