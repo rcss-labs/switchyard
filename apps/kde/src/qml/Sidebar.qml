@@ -113,7 +113,7 @@ Rectangle {
                 required property string branch
                 required property string state
                 required property string stateLabel
-                required property string waitingReason
+                required property string waitingWords
                 width: ListView.view.width
                 highlighted: app.selectedAgentId === agentId
                 onClicked: { forceActiveFocus(); sidebar.agentRequested(agentId) }
@@ -157,7 +157,7 @@ Rectangle {
                             text: (row.agent === "codex" ? "Codex" : "Claude")
                                 + (row.host !== "local" ? " @ " + row.host : "")
                                 + (row.state === "failed" ? " - Failed" : row.state === "preparing" ? " - Preparing" : "")
-                                + (row.waitingReason === "question" ? " - Has a question" : row.waitingReason === "interrupted" ? " - Stopped in the middle of its work" : row.waitingReason === "terminal" ? " - Asking in the terminal" : "")
+                                + (row.waitingWords ? " - " + row.waitingWords : "")
                         }
                     }
                 }

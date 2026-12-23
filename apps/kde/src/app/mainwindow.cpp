@@ -53,10 +53,11 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_quick->setClearColor(palette().window().color());
 
     qApp->installEventFilter(this);
-    connect(m_bridge, &TerminalBridge::slotChanged, this, [this](const QRect &rect, bool visible, int covered) {
+    connect(m_bridge, &TerminalBridge::slotChanged, this, [this](const QRect &rect, bool visible, int covered, int coveredTop) {
         m_slotRect = rect;
         m_slotVisible = visible;
         m_slotCovered = covered;
+        m_slotCoveredTop = coveredTop;
         placeTerminal();
     });
 
@@ -138,10 +139,10 @@ void MainWindow::placeTerminal()
 {
     m_quick->setGeometry(m_central->rect());
     m_host->setGeometry(m_slotRect);
-    // The size stays; only what is drawn and clickable ends where the panel starts.
-    const int left = m_slotRect.width() - m_slotCovered;
-    if (m_slotCovered <= 0) m_host->clearMask();
-    else m_host->setMask(left > 0 ? QRegion(0, 0, left, m_slotRect.height()) : QRegion(-1, -1, 1, 1)); // an empty region would clear the mask
+    // The size stays; only what is drawn and clickable ends where a panel or the question's dropdown starts.
+    const int left = m_slotRect.width() - m_slotCovered, below = m_slotRect.height() - m_slotCoveredTop;
+    if (m_slotCovered <= 0 && m_slotCoveredTop <= 0) m_host->clearMask();
+    else m_host->setMask(left > 0 && below > 0 ? QRegion(0, m_slotCoveredTop, left, below) : QRegion(-1, -1, 1, 1)); // an empty region would clear the mask
     for (auto *w : m_host->findChildren<QWidget *>()) w->update();
     m_host->update();
     if (m_slotVisible && m_host->hasTerminal(m_host->currentAgent())) {

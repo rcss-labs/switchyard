@@ -20,6 +20,9 @@ Rectangle {
         textFormat: Text.PlainText
         id: text
         anchors.centerIn: parent
+        width: Math.min(implicitWidth, chip.width - Kirigami.Units.largeSpacing)
+        horizontalAlignment: Text.AlignHCenter
+        elide: Text.ElideRight
         text: chip.label
         font: { const f = Kirigami.Theme.smallFont; f.bold = true; return f }
         color: chip.waiting ? Brand.carbon : Kirigami.Theme.textColor

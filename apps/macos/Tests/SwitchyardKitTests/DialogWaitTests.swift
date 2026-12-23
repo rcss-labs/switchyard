@@ -17,6 +17,43 @@ import FakeCoreKit
     }
 }
 
+/// Codex asks for several commands at once and shows their dialogs in an order of its own: an answer goes only to
+/// the dialog of its own command. The command is the screen's line that starts with `$ `.
+@Suite struct DialogCommandTests {
+    struct Case: CustomTestStringConvertible, Sendable {
+        let testDescription: String
+        /// The command or file path of the question that is being answered.
+        let detail: String?
+        /// The dialog's lines above the closing words.
+        let dialog: String
+        let isItsOwn: Bool
+        init(_ name: String, detail: String?, dialog: String, isItsOwn: Bool) {
+            testDescription = name; self.detail = detail; self.dialog = dialog; self.isItsOwn = isItsOwn
+        }
+    }
+
+    static let cases: [Case] = [
+        Case("its own command", detail: "ls -la", dialog: "  $ ls -la", isItsOwn: true),
+        Case("another command", detail: "ls -la", dialog: "  $ rm -rf build", isItsOwn: false),
+        Case("the command cut off by the terminal", detail: "aws s3 sync ./build s3://acme-static --delete --profile dev",
+             dialog: "  $ aws s3 sync ./build s3://acme-sta…", isItsOwn: true),
+        Case("the command wrapped onto a second line", detail: "aws s3 sync ./build s3://acme-static --delete --profile dev",
+             dialog: "  $ aws s3 sync ./build s3://acme-static\n  --delete --profile dev", isItsOwn: true),
+        Case("a command of several lines", detail: "set -e\nmake build\nmake test", dialog: "  $ set -e\n  make build\n  make test", isItsOwn: true),
+        Case("another command of several lines", detail: "set -e\nmake build", dialog: "  $ cd infra\n  make build", isItsOwn: false),
+        Case("one of several command lines fits", detail: "ls -la", dialog: "  $ pwd\n  done\n  $ ls -la", isItsOwn: true),
+        Case("an edit, which has no command line", detail: "/Users/me/infra/eks.tf", dialog: "  Would you like to make these edits?", isItsOwn: true),
+        Case("no detail to compare", detail: nil, dialog: "  $ rm -rf build", isItsOwn: true),
+        Case("an edit while a command's dialog is up", detail: "/Users/me/infra/eks.tf", dialog: "  $ rm -rf build", isItsOwn: false),
+    ]
+
+    @Test(arguments: cases)
+    func theDialogIsOnlyTheCommandsOwn(_ c: Case) {
+        let screen = "Would you like to run the following command?\n\n\(c.dialog)\n\n  Press enter to confirm or esc to cancel"
+        #expect(DialogText.isOn(screen, text: "esc to cancel", detail: c.detail) == c.isItsOwn)
+    }
+}
+
 /// Codex shows its dialog only after every hook has ended: nothing is sent before it is on the screen.
 @MainActor @Suite(.serialized) struct DialogWaitTests {
     @MainActor private final class Clock {
@@ -129,6 +166,43 @@ import FakeCoreKit
             t.terminal.screen = dialog
             await t.store.ownerAnsweredInTerminal("s2")
             #expect(t.core.answers == [FakeAnswer(session: "s2", question: "c1", answer: ["in_terminal": [:]])])
+        }
+    }
+
+    /// The dialog of `asks`, whose command is `ls`, or of another command.
+    private func dialog(of command: String) -> String { "  $ \(command)\n  Press enter to confirm or esc to cancel" }
+
+    @Test func nothingIsSentWhileAnotherCommandIsInTheDialog() async throws {
+        try await setup { t in
+            t.terminal.screen = dialog(of: "rm -rf build")
+            await t.store.answer(.yes(auto: false), session: "s2")
+            #expect(t.clock.now >= 115, "it waited the whole time")
+            #expect(t.core.answers.isEmpty && t.terminal.typed.isEmpty)
+            #expect(t.store.questions.phase("s2", "c1") == .failed("The question has not appeared in the terminal yet. Nothing was sent."))
+        }
+    }
+
+    @Test func theAnswerGoesOnceItsOwnDialogFollows() async throws {
+        try await setup { t in
+            t.terminal.screen = dialog(of: "rm -rf build")
+            t.clock.then = {
+                #expect(t.core.answers.isEmpty)
+                if t.clock.now >= 102 { t.terminal.screen = dialog(of: "ls") }
+            }
+            await t.store.answer(.yes(auto: false), session: "s2")
+            #expect(t.clock.now >= 102 && t.clock.now < 103)
+            #expect(t.core.answers.count == 1 && t.terminal.typed == [.key(.y)])
+        }
+    }
+
+    @Test func theOwnersKeyForAnotherQuestionsDialogEndsNothing() async throws {
+        try await setup { t in
+            t.terminal.screen = dialog(of: "rm -rf build")
+            await t.store.ownerAnsweredInTerminal("s2")
+            #expect(t.core.answers.isEmpty)
+            t.terminal.screen = dialog(of: "ls")
+            await t.store.ownerAnsweredInTerminal("s2")
+            #expect(t.core.answers.map(\.question) == ["c1"])
         }
     }
 

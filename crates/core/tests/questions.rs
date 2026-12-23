@@ -367,6 +367,18 @@ async fn a_finished_tool_call_ends_one_question_about_the_same_call() {
     assert!(runs_again(&s), "{s}");
 }
 
+/// A `$ ` line that is still on the screen says nothing about an edit.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_command_of_codex_must_be_the_one_in_its_dialog() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "codex").await;
+    let edit = call_of("apply_patch", json!({"command": "*** Begin Patch"}));
+    rig.event(&id, "PermissionRequest", edit).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["dialog"], "esc to cancel");
+    assert!(shown.get("dialog_command").is_none(), "{shown}");
+}
+
 /// Codex says why it asks only when it asks (seen with 0.163.0).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_yes_in_the_terminal_of_codex_ends_its_question() {
@@ -379,6 +391,7 @@ async fn a_yes_in_the_terminal_of_codex_ends_its_question() {
     assert_eq!(s["question"]["text"], "Do you approve make?");
     // Codex shows its dialog only after every hook has ended, so the app looks for it first.
     assert_eq!(s["question"]["dialog"], "esc to cancel");
+    assert_eq!(s["question"]["dialog_command"], "make");
     rig.event(&id, "PostToolUse", bash("make")).await;
     let s = rig.session(&id).await;
     assert!(runs_again(&s), "{s}");

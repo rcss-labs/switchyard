@@ -1,3 +1,4 @@
+#include "models/question.h"
 #include "listmodels.h"
 
 namespace sy {
@@ -36,7 +37,7 @@ int groupOrder(const QString &group)
 
 namespace AgentRole {
 enum { Id = Qt::UserRole + 1, Name, Agent, Host, WorkspaceKind, Branch, State, StateLabel, Group, WaitingReason,
-       SourceItemId, PrUrl, IsScratch, Path };
+       SourceItemId, PrUrl, IsScratch, Path, WaitingWords };
 }
 
 bool AgentTraits::before(const Session &a, const Session &b)
@@ -49,7 +50,7 @@ QHash<int, QByteArray> AgentTraits::roles()
 {
     return {{AgentRole::Id, "agentId"}, {AgentRole::Name, "name"}, {AgentRole::Agent, "agent"}, {AgentRole::Host, "host"},
             {AgentRole::WorkspaceKind, "workspaceKind"}, {AgentRole::Branch, "branch"}, {AgentRole::State, "state"},
-            {AgentRole::StateLabel, "stateLabel"}, {AgentRole::Group, "group"}, {AgentRole::WaitingReason, "waitingReason"},
+            {AgentRole::StateLabel, "stateLabel"}, {AgentRole::Group, "group"}, {AgentRole::WaitingReason, "waitingReason"}, {AgentRole::WaitingWords, "waitingWords"},
             {AgentRole::SourceItemId, "sourceItemId"}, {AgentRole::PrUrl, "prUrl"},
             {AgentRole::IsScratch, "isScratch"}, {AgentRole::Path, "path"}};
 }
@@ -66,6 +67,7 @@ QVariant AgentTraits::data(const Session &s, int role)
     case AgentRole::StateLabel: return stateLabel(s.state);
     case AgentRole::Group: return stateGroup(s.state);
     case AgentRole::WaitingReason: return s.waitingReason ? toWire(*s.waitingReason) : QString();
+    case AgentRole::WaitingWords: return s.state == SessionState::WaitingOnMe ? waitingWords(s) : QString();
     case AgentRole::SourceItemId: return s.sourceItemId;
     case AgentRole::PrUrl: return s.prUrl;
     case AgentRole::IsScratch: return s.workspaceKind == WorkspaceKind::Scratch;

@@ -74,7 +74,7 @@ private:
     QMenu *m_trayMenu;
     QRect m_slotRect;
     bool m_slotVisible = false;
-    int m_slotCovered = 0;
+    int m_slotCovered = 0, m_slotCoveredTop = 0;
     bool m_pressedOnTerminal = false;
     int m_shownNotifications = 0;
     bool m_quitting = false;

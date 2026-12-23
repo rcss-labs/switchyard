@@ -110,6 +110,49 @@ bool unusedForDays(const Session &session, const QDateTime &now)
     return used.isValid() && used.msecsTo(now) > 3 * 24 * 3600 * 1000LL;
 }
 
+std::optional<Question> Question::fromJson(const QJsonObject &o)
+{
+    if (str(o, "id").isEmpty() || str(o, "kind").isEmpty()) return std::nullopt;
+    Question q;
+    q.id = str(o, "id");
+    q.kind = str(o, "kind");
+    q.title = str(o, "title");
+    q.text = str(o, "text");
+    q.detail = str(o, "detail");
+    q.from = str(o, "from");
+    q.dialog = str(o, "dialog");
+    q.dialogCommand = str(o, "dialog_command");
+    q.yesNo = flag(o, "yes_no");
+    for (const auto &v : o.value("questions").toArray()) {
+        const QJsonObject c = v.toObject();
+        ChoiceQuestion choice{str(c, "question"), str(c, "header"), flag(c, "multi"), {}};
+        for (const auto &option : c.value("options").toArray())
+            choice.options << QuestionOption{str(option.toObject(), "label"), str(option.toObject(), "description")};
+        q.questions << choice;
+    }
+    q.position = o.value("position").toInt(1);
+    q.count = o.value("count").toInt(1);
+    q.askedAt = parseTime(o.value("asked_at"));
+    return q;
+}
+QJsonObject Question::toJson() const
+{
+    QJsonObject o{{"id", id}, {"kind", kind}, {"title", title}, {"text", text}, {"yes_no", yesNo}, {"position", position}, {"count", count}};
+    putIf(o, "detail", detail);
+    putIf(o, "from", from);
+    putIf(o, "dialog", dialog);
+    putIf(o, "dialog_command", dialogCommand);
+    putTime(o, "asked_at", askedAt);
+    QJsonArray all;
+    for (const auto &c : questions) {
+        QJsonArray options;
+        for (const auto &option : c.options) options << QJsonObject{{"label", option.label}, {"description", option.description}};
+        all << QJsonObject{{"question", c.question}, {"header", c.header}, {"multi", c.multi}, {"options", options}};
+    }
+    if (!all.isEmpty()) o.insert("questions", all);
+    return o;
+}
+
 std::optional<Session> Session::fromJson(const QJsonObject &o)
 {
     if (str(o, "id").isEmpty()) return std::nullopt;
@@ -139,6 +182,7 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.lastMessage = str(o, "last_message");
     s.lastEventAt = parseTime(o.value("last_event_at"));
     s.otherAgents = stringList(o, "other_agents");
+    if (const auto q = o.value("question"); q.isObject()) s.question = Question::fromJson(q.toObject());
     return s;
 }
 QJsonObject Session::toJson() const
@@ -162,6 +206,7 @@ QJsonObject Session::toJson() const
     putIf(o, "last_message", lastMessage);
     putTime(o, "last_event_at", lastEventAt);
     if (!otherAgents.isEmpty()) o.insert("other_agents", QJsonArray::fromStringList(otherAgents));
+    if (question) o.insert("question", question->toJson());
     return o;
 }
 

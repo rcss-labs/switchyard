@@ -125,6 +125,22 @@ public:
     QString workerTask(const QString &worker) const;
     /// Above 0: that many numbered steps instead of the demo ones.
     int workerSteps = 0;
+    // sessions.answer (docs/api.md "Questions"): the steps Core would answer for the session's agent. A false
+    // `answersMethod` is an older Core. `answers` is what the app sent; `answerFailure` (code, message) refuses the
+    // next one; `failingAnswers` refuses every answer of these sessions; `holdsPrompt` keeps the agent from coming
+    // back to its prompt after text to a dialog.
+    bool answersMethod = true, holdsPrompt = false;
+    QList<QJsonObject> answers;
+    std::optional<QPair<int, QString>> answerFailure;
+    QSet<QString> failingAnswers;
+    QMap<QString, QList<sy::Question>> nextQuestions;
+    /// The agent asks; `then` follow one by one as each is answered.
+    void ask(const QString &id, const sy::Question &question, const QList<sy::Question> &then = {});
+    /// The agent's turn ends and it waits at its prompt.
+    void finishTurn(const QString &id, const QString &saying);
+    /// One agent for each thing the orange dropdown can show, the Mac demo's cases (ids "q-...").
+    void seedQuestions();
+
     void setDiff(const QString &sessionId, const QString &patch) { diffs[sessionId] = patch; }
 
     /// Change a session and push `session_changed`.

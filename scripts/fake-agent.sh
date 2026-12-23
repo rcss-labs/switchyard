@@ -7,10 +7,10 @@
 #   run <command>   "run" it and report that (PostToolUse)
 #   ask <question>  ask something in this terminal, as Claude's permission question (Notification)
 #   work            report a turn that has started (UserPromptSubmit), so the agent shows as working
-#   permit <a>[;<b>]  ask to run each command (PermissionRequest); its hook waits for the answer
-#   choose          ask one question with two choices (AskUserQuestion)
-#   finish <text>   report a turn that ended with that last message (Stop)
-# Any other line is printed back, as what an agent at its prompt would be told.
+#   permit <cmd>    ask for permission to run a command (PermissionRequest); what the waiting hook
+#                   prints when the owner answers elsewhere is shown as "hook: ..."
+#   finish <text>   end the turn with that as the last message (Stop)
+# Anything else is shown as "got: ...", so that what was typed or pasted can be seen.
 #   exit            quit with status 0
 set -euo pipefail
 if [[ -n "${FAKE_AGENT_LOG:-}" ]]; then trap 'echo "$(date +%T) pid $$ exit $? args: $*" >>"$FAKE_AGENT_LOG"' EXIT; fi
@@ -29,7 +29,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# report <event> [<field> <value>]...: a value starting with { is JSON. The hook of that event, exactly as Claude Code would run it.
+# report <event> [<field> <value>]...: the hook of that event, exactly as Claude Code would run it.
 report() {
   local event="$1" command payload
   shift
@@ -41,16 +41,10 @@ print(shlex.join([h["command"]] + h.get("args", [])))
   payload="$(python3 -c '
 import json, sys
 print(json.dumps({"session_id": "agent-own-id", "hook_event_name": sys.argv[1], "cwd": ".",
-                  **{k: json.loads(v) if v.startswith("{") else v
+                  **{k: json.loads(v[5:]) if v.startswith("json:") else v
                      for k, v in zip(sys.argv[2::2], sys.argv[3::2])}}))
 ' "$event" "$@")"
   printf '%s' "$payload" | bash -c "$command"
-}
-
-# A dialog of a tool: its hook runs until somebody answers, and prints the decision.
-ask_to_use() { # tool input-json
-  (echo "decision for $1: $(report PermissionRequest tool_name "$1" tool_input "$2")") &
-  sleep 0.5
 }
 
 # Like Claude, leave a transcript once there is a conversation.
@@ -77,20 +71,22 @@ while IFS= read -r line; do
       echo "working"
       ;;
     "permit "*)
-      IFS=';' read -ra commands <<<"${line#permit }"
-      for command in "${commands[@]}"; do
-        ask_to_use Bash "{\"command\": \"$command\"}"
-      done
-      ;;
-    choose)
-      ask_to_use AskUserQuestion '{"questions": [{"question": "Which region?", "header": "Region", "multiSelect": false, "options": [{"label": "eu-west-1", "description": "where dev runs"}, {"label": "eu-central-1", "description": "nearer"}]}]}'
+      input="$(python3 -c 'import json, sys; print("json:" + json.dumps({"command": sys.argv[1], "description": "Run " + sys.argv[1]}))' "${line#permit }")"
+      # The hook waits for the owner while the CLI shows its dialog.
+      (
+        out="$(report PermissionRequest tool_name Bash tool_input "$input" || true)"
+        echo "hook: $out"
+        # A refusal with interrupt ends the turn, as "No" in the terminal does.
+        [[ "$out" != *'"interrupt":true'* ]] || report Interrupt || true
+      ) &
+      echo "may I run: ${line#permit }"
       ;;
     "finish "*)
       echo "${line#finish }"
       report Stop last_assistant_message "${line#finish }" || true
       ;;
     exit) exit 0 ;;
-    *) echo "got: $line" ;;
+    *) printf 'got: %q\n' "$line" ;;
   esac
 done
 # The terminal went away (end of input): like a real CLI hung up on, that is not a clean exit.

@@ -10,6 +10,8 @@ RowLayout {
     signal linkRequested()
     // A narrow window (960 px) keeps the name, the state and the actions; the chips for agent and host go to Info.
     readonly property bool compact: width < Kirigami.Units.gridUnit * 56
+    // The state's words can be long ("Wants to run a command"); the chips for agent and host then make way sooner.
+    readonly property bool crowded: width < Kirigami.Units.gridUnit * 56 + Math.max(0, stateChip.implicitWidth - Kirigami.Units.gridUnit * 4)
     readonly property int buttonDisplay: compact ? QQC2.AbstractButton.IconOnly : QQC2.AbstractButton.TextBesideIcon
     spacing: Kirigami.Units.smallSpacing
     Layout.margins: Kirigami.Units.smallSpacing
@@ -35,7 +37,7 @@ RowLayout {
         icon.name: "internet-services"
         onClicked: app.openWebLink(header.agent.sourceUrl)
     }
-    QQC2.Label { visible: !header.agent.sourceItemId && !header.compact; text: "Manual"; opacity: 0.7 }
+    QQC2.Label { visible: !header.agent.sourceItemId && !header.crowded; text: "Manual"; opacity: 0.7 }
     QQC2.ToolButton {
         display: header.buttonDisplay
         QQC2.ToolTip.visible: hovered && header.compact && text !== ""
@@ -45,9 +47,9 @@ RowLayout {
         icon.name: "insert-link"
         onClicked: header.linkRequested()
     }
-    Chip { visible: !header.compact; text: header.agent.agent === "codex" ? "Codex" : "Claude Code"; iconName: "utilities-terminal" }
-    Chip { visible: !header.compact; text: header.agent.host || "local"; iconName: "network-server" }
-    StateChip { state: header.agent.state || ""; label: header.agent.stateLabel || "" }
+    Chip { visible: !header.crowded; text: header.agent.agent === "codex" ? "Codex" : "Claude Code"; iconName: "utilities-terminal" }
+    Chip { visible: !header.crowded; text: header.agent.host || "local"; iconName: "network-server" }
+    StateChip { id: stateChip; objectName: "headerChip"; Layout.minimumWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 6); Layout.maximumWidth: implicitWidth; state: header.agent.state || ""; label: header.agent.waitingShortWords || header.agent.stateLabel || "" }
     Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
 
     QQC2.ToolButton {

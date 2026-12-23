@@ -9,8 +9,15 @@ TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QO
     connect(controller, &AppController::selectedAgentChanged, this, &TerminalBridge::sync);
     // However a panel is closed, typing goes to the agent again.
     connect(controller, &AppController::panelChanged, this, [this] {
-        if (m_controller->panel().isEmpty()) focusTerminal();
+        if (m_controller->panel().isEmpty() && !m_controller->question()->open()) focusTerminal();
     });
+    // The dropdown of the orange bar, too.
+    sy::QuestionsController *question = controller->question();
+    question->setTerminals(host);
+    connect(question, &sy::QuestionsController::openChanged, this, [this, question] {
+        if (!question->open() && m_controller->panel().isEmpty()) focusTerminal();
+    });
+    connect(host, &TerminalHost::ownerAnswerKey, question, &sy::QuestionsController::ownerAnsweredInTerminal);
     connect(controller, &AppController::agentRemoved, this, [this](const QString &id) {
         m_host->dropTerminal(id);
         m_exited.remove(id);
@@ -56,14 +63,15 @@ bool TerminalBridge::ready() const
     return m_host->hasTerminal(m_controller->selectedAgentId()) && !exited();
 }
 
-void TerminalBridge::setSlot(const QRect &rect, bool visible, int covered)
+void TerminalBridge::setSlot(const QRect &rect, bool visible, int covered, int coveredTop)
 {
     const bool moved = rect != m_rect || visible != m_visible;
-    if (!moved && covered == m_covered) return;
+    if (!moved && covered == m_covered && coveredTop == m_coveredTop) return;
+    m_coveredTop = coveredTop;
     m_rect = rect;
     m_visible = visible;
     m_covered = covered;
-    Q_EMIT slotChanged(rect, visible, covered);
+    Q_EMIT slotChanged(rect, visible, covered, coveredTop);
     if (moved) sync(); // a panel that only slides over the terminal changes nothing about it
 }
 
@@ -88,7 +96,7 @@ void TerminalBridge::sync()
     // Core asks for terminals (`terminal_wanted`); a run in another window is not taken without being asked. So a
     // terminal is not started just because the agent is on screen.
     // While a panel is open the keyboard may be in it, and is not taken back just because something moved.
-    if (show && m_host->hasTerminal(id) && (m_controller->panel().isEmpty() || m_host->currentAgent() != id)) m_host->showTerminal(id);
+    if (show && m_host->hasTerminal(id) && ((m_controller->panel().isEmpty() && !m_controller->question()->open()) || m_host->currentAgent() != id)) m_host->showTerminal(id);
     // A program that ended leaves its last screen in view; with no picture of it there is nothing to show.
     m_host->setVisible(show && m_host->hasTerminal(id) && (!m_exited.contains(id) || m_host->hasLastScreen(id)));
     // Told only when what the page shows changes: a new size of the slot must not set the page's own bindings off again.
@@ -96,6 +104,7 @@ void TerminalBridge::sync()
     if (status != m_lastStatus) {
         m_lastStatus = status;
         Q_EMIT statusChanged();
+        m_controller->question()->terminalsChanged();
     }
 }
 

@@ -32,7 +32,7 @@ public:
 
     /// Called by TerminalSlot: where the terminal should be (window coordinates), whether it may show, and how much of it,
     /// from the right, a panel covers.
-    void setSlot(const QRect &rect, bool visible, int covered);
+    void setSlot(const QRect &rect, bool visible, int covered, int coveredTop = 0);
     /// Gives the keyboard to the agent on screen, when its terminal is there.
     Q_INVOKABLE void focusTerminal();
     /// A native tooltip left of a point of the screen: the terminal widget lies over what QML would draw there.
@@ -45,7 +45,7 @@ public:
 
 Q_SIGNALS:
     void statusChanged();
-    void slotChanged(const QRect &rect, bool visible, int covered);
+    void slotChanged(const QRect &rect, bool visible, int covered, int coveredTop);
 
 private:
     void sync();
@@ -56,7 +56,7 @@ private:
     TerminalHost *m_host;
     QRect m_rect;
     bool m_visible = false;
-    int m_covered = 0;
+    int m_covered = 0, m_coveredTop = 0;
     QSet<QString> m_attaching;
     QString m_error;
     QSet<QString> m_exited;
