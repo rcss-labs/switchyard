@@ -1,4 +1,4 @@
-# Switchyard ships for Apple silicon, and ci.yml uses GitHub's Intel Macs, so
+# Switchyard ships for Apple silicon, and without our own Mac ci.yml uses GitHub's Intel Macs, so
 # this runs the tests on Apple silicon as well. By itself, because GitHub is often out of these Macs
 # and then cancels the job: that must not make a merge or a release look broken.
 name: apple-silicon
@@ -19,6 +19,7 @@ jobs:
   apple-silicon:
     name: Tests on Apple silicon
     needs: terminal
+    if: vars.MAC_RUNNER == ''
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
