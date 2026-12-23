@@ -16,7 +16,7 @@ concurrency:
 jobs:
   rust:
     name: Rust (${{ matrix.name }})
-    runs-on: ${{ matrix.os != 'mac' && matrix.os || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-26-intel' }}
+    runs-on: ${{ matrix.os != 'mac' && matrix.os || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'switchyard-mac' || 'macos-26' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -24,10 +24,8 @@ jobs:
         include:
           - name: ubuntu-26.04
             os: ubuntu-26.04
-          # GitHub's Apple silicon Macs are short: jobs waited up to 15 minutes and were then cancelled.
-          # "mac" is a virtual machine on our own Mac while scripts/mac-runner.sh runs there (it sets
-          # MAC_RUNNER), and otherwise, and always for a fork, an Intel Mac of GitHub, which starts at
-          # once. The name is the one that main's protection asks for.
+          # "mac" is a virtual machine on the owner's Mac (scripts/mac-runner.sh), or for a fork an
+          # Apple silicon Mac of GitHub. The name is the one that main's protection asks for.
           - name: macos-latest
             os: mac
     steps:
@@ -125,7 +123,7 @@ jobs:
   update:
     name: ${{ matrix.name }}
     needs: terminal
-    runs-on: ${{ matrix.os != 'mac' && matrix.os || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-26-intel' }}
+    runs-on: ${{ matrix.os != 'mac' && matrix.os || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'switchyard-mac' || 'macos-26' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false

@@ -88,9 +88,9 @@ jobs:
     name: Rust (macos-latest)
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
-    # Our own Mac while scripts/mac-runner.sh runs there (it sets MAC_RUNNER), and otherwise, and
-    # always for a fork, an Intel Mac of GitHub: its Apple silicon Macs are often not available.
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-26-intel' }}
+    # The owner's Mac (scripts/mac-runner.sh). Only a fork's pull request, which must never run there,
+    # gets an Apple silicon Mac of GitHub.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'switchyard-mac' || 'macos-26' }}
     timeout-minutes: 15
     steps:
       - name: Check out
@@ -203,7 +203,7 @@ jobs:
     name: macOS app, and update an installed copy
     needs: [changes, terminal]
     if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-26-intel' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'switchyard-mac' || 'macos-26' }}
     timeout-minutes: 15
     steps:
       - name: Check out
