@@ -5,7 +5,7 @@ struct SettingsView: View {
     @Environment(AppStore.self) private var store
     fileprivate enum Pane: String, CaseIterable, Identifiable {
         case general = "General", sources = "Sources", agents = "Agents"
-        case credentials = "Credentials", hosts = "Hosts", finish = "Finish defaults", obsidian = "Obsidian export"
+        case credentials = "Credentials", hosts = "Hosts", finish = "Finish defaults", templates = "Templates", obsidian = "Obsidian export"
         var id: String { rawValue }
     }
     @AppStorage("settings.pane") private var paneName = Pane.general.rawValue
@@ -15,7 +15,7 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Pane", selection: Binding(get: { pane.rawValue }, set: { paneName = $0 })) { ForEach(Pane.allCases) { Text($0.rawValue).tag($0.rawValue) } }
+            Picker("Pane", selection: Binding(get: { pane.rawValue }, set: { paneName = $0 })) { ForEach(Pane.allCases.filter { $0 != .templates || store.templates.supported != false }) { Text($0.rawValue).tag($0.rawValue) } }
                 .pickerStyle(.segmented).labelsHidden().padding(10)
             Divider()
             Group {
@@ -26,6 +26,7 @@ struct SettingsView: View {
                 case .credentials: CredentialsPane()
                 case .hosts: HostsView(embedded: true)
                 case .finish: SettingsDraft(page: .finish) { FinishPane(draft: $0) }
+                case .templates: TemplatesPane()
                 case .obsidian: SettingsDraft(page: .obsidian) { ObsidianPane(draft: $0) }
                 }
             }

@@ -204,6 +204,9 @@ public final class AppStore {
     public let workers: WorkersModel
     public let questions = QuestionsModel()
     public let itemActions = ItemActions()
+    public let templates = TemplatesModel()
+    /// The template the New agent sheet opens with, from Cmd-K.
+    public var newAgentTemplate: String?
     /// The question notifications that are out, by agent.
     @ObservationIgnored var askNotices: [String: AskNotice] = [:]
     /// The dropdown of the orange bar is open, for the agent on screen.
@@ -430,6 +433,7 @@ public final class AppStore {
         machine.changed = { [unowned self] in persist() }
         if let saved = viewState?.load() { apply(saved) }
         itemActions.store = self
+        templates.store = self
     }
 
     private func apply(_ s: ViewState) {
@@ -606,6 +610,7 @@ public final class AppStore {
         if let rv { repos = rv }
         if let stv { settings = stv }
         await reloadProjects()
+        await templates.reload()
         await reloadConnectors()
         await reloadUpdates()
         await probeRemoveSupport()
@@ -882,6 +887,7 @@ public final class AppStore {
         case .inboxChanged: Task { await reloadInbox() }
         case .extensionsChanged: Task { await reloadExtensions() }
         case .projectsChanged: Task { await reloadProjects() }
+        case .templatesChanged: Task { await templates.reload() }
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
         case .hostChanged(let h):
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }

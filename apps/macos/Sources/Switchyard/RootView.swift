@@ -31,6 +31,7 @@ struct RootView: View {
         .overlay { JumpOverlay() }
         .background(WindowFrameAutosave())
         .sheet(isPresented: $store.showNewAgent) { NewAgentSheet() }
+        .sheet(item: Binding(get: { store.templates.proposal }, set: { store.templates.proposal = $0 })) { SaveTemplateSheet(template: $0) }
         .overlay(alignment: .bottomTrailing) { ToastView() }
         .confirmation(isPresented: Binding(get: { store.toolFiles.confirmingLeave }, set: { _ in }),
                       title: "Save your changes to \(store.toolFiles.current?.file.title ?? "the file")?",
@@ -391,6 +392,9 @@ private struct AgentRow: View {
             if store.projectsSupported == true {
                 Button(session.pinned ? "Unpin" : "Pin") { Task { await store.setPinned(session.id, !session.pinned) } }
                 Menu("Project Colour") { ProjectColorMenu(path: session.projectPath) }
+            }
+            if store.templates.supported == true {
+                Button("Save as template…") { Task { store.templates.proposal = await store.templates.fromSession(session.id) } }
             }
             if store.canRemove(session) {
                 Button("Remove from list") { store.requestRemoval(of: [session.id]) }

@@ -16,6 +16,8 @@ public final class FakeCoreState: @unchecked Sendable {
     public var openSupported = true
     /// When set for an item, `inbox.open` answers the stored item with this `detail_error`.
     public var openProblems: [String: String] = [:]
+    public var templatesSupported = true
+    public internal(set) var templates: [AgentTemplate] = FakeCoreState.firstTemplates
     /// False: like a Core up to 0.1.9, which says nothing about what can be changed.
     public var actionsSupported = true
     /// Every `inbox.act` that was made.
@@ -390,6 +392,8 @@ public final class FakeCoreState: @unchecked Sendable {
         case "workspace.suggest":
             guard suggestEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
             return try enc(try suggestion(params))
+        case "templates.list", "templates.save", "templates.delete", "templates.sort", "templates.from_session":
+            return try handleTemplates(method: method, params: params)
         case "inbox.act", "inbox.people", "inbox.draft_comment":
             return try handleActions(method: method, params: params)
         case "inbox.list":

@@ -40,6 +40,23 @@ enum TicketsTour {
         store.inboxSelection = "i7"
         await shot("pull-request-actions")
 
+        // Templates: the cards, one chosen with blanks, and the page of Settings.
+        let fix = await store.templates.write(AgentTemplate(name: "Fix a ticket", color: .blue, agent: .claude, repoPath: store.repos.first?.path,
+                                                             baseBranch: "main", branchPattern: "fix/{ticket}-{title}",
+                                                             firstPrompt: "Fix {ticket}: {title}\n\n{description}\n\nStart in {area}. Write a test that fails first."))
+        store.showNewAgent = true
+        await shot("new-agent-templates")
+        store.showNewAgent = false
+        await wait(0.6)
+        store.newAgentTemplate = "review-pull-request"
+        store.showNewAgent = true
+        await shot("new-agent-blanks")
+        store.showNewAgent = false
+        await wait(0.6)
+        UserDefaults.standard.set("Templates", forKey: "settings.pane")
+        store.route = .settings
+        store.templates.selection = fix?.id
+        await shot("settings-templates")
         AppQuit.request()
     }
 }
