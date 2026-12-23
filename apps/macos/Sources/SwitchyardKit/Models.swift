@@ -4,6 +4,9 @@ import Foundation
 
 public enum SourceKind: String, Codable, Sendable, CaseIterable, Hashable { case jira, github, slack }
 public enum AgentKind: String, Codable, Sendable, CaseIterable, Hashable { case claude, codex }
+extension AgentKind {
+    public var label: String { self == .claude ? "Claude Code" : "Codex" }
+}
 public enum WorkspaceKind: String, Codable, Sendable, CaseIterable, Hashable { case worktree, folder, scratch }
 public enum SessionState: String, Codable, Sendable, CaseIterable, Hashable {
     case preparing, waitingOnMe = "waiting_on_me", running, review, done, failed
@@ -232,6 +235,8 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     var ignoringActivity: Session { var s = self; s.lastEventAt = nil; s.lastMessage = nil; return s }
     /// Names of the other running agents that already have this agent's folder. Information only; absent from an older Core.
     public var otherAgents: [String] = []
+    /// The oldest open question; nil when none, and from an older Core.
+    public var question: Question?
 
     public init(id: String, name: String, sourceItemId: String? = nil, agent: AgentKind = .claude,
                 host: String = localHostName, workspaceKind: WorkspaceKind = .worktree, path: String = "",
@@ -258,7 +263,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case prUrl = "pr_url", createdAt = "created_at", endedAt = "ended_at", usage
         case failureReason = "failure_reason", usesLfs = "uses_lfs", remoteControl = "remote_control"
         case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
-        case otherAgents = "other_agents"
+        case otherAgents = "other_agents", question
     }
     public func encode(to e: Encoder) throws {
         var c = e.container(keyedBy: CodingKeys.self)
@@ -280,6 +285,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         try c.encodeIfPresent(lastMessage, forKey: .lastMessage)
         try c.encodeIfPresent(lastEventAt, forKey: .lastEventAt)
         if !otherAgents.isEmpty { try c.encode(otherAgents, forKey: .otherAgents) }
+        try c.encodeIfPresent(question, forKey: .question)
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -308,6 +314,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         lastMessage = (try? c.decodeIfPresent(String.self, forKey: .lastMessage)) ?? nil
         lastEventAt = (try? c.decodeIfPresent(Date.self, forKey: .lastEventAt)) ?? nil
         otherAgents = (try? c.decodeIfPresent([String].self, forKey: .otherAgents)) ?? []
+        question = (try? c.decodeIfPresent(Question.self, forKey: .question)) ?? nil
     }
 }
 

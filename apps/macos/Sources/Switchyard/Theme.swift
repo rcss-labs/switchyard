@@ -67,10 +67,6 @@ extension WaitingReason {
     }
 }
 
-extension AgentKind {
-    var label: String { self == .claude ? "Claude Code" : "Codex" }
-}
-
 extension SourceKind {
     var label: String { self == .github ? "GitHub" : rawValue.capitalized }
     var symbol: String {

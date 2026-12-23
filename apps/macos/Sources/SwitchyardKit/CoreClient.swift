@@ -11,6 +11,10 @@ public enum CoreError: Error, Equatable, Sendable, LocalizedError {
     public static let notFoundCode = -32001
     public static let credentialsUnavailableCode = -32004
     public static let conflictCode = -32005
+    /// `sessions.answer`: that question is not open any more.
+    public static let questionGoneCode = -32009
+    /// `sessions.answer`: no hook waits for an answer.
+    public static let noHookCode = -32010
 
     public var isMethodNotFound: Bool { if case .rpc(let c, _) = self { return c == -32601 }; return false }
     public var isConflict: Bool { if case .rpc(let c, _) = self { return c == Self.conflictCode }; return false }
