@@ -8,7 +8,6 @@ RowLayout {
     id: header
     property var agent: ({})
     signal linkRequested()
-    signal showTab(string name)
     // A narrow window (960 px) keeps the name, the state and the actions; the chips for agent and host go to Info.
     readonly property bool compact: width < Kirigami.Units.gridUnit * 56
     readonly property int buttonDisplay: compact ? QQC2.AbstractButton.IconOnly : QQC2.AbstractButton.TextBesideIcon

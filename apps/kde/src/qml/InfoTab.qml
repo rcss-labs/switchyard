@@ -3,10 +3,11 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-/// Agent, host, branch, tokens and cost, skills, notes.
+/// Branch or folder and source first; then agent, host, tokens and cost, skills, notes.
 QQC2.ScrollView {
     id: tab
     property var agent: ({})
+    signal linkRequested()
     property var notes: []
     property string notesError: ""
     property string exportMessage: ""
@@ -39,14 +40,31 @@ QQC2.ScrollView {
         Kirigami.FormLayout {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
-            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Agent:"; text: tab.agent.agent === "codex" ? "Codex" : "Claude Code" }
+            // Where the work is and what it is for come first.
+            QQC2.Label { objectName: "infoBranch"; textFormat: Text.PlainText; visible: !!tab.agent.branch; Kirigami.FormData.label: "Branch:"; text: (tab.agent.branch || "") + (tab.agent.baseBranch ? " (base " + tab.agent.baseBranch + ")" : ""); font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+            QQC2.Label { objectName: "infoFolder"; textFormat: Text.PlainText; visible: !tab.agent.branch; Kirigami.FormData.label: "Folder:"; text: tab.agent.path || ""; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Source:"; text: tab.agent.sourceItemId ? tab.agent.sourceTitle : "Manual"; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            QQC2.Button {
+                objectName: "infoSourceLink"
+                visible: !!tab.agent.sourceLinkLabel
+                text: app.plainText(tab.agent.sourceLinkLabel || "")
+                icon.name: "internet-services"
+                onClicked: app.openWebLink(tab.agent.sourceUrl)
+            }
+            QQC2.Button {
+                objectName: "infoLinkButton"
+                visible: !tab.agent.sourceItemId
+                text: "Link to ticket..."
+                icon.name: "insert-link"
+                onClicked: tab.linkRequested()
+            }
+            Kirigami.Separator { Kirigami.FormData.isSection: true }
+            QQC2.Label { objectName: "infoAgent"; textFormat: Text.PlainText; Kirigami.FormData.label: "Agent:"; text: tab.agent.agent === "codex" ? "Codex" : "Claude Code" }
             QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Host:"; text: tab.agent.host || "" }
             QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Workspace:"; text: tab.agent.workspaceKind === "worktree" ? "Repo worktree" : tab.agent.workspaceKind === "folder" ? "Existing folder" : "Scratch folder" }
-            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Path:"; text: tab.agent.path || ""; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.maximumWidth: Kirigami.Units.gridUnit * 36 }
-            QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.repoPath; Kirigami.FormData.label: "Repo:"; text: tab.agent.repoPath || ""; font.family: "monospace" }
-            QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.branch; Kirigami.FormData.label: "Branch:"; text: (tab.agent.branch || "") + (tab.agent.baseBranch ? " (base " + tab.agent.baseBranch + ")" : ""); font.family: "monospace" }
+            QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.branch; Kirigami.FormData.label: "Path:"; text: tab.agent.path || ""; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true } // without a branch, the folder above is the path
+            QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.repoPath; Kirigami.FormData.label: "Repo:"; text: tab.agent.repoPath || ""; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
             QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.graduatedTo; Kirigami.FormData.label: "Graduated to:"; text: tab.agent.graduatedTo || ""; font.family: "monospace" }
-            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Source:"; text: tab.agent.sourceItemId ? tab.agent.sourceTitle : "Manual" }
             QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Started:"; text: app.formatTime(tab.agent.createdAt) }
             QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.endedAt && tab.agent.endedAt.toString() !== ""; Kirigami.FormData.label: "Ended:"; text: app.formatTime(tab.agent.endedAt) }
 

@@ -11,7 +11,7 @@ Item {
     property string agentId
     property var extraParams: ({})
     property var reloadKey
-    /// False while the tab is not the one on screen; becoming true fetches again, so it never shows what was true earlier.
+    /// False while what shows it is not on screen; becoming true fetches again, so it never shows what was true earlier.
     property bool active: true
     property string emptyTitle: "Nothing here yet"
     property string emptyText: ""

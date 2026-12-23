@@ -1,15 +1,17 @@
-//! The agent page (design 12.1): one compact header row, an optional one-row banner, one row of tabs
-//! with branch and source, then the live terminal filling the rest. The other tabs are read-only
-//! views loaded from Core when opened.
+//! The agent page (design 12.1): one compact header row, an optional one-row banner, then the live
+//! terminal filling the rest, with a strip of icons beside it. The strip opens read-only views,
+//! loaded from Core when opened, in a panel over the terminal.
 
-use crate::ctx::{signature, Ctx, SettingsPage, Tab, UiCommand};
+use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
 use crate::dialogs;
+use crate::panel::PanelHost;
 use crate::terminal::Terminals;
 use crate::theme::state_css;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::{DiffResult, ExportResult, MarkdownResult};
 use app_core::markdown::{classify_diff_line, diff_summary, to_pango, DiffLine};
+use app_core::panel::Panel;
 use app_core::state::AppState;
 use app_core::terminalhost::{banner_offers_continue, wording};
 use app_core::viewmodel::*;
@@ -57,9 +59,9 @@ impl MarkdownPane {
 pub struct AgentView {
     pub root: gtk::Box,
     pub header: gtk::Box,
-    /// Agent and host: on the Info tab too, so a narrow window may hide them here.
+    /// Agent and host: in the Info panel too, so a narrow window may hide them here.
     pub detail_chips: gtk::Box,
-    /// The ticket or agent number, which the tab row repeats. The window hides it when it is narrow.
+    /// The ticket or agent number, which the Info panel repeats. The window hides it when it is narrow.
     pub key: gtk::Label,
     pub actions: gtk::Box,
     ctx: Rc<Ctx>,
@@ -67,8 +69,7 @@ pub struct AgentView {
     banner: gtk::Box,
     /// One quiet line when other agents already work in this agent's folder. Nothing is blocked.
     folder_note: gtk::Label,
-    stack: gtk::Stack,
-    source: gtk::Box,
+    panels: Rc<PanelHost>,
     brief: MarkdownPane,
     diff_summary: gtk::Label,
     diff_view: gtk::TextView,
@@ -84,11 +85,6 @@ pub struct AgentView {
     notes: RefCell<Vec<Note>>,
     /// None until Core answered; an error is shown as one, never as "None".
     seen_extensions: RefCell<Option<Result<Vec<Extension>, String>>>,
-    restoring: Cell<bool>,
-}
-
-fn tab_page(content: &impl IsA<gtk::Widget>) -> gtk::Widget {
-    content.clone().upcast()
 }
 
 impl AgentView {
@@ -114,30 +110,6 @@ impl AgentView {
         root.append(&folder_note);
         root.append(&banner);
 
-        let stack = gtk::Stack::new();
-        stack.set_vexpand(true);
-        let switcher = gtk::StackSwitcher::new();
-        switcher.set_stack(Some(&stack));
-        switcher.set_hexpand(false);
-        switcher.set_halign(gtk::Align::Start);
-        let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        tabs.add_css_class("sy-tabbar");
-        // The tabs need 932 px side by side, which made the whole page and the window 1021 px wide: in a
-        // narrower window the strip scrolls instead.
-        let switcher_scroll = gtk::ScrolledWindow::new();
-        switcher_scroll.set_child(Some(&switcher));
-        switcher_scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
-        switcher_scroll.set_propagate_natural_width(true);
-        switcher_scroll.set_propagate_natural_height(true);
-        switcher_scroll.set_hexpand(true);
-        switcher_scroll.set_halign(gtk::Align::Fill);
-        tabs.append(&switcher_scroll);
-        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        tabs.append(&spacer);
-        let source = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        tabs.append(&source);
-        root.append(&tabs);
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
         let brief = MarkdownPane::new();
@@ -165,30 +137,25 @@ impl AgentView {
         diff_summary.set_margin_bottom(4);
         let diff_column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         diff_column.append(&diff_summary);
-        diff_column.append(&scrolled(&diff_view));
+        // A long line scrolls instead of making the panel as wide as itself.
+        let diff_scroller = scrolled(&diff_view);
+        diff_scroller.set_hscrollbar_policy(gtk::PolicyType::Automatic);
+        diff_column.append(&diff_scroller);
 
         let rules = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let info = gtk::Box::new(gtk::Orientation::Vertical, 18);
 
-        stack.add_titled(
-            &terminals.root,
-            Some(Tab::Terminal.name()),
-            Tab::Terminal.label(),
-        );
-        stack.add_titled(
-            &tab_page(&brief.root),
-            Some(Tab::Brief.name()),
-            Tab::Brief.label(),
-        );
-        stack.add_titled(&diff_column, Some(Tab::Diff.name()), Tab::Diff.label());
-        stack.add_titled(
-            &scrolled(&clamped(&rules, 900)),
-            Some(Tab::Rules.name()),
-            Tab::Rules.label(),
-        );
         let info_scroller = scrolled(&clamped(&info, 760));
-        stack.add_titled(&info_scroller, Some(Tab::Info.name()), Tab::Info.label());
-        root.append(&stack);
+        let panels = PanelHost::new(
+            &terminals.root,
+            &[
+                (Panel::Brief, brief.root.clone().upcast()),
+                (Panel::Diff, diff_column.upcast()),
+                (Panel::Rules, scrolled(&clamped(&rules, 900)).upcast()),
+                (Panel::Info, info_scroller.clone().upcast()),
+            ],
+        );
+        root.append(&panels.root);
 
         let view = Rc::new(AgentView {
             root,
@@ -200,8 +167,7 @@ impl AgentView {
             terminals,
             banner,
             folder_note,
-            stack,
-            source,
+            panels,
             brief,
             diff_summary,
             diff_view,
@@ -216,7 +182,6 @@ impl AgentView {
             data_sig: Cell::new(0),
             notes: RefCell::new(vec![]),
             seen_extensions: RefCell::new(None),
-            restoring: Cell::new(false),
         });
         let weak = Rc::downgrade(&view);
         let for_pane = weak.clone();
@@ -232,34 +197,25 @@ impl AgentView {
                 view.refresh_banner(&session);
             }
         });
-        view.stack.connect_visible_child_name_notify(move |_| {
+        view.panels.set_on_changed(move |panel| {
             if let Some(v) = weak.upgrade() {
-                v.tab_changed();
+                v.panel_changed(panel);
             }
         });
+        let terminals = view.terminals.clone();
+        view.panels
+            .set_on_inset(move |inset| terminals.set_inset(inset));
         view
-    }
-
-    pub fn current_tab(&self) -> Tab {
-        self.stack
-            .visible_child_name()
-            .and_then(|n| Tab::from_name(&n))
-            .unwrap_or(Tab::Terminal)
     }
 
     pub fn current_id(&self) -> Option<String> {
         self.current.borrow().clone()
     }
 
-    pub fn show_tab(&self, tab: Tab) {
-        self.stack.set_visible_child_name(tab.name());
-    }
-
-    /// Called when the selection moves to `id`. Terminals stay alive; only the shown page changes.
-    pub fn select(self: &Rc<Self>, id: &str, tab: Option<Tab>, state: &AppState) {
+    /// Called when the selection moves to `id`, also to the agent already shown: it starts at its
+    /// terminal, unless a panel is asked for. Terminals stay alive; only the shown page changes.
+    pub fn select(self: &Rc<Self>, id: &str, panel: Option<Panel>, state: &AppState) {
         let changed = self.current.borrow().as_deref() != Some(id);
-        self.restoring.set(true);
-        let tab = tab.or_else(|| self.ctx.view.borrow().tab_for(id).and_then(Tab::from_name));
         if changed {
             *self.current.borrow_mut() = Some(id.to_string());
             self.generation.set(self.generation.get() + 1);
@@ -274,15 +230,18 @@ impl AgentView {
             self.notes.borrow_mut().clear();
             *self.seen_extensions.borrow_mut() = None;
             self.brief.show(None, "Loading the brief...");
-            self.stack.set_visible_child_name(Tab::Terminal.name());
+            self.diff_summary.set_text("");
+            set_text(&self.diff_view, "");
+            clear_box(&self.rules);
+            // Whatever was open belonged to the agent before.
+            self.panels.set_open(None);
         }
-        if let Some(tab) = tab {
-            self.show_tab(tab);
-        }
+        self.panels.set_open(panel);
         self.refresh(state);
-        self.restoring.set(false);
-        if changed {
-            self.tab_changed();
+        if panel.is_none() {
+            if let Some(session) = self.session(state) {
+                self.terminals.show(&session, true);
+            }
         }
     }
 
@@ -300,54 +259,43 @@ impl AgentView {
         self.refresh_header(state, &session);
         self.refresh_folder_note(&session);
         self.refresh_banner(&session);
-        self.refresh_tab_row(state, &session);
 
-        // Reload the read-only tabs when the agent moved to another state: the diff grows.
+        // Reload the open panel when the agent moved to another state: the diff grows.
         let data_sig = signature(&(session.state, session.waiting_reason, &session.pr_url));
         let usage_sig = signature(&(
             &session.usage,
             state.usage.as_ref().map(|u| &u.unpriced_models),
             &state.credentials,
+            (&session.branch, &session.path),
+            source_label(&session, state),
+            agent_links(&session, state),
         ));
         if data_sig != self.data_sig.get() {
             let first = self.data_sig.get() == 0;
             self.data_sig.set(data_sig);
-            if !first {
-                self.load_tab(self.current_tab());
+            if let Some(panel) = self.panels.open().filter(|_| !first) {
+                self.load_panel(panel);
             }
         }
         if usage_sig != self.info_sig.get() {
             self.info_sig.set(usage_sig);
             self.rebuild_info(state, &session);
         }
-        if self.current_tab() == Tab::Terminal {
-            self.terminals.show(&session, false);
-        }
+        self.terminals.show(&session, false);
     }
 
-    fn tab_changed(self: &Rc<Self>) {
-        let tab = self.current_tab();
-        if !self.restoring.get() {
-            if let Some(id) = self.current_id() {
-                self.ctx
-                    .view
-                    .borrow_mut()
-                    .tabs
-                    .insert(id, tab.name().to_string());
-                self.ctx.save_view();
+    fn panel_changed(self: &Rc<Self>, panel: Option<Panel>) {
+        // The keyboard may be in an open panel: the terminal does not take it from there.
+        self.terminals.set_covered(panel.is_some());
+        match panel {
+            Some(panel) => self.load_panel(panel),
+            // However the panel was closed, typing goes to the agent again.
+            None => {
+                if let Some(session) = self.session(&self.ctx.controller.snapshot()) {
+                    self.terminals.show(&session, true);
+                }
             }
         }
-        let state = self.ctx.controller.snapshot();
-        if tab == Tab::Terminal {
-            if let Some(session) = self.session(&state) {
-                self.terminals.show(&session, true);
-            }
-        }
-        // Whether the banner offers Continue depends on the tab.
-        if let Some(session) = self.session(&state) {
-            self.refresh_banner(&session);
-        }
-        self.load_tab(tab);
     }
 
     // ----- header -----
@@ -428,36 +376,6 @@ impl AgentView {
         }
     }
 
-    fn refresh_tab_row(self: &Rc<Self>, state: &AppState, session: &Session) {
-        // The branch and workspace path live on the Info tab; this row keeps room for the ticket link.
-        clear_box(&self.source);
-        let source = source_label(session, state);
-        let links = agent_links(session, state);
-        let text = dim_label(&source);
-        text.add_css_class("caption");
-        text.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        text.set_tooltip_text(Some(&source));
-        self.source.append(&text);
-        for link in [&links.source, &links.pull_request].into_iter().flatten() {
-            let button = gtk::Button::with_label(&link.label);
-            button.add_css_class("flat");
-            button.add_css_class("caption");
-            button.set_tooltip_text(Some(&link.url));
-            button.set_can_shrink(true);
-            let url = link.url.clone();
-            button.connect_clicked(move |_| open_uri(&url));
-            self.source.append(&button);
-        }
-        if session.source_item_id.is_none() {
-            let link = gtk::Button::with_label("Link to ticket...");
-            link.add_css_class("flat");
-            link.add_css_class("caption");
-            let (ctx, s, root) = (self.ctx.clone(), session.clone(), self.root.clone());
-            link.connect_clicked(move |_| dialogs::link_ticket(&ctx, &root, &s));
-            self.source.append(&link);
-        }
-    }
-
     // ----- banner -----
 
     fn refresh_folder_note(&self, session: &Session) {
@@ -469,9 +387,7 @@ impl AgentView {
     fn refresh_banner(self: &Rc<Self>, session: &Session) {
         let banner = banner_for(session);
         // The terminal page of an interrupted agent has Continue: the banner then only says what happened.
-        let pane = (self.current_tab() == Tab::Terminal)
-            .then(|| self.terminals.pane_view(&session.id))
-            .flatten();
+        let pane = self.terminals.pane_view(&session.id);
         let offers_continue = banner_offers_continue(pane.as_ref());
         let sig = signature(&(&banner, session.id.as_str(), offers_continue));
         if sig == self.banner_sig.get() {
@@ -502,19 +418,11 @@ impl AgentView {
         };
         let ctx = self.ctx.clone();
         let id = session.id.clone();
-        let this = Rc::downgrade(self);
         match banner {
             Banner::Question => {
                 self.banner.add_css_class("info");
                 text.set_text("The agent has a question. Answer it in the terminal.");
                 self.banner.append(&text);
-                let open = button("Open terminal");
-                open.connect_clicked(move |_| {
-                    if let Some(this) = this.upgrade() {
-                        this.show_tab(Tab::Terminal);
-                    }
-                });
-                self.banner.append(&open);
             }
             Banner::Failed => {
                 self.banner.add_css_class("error");
@@ -562,13 +470,6 @@ impl AgentView {
                     "{agent} is asking something. Answer it in the terminal."
                 ));
                 self.banner.append(&text);
-                let open = button("Open terminal");
-                open.connect_clicked(move |_| {
-                    if let Some(this) = this.upgrade() {
-                        this.show_tab(Tab::Terminal);
-                    }
-                });
-                self.banner.append(&open);
             }
             Banner::Review { pr_url } => {
                 self.banner.add_css_class("info");
@@ -581,9 +482,9 @@ impl AgentView {
         }
     }
 
-    // ----- tabs that load from Core -----
+    // ----- panels that load from Core -----
 
-    fn load_tab(self: &Rc<Self>, tab: Tab) {
+    fn load_panel(self: &Rc<Self>, panel: Panel) {
         let Some(id) = self.current_id() else { return };
         let generation = self.generation.get();
         let this = Rc::downgrade(self);
@@ -591,8 +492,8 @@ impl AgentView {
             let v = this.upgrade()?;
             (v.generation.get() == generation).then_some(v)
         };
-        match tab {
-            Tab::Brief => self.ctx.call::<MarkdownResult>(
+        match panel {
+            Panel::Brief => self.ctx.call::<MarkdownResult>(
                 method::SESSIONS_BRIEF,
                 json!({"id": id}),
                 move |r| {
@@ -607,7 +508,7 @@ impl AgentView {
                     }
                 },
             ),
-            Tab::Diff => {
+            Panel::Diff => {
                 self.ctx
                     .call::<DiffResult>(method::SESSIONS_DIFF, json!({"id": id}), move |r| {
                         if let Some(v) = still_current(&this) {
@@ -621,7 +522,7 @@ impl AgentView {
                         }
                     })
             }
-            Tab::Rules => self.ctx.call::<Vec<RuleFile>>(
+            Panel::Rules => self.ctx.call::<Vec<RuleFile>>(
                 method::SESSIONS_RULES,
                 json!({"id": id}),
                 move |r| {
@@ -631,7 +532,7 @@ impl AgentView {
                     }
                 },
             ),
-            Tab::Info => {
+            Panel::Info => {
                 let (this2, id2) = (this.clone(), id.clone());
                 let session = self.session(&self.ctx.controller.snapshot());
                 // Core reads the skills of this computer only, so a remote agent is not asked about.
@@ -663,7 +564,6 @@ impl AgentView {
                     },
                 )
             }
-            Tab::Terminal => {}
         }
     }
 
@@ -759,9 +659,9 @@ impl AgentView {
         }
     }
 
-    // ----- info tab -----
+    // ----- info panel -----
 
-    /// For screenshots: shows the end of the Info tab.
+    /// For screenshots: shows the end of the Info panel.
     pub fn scroll_info_to_end(&self) {
         let adjustment = self.info_scroller.vadjustment();
         adjustment.set_value(adjustment.upper() - adjustment.page_size());
@@ -769,6 +669,8 @@ impl AgentView {
 
     fn rebuild_info(self: &Rc<Self>, state: &AppState, session: &Session) {
         clear_box(&self.info);
+        // Where the work is and what it is for come first.
+        let place = group("", "");
         let facts = group("Agent", "");
         let fact = |title: &str, value: &str| {
             let row = adw::ActionRow::new();
@@ -778,31 +680,37 @@ impl AgentView {
             row.add_css_class("property");
             row
         };
+        match &session.branch {
+            Some(branch) => {
+                let base = session.base_branch.clone().unwrap_or_default();
+                place.add(&fact(
+                    "Branch",
+                    &if base.is_empty() {
+                        branch.clone()
+                    } else {
+                        format!("{branch} from {base}")
+                    },
+                ));
+            }
+            None => place.add(&fact("Folder", &session.path)),
+        }
+        place.add(&self.source_row(state, session));
+        self.info.append(&place);
+
         facts.add(&fact("Agent", agent_kind_label(session.agent)));
         facts.add(&fact("Host", &session.host));
+        // Not twice: without a branch, the folder above is the path.
+        let kind = workspace_kind_label(session.workspace_kind);
         facts.add(&fact(
             "Workspace",
-            &format!(
-                "{} ({})",
-                session.path,
-                workspace_kind_label(session.workspace_kind)
-            ),
+            &match session.branch {
+                Some(_) => format!("{} ({kind})", session.path),
+                None => kind.to_string(),
+            },
         ));
-        if let Some(branch) = &session.branch {
-            let base = session.base_branch.clone().unwrap_or_default();
-            facts.add(&fact(
-                "Branch",
-                &if base.is_empty() {
-                    branch.clone()
-                } else {
-                    format!("{branch} from {base}")
-                },
-            ));
-        }
         if let Some(to) = &session.graduated_to {
             facts.add(&fact("Graduated to", to));
         }
-        facts.add(&fact("Source", &source_label(session, state)));
         facts.add(&fact(
             "Started",
             &relative_time(session.created_at, chrono::Utc::now()),
@@ -921,6 +829,36 @@ impl AgentView {
         notes.set_header_suffix(Some(&export));
         self.info.append(&notes);
     }
+
+    /// Where the agent came from: its ticket and pull request, or the button that links a ticket.
+    fn source_row(&self, state: &AppState, session: &Session) -> adw::ActionRow {
+        let row = adw::ActionRow::new();
+        row.set_use_markup(false);
+        row.set_title("Source");
+        row.set_subtitle(&source_label(session, state));
+        row.set_subtitle_selectable(true);
+        row.add_css_class("property");
+        let suffix = |button: &gtk::Button| {
+            button.add_css_class("flat");
+            button.set_valign(gtk::Align::Center);
+            button.set_can_shrink(true);
+            row.add_suffix(button);
+        };
+        let links = agent_links(session, state);
+        for link in [links.source, links.pull_request].into_iter().flatten() {
+            let button = gtk::Button::with_label(&link.label);
+            button.set_tooltip_text(Some(&link.url));
+            button.connect_clicked(move |_| open_uri(&link.url));
+            suffix(&button);
+        }
+        if session.source_item_id.is_none() {
+            let button = gtk::Button::with_label("Link to ticket...");
+            let (ctx, s, root) = (self.ctx.clone(), session.clone(), self.root.clone());
+            button.connect_clicked(move |_| dialogs::link_ticket(&ctx, &root, &s));
+            suffix(&button);
+        }
+        row
+    }
 }
 
 use std::rc::Weak;
@@ -943,9 +881,4 @@ fn retry_agent(ctx: &Rc<Ctx>, id: &str) {
         move |done| controller.retry_agent(&id_owned, done),
         move |r| ctx2.handle(r, |_| ctx2.toast("Retrying")),
     );
-}
-
-#[allow(dead_code)]
-fn open_tab_command(id: &str, tab: Tab) -> UiCommand {
-    UiCommand::OpenAgent(id.to_string(), Some(tab))
 }

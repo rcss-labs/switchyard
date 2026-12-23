@@ -9,7 +9,7 @@ TerminalSlot::TerminalSlot(QQuickItem *parent) : QQuickItem(parent) {}
 
 TerminalSlot::~TerminalSlot()
 {
-    if (s_bridge) s_bridge->setSlot({}, false);
+    if (s_bridge) s_bridge->setSlot({}, false, 0);
 }
 
 void TerminalSlot::setActive(bool active)
@@ -17,6 +17,14 @@ void TerminalSlot::setActive(bool active)
     if (m_active == active) return;
     m_active = active;
     Q_EMIT activeChanged();
+    report();
+}
+
+void TerminalSlot::setCoveredWidth(qreal width)
+{
+    if (qFuzzyCompare(m_covered, width)) return;
+    m_covered = width;
+    Q_EMIT coveredWidthChanged();
     report();
 }
 
@@ -36,7 +44,7 @@ void TerminalSlot::report()
 {
     if (!s_bridge) return;
     const QRectF scene = mapRectToScene(QRectF(0, 0, width(), height()));
-    s_bridge->setSlot(scene.toAlignedRect(), m_active && isVisible() && window() && width() > 8 && height() > 8);
+    s_bridge->setSlot(scene.toAlignedRect(), m_active && isVisible() && window() && width() > 8 && height() > 8, qRound(m_covered));
 }
 
 void registerSwitchyardQmlTypes()

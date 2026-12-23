@@ -3,29 +3,25 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-/// One agent. Terminal first: a header row, at most one banner row, a tab row, then the terminal fills the rest.
+/// One agent. Terminal first: a header row, at most one banner row, then the terminal fills the rest, with a thin strip of
+/// icons beside it. A panel opens over the terminal and never changes its size.
 Item {
     id: page
     property var agent: ({})
     signal linkRequested()
     signal openSettings(string name)
-    readonly property string tab: tabs.currentTab
-    readonly property bool hasAgent: agent && agent.id !== undefined
 
-    readonly property var tabNames: ["terminal", "brief", "diff", "rules", "info"]
-    readonly property var tabLabels: ["Terminal", "Brief", "Diff", "Rules", "Info"]
-
-    function showTab(name) { const i = tabNames.indexOf(name); if (i >= 0) tabs.currentIndex = i }
-    Connections {
-        target: app
-        function onTabRequested() { if (app.requestedTab !== "") page.showTab(app.requestedTab) }
-    }
-    // Each agent remembers its own tab, also across restarts.
-    onAgentChanged: if (agent && agent.id !== undefined && page.lastAgentId !== agent.id) {
-        page.lastAgentId = String(agent.id)
-        tabs.currentIndex = Math.max(0, tabNames.indexOf(app.tabFor(page.lastAgentId)))
-    }
-    property string lastAgentId: ""
+    /// What the strip offers, top to bottom. A new panel is one entry here.
+    readonly property var panels: [
+        { name: "brief", title: "Brief", icon: "view-list-text", width: Kirigami.Units.gridUnit * 24, content: briefPanel },
+        { name: "diff", title: "Diff", icon: "vcs-diff", width: Kirigami.Units.gridUnit * 40, content: diffPanel },
+        { name: "rules", title: "Rules", icon: "format-list-unordered", width: Kirigami.Units.gridUnit * 24, content: rulesPanel },
+        { name: "info", title: "Info", icon: "documentinfo", width: Kirigami.Units.gridUnit * 24, content: infoPanel }
+    ]
+    Component { id: briefPanel; BriefTab { agent: page.agent; onLinkRequested: page.linkRequested() } }
+    Component { id: diffPanel; DiffTab { agent: page.agent } }
+    Component { id: rulesPanel; RulesTab { agent: page.agent } }
+    Component { id: infoPanel; InfoTab { agent: page.agent; onLinkRequested: page.linkRequested() } }
 
     ColumnLayout {
         anchors.fill: parent
@@ -35,7 +31,6 @@ Item {
             Layout.fillWidth: true
             agent: page.agent
             onLinkRequested: page.linkRequested()
-            onShowTab: (name) => page.showTab(name)
         }
         Kirigami.Separator { Layout.fillWidth: true }
         // One quiet line when other agents already work in this agent's folder. Nothing is blocked.
@@ -56,7 +51,6 @@ Item {
         AgentBanner {
             Layout.fillWidth: true
             agent: page.agent
-            onShowTab: (name) => page.showTab(name)
         }
 
         // The whole reason a failed agent gave, selectable, with Retry.
@@ -110,58 +104,22 @@ Item {
         }
         QQC2.Label { id: retryError; visible: text !== ""; color: Kirigami.Theme.negativeTextColor; Layout.leftMargin: Kirigami.Units.largeSpacing; wrapMode: Text.Wrap; Layout.fillWidth: true }
 
-        // Tabs with branch and source on the same row.
         RowLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: Kirigami.Units.smallSpacing
-            Layout.rightMargin: Kirigami.Units.largeSpacing
-            spacing: Kirigami.Units.largeSpacing
-            QQC2.TabBar {
-                id: tabs
-                readonly property string currentTab: page.tabNames[currentIndex] || "terminal"
-                background: null
-                // Read the tab from the index, not from currentTab: that binding may not have updated yet when this runs, which saved
-                // the previous tab. A negative index is the tab bar being torn down.
-                onCurrentIndexChanged: if (currentIndex >= 0 && page.hasAgent && page.lastAgentId === String(page.agent.id)) app.setTab(page.lastAgentId, page.tabNames[currentIndex])
-                Repeater {
-                    model: page.tabLabels
-                    QQC2.TabButton {
-                        required property string modelData
-                        text: modelData
-                        width: implicitWidth
-                    }
-                }
-            }
-            Item { Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 0 }
-            RowLayout {
-                visible: page.agent.branch !== undefined && page.agent.branch !== ""
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 24
-                spacing: Kirigami.Units.smallSpacing
-                Kirigami.Icon { source: "vcs-branch"; implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth }
-                QQC2.Label {
-                    textFormat: Text.PlainText
-                    text: page.agent.branch + (page.agent.baseBranch ? " (from " + page.agent.baseBranch + ")" : "")
-                    font.family: "monospace"
-                    elide: Text.ElideMiddle
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 24
-                }
-            }
-        }
-        Kirigami.Separator { Layout.fillWidth: true }
-
-        StackLayout {
-            Layout.fillWidth: true
             Layout.fillHeight: true
-            currentIndex: tabs.currentIndex
-            TerminalTab { agent: page.agent; active: page.tab === "terminal" }
-            BriefTab { agent: page.agent; active: page.tab === "brief"; onLinkRequested: page.linkRequested() }
-            DiffTab { agent: page.agent; active: page.tab === "diff" }
-            RulesTab { agent: page.agent; active: page.tab === "rules" }
-            InfoTab { agent: page.agent }
+            spacing: 0
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                TerminalTab { anchors.fill: parent; agent: page.agent; covered: panel.covered }
+                AgentPanel {
+                    id: panel
+                    anchors.fill: parent
+                    panels: page.panels
+                    agent: page.agent
+                }
+            }
+            AgentPanelStrip { Layout.fillHeight: true; panels: page.panels }
         }
     }
     DiscardDialog { id: failedDiscard; agent: page.agent }

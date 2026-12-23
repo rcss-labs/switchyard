@@ -65,6 +65,7 @@ An agent's folders, programs and logs are on the computer it runs on. Core asks 
 | `find_codex_conversation {session_id, id}` | Where Codex has the conversation, before it is resumed: in the owner's Codex home there, or in the one that an older version made for the session |
 | `write_aws_config {path, profiles}` | Writes the host's own AWS configuration and these profiles after it; answers the names the owner already uses |
 | `usage {sessions, zone, days}` | Token totals per day and model of these sessions, for those whose logs have changed |
+| `workers {ask}`, `worker {ask, worker}` | The agent's subagents and background commands from the CLI's logs there, and one of them in detail (`docs/api.md`, "Workers"). `ask` says what Core knows of the agent. A Runner without these counts as logs that are not understood; the link protocol is unchanged, so no host has to be added again. |
 | `forget_session {session_id}` | Removes the whole private folder of a session that is over |
 
 - **The Runner stores nothing.** When the link is down or the Runner fails, a launch fails with the reason. A Runner that does not know an operation is reported as needing an update.

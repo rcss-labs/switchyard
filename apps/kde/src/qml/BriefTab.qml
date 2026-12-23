@@ -19,7 +19,7 @@ Item {
             QQC2.Label {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
-                elide: Text.ElideRight
+                wrapMode: Text.Wrap
                 text: tab.agent.sourceItemId ? "Source: " + tab.agent.sourceTitle : "Manual agent: no ticket, PR or thread behind it"
             }
             QQC2.Button {

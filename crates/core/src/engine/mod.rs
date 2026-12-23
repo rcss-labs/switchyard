@@ -36,6 +36,7 @@ use switchyard_intake::HttpClient;
 use switchyard_proto::SessionState;
 use switchyard_proto::{error_code, Event, RpcError, Session, Settings};
 use switchyard_runner::ops::{Backend, LocalBackend, RemoteBackend, Workspace};
+use switchyard_runner::workers::WorkerCache;
 use switchyard_secrets::Broker;
 use switchyard_store::{Store, StoreError};
 use tokio::sync::watch;
@@ -113,6 +114,8 @@ pub struct Engine {
     pub(crate) usage_ingest: usage::IngestState,
     pub(crate) updates: updates::UpdateState,
     machine: machine::MachineState,
+    /// What was read of this computer's logs for the workers diagram.
+    workers: Arc<WorkerCache>,
     /// The memory and private folders of `workspace.suggest`.
     suggest: suggest::Suggester,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -137,6 +140,7 @@ impl Engine {
             me: me.clone(),
             machine,
             suggest,
+            workers: Arc::default(),
             cfg,
             store,
             bus,
@@ -296,6 +300,7 @@ impl Engine {
         if host == switchyard_proto::LOCAL_HOST {
             let backend = LocalBackend::new(self.cfg.home.clone())
                 .with_data_dir(self.cfg.data_dir.clone())
+                .with_workers(self.workers.clone())
                 .with_programs(self.cfg.programs.clone())
                 .with_agent_socket(self.cfg.socket_path.clone())
                 .with_yard(self.cfg.yard_binary.clone());
@@ -369,6 +374,8 @@ impl Api for Engine {
             Call::SessionsBrief(p) => self.session_markdown(&p.id, "brief.md").await,
             Call::SessionsDiff(p) => self.sessions_diff(&p.id).await,
             Call::SessionsRules(p) => self.sessions_rules(&p.id).await,
+            Call::SessionsWorkers(p) => self.sessions_workers(&p.id).await,
+            Call::SessionsWorker(p) => self.sessions_worker(&p.id, &p.worker).await,
             Call::HookEvent(event) => self.hook_event(event).await,
             Call::CredsAws(p) => self.creds_aws(p).await,
             Call::CredsGit(p) => self.creds_git(p).await,

@@ -29,13 +29,15 @@ Item {
             return (result || []).filter(f => f.agent === agentKind).sort((a, b) => order[a.scope] - order[b.scope])
         }
         RulesColumn {
-            Layout.fillWidth: true; Layout.fillHeight: true
+            // Two equal halves, however narrow the panel is.
+            Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1; Layout.minimumWidth: 0
             title: (tab.own === "codex" ? "AGENTS.md" : "CLAUDE.md") + " (read by this agent)"
             files: filesFor(tab.own)
         }
         Kirigami.Separator { Layout.fillHeight: true }
         RulesColumn {
-            Layout.fillWidth: true; Layout.fillHeight: true
+            // Two equal halves, however narrow the panel is.
+            Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1; Layout.minimumWidth: 0
             title: (tab.own === "codex" ? "CLAUDE.md" : "AGENTS.md") + " (other tool, for comparison)"
             files: filesFor(tab.own === "codex" ? "claude" : "codex")
             dim: true
@@ -47,7 +49,7 @@ Item {
         property var files: []
         property bool dim: false
         spacing: 0
-        QQC2.Label { textFormat: Text.PlainText; text: title; font.bold: true; Layout.margins: Kirigami.Units.smallSpacing; opacity: dim ? 0.7 : 1 }
+        QQC2.Label { textFormat: Text.PlainText; text: title; font.bold: true; wrapMode: Text.Wrap; Layout.fillWidth: true; Layout.margins: Kirigami.Units.smallSpacing; opacity: dim ? 0.7 : 1 }
         Kirigami.Separator { Layout.fillWidth: true }
         ListView {
             id: lv
@@ -70,10 +72,11 @@ Item {
                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: Kirigami.Units.largeSpacing }
                     RowLayout {
                         Chip { text: modelData.scope }
-                        QQC2.Label { textFormat: Text.PlainText; text: modelData.path; font.family: "monospace"; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                        QQC2.Label { textFormat: Text.PlainText; text: modelData.path; font.family: "monospace"; elide: Text.ElideMiddle; Layout.fillWidth: true; Layout.minimumWidth: 0 }
                         QQC2.ToolButton {
                             icon.name: "document-edit"
                             text: "Open"
+                            display: c.width < Kirigami.Units.gridUnit * 18 ? QQC2.AbstractButton.IconOnly : QQC2.AbstractButton.TextBesideIcon
                             onClicked: Qt.openUrlExternally("file://" + modelData.path)
                             QQC2.ToolTip.text: "Open in your default editor"
                             QQC2.ToolTip.visible: hovered

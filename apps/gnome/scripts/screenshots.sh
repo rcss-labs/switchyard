@@ -62,23 +62,23 @@ shot() { # name scheme screen [core flags...]
 }
 
 for scheme in ${SCHEMES:-light dark}; do
-    shot agent-terminal "$scheme" "agent:ag-docdb:terminal"
+    shot agent-terminal "$scheme" "agent:ag-docdb"
     shot agent-plan "$scheme" "agent:ag-flaky:plan"
     shot agent-brief "$scheme" "agent:ag-docdb:brief"
     shot agent-diff "$scheme" "agent:ag-docdb:diff"
     shot agent-rules "$scheme" "agent:ag-docdb:rules"
     shot agent-info "$scheme" "agent:ag-docdb:info" --unpriced gpt-9-codex
     shot agent-info-bottom "$scheme" "agent:ag-docdb:info:bottom"
-    shot agent-failed "$scheme" "agent:ag-failed:terminal"
-    shot agent-failed-program "$scheme" "agent:ag-failed:terminal" --no-claude --program-failure
-    shot agent-scratch "$scheme" "agent:ag-scratch:terminal"
+    shot agent-failed "$scheme" "agent:ag-failed"
+    shot agent-failed-program "$scheme" "agent:ag-failed" --no-claude --program-failure
+    shot agent-scratch "$scheme" "agent:ag-scratch"
     # An older Core cannot run agents: the page says to update it.
-    shot old-core "$scheme" "agent:ag-scratch:terminal" --old-core
+    shot old-core "$scheme" "agent:ag-scratch" --old-core
     # The direct terminal: an agent waiting for its terminal, one open in another window, one cut off, the quit question.
-    shot direct-waiting "$scheme" "agent:ag-scratch:terminal" --direct
-    WAIT=14 shot direct-waiting-long "$scheme" "agent:ag-scratch:terminal" --direct
-    shot direct-elsewhere "$scheme" "agent:ag-docdb:terminal" --direct
-    shot direct-interrupted "$scheme" "agent:ag-flaky:terminal" --direct
+    shot direct-waiting "$scheme" "agent:ag-scratch" --direct
+    WAIT=14 shot direct-waiting-long "$scheme" "agent:ag-scratch" --direct
+    shot direct-elsewhere "$scheme" "agent:ag-docdb" --direct
+    shot direct-interrupted "$scheme" "agent:ag-flaky" --direct
     shot direct-quit "$scheme" quit --direct
     shot extensions "$scheme" "extensions:plugin:github-tools"
     shot extensions-skill "$scheme" "extensions:skill:code-review:review"

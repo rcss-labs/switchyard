@@ -108,7 +108,7 @@ start_app() { # start_app [--screen X]
 }
 open_agent() { # open_agent ID: like clicking it in the list
   gdbus call --session --dest com.rcsslabs.switchyard --object-path /com/rcsslabs/switchyard \
-    --method org.gtk.Actions.Activate open-agent "[<('$1','terminal')>]" "{}" >/dev/null
+    --method org.gtk.Actions.Activate open-agent "[<'$1'>]" "{}" >/dev/null
 }
 click_terminal() { xdotool mousemove 700 450 click 1; sleep 0.3; }
 press() { xdotool key --delay 150 "$@"; }

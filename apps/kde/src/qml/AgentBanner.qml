@@ -7,7 +7,6 @@ import org.kde.kirigami as Kirigami
 Rectangle {
     id: banner
     property var agent: ({})
-    signal showTab(string name)
 
     readonly property string kind: {
         const a = agent
@@ -79,8 +78,6 @@ Rectangle {
             icon.name: "media-playback-start"
             onClicked: app.continueAgent(banner.agent.id, function(ok, r, m) { if (!ok) banner.errorMessage = m })
         }
-        QQC2.Button { visible: banner.kind === "terminal"; text: "Open terminal"; onClicked: banner.showTab("terminal") }
-        QQC2.Button { objectName: "openTerminalButton"; visible: banner.kind === "question" || banner.kind === "waiting"; text: "Open terminal"; onClicked: banner.showTab("terminal") }
         QQC2.Button { visible: banner.kind === "failed"; text: "Retry"; onClicked: app.call("sessions.retry", { id: banner.agent.id }, function(ok, r, m) { if (!ok) banner.errorMessage = m }) }
         QQC2.Button { visible: banner.kind === "review" && banner.agent.prLinkAllowed === true; text: "Open PR"; onClicked: app.openWebLink(banner.agent.prUrl) }
     }

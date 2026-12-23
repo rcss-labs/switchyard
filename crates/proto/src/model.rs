@@ -141,8 +141,60 @@ wire_enum!(RuleScope {
     Folder
 });
 
+wire_enum!(WorkerKind {
+    Main,
+    Subagent,
+    Command
+});
+wire_enum!(WorkerState {
+    Running,
+    Waiting,
+    Done,
+    Failed,
+    Stopped
+});
+
 /// Name of the implicit local host.
 pub const LOCAL_HOST: &str = "local";
+
+/// One box of the workers diagram: the agent (`main`), a subagent or a background command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worker {
+    pub id: String,
+    /// Null for `main`.
+    pub parent: Option<String>,
+    pub kind: WorkerKind,
+    pub title: String,
+    pub role: Option<String>,
+    pub model: Option<String>,
+    pub state: WorkerState,
+    pub started_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+    /// What it does now, on one line.
+    pub activity: Option<String>,
+}
+
+/// Result of `sessions.workers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workers {
+    /// False when the CLI's logs were not understood.
+    pub supported: bool,
+    pub workers: Vec<Worker>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerStep {
+    pub at: Option<DateTime<Utc>>,
+    pub text: String,
+}
+
+/// Result of `sessions.worker`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerDetail {
+    pub task: Option<String>,
+    /// The newest 30, oldest first.
+    pub steps: Vec<WorkerStep>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceItem {

@@ -1,11 +1,13 @@
 // Loads every QML file and drives the whole window against the fake Core. Any QML warning (missing property,
 // type error, binding loop, failed import) fails the test. Screenshots go to $SY_SCREENSHOT_DIR when set.
+#include <QAccessible>
 #include <QApplication>
 #include <csignal>
 #include <QDirIterator>
 #include <QRegularExpression>
 #include <QFile>
 #include <QIcon>
+#include <QLayout>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -122,6 +124,57 @@ static bool shown(Harness &s, const char *name)
     return item && item->isVisible();
 }
 
+// ---- the panel over the terminal (docs/superpowers/specs/2026-12-23-agent-side-panel-design.md) ---------
+
+static const char *const kPanels[] = {"brief", "diff", "rules", "info"};
+
+static QRect sceneRect(QQuickItem *item) { return item->mapRectToScene(QRectF(0, 0, item->width(), item->height())).toAlignedRect(); }
+
+/// A click as the owner makes it: at the item's middle, through the window.
+static void click(Harness &s, const QString &name)
+{
+    auto *item = s.itemNamed(name);
+    QVERIFY2(item && item->isVisible(), qPrintable(name + " is not on screen"));
+    QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(item).center());
+    s.settle(400);
+}
+
+static QByteArray fileContent(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+/// Where the panel is while it is open; empty when there is none.
+static QRect panelRect(Harness &s) { return shown(s, "agentPanel") ? sceneRect(s.itemNamed("agentPanel")) : QRect(); }
+
+/// Whether the terminal widget is what is drawn (and clicked) at this place of the window.
+static bool terminalAt(Harness &s, const QPoint &point)
+{
+    auto *at = s.window->centralWidget()->childAt(point);
+    return at && (at == s.window->terminalHost() || s.window->terminalHost()->isAncestorOf(at));
+}
+
+/// Opens agent s3 with a terminal that runs `script`, and waits for it.
+static void openTerminalRunning(Harness &s, const QString &script)
+{
+    s.daemon.attachArgv = {"sh", "-c", script};
+    QVERIFY(s.waitConnected());
+    s.controller.openAgent("s3", "terminal");
+    QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3") && s.window->terminalHost()->isVisible(); }, 8000));
+    s.settle(600);
+}
+
+/// The widget that takes the mouse in the left part of the terminal, which no panel of this size reaches.
+static void clickTerminal(Harness &s)
+{
+    const QPoint inHost(40, 60);
+    auto *target = s.window->terminalHost()->childAt(inHost);
+    QVERIFY(target);
+    QTest::mouseClick(target, Qt::LeftButton, Qt::NoModifier, target->mapFrom(s.window->terminalHost(), inHost));
+    s.settle(400);
+}
+
 class TstQml : public QObject {
     Q_OBJECT
 private slots:
@@ -155,7 +208,7 @@ private slots:
         s.settle(400);
         s.shot("01-inbox");
 
-        // Agent screens, one per tab.
+        // Agent screens: the terminal, then each panel over it.
         s.controller.openAgent("s3", "terminal");
         QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 8000));
         s.shot("02-agent-terminal");
@@ -649,9 +702,10 @@ private slots:
         QVERIFY(s.window->terminalHost()->isProcessAlive("s4"));
         QCOMPARE(s.server.countOf("sessions.attach_command"), 2); // each agent attached once, not on every switch
 
-        // Another tab hides the terminal widget but keeps it running.
+        // A panel is laid over the terminal, which stays on screen.
         s.controller.openAgent("s3", "info");
-        QVERIFY(QTest::qWaitFor([&] { return !s.window->terminalHost()->isVisible(); }, 3000));
+        s.settle(400);
+        QVERIFY(s.window->terminalHost()->isVisible());
         QVERIFY(s.window->terminalHost()->isProcessAlive("s3"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
@@ -1508,12 +1562,12 @@ private slots:
         session.waitingReason.reset(); // a reason stored by an older Core
         s.daemon.pushSession(session);
         s.controller.openAgent("s3", "info");
-        QTRY_VERIFY(shown(s, "openTerminalButton"));
+        QTRY_VERIFY(shown(s, "bannerMessage"));
         QCOMPARE(s.itemNamed("bannerMessage")->property("text").toString(), QString("This agent is waiting for you. Answer it in the terminal."));
         for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
             QVERIFY2(!item->isVisible() || !item->property("text").toString().startsWith("Approv"), qPrintable(item->property("text").toString()));
-        QMetaObject::invokeMethod(s.itemNamed("openTerminalButton"), "clicked");
-        QTRY_COMPARE(s.controller.tabFor("s3"), QString("terminal"));
+        // The terminal is on screen beside the open panel: the banner needs no button to get to it.
+        QVERIFY(!shown(s, "openTerminalButton"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -2094,8 +2148,209 @@ private slots:
         const QRect t = s.window->terminalHost()->geometry();
         const QSize w = s.window->quickWidget()->size();
         QVERIFY2(t.height() >= w.height() * 0.7, qPrintable(QString("terminal %1x%2 in %3x%4").arg(t.width()).arg(t.height()).arg(w.width()).arg(w.height())));
-        QVERIFY2(t.width() >= w.width() * 0.7, qPrintable(QString("terminal %1x%2 in %3x%4").arg(t.width()).arg(t.height()).arg(w.width()).arg(w.height())));
+        // The sidebar gives way: what is right of it is the terminal and the thin strip of panel icons.
+        const int strip = qRound(s.itemNamed("panelStrip")->width());
+        QVERIFY2(strip <= w.width() * 0.05, qPrintable(QString("the strip is %1 wide").arg(strip)));
+        QVERIFY2(t.width() + strip >= w.width() * 0.7, qPrintable(QString("terminal %1x%2 and strip %3 in %4x%5").arg(t.width()).arg(t.height()).arg(strip).arg(w.width()).arg(w.height())));
         s.shot("89-agent-small");
+    }
+
+    void theRowOfTabsIsGoneAndAStripOfIconsStaysRightOfTheTerminal()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        for (auto *item : visualItems(s.window->quickWidget()->rootObject()))
+            QVERIFY2(!item->isVisible() || item->property("text").toString() != "Terminal", "there is still a tab for the terminal");
+        const QRect terminal = s.window->terminalHost()->geometry();
+        const QStringList titles{"Brief", "Diff", "Rules", "Info"};
+        for (int i = 0; i < titles.size(); ++i) {
+            auto *button = s.itemNamed(QString("panelButton-") + kPanels[i]);
+            QVERIFY2(button && button->isVisible(), kPanels[i]);
+            QVERIFY2(sceneRect(button).left() > terminal.right(), kPanels[i]);
+            QVERIFY(!button->property("checked").toBool());
+            QCOMPARE(button->property("toolTipText").toString(), titles[i]);
+            auto *accessible = QAccessible::queryAccessibleInterface(button);
+            QVERIFY(accessible);
+            QCOMPARE(accessible->text(QAccessible::Name), titles[i]);
+        }
+        QVERIFY(panelRect(s).isEmpty());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aPanelLiesOverTheTerminalWhichKeepsItsSizeColumnsAndRows()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString sizes = out.filePath("sizes");
+        // The program writes what the terminal tells it: at the start, and again after every change of size.
+        openTerminalRunning(s, QString("printf '* Claude Code  fake terminal for the layout check\\n> reading modules/mongo/main.tf and envs/dev/main.tf, then writing the plan of the change\\n'; "
+                                       "trap 'stty size >>%1' WINCH; stty size >>%1; while :; do sleep 0.1; done").arg(sizes));
+        QTRY_VERIFY(!fileContent(sizes).isEmpty());
+        const QByteArray before = fileContent(sizes);
+        const QRect host = s.window->terminalHost()->geometry();
+        QWidget *view = s.window->terminalHost()->currentWidget()->layout()->itemAt(0)->widget();
+        const QRect viewGeometry = view->geometry();
+
+        int widthOfOthers = 0;
+        for (const char *panel : kPanels) {
+            click(s, QString("panelButton-") + panel);
+            const QRect p = panelRect(s);
+            QVERIFY2(!p.isEmpty(), panel);
+            QVERIFY(s.itemNamed(QString("panelButton-") + panel)->property("checked").toBool());
+            QVERIFY(s.window->terminalHost()->isVisible());
+            QCOMPARE(s.window->terminalHost()->geometry(), host);
+            QCOMPARE(view->geometry(), viewGeometry);
+            // It comes from the right, lies over the terminal and is what is drawn there.
+            QVERIFY2(qAbs(p.right() - host.right()) <= 1, qPrintable(QString("%1 ends at %2, the terminal at %3").arg(panel).arg(p.right()).arg(host.right())));
+            QVERIFY2(!terminalAt(s, p.center()), panel);
+            QVERIFY2(!terminalAt(s, p.topLeft() + QPoint(3, 3)), panel);
+            if (p.left() - host.left() > 10) QVERIFY2(terminalAt(s, QPoint(p.left() - 5, p.center().y())), panel);
+            if (QString(panel) == "diff") QVERIFY2(p.width() > widthOfOthers + 100, qPrintable(QString("diff is %1 wide, brief %2").arg(p.width()).arg(widthOfOthers)));
+            else if (!widthOfOthers) widthOfOthers = p.width();
+            else QCOMPARE(p.width(), widthOfOthers);
+            s.shot(QString("panel-%1").arg(panel));
+        }
+        click(s, "panelButton-info"); // the same icon closes
+        QVERIFY(panelRect(s).isEmpty());
+        QVERIFY(terminalAt(s, QPoint(host.right() - 5, host.center().y())));
+        QCOMPARE(s.window->terminalHost()->geometry(), host);
+        s.shot("panel-closed");
+        s.settle(300);
+        QCOMPARE(fileContent(sizes), before); // the same columns and rows throughout
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anotherIconSwitchesAndTheCloseButtonOrAClickOnTheTerminalCloses()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        click(s, "panelButton-brief");
+        QCOMPARE(s.controller.panel(), QString("brief"));
+        click(s, "panelButton-rules");
+        QCOMPARE(s.controller.panel(), QString("rules"));
+        QVERIFY(!s.itemNamed("panelButton-brief")->property("checked").toBool());
+        click(s, "panelClose");
+        QCOMPARE(s.controller.panel(), QString());
+        QVERIFY(panelRect(s).isEmpty());
+
+        click(s, "panelButton-info");
+        QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, panelRect(s).center()); // inside: stays
+        s.settle(300);
+        QCOMPARE(s.controller.panel(), QString("info"));
+        clickTerminal(s);
+        QCOMPARE(s.controller.panel(), QString());
+    }
+
+    void aClickOnTheTerminalAreaWithoutATerminalClosesThePanelToo()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s7", "info"); // failed: no terminal, only the card of the terminal area
+        s.settle(600);
+        const QRect p = panelRect(s);
+        QVERIFY(!p.isEmpty());
+        const QPoint left(p.left() - 20, p.bottom() - 20);
+        QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, left);
+        s.settle(400);
+        QCOMPARE(s.controller.panel(), QString());
+    }
+
+    void escapeClosesThePanelOnlyWhileTheFocusIsInItAndOtherwiseReachesTheAgent()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("stty -icanon -echo min 1; exec cat >%1").arg(typed));
+        s.window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(s.window.get()));
+        clickTerminal(s);
+        auto escape = [&] {
+            QVERIFY(QApplication::focusWidget());
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+            s.settle(400);
+        };
+
+        click(s, "panelButton-rules"); // the keyboard stays in the terminal
+        QVERIFY(s.window->terminalHost()->isAncestorOf(QApplication::focusWidget()));
+        escape();
+        QCOMPARE(s.controller.panel(), QString("rules"));
+        QTRY_COMPARE(fileContent(typed).count('\x1b'), 1);
+
+        QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, panelRect(s).center());
+        s.settle(300);
+        escape();
+        QCOMPARE(s.controller.panel(), QString());
+        QCOMPARE(fileContent(typed).count('\x1b'), 1); // that one was the panel's
+        QVERIFY2(s.window->terminalHost()->isAncestorOf(QApplication::focusWidget()), "typing does not go to the agent again");
+        escape();
+        QTRY_COMPARE(fileContent(typed).count('\x1b'), 2);
+    }
+
+    void anotherAgentAndANotificationStartAtTheTerminal()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        click(s, "panelButton-diff");
+        s.controller.selectAgent("s4");
+        s.settle(400);
+        QVERIFY(panelRect(s).isEmpty());
+        s.controller.selectAgent("s3");
+        s.settle(400);
+        QVERIFY(panelRect(s).isEmpty());
+        QVERIFY(terminalAt(s, s.window->terminalHost()->geometry().center()));
+        click(s, "panelButton-diff");
+        s.window->showAgent("s3", "terminal"); // what activating a notification does
+        s.settle(400);
+        QVERIFY(panelRect(s).isEmpty());
+    }
+
+    void thePanelIsNeverWiderThanTheTerminalArea()
+    {
+        Harness s;
+        openTerminalRunning(s, "printf '* Claude Code  fake terminal for the layout check\\n> '; exec sleep 100000");
+        s.smallestWindow();
+        const QRect host = s.window->terminalHost()->geometry();
+        click(s, "panelButton-diff");
+        const QRect p = panelRect(s);
+        QVERIFY2(p.left() >= host.left() && p.width() <= host.width() + 1, qPrintable(QString("panel %1+%2, terminal %3+%4").arg(p.left()).arg(p.width()).arg(host.left()).arg(host.width())));
+        QVERIFY(!terminalAt(s, p.center()));
+        QCOMPARE(s.window->terminalHost()->geometry(), host);
+        s.shot("panel-narrow-diff");
+        click(s, "panelButton-info");
+        s.shot("panel-narrow-info");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void withoutAnimationsThePanelIsThereAtOnce()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        auto *layer = s.itemNamed("panelLayer");
+        QVERIFY(layer);
+        layer->setProperty("slideDuration", 0); // what Kirigami.Units.longDuration is when animations are off
+        s.controller.togglePanel("info");
+        const QRect p = panelRect(s);
+        QVERIFY(!p.isEmpty());
+        QVERIFY(qAbs(p.right() - s.window->terminalHost()->geometry().right()) <= 1);
+        s.controller.togglePanel("info");
+        QVERIFY(panelRect(s).isEmpty());
+    }
+
+    void infoStartsWithTheBranchOrFolderAndTheSource()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s1", "info");
+        QTRY_VERIFY(shown(s, "infoBranch"));
+        QVERIFY(s.itemNamed("infoBranch")->property("text").toString().contains(s.daemon.sessions["s1"].branch));
+        QVERIFY(sceneRect(s.itemNamed("infoBranch")).top() < sceneRect(s.itemNamed("infoAgent")).top());
+        QVERIFY(shown(s, "infoSourceLink"));
+        QVERIFY(!shown(s, "infoLinkButton"));
+        s.controller.openAgent("s4", "info"); // scratch: no branch, no source
+        QTRY_VERIFY(shown(s, "infoFolder"));
+        QVERIFY(!shown(s, "infoBranch"));
+        QVERIFY(shown(s, "infoLinkButton"));
+        QVERIFY(!shown(s, "infoSourceLink"));
     }
 
     void loadErrorsAreShownNotSwallowed()

@@ -19,9 +19,6 @@ void ViewState::setSettingsSection(const QString &s) { m_settings.setValue("view
 QString ViewState::selectedAgent() const { return m_settings.value("view/selectedAgent").toString(); }
 void ViewState::setSelectedAgent(const QString &id) { m_settings.setValue("view/selectedAgent", id); }
 
-QString ViewState::tabFor(const QString &agentId) const { return m_settings.value("tabs/" + agentId, "terminal").toString(); }
-void ViewState::setTab(const QString &agentId, const QString &tab) { m_settings.setValue("tabs/" + agentId, tab); }
-void ViewState::forgetAgent(const QString &agentId) { m_settings.remove("tabs/" + agentId); }
 
 QVariantMap ViewState::inboxFilter() const
 {

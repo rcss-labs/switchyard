@@ -17,6 +17,11 @@ pub struct IdParams {
     pub id: String,
 }
 #[derive(Debug, Clone, Deserialize)]
+pub struct WorkerParams {
+    pub id: String,
+    pub worker: String,
+}
+#[derive(Debug, Clone, Deserialize)]
 pub struct IdsParams {
     pub ids: Vec<String>,
 }
@@ -307,6 +312,8 @@ calls! {
         SessionsBrief(IdParams) = "sessions.brief",
         SessionsDiff(IdParams) = "sessions.diff",
         SessionsRules(IdParams) = "sessions.rules",
+        SessionsWorkers(IdParams) = "sessions.workers",
+        SessionsWorker(WorkerParams) = "sessions.worker",
         HookEvent(HookEvent) = "hook.event",
         SessionsContinue(IdParams) = "sessions.continue",
         RunsClaim(ClaimRun) = "runs.claim",
@@ -406,6 +413,7 @@ impl Call {
             | Call::SessionsBrief(p)
             | Call::SessionsDiff(p)
             | Call::SessionsRules(p)
+            | Call::SessionsWorkers(p)
             | Call::InboxMarkSeen(p)
             | Call::InboxDismiss(p)
             | Call::ExtensionsGet(p)
@@ -417,6 +425,9 @@ impl Call {
                 bad("id must be 1 to 256 characters")
             }
             Call::SessionsContinue(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
+            Call::SessionsWorker(p) if !id_ok(&p.id) || !id_ok(&p.worker) => {
+                bad("id and worker must be 1 to 256 characters")
+            }
             Call::RunsClaim(c)
                 if !id_ok(&c.session_id) || c.client_id.as_deref().is_some_and(|id| !id_ok(id)) =>
             {
@@ -542,6 +553,8 @@ mod tests {
             ("sessions.brief", id.clone()),
             ("sessions.diff", id.clone()),
             ("sessions.rules", id.clone()),
+            ("sessions.workers", id.clone()),
+            ("sessions.worker", json!({"id": "s", "worker": "main"})),
             ("hook.event", json!({"session_id": "s", "event": "Stop"})),
             ("creds.aws", json!({"session_id": "s", "binding": "b"})),
             (
@@ -631,6 +644,8 @@ mod tests {
             SESSIONS_BRIEF,
             SESSIONS_DIFF,
             SESSIONS_RULES,
+            SESSIONS_WORKERS,
+            SESSIONS_WORKER,
             HOOK_EVENT,
             CREDS_AWS,
             CREDS_GIT,

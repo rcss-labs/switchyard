@@ -8,7 +8,10 @@ import Switchyard.Native
 Item {
     id: tab
     property var agent: ({})
-    property bool active: false
+    /// How much of this area, from the right, a panel covers.
+    property real covered: 0
+    /// A card moves aside for the panel, unless what would be left is too narrow to read. The terminal never moves.
+    readonly property real inset: width - covered >= Kirigami.Units.gridUnit * 11 ? covered : 0
     /// Done, failed or in review: the agent has nothing left to run.
     readonly property bool finished: ["done", "failed", "review"].indexOf(tab.agent.state) >= 0
 
@@ -24,7 +27,8 @@ Item {
         id: slot
         anchors.fill: parent
         anchors.topMargin: endedBar.visible ? endedBar.height : 0 // the last screen is shown below the note
-        active: tab.active && Brand.overlayCount === 0
+        active: Brand.overlayCount === 0
+        coveredWidth: tab.covered
     }
 
     // A thin row, not an overlay on the terminal, when the program in the terminal has ended.
@@ -38,6 +42,7 @@ Item {
         RowLayout {
             anchors.fill: parent
             anchors.margins: Kirigami.Units.smallSpacing
+            anchors.rightMargin: Kirigami.Units.smallSpacing + tab.inset
             QQC2.Label {
                 Layout.fillWidth: true
                 elide: Text.ElideRight
@@ -64,7 +69,8 @@ Item {
 
     ColumnLayout {
         anchors.centerIn: parent
-        width: Math.min(parent.width - Kirigami.Units.gridUnit * 4, Kirigami.Units.gridUnit * 32)
+        anchors.horizontalCenterOffset: -tab.inset / 2
+        width: Math.min(parent.width - tab.inset - Kirigami.Units.gridUnit * 4, Kirigami.Units.gridUnit * 32)
         visible: !terminals.ready && !terminals.exited
         spacing: Kirigami.Units.largeSpacing
 

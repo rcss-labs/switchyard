@@ -522,15 +522,39 @@ private slots:
         QCOMPARE(a.value("isScratch").toBool(), false);
     }
 
-    void openAgentSelectsItAndRequestsATab()
+    void openAgentSelectsItAndOpensThePanelAskedFor()
     {
         Env env;
         QVERIFY(env.connected());
-        QSignalSpy tab(&env.controller, &AppController::tabRequested);
+        QSignalSpy changed(&env.controller, &AppController::panelChanged);
         env.controller.openAgent("s2", "info");
         QCOMPARE(env.controller.selectedAgentId(), QString("s2"));
-        QCOMPARE(env.controller.requestedTab(), QString("info"));
-        QCOMPARE(tab.count(), 1);
+        QCOMPARE(env.controller.panel(), QString("info"));
+        QCOMPARE(changed.count(), 1);
+        env.controller.openAgent("s2", "terminal");
+        QCOMPARE(env.controller.panel(), QString());
+    }
+
+    void aPanelIsToggledByItsNameAndEveryAgentStartsAtItsTerminal()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.controller.togglePanel("diff");
+        QCOMPARE(env.controller.panel(), QString()); // no agent on screen
+        env.controller.selectAgent("s2");
+        env.controller.togglePanel("diff");
+        env.controller.togglePanel("rules");
+        QCOMPARE(env.controller.panel(), QString("rules"));
+        env.controller.togglePanel("rules");
+        QCOMPARE(env.controller.panel(), QString());
+        env.controller.togglePanel("brief");
+        env.controller.selectAgent("s3");
+        QCOMPARE(env.controller.panel(), QString());
+        env.controller.selectAgent("s2");
+        QCOMPARE(env.controller.panel(), QString());
+        env.controller.togglePanel("brief");
+        env.controller.closePanel();
+        QCOMPARE(env.controller.panel(), QString());
     }
 
     void losingTheDaemonShowsDisconnectedAndReconnectingReloads()

@@ -6,6 +6,7 @@
 #include <QAction>
 #include <QCloseEvent>
 #include <QElapsedTimer>
+#include <QMouseEvent>
 #include <QEventLoop>
 #include <QGuiApplication>
 #include <QMenu>
@@ -51,9 +52,11 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_quick->setSource(QUrl(QStringLiteral("qrc:/qt/qml/Switchyard/Main.qml")));
     m_quick->setClearColor(palette().window().color());
 
-    connect(m_bridge, &TerminalBridge::slotChanged, this, [this](const QRect &rect, bool visible) {
+    qApp->installEventFilter(this);
+    connect(m_bridge, &TerminalBridge::slotChanged, this, [this](const QRect &rect, bool visible, int covered) {
         m_slotRect = rect;
         m_slotVisible = visible;
+        m_slotCovered = covered;
         placeTerminal();
     });
 
@@ -111,10 +114,36 @@ void MainWindow::resizeEvent(QResizeEvent *event)
     placeTerminal();
 }
 
+bool MainWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    const auto type = event->type();
+    if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease) {
+        const auto *widget = qobject_cast<QWidget *>(watched);
+        if (widget && widget->window() == this) {
+            const QPoint at = m_central->mapFromGlobal(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
+            if (type == QEvent::MouseButtonPress) {
+                // Not while a dialog is open: the terminal is hidden then, and the click is the dialog's.
+                m_pressedOnTerminal = m_slotVisible && !m_controller->panel().isEmpty() && m_slotRect.adjusted(0, 0, -m_slotCovered, 0).contains(at);
+            } else if (m_pressedOnTerminal) {
+                m_pressedOnTerminal = false;
+                // The click goes on to what is there first: a card moves back when the panel goes.
+                QMetaObject::invokeMethod(m_controller, &AppController::closePanel, Qt::QueuedConnection);
+            }
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
 void MainWindow::placeTerminal()
 {
     m_quick->setGeometry(m_central->rect());
     m_host->setGeometry(m_slotRect);
+    // The size stays; only what is drawn and clickable ends where the panel starts.
+    const int left = m_slotRect.width() - m_slotCovered;
+    if (m_slotCovered <= 0) m_host->clearMask();
+    else m_host->setMask(left > 0 ? QRegion(0, 0, left, m_slotRect.height()) : QRegion(-1, -1, 1, 1)); // an empty region would clear the mask
+    for (auto *w : m_host->findChildren<QWidget *>()) w->update();
+    m_host->update();
     if (m_slotVisible && m_host->hasTerminal(m_host->currentAgent())) {
         m_host->show();
         m_host->raise();
@@ -167,7 +196,7 @@ void MainWindow::relaunchNow(const QString &version)
         return;
     }
     m_relaunchStopped = false;
-    saveGeometryNow(); // tabs and view state are written as they change; this adds the window and flushes the file
+    saveGeometryNow(); // view state is written as it changes; this adds the window and flushes the file
     const QString exe = m_controller->executablePath();
     if (!QFileInfo(exe).isExecutable() || !m_launcher(exe, m_arguments)) {
         Q_EMIT m_controller->errorMessage(QStringLiteral("Switchyard could not restart itself. Close it and open it again to use the new version."));

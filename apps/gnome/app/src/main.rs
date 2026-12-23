@@ -11,6 +11,9 @@ mod icon_count;
 mod inbox;
 mod machine;
 mod notify;
+mod panel;
+#[cfg(test)]
+mod panel_tests;
 mod programs;
 mod quit;
 mod runterm;
@@ -44,7 +47,7 @@ fn main() -> glib::ExitCode {
         glib::Char::from(0u8),
         glib::OptionFlags::NONE,
         glib::OptionArg::String,
-        "Open straight to a screen: inbox, usage, machine, files, agent:ID[:TAB], settings[:PAGE], new-agent, send:ITEM",
+        "Open straight to a screen: inbox, usage, machine, files, agent:ID[:PANEL], settings[:PAGE], new-agent, send:ITEM",
         Some("SCREEN"),
     );
     let screen: Rc<RefCell<Option<String>>> = Rc::default();
@@ -106,7 +109,7 @@ fn main() -> glib::ExitCode {
 }
 
 fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
-    use ctx::{SettingsPage, Tab, UiCommand};
+    use ctx::{SettingsPage, UiCommand};
     let add = |name: &str, accel: Option<&str>, run: Box<dyn Fn()>| {
         let action = gio::SimpleAction::new(name, None);
         action.connect_activate(move |_, _| run());
@@ -190,16 +193,13 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
     );
 
     // Notification clicks.
-    let open = gio::SimpleAction::new(
-        "open-agent",
-        Some(glib::VariantTy::new("(ss)").expect("variant type")),
-    );
+    let open = gio::SimpleAction::new("open-agent", Some(glib::VariantTy::STRING));
     open.connect_activate(move |_, parameter| {
-        let Some((id, tab)) = parameter.and_then(|p| p.get::<(String, String)>()) else {
+        let Some(id) = parameter.and_then(|p| p.get::<String>()) else {
             return;
         };
         if let Some(win) = w.upgrade() {
-            win.command(UiCommand::OpenAgent(id, Tab::from_name(&tab)));
+            win.command(UiCommand::OpenAgent(id, None));
             win.window.present();
         }
     });
