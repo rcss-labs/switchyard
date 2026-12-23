@@ -490,14 +490,20 @@ Limits      {tools: ToolLimits[], waiting: [{session_id, continues_at?}], sugges
 ToolLimits  {agent, host?, plan?, source, problem?, credits?, continues_itself?, windows: LimitWindow[]}
 LimitWindow {id, minutes, used_percent?, resets_at?, as_of, full_at?, outlook, reached}
 Session.limit_stop? {agent, window?, resets_at?, continued}
-terminal_type {session_id, client_id, steps: Step[], reason: "limit_reset"}      (event)
+terminal_type {type_id, session_id, client_id, steps: Step[], reason: "limit_reset", submitted_at?}   (event)
+terminals.typed {type_id, typed, reason?} -> {}
 ```
 
 - `source`: `status_line`, `log`, `none`. `id`: `five_hours`, `week`, `other` (then `minutes` says it). `outlook`: `full_before_reset`, `enough`, `unknown`. No figure is ever estimated.
 - A window without `used_percent` whose `resets_at` is past: new since then.
-- Events `limits_changed` (`Limits`), at most every 30 seconds, and `terminal_type`: the app whose `terminals.register` had this `client_id` types the steps, and only if the session still shows `limit_stop`. An app that does not know the event types nothing.
+- Event `limits_changed` (`Limits`), at most every 30 seconds.
+- **Typing after a reset.** `terminal_type` goes to the app whose `terminals.register` had this `client_id`. The app types the steps and answers `terminals.typed {type_id, typed: true}`, or types nothing and answers `typed: false` with a `reason`:
+  - `owner_input`: the owner pressed a key or pasted in that terminal since `submitted_at` (RFC 3339, when the agent last took a message; absent: since the terminal started). Text may then stand in the prompt line, and the steps would send it along.
+  - `no_mark`: the session shows no `limit_stop` any more.
+  - `no_terminal`: the app has no terminal of this agent. `failed`: it could not type.
+  Core counts the agent as continued, and says `limit_continued`, only after `typed: true`. With `owner_input`, `no_terminal`, `failed`, or no answer within 30 seconds, nothing is tried again and the notice `limit_waits` says "The limit is over. NAME waits for you." (`session_id` set). An answer that comes too late or names no question is -32001. An app that does not know the event types nothing.
 - `continued`: how often in a row Switchyard continued the agent without a message of the owner; after 3 it types no more.
-- Notices `limit_near`, `limit_reached`, once for a window and its reset (setting `limit_notices`), and `limit_continued`.
+- Notices `limit_near`, `limit_reached`, once for a window and its reset (setting `limit_notices`), `limit_continued` and `limit_waits`.
 - Settings `continue_after_limit` and `suggest_agent_by_limits`, both off at first.
 - `hook.status_line {session_id, rate_limits, auto_continue, problem?}` -> `{}`: for `yard statusline` only.
 

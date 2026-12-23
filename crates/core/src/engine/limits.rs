@@ -768,6 +768,8 @@ impl Engine {
             }
         }
         let event = Event::TerminalType {
+            type_id: String::new(),
+            submitted_at: None,
             session_id: session.id.clone(),
             client_id,
             steps: vec![Step::Paste(CONTINUE.into()), Step::Key("enter".into())],
