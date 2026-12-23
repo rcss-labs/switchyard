@@ -144,7 +144,12 @@ async fn start_core(cfg: &CoreConfig, keychain: Arc<Keychain>, marked: u64) -> C
             .with_keychain(keychain),
     );
     let http = Arc::new(FakeHttp::new(move |request| {
-        HttpResponse::json(200, &slack(request, marked))
+        if request.url.contains("chat.postMessage") {
+            return HttpResponse::json(200, &json!({"ok": true}));
+        }
+        let scopes = "reactions:read,channels:history,groups:history,im:history,mpim:history,\
+                      users:read";
+        HttpResponse::json(200, &slack(request, marked)).with_header("x-oauth-scopes", scopes)
     }));
     app::start(cfg.clone(), store, broker, http)
         .await
@@ -494,4 +499,37 @@ async fn a_message_marked_before_this_version_is_reworded_without_becoming_new()
     rig.refresh().await;
     let item = rig.settled(&id(1), DigestState::Ready).await;
     assert!(item.seen && item.changes.is_empty(), "{item:?}");
+}
+
+#[tokio::test]
+async fn a_slack_item_takes_a_reply_and_is_put_away() {
+    let mut rig = rig(1).await;
+    rig.refresh().await;
+    rig.settled(&id(1), DigestState::Ready).await;
+    let opened = rig.ok("inbox.open", json!({"id": id(1)})).await;
+    let actions = &opened["detail"]["actions"];
+    assert_eq!(actions[0]["id"], "reply", "{opened}");
+    assert_eq!(actions[1]["id"], "done");
+    // The stand-in lists the token's permissions, and chat:write is not among them.
+    let blocked = actions[0]["blocked"].as_str().unwrap();
+    assert!(blocked.contains("chat:write"), "{blocked}");
+    let status = rig.ok("connectors.list", Value::Null).await;
+    assert!(
+        status.to_string().contains(r#""state":"connected""#),
+        "{status}"
+    );
+
+    let replied = rig
+        .ok(
+            "inbox.act",
+            json!({"id": id(1), "action": "reply", "value": "on it"}),
+        )
+        .await;
+    assert_eq!(titles(&rig.item(&id(1)))[0], "What is asked");
+    assert_eq!(replied["detail"]["actions"][0]["id"], "reply");
+    let done = rig
+        .ok("inbox.act", json!({"id": id(1), "action": "done"}))
+        .await;
+    assert_eq!(done["dismissed"], true);
+    assert!(rig.item(&id(1)).dismissed);
 }

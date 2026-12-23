@@ -13,6 +13,7 @@ use switchyard_proto::{
     AdoptRun, AnswerQuestion, ClaimRun, HookAnswer, RegisterTerminal, RunExited, RunStarted,
     StopAll,
 };
+use switchyard_proto::{InboxAct, InboxPeople, SaveTemplate};
 use switchyard_secrets::Secret;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -320,6 +321,7 @@ calls! {
         EventsSubscribe = "events.subscribe",
         SessionsList = "sessions.list",
         InboxRefresh = "inbox.refresh",
+        TemplatesList = "templates.list",
         SettingsGet = "settings.get",
         CredentialsList = "credentials.list",
         HostsList = "hosts.list",
@@ -365,6 +367,13 @@ calls! {
         InboxList(InboxListParams) = "inbox.list",
         InboxDigest(IdParams) = "inbox.digest",
         InboxOpen(IdParams) = "inbox.open",
+        InboxAct(InboxAct) = "inbox.act",
+        InboxPeople(InboxPeople) = "inbox.people",
+        InboxDraftComment(IdParams) = "inbox.draft_comment",
+        TemplatesSave(SaveTemplate) = "templates.save",
+        TemplatesDelete(IdParams) = "templates.delete",
+        TemplatesSort(IdsParams) = "templates.sort",
+        TemplatesFromSession(IdParams) = "templates.from_session",
         InboxMarkSeen(IdParams) = "inbox.mark_seen",
         InboxDismiss(IdParams) = "inbox.dismiss",
         InboxDismissMany(IdsParams) = "inbox.dismiss_many",
@@ -463,6 +472,9 @@ impl Call {
             | Call::SessionsRules(p)
             | Call::SessionsWorkers(p)
             | Call::InboxOpen(p)
+            | Call::InboxDraftComment(p)
+            | Call::TemplatesDelete(p)
+            | Call::TemplatesFromSession(p)
             | Call::InboxMarkSeen(p)
             | Call::InboxDismiss(p)
             | Call::ExtensionsGet(p)
@@ -473,6 +485,33 @@ impl Call {
             {
                 bad("id must be 1 to 256 characters")
             }
+            Call::InboxAct(a) if !id_ok(&a.id) || !id_ok(&a.action) => {
+                bad("id and action must be 1 to 256 characters")
+            }
+            Call::InboxAct(a) if a.value.as_ref().is_some_and(|v| v.len() > 32 * 1024) => {
+                bad("the text is longer than 32 KiB")
+            }
+            Call::InboxPeople(p) if !id_ok(&p.id) || p.query.len() > 256 => {
+                bad("id must be 1 to 256 characters and the query at most 256")
+            }
+            Call::TemplatesSave(p) => {
+                let t = &p.template;
+                let color = Value::from(t.color.as_str());
+                if !(1..=100).contains(&t.name.trim().chars().count()) {
+                    bad("name must be 1 to 100 characters")
+                } else if t.first_prompt.len() > 32 * 1024 {
+                    bad("the first message is longer than 32 KiB")
+                } else if !t.color.is_empty()
+                    && serde_json::from_value::<ProjectColor>(color).is_err()
+                {
+                    bad("color must be a project colour")
+                } else if t.id.len() > 256 {
+                    bad("id must be at most 256 characters")
+                } else {
+                    Ok(())
+                }
+            }
+            Call::TemplatesSort(p) if p.ids.len() > 1000 => bad("too many ids"),
             Call::SessionsContinue(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
             Call::SessionsPin(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
             Call::SessionsWorker(p) if !id_ok(&p.id) || !id_ok(&p.worker) => {
@@ -710,6 +749,20 @@ mod tests {
                 "marketplaces.remove",
                 json!({"agent": "claude", "name": "m"}),
             ),
+            (
+                "inbox.act",
+                json!({"id": "x", "action": "comment", "value": "v"}),
+            ),
+            ("inbox.people", json!({"id": "x", "query": "q"})),
+            ("inbox.draft_comment", id.clone()),
+            ("templates.list", Value::Null),
+            (
+                "templates.save",
+                json!({"template": {"name": "n", "workspace": "scratch"}}),
+            ),
+            ("templates.delete", id.clone()),
+            ("templates.sort", json!({"ids": ["x"]})),
+            ("templates.from_session", id.clone()),
             ("connectors.list", Value::Null),
             (
                 "connectors.connect",
@@ -757,6 +810,14 @@ mod tests {
             CREDS_GIT,
             INBOX_LIST,
             INBOX_OPEN,
+            INBOX_ACT,
+            INBOX_PEOPLE,
+            INBOX_DRAFT_COMMENT,
+            TEMPLATES_LIST,
+            TEMPLATES_SAVE,
+            TEMPLATES_DELETE,
+            TEMPLATES_SORT,
+            TEMPLATES_FROM_SESSION,
             INBOX_REFRESH,
             INBOX_DIGEST,
             INBOX_MARK_SEEN,

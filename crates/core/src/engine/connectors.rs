@@ -342,6 +342,13 @@ impl Engine {
         entry
     }
 
+    /// Whether the service listed the token's permissions and `scope` is not among them.
+    pub(super) fn token_lacks(&self, name: &str, scope: &str) -> bool {
+        let table = self.connectors.table.lock().unwrap();
+        let granted = table.records.get(name).and_then(|r| r.scopes.as_ref());
+        granted.is_some_and(|granted| !granted.iter().any(|g| g == scope))
+    }
+
     async fn secrets<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Broker) -> Result<T, SecretsError> + Send + 'static,

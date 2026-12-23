@@ -11,8 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use switchyard_core::app::{self, CoreHandle};
 use switchyard_core::config::CoreConfig;
+use switchyard_intake::http::Method;
 use switchyard_intake::{HttpClient, HttpRequest, HttpResponse, IntakeError};
-use switchyard_proto::{ItemChip, ItemDetail, SourceItem, SourceKind};
+use switchyard_proto::{error_code, ItemChip, ItemDetail, SessionState, SourceItem, SourceKind};
 use switchyard_secrets::{Broker, KeychainBackend, KeychainError, Platform, Secret};
 use switchyard_store::Store;
 
@@ -23,6 +24,12 @@ struct Jira {
     down: AtomicBool,
     silent: AtomicBool,
     reads: AtomicUsize,
+    /// The paths that were written to.
+    writes: Mutex<Vec<String>>,
+    /// What a write is answered with; 0 is success.
+    write_status: AtomicUsize,
+    /// A write waits while this is set.
+    hold: AtomicBool,
 }
 
 #[async_trait]
@@ -41,6 +48,32 @@ impl HttpClient for Jira {
         }
         if request.url.ends_with("/search/jql") {
             return ok(json!({"issues": [], "isLast": true}));
+        }
+        if request.method != Method::Get {
+            let path = request.url.split("/issue/").nth(1).unwrap().to_string();
+            self.writes.lock().unwrap().push(path);
+            while self.hold.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            return Ok(match self.write_status.load(Ordering::SeqCst) {
+                0 => HttpResponse::json(201, &json!({})),
+                status => HttpResponse::json(
+                    status as u16,
+                    &json!({"errorMessages": [format!("No, {TOKEN}")]}),
+                ),
+            });
+        }
+        if request.url.contains("/transitions?") {
+            return ok(json!({"transitions": [{"id": "31", "name": "Done"}]}));
+        }
+        if request.url.contains("/mypermissions?") {
+            return ok(json!({"permissions": {}}));
+        }
+        if request.url.contains("/assignable/search?") {
+            return ok(json!([{"accountId": "a1", "displayName": "Dana"}]));
+        }
+        if request.url.ends_with("?fields=status") {
+            return ok(json!({"fields": {"status": {"name": "To Do"}}}));
         }
         assert!(request.url.contains("/issue/DO-7?"), "{}", request.url);
         self.reads.fetch_add(1, Ordering::SeqCst);
@@ -129,12 +162,29 @@ fn item(external_id: &str, source: SourceKind, status: &str) -> SourceItem {
     }
 }
 
+/// Stands in for Claude Code: it keeps what it was asked and writes a comment.
+fn fake_claude(dir: &std::path::Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("claude");
+    let body = format!(
+        r#"#!/bin/sh
+cat > '{}/stdin.txt'
+printf '{{"type":"result","is_error":false,"structured_output":{{"text":" Done in **main**. "}}}}'
+"#,
+        dir.display()
+    );
+    std::fs::write(&path, body).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.display().to_string()
+}
+
 /// Core with Jira connected.
 async fn rig() -> Rig {
     let dir = private_tempdir();
     let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join("home")).unwrap();
-    let cfg = config(&root);
+    let mut cfg = config(&root);
+    cfg.claude_executable = Some(fake_claude(&root));
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
     let jira = Arc::new(Jira::default());
     let store = Arc::new(Store::open(cfg.db_path()).unwrap());
@@ -274,4 +324,138 @@ async fn an_agent_on_an_item_never_opened_gets_it_read_whole() {
     let listed = rig.ok("inbox.list", json!({})).await;
     assert_eq!(listed[0]["seen"], false, "the owner has not looked at it");
     until("one read", || rig.jira.reads.load(Ordering::SeqCst) == 1).await;
+}
+
+impl Rig {
+    fn writes(&self) -> Vec<String> {
+        self.jira.writes.lock().unwrap().clone()
+    }
+
+    async fn error(&mut self, method: &str, params: Value) -> Value {
+        let answer = self.client.call(1, method, params).await;
+        assert!(answer.get("error").is_some(), "{method} passed: {answer}");
+        answer["error"].clone()
+    }
+}
+
+fn act(action: &str, value: &str) -> Value {
+    json!({"id": "item:DO-7", "action": action, "value": value})
+}
+
+#[tokio::test]
+async fn an_action_is_sent_once_and_answers_the_item_as_jira_then_has_it() {
+    let mut rig = rig().await;
+    rig.put(&item("DO-7", SourceKind::Jira, "To Do"));
+    let opened = rig.ok("inbox.open", json!({"id": "item:DO-7"})).await;
+    let ids: Vec<&str> = opened["detail"]["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["status", "assign", "comment"]);
+
+    let answer = rig.ok("inbox.act", act("comment", "ok")).await;
+    assert_eq!(rig.writes(), ["DO-7/comment"]);
+    assert_eq!(answer["title"], "Retry uploads");
+    assert_eq!(answer["detail"]["actions"][0]["id"], "status");
+    rig.ok("inbox.act", act("status", "31")).await;
+    assert_eq!(rig.writes(), ["DO-7/comment", "DO-7/transitions"]);
+    let people = rig
+        .ok("inbox.people", json!({"id": "item:DO-7", "query": "da"}))
+        .await;
+    assert_eq!(people, json!([{"id": "a1", "name": "Dana"}]));
+    let listed = rig.ok("inbox.list", json!({})).await;
+    assert!(listed[0]["detail"].get("actions").is_none(), "{listed}");
+}
+
+#[tokio::test]
+async fn a_refusal_and_an_unclear_answer_are_told_apart_and_never_sent_again() {
+    let mut rig = rig().await;
+    rig.put(&item("DO-7", SourceKind::Jira, "To Do"));
+    rig.jira.write_status.store(403, Ordering::SeqCst);
+    let error = rig.error("inbox.act", act("comment", "ok")).await;
+    assert_eq!(error["code"], error_code::CONNECTOR_REFUSED);
+    let reason = error["data"]["reason"].as_str().unwrap();
+    assert!(reason.contains("No, [token]"), "{reason}");
+    assert!(!error.to_string().contains(TOKEN));
+
+    rig.jira.write_status.store(502, Ordering::SeqCst);
+    let reads = rig.jira.reads.load(Ordering::SeqCst);
+    let error = rig.error("inbox.act", act("comment", "ok")).await;
+    assert_eq!(error["code"], error_code::CONNECTOR_UNREACHABLE);
+    let words = error["message"].as_str().unwrap();
+    assert!(words.contains("before you try again"), "{words}");
+    assert_eq!(rig.jira.reads.load(Ordering::SeqCst), reads + 1);
+    assert_eq!(rig.writes().len(), 2);
+
+    let error = rig.error("inbox.act", act("launch", "")).await;
+    assert_eq!(error["code"], error_code::INVALID_PARAMS);
+    let error = rig
+        .error("inbox.act", json!({"id": "item:none", "action": "comment"}))
+        .await;
+    assert_eq!(error["code"], error_code::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_second_click_while_one_is_being_sent_sends_nothing() {
+    let mut rig = rig().await;
+    rig.put(&item("DO-7", SourceKind::Jira, "To Do"));
+    rig.jira.hold.store(true, Ordering::SeqCst);
+    let mut second = Client::connect(&rig.cfg.socket_path).await;
+    let jira = rig.jira.clone();
+    let clicks = async {
+        until("the first write is under way", || {
+            !jira.writes.lock().unwrap().is_empty()
+        })
+        .await;
+        let answer = second.call(2, "inbox.act", act("comment", "ok")).await;
+        jira.hold.store(false, Ordering::SeqCst);
+        answer
+    };
+    let (first, refused) = tokio::join!(rig.ok("inbox.act", act("comment", "ok")), clicks);
+    assert_eq!(first["title"], "Retry uploads");
+    assert_eq!(
+        refused["error"]["code"],
+        error_code::CONNECTOR_REFUSED,
+        "{refused}"
+    );
+    assert_eq!(rig.writes().len(), 1);
+}
+
+#[tokio::test]
+async fn a_draft_is_written_from_the_ticket_and_the_agents_last_message_and_sent_nowhere() {
+    let mut rig = rig().await;
+    rig.put(&item("DO-7", SourceKind::Jira, "To Do"));
+    let session = rig
+        .ok(
+            "sessions.create",
+            json!({"workspace": {"kind": "scratch"}, "source_item_id": "item:DO-7"}),
+        )
+        .await;
+    let store = Store::open(rig.cfg.db_path()).unwrap();
+    let id = session["id"].as_str().unwrap().to_string();
+    // The preparation may still be changing the session.
+    until("the session is past preparing", || {
+        store.get_session(&id).unwrap().unwrap().state != SessionState::Preparing
+    })
+    .await;
+    let mut session = store.get_session(&id).unwrap().unwrap();
+    session.last_message = Some("I raised the retry count to three.".into());
+    store.upsert_session(&session).unwrap();
+
+    let draft = rig
+        .ok("inbox.draft_comment", json!({"id": "item:DO-7"}))
+        .await;
+    assert_eq!(draft, json!({"text": "Done in **main**."}));
+    let prompt = std::fs::read_to_string(rig.cfg.home.parent().unwrap().join("stdin.txt")).unwrap();
+    for part in [
+        "Retry uploads",
+        "agreed: three times",
+        "I raised the retry count to three.",
+    ] {
+        assert!(prompt.contains(part), "{part} is not in {prompt}");
+    }
+    assert!(!prompt.contains(TOKEN));
+    assert!(rig.writes().is_empty());
 }

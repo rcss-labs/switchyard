@@ -36,7 +36,7 @@ fn listed(item: &SourceItem) -> bool {
 }
 
 /// How long `inbox.open` waits for the source.
-const OPEN_LIMIT: Duration = Duration::from_secs(15);
+pub(super) const OPEN_LIMIT: Duration = Duration::from_secs(15);
 /// How long an agent's start waits for an item that was not read yet.
 const BRIEF_LIMIT: Duration = Duration::from_secs(10);
 
@@ -70,7 +70,10 @@ fn failure_words(name: &str, error: &IntakeError, token: &Secret) -> (PollFailur
 
 impl Engine {
     /// The source with the token it was made with.
-    async fn source_for(&self, kind: SourceKind) -> Result<(Box<dyn Source>, Secret), String> {
+    pub(super) async fn source_for(
+        &self,
+        kind: SourceKind,
+    ) -> Result<(Box<dyn Source>, Secret), String> {
         let secret = self.source_token(kind).await?;
         let token = Token::new(secret.expose());
         let settings = self.settings();
@@ -147,7 +150,7 @@ impl Engine {
         }
         // A Slack item is made by its summary, not on opening.
         if item.source == SourceKind::Slack {
-            return to_value(&item);
+            return to_value(&self.with_slack_actions(item));
         }
         match self.read_whole(&item, OPEN_LIMIT).await {
             Ok(read) => to_value(&read),
@@ -160,7 +163,11 @@ impl Engine {
     }
 
     /// Reads an item at its source and stores what was read.
-    async fn read_whole(&self, item: &SourceItem, limit: Duration) -> Result<SourceItem, String> {
+    pub(super) async fn read_whole(
+        &self,
+        item: &SourceItem,
+        limit: Duration,
+    ) -> Result<SourceItem, String> {
         let name = kind_name(item.source);
         let read = async {
             let (source, token) = self.source_for(item.source).await?;

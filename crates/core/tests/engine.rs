@@ -2113,3 +2113,38 @@ async fn dismiss_many_dismisses_the_named_items_with_one_event() {
     let none = rig.ok(4, "inbox.dismiss_many", json!({"ids": []})).await;
     assert_eq!(none, json!({"dismissed": 0}));
 }
+
+#[tokio::test]
+async fn many_agents_start_at_once_in_one_repository_and_each_fails_for_itself() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root);
+    git(&repo, &["branch", "taken"]);
+    let mut ids = Vec::new();
+    for n in 0..10 {
+        // Nine want a branch of their own naming by Core, one wants a branch that is there.
+        let mut workspace = json!({"kind": "worktree", "repo_path": repo});
+        if n == 4 {
+            workspace["branch"] = "taken".into();
+        }
+        let session = rig
+            .ok(
+                n,
+                "sessions.create",
+                json!({"workspace": workspace, "name": format!("agent {n}")}),
+            )
+            .await;
+        ids.push(session["id"].as_str().unwrap().to_string());
+    }
+    let mut branches = std::collections::HashSet::new();
+    for (n, id) in ids.iter().enumerate() {
+        if n == 4 {
+            let failed = rig.wait_state(id, "failed").await;
+            let reason = failed["failure_reason"].as_str().unwrap();
+            assert!(reason.contains("taken"), "{reason}");
+            continue;
+        }
+        let running = rig.wait_state(id, "running").await;
+        branches.insert(running["branch"].as_str().unwrap().to_string());
+    }
+    assert_eq!(branches.len(), 9, "{branches:?}");
+}
