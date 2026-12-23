@@ -1144,10 +1144,15 @@ fn other_kinds_cannot_have_a_value_saved() {
 #[test]
 fn deleting_a_connector_token_on_macos_removes_the_keychain_item() {
     let (fake, broker, _) = setup();
-    fake.keychain.put("switchyard-connector", "github", SECRET_TOKEN);
-    fake.keychain.put("switchyard-connector", "op-service-account", SECRET_TOKEN);
+    fake.keychain
+        .put("switchyard-connector", "github", SECRET_TOKEN);
+    fake.keychain
+        .put("switchyard-connector", "op-service-account", SECRET_TOKEN);
     broker.delete_connector_token(SourceKind::Github).unwrap();
-    assert!(broker.connector_token(SourceKind::Github).unwrap().is_none());
+    assert!(broker
+        .connector_token(SourceKind::Github)
+        .unwrap()
+        .is_none());
     broker.delete_op_service_account_token().unwrap();
     assert!(broker.op_service_account_token().unwrap().is_none());
     fake.keychain.fail_with("denied");
@@ -1165,7 +1170,13 @@ fn deleting_from_the_secret_service_clears_it_and_the_wallet() {
     let calls = fake.calls();
     assert_eq!(
         calls[1].args,
-        ["clear", "service", "switchyard-connector", "account", "jira"]
+        [
+            "clear",
+            "service",
+            "switchyard-connector",
+            "account",
+            "jira"
+        ]
     );
     assert_eq!(calls[3].program, "kwallet-query");
     assert!(calls[3].stdin.as_ref().unwrap().is_empty());
@@ -1189,7 +1200,10 @@ fn deleting_from_kwallet_erases_the_value() {
     fake.reply(1, "", "Failed"); // fallback store has nothing to say
     broker.delete_connector_token(SourceKind::Jira).unwrap();
     let write = &fake.calls()[0];
-    assert_eq!(write.args, ["-f", "switchyard-connector", "-w", "jira", "kdewallet"]);
+    assert_eq!(
+        write.args,
+        ["-f", "switchyard-connector", "-w", "jira", "kdewallet"]
+    );
     assert!(write.stdin.as_ref().unwrap().is_empty());
     fake.reply(0, "\n", ""); // read: the empty entry
     fake.reply(1, "", ""); // fallback lookup
@@ -1202,7 +1216,10 @@ fn deleting_from_kwallet_erases_the_value() {
 const VAULTS: &str = r#"[{"id":"a","name":"Agents"},{"id":"b","name":"Other"}]"#;
 
 fn op_check(broker: &Broker) -> Result<usize, OpCheckError> {
-    broker.op_vault_count(&Secret::new(SECRET_TOKEN.into()), std::time::Duration::from_secs(7))
+    broker.op_vault_count(
+        &Secret::new(SECRET_TOKEN.into()),
+        std::time::Duration::from_secs(7),
+    )
 }
 
 #[test]
@@ -1224,7 +1241,11 @@ fn op_tells_a_refused_token_from_a_service_it_cannot_reach() {
     let (fake, broker, _) = setup();
     fake.reply(1, "", &format!("[ERROR] 401: Unauthorized {SECRET_TOKEN}"));
     assert_eq!(op_check(&broker), Err(OpCheckError::Refused));
-    fake.reply(1, "", "Get \"https://x.1password.com\": dial tcp: lookup x: no such host");
+    fake.reply(
+        1,
+        "",
+        "Get \"https://x.1password.com\": dial tcp: lookup x: no such host",
+    );
     assert_eq!(op_check(&broker), Err(OpCheckError::Unreachable));
     fake.reply(0, "not json", "");
     assert_eq!(op_check(&broker), Err(OpCheckError::Unreachable));

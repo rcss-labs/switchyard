@@ -737,12 +737,44 @@ pub struct UpdateStatus {
     pub last_checked: Option<DateTime<Utc>>,
 }
 
-/// One connector credential slot. The value is never returned.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+wire_enum!(
+    /// Whether a connection really works.
+    #[derive(Default)]
+    ConnectorState {
+        NotSet,
+        Connected,
+        Refused,
+        Incomplete,
+        Unreachable,
+        #[default]
+        Unchecked,
+    }
+);
+
+/// One connector: what is stored and what the service last said. The token is never returned.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConnectorStatus {
     /// `jira`, `github`, `slack` or `onepassword`.
     pub name: String,
     pub is_set: bool,
+    /// An older Core sends none.
+    #[serde(default)]
+    pub state: ConnectorState,
+    /// Who the token belongs to, and where.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// The sentence to show for what is wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// With `incomplete`: the permissions the token lacks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worked_at: Option<DateTime<Utc>>,
 }
 
 /// Result of `usage.summary`.

@@ -326,10 +326,7 @@ impl Broker {
             }
             Store::SecretService => {
                 // `clear` fails silently when there is nothing, so it is looked up first.
-                if self
-                    .lookup_in(store, CONNECTOR_SERVICE, account)?
-                    .is_none()
-                {
+                if self.lookup_in(store, CONNECTOR_SERVICE, account)?.is_none() {
                     return Ok(());
                 }
                 let spec = CommandSpec::new(

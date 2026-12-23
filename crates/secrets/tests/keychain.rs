@@ -238,7 +238,8 @@ fn a_long_value_with_a_changed_part_is_an_error_and_not_a_wrong_secret() {
 #[test]
 fn deleting_a_value_saved_in_parts_leaves_nothing_behind() {
     let (tool, k) = rig(Tool::default());
-    k.set("svc", "jira", &Secret::new("x".repeat(4000))).unwrap();
+    k.set("svc", "jira", &Secret::new("x".repeat(4000)))
+        .unwrap();
     k.set("svc", "slack", &Secret::new("stays".into())).unwrap();
     k.delete("svc", "jira").unwrap();
     assert!(!k.exists("svc", "jira").unwrap());

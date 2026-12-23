@@ -28,7 +28,10 @@ pub enum CheckError {
     /// The service does not accept the login.
     Login(String),
     /// Something else that was entered is wrong.
-    Refused { field: Field, reason: String },
+    Refused {
+        field: Field,
+        reason: String,
+    },
     Unreachable(String),
 }
 
@@ -117,7 +120,11 @@ pub fn jira_site(pasted: &str) -> Option<String> {
     if !name.split('.').all(label) {
         return None;
     }
-    let domain = if name.contains('.') { "" } else { ".atlassian.net" };
+    let domain = if name.contains('.') {
+        ""
+    } else {
+        ".atlassian.net"
+    };
     let port = port.map(|p| format!(":{p}")).unwrap_or_default();
     Some(format!("https://{name}{domain}{port}"))
 }
@@ -264,7 +271,9 @@ pub async fn github(client: &dyn HttpClient, token: &Token) -> Result<Identity, 
         .header("X-GitHub-Api-Version", "2022-11-28");
     let response = ask(client, "GitHub", request).await?;
     if response.status == 401 {
-        return Err(CheckError::Login("GitHub did not accept this token.".into()));
+        return Err(CheckError::Login(
+            "GitHub did not accept this token.".into(),
+        ));
     }
     let login = body(&response)["login"].as_str().map(str::to_string);
     let (200, Some(login)) = (response.status, login) else {
@@ -313,9 +322,9 @@ pub async fn slack(client: &dyn HttpClient, token: &Token) -> Result<Identity, C
         Some(error) if SLACK_LOGIN_ERRORS.contains(&error) => Err(CheckError::Login(format!(
             "Slack did not accept this token ({error})."
         ))),
-        _ if response.status == 401 => Err(CheckError::Login(
-            "Slack did not accept this token.".into(),
-        )),
+        _ if response.status == 401 => {
+            Err(CheckError::Login("Slack did not accept this token.".into()))
+        }
         Some(error) => Err(CheckError::Unreachable(cannot_reach(
             "Slack",
             &format!("it answered {}", scrubbed(error, token)),

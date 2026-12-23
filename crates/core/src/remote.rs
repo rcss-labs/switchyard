@@ -273,6 +273,7 @@ impl HostLinks {
             let entry = links.get(host).ok_or_else(|| RpcError {
                 code: switchyard_proto::error_code::NOT_FOUND,
                 message: format!("unknown host {host}"),
+                data: None,
             })?;
             if matches!(entry.handle.status(), LinkStatus::NeedsUpdate { .. }) {
                 return Err(RpcError {
@@ -280,8 +281,7 @@ impl HostLinks {
                     message: format!(
                         "Update Switchyard on {host}: the version there is too old. Run this on this computer: {}",
                         Host::update_command_for(host, &entry.ssh_target)
-                    ),
-                });
+                    ), data: None });
             }
             entry.handle.call_future(method, params, timeout)
         };

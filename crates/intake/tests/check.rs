@@ -26,7 +26,13 @@ fn page(status: u16) -> FakeHttp {
 }
 
 async fn jira(fake: &dyn HttpClient) -> Result<check::Identity, CheckError> {
-    check::jira(fake, "https://team.atlassian.net", "me@example.com", &token()).await
+    check::jira(
+        fake,
+        "https://team.atlassian.net",
+        "me@example.com",
+        &token(),
+    )
+    .await
 }
 
 fn field_of(error: CheckError) -> (Field, String) {
@@ -40,10 +46,16 @@ fn field_of(error: CheckError) -> (Field, String) {
 async fn jira_says_who_the_login_belongs_to() {
     let fake = answering(200, json!({"accountId": "1", "displayName": "Ann Example"}));
     let who = jira(&fake).await.unwrap();
-    assert_eq!((who.account.as_str(), who.place.as_str()), ("Ann Example", "team.atlassian.net"));
+    assert_eq!(
+        (who.account.as_str(), who.place.as_str()),
+        ("Ann Example", "team.atlassian.net")
+    );
     let request = &fake.requests()[0];
     assert_eq!(request.url, "https://team.atlassian.net/rest/api/3/myself");
-    assert!(request.header_value("authorization").unwrap().starts_with("Basic "));
+    assert!(request
+        .header_value("authorization")
+        .unwrap()
+        .starts_with("Basic "));
 }
 
 #[tokio::test]
@@ -51,7 +63,10 @@ async fn a_wrong_jira_login_names_the_email_and_the_token() {
     let CheckError::Login(reason) = jira(&answering(401, json!({}))).await.unwrap_err() else {
         panic!("not a login refusal");
     };
-    assert!(reason.contains("email") && reason.contains("token") && reason.contains("with scopes"), "{reason}");
+    assert!(
+        reason.contains("email") && reason.contains("token") && reason.contains("with scopes"),
+        "{reason}"
+    );
 }
 
 #[tokio::test]
@@ -71,7 +86,10 @@ async fn a_service_in_trouble_is_unreachable_not_refusing() {
             check::github(&page(status), &token()).await.unwrap_err(),
             check::slack(&page(status), &token()).await.unwrap_err(),
         ] {
-            assert!(matches!(&error, CheckError::Unreachable(m) if m.contains("cannot be reached")), "{error:?}");
+            assert!(
+                matches!(&error, CheckError::Unreachable(m) if m.contains("cannot be reached")),
+                "{error:?}"
+            );
         }
     }
 }
@@ -79,34 +97,50 @@ async fn a_service_in_trouble_is_unreachable_not_refusing() {
 #[tokio::test]
 async fn github_lists_scopes_only_for_a_classic_token() {
     let fake = FakeHttp::new(|_| {
-        HttpResponse::json(200, &json!({"login": "ann"})).with_header("X-OAuth-Scopes", "repo, gist")
+        HttpResponse::json(200, &json!({"login": "ann"}))
+            .with_header("X-OAuth-Scopes", "repo, gist")
     });
     let who = check::github(&fake, &token()).await.unwrap();
-    assert_eq!((who.account.as_str(), who.place.as_str()), ("ann", "github.com"));
+    assert_eq!(
+        (who.account.as_str(), who.place.as_str()),
+        ("ann", "github.com")
+    );
     assert_eq!(who.scopes.unwrap(), ["repo", "gist"]);
     assert_eq!(fake.requests()[0].url, "https://api.github.com/user");
 
     let none = FakeHttp::new(|_| {
         HttpResponse::json(200, &json!({"login": "ann"})).with_header("x-oauth-scopes", "")
     });
-    assert_eq!(check::github(&none, &token()).await.unwrap().scopes, Some(Vec::new()));
+    assert_eq!(
+        check::github(&none, &token()).await.unwrap().scopes,
+        Some(Vec::new())
+    );
     let fine_grained = answering(200, json!({"login": "ann"}));
-    assert_eq!(check::github(&fine_grained, &token()).await.unwrap().scopes, None);
+    assert_eq!(
+        check::github(&fine_grained, &token()).await.unwrap().scopes,
+        None
+    );
 }
 
 #[tokio::test]
 async fn github_refuses_bad_credentials() {
-    let error = check::github(&answering(401, json!({"message": "Bad credentials"})), &token())
-        .await
-        .unwrap_err();
+    let error = check::github(
+        &answering(401, json!({"message": "Bad credentials"})),
+        &token(),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(error, CheckError::Login(_)), "{error:?}");
 }
 
 #[tokio::test]
 async fn slack_says_who_and_where_with_the_scopes() {
     let fake = FakeHttp::new(|_| {
-        HttpResponse::json(200, &json!({"ok": true, "user": "ann", "team": "Acme", "user_id": "U1"}))
-            .with_header("x-oauth-scopes", "search:read,todos:read")
+        HttpResponse::json(
+            200,
+            &json!({"ok": true, "user": "ann", "team": "Acme", "user_id": "U1"}),
+        )
+        .with_header("x-oauth-scopes", "search:read,todos:read")
     });
     let who = check::slack(&fake, &token()).await.unwrap();
     assert_eq!((who.account.as_str(), who.place.as_str()), ("ann", "Acme"));
@@ -116,19 +150,29 @@ async fn slack_says_who_and_where_with_the_scopes() {
 
 #[tokio::test]
 async fn slack_refuses_with_200() {
-    for error in ["invalid_auth", "token_revoked", "token_expired", "account_inactive"] {
+    for error in [
+        "invalid_auth",
+        "token_revoked",
+        "token_expired",
+        "account_inactive",
+    ] {
         let fake = answering(200, json!({"ok": false, "error": error}));
         let got = check::slack(&fake, &token()).await.unwrap_err();
         assert!(matches!(got, CheckError::Login(_)), "{error}: {got:?}");
     }
     let busy = answering(200, json!({"ok": false, "error": "internal_error"}));
-    assert!(matches!(check::slack(&busy, &token()).await, Err(CheckError::Unreachable(_))));
+    assert!(matches!(
+        check::slack(&busy, &token()).await,
+        Err(CheckError::Unreachable(_))
+    ));
 }
 
 #[tokio::test]
 async fn a_slack_bot_token_is_told_which_one_is_needed() {
     let fake = answering(200, json!({"ok": true}));
-    let got = check::slack(&fake, &Token::new("xoxb-123")).await.unwrap_err();
+    let got = check::slack(&fake, &Token::new("xoxb-123"))
+        .await
+        .unwrap_err();
     let (field, reason) = field_of(got);
     assert_eq!(field, Field::Token);
     assert!(reason.contains("User OAuth Token"), "{reason}");
@@ -138,10 +182,19 @@ async fn a_slack_bot_token_is_told_which_one_is_needed() {
 #[tokio::test]
 async fn jira_counts_what_a_query_finds() {
     let fake = answering(200, json!({"count": 23}));
-    let count = check::jira_count(&fake, "https://team.atlassian.net", "me@x.io", &token(), "project = DO").await;
+    let count = check::jira_count(
+        &fake,
+        "https://team.atlassian.net",
+        "me@x.io",
+        &token(),
+        "project = DO",
+    )
+    .await;
     assert_eq!(count, Ok(23));
     let request = &fake.requests()[0];
-    assert!(request.url.ends_with("/rest/api/3/search/approximate-count"));
+    assert!(request
+        .url
+        .ends_with("/rest/api/3/search/approximate-count"));
     assert_eq!(request.body_json().unwrap(), json!({"jql": "project = DO"}));
 }
 
@@ -168,7 +221,14 @@ async fn a_count_of_nothing_checks_the_login() {
 #[tokio::test]
 async fn a_token_that_a_server_repeats_is_not_passed_on() {
     let echo = json!({"errorMessages": [format!("no such field {TOKEN}")]});
-    let got = check::jira_count(&answering(400, echo), "https://t.atlassian.net", "a@b.c", &token(), "x").await;
+    let got = check::jira_count(
+        &answering(400, echo),
+        "https://t.atlassian.net",
+        "a@b.c",
+        &token(),
+        "x",
+    )
+    .await;
     assert!(!format!("{got:?}").contains(TOKEN), "{got:?}");
     let who = check::github(&answering(200, json!({"login": TOKEN})), &token()).await;
     assert!(!format!("{who:?}").contains(TOKEN), "{who:?}");
@@ -177,11 +237,20 @@ async fn a_token_that_a_server_repeats_is_not_passed_on() {
 #[test]
 fn what_is_pasted_as_a_site_becomes_its_address() {
     for (pasted, site) in [
-        ("https://team.atlassian.net/jira/your-work", Some("https://team.atlassian.net")),
+        (
+            "https://team.atlassian.net/jira/your-work",
+            Some("https://team.atlassian.net"),
+        ),
         ("  Team.atlassian.net/ ", Some("https://team.atlassian.net")),
-        ("http://team.atlassian.net?x=1#y", Some("https://team.atlassian.net")),
+        (
+            "http://team.atlassian.net?x=1#y",
+            Some("https://team.atlassian.net"),
+        ),
         ("team", Some("https://team.atlassian.net")),
-        ("jira.example.org:8443/x", Some("https://jira.example.org:8443")),
+        (
+            "jira.example.org:8443/x",
+            Some("https://jira.example.org:8443"),
+        ),
         ("", None),
         ("https://team.atlassian.net@evil.example", None),
         ("team.atlassian.net\\@evil.example", None),
@@ -194,25 +263,57 @@ fn what_is_pasted_as_a_site_becomes_its_address() {
 #[test]
 fn a_failed_poll_says_what_is_wrong_with_the_connection() {
     let status = |service, status| IntakeError::Status { service, status };
-    let api = |message: &str| IntakeError::Api { service: "slack", message: message.into() };
-    for error in [status("github", 401), status("jira", 401), IntakeError::Login { service: "jira" }, api("token_revoked")] {
-        assert_eq!(check::poll_failure("X", &error), PollFailure::Refused, "{error}");
+    let api = |message: &str| IntakeError::Api {
+        service: "slack",
+        message: message.into(),
+    };
+    for error in [
+        status("github", 401),
+        status("jira", 401),
+        IntakeError::Login { service: "jira" },
+        api("token_revoked"),
+    ] {
+        assert_eq!(
+            check::poll_failure("X", &error),
+            PollFailure::Refused,
+            "{error}"
+        );
     }
     for (name, error) in [
         ("Jira", status("jira", 404)),
         ("Slack", status("slack", 502)),
         ("GitHub", IntakeError::Transport("boom".into())),
-        ("GitHub", IntakeError::BadResponse { service: "github", message: "x".into() }),
+        (
+            "GitHub",
+            IntakeError::BadResponse {
+                service: "github",
+                message: "x".into(),
+            },
+        ),
     ] {
         let PollFailure::Unreachable(words) = check::poll_failure(name, &error) else {
             panic!("{error}");
         };
-        assert!(words.starts_with(&format!("{name} cannot be reached")), "{words}");
+        assert!(
+            words.starts_with(&format!("{name} cannot be reached")),
+            "{words}"
+        );
     }
-    let query = IntakeError::Refused { service: "jira", status: 400, reason: "bad".into() };
-    assert_eq!(check::poll_failure("Jira", &query), PollFailure::Query("bad".into()));
+    let query = IntakeError::Refused {
+        service: "jira",
+        status: 400,
+        reason: "bad".into(),
+    };
+    assert_eq!(
+        check::poll_failure("Jira", &query),
+        PollFailure::Query("bad".into())
+    );
     for error in [status("github", 403), api("missing_scope")] {
-        assert_eq!(check::poll_failure("GitHub", &error), PollFailure::Other, "{error}");
+        assert_eq!(
+            check::poll_failure("GitHub", &error),
+            PollFailure::Other,
+            "{error}"
+        );
     }
 }
 
@@ -242,6 +343,9 @@ async fn a_redirect_to_another_host_is_not_followed() {
         .send(HttpRequest::post_json(url, &json!({"jql": "x"})).header("Authorization", "Basic s"))
         .await;
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert!(!reached.load(std::sync::atomic::Ordering::SeqCst), "{response:?}");
+    assert!(
+        !reached.load(std::sync::atomic::Ordering::SeqCst),
+        "{response:?}"
+    );
     assert_eq!(response.unwrap().status, 307);
 }

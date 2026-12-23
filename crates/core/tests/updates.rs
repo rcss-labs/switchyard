@@ -130,6 +130,7 @@ async fn rig(helper: &str, tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
         user: "tester".into(),
         agent_socket_dir: root.join("agents"),
         secret_timeout: Duration::from_secs(1),
+        connector_check_timeout: Duration::from_secs(5),
         monitor_interval: Duration::from_secs(3600),
         usage_interval: Duration::from_secs(3600),
         machine_interval: None,

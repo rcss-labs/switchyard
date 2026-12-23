@@ -31,8 +31,8 @@ impl Broker {
         token: &Secret,
         timeout: std::time::Duration,
     ) -> Result<usize, OpCheckError> {
-        let spec = op_command(&["vault", "list", "--format", "json"], token.clone())
-            .with_timeout(timeout);
+        let spec =
+            op_command(&["vault", "list", "--format", "json"], token.clone()).with_timeout(timeout);
         let out = self.runner.run(&spec).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => OpCheckError::NotInstalled,
             _ => OpCheckError::Unreachable,
