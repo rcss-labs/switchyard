@@ -8,7 +8,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 
 Everything runs as the owner: a program that can connect to the socket may call every method, an agent and its `yard` included. Core manages sessions; it does not check, limit or ask about what an agent does. What an agent may do is decided by Claude Code and Codex themselves, from the owner's own configuration of them and from the configuration in the repository.
 
-Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 internal, -32001 not found, -32004 a credential is not available, -32005 conflict (the state does not allow it; the message says why).
+Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 internal, -32001 not found, -32004 a credential is not available, -32005 conflict (the state does not allow it; the message says why), -32011 and -32012 for connectors (see "Connectors").
 
 | Method | Params | Result |
 |---|---|---|
@@ -76,8 +76,12 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `tool_files.list` | none | `ToolFile[]` (see "Files of the AI tools") |
 | `tool_files.read` | `{id}` | `{file: ToolFile, content: string, revision: string or null}` |
 | `tool_files.save` | `{id, content, revision: string or null}` | `{file, content, revision}`; -32005 if the file changed since `revision`, -32602 if a settings file would not parse |
-| `connectors.list` | none | `{name, is_set}[]` for `jira`, `github`, `slack`, `onepassword`; never values |
-| `connectors.set_token` | `{name, token}` | `{}`; stored in the platform secret store, never echoed or logged |
+| `connectors.list` | none | `ConnectorStatus[]` for `jira`, `github`, `slack`, `onepassword`; never values (see "Connectors") |
+| `connectors.connect` | `{name, token?, site?, email?, unchecked?: bool}` | `ConnectorStatus`; -32011, -32012, -32004 (see "Connectors") |
+| `connectors.check` | `{name}` | `ConnectorStatus`, after asking the service with the saved token |
+| `connectors.disconnect` | `{name}` | `ConnectorStatus` |
+| `connectors.test_query` | `{jql}` | `{count}`; -32011 with `field: "jql"` |
+| `connectors.set_token` | `{name, token}` | `{}`; stored in the platform secret store without a check, never echoed or logged |
 | `updates.status` | none | `UpdateStatus` |
 | `updates.check` | none | `UpdateStatus`, after looking for a new release now |
 | `updates.install` | `{version, stop_agents?: bool}` (default false) | `UpdateStatus`, at once; the rest arrives as `update_changed` events (see "Updates") |
@@ -97,7 +101,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `update_changed` (`UpdateStatus`) and `notice {kind, title, body, session_id}`. The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `update_changed` (`UpdateStatus`) and `notice {kind, title, body, session_id}`. The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
@@ -106,8 +110,34 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 | `agent_failed` | A session failed, or something about its start needs the owner (for example a Claude Code that does not know Remote Control) | |
 | `credential_unavailable` | A stored credential could not be read or used; the session goes on without it (see "Credentials") | The name of the credential, never its value; why |
 | `update_available` | A new version was found | |
+| `connector_refused` | Jira, GitHub or Slack no longer accepts the login; once, when it becomes `refused` | "NAME is not connected any more"; the entry's `problem` |
 
 Clients ignore a kind they do not know.
+
+## Connectors
+
+`ConnectorStatus`: `{name, is_set, state, account?, place?, problem?, missing?: string[], checked_at?, worked_at?}`.
+
+| `state` | Meaning |
+|---|---|
+| `not_set` | No token is stored |
+| `unchecked` | A token is stored and the service was not asked |
+| `connected` | The login is accepted. A `jira` entry with a `problem` says that its JQL is wrong |
+| `incomplete` | Accepted, but the token lacks the permissions in `missing` |
+| `refused` | The service does not accept the login; `problem` says so |
+| `unreachable` | The service cannot be reached; `problem` says why |
+
+`account` and `place`: Jira the user's name and the site's host; GitHub the login and `github.com`; Slack the user and the workspace; 1Password `service account` and `N vaults`. They and the times are kept over a restart.
+
+- **`connectors.connect`** checks the login, then saves token, site and email together and turns the source on. A `token` that is missing or empty means the saved one; a `site` or `email` that is missing means the stored setting. Of a `site` only the host is kept, over https; a word without a dot gets `.atlassian.net`. White space and invisible characters are left out of a token. `unchecked: true` saves without asking. Saving is all or nothing.
+- **Errors.** -32011 refused, `data: {field: "token"|"site"|"email"|"jql", reason}`, `message` is the sentence to show. -32012 the service cannot be reached (also when it does not answer within 20 s, or `op` is not installed). -32004 the secret store failed. Nothing is saved.
+- **Cancel** is closing the connection the call was made on: a client makes `connectors.connect` on a connection of its own. Nothing is saved when it closes before the check ended.
+- **Permissions** (`incomplete`, never a refusal): GitHub `repo`, only when the service lists the token's scopes (a classic token). Slack those of the types that are on: `search:read` (mentions), `todos:read` (saved), `reactions:read` (reactions).
+- **Polls.** Every poll of the inbox updates the state of its source. A refused login counts at once; a `connected` entry becomes `unreachable` at the third failure in a row; `connectors.check` and every other state at the first. An answer about a login that was replaced meanwhile is dropped. A successful poll of a token that was never checked asks once who it belongs to.
+- **`connectors.disconnect`** deletes the token and turns the source off; site, email, JQL and inbox items stay. A KWallet entry is emptied, not removed.
+- **`settings.save`** with another `jira_base_url` or `jira_email` makes the `jira` entry `unchecked`. It cannot tell an old value from a changed one: a client takes the settings over again after `connectors.connect` and `connectors.disconnect`, and sends the fields of a card only when the owner changed them.
+- **`connectors_changed`** follows a change of anything but the two times.
+- **`inbox.refresh`** `errors` are sentences that name the service and the reason.
 
 ## Slack items in the inbox
 
