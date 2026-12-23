@@ -330,6 +330,9 @@ pub struct Question {
     /// What the terminal shows once it takes the answer, when it does not at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog: Option<String>,
+    /// The first line of the command that this dialog must show, when it is about a command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog_command: Option<String>,
     pub position: u32,
     pub count: u32,
     pub asked_at: DateTime<Utc>,

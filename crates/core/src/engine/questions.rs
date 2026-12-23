@@ -430,6 +430,10 @@ impl Engine {
         let mut shown = dialog_question(&call, payload, self.now());
         if session.agent == AgentKind::Codex {
             shown.dialog = Some(CODEX_DIALOG.into());
+            if runs_a_command(&call.tool) {
+                let command = shown.detail.as_deref().unwrap_or_default();
+                shown.dialog_command = command.lines().next().map(str::to_string);
+            }
         }
         let id = shown.id.clone();
         let body = match shown.kind {
@@ -636,6 +640,7 @@ fn new_question(kind: QuestionKind, title: &str, text: &str, asked_at: DateTime<
         questions: Vec::new(),
         from: None,
         dialog: None,
+        dialog_command: None,
         position: 1,
         count: 1,
         asked_at,
@@ -692,6 +697,10 @@ fn detail_of(input: &Value) -> Option<String> {
         .map(|d| capped(&d))
 }
 
+fn runs_a_command(tool: &str) -> bool {
+    matches!(tool, "Bash" | "shell" | "exec_command" | "local_shell")
+}
+
 fn dialog_question(call: &ToolCall, payload: &Value, now: DateTime<Utc>) -> Question {
     let choices = if call.tool == "AskUserQuestion" {
         asked_questions(&call.input)
@@ -709,7 +718,7 @@ fn dialog_question(call: &ToolCall, payload: &Value, now: DateTime<Utc>) -> Ques
         new_question(QuestionKind::Plan, title, plan, now)
     } else {
         let title = match call.tool.as_str() {
-            "Bash" | "shell" | "exec_command" | "local_shell" => "Wants to run a command".into(),
+            tool if runs_a_command(tool) => "Wants to run a command".into(),
             "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch" => {
                 "Wants to edit a file".into()
             }
