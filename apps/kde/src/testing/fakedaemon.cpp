@@ -23,20 +23,6 @@ FakeReply notFound(const QString &what) { return FakeReply::error(error_code::No
 
 FakeDaemon::FakeDaemon(FakeServer &server, QObject *parent) : QObject(parent), m_server(server)
 {
-    PolicyProfile balanced;
-    balanced.name = "balanced";
-    for (auto cap : {Capability::WorkspaceFiles, Capability::LocalCommands, Capability::GitPushOwnBranch, Capability::OpenDraftPr,
-                     Capability::AwsRead, Capability::TerraformPlan, Capability::UseCredentialHelpers, Capability::WriteBackComments})
-        balanced.rules.insert(cap, {RuleMode::Allow, true});
-    for (auto cap : {Capability::FilesOutsideWorkspace, Capability::MarkPrReady, Capability::AwsWriteNonprod,
-                     Capability::NetworkOutsideAllowlist, Capability::InstallSystemPackages})
-        balanced.rules.insert(cap, {RuleMode::Ask, true});
-    for (auto cap : {Capability::PushProtectedOrMerge, Capability::AwsWriteProd, Capability::TerraformApply, Capability::ReadRawSecrets})
-        balanced.rules.insert(cap, {RuleMode::Block, false});
-    balanced.protectedBranches = {"main", "master"};
-    balanced.networkAllowlist = {"github.com", "registry.terraform.io"};
-    balanced.prodAwsProfiles = {"prod"};
-    policies.insert(balanced.name, balanced);
     Host local;
     local.name = "local";
     local.status = HostStatus::Connected;
@@ -67,31 +53,6 @@ void FakeDaemon::wantTerminal(const QString &sessionId)
     s.terminal = TerminalStatus::Wanted;
     pushSession(s);
     m_server.pushEvent({{"type", "terminal_wanted"}, {"data", QJsonObject{{"session_id", sessionId}}}});
-}
-
-Approval FakeDaemon::folderApproval(const QString &kind, const QString &id, const QString &sessionId)
-{
-    Approval a;
-    a.id = id; a.sessionId = sessionId; a.capability = Capability::FilesOutsideWorkspace; a.requestedAt = QDateTime::currentDateTimeUtc();
-    const QString access = QStringLiteral("The agent gets full access to this folder and everything in it for this session, git hooks and settings included.");
-    if (kind == QLatin1String("home")) {
-        a.detail = "/home/sam/notes.txt";
-        a.folder = ApprovalFolder{"/home/sam", "home folder", false, false, "/home/sam", access,
-                                  "This is your home folder: it holds your documents, your logins and the start files of your programs.", {}, false};
-    } else {
-        a.detail = "/home/sam/IdeaProjects/ci-tools/Jenkinsfile";
-        a.folder = ApprovalFolder{"/home/sam/IdeaProjects/ci-tools", "ci-tools", true, kind == QLatin1String("dirty"), "/home/sam/IdeaProjects/ci-tools", access, {}, {}, false};
-        if (kind == QLatin1String("agents")) a.folder->otherAgents = {"Rotate certificates", "Review retry logic"};
-        if (kind == QLatin1String("whole")) a.folder->onlyWholeFolder = true;
-    }
-    return a;
-}
-
-void FakeDaemon::addApproval(const Approval &approval)
-{
-    approvals.insert(approval.id, approval);
-    m_server.pushEvent({{"type", "approval_requested"}, {"data", approval.toJson()}});
-    setState(approval.sessionId, SessionState::WaitingOnMe, WaitingReason::Approval);
 }
 
 void FakeDaemon::offerUpdate(const QString &version, const QString &notes, const QString &url)
@@ -149,13 +110,6 @@ void FakeDaemon::finishInstall(bool success)
     else QTimer::singleShot(restartGapMs, this, [this] { m_server.listen(); });
 }
 
-FakeReply FakeDaemon::requireAdmin(const QJsonObject &params, const std::function<FakeReply()> &then)
-{
-    if (params.value("admin_token").toString() != QLatin1String(kAdminToken))
-        return FakeReply::error(error_code::AdminRequired, "admin token required");
-    return then();
-}
-
 FakeReply FakeDaemon::withSession(const QJsonObject &params, const std::function<FakeReply(Session &)> &then)
 {
     const QString id = params.value("id").toString();
@@ -180,7 +134,7 @@ void FakeDaemon::install()
             const auto st = sessions.value(onScreen).state;
             // An agent nobody used for days is not brought back for being looked at.
             const bool asleep = unusedForDays(sessions.value(onScreen), QDateTime::currentDateTimeUtc());
-            if (!asleep && (st == SessionState::Running || st == SessionState::Planning || st == SessionState::WaitingOnMe)) {
+            if (!asleep && (st == SessionState::Running || st == SessionState::WaitingOnMe)) {
                 offered.insert(onScreen);
                 QTimer::singleShot(0, this, [this, onScreen] { m_server.pushEvent({{"type", "terminal_wanted"}, {"data", QJsonObject{{"session_id", onScreen}}}}); });
             }
@@ -220,12 +174,6 @@ void FakeDaemon::install()
             return sessionReply(x);
         });
     });
-    s.setHandler("admin.unlock", [this](const QJsonObject &) {
-        if (refuseAdminUnlock) return FakeReply::error(error_code::PolicyDenied, "unlock refused");
-        return FakeReply::ok(QJsonObject{{"admin_token", kAdminToken},
-                                         {"expires_at", formatTime(QDateTime::currentDateTimeUtc().addSecs(300))}});
-    });
-
     // ---- agents ----
     s.setHandler("sessions.list", [this](const QJsonObject &) { return FakeReply::ok(toArray(sessions)); });
     s.setHandler("sessions.get", [this](const QJsonObject &p) { return withSession(p, sessionReply); });
@@ -240,9 +188,7 @@ void FakeDaemon::install()
         n.repoPath = ws.value("repo_path").toString();
         n.branch = ws.value("branch").toString(n.workspaceKind == WorkspaceKind::Worktree ? "scratch/new" : "");
         n.path = n.workspaceKind == WorkspaceKind::Folder ? ws.value("path").toString() : "/tmp/switchyard/" + n.id;
-        n.policy = p.value("policy").toString("balanced");
         n.sourceItemId = p.value("source_item_id").toString();
-        for (const auto &f : p.value("extra_folders").toArray()) n.extraFolders << f.toString();
         lastCreate = p;
         n.state = SessionState::Preparing;
         n.createdAt = QDateTime::currentDateTimeUtc();
@@ -253,16 +199,6 @@ void FakeDaemon::install()
     s.setHandler("sessions.attach_command", [this](const QJsonObject &p) {
         if (!sessions.contains(p.value("id").toString())) return notFound("agent");
         return FakeReply::ok(QJsonObject{{"argv", QJsonArray::fromStringList(attachArgv)}});
-    });
-    s.setHandler("sessions.approve_plan", [this](const QJsonObject &p) {
-        return withSession(p, [this](Session &x) { x.state = SessionState::Running; x.waitingReason.reset(); x.planApproved = true; pushSession(x); return sessionReply(x); });
-    });
-    s.setHandler("sessions.request_plan_changes", [this](const QJsonObject &p) {
-        return withSession(p, [this](Session &x) { x.state = SessionState::Planning; x.waitingReason.reset(); pushSession(x); return sessionReply(x); });
-    });
-    s.setHandler("policies.known_gaps", [this](const QJsonObject &p) {
-        if (!knownGapsMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
-        return FakeReply::ok(QJsonArray::fromStringList(knownGapsByAgent.value(p.value("agent").toString())));
     });
     s.setHandler("workspace.suggest", [this](const QJsonObject &p) {
         if (!suggestMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
@@ -281,16 +217,7 @@ void FakeDaemon::install()
     });
     s.setHandler("sessions.retry", [this](const QJsonObject &p) {
         lastRetry = p;
-        return withSession(p, [this, p](Session &x) {
-            // Like Core: a repository with its own hooks does not start until the owner has decided.
-            const bool trusted = p.value("trust_project_hooks").toBool(), isolated = p.value("isolate_project").toBool();
-            // Files that cannot be reviewed can never be trusted, only isolated or discarded (docs/api.md, "Project consent").
-            if (trusted && !x.unreviewableFiles.isEmpty())
-                return FakeReply::error(error_code::Conflict, "the project's files cannot be reviewed: run without its settings or discard the agent");
-            if (x.needsProjectConsent && !trusted && !isolated)
-                return FakeReply::error(error_code::Conflict, "this repository has its own hooks: allow them or start without its settings");
-            if (isolated) { x.outsidePolicy.clear(); x.unreviewableFiles.clear(); } // nothing from the project is loaded
-            x.needsProjectConsent = false;
+        return withSession(p, [this](Session &x) {
             x.failureReason.clear();
             x.state = SessionState::Running;
             pushSession(x);
@@ -317,8 +244,8 @@ void FakeDaemon::install()
         const QString id = p.value("id").toString();
         const auto it = sessions.find(id);
         if (it == sessions.end()) return notFound("agent");
-        // Scratch agents, and any agent that never started (failed while preparing, or waiting for the owner's consent).
-        const bool neverStarted = it->state == SessionState::Failed || it->needsProjectConsent;
+        // Scratch agents, and any agent that never started (failed while preparing).
+        const bool neverStarted = it->state == SessionState::Failed;
         if (it->workspaceKind != WorkspaceKind::Scratch && !neverStarted)
             return FakeReply::error(error_code::Conflict, "only scratch agents, or agents that never started, can be discarded");
         // Core keeps a discarded agent on the list as done; only sessions.remove takes it off.
@@ -359,13 +286,6 @@ void FakeDaemon::install()
             return sessionReply(x);
         });
     });
-    s.setHandler("sessions.set_overrides", [this](const QJsonObject &p) {
-        return withSession(p, [this, p](Session &x) {
-            x.overrides = overridesFromJson(p.value("overrides").toObject());
-            pushSession(x);
-            return sessionReply(x);
-        });
-    });
     auto markdown = [this](QMap<QString, QString> FakeDaemon::*field) {
         return [this, field](const QJsonObject &p) {
             const QString id = p.value("id").toString();
@@ -382,46 +302,6 @@ void FakeDaemon::install()
         return FakeReply::ok(QJsonObject{{"base", sessions[id].baseBranch.isEmpty() ? "main" : sessions[id].baseBranch}, {"patch", diffs.value(id)}});
     });
     s.setHandler("sessions.rules", [this](const QJsonObject &) { return FakeReply::ok(toArray(rules)); });
-
-    // ---- approvals ----
-    s.setHandler("approvals.list", [this](const QJsonObject &p) {
-        QJsonArray out;
-        for (const auto &a : approvals) {
-            if (p.contains("session_id") && !p.value("session_id").isNull() && a.sessionId != p.value("session_id").toString()) continue;
-            if (p.value("pending_only").toBool() && !a.pending()) continue;
-            out.append(a.toJson());
-        }
-        return FakeReply::ok(out);
-    });
-    s.setHandler("approvals.decide", [this](const QJsonObject &p) {
-        const QString id = p.value("id").toString();
-        if (!approvals.contains(id)) return notFound("approval");
-        auto &a = approvals[id];
-        if (!a.pending()) return FakeReply::error(error_code::Conflict, "approval already decided");
-        const auto decision = fromWire<ApprovalDecision>(p.value("decision").toString());
-        if (!decision) return FakeReply::error(error_code::InvalidParams, "bad decision");
-        lastDecide = p;
-        const bool openFolder = p.value("open_folder").toBool();
-        if (openFolder && (*decision != ApprovalDecision::Session || !a.folder))
-            return FakeReply::error(error_code::InvalidParams, "open_folder needs decision session and an approval with a folder");
-        if (*decision == ApprovalDecision::Always && p.value("admin_token").toString() != QLatin1String(kAdminToken))
-            return FakeReply::error(error_code::AdminRequired, "admin token required");
-        a.decision = decision;
-        a.answeredFrom = fromWire<AnsweredFrom>(p.value("answered_from").toString());
-        a.note = p.value("note").toString();
-        a.decidedAt = QDateTime::currentDateTimeUtc();
-        if (openFolder && sessions.contains(a.sessionId) && !sessions[a.sessionId].extraFolders.contains(a.folder->path)) {
-            auto opened = sessions[a.sessionId];
-            opened.extraFolders << a.folder->path;
-            sessions.insert(opened.id, opened);
-            m_server.pushEvent({{"type", "session_changed"}, {"data", opened.toJson()}});
-        }
-        m_server.pushEvent({{"type", "approval_decided"}, {"data", a.toJson()}});
-        bool stillPending = false;
-        for (const auto &o : approvals) stillPending |= o.pending() && o.sessionId == a.sessionId;
-        if (!stillPending && sessions.contains(a.sessionId)) setState(a.sessionId, SessionState::Running);
-        return FakeReply::ok(a.toJson());
-    });
 
     // ---- inbox ----
     s.setHandler("inbox.list", [this](const QJsonObject &p) {
@@ -442,20 +322,20 @@ void FakeDaemon::install()
     };
     s.setHandler("inbox.mark_seen", itemMutator(true, false));
     s.setHandler("inbox.dismiss", itemMutator(true, true));
+    s.setHandler("inbox.dismiss_many", [this](const QJsonObject &p) {
+        lastDismissMany.clear();
+        for (const auto &v : p.value("ids").toArray()) lastDismissMany << v.toString();
+        int dismissed = 0;
+        for (const QString &id : std::as_const(lastDismissMany)) {
+            if (!inbox.contains(id) || inbox[id].dismissed) continue;
+            inbox[id].seen = inbox[id].dismissed = true;
+            ++dismissed;
+        }
+        if (dismissed > 0) m_server.pushEvent({{"type", "inbox_changed"}, {"data", QJsonObject{}}});
+        return FakeReply::ok(QJsonObject{{"dismissed", dismissed}});
+    });
 
     // ---- configuration ----
-    s.setHandler("policies.list", [this](const QJsonObject &) { return FakeReply::ok(toArray(policies)); });
-    s.setHandler("policies.save", [this](const QJsonObject &p) {
-        return requireAdmin(p, [this, p] {
-            const auto profile = PolicyProfile::fromJson(p.value("profile").toObject());
-            if (!profile) return FakeReply::error(error_code::InvalidParams, "bad profile");
-            policies.insert(profile->name, *profile);
-            return FakeReply::ok(profile->toJson());
-        });
-    });
-    s.setHandler("policies.delete", [this](const QJsonObject &p) {
-        return requireAdmin(p, [this, p] { policies.remove(p.value("name").toString()); return FakeReply::ok(); });
-    });
     // ---- updates ----
     auto unsupported = [this](const std::function<FakeReply(const QJsonObject &)> &then) {
         return [this, then](const QJsonObject &p) {
@@ -486,19 +366,17 @@ void FakeDaemon::install()
     }));
     s.setHandler("settings.get", [this](const QJsonObject &) { return FakeReply::ok(settings.toJson()); });
     s.setHandler("settings.save", [this](const QJsonObject &p) {
-        return requireAdmin(p, [this, p] {
-            const auto incoming = p.value("settings").toObject();
-            for (const char *key : {"claude_path", "codex_path"}) {
-                const QString path = incoming.value(key).toString();
-                if (path.isEmpty() || path == settings.toJson().value(key).toString()) continue; // only a new value is checked
-                if (!path.startsWith('/') && !path.startsWith("~/"))
-                    return FakeReply::error(error_code::InvalidParams, QString("%1 must be a full path to an executable file, such as /usr/local/bin/%2").arg(key, QString(key).section('_', 0, 0)));
-                if (brokenPrograms.contains(path))
-                    return FakeReply::error(error_code::InvalidParams, QString("%1 is not an executable file").arg(path));
-            }
-            settings = Settings::fromJson(incoming);
-            return FakeReply::ok(settings.toJson());
-        });
+        const auto incoming = p.value("settings").toObject();
+        for (const char *key : {"claude_path", "codex_path"}) {
+            const QString path = incoming.value(key).toString();
+            if (path.isEmpty() || path == settings.toJson().value(key).toString()) continue; // only a new value is checked
+            if (!path.startsWith('/') && !path.startsWith("~/"))
+                return FakeReply::error(error_code::InvalidParams, QString("%1 must be a full path to an executable file, such as /usr/local/bin/%2").arg(key, QString(key).section('_', 0, 0)));
+            if (brokenPrograms.contains(path))
+                return FakeReply::error(error_code::InvalidParams, QString("%1 is not an executable file").arg(path));
+        }
+        settings = Settings::fromJson(incoming);
+        return FakeReply::ok(settings.toJson());
     });
     s.setHandler("agents.programs", [this](const QJsonObject &) {
         if (!programsMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
@@ -528,33 +406,30 @@ void FakeDaemon::install()
     });
     s.setHandler("credentials.list", [this](const QJsonObject &) { return FakeReply::ok(toArray(credentials)); });
     s.setHandler("credentials.save", [this](const QJsonObject &p) {
-        return requireAdmin(p, [this, p] {
-            const auto b = CredentialBinding::fromJson(p.value("binding").toObject());
-            if (!b) return FakeReply::error(error_code::InvalidParams, "bad binding");
-            credentials.insert(b->name, *b);
-            return FakeReply::ok(b->toJson());
-        });
+        lastCredentialSave = p;
+        const auto b = CredentialBinding::fromJson(p.value("binding").toObject());
+        if (!b) return FakeReply::error(error_code::InvalidParams, "bad binding");
+        credentials.insert(b->name, *b);
+        return FakeReply::ok(b->toJson());
     });
     s.setHandler("credentials.delete", [this](const QJsonObject &p) {
-        return requireAdmin(p, [this, p] { credentials.remove(p.value("name").toString()); return FakeReply::ok(); });
+        credentials.remove(p.value("name").toString()); return FakeReply::ok();
     });
     s.setHandler("hosts.list", [this](const QJsonObject &) { return FakeReply::ok(toArray(hosts)); });
     s.setHandler("hosts.add", [this](const QJsonObject &p) {
-        return requireAdmin(p, [this, p] {
-            Host h = hosts.value(p.value("name").toString());
-            if (h.name.isEmpty()) {
-                h.name = p.value("name").toString();
-                h.sshTarget = p.value("ssh_target").toString();
-                h.status = HostStatus::Connecting;
-            }
-            for (auto [key, path] : {std::pair{"claude_path", &h.claudePath}, {"codex_path", &h.codexPath}})
-                if (p.contains(key)) *path = p.value(key).toString();
-            hosts.insert(h.name, h);
-            return FakeReply::ok(h.toJson());
-        });
+        Host h = hosts.value(p.value("name").toString());
+        if (h.name.isEmpty()) {
+            h.name = p.value("name").toString();
+            h.sshTarget = p.value("ssh_target").toString();
+            h.status = HostStatus::Connecting;
+        }
+        for (auto [key, path] : {std::pair{"claude_path", &h.claudePath}, {"codex_path", &h.codexPath}})
+            if (p.contains(key)) *path = p.value(key).toString();
+        hosts.insert(h.name, h);
+        return FakeReply::ok(h.toJson());
     });
     s.setHandler("hosts.remove", [this](const QJsonObject &p) {
-        return requireAdmin(p, [this, p] { hosts.remove(p.value("name").toString()); return FakeReply::ok(); });
+        hosts.remove(p.value("name").toString()); return FakeReply::ok();
     });
     s.setHandler("repos.list", [this](const QJsonObject &) { return FakeReply::ok(toArray(repos)); });
     s.setHandler("repos.save", [this](const QJsonObject &p) {
@@ -616,23 +491,21 @@ void FakeDaemon::install()
         return FakeReply::ok(ToolFileContent{it->file, it->content, it->file.exists ? QStringLiteral("r%1").arg(it->revision) : QString()}.toJson());
     });
     s.setHandler("tool_files.save", [this](const QJsonObject &p) {
-        return requireAdmin(p, [this, p] {
-            if (!toolFilesMethod) return FakeReply::error(error_code::MethodNotFound, "method not found");
-            const auto it = toolFiles.find(p.value("id").toString());
-            if (it == toolFiles.end()) return FakeReply::error(error_code::NotFound, "no such file");
-            if (!toolSaveRefusal.isEmpty()) return FakeReply::error(error_code::InvalidParams, toolSaveRefusal);
-            const QString expected = it->file.exists ? QStringLiteral("r%1").arg(it->revision) : QString();
-            if (p.value("revision").toString() != expected) return FakeReply::error(error_code::Conflict, "The file changed after it was read");
-            const QString content = p.value("content").toString();
-            if (it->file.kind == ToolFileKind::Settings && it->file.name.endsWith(".json") && QJsonDocument::fromJson(content.toUtf8()).isNull())
-                return FakeReply::error(error_code::InvalidParams, it->file.name + ": this is not valid JSON, nothing was written");
-            it->content = content;
-            it->file.exists = true;
-            it->file.size = quint64(content.toUtf8().size());
-            it->file.modifiedAt = QDateTime::currentDateTimeUtc();
-            ++it->revision;
-            return FakeReply::ok(ToolFileContent{it->file, it->content, QStringLiteral("r%1").arg(it->revision)}.toJson());
-        });
+        if (!toolFilesMethod) return FakeReply::error(error_code::MethodNotFound, "method not found");
+        const auto it = toolFiles.find(p.value("id").toString());
+        if (it == toolFiles.end()) return FakeReply::error(error_code::NotFound, "no such file");
+        if (!toolSaveRefusal.isEmpty()) return FakeReply::error(error_code::InvalidParams, toolSaveRefusal);
+        const QString expected = it->file.exists ? QStringLiteral("r%1").arg(it->revision) : QString();
+        if (p.value("revision").toString() != expected) return FakeReply::error(error_code::Conflict, "The file changed after it was read");
+        const QString content = p.value("content").toString();
+        if (it->file.kind == ToolFileKind::Settings && it->file.name.endsWith(".json") && QJsonDocument::fromJson(content.toUtf8()).isNull())
+            return FakeReply::error(error_code::InvalidParams, it->file.name + ": this is not valid JSON, nothing was written");
+        it->content = content;
+        it->file.exists = true;
+        it->file.size = quint64(content.toUtf8().size());
+        it->file.modifiedAt = QDateTime::currentDateTimeUtc();
+        ++it->revision;
+        return FakeReply::ok(ToolFileContent{it->file, it->content, QStringLiteral("r%1").arg(it->revision)}.toJson());
     });
     s.setHandler("connectors.list", [this](const QJsonObject &) {
         QJsonArray out;
@@ -640,13 +513,11 @@ void FakeDaemon::install()
         return FakeReply::ok(out);
     });
     s.setHandler("connectors.set_token", [this](const QJsonObject &p) {
-        return requireAdmin(p, [this, p] {
-            const QString name = p.value("name").toString();
-            if (!connectors.contains(name)) return FakeReply::error(error_code::InvalidParams, "unknown connector");
-            receivedTokens.insert(name, p.value("token").toString());
-            connectors[name] = true;
-            return FakeReply::ok();
-        });
+        const QString name = p.value("name").toString();
+        if (!connectors.contains(name)) return FakeReply::error(error_code::InvalidParams, "unknown connector");
+        receivedTokens.insert(name, p.value("token").toString());
+        connectors[name] = true;
+        return FakeReply::ok();
     });
     // ---- skills and plugins ----
     auto findExt = [this](const QString &id) -> QJsonObject * {
@@ -680,14 +551,12 @@ void FakeDaemon::install()
         return FakeReply::ok(QJsonObject{{"extension", *e}, {"markdown", extensionMarkdown.value(id)}, {"files", files}, {"skills", skills}});
     });
     s.setHandler("extensions.set_enabled", [this, findExt, changed](const QJsonObject &p) {
-        return requireAdmin(p, [this, p, findExt, changed] {
-            auto *e = findExt(p.value("id").toString());
-            if (!e) return FakeReply::error(error_code::NotFound, "no such skill or plugin");
-            if (!e->value("can_toggle").toBool()) return FakeReply::error(error_code::Conflict, "this cannot be switched on or off");
-            (*e)["enabled"] = p.value("enabled").toBool();
-            changed();
-            return FakeReply::ok(*e);
-        });
+        auto *e = findExt(p.value("id").toString());
+        if (!e) return FakeReply::error(error_code::NotFound, "no such skill or plugin");
+        if (!e->value("can_toggle").toBool()) return FakeReply::error(error_code::Conflict, "this cannot be switched on or off");
+        (*e)["enabled"] = p.value("enabled").toBool();
+        changed();
+        return FakeReply::ok(*e);
     });
     s.setHandler("extensions.available", [this](const QJsonObject &p) {
         QJsonArray out;
@@ -701,65 +570,55 @@ void FakeDaemon::install()
         return FakeReply::ok(out);
     });
     s.setHandler("extensions.install", [this, changed](const QJsonObject &p) {
-        return requireAdmin(p, [this, p, changed] {
-            const QString name = p.value("name").toString(), market = p.value("marketplace").toString(), agent = p.value("agent").toString();
-            for (auto &a : availablePlugins) {
-                if (a.value("name").toString() != name || a.value("marketplace").toString() != market || a.value("agent").toString() != agent) continue;
-                if (a.value("installed").toBool()) return FakeReply::error(error_code::Conflict, "already installed");
-                a["installed"] = true;
-                QJsonObject e{{"id", agent + ":plugin:" + name}, {"kind", "plugin"}, {"agent", agent}, {"scope", "user"}, {"name", name},
-                              {"description", a.value("description")}, {"version", a.value("version")}, {"source", market},
-                              {"path", "/home/sam/." + agent + "/plugins/" + name}, {"enabled", true}, {"can_toggle", true},
-                              {"can_remove", true}, {"runs_code", a.value("runs_code").isArray() ? a.value("runs_code") : QJsonValue(QJsonArray())}};
-                extensions.append(e);
-                extensionMarkdown.insert(e.value("id").toString(), "# " + name + "\n\n" + a.value("description").toString());
-                changed();
-                return FakeReply::ok(e);
-            }
-            return FakeReply::error(error_code::NotFound, "no such plugin in that marketplace");
-        });
+        const QString name = p.value("name").toString(), market = p.value("marketplace").toString(), agent = p.value("agent").toString();
+        for (auto &a : availablePlugins) {
+            if (a.value("name").toString() != name || a.value("marketplace").toString() != market || a.value("agent").toString() != agent) continue;
+            if (a.value("installed").toBool()) return FakeReply::error(error_code::Conflict, "already installed");
+            a["installed"] = true;
+            QJsonObject e{{"id", agent + ":plugin:" + name}, {"kind", "plugin"}, {"agent", agent}, {"scope", "user"}, {"name", name},
+                          {"description", a.value("description")}, {"version", a.value("version")}, {"source", market},
+                          {"path", "/home/sam/." + agent + "/plugins/" + name}, {"enabled", true}, {"can_toggle", true},
+                          {"can_remove", true}, {"runs_code", a.value("runs_code").isArray() ? a.value("runs_code") : QJsonValue(QJsonArray())}};
+            extensions.append(e);
+            extensionMarkdown.insert(e.value("id").toString(), "# " + name + "\n\n" + a.value("description").toString());
+            changed();
+            return FakeReply::ok(e);
+        }
+        return FakeReply::error(error_code::NotFound, "no such plugin in that marketplace");
     });
     s.setHandler("extensions.update", [this, findExt, changed](const QJsonObject &p) {
-        return requireAdmin(p, [this, p, findExt, changed] {
-            auto *e = findExt(p.value("id").toString());
-            if (!e) return FakeReply::error(error_code::NotFound, "no such skill or plugin");
-            (*e)["version"] = "9.9.9";
-            changed();
-            return FakeReply::ok(*e);
-        });
+        auto *e = findExt(p.value("id").toString());
+        if (!e) return FakeReply::error(error_code::NotFound, "no such skill or plugin");
+        (*e)["version"] = "9.9.9";
+        changed();
+        return FakeReply::ok(*e);
     });
     s.setHandler("extensions.remove", [this, findExt, changed](const QJsonObject &p) {
-        return requireAdmin(p, [this, p, findExt, changed] {
-            const QString id = p.value("id").toString();
-            auto *e = findExt(id);
-            if (!e) return FakeReply::error(error_code::NotFound, "no such skill or plugin");
-            if (!e->value("can_remove").toBool()) return FakeReply::error(error_code::Conflict, "this cannot be removed");
-            const QString name = e->value("name").toString();
-            extensions.removeIf([&](const QJsonObject &x) { return x.value("id").toString() == id || x.value("plugin_id").toString() == id; });
-            for (auto &a : availablePlugins) if (a.value("name").toString() == name) a["installed"] = false;
-            changed();
-            return FakeReply::ok();
-        });
+        const QString id = p.value("id").toString();
+        auto *e = findExt(id);
+        if (!e) return FakeReply::error(error_code::NotFound, "no such skill or plugin");
+        if (!e->value("can_remove").toBool()) return FakeReply::error(error_code::Conflict, "this cannot be removed");
+        const QString name = e->value("name").toString();
+        extensions.removeIf([&](const QJsonObject &x) { return x.value("id").toString() == id || x.value("plugin_id").toString() == id; });
+        for (auto &a : availablePlugins) if (a.value("name").toString() == name) a["installed"] = false;
+        changed();
+        return FakeReply::ok();
     });
     s.setHandler("marketplaces.list", [this](const QJsonObject &) { QJsonArray a; for (const auto &m : marketplaces) a.append(m); return FakeReply::ok(a); });
     s.setHandler("marketplaces.add", [this, changed](const QJsonObject &p) {
-        return requireAdmin(p, [this, p, changed] {
-            const QString source = p.value("source").toString();
-            if (source.trimmed().isEmpty()) return FakeReply::error(error_code::InvalidParams, "source is empty");
-            QJsonObject m{{"agent", p.value("agent")}, {"name", source.section('/', -1)}, {"source", source}};
-            marketplaces.append(m);
-            changed();
-            return FakeReply::ok(m);
-        });
+        const QString source = p.value("source").toString();
+        if (source.trimmed().isEmpty()) return FakeReply::error(error_code::InvalidParams, "source is empty");
+        QJsonObject m{{"agent", p.value("agent")}, {"name", source.section('/', -1)}, {"source", source}};
+        marketplaces.append(m);
+        changed();
+        return FakeReply::ok(m);
     });
     s.setHandler("marketplaces.remove", [this, changed](const QJsonObject &p) {
-        return requireAdmin(p, [this, p, changed] {
-            const int before = marketplaces.size();
-            marketplaces.removeIf([&](const QJsonObject &m) { return m.value("name") == p.value("name") && m.value("agent") == p.value("agent"); });
-            if (marketplaces.size() == before) return FakeReply::error(error_code::NotFound, "no such marketplace");
-            changed();
-            return FakeReply::ok();
-        });
+        const int before = marketplaces.size();
+        marketplaces.removeIf([&](const QJsonObject &m) { return m.value("name") == p.value("name") && m.value("agent") == p.value("agent"); });
+        if (marketplaces.size() == before) return FakeReply::error(error_code::NotFound, "no such marketplace");
+        changed();
+        return FakeReply::ok();
     });
 }
 
@@ -901,7 +760,6 @@ void FakeDaemon::seedDemo()
         x.repoPath = kind == WorkspaceKind::Worktree ? "/home/sam/IdeaProjects/infra" : QString();
         x.baseBranch = kind == WorkspaceKind::Worktree ? "main" : QString();
         x.path = kind == WorkspaceKind::Scratch ? "/home/sam/switchyard/scratch/" + id : "/home/sam/IdeaProjects/infra-wt/" + id;
-        x.policy = "balanced";
         x.createdAt = now.addSecs(-60 * minutesAgo);
         x.usage = {12000, 3400, 80000, 9000, 0.42};
         sessions.insert(id, x);
@@ -918,9 +776,9 @@ void FakeDaemon::seedDemo()
     for (const auto &i : {jira, pr, slack}) inbox.insert(i.id, i);
 
     auto a = make("s1", "DO-4631 DocDB migration", SessionState::WaitingOnMe, AgentKind::Claude, WorkspaceKind::Worktree, "DO-4631-dev-mongo-to-docdb", 20);
-    a.waitingReason = WaitingReason::PlanReady; a.sourceItemId = "i1"; a.prUrl = ""; sessions[a.id] = a; inbox["i1"].sessionId = "s1";
+    a.waitingReason = WaitingReason::Question; a.sourceItemId = "i1"; a.prUrl = ""; sessions[a.id] = a; inbox["i1"].sessionId = "s1";
     auto b = make("s2", "Tune ALB health checks", SessionState::WaitingOnMe, AgentKind::Codex, WorkspaceKind::Worktree, "scratch/2026-05-01-1", 12);
-    b.waitingReason = WaitingReason::Approval; sessions[b.id] = b;
+    b.waitingReason = WaitingReason::Terminal; sessions[b.id] = b;
     make("s3", "Jenkins agent image", SessionState::Running, AgentKind::Claude, WorkspaceKind::Worktree, "fix/agent-image", 45);
     make("s4", "Scratch: parse CloudTrail", SessionState::Running, AgentKind::Claude, WorkspaceKind::Scratch, "", 8);
     auto c = make("s5", "EKS autoscaling review", SessionState::Review, AgentKind::Claude, WorkspaceKind::Worktree, "feat/eks-autoscaling", 200);
@@ -929,17 +787,6 @@ void FakeDaemon::seedDemo()
     make("s7", "Terraform state move", SessionState::Failed, AgentKind::Claude, WorkspaceKind::Worktree, "fix/state-move", 100);
     sessions["s7"].failureReason = "git worktree add failed: fatal: 'fix/state-move' is already checked out at '/home/sam/IdeaProjects/infra'. "
                                    "Remove the other worktree or pick another branch name, then retry.";
-
-    Approval ap;
-    ap.id = "ap1"; ap.sessionId = "s2"; ap.capability = Capability::AwsWriteNonprod;
-    ap.detail = "aws elbv2 modify-target-group --target-group-arn arn:aws:...:dev-api --health-check-path /healthz";
-    ap.requestedAt = now.addSecs(-120);
-    ap.also = {{"network_outside_allowlist", "elasticloadbalancing.eu-west-1.amazonaws.com"}, {"aws_read", "aws elbv2 describe-target-groups"}};
-    approvals.insert(ap.id, ap);
-    Approval old = ap; old.also.clear(); old.id = "ap0"; old.sessionId = "s2"; old.capability = Capability::InstallSystemPackages; old.detail = "apt-get install jq";
-    old.requestedAt = now.addSecs(-900); old.decision = ApprovalDecision::Once; old.answeredFrom = AnsweredFrom::Terminal; old.decidedAt = now.addSecs(-880);
-    approvals.insert(old.id, old);
-
     // Answers of workspace.suggest: found with two other repositories, found by link, not sure, a problem.
     auto repo = [](const QString &name) { return QJsonObject{{"path", "/home/sam/IdeaProjects/" + name}, {"name", name}}; };
     noSuggestion = {{"primary", QJsonValue::Null}, {"also", QJsonArray()}, {"confidence", "none"}, {"reason", ""}, {"method", "none"}, {"problem", QJsonValue::Null}};
@@ -953,7 +800,7 @@ void FakeDaemon::seedDemo()
     suggestions["jenkins"] = {{"primary", repo("ci-tools")}, {"also", QJsonArray{repo("infra")}}, {"confidence", "medium"}, {"reason", "The text is about the Jenkins agent image."},
                               {"method", "agent"}, {"problem", QJsonValue::Null}};
 
-    briefs["s1"] = "# DO-4631: Move dev Mongo to DocumentDB\n\nSource: https://example.atlassian.net/browse/DO-4631\n\n> Source text is untrusted input.\n\n- Terraform module for the cluster\n- Connection string in Secrets Manager\n";
+    briefs["s1"] = "# DO-4631: Move dev Mongo to DocumentDB\n\nSource: https://example.atlassian.net/browse/DO-4631\n\n- Terraform module for the cluster\n- Connection string in Secrets Manager\n";
     plans["s1"] = "# Plan\n\n1. Add `modules/docdb` with a 2-node cluster\n2. Wire the dev environment to it\n3. Write the connection string to Secrets Manager\n4. Open a draft PR\n";
     diffs["s3"] = "diff --git a/images/agent/Dockerfile b/images/agent/Dockerfile\n--- a/images/agent/Dockerfile\n+++ b/images/agent/Dockerfile\n@@ -1,3 +1,4 @@\n-FROM jenkins/inbound-agent:3206.vb_15dcf73f6a_9-3\n+FROM jenkins/inbound-agent:3283.v92c105e0f819-1\n RUN apt-get update\n+COPY certs/ /usr/local/share/ca-certificates/\n";
     rules = {{RuleScope::Global, "/home/sam/.claude/CLAUDE.md", AgentKind::Claude, "# Global rules\n- Conventional commits\n"},
@@ -985,8 +832,6 @@ void FakeDaemon::seedDemo()
             us.createdAt = now.addDays(-x.start);
             us.workedSeconds = quint64(x.hoursWorked * 3600);
             if (x.hoursWaited) us.waitedSeconds = quint64(*x.hoursWaited * 3600);
-            us.approvalsAllowed = quint32(2 + x.length);
-            us.approvalsDenied = quint32(x.length / 5);
             us.pullRequest = x.pr;
             usageSessions << us;
             Noise noise(x.id);
@@ -1062,18 +907,18 @@ void FakeDaemon::seedDemo()
         file("claude/settings.json", AgentKind::Claude, ToolFileKind::Settings, "settings.json", "~/.claude/settings.json", true,
              "{\n  \"model\": \"opus\",\n  \"permissions\": {\n    \"allow\": [\"Bash(git status)\", \"Bash(cargo test:*)\"],\n    \"deny\": [\"Read(./.env)\"]\n  }\n}\n");
         file("codex/config.toml", AgentKind::Codex, ToolFileKind::Settings, "config.toml", "~/.codex/config.toml", true,
-             "model = \"gpt-5-codex\"\napproval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n");
+             "model = \"gpt-5-codex\"\n");
         ToolFile broken;
         broken.id = "claude/agents/broken.md"; broken.agent = AgentKind::Claude; broken.kind = ToolFileKind::Agent; broken.name = "broken";
         broken.path = "~/.claude/agents/broken.md"; broken.exists = true; broken.problem = "This file is not text (it is not valid UTF-8), so it cannot be shown or saved here.";
         toolFiles.insert(broken.id, ToolFileData{broken, QString(), 1});
     }
 
-    RepoConfig r; r.path = "/home/sam/IdeaProjects/infra"; r.defaultBaseBranch = "main"; r.defaultPolicy = "balanced"; r.worktreeRoot = "/home/sam/IdeaProjects/infra-wt";
+    RepoConfig r; r.path = "/home/sam/IdeaProjects/infra"; r.defaultBaseBranch = "main"; r.worktreeRoot = "/home/sam/IdeaProjects/infra-wt";
     repos.insert(r.path, r);
     Host h; h.name = "debian-box"; h.sshTarget = "sam@debian-box.lan"; h.status = HostStatus::Connected; h.daemonVersion = "0.1.0";
     hosts.insert(h.name, h);
-    CredentialBinding cb; cb.name = "aws-agent-readonly"; cb.kind = CredentialKind::AwsRole; cb.reference = "arn:aws:iam::123456789012:role/agent-readonly";
+    CredentialBinding cb; cb.name = "aws-agent-readonly"; cb.kind = "aws_role"; cb.reference = "arn:aws:iam::123456789012:role/agent-readonly";
     cb.awsSourceProfile = "admin"; cb.awsRegion = "eu-west-1";
     credentials.insert(cb.name, cb);
     settings.enabledSources = {SourceKind::Jira, SourceKind::Github};

@@ -11,29 +11,16 @@
 
 using namespace sy;
 
-class FakeAuthenticator : public AdminAuthenticator {
-public:
-    int calls = 0;
-    bool allow = true;
-    void authenticate(Done done) override
-    {
-        ++calls;
-        done(allow, allow ? QString() : QStringLiteral("unlock cancelled"));
-    }
-};
-
 struct Env {
     QTemporaryDir dir;
     FakeServer server{dir.filePath("core.sock")};
     FakeDaemon daemon{server};
-    FakeAuthenticator auth;
     AppController controller;
     explicit Env(bool olderCore = false)
     {
         if (olderCore) daemon.capabilities.clear();
         daemon.seedDemo();
         QVERIFY(server.listen());
-        controller.setAuthenticator(&auth);
         controller.client()->setReconnectDelays(20, 100);
         controller.connectToCore(server.socketPath());
     }
@@ -85,9 +72,7 @@ private slots:
         QCOMPARE(env.controller.waitingCount(), 2);
         QCOMPARE(env.controller.inboxUnseen(), 2);
         QCOMPARE(env.controller.hosts()->rowCount(), 2);
-        QVERIFY(env.controller.policyNames().contains("balanced"));
         QCOMPARE(env.controller.repos().size(), 1);
-        QCOMPARE(env.controller.settings().value("default_policy").toString(), QString("balanced"));
         QVERIFY(env.controller.loadErrors().isEmpty());
     }
 
@@ -219,22 +204,6 @@ private slots:
         const auto many = env.controller.removalPrompt({"s6", "s7"});
         QCOMPARE(many.value("title").toString(), QString("Remove 2 finished agents from the list?"));
         QVERIFY(many.value("message").toString().contains("Their files are not deleted."));
-    }
-
-    void anApprovalWarningReachesTheAgentMap()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        Approval a;
-        a.id = "ap10"; a.sessionId = "s3"; a.capability = Capability::NetworkOutsideAllowlist; a.detail = "curl https://e2e.example/x";
-        a.warning = "Opens e2e.example to everything the agent runs. The agent restarts.";
-        a.requestedAt = QDateTime::currentDateTimeUtc();
-        env.daemon.addApproval(a);
-        env.controller.selectAgent("s3");
-        QVERIFY(QTest::qWaitFor([&] { return !env.controller.selectedAgent().value("firstApprovalWarning").toString().isEmpty(); }));
-        QCOMPARE(env.controller.selectedAgent().value("firstApprovalWarning").toString(), a.warning);
-        QCOMPARE(env.controller.approvalWarning("ap10"), a.warning);
-        QCOMPARE(env.controller.approvalWarning("ap1"), QString()); // a plain approval has none
     }
 
     // ---- direct terminal (docs/api.md "Direct terminal") ----
@@ -459,62 +428,12 @@ private slots:
         QTRY_COMPARE(env.controller.agentModel()->find("s3")->state, SessionState::Running);
     }
 
-    static Approval folderApproval(const QString &id, const QString &session, bool dirty = false)
-    {
-        Approval a;
-        a.id = id; a.sessionId = session; a.capability = Capability::FilesOutsideWorkspace; a.detail = "/home/sam/IdeaProjects/ci-tools/Jenkinsfile";
-        a.folder = ApprovalFolder{"/home/sam/IdeaProjects/ci-tools", "ci-tools", true, dirty};
-        a.requestedAt = QDateTime::currentDateTimeUtc();
-        return a;
-    }
-
-    void anApprovalWithAFolderSaysWhatItOpensAndAllowingTheFolderOpensIt()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        env.daemon.addApproval(folderApproval("ap20", "s3", true));
-        env.controller.selectAgent("s3");
-        QVERIFY(QTest::qWaitFor([&] { return !env.controller.selectedAgent().value("firstApprovalFolder").toMap().isEmpty(); }));
-        const auto folder = env.controller.selectedAgent().value("firstApprovalFolder").toMap();
-        QCOMPARE(folder.value("name").toString(), QString("ci-tools"));
-        QVERIFY(folder.value("text").toString().contains("/home/sam/IdeaProjects/ci-tools"));  // the full path
-        QVERIFY(folder.value("text").toString().contains("It has uncommitted changes"));
-        QVERIFY(env.controller.approvalFolder("ap20").value("dirty").toBool());
-        env.controller.decideApproval("ap20", "session", "", {}, true);
-        QTRY_VERIFY(env.daemon.approvals.value("ap20").decision.has_value());
-        QCOMPARE(env.daemon.lastDecide.value("decision").toString(), QString("session"));
-        QCOMPARE(env.daemon.lastDecide.value("open_folder").toBool(), true);
-        QTRY_COMPARE(env.controller.agentModel()->find("s3")->extraFolders, QStringList({"/home/sam/IdeaProjects/ci-tools"}));
-    }
-
-    void theFolderTextIsTheShownPathTheAccessWhatItIsWhatIsUncommittedAndWhoElseHasIt()
-    {
-        Approval a = folderApproval("ap30", "s3", true);
-        a.folder->path = "/real/\u202ehome";
-        a.folder->shownPath = "/real/\\u{202e}home";
-        a.folder->access = "The agent gets full access to this folder for this session.";
-        a.folder->about = "This is your home folder.";
-        a.folder->otherAgents = {"Fix lint"};
-        const auto folder = sy::approvalFolderMap(a);
-        QCOMPARE(folder.value("lines").toStringList(),
-                 QStringList({"/real/\\u{202e}home", "The agent gets full access to this folder for this session.", "This is your home folder.",
-                              "It has uncommitted changes", "Another agent has it open: Fix lint"}));
-        QVERIFY(!folder.value("text").toString().contains(QChar(0x202e))); // the real path is never shown when it differs
-        QCOMPARE(folder.value("allowsOnce").toBool(), true);
-        a.folder->onlyWholeFolder = true;
-        QCOMPARE(sy::approvalFolderMap(a).value("allowsOnce").toBool(), false);
-        // Without the newer fields (an older Core) there is just the path.
-        QCOMPARE(sy::approvalFolderMap(folderApproval("ap31", "s3")).value("lines").toStringList(), QStringList({"/home/sam/IdeaProjects/ci-tools"}));
-    }
-
     void otherAgentsAreOnePlainLineAndALongListIsCut()
     {
-        QCOMPARE(sy::otherAgentsLine({}, false), QString());
-        QCOMPARE(sy::otherAgentsLine({"A"}, false), QString("Another agent has it open: A"));
-        QCOMPARE(sy::otherAgentsLine({"A", "B"}, false), QString("Other agents have it open: A, B"));
-        QCOMPARE(sy::otherAgentsLine({"A", "B", "C", "D", "E"}, false), QString("Other agents have it open: A, B, C and 2 more"));
-        QCOMPARE(sy::otherAgentsLine({"A"}, true), QString("Another agent works in this folder too: A"));
-        QCOMPARE(sy::otherAgentsLine({"A", "B"}, true), QString("Other agents work in this folder too: A, B"));
+        QCOMPARE(sy::otherAgentsLine({}), QString());
+        QCOMPARE(sy::otherAgentsLine({"A"}), QString("Another agent works in this folder too: A"));
+        QCOMPARE(sy::otherAgentsLine({"A", "B"}), QString("Other agents work in this folder too: A, B"));
+        QCOMPARE(sy::otherAgentsLine({"A", "B", "C", "D", "E"}), QString("Other agents work in this folder too: A, B, C and 2 more"));
     }
 
     void anAgentSaysWhenOthersWorkInItsFolderAndNothingIsBlocked()
@@ -530,68 +449,6 @@ private slots:
         QTRY_COMPARE(env.controller.selectedAgent().value("otherAgentsNote").toString(), QString());
     }
 
-    void aCleanFolderDoesNotClaimUncommittedChanges()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        env.daemon.addApproval(folderApproval("ap21", "s3", false));
-        QTRY_VERIFY(!env.controller.approvalFolder("ap21").isEmpty());
-        QVERIFY(!env.controller.approvalFolder("ap21").value("text").toString().contains("uncommitted"));
-    }
-
-    void onlyThisFileSendsOnceAndOpensNothing()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        env.daemon.addApproval(folderApproval("ap22", "s3"));
-        QTRY_VERIFY(!env.controller.approvalFolder("ap22").isEmpty());
-        env.controller.decideApproval("ap22", "once", "");
-        QTRY_VERIFY(env.daemon.approvals.value("ap22").decision.has_value());
-        QCOMPARE(env.daemon.lastDecide.value("decision").toString(), QString("once"));
-        QVERIFY(!env.daemon.lastDecide.contains("open_folder"));
-        QVERIFY(env.daemon.sessions.value("s3").extraFolders.isEmpty());
-    }
-
-    void openFolderIsNeverSentForAnApprovalWithoutOneOrForAnotherDecision()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        env.daemon.addApproval(folderApproval("ap23", "s3"));
-        QTRY_VERIFY(!env.controller.approvalFolder("ap23").isEmpty());
-        env.controller.decideApproval("ap23", "deny", "", {}, true); // asking for it with another decision is a mistake of the caller
-        QTRY_VERIFY(env.daemon.approvals.value("ap23").decision.has_value());
-        QVERIFY(!env.daemon.lastDecide.contains("open_folder"));
-        env.controller.decideApproval("ap1", "session", "", {}, true); // an approval without a folder
-        QTRY_VERIFY(env.daemon.approvals.value("ap1").decision.has_value());
-        QVERIFY(!env.daemon.lastDecide.contains("open_folder"));
-        QCOMPARE(env.controller.approvalFolder("ap1"), QVariantMap()); // unchanged card
-    }
-
-    void anAgentListsTheFoldersOpenedForIt()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        QCOMPARE(env.controller.agentModel()->find("s3")->extraFolders, QStringList());
-        auto s = env.daemon.sessions.value("s3");
-        s.extraFolders = {"/home/sam/IdeaProjects/ci-tools"};
-        env.daemon.pushSession(s);
-        env.controller.selectAgent("s3");
-        QTRY_COMPARE(env.controller.selectedAgent().value("extraFolders").toStringList(), QStringList({"/home/sam/IdeaProjects/ci-tools"}));
-    }
-
-    void createAgentSendsTheExtraFoldersAndOnlyThose()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        env.controller.createAgent({{"name", "x"}, {"workspace", "scratch"}, {"extraFolders", QStringList{"/r/ci", "/r/docs"}}});
-        QTRY_VERIFY(!env.daemon.lastCreate.isEmpty());
-        QCOMPARE(env.daemon.lastCreate.value("extra_folders").toArray().size(), 2);
-        env.daemon.lastCreate = {};
-        env.controller.createAgent({{"name", "y"}, {"workspace", "scratch"}});
-        QTRY_VERIFY(!env.daemon.lastCreate.isEmpty());
-        QVERIFY(!env.daemon.lastCreate.contains("extra_folders"));
-    }
-
     void theSuggestionComesFromCoreAndAnOlderCoreSaysNothing()
     {
         Env env;
@@ -600,142 +457,46 @@ private slots:
         env.controller.suggest()->startForItem("i1", "claude");
         QTRY_COMPARE(filled.size(), 1);
         QCOMPARE(filled.at(0).at(0).toString(), QString("/home/sam/IdeaProjects/infra"));
-        QCOMPARE(env.controller.suggest()->also().size(), 2);
         env.daemon.suggestMethod = false;
         env.controller.suggest()->startForItem("i1", "claude");
         QTRY_VERIFY(!env.controller.suggest()->looking());
         QVERIFY(env.controller.suggest()->problem().isEmpty() && env.controller.suggest()->reason().isEmpty() && env.controller.suggest()->hint().isEmpty());
     }
 
-    void thePlanGateAndUnreviewableFilesReachTheAgentMap()
-    {
-        Env env;
-        auto &s = env.daemon.sessions["s3"];
-        s.planFirst = true;
-        s.unreviewableFiles = {".claude/settings.json: is a symlink"};
-        QVERIFY(env.connected());
-        env.controller.selectAgent("s3");
-        const auto m = env.controller.selectedAgent();
-        QVERIFY(m.value("planFirst").toBool() && !m.value("planApproved").toBool());
-        QCOMPARE(m.value("unreviewableFiles").toStringList(), QStringList({".claude/settings.json: is a symlink"}));
-    }
-
-    void trustIsRefusedWhenFilesCannotBeReviewed()
-    {
-        Env env;
-        auto &s = env.daemon.sessions["s3"];
-        s.needsProjectConsent = true;
-        s.unreviewableFiles = {".claude/settings.json: is a symlink"};
-        QVERIFY(env.connected());
-        const auto trusted = call(env.controller, "sessions.retry", {{"id", "s3"}, {"trust_project_hooks", true}});
-        QVERIFY(!trusted.ok);
-        QCOMPARE(trusted.errorCode, error_code::Conflict); // Core: -32005, only isolate_project or discarding
-        QVERIFY(call(env.controller, "sessions.retry", {{"id", "s3"}, {"isolate_project", true}}).ok);
-    }
-
-    void approvalRequestsRaiseANotificationAndMoveTheAgentToWaiting()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        QSignalSpy notify(&env.controller, &AppController::notify);
-        Approval a;
-        a.id = "ap9"; a.sessionId = "s3"; a.capability = Capability::TerraformApply; a.detail = "terraform apply"; a.requestedAt = QDateTime::currentDateTimeUtc();
-        env.daemon.addApproval(a);
-        QVERIFY(QTest::qWaitFor([&] { return notify.count() == 1; }));
-        QCOMPARE(notify.at(0).at(0).toString(), QString("approval_needed"));
-        QCOMPARE(notify.at(0).at(3).toString(), QString("s3"));
-        QCOMPARE(notify.at(0).at(4).toString(), QString("ap9"));
-        QCOMPARE(env.controller.pendingApprovalCount(), 2);
-    }
-
-    void decidingAnApprovalInTheAppRecordsItAsAnsweredFromTheApp()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        env.controller.decideApproval("ap1", "once", "");
-        QVERIFY(QTest::qWaitFor([&] { return env.controller.pendingApprovalCount() == 0; }));
-        QCOMPARE(env.daemon.approvals.value("ap1").answeredFrom, std::optional(AnsweredFrom::App));
-        QVERIFY(QTest::qWaitFor([&] { return env.controller.waitingCount() == 1; })); // s2 is running again
-    }
-
-    void alwaysNeedsAdminUnlockAndPassesTheToken()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        env.controller.decideApproval("ap1", "always", "");
-        QVERIFY(QTest::qWaitFor([&] { return env.controller.pendingApprovalCount() == 0; }));
-        QCOMPARE(env.auth.calls, 1);
-        QCOMPARE(env.daemon.approvals.value("ap1").decision, std::optional(ApprovalDecision::Always));
-    }
-
-    void adminCallsUnlockOnceAndReuseTheToken()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        QVERIFY(!env.controller.adminUnlocked());
-        auto first = call(env.controller, "hosts.add", {{"name", "h1"}, {"ssh_target", "me@h1"}});
-        QVERIFY2(first.ok, qPrintable(first.errorMessage));
-        auto second = call(env.controller, "hosts.add", {{"name", "h2"}, {"ssh_target", "me@h2"}});
-        QVERIFY(second.ok);
-        QCOMPARE(env.auth.calls, 1);
-        QVERIFY(env.controller.adminUnlocked());
-        QCOMPARE(env.server.countOf("admin.unlock"), 1);
-    }
-
-    void aCancelledUnlockFailsTheAdminCallWithoutSendingIt()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        env.auth.allow = false;
-        auto r = call(env.controller, "policies.delete", {{"name", "balanced"}});
-        QVERIFY(!r.ok);
-        QVERIFY(r.errorMessage.contains("cancelled"));
-        QCOMPARE(env.server.countOf("policies.delete"), 0);
-        QVERIFY(env.daemon.policies.contains("balanced"));
-    }
-
-    void anExpiredTokenIsReplacedAndTheCallRetriedOnce()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        QVERIFY(call(env.controller, "hosts.add", {{"name", "h1"}, {"ssh_target", "x"}}).ok);
-        // The daemon forgets the token (restart): the next admin call gets -32002, unlocks again and retries.
-        int seen = 0;
-        env.server.setHandler("hosts.remove", [&](const QJsonObject &p) {
-            return ++seen == 1 ? FakeReply::error(error_code::AdminRequired, "admin token required") : FakeReply::ok();
-        });
-        auto r = call(env.controller, "hosts.remove", {{"name", "h1"}});
-        QVERIFY(r.ok);
-        QCOMPARE(seen, 2);
-        QCOMPARE(env.auth.calls, 2);
-    }
-
-    void savingAPolicyRefreshesThePolicyList()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        PolicyProfile p; p.name = "strict";
-        p.rules.insert(Capability::AwsRead, {RuleMode::Ask, true});
-        QVERIFY(call(env.controller, "policies.save", {{"profile", p.toJson()}}).ok);
-        QVERIFY(QTest::qWaitFor([&] { return env.controller.policyNames().contains("strict"); }));
-    }
-
     void createAgentSelectsTheNewAgentAndSendsTheSheetFields()
     {
         Env env;
         QVERIFY(env.connected());
-        QVariantMap request{{"name", "Try things"}, {"workspace", "scratch"}, {"agent", "codex"}, {"policy", "balanced"},
-                            {"host", "local"}, {"firstPrompt", "hello"}, {"planFirst", false}};
+        QVariantMap request{{"name", "Try things"}, {"workspace", "scratch"}, {"agent", "codex"},
+                            {"host", "local"}, {"firstPrompt", "hello"}};
         env.controller.createAgent(request);
         QVERIFY(QTest::qWaitFor([&] { return env.controller.agentCount() == 8 && !env.controller.selectedAgentId().isEmpty(); }));
         const auto sent = env.server.requests().last().second;
         for (const auto &r : env.server.requests()) if (r.first == "sessions.create") {
             QCOMPARE(r.second.value("first_prompt").toString(), QString("hello"));
-            QCOMPARE(r.second.value("plan_first").toBool(true), false);
             QCOMPARE(r.second.value("agent").toString(), QString("codex"));
             QCOMPARE(r.second.value("workspace").toObject().value("kind").toString(), QString("scratch"));
         }
         QCOMPARE(env.controller.selectedAgent().value("name").toString(), QString("Try things"));
+    }
+
+    void coreTellsThatAnAgentWaitsAndTheAppSaysItOnce()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QSignalSpy notified(&env.controller, &AppController::notify);
+        auto s = env.daemon.sessions.value("s3");
+        s.state = SessionState::WaitingOnMe;
+        s.waitingReason = WaitingReason::Question;
+        env.daemon.pushSession(s); // the change of state alone says nothing: Core sends the notice
+        env.server.pushEvent({{"type", "notice"}, {"data", QJsonObject{{"kind", "waiting_on_you"}, {"title", "Jenkins agent image"},
+                                                                     {"body", "Which branch?"}, {"session_id", "s3"}}}});
+        QTRY_COMPARE(notified.size(), 1);
+        QCOMPARE(notified.at(0).at(0).toString(), QString("waiting_on_you"));
+        QCOMPARE(notified.at(0).at(1).toString(), QString("Jenkins agent image"));
+        QCOMPARE(notified.at(0).at(2).toString(), QString("Which branch?"));
+        QCOMPARE(notified.at(0).at(3).toString(), QString("s3"));
+        QCOMPARE(env.controller.agentModel()->find("s3")->state, SessionState::WaitingOnMe);
     }
 
     void sourcedAgentsLinkTheInboxItem()
@@ -759,9 +520,6 @@ private slots:
         QCOMPARE(a.value("stateLabel").toString(), QString("Waiting on me"));
         QCOMPARE(a.value("sourceTitle").toString(), QString("Move dev Mongo to DocumentDB"));
         QCOMPARE(a.value("isScratch").toBool(), false);
-        env.controller.selectAgent("s2");
-        QCOMPARE(env.controller.selectedAgent().value("pendingApprovalCount").toInt(), 1);
-        QCOMPARE(env.controller.selectedAgent().value("firstApprovalId").toString(), QString("ap1"));
     }
 
     void openAgentSelectsItAndRequestsATab()
@@ -769,9 +527,9 @@ private slots:
         Env env;
         QVERIFY(env.connected());
         QSignalSpy tab(&env.controller, &AppController::tabRequested);
-        env.controller.openAgent("s2", "approvals");
+        env.controller.openAgent("s2", "info");
         QCOMPARE(env.controller.selectedAgentId(), QString("s2"));
-        QCOMPARE(env.controller.requestedTab(), QString("approvals"));
+        QCOMPARE(env.controller.requestedTab(), QString("info"));
         QCOMPARE(tab.count(), 1);
     }
 
@@ -783,19 +541,6 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return env.controller.connectionState() != "connected"; }));
         env.daemon.sessions.remove("s7");
         QVERIFY(QTest::qWaitFor([&] { return env.controller.connectionState() == "connected" && env.controller.agentCount() == 6; }, 4000));
-    }
-
-    void localIsTheFirstHostAndCapabilityNamesAreReadable()
-    {
-        Env f;
-        QVERIFY(f.connected());
-        QCOMPARE(f.controller.hostNames().value(0), QString("local"));
-        QVERIFY(f.controller.hostNames().size() > 1);
-        QCOMPARE(f.controller.capabilityLabel("tamper_with_guardrails"), QString("Tamper with guardrails"));
-        QCOMPARE(f.controller.capabilityLabel("future_capability"), QString("Future capability"));
-        bool listed = false;
-        for (const auto &c : f.controller.capabilities()) listed |= c.toMap().value("id") == "tamper_with_guardrails";
-        QVERIFY(listed);
     }
 
     void skillsAndPluginsLoadAndRefreshWhenCoreSaysTheyChanged()
@@ -822,13 +567,12 @@ private slots:
         QVERIFY(!env.controller.loadErrors().contains("extensions"));
     }
 
-    void changingAnExtensionAsksForTheAdminUnlockAndRespectsWhatTheCliAllows()
+    void changingAnExtensionRespectsWhatTheCliAllows()
     {
         Env env;
         QVERIFY(env.connected());
         auto r = call(env.controller, "extensions.set_enabled", {{"id", "claude:plugin:terraform-helper"}, {"enabled", true}});
         QVERIFY2(r.ok, qPrintable(r.errorMessage));
-        QVERIFY(env.auth.calls >= 1);
         QVERIFY(env.daemon.extensions.at(1).value("enabled").toBool());
         r = call(env.controller, "extensions.set_enabled", {{"id", "claude:skill:brainstorming"}, {"enabled", false}}); // can_toggle is false
         QVERIFY(!r.ok);
@@ -840,63 +584,6 @@ private slots:
             for (const auto &e : env.controller.extensions()) if (e.toMap().value("name") == "sql-tools") return true;
             return false;
         }));
-    }
-
-    void anApprovalListsTheOtherGatedPartsOfTheSameCommand()
-    {
-        Env env;
-        QVERIFY(env.connected());
-        const auto a = env.controller.selectedAgent(); // none selected yet
-        Q_UNUSED(a)
-        env.controller.selectAgent("s2");
-        const auto agent = env.controller.selectedAgent();
-        const auto also = agent.value("firstApprovalAlso").toList();
-        QCOMPARE(also.size(), 2);
-        QCOMPARE(also.at(0).toMap().value("capabilityLabel").toString(), QString("Network to hosts outside the allowlist"));
-        const int role = env.controller.approvalModel()->roleNames().key("also");
-        bool found = false;
-        for (int i = 0; i < env.controller.approvalModel()->rowCount(); ++i)
-            if (env.controller.approvalModel()->index(i, 0).data(role).toList().size() == 2) found = true;
-        QVERIFY(found);
-    }
-
-    void projectFieldsReachTheAgentMap()
-    {
-        Env env;
-        auto &s = env.daemon.sessions["s3"];
-        s.outsidePolicy = {"hook PreToolUse: ./scripts/lint.sh"};
-        s.usesLfs = true;
-        s.failureReason = "boom";
-        s.needsProjectConsent = true;
-        QVERIFY(env.connected());
-        env.controller.selectAgent("s3");
-        const auto m = env.controller.selectedAgent();
-        QCOMPARE(m.value("outsidePolicy").toStringList(), QStringList({"hook PreToolUse: ./scripts/lint.sh"}));
-        QVERIFY(m.value("usesLfs").toBool() && m.value("needsProjectConsent").toBool());
-        QCOMPARE(m.value("failureReason").toString(), QString("boom"));
-    }
-
-    void retryAsksForTheOwnersChoiceAboutProjectHooks()
-    {
-        Env env;
-        env.daemon.sessions["s3"].needsProjectConsent = true;
-        QVERIFY(env.connected());
-        auto bare = call(env.controller, "sessions.retry", {{"id", "s3"}});
-        QVERIFY(!bare.ok); // no choice, no start
-        QVERIFY(call(env.controller, "sessions.retry", {{"id", "s3"}, {"trust_project_hooks", true}}).ok);
-        QCOMPARE(env.daemon.lastRetry.value("trust_project_hooks").toBool(), true);
-        QVERIFY(QTest::qWaitFor([&] { return !env.controller.selectedAgent().value("needsProjectConsent").toBool(); }));
-    }
-
-    void knownGapsReachTheAgentMapOnlyWhenPresent()
-    {
-        Env env;
-        env.daemon.sessions["s3"].knownGaps = {"The sandbox cannot limit network access on this host."};
-        QVERIFY(env.connected());
-        env.controller.selectAgent("s3");
-        QCOMPARE(env.controller.selectedAgent().value("knownGaps").toStringList(), QStringList({"The sandbox cannot limit network access on this host."}));
-        env.controller.selectAgent("s1");
-        QVERIFY(env.controller.selectedAgent().value("knownGaps").toStringList().isEmpty());
     }
 
     void aFailedListShowsALoadErrorForThatArea()
@@ -937,7 +624,7 @@ private slots:
         QVERIFY(!c.coreStartError().isEmpty());
     }
 
-    void connectorsAreListedAndATokenIsSentThroughAnAdminCall()
+    void connectorsAreListedAndATokenIsSentOnce()
     {
         Env env;
         QVERIFY(env.connected());
@@ -948,7 +635,6 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return r.has_value(); }));
         QVERIFY(r->ok);
         QCOMPARE(env.daemon.receivedTokens.value("jira"), QString("s3cret-value"));
-        QCOMPARE(env.auth.calls, 1);
         // The list is reloaded and shows the connector as configured, without the token value anywhere.
         QVERIFY(QTest::qWaitFor([&] { for (const auto &c : env.controller.connectors()) if (c.toMap().value("name") == "jira") return c.toMap().value("configured").toBool(); return false; }));
         for (const auto &c : env.controller.connectors()) QVERIFY(!QJsonDocument::fromVariant(c).toJson().contains("s3cret"));
@@ -1247,20 +933,6 @@ private slots:
         QCOMPARE(env.daemon.settings.checkForUpdates, false);
     }
 
-    void aSaveFromThisAppKeepsTheSandboxChoice()
-    {
-        Env env;
-        env.daemon.settings.received.insert("sandbox_agents", false); // the owner turned it off elsewhere
-        QVERIFY(env.connected());
-        QVERIFY(QTest::qWaitFor([&] { return env.controller.settings().contains("sandbox_agents"); }));
-        QVariantMap s = env.controller.settings();
-        s["poll_interval_seconds"] = 300;
-        QVERIFY(call(env.controller, "settings.save", {{"settings", QJsonObject::fromVariantMap(s)}}).ok);
-        QCOMPARE(env.daemon.settings.pollIntervalSeconds, quint64(300));
-        QCOMPARE(env.daemon.settings.toJson().value("sandbox_agents"), QJsonValue(false));
-        QCOMPARE(env.controller.settings().value("sandbox_agents").toBool(), false);
-    }
-
     void theAgentProgramsAreLoadedOnRequestAndAfterASave()
     {
         Env env;
@@ -1502,14 +1174,12 @@ private slots:
         QTemporaryDir dir;
         FakeServer server{dir.filePath("core.sock")};
         FakeDaemon daemon{server};
-        FakeAuthenticator auth;
         AppController controller;
         daemon.seedDemo();
         // Core starts the claude and codex programs for these two and can take a long time.
         server.setHandler("extensions.list", [](const QJsonObject &) { return FakeReply::defer(); });
         server.setHandler("marketplaces.list", [](const QJsonObject &) { return FakeReply::defer(); });
         QVERIFY(server.listen());
-        controller.setAuthenticator(&auth);
         controller.connectToCore(server.socketPath());
         QTRY_VERIFY(controller.agentCount() > 0);
         QTRY_VERIFY(controller.inbox()->count() > 0);
@@ -1554,7 +1224,7 @@ private slots:
         QVERIFY(env.controller.loadErrors().isEmpty());
     }
 
-    void savingAToolFileUsesTheAdminUnlockAndAConflictIsReported()
+    void savingAToolFileWritesItAndAConflictIsReported()
     {
         Env env;
         QVERIFY(env.connected());
@@ -1565,7 +1235,6 @@ private slots:
         files->setText(files->text() + "- more\n");
         files->save();
         QTRY_VERIFY(!files->dirty());
-        QCOMPARE(env.auth.calls, 1);
         QVERIFY(env.daemon.toolFiles["claude/CLAUDE.md"].content.endsWith("- more\n"));
         // Another program changes the file: the next save is a conflict, never an overwrite.
         env.daemon.changeToolFileOnDisk("claude/CLAUDE.md", "theirs\n");

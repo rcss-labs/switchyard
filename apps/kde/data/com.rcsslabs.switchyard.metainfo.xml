@@ -7,7 +7,7 @@
   <developer id="com.rcsslabs"><name>RCSS Labs</name></developer>
   <summary>Run and supervise AI coding agents in one place</summary>
   <description>
-    <p>Switchyard shows every Claude Code and Codex agent you run, which ones are waiting on you, and keeps each agent inside the guardrails you set. The live terminal of the selected agent takes most of the window.</p>
+    <p>Switchyard shows every Claude Code and Codex agent you run, which ones are waiting on you, and runs each one as in your own terminal. The live terminal of the selected agent takes most of the window.</p>
     <p>This is the KDE edition, built with Qt 6, Kirigami and the Konsole KPart. It needs Switchyard Core running as a user service.</p>
   </description>
   <launchable type="desktop-id">com.rcsslabs.switchyard.desktop</launchable>

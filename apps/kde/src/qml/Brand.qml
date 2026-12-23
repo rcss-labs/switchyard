@@ -9,7 +9,7 @@ QtObject {
     readonly property color carbon: "#111111"
     /// Orange text on a light background.
     readonly property color orangeText: "#A84F00"
-    /// Informational banners (plan ready) stay blue so they do not compete with approvals.
+    /// Informational banners stay blue so they do not compete with the primary button.
     readonly property color infoBlue: "#2B6CB0"
     /// Number of open dialogs. The terminal widget sits above the QML scene, so it hides while one is open.
     property int overlayCount: 0

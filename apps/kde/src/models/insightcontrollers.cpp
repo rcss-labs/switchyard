@@ -138,7 +138,7 @@ void UsageController::rebuild()
         QVariantMap{{"label", "Tokens"}, {"value", formatCount(r.tokens)}, {"note", QStringLiteral("in and out")}},
         QVariantMap{{"label", "Read from cache"}, {"value", percentText(m_models.cacheShare())}, {"note", QStringLiteral("of what the models read")}},
         QVariantMap{{"label", "Agents worked"}, {"value", formatHours(r.workedSeconds)}, {"note", QStringLiteral("%1 agent%2").arg(r.sessionCount).arg(r.sessionCount == 1 ? "" : "s")}},
-        QVariantMap{{"label", "Waited for me"}, {"value", formatHours(r.waitedSeconds)}, {"note", QStringLiteral("approvals, plans, questions")}}};
+        QVariantMap{{"label", "Waited for me"}, {"value", formatHours(r.waitedSeconds)}, {"note", QStringLiteral("questions in the terminal")}}};
 
     m_notes.clear();
     if (r.timesSince.isValid())
@@ -220,9 +220,7 @@ void UsageController::rebuild()
                                 {"bar", g.value / topValue}, {"agent", g.agent ? toWire(*g.agent) : QString()}};
 
     m_facts = {QVariantMap{{"name", "Agents finished"}, {"value", QString::number(r.finished)}},
-               QVariantMap{{"name", "Pull requests opened"}, {"value", QString::number(r.pullRequests)}},
-               QVariantMap{{"name", "Approvals I answered"}, {"value", QString::number(r.approvalsAllowed + r.approvalsDenied)}},
-               QVariantMap{{"name", "Denied"}, {"value", QString::number(r.approvalsDenied)}}};
+               QVariantMap{{"name", "Pull requests opened"}, {"value", QString::number(r.pullRequests)}}};
 
     // What it cost per day, pull request and hour, always in cost whatever the chart shows.
     m_costFacts.clear();
@@ -742,7 +740,7 @@ QString describe(const ToolFile &f)
     case ToolFileKind::Instructions: return QStringLiteral("Read at the start of every %1 session").arg(who);
     case ToolFileKind::Agent: return QStringLiteral("An agent %1 can hand work to").arg(who);
     case ToolFileKind::Command: return QStringLiteral("A command you can type in %1").arg(who);
-    case ToolFileKind::Settings: return f.agent == AgentKind::Codex ? QStringLiteral("Model, sandbox and connected servers") : QStringLiteral("Permissions, hooks and the default model");
+    case ToolFileKind::Settings: return f.agent == AgentKind::Codex ? QStringLiteral("Model and connected servers") : QStringLiteral("Permissions, hooks and the default model");
     }
     return {};
 }

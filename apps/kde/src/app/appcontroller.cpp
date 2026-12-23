@@ -40,8 +40,6 @@ AppController::AppController(QObject *parent)
     m_inboxFiltered.setSourceModel(&m_inbox);
     m_inboxFiltered.setSearchRoles({"title", "externalId", "status"});
     m_inboxFiltered.setFilters({{"dismissed", false}});
-    m_approvalsFiltered.setSourceModel(&m_approvals);
-    m_approvalsFiltered.setFilters({{"sessionId", QString()}});
 
     m_appVersion = QCoreApplication::applicationVersion();
     m_executablePath = installedExecutablePath(QCoreApplication::applicationFilePath());
@@ -57,17 +55,12 @@ AppController::AppController(QObject *parent)
         }
         Q_EMIT connectionStateChanged();
         Q_EMIT updateChanged(); // the banner is only for a connected Core
-        if (m_client.state() == CoreClient::State::Disconnected) { m_adminToken.clear(); Q_EMIT adminChanged(); }
     });
     connect(&m_client, &CoreClient::ready, this, &AppController::onReady);
     connect(&m_client, &CoreClient::eventReceived, this, &AppController::onEvent);
-    m_adminTimer.setSingleShot(true);
-    connect(&m_adminTimer, &QTimer::timeout, this, [this] { m_adminToken.clear(); Q_EMIT adminChanged(); });
 }
 
 AppController::~AppController() = default;
-
-void AppController::setAuthenticator(AdminAuthenticator *authenticator) { m_authenticator = authenticator; }
 
 void AppController::connectToCore(const QString &socketPath)
 {
@@ -125,23 +118,11 @@ void AppController::refreshAll()
         Q_EMIT selectedAgentChanged();
         restoreView();
     });
-    load(method::ApprovalsList, "approvals", {}, [this](const QJsonValue &v) {
-        QList<Approval> list;
-        for (const auto &x : v.toArray()) if (const auto a = Approval::fromJson(x.toObject())) list << *a;
-        m_approvals.setAll(list);
-        emitCounts();
-        Q_EMIT selectedAgentChanged();
-    });
     refreshInbox();
     load(method::HostsList, "hosts", {}, [this](const QJsonValue &v) {
         QList<Host> list;
         for (const auto &x : v.toArray()) if (const auto h = Host::fromJson(x.toObject())) list << *h;
         m_hosts.setAll(list);
-        Q_EMIT configChanged();
-    });
-    load(method::PoliciesList, "policies", {}, [this](const QJsonValue &v) {
-        m_policies.clear();
-        for (const auto &x : v.toArray()) if (const auto p = PolicyProfile::fromJson(x.toObject())) m_policies.insert(p->name, *p);
         Q_EMIT configChanged();
     });
     load(method::ReposList, "repos", {}, [this](const QJsonValue &v) {
@@ -328,22 +309,6 @@ void AppController::onEvent(const Event &event)
     case Event::Type::SessionRemoved:
         dropAgent(event.id);
         break;
-    case Event::Type::ApprovalRequested: {
-        m_approvals.upsert(event.approval);
-        emitCounts();
-        if (event.approval.sessionId == m_selected) Q_EMIT selectedAgentChanged();
-        const auto agent = m_agents.find(event.approval.sessionId);
-        Q_EMIT notify(QStringLiteral("approval_needed"),
-                      (agent ? agent->name : QStringLiteral("An agent")) + QStringLiteral(" needs approval"),
-                      sy::approvalCapabilityLabel(event.approval) + QStringLiteral(": ") + event.approval.detail,
-                      event.approval.sessionId, event.approval.id);
-        break;
-    }
-    case Event::Type::ApprovalDecided:
-        m_approvals.upsert(event.approval);
-        emitCounts();
-        if (event.approval.sessionId == m_selected) Q_EMIT selectedAgentChanged();
-        break;
     case Event::Type::InboxChanged:
         refreshInbox();
         break;
@@ -361,79 +326,19 @@ void AppController::onEvent(const Event &event)
         Q_EMIT configChanged();
         break;
     case Event::Type::Notice:
-        // An approval request already raised its own notification above; Core sends both.
-        if (event.noticeKind == NoticeKind::ApprovalNeeded && !m_approvals.pendingFor(event.sessionId).isEmpty()) break;
-        Q_EMIT notify(toWire(event.noticeKind), event.title, event.body, event.sessionId, QString());
+        Q_EMIT notify(toWire(event.noticeKind), event.title, event.body, event.sessionId);
         break;
     }
 }
 
 // ---- calls --------------------------------------------------------------------------------------------
 
-bool AppController::adminUnlocked() const { return !m_adminToken.isEmpty() && m_adminExpiry > QDateTime::currentDateTimeUtc(); }
-
-void AppController::withAdminToken(std::function<void(bool, const QString &)> done)
-{
-    if (adminUnlocked()) { done(true, {}); return; }
-    m_unlockWaiters << std::move(done);
-    if (m_unlocking) return;
-    if (!m_authenticator) {
-        auto waiters = std::exchange(m_unlockWaiters, {});
-        for (auto &w : waiters) w(false, QStringLiteral("No unlock method available"));
-        return;
-    }
-    m_unlocking = true;
-    m_authenticator->authenticate([this](bool ok, const QString &error) {
-        auto finish = [this](bool success, const QString &message) {
-            m_unlocking = false;
-            auto waiters = std::exchange(m_unlockWaiters, {});
-            for (auto &w : waiters) w(success, message);
-        };
-        if (!ok) { finish(false, error.isEmpty() ? QStringLiteral("Unlock cancelled") : error); return; }
-        m_client.call(QLatin1String(method::AdminUnlock), {}, this, [this, finish](const RpcResult &r) {
-            if (!r.ok) { finish(false, r.errorMessage); return; }
-            const auto o = r.result.toObject();
-            m_adminToken = o.value("admin_token").toString();
-            QDateTime expiry = parseTime(o.value("expires_at"));
-            m_adminExpiry = expiry.isValid() ? expiry : QDateTime::currentDateTimeUtc().addSecs(300);
-            m_adminTimer.start(int(qMax<qint64>(1000, QDateTime::currentDateTimeUtc().msecsTo(m_adminExpiry))));
-            Q_EMIT adminChanged();
-            finish(true, {});
-        });
-    });
-}
-
 void AppController::callRpc(const QString &method, QJsonObject params, std::function<void(const RpcResult &)> done)
 {
-    const bool needsAdmin = isAdminMethod(method) || (method == QLatin1String(method::ApprovalsDecide)
-                                                      && params.value("decision").toString() == QLatin1String("always"));
-    auto finish = [this, method, params, done](const RpcResult &r) {
+    m_client.call(method, params, this, [this, method, params, done](const RpcResult &r) {
         if (r.ok) applyResult(method, params, r.result);
         done(r);
-    };
-    if (!needsAdmin) {
-        m_client.call(method, params, this, finish);
-        return;
-    }
-    // Admin call: unlock, send with the token, and if Core says the token is stale (restart), unlock and retry once.
-    auto attempt = std::make_shared<std::function<void(bool)>>();
-    *attempt = [this, method, params, done, finish, attempt](bool retryAllowed) {
-        withAdminToken([this, method, params, done, finish, attempt, retryAllowed](bool ok, const QString &error) {
-            if (!ok) { done(localFailure(error)); return; }
-            QJsonObject p = params;
-            p.insert("admin_token", m_adminToken);
-            m_client.call(method, p, this, [this, finish, attempt, retryAllowed, done](const RpcResult &r) {
-                if (!r.ok && r.errorCode == error_code::AdminRequired && retryAllowed) {
-                    m_adminToken.clear();
-                    Q_EMIT adminChanged();
-                    (*attempt)(false);
-                    return;
-                }
-                finish(r);
-            });
-        });
-    };
-    (*attempt)(true);
+    });
 }
 
 void AppController::applyResult(const QString &method, const QJsonObject &params, const QJsonValue &result)
@@ -446,9 +351,8 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
         selectAgent(result.toObject().value("id").toString());
         // A sourced agent changes the inbox row ("agent already working on this").
         if (!params.value("source_item_id").isNull() && params.contains("source_item_id")) refreshInbox();
-    } else if (method == QLatin1String(method::SessionsApprovePlan) || method == QLatin1String(method::SessionsRequestPlanChanges)
-               || method == QLatin1String(method::SessionsRetry) || method == QLatin1String(method::SessionsGraduate)
-               || method == QLatin1String(method::SessionsSetOverrides) || method == QLatin1String(method::SessionsGet)) {
+    } else if (method == QLatin1String(method::SessionsRetry) || method == QLatin1String(method::SessionsGraduate)
+               || method == QLatin1String(method::SessionsGet)) {
         upsertSession(result.toObject());
     } else if (method == QLatin1String(method::SessionsLinkSource)) {
         upsertSession(result.toObject());
@@ -463,22 +367,14 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
     } else if (method == QLatin1String(method::SessionsRemove)) {
         for (const auto &id : result.toObject().value("removed").toArray()) dropAgent(id.toString());
         refreshInbox(); // an inbox item of a removed agent can be sent again
-    } else if (method == QLatin1String(method::ApprovalsDecide)) {
-        if (const auto a = Approval::fromJson(result.toObject())) { m_approvals.upsert(*a); emitCounts(); Q_EMIT selectedAgentChanged(); }
     } else if (method == QLatin1String(method::InboxMarkSeen) || method == QLatin1String(method::InboxDismiss)) {
         if (const auto i = SourceItem::fromJson(result.toObject())) { m_inbox.upsert(*i); emitCounts(); }
-    } else if (method == QLatin1String(method::InboxRefresh)) {
+    } else if (method == QLatin1String(method::InboxRefresh) || method == QLatin1String(method::InboxDismissMany)) {
         refreshInbox();
     } else if (method == QLatin1String(method::SettingsSave)) {
         m_settings = Settings::fromJson(result.toObject());
         Q_EMIT settingsChanged();
         if (m_programsState != QLatin1String("idle") && m_programsState != QLatin1String("unsupported")) refreshPrograms();
-    } else if (method == QLatin1String(method::PoliciesSave) || method == QLatin1String(method::PoliciesDelete)) {
-        load(method::PoliciesList, "policies", {}, [this](const QJsonValue &v) {
-            m_policies.clear();
-            for (const auto &x : v.toArray()) if (const auto p = PolicyProfile::fromJson(x.toObject())) m_policies.insert(p->name, *p);
-            Q_EMIT configChanged();
-        });
     } else if (method == QLatin1String(method::CredentialsSave) || method == QLatin1String(method::CredentialsDelete)) {
         load(method::CredentialsList, "credentials", {}, [this](const QJsonValue &v) {
             m_credentials.clear();
@@ -519,30 +415,6 @@ void AppController::call(const QString &method, const QVariantMap &params, const
     });
 }
 
-QString AppController::approvalWarning(const QString &approvalId) const
-{
-    const auto a = m_approvals.find(approvalId);
-    return a ? a->warning : QString();
-}
-
-QVariantMap AppController::approvalFolder(const QString &approvalId) const
-{
-    const auto a = m_approvals.find(approvalId);
-    return a ? approvalFolderMap(*a) : QVariantMap();
-}
-
-void AppController::decideApproval(const QString &approvalId, const QString &decision, const QString &note, const QJSValue &callback, bool openFolder)
-{
-    DecideApproval d;
-    d.id = approvalId;
-    d.decision = fromWire<ApprovalDecision>(decision).value_or(ApprovalDecision::Deny);
-    d.answeredFrom = AnsweredFrom::App;
-    d.note = note;
-    const auto known = m_approvals.find(approvalId);
-    d.openFolder = openFolder && d.decision == ApprovalDecision::Session && known && known->folder;
-    call(method::ApprovalsDecide, d.toJson().toVariantMap(), callback);
-}
-
 void AppController::createAgent(const QVariantMap &r, const QJSValue &callback)
 {
     CreateSessionRequest req;
@@ -554,22 +426,10 @@ void AppController::createAgent(const QVariantMap &r, const QJSValue &callback)
     req.folderPath = wireString(r, "folderPath");
     req.sourceItemId = wireString(r, "sourceItemId");
     req.agent = wireString(r, "agent");
-    req.policy = wireString(r, "policy");
     req.host = wireString(r, "host");
     req.firstPrompt = wireString(r, "firstPrompt");
-    req.extraFolders = r.value("extraFolders").toStringList();
-    if (r.contains("planFirst")) req.planFirst = r.value("planFirst").toBool();
     if (r.contains("remoteControl")) req.remoteControl = r.value("remoteControl").toBool();
     call(method::SessionsCreate, req.toJson().toVariantMap(), callback);
-}
-
-void AppController::unlockAdmin(const QJSValue &callback)
-{
-    QJSValue cb = callback;
-    withAdminToken([this, cb](bool ok, const QString &error) mutable {
-        if (!cb.isCallable()) { if (!ok) Q_EMIT errorMessage(error); return; }
-        cb.call({ok, QJSValue(), error});
-    });
 }
 
 // ---- selection and derived state ----------------------------------------------------------------------
@@ -591,7 +451,6 @@ void AppController::selectAgent(const QString &id)
     m_selected = id;
     if (m_client.state() == CoreClient::State::Connected) registerTerminalHost();
     if (m_view) m_view->setSelectedAgent(id);
-    m_approvalsFiltered.setFilters({{"sessionId", id.isEmpty() ? QStringLiteral("\x01none") : id}});
     Q_EMIT selectedAgentChanged();
 }
 
@@ -605,16 +464,6 @@ void AppController::openAgent(const QString &id, const QString &tab)
 
 void AppController::showInbox() { selectAgent(QString()); }
 
-QVariantList AppController::approvalAlso(const Approval &approval)
-{
-    QVariantList out;
-    for (const auto &p : approval.also) {
-        const auto cap = fromWire<Capability>(p.capability);
-        out << QVariantMap{{"capability", p.capability}, {"capabilityLabel", cap ? sy::capabilityLabel(*cap) : sy::humanizedCapability(p.capability)}, {"detail", p.detail}};
-    }
-    return out;
-}
-
 QVariantMap AppController::agentMap(const Session &s) const
 {
     QVariantMap m;
@@ -627,22 +476,12 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["workspaceKind"] = toWire(s.workspaceKind);
     m["isScratch"] = s.workspaceKind == WorkspaceKind::Scratch;
     m["path"] = s.path;
-    m["extraFolders"] = s.extraFolders;
-    m["otherAgentsNote"] = sy::otherAgentsLine(s.otherAgents, true);
+    m["otherAgentsNote"] = sy::otherAgentsLine(s.otherAgents);
     m["repoPath"] = s.repoPath;
     m["branch"] = s.branch;
     m["baseBranch"] = s.baseBranch;
     m["graduatedTo"] = s.graduatedTo;
-    m["knownGaps"] = s.knownGaps;
-    m["outsidePolicy"] = s.outsidePolicy;
-    m["usesLfs"] = s.usesLfs;
     m["failureReason"] = s.failureReason;
-    m["needsProjectConsent"] = s.needsProjectConsent;
-    m["unreviewableFiles"] = s.unreviewableFiles;
-    m["planFirst"] = s.planFirst;
-    m["planApproved"] = s.planApproved;
-    m["policy"] = s.policy;
-    m["overrides"] = overridesToJson(s.overrides).toVariantMap();
     m["state"] = toWire(s.state);
     m["stateLabel"] = stateLabel(s.state);
     m["group"] = stateGroup(s.state);
@@ -676,23 +515,6 @@ QVariantMap AppController::agentMap(const Session &s) const
         m["sourceLinkLabel"] = QString();
         m["sourceExternalId"] = QString();
     }
-    const auto pending = m_approvals.pendingFor(s.id);
-    m["pendingApprovalCount"] = int(pending.size());
-    if (!pending.isEmpty()) {
-        m["firstApprovalId"] = pending.first().id;
-        m["firstApprovalLabel"] = sy::approvalCapabilityLabel(pending.first());
-        m["firstApprovalDetail"] = pending.first().detail;
-        m["firstApprovalAlso"] = approvalAlso(pending.first());
-        m["firstApprovalWarning"] = pending.first().warning;
-        m["firstApprovalFolder"] = approvalFolderMap(pending.first());
-    } else {
-        m["firstApprovalFolder"] = QVariantMap();
-        m["firstApprovalWarning"] = QString();
-        m["firstApprovalAlso"] = QVariantList();
-        m["firstApprovalId"] = QString();
-        m["firstApprovalLabel"] = QString();
-        m["firstApprovalDetail"] = QString();
-    }
     return m;
 }
 
@@ -702,12 +524,6 @@ QVariantMap AppController::selectedAgent() const
     return s ? agentMap(*s) : QVariantMap();
 }
 
-QVariantList AppController::policies() const
-{
-    QVariantList out;
-    for (const auto &p : m_policies) out << p.toJson().toVariantMap();
-    return out;
-}
 QVariantList AppController::repos() const
 {
     QVariantList out;
@@ -737,19 +553,6 @@ QStringList AppController::hostNames() const
     QStringList out{QStringLiteral("local")};
     for (const auto &h : m_hosts.all()) if (h.name != QLatin1String("local")) out << h.name;
     return out;
-}
-
-QVariantList AppController::capabilities() const
-{
-    QVariantList out;
-    for (const auto &wire : allWireValues<Capability>())
-        out << QVariantMap{{"id", wire}, {"label", sy::capabilityLabel(*fromWire<Capability>(wire))}};
-    return out;
-}
-QString AppController::capabilityLabel(const QString &wire) const
-{
-    const auto c = fromWire<Capability>(wire);
-    return c ? sy::capabilityLabel(*c) : humanizedCapability(wire);
 }
 
 QVariantMap AppController::inboxItem(const QString &id) const
@@ -1143,7 +946,7 @@ QStringList AppController::workingAgentNames() const
 {
     QStringList names;
     for (const auto &a : m_agents.all())
-        if (a.state == SessionState::Running || a.state == SessionState::Planning || a.state == SessionState::Preparing) names << (a.name.isEmpty() ? a.id : a.name);
+        if (a.state == SessionState::Running || a.state == SessionState::Preparing) names << (a.name.isEmpty() ? a.id : a.name);
     return names;
 }
 

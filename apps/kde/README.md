@@ -34,28 +34,32 @@ Tests that prove it: `tst_terminal` (programs run inside the part, switching kee
 ## Layout
 
 Sidebar (New agent, search, Inbox, agents grouped Waiting on me / Running / Review / Done, Hosts, Settings, Core
-status) and a focus pane. The agent page is: one header row, at most one banner row (approval, plan ready,
-question, credentials, failed, preparing, review), one row of tabs plus branch and source, then the terminal.
+status) and a focus pane. The agent page is: one header row, at most one banner row (interrupted, terminal,
+credentials, question, waiting, failed, preparing, review), one row of tabs plus branch and source, then the terminal.
 Failed agents are grouped under Running so they stay visible. Primary buttons are Signal Orange with Carbon
 Black text (`PrimaryButton.qml`); orange is never used with white text.
 
 All screens of design 12.4 exist and are wired: Inbox, Send-to-agent sheet, New-agent sheet (repo, existing
-folder, scratch), Agent (all seven tabs), approvals (banner, tab, tray menu, notification actions), Settings
-(General, Sources, Agents, Policies, Credentials, Hosts, Finish defaults, Obsidian export). Each screen has
+folder, scratch), Agent (all six tabs), Settings
+(General, Sources, Agents, Credentials, Hosts, Finish defaults, Obsidian export). Each screen has
 disconnected, empty and error states. When Core is unreachable the app offers "Start Switchyard Core"
 (`systemctl --user start switchyard-core.service`, argv, no shell) and shows the error output if it fails.
 
-Admin methods ask KWallet to unlock first (`KWalletAuthenticator`), then call `admin.unlock`, cache the token
-until it expires and retry once on -32002. Connector tokens (`connectors.set_token`) go through a masked,
-write-only field that is cleared on send and never read back or logged. Older Cores without `connectors.*` are
-handled (feature shown as unsupported, no error).
+Agents run as in your own terminal: the app has no approvals, policies, consent dialogs or unlock prompts, and each
+agent follows only its own global and repository Claude or Codex configuration. An agent that waits for you is shown as
+waiting, Core's `waiting_on_you` notice raises a notification that opens its terminal, and you answer it there.
+Connector tokens (`connectors.set_token`) go through a masked, write-only field that is cleared on send and never read
+back or logged. Older Cores without `connectors.*` are handled (feature shown as unsupported, no error).
+
+Settings > Credentials lists credentials every agent can use (`credentials.list`, `save`, `delete`): name, store (KDE
+Wallet, Secret Service, AWS Secrets Manager, 1Password or an AWS role), environment variable and reference. A value typed
+there is only sent with the save, never shown again or kept.
 
 ## Skills and plugins, and keeping state
 
 The sidebar has a Skills & Plugins page (design 12.6): one list for Claude Code and Codex with CLI, kind, scope
 and text filters, a detail view (version, source, files, parent plugin, rendered SKILL.md or README), turn on/off,
-install from a marketplace, update, remove and marketplace management. Changes go through the KWallet unlock;
-`can_toggle` and `can_remove` are respected; anything with `runs_code` (or a marketplace plugin that cannot say)
+install from a marketplace, update, remove and marketplace management. `can_toggle` and `can_remove` are respected; anything with `runs_code` (or a marketplace plugin that cannot say)
 is called out plainly before it is confirmed, and every change says running agents pick it up after a restart.
 Each agent's Info tab lists what that agent sees (`extensions.list` with `session_id`). Markdown from third
 parties goes through `sy::sanitizeMarkdown`: images are replaced by their alt text, HTML is escaped, and links open
@@ -66,27 +70,10 @@ page, each agent's tab, filters, sidebar width and window geometry. A saved agen
 first agent waiting on you. Closing the window hides to the tray and every agent keeps running (without a tray it counts as Quit). Quitting asks first when agents
 are working, then stops them; Core brings them back by itself when the app opens again.
 
-## Sandbox notes, project hooks and failures
+## Failures
 
-Sessions carry `known_gaps` (what the sandbox cannot cover), `outside_policy` (the repository's own hooks and MCP
-servers), `uses_lfs`, `failure_reason` and `needs_project_consent`, all optional and read leniently. The New agent
-and Send dialogs ask `policies.known_gaps {agent, host}` for the chosen agent and show the answer quietly before
-Start; "method not found" (an older Core) means no list. The Info tab shows known gaps, what runs outside the policy
-and an LFS note, each only when there is something to say. When `needs_project_consent` is true the app opens a
-dialog listing every hook in full with three choices: Allow and start (`sessions.retry` with `trust_project_hooks`),
-Start without the repository's Claude settings (`isolate_project`, which also ignores its CLAUDE.md and skills) and
-Discard (`sessions.discard`, which Core accepts for scratch sessions and for agents that never started). Nothing is the
-default button. A failed agent shows its whole `failure_reason` with Retry, and Discard unless it is a scratch agent.
-
-`outside_policy` entries are any risky project setting (hooks, MCP servers, `statusLine = {...}`), shown in full in a scrollable
-list. When `unreviewable_files` is not empty the dialog lists those reasons and offers only "Run without the project's
-settings" (`isolate_project`) and Discard, never Trust (Core refuses it). While `plan_first` is set and `plan_approved` is
-not, the Plan tab's Approve button stays reachable in every state (the agent is gated, also after an approval during planning).
-
-An approval's optional `warning` (what approving really opens, for example a host opened to the agent's whole sandbox)
-is shown in full under the approve and deny buttons, in the banner and on the Approvals card. A notification never
-carries Allow or Deny for such a request, only Open. Approving a warned request restarts the agent in the same terminal (Core sends `restart` to `yard run`).
-A terminal that ends offers Open again.
+A failed agent shows its whole `failure_reason` with Retry, and Discard unless it is a scratch agent. A terminal that
+ends offers Open again.
 
 ## Updates
 
@@ -94,7 +81,7 @@ Core finds and installs new versions (docs/api.md "Updates"); the app only shows
 window says "Switchyard X is available" with Update Now, What's New (the notes go through the same safe Markdown path as
 other third-party text), Open Release Page (https only) and Later (hides it until the app restarts or a newer version
 appears). Settings > General has the version, when Core last looked, Check Now and the automatic-check setting
-(`check_for_updates`, saved with the other admin settings). A tray entry offers the same. A Core without `updates.*`
+(`check_for_updates`, saved with the other settings). A tray entry offers the same. A Core without `updates.*`
 shows none of this and no error.
 
 While updating the banner shows the download percent, then "Installing... Your system asks for your password." with the
@@ -133,7 +120,7 @@ Tests: `tst_wire` (serde-shaped JSON), `tst_client` (socket client vs a fake ser
 `tst_markdown`, `tst_restore`, `tst_qml` (compiles every QML file, tours every screen and tab, and fails on any QML warning).
 `apps/kde/scripts/e2e-core.sh` runs the app (`tests/tst_e2e_direct.cpp`) against the real `switchyard-core` built from this repo
 (Rust in a container, `SWITCHYARD_DIRECT_TERMINAL=1`), with a temporary HOME, data dir and socket and `scripts/fake-agent.sh` as the agent,
-in real Konsole parts through the real `yard run`: create agents, type, approve a command, open the diff, quit and reopen, crash the app, kill Core. It found two bugs the fake
+in real Konsole parts through the real `yard run`: create agents, type, open the diff, quit and reopen, crash the app, kill Core. It found two bugs the fake
 could not: a tab switch saved the previous tab, and the Diff tab never refreshed.
 `build/bin/switchyard-fake-core <socket>` serves demo data so the app can be tried without the Rust daemon:
 `switchyard --socket <socket>`.
@@ -148,7 +135,7 @@ Both this app (`switchyard-kde`) and the GNOME app own `/usr/bin/switchyard`; in
 
 ## Not verified on a real desktop
 
-Konsole colours/profile, KWallet prompt, KStatusNotifierItem and KNotification rendering on Plasma, Wayland
+Konsole colours/profile, KStatusNotifierItem and KNotification rendering on Plasma, Wayland
 behaviour, icon theme rendering (the container has no icon theme, so chip icons are blank in screenshots) and the
 real Core are untested here.
 

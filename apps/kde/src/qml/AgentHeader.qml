@@ -3,13 +3,13 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-/// Header row: title, source, agent, host, policy, state, and the agent's actions.
+/// Header row: title, source, agent, host, state, and the agent's actions.
 RowLayout {
     id: header
     property var agent: ({})
     signal linkRequested()
     signal showTab(string name)
-    // A narrow window (960 px) keeps the name, the state and the actions; the chips for agent, host and policy go to Info.
+    // A narrow window (960 px) keeps the name, the state and the actions; the chips for agent and host go to Info.
     readonly property bool compact: width < Kirigami.Units.gridUnit * 56
     readonly property int buttonDisplay: compact ? QQC2.AbstractButton.IconOnly : QQC2.AbstractButton.TextBesideIcon
     spacing: Kirigami.Units.smallSpacing
@@ -48,7 +48,6 @@ RowLayout {
     }
     Chip { visible: !header.compact; text: header.agent.agent === "codex" ? "Codex" : "Claude Code"; iconName: "utilities-terminal" }
     Chip { visible: !header.compact; text: header.agent.host || "local"; iconName: "network-server" }
-    Chip { text: header.agent.policy || ""; iconName: "security-medium"; visible: !!header.agent.policy && !header.compact }
     StateChip { state: header.agent.state || ""; label: header.agent.stateLabel || "" }
     Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
 
@@ -78,7 +77,7 @@ RowLayout {
         display: header.buttonDisplay
         QQC2.ToolTip.visible: hovered && header.compact && text !== ""
         QQC2.ToolTip.text: text
-        visible: header.agent.state === "failed" && header.agent.needsProjectConsent !== true && !header.agent.failureReason
+        visible: header.agent.state === "failed" && !header.agent.failureReason
         text: "Retry"
         icon.name: "view-refresh"
         onClicked: app.call("sessions.retry", { id: header.agent.id })

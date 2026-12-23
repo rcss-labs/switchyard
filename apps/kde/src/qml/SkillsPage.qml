@@ -251,7 +251,7 @@ Item {
                                 // Kirigami.Icon draws through its own scene graph node that was painted above the dimmed
                                 // overlay, through the confirmation dialog. Rendering it into a layer makes it an ordinary item.
                                 layer.enabled: true
-                                QQC2.ToolTip.text: "Runs code outside the agent's sandbox"
+                                QQC2.ToolTip.text: "Runs code with your access"
                                 QQC2.ToolTip.visible: hover.hovered
                                 HoverHandler { id: hover }
                             }

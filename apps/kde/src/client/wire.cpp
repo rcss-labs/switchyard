@@ -56,34 +56,6 @@ QDateTime parseTime(const QJsonValue &v)
 }
 QString formatTime(const QDateTime &t) { return t.toUTC().toString(Qt::ISODateWithMs); }
 
-QJsonObject overridesToJson(const QMap<Capability, RuleMode> &overrides)
-{
-    QJsonObject o;
-    for (auto it = overrides.cbegin(); it != overrides.cend(); ++it) o.insert(toWire(it.key()), toWire(it.value()));
-    return o;
-}
-QMap<Capability, RuleMode> overridesFromJson(const QJsonObject &o)
-{
-    QMap<Capability, RuleMode> out;
-    for (auto it = o.begin(); it != o.end(); ++it) {
-        const auto cap = fromWire<Capability>(it.key());
-        const auto mode = fromWire<RuleMode>(it.value().toString());
-        if (cap && mode) out.insert(*cap, *mode);
-    }
-    return out;
-}
-
-bool isAdminMethod(const QString &m)
-{
-    static const QSet<QString> admin{method::PoliciesSave, method::PoliciesDelete, method::SettingsSave,
-                                     method::CredentialsSave, method::CredentialsDelete, method::HostsAdd,
-                                     method::HostsRemove, method::ConnectorsSetToken,
-                                     method::ExtensionsSetEnabled, method::ExtensionsInstall, method::ExtensionsUpdate,
-                                     method::ExtensionsRemove, method::MarketplacesAdd, method::MarketplacesRemove,
-                                     method::ToolFilesSave};
-    return admin.contains(m);
-}
-
 TokenUsage TokenUsage::fromJson(const QJsonObject &o)
 {
     TokenUsage u;
@@ -153,23 +125,13 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.branch = str(o, "branch");
     s.baseBranch = str(o, "base_branch");
     s.graduatedTo = str(o, "graduated_to");
-    s.policy = str(o, "policy");
-    s.overrides = overridesFromJson(o.value("overrides").toObject());
     s.state = enumField(o, "state", SessionState::Running);
     s.waitingReason = fromWire<WaitingReason>(str(o, "waiting_reason"));
     s.prUrl = str(o, "pr_url");
     s.createdAt = parseTime(o.value("created_at"));
     s.endedAt = parseTime(o.value("ended_at"));
     s.usage = TokenUsage::fromJson(o.value("usage").toObject());
-    s.knownGaps = stringList(o, "known_gaps");
-    s.outsidePolicy = stringList(o, "outside_policy");
-    s.usesLfs = flag(o, "uses_lfs", false);
     s.failureReason = str(o, "failure_reason");
-    s.needsProjectConsent = flag(o, "needs_project_consent", false);
-    s.unreviewableFiles = stringList(o, "unreviewable_files");
-    s.planFirst = flag(o, "plan_first", false);
-    s.planApproved = flag(o, "plan_approved", false);
-    s.extraFolders = stringList(o, "extra_folders");
     s.terminal = enumField(o, "terminal", TerminalStatus::None);
     const auto interruption = o.value("interruption").toObject();
     if (!str(interruption, "cause").isEmpty())
@@ -183,7 +145,7 @@ QJsonObject Session::toJson() const
 {
     QJsonObject o{{"id", id}, {"name", name}, {"agent", toWire(agent)}, {"host", host},
                   {"workspace_kind", toWire(workspaceKind)}, {"path", path},
-                  {"policy", policy}, {"overrides", overridesToJson(overrides)}, {"state", toWire(state)},
+                  {"state", toWire(state)},
                   {"usage", usage.toJson()}};
     putIf(o, "source_item_id", sourceItemId);
     putIf(o, "repo_path", repoPath);
@@ -194,15 +156,7 @@ QJsonObject Session::toJson() const
     if (waitingReason) o.insert("waiting_reason", toWire(*waitingReason));
     putTime(o, "created_at", createdAt);
     putTime(o, "ended_at", endedAt);
-    if (!knownGaps.isEmpty()) o.insert("known_gaps", QJsonArray::fromStringList(knownGaps));
-    if (!outsidePolicy.isEmpty()) o.insert("outside_policy", QJsonArray::fromStringList(outsidePolicy));
-    if (usesLfs) o.insert("uses_lfs", true);
     putIf(o, "failure_reason", failureReason);
-    if (needsProjectConsent) o.insert("needs_project_consent", true);
-    if (!unreviewableFiles.isEmpty()) o.insert("unreviewable_files", QJsonArray::fromStringList(unreviewableFiles));
-    if (planFirst) o.insert("plan_first", true);
-    if (planApproved) o.insert("plan_approved", true);
-    if (!extraFolders.isEmpty()) o.insert("extra_folders", QJsonArray::fromStringList(extraFolders));
     if (terminal != TerminalStatus::None) o.insert("terminal", toWire(terminal));
     if (interruption) o.insert("interruption", QJsonObject{{"cause", interruption->cause}, {"was_working", interruption->wasWorking}, {"at", formatTime(interruption->at)}});
     putIf(o, "last_message", lastMessage);
@@ -211,100 +165,14 @@ QJsonObject Session::toJson() const
     return o;
 }
 
-CapabilityRule CapabilityRule::fromJson(const QJsonObject &o)
-{
-    return {enumField(o, "mode", RuleMode::Ask), flag(o, "approvable", true)};
-}
-QJsonObject CapabilityRule::toJson() const { return {{"mode", toWire(mode)}, {"approvable", approvable}}; }
-
-std::optional<PolicyProfile> PolicyProfile::fromJson(const QJsonObject &o)
-{
-    if (str(o, "name").isEmpty()) return std::nullopt;
-    PolicyProfile p;
-    p.name = str(o, "name");
-    const auto rules = o.value("rules").toObject();
-    for (auto it = rules.begin(); it != rules.end(); ++it)
-        if (const auto cap = fromWire<Capability>(it.key())) p.rules.insert(*cap, CapabilityRule::fromJson(it.value().toObject()));
-        else p.unknownRules.insert(it.key(), it.value());
-    p.networkAllowlist = strings(o, "network_allowlist");
-    p.protectedBranches = strings(o, "protected_branches");
-    p.prodAwsProfiles = strings(o, "prod_aws_profiles");
-    p.credentialBindings = strings(o, "credential_bindings");
-    p.mcpAllowlist = strings(o, "mcp_allowlist");
-    return p;
-}
-QJsonObject PolicyProfile::toJson() const
-{
-    QJsonObject r = unknownRules;
-    for (auto it = rules.cbegin(); it != rules.cend(); ++it) r.insert(toWire(it.key()), it.value().toJson());
-    return {{"name", name}, {"rules", r}, {"network_allowlist", toArray(networkAllowlist)},
-            {"protected_branches", toArray(protectedBranches)}, {"prod_aws_profiles", toArray(prodAwsProfiles)},
-            {"credential_bindings", toArray(credentialBindings)}, {"mcp_allowlist", toArray(mcpAllowlist)}};
-}
-
-std::optional<Approval> Approval::fromJson(const QJsonObject &o)
-{
-    if (str(o, "id").isEmpty()) return std::nullopt;
-    Approval a;
-    a.id = str(o, "id");
-    a.sessionId = str(o, "session_id");
-    a.capabilityName = str(o, "capability");
-    a.capability = enumField(o, "capability", Capability::WorkspaceFiles);
-    a.detail = str(o, "detail");
-    for (const auto &x : o.value("also").toArray()) { // absent or malformed means none
-        const auto part = x.toObject();
-        if (!part.value("capability").toString().isEmpty()) a.also.append({part.value("capability").toString(), part.value("detail").toString()});
-    }
-    a.requestedAt = parseTime(o.value("requested_at"));
-    a.decision = fromWire<ApprovalDecision>(str(o, "decision"));
-    a.answeredFrom = fromWire<AnsweredFrom>(str(o, "answered_from"));
-    a.note = str(o, "note");
-    a.warning = str(o, "warning");
-    const auto folder = o.value("folder").toObject(); // absent, null or without a path: there is no folder to open
-    if (!str(folder, "path").isEmpty()) {
-        const QString shown = str(folder, "shown_path"); // an older Core has none: the path is shown
-        a.folder = ApprovalFolder{str(folder, "path"), str(folder, "name"), flag(folder, "is_repo", false), flag(folder, "dirty", false),
-                                  shown.isEmpty() ? str(folder, "path") : shown, str(folder, "access"), str(folder, "about"),
-                                  stringList(folder, "other_agents"), flag(folder, "only_whole_folder", false)};
-    }
-    a.decidedAt = parseTime(o.value("decided_at"));
-    return a;
-}
-QJsonObject Approval::toJson() const
-{
-    QJsonObject o{{"id", id}, {"session_id", sessionId}, {"capability", capabilityName.isEmpty() ? toWire(capability) : capabilityName}, {"detail", detail}};
-    if (!also.isEmpty()) {
-        QJsonArray parts;
-        for (const auto &p : also) parts.append(QJsonObject{{"capability", p.capability}, {"detail", p.detail}});
-        o.insert("also", parts);
-    }
-    putTime(o, "requested_at", requestedAt);
-    if (decision) o.insert("decision", toWire(*decision));
-    if (answeredFrom) o.insert("answered_from", toWire(*answeredFrom));
-    putIf(o, "note", note);
-    putTime(o, "decided_at", decidedAt);
-    putIf(o, "warning", warning);
-    if (folder) {
-        QJsonObject f{{"path", folder->path}, {"shown_path", folder->shownPath.isEmpty() ? folder->path : folder->shownPath}, {"name", folder->name},
-                      {"is_repo", folder->isRepo}, {"dirty", folder->dirty}};
-        putIf(f, "access", folder->access);
-        putIf(f, "about", folder->about);
-        if (!folder->otherAgents.isEmpty()) f.insert("other_agents", QJsonArray::fromStringList(folder->otherAgents));
-        if (folder->onlyWholeFolder) f.insert("only_whole_folder", true);
-        o.insert("folder", f);
-    }
-    return o;
-}
-
 std::optional<CredentialBinding> CredentialBinding::fromJson(const QJsonObject &o)
 {
     if (str(o, "name").isEmpty()) return std::nullopt;
     CredentialBinding c;
     c.name = str(o, "name");
-    c.kind = enumField(o, "kind", CredentialKind::AwsRole);
+    c.kind = str(o, "kind");
     c.reference = str(o, "reference");
     c.ttlSeconds = quint32(u64(o, "ttl_seconds", 900));
-    c.visibility = enumField(o, "visibility", CredentialVisibility::HelperOnly);
     c.envVar = str(o, "env_var");
     c.awsSourceProfile = str(o, "aws_source_profile");
     c.awsRegion = str(o, "aws_region");
@@ -312,8 +180,7 @@ std::optional<CredentialBinding> CredentialBinding::fromJson(const QJsonObject &
 }
 QJsonObject CredentialBinding::toJson() const
 {
-    QJsonObject o{{"name", name}, {"kind", toWire(kind)}, {"reference", reference}, {"ttl_seconds", double(ttlSeconds)},
-                  {"visibility", toWire(visibility)}};
+    QJsonObject o{{"name", name}, {"kind", kind}, {"reference", reference}, {"ttl_seconds", double(ttlSeconds)}};
     putIf(o, "env_var", envVar);
     putIf(o, "aws_source_profile", awsSourceProfile);
     putIf(o, "aws_region", awsRegion);
@@ -350,14 +217,13 @@ std::optional<RepoConfig> RepoConfig::fromJson(const QJsonObject &o)
     r.path = str(o, "path");
     r.defaultBaseBranch = str(o, "default_base_branch");
     r.defaultAgent = enumField(o, "default_agent", AgentKind::Claude);
-    r.defaultPolicy = str(o, "default_policy");
     r.worktreeRoot = str(o, "worktree_root");
     return r;
 }
 QJsonObject RepoConfig::toJson() const
 {
     return {{"path", path}, {"default_base_branch", defaultBaseBranch}, {"default_agent", toWire(defaultAgent)},
-            {"default_policy", defaultPolicy}, {"worktree_root", worktreeRoot}};
+            {"worktree_root", worktreeRoot}};
 }
 
 std::optional<Note> Note::fromJson(const QJsonObject &o)
@@ -418,12 +284,13 @@ Settings Settings::fromJson(const QJsonObject &o)
     text("jira_email", s.jiraEmail);
     text("jira_jql", s.jiraJql);
     text("slack_trigger_emoji", s.slackTriggerEmoji);
+    s.slackMentionDays = u64(o, "slack_mention_days", s.slackMentionDays);
+    s.slackMentions = flag(o, "slack_mentions", s.slackMentions);
+    s.slackSaved = flag(o, "slack_saved", s.slackSaved);
+    s.slackReactions = flag(o, "slack_reactions", s.slackReactions);
     for (const auto &v : o.value("enabled_sources").toArray())
         if (const auto k = fromWire<SourceKind>(v.toString())) s.enabledSources << *k;
     s.defaultAgent = enumField(o, "default_agent", s.defaultAgent);
-    text("default_policy", s.defaultPolicy);
-    s.planFirstSourced = flag(o, "plan_first_sourced", s.planFirstSourced);
-    s.planFirstBlank = flag(o, "plan_first_blank", s.planFirstBlank);
     text("scratch_root", s.scratchRoot);
     text("graduate_root", s.graduateRoot);
     s.finishDefaults = FinishSteps::fromJson(o.value("finish_defaults").toObject());
@@ -441,8 +308,9 @@ QJsonObject Settings::toJson() const
     QJsonObject out = received;
     const QJsonObject known{{"poll_interval_seconds", double(pollIntervalSeconds)}, {"jira_base_url", jiraBaseUrl},
             {"jira_email", jiraEmail}, {"jira_jql", jiraJql}, {"slack_trigger_emoji", slackTriggerEmoji},
-            {"enabled_sources", sources}, {"default_agent", toWire(defaultAgent)}, {"default_policy", defaultPolicy},
-            {"plan_first_sourced", planFirstSourced}, {"plan_first_blank", planFirstBlank},
+            {"slack_mention_days", double(slackMentionDays)}, {"slack_mentions", slackMentions}, {"slack_saved", slackSaved},
+            {"slack_reactions", slackReactions},
+            {"enabled_sources", sources}, {"default_agent", toWire(defaultAgent)},
             {"scratch_root", scratchRoot}, {"graduate_root", graduateRoot}, {"finish_defaults", finishDefaults.toJson()},
             {"obsidian_export_dir", obsidianExportDir}, {"check_for_updates", checkForUpdates},
             {"suggest_workspace", suggestWorkspace}};
@@ -504,11 +372,6 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
     } else if (type == QLatin1String("session_removed")) {
         e.type = Type::SessionRemoved;
         e.id = str(data, "id");
-    } else if (type == QLatin1String("approval_requested") || type == QLatin1String("approval_decided")) {
-        const auto a = Approval::fromJson(data);
-        if (!a) return std::nullopt;
-        e.type = type == QLatin1String("approval_requested") ? Type::ApprovalRequested : Type::ApprovalDecided;
-        e.approval = *a;
     } else if (type == QLatin1String("inbox_changed")) {
         e.type = Type::InboxChanged;
         e.unseen = quint32(u64(data, "unseen"));
@@ -557,15 +420,6 @@ WorkspaceSuggestion WorkspaceSuggestion::fromJson(const QJsonObject &o)
     return s;
 }
 
-QJsonObject DecideApproval::toJson() const
-{
-    QJsonObject o{{"id", id}, {"decision", toWire(decision)}, {"answered_from", toWire(answeredFrom)}};
-    putIf(o, "note", note);
-    putIf(o, "admin_token", adminToken);
-    if (openFolder) o.insert("open_folder", true);
-    return o;
-}
-
 QJsonObject CreateSessionRequest::toJson() const
 {
     QJsonObject ws{{"kind", toWire(workspace)}};
@@ -580,13 +434,9 @@ QJsonObject CreateSessionRequest::toJson() const
     putIf(o, "name", name);
     putIf(o, "source_item_id", sourceItemId);
     putIf(o, "agent", agent);
-    putIf(o, "policy", policy);
     putIf(o, "host", host);
     putIf(o, "first_prompt", firstPrompt);
-    if (!extraFolders.isEmpty()) o.insert("extra_folders", QJsonArray::fromStringList(extraFolders));
-    if (planFirst) o.insert("plan_first", *planFirst);
     if (remoteControl) o.insert("remote_control", *remoteControl);
-    if (!overrides.isEmpty()) o.insert("overrides", overridesToJson(overrides));
     return o;
 }
 
@@ -635,8 +485,6 @@ UsageSession UsageSession::fromJson(const QJsonObject &o)
     s.endedAt = parseTime(o.value("ended_at"));
     s.workedSeconds = optU64(o, "worked_seconds");
     s.waitedSeconds = optU64(o, "waited_seconds");
-    s.approvalsAllowed = quint32(u64(o, "approvals_allowed"));
-    s.approvalsDenied = quint32(u64(o, "approvals_denied"));
     s.pullRequest = flag(o, "pull_request");
     return s;
 }
@@ -646,7 +494,6 @@ QJsonObject UsageSession::toJson() const
             {"state", state ? QJsonValue(toWire(*state)) : QJsonValue(QJsonValue::Null)},
             {"created_at", jsonOfTime(createdAt)}, {"ended_at", jsonOfTime(endedAt)},
             {"worked_seconds", jsonOf(workedSeconds)}, {"waited_seconds", jsonOf(waitedSeconds)},
-            {"approvals_allowed", double(approvalsAllowed)}, {"approvals_denied", double(approvalsDenied)},
             {"pull_request", pullRequest}};
 }
 

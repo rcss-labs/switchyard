@@ -3,7 +3,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-/// Finish steps, each optional, defaulting to the admin settings (design 6.4).
+/// Finish steps, each optional, defaulting to the finish settings (design 6.4).
 SyDialog {
     id: dialog
     property var agent: ({})

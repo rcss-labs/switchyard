@@ -6,13 +6,9 @@ import org.kde.kirigami as Kirigami
 SettingsPane {
     id: pane
     title: "General"
-    admin: true
     function load() {
         poll.value = app.settings.poll_interval_seconds || 120
         agent.currentIndex = Math.max(0, ["claude", "codex"].indexOf(app.settings.default_agent || "claude"))
-        const p = policy.find(app.settings.default_policy || "balanced"); policy.currentIndex = p >= 0 ? p : 0
-        planSourced.checked = app.settings.plan_first_sourced !== false
-        planBlank.checked = app.settings.plan_first_blank === true
         remoteControl.checked = app.settings.remote_control !== false
         scratch.text = app.settings.scratch_root || ""
         graduate.text = app.settings.graduate_root || ""
@@ -31,7 +27,6 @@ SettingsPane {
     // A Core without the setting is not given one: saving keeps every field Core sent, and adds this one only when there is a row for it.
     onSaveRequested: saveSettings(Object.assign({
         poll_interval_seconds: poll.value, default_agent: agent.currentIndex === 1 ? "codex" : "claude",
-        default_policy: policy.currentText, plan_first_sourced: planSourced.checked, plan_first_blank: planBlank.checked,
         scratch_root: scratch.text, graduate_root: graduate.text, check_for_updates: checkUpdates.checked, suggest_workspace: suggestWorkspace.checked,
         claude_path: claudeProgram.text.trim(), codex_path: codexProgram.text.trim() },
         remoteControl.visible ? { remote_control: remoteControl.checked } : {}))
@@ -90,9 +85,6 @@ SettingsPane {
                     Layout.fillWidth: true
         QQC2.SpinBox { id: poll; Kirigami.FormData.label: "Check sources every (seconds):"; from: 30; to: 3600; stepSize: 30; editable: true }
         QQC2.ComboBox { id: agent; Kirigami.FormData.label: "Default agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code" }
-        QQC2.ComboBox { id: policy; Kirigami.FormData.label: "Default policy:"; model: app.policyNames }
-        QQC2.CheckBox { id: planSourced; Kirigami.FormData.label: "Plan first:"; text: "For agents started from a ticket, PR or thread" }
-        QQC2.CheckBox { id: planBlank; text: "For blank agents with a first prompt" }
         QQC2.CheckBox {
             id: remoteControl
             objectName: "remoteControlSetting"

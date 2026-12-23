@@ -5,7 +5,6 @@
 #include <QQuickStyle>
 #include <QQmlEngine>
 
-#include "adminauth.h"
 #include "appcontroller.h"
 #include "themeapplier.h"
 #include "mainwindow.h"
@@ -40,17 +39,15 @@ int main(int argc, char **argv)
     QIcon::setFallbackThemeName(QStringLiteral("breeze"));
     registerSwitchyardQmlTypes();
 
-    KWalletAuthenticator authenticator;
     AppController controller;
     // Fixed now, before any update replaces the files: afterwards Linux reports this path as "... (deleted)".
     controller.setExecutablePath(QCoreApplication::applicationFilePath());
     controller.setAppVersion(QStringLiteral(SWITCHYARD_VERSION));
-    controller.setAuthenticator(&authenticator);
     ViewState viewState(ViewState::defaultPath());
     KColorSchemeApplier themeApplier;
     controller.setThemeApplier(&themeApplier); // before the saved view state, which carries the Theme setting
     controller.setViewState(&viewState);
-    MainWindow window(&controller, &authenticator);
+    MainWindow window(&controller);
     window.show();
     controller.connectToCore(parser.value(socketOption));
     return app.exec();

@@ -22,10 +22,17 @@ Item {
     onShowDismissedChanged: applyFilters()
 
     property var chosen: ({})
-    function refreshChosen() { chosen = list.chosenId !== "" ? app.inboxItem(list.chosenId) : ({}) }
+    function refreshChosen() { chosen = list.chosenId !== "" ? app.inboxItem(list.chosenId) : ({}); dismissible = shownUndismissed() }
+    /// The items on screen that "Dismiss all" would dismiss.
+    property var dismissible: []
+    function shownUndismissed() {
+        const ids = []
+        for (let i = 0; i < list.count; ++i) { const item = app.inbox.get(i); if (item.itemId && !item.dismissed) ids.push(item.itemId) }
+        return ids
+    }
     function listHas(id) { for (let i = 0; i < list.count; ++i) if (app.inbox.get(i).itemId === id) return true; return false }
     function ensureChosen() {
-        if (list.chosenId === "" || !listHas(list.chosenId)) list.chosenId = list.count > 0 ? app.inbox.get(0).itemId : ""
+        if (list.chosenId === "" || !listHas(list.chosenId)) list.chosenId = list.count > 0 ? app.inbox.get(0).itemId || "" : "" // empty while the list is being replaced
         refreshChosen()
     }
 
@@ -68,6 +75,13 @@ Item {
                 enabled: !page.refreshing
                 onClicked: page.refresh()
             }
+            QQC2.Button {
+                objectName: "dismissAllButton"
+                text: "Dismiss all"
+                icon.name: "edit-clear-all"
+                enabled: page.dismissible.length > 0
+                onClicked: dismissAll.ask(page.shownUndismissed())
+            }
         }
         Kirigami.InlineMessage {
             Layout.fillWidth: true
@@ -77,6 +91,7 @@ Item {
             actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshInbox() }
         }
         Kirigami.InlineMessage {
+            objectName: "inboxActionError"
             Layout.fillWidth: true
             visible: page.actionError !== ""
             type: Kirigami.MessageType.Error
@@ -151,6 +166,35 @@ Item {
                 item: page.chosen
                 onSend: (item) => page.sendToAgent(item)
                 onFailed: (message) => page.actionError = message
+            }
+        }
+    }
+
+    SyDialog {
+        id: dismissAll
+        objectName: "dismissAllDialog"
+        /// Taken when the question opens: an item that arrives while it is open is not dismissed.
+        property var ids: []
+        function ask(shown) { ids = shown; open() }
+        title: ids.length === 1 ? "Dismiss 1 item?" : "Dismiss " + ids.length + " items?"
+        onOpened: dismissButtons.focusCancel()
+        ColumnLayout {
+            spacing: Kirigami.Units.largeSpacing
+            QQC2.Label {
+                objectName: "dismissAllMessage"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: "Only the items shown now are dismissed. You can still see them with Show dismissed."
+            }
+            DialogButtons {
+                id: dismissButtons
+                objectName: "dismissAllButtons"
+                acceptText: "Dismiss"
+                onRejected: dismissAll.close()
+                onAccepted: {
+                    dismissAll.close()
+                    app.call("inbox.dismiss_many", { ids: dismissAll.ids }, function(ok, r, m) { if (!ok) page.actionError = m })
+                }
             }
         }
     }

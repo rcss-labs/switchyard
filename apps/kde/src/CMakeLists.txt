@@ -22,19 +22,18 @@ if(BUILD_TESTING)
     target_link_libraries(switchyard-fake-core PRIVATE switchyard_testing Qt6::Core)
 endif()
 
-# Qt Widgets + KDE Frameworks layer: terminals, tray, notifications, wallet.
+# Qt Widgets + KDE Frameworks layer: terminals, tray, notifications.
 add_library(switchyard_kde STATIC
     app/terminalhost.cpp app/terminalhost.h
     app/viewstate.cpp app/viewstate.h
     app/appcontroller.cpp app/appcontroller.h
-    app/adminauth.cpp app/adminauth.h
     app/terminalbridge.cpp app/terminalbridge.h
     app/terminalslot.cpp app/terminalslot.h
     app/mainwindow.cpp app/mainwindow.h
     app/graphs.cpp app/graphs.h
     app/themeapplier.cpp app/themeapplier.h
 )
-target_link_libraries(switchyard_kde PUBLIC switchyard_client Qt6::DBus Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickWidgets KF6::Parts KF6::Wallet KF6::Notifications KF6::StatusNotifierItem KF6::CoreAddons KF6::ColorScheme)
+target_link_libraries(switchyard_kde PUBLIC switchyard_client Qt6::DBus Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickWidgets KF6::Parts KF6::Notifications KF6::StatusNotifierItem KF6::CoreAddons KF6::ColorScheme)
 set_target_properties(switchyard_kde PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 
@@ -55,8 +54,6 @@ qt_add_qml_module(switchyard_ui
     QML_FILES
         qml/AgentBanner.qml
         qml/Badge.qml
-        qml/KnownGaps.qml
-        qml/ProjectConsentDialog.qml
         qml/TextBlock.qml
         qml/MarkdownView.qml
         qml/ExtensionDetail.qml
@@ -68,14 +65,12 @@ qt_add_qml_module(switchyard_ui
         qml/AgentPage.qml
         qml/AgentSheet.qml
         qml/AgentsPane.qml
-        qml/ApprovalsTab.qml
         qml/Brand.qml
         qml/BriefTab.qml
         qml/Chip.qml
         qml/ConnectorTokenRow.qml
         qml/ProgramRow.qml
         qml/CredentialsPane.qml
-        qml/DenyDialog.qml
         qml/DialogButtons.qml
         qml/DiffTab.qml
         qml/DiscardDialog.qml
@@ -112,10 +107,8 @@ qt_add_qml_module(switchyard_ui
         qml/MarkdownPane.qml
         qml/ObsidianPane.qml
         qml/PlanTab.qml
-        qml/PoliciesPane.qml
         qml/PrimaryButton.qml
         qml/RemoteText.qml
-        qml/RequestChangesDialog.qml
         qml/RulesTab.qml
         qml/SettingsPage.qml
         qml/SettingsPane.qml

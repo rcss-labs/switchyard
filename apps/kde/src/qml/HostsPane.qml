@@ -6,7 +6,6 @@ import org.kde.kirigami as Kirigami
 SettingsPane {
     id: pane
     title: "Hosts"
-    admin: true
     showSave: false
     property string removeName: ""
 

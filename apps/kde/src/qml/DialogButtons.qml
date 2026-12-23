@@ -13,7 +13,8 @@ RowLayout {
     signal rejected()
     Layout.fillWidth: true
     Item { Layout.fillWidth: true }
-    QQC2.Button { text: "Cancel"; onClicked: row.rejected() }
+    function focusCancel() { cancel.forceActiveFocus() }
+    QQC2.Button { id: cancel; objectName: row.objectName + "Cancel"; text: "Cancel"; onClicked: row.rejected() }
     PrimaryButton {
         objectName: row.objectName + "Accept"
         text: row.busy ? "Working..." : row.acceptText

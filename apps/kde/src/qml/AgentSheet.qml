@@ -14,17 +14,6 @@ SyDialog {
     property bool remoteOn: true
     /// An older Core has no such setting, and then there is no switch.
     readonly property bool remoteAvailable: app.settings.remote_control !== undefined
-    /// What the sandbox cannot cover for the chosen agent and host (policies.known_gaps). Empty when Core cannot say.
-    property var knownGaps: []
-    property int gapsRequest: 0
-    function refreshGaps() {
-        const request = ++gapsRequest
-        const params = { agent: agentBox.currentIndex === 1 ? "codex" : "claude" }
-        if (hostBox.currentText !== "") params.host = hostBox.currentText
-        app.call("policies.known_gaps", params, function(ok, result) {
-            if (request === sheet.gapsRequest) sheet.knownGaps = ok && result && result.length !== undefined ? result : []
-        })
-    }
     signal created(string id)
     title: sourced ? "Send to agent" : "New agent"
     preferredWidth: Kirigami.Units.gridUnit * 40
@@ -41,15 +30,8 @@ SyDialog {
         if (!r) return
         if (base.text === "") base.text = r.default_base_branch
         agentBox.currentIndex = Math.max(0, ["claude", "codex"].indexOf(r.default_agent))
-        const p = policyBox.find(r.default_policy)
-        if (p >= 0) policyBox.currentIndex = p
     }
     readonly property string agentName: agentBox.currentIndex === 1 ? "codex" : "claude"
-    /// What the owner has on screen as the main folder; extra folders never repeat it.
-    readonly property string mainPath: workspace.current === "worktree" ? repo.editText.trim() : workspace.current === "folder" ? folder.text.trim() : ""
-    /// A remote host runs on another computer: its folders are typed as paths there, nothing of this computer is offered.
-    readonly property bool remoteHost: hostBox.currentText !== "" && hostBox.currentText !== "local"
-    function localPath(url) { return decodeURIComponent(url.toString().replace(/^file:\/\//, "")) }
     /// The suggestion for the repository arrived and the owner has chosen nothing since: put it in the field.
     function fillRepository(path) {
         if (!sheet.opened || sheet.busy || workspace.current !== "worktree") return
@@ -65,7 +47,7 @@ SyDialog {
     onClosed: app.suggest.reset()
     onOpened: {
         app.suggest.reset()
-        busy = false; error.text = ""; knownGaps = []
+        busy = false; error.text = ""
         name.text = sourced ? sourceItem.title : ""
         branch.text = ""
         base.text = ""
@@ -75,15 +57,10 @@ SyDialog {
         repo.currentIndex = app.repos.length > 0 ? 0 : -1
         if (app.repos.length === 0) repo.editText = ""
         agentBox.currentIndex = Math.max(0, ["claude", "codex"].indexOf(app.settings.default_agent || "claude"))
-        const p = policyBox.find(app.settings.default_policy || "balanced")
-        policyBox.currentIndex = p >= 0 ? p : 0
         hostBox.currentIndex = 0
         app.suggest.setHost("local")
-        planFirst.checked = sourced ? app.settings.plan_first_sourced !== false : app.settings.plan_first_blank === true
         remoteOn = app.settings.remote_control !== false
-        allFolders.checked = false
         applyRepoDefaults()
-        refreshGaps()
         if (sourced) app.suggest.startForItem(String(sourceItem.id), sheet.agentName)
     }
 
@@ -195,95 +172,8 @@ SyDialog {
                 text: (app.settings.scratch_root || "~/switchyard/scratch") + "/<id>, created with git init so the Diff tab works"
             }
 
-            // Other repositories and folders this agent may change. They are offered, never ticked for the owner.
-            ColumnLayout {
-                objectName: "alsoAllow"
-                visible: !allFolders.checked
-                Kirigami.FormData.label: "Also allow changes in:"
-                Kirigami.FormData.labelAlignment: Qt.AlignTop
-                Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
-                Repeater {
-                    model: app.suggest.also
-                    QQC2.CheckBox {
-                        required property int index
-                        required property var modelData
-                        objectName: "alsoRepo" + index
-                        visible: modelData.path !== sheet.mainPath
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: Kirigami.Units.gridUnit * 26
-                        text: app.plainText(modelData.name)
-                        checked: modelData.checked
-                        onToggled: app.suggest.setAlsoChecked(index, checked)
-                        QQC2.ToolTip.visible: hovered
-                        QQC2.ToolTip.text: app.plainText(modelData.path)
-                        Accessible.description: modelData.path
-                    }
-                }
-                Repeater {
-                    model: app.suggest.added
-                    RowLayout {
-                        required property int index
-                        required property var modelData
-                        objectName: "addedFolder" + index
-                        Layout.fillWidth: true
-                        QQC2.Label { textFormat: Text.PlainText; text: modelData.path; font.family: "monospace"; elide: Text.ElideMiddle; Layout.fillWidth: true; Layout.maximumWidth: Kirigami.Units.gridUnit * 24 }
-                        QQC2.ToolButton { icon.name: "edit-delete"; text: "Remove"; display: QQC2.AbstractButton.IconOnly; onClicked: app.suggest.removeAdded(index)
-                            QQC2.ToolTip.visible: hovered; QQC2.ToolTip.text: "Remove " + app.plainText(modelData.path) }
-                    }
-                }
-                QQC2.Button { objectName: "addFolderButton"; visible: !sheet.remoteHost; text: "Add folder\u2026"; icon.name: "folder-new"; onClicked: addFolderDialog.open() }
-                RowLayout {
-                    visible: sheet.remoteHost
-                    Layout.fillWidth: true
-                    QQC2.TextField {
-                        id: typedFolder
-                        objectName: "typedFolder"
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: Kirigami.Units.gridUnit * 24
-                        font.family: "monospace"
-                        placeholderText: "Folder on " + app.plainText(hostBox.currentText) + ", for example ~/shared"
-                        text: app.suggest.typed
-                        onTextEdited: app.suggest.setTyped(text)
-                        onAccepted: app.suggest.addTyped()
-                    }
-                    QQC2.Button { objectName: "addTypedButton"; text: "Add"; enabled: typedFolder.text.trim() !== ""; onClicked: app.suggest.addTyped() }
-                }
-            }
-
-            ColumnLayout {
-                Kirigami.FormData.label: "Allow all folders:"
-                Kirigami.FormData.buddyFor: allFolders
-                Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
-                QQC2.Switch {
-                    id: allFolders
-                    objectName: "allFoldersSwitch"
-                    Accessible.name: "Allow all folders"
-                    Accessible.description: allFoldersHelp.text
-                }
-                QQC2.Label {
-                    id: allFoldersHelp
-                    textFormat: Text.PlainText
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: Kirigami.Units.gridUnit * 20
-                    wrapMode: Text.Wrap
-                    opacity: 0.8
-                    font: Kirigami.Theme.smallFont
-                    text: "No questions about folders: the agent reads and changes everything on that computer, your logins and keys and Switchyard's own data included. It could approve its own requests."
-                }
-            }
-
-            QQC2.ComboBox { id: agentBox; objectName: "agentBox"; Kirigami.FormData.label: "Agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code"; onCurrentIndexChanged: if (sheet.opened) sheet.refreshGaps() }
-            QQC2.ComboBox { id: policyBox; Kirigami.FormData.label: "Policy:"; model: app.policyNames }
-            QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: app.hostNames; onCurrentTextChanged: if (sheet.opened) { app.suggest.setHost(currentText); sheet.refreshGaps() } }
-
-            QQC2.CheckBox {
-                id: planFirst
-                Kirigami.FormData.label: "Plan first:"
-                text: "Agent proposes a plan before it works"
-                enabled: sheet.sourced || prompt.text.trim() !== ""
-            }
+            QQC2.ComboBox { id: agentBox; objectName: "agentBox"; Kirigami.FormData.label: "Agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code" }
+            QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: app.hostNames; onCurrentTextChanged: if (sheet.opened) app.suggest.setHost(currentText) }
 
             ColumnLayout {
                 objectName: "remoteControl"
@@ -316,7 +206,6 @@ SyDialog {
             }
         }
 
-        KnownGaps { objectName: "sheetKnownGaps"; Layout.fillWidth: true; gaps: sheet.knownGaps }
 
         Kirigami.InlineMessage { id: error; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
     }
@@ -335,9 +224,7 @@ SyDialog {
                 name: name.text.trim() !== "" ? name.text.trim() : (sheet.sourced ? sheet.sourceItem.title : "Untitled agent"),
                 workspace: kind,
                 agent: agentBox.currentIndex === 1 ? "codex" : "claude",
-                policy: policyBox.currentText,
-                host: hostBox.currentText,
-                planFirst: planFirst.enabled && planFirst.checked
+                host: hostBox.currentText
             }
             if (kind === "worktree") {
                 request.repoPath = repo.editText.trim()
@@ -346,9 +233,6 @@ SyDialog {
             }
             if (kind === "folder") request.folderPath = folder.text.trim()
             if (sheet.remoteAvailable && sheet.agentName === "claude") request.remoteControl = remoteSwitch.checked
-            // The root folder holds every other one, so nothing else is sent with it.
-            const extra = allFolders.checked ? ["/"] : app.suggest.extraFolders(sheet.mainPath)
-            if (extra.length > 0) request.extraFolders = extra
             app.suggest.ownerChose() // the request is what is on screen; a late answer must not change it
             if (sheet.sourced) request.sourceItemId = sheet.sourceItem.id
             else request.firstPrompt = prompt.text
@@ -362,6 +246,5 @@ SyDialog {
         }
     }
 
-    FolderDialog { id: addFolderDialog; onAccepted: app.suggest.addFolder(sheet.localPath(selectedFolder)) }
     FolderDialog { id: folderDialog; onAccepted: folder.text = selectedFolder.toString().replace("file://", "") }
 }

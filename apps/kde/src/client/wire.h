@@ -29,46 +29,26 @@ enum class SourceKind { Jira, Github, Slack };
 enum class AgentKind { Claude, Codex };
 enum class SuggestConfidence { High, Medium, Low, None };
 enum class WorkspaceKind { Worktree, Folder, Scratch };
-enum class SessionState { Preparing, Planning, WaitingOnMe, Running, Review, Done, Failed };
-enum class WaitingReason { PlanReady, Approval, Question, CredentialsUnavailable, Terminal, Interrupted };
+enum class SessionState { Preparing, WaitingOnMe, Running, Review, Done, Failed };
+enum class WaitingReason { Question, CredentialsUnavailable, Terminal, Interrupted };
 enum class TerminalStatus { None, Wanted, Live, Elsewhere };
-enum class RuleMode { Allow, Ask, Block };
-enum class Capability {
-    WorkspaceFiles, LocalCommands, FilesOutsideWorkspace, GitPushOwnBranch, OpenDraftPr, MarkPrReady,
-    PushProtectedOrMerge, AwsRead, AwsWriteNonprod, AwsWriteProd, TerraformPlan, TerraformApply,
-    UseCredentialHelpers, ReadRawSecrets, WriteBackComments, NetworkOutsideAllowlist, InstallSystemPackages,
-    TamperWithGuardrails
-};
-enum class ApprovalDecision { Once, Session, Always, Deny };
-enum class AnsweredFrom { App, Terminal };
-enum class CredentialKind { AwsRole, OnePassword, Keychain, Kwallet, Env, SecretService };
-enum class CredentialVisibility { HelperOnly, EnvVisible };
 enum class HostStatus { Connected, Connecting, Disconnected, NeedsUpdate };
 enum class NoteKind { Plan, Decision, Summary };
 enum class RuleScope { Global, Repo, Folder };
-enum class NoticeKind { PlanReady, ApprovalNeeded, AgentFinished, AgentFailed, CredentialsExpiring, SsoLoginNeeded, UpdateAvailable };
+enum class NoticeKind { AgentFinished, AgentFailed, CredentialsExpiring, SsoLoginNeeded, UpdateAvailable, WaitingOnYou };
 enum class UpdatePhase { Idle, Checking, Downloading, Installing };
 
 SY_WIRE_ENUM(SourceKind, "jira", "github", "slack")
 SY_WIRE_ENUM(AgentKind, "claude", "codex")
 SY_WIRE_ENUM(WorkspaceKind, "worktree", "folder", "scratch")
-SY_WIRE_ENUM(SessionState, "preparing", "planning", "waiting_on_me", "running", "review", "done", "failed")
-SY_WIRE_ENUM(WaitingReason, "plan_ready", "approval", "question", "credentials_unavailable", "terminal", "interrupted")
+SY_WIRE_ENUM(SessionState, "preparing", "waiting_on_me", "running", "review", "done", "failed")
+SY_WIRE_ENUM(WaitingReason, "question", "credentials_unavailable", "terminal", "interrupted")
 SY_WIRE_ENUM(TerminalStatus, "none", "wanted", "live", "elsewhere")
-SY_WIRE_ENUM(RuleMode, "allow", "ask", "block")
-SY_WIRE_ENUM(Capability, "workspace_files", "local_commands", "files_outside_workspace", "git_push_own_branch",
-             "open_draft_pr", "mark_pr_ready", "push_protected_or_merge", "aws_read", "aws_write_nonprod",
-             "aws_write_prod", "terraform_plan", "terraform_apply", "use_credential_helpers", "read_raw_secrets",
-             "write_back_comments", "network_outside_allowlist", "install_system_packages", "tamper_with_guardrails")
-SY_WIRE_ENUM(ApprovalDecision, "once", "session", "always", "deny")
-SY_WIRE_ENUM(AnsweredFrom, "app", "terminal")
-SY_WIRE_ENUM(CredentialKind, "aws_role", "one_password", "keychain", "kwallet", "env", "secret_service")
-SY_WIRE_ENUM(CredentialVisibility, "helper_only", "env_visible")
 SY_WIRE_ENUM(HostStatus, "connected", "connecting", "disconnected", "needs_update")
 SY_WIRE_ENUM(NoteKind, "plan", "decision", "summary")
 SY_WIRE_ENUM(RuleScope, "global", "repo", "folder")
-SY_WIRE_ENUM(NoticeKind, "plan_ready", "approval_needed", "agent_finished", "agent_failed", "credentials_expiring",
-             "sso_login_needed", "update_available")
+SY_WIRE_ENUM(NoticeKind, "agent_finished", "agent_failed", "credentials_expiring",
+             "sso_login_needed", "update_available", "waiting_on_you")
 SY_WIRE_ENUM(UpdatePhase, "idle", "checking", "downloading", "installing")
 SY_WIRE_ENUM(SuggestConfidence, "high", "medium", "low", "none")
 
@@ -121,22 +101,13 @@ struct Session {
     AgentKind agent = AgentKind::Claude;
     QString host;
     WorkspaceKind workspaceKind = WorkspaceKind::Scratch;
-    QString path, repoPath, branch, baseBranch, graduatedTo, policy;
-    QMap<Capability, RuleMode> overrides;
+    QString path, repoPath, branch, baseBranch, graduatedTo;
     SessionState state = SessionState::Preparing;
     std::optional<WaitingReason> waitingReason;
     QString prUrl;
     QDateTime createdAt, endedAt;
     TokenUsage usage;
-    QStringList knownGaps;     // what the sandbox cannot cover, one short sentence each
-    QStringList outsidePolicy; // repository hooks and MCP servers that run outside the policy
-    bool usesLfs = false;      // large files are placeholders in this workspace
     QString failureReason;     // why the session is failed
-    bool needsProjectConsent = false; // the owner must decide about outside_policy before the agent starts
-    QStringList unreviewableFiles;    // project files that cannot be shown, with the reason; trust is then refused
-    bool planFirst = false;           // the agent is gated until its plan is approved
-    bool planApproved = false;        // set only by sessions.approve_plan
-    QStringList extraFolders;         // folders the owner opened for this agent besides its workspace
     TerminalStatus terminal = TerminalStatus::None; // where the agent's terminal is; none from a Core that does not say
     std::optional<Interruption> interruption;
     QString lastMessage;              // the last message of the agent's latest turn
@@ -148,63 +119,13 @@ struct Session {
 /// Core does not bring back an agent that nobody used for three days: the owner starts it.
 bool unusedForDays(const Session &session, const QDateTime &now);
 
-struct CapabilityRule {
-    RuleMode mode = RuleMode::Ask;
-    bool approvable = true;
-    static CapabilityRule fromJson(const QJsonObject &o);
-    QJsonObject toJson() const;
-};
-
-struct PolicyProfile {
-    QString name;
-    QMap<Capability, CapabilityRule> rules;
-    QStringList mcpAllowlist; // exact MCP tool names, or a server prefix ending in *
-    QJsonObject unknownRules; // capabilities a newer Core knows and this client does not; kept so saving never drops them
-    QStringList networkAllowlist, protectedBranches, prodAwsProfiles, credentialBindings;
-    static std::optional<PolicyProfile> fromJson(const QJsonObject &o);
-    QJsonObject toJson() const;
-};
-
-/// Another gated part of the same command. Allowing the approval allows all of them.
-struct ApprovalPart {
-    QString capability, detail;
-};
-
-/// The folder that approving a write outside the workspace would open for the rest of the session (set by Core).
-struct ApprovalFolder {
-    QString path, name;
-    bool isRepo = false, dirty = false;
-    QString shownPath;        // `path` as it is shown: invisible characters written out. Never show `path` when it differs.
-    QString access;           // what opening it means, as Core words it
-    QString about;            // what a special folder is (the home folder, logins, ...); empty for an ordinary one
-    QStringList otherAgents;  // running agents that work there or have it open; information only
-    bool onlyWholeFolder = false; // the tool that asked cannot be allowed one file: offer the folder or deny
-};
-
-struct Approval {
-    QString id, sessionId;
-    Capability capability = Capability::WorkspaceFiles;
-    QList<ApprovalPart> also; // other gated parts of the same command
-    QString capabilityName; // raw wire value, also set for capabilities this client does not know
-    QString detail;
-    QDateTime requestedAt;
-    std::optional<ApprovalDecision> decision;
-    std::optional<AnsweredFrom> answeredFrom;
-    QString note;
-    QString warning; // what approving really opens, in the owner's words; empty when Core has none
-    std::optional<ApprovalFolder> folder; // set when the only thing asked is writing outside the workspace of a local agent
-    QDateTime decidedAt;
-    bool pending() const { return !decision.has_value(); }
-    static std::optional<Approval> fromJson(const QJsonObject &o);
-    QJsonObject toJson() const;
-};
-
 struct CredentialBinding {
     QString name;
-    CredentialKind kind = CredentialKind::AwsRole;
+    /// aws_role, one_password, aws_secrets_manager, keychain, kwallet, secret_service, env; a kind this app does not know is
+    /// kept as it came, so it is shown and saved back unchanged.
+    QString kind;
     QString reference;
     quint32 ttlSeconds = 900;
-    CredentialVisibility visibility = CredentialVisibility::HelperOnly;
     QString envVar, awsSourceProfile, awsRegion;
     static std::optional<CredentialBinding> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
@@ -220,7 +141,7 @@ struct Host {
 };
 
 struct RepoConfig {
-    QString path, defaultBaseBranch, defaultPolicy, worktreeRoot;
+    QString path, defaultBaseBranch, worktreeRoot;
     AgentKind defaultAgent = AgentKind::Claude;
     static std::optional<RepoConfig> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
@@ -256,10 +177,10 @@ struct Settings {
     QString jiraBaseUrl, jiraEmail;
     QString jiraJql = QStringLiteral("assignee = currentUser() AND statusCategory != Done");
     QString slackTriggerEmoji = QStringLiteral("robot_face");
+    quint64 slackMentionDays = 7; // 0..365; 0: no limit
+    bool slackMentions = true, slackSaved = true, slackReactions = true;
     QList<SourceKind> enabledSources;
     AgentKind defaultAgent = AgentKind::Claude;
-    QString defaultPolicy = QStringLiteral("balanced");
-    bool planFirstSourced = true, planFirstBlank = false;
     QString scratchRoot = QStringLiteral("~/switchyard/scratch");
     QString graduateRoot = QStringLiteral("~/IdeaProjects");
     FinishSteps finishDefaults;
@@ -269,8 +190,7 @@ struct Settings {
     /// New Claude Code agents can be followed and steered from claude.ai and the Claude app. None: this Core does not have
     /// the setting, so the app offers no switch for it.
     std::optional<bool> remoteControl;
-    /// Everything Core sent, kept so a save returns the fields this app does not model (sandbox_agents, claude_path,
-    /// codex_path, ...). Core fills a missing field with its default, so dropping one would reset the owner's choice.
+    /// Everything Core sent, kept so a save returns the fields this app does not model (claude_path, codex_path, ...). Core fills a missing field with its default, so dropping one would reset the owner's choice.
     QJsonObject received;
     static Settings fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
@@ -294,7 +214,6 @@ struct UsageSession {
     std::optional<SessionState> state; // none when the session was discarded
     QDateTime createdAt, endedAt;
     std::optional<quint64> workedSeconds, waitedSeconds; // none when no state change was recorded
-    quint32 approvalsAllowed = 0, approvalsDenied = 0;
     bool pullRequest = false;
     static UsageSession fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
@@ -450,33 +369,25 @@ inline constexpr auto MarketplacesAdd = "marketplaces.add";
 inline constexpr auto MarketplacesRemove = "marketplaces.remove";
 inline constexpr auto SystemPing = "system.ping";
 inline constexpr auto EventsSubscribe = "events.subscribe";
-inline constexpr auto AdminUnlock = "admin.unlock";
 inline constexpr auto SessionsList = "sessions.list";
 inline constexpr auto SessionsGet = "sessions.get";
 inline constexpr auto SessionsCreate = "sessions.create";
 inline constexpr auto SessionsAttachCommand = "sessions.attach_command";
-inline constexpr auto SessionsApprovePlan = "sessions.approve_plan";
-inline constexpr auto SessionsRequestPlanChanges = "sessions.request_plan_changes";
 inline constexpr auto SessionsRetry = "sessions.retry";
 inline constexpr auto SessionsFinish = "sessions.finish";
 inline constexpr auto SessionsGraduate = "sessions.graduate";
 inline constexpr auto SessionsDiscard = "sessions.discard";
 inline constexpr auto SessionsRemove = "sessions.remove";
 inline constexpr auto SessionsLinkSource = "sessions.link_source";
-inline constexpr auto SessionsSetOverrides = "sessions.set_overrides";
 inline constexpr auto SessionsBrief = "sessions.brief";
 inline constexpr auto SessionsPlan = "sessions.plan";
 inline constexpr auto SessionsDiff = "sessions.diff";
 inline constexpr auto SessionsRules = "sessions.rules";
-inline constexpr auto ApprovalsList = "approvals.list";
-inline constexpr auto ApprovalsDecide = "approvals.decide";
 inline constexpr auto InboxList = "inbox.list";
 inline constexpr auto InboxRefresh = "inbox.refresh";
 inline constexpr auto InboxMarkSeen = "inbox.mark_seen";
 inline constexpr auto InboxDismiss = "inbox.dismiss";
-inline constexpr auto PoliciesList = "policies.list";
-inline constexpr auto PoliciesSave = "policies.save";
-inline constexpr auto PoliciesDelete = "policies.delete";
+inline constexpr auto InboxDismissMany = "inbox.dismiss_many";
 inline constexpr auto AgentsPrograms = "agents.programs";
 inline constexpr auto SettingsGet = "settings.get";
 inline constexpr auto SettingsSave = "settings.save";
@@ -510,20 +421,16 @@ inline constexpr auto SessionsContinue = "sessions.continue";
 
 namespace error_code {
 inline constexpr int Parse = -32700, MethodNotFound = -32601, InvalidParams = -32602, Internal = -32603;
-inline constexpr int NotFound = -32001, AdminRequired = -32002, PolicyDenied = -32003;
+inline constexpr int NotFound = -32001;
 inline constexpr int CredentialsUnavailable = -32004, Conflict = -32005;
 /// Local, never sent by the daemon: the socket was not connected or dropped before the answer.
 inline constexpr int Disconnected = -1;
 } // namespace error_code
 
-/// Methods that need `admin_token` (docs/api.md).
-bool isAdminMethod(const QString &method);
-
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, ApprovalRequested, ApprovalDecided, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted };
+    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted };
     Type type = Type::Notice;
     Session session;     // SessionChanged
-    Approval approval;   // ApprovalRequested, ApprovalDecided
     Host host;           // HostChanged
     QString id;          // SessionRemoved, TerminalWanted (the session)
     quint32 unseen = 0;  // InboxChanged
@@ -549,30 +456,16 @@ struct WorkspaceSuggestion {
     static WorkspaceSuggestion fromJson(const QJsonObject &o);
 };
 
-struct DecideApproval {
-    QString id;
-    ApprovalDecision decision = ApprovalDecision::Deny;
-    AnsweredFrom answeredFrom = AnsweredFrom::App;
-    QString note, adminToken;
-    bool openFolder = false; // with `session` and an approval that has a folder: open that folder for the rest of the session
-    QJsonObject toJson() const;
-};
-
 /// Builds a `CreateSession` params object. Empty strings are left out so the daemon applies its defaults.
 struct CreateSessionRequest {
     QString name;
     WorkspaceKind workspace = WorkspaceKind::Scratch;
     QString repoPath, branch, baseBranch, folderPath; // worktree / folder fields
-    QString sourceItemId, agent, policy, host, firstPrompt;
-    QStringList extraFolders; // other folders the owner opens for this agent; never the main repository
-    std::optional<bool> planFirst;
+    QString sourceItemId, agent, host, firstPrompt;
     std::optional<bool> remoteControl; // Claude only; none: Core uses its setting
-    QMap<Capability, RuleMode> overrides;
     QJsonObject toJson() const;
 };
 
-QJsonObject overridesToJson(const QMap<Capability, RuleMode> &overrides);
-QMap<Capability, RuleMode> overridesFromJson(const QJsonObject &o);
 QDateTime parseTime(const QJsonValue &v);
 QString formatTime(const QDateTime &t);
 

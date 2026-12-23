@@ -6,7 +6,6 @@ import org.kde.kirigami as Kirigami
 SettingsPane {
     id: pane
     title: "Finish defaults"
-    admin: true
     function load() {
         const d = app.settings.finish_defaults || {}
         pr.checked = d.open_draft_pr !== false

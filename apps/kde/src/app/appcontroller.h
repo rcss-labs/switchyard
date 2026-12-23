@@ -1,4 +1,4 @@
-// The QML-facing facade over Core: holds the models, applies events, wraps admin unlock, and exposes
+// The QML-facing facade over Core: holds the models, applies events, and exposes
 // every API call the screens need through `call()`.
 #pragma once
 
@@ -11,7 +11,6 @@
 #include <QVariantMap>
 #include <memory>
 
-#include "adminauth.h"
 #include "themeapplier.h"
 #include "client/coreclient.h"
 #include "client/links.h"
@@ -30,18 +29,14 @@ class AppController : public QObject {
     Q_PROPERTY(QString coreVersion READ coreVersion NOTIFY connectionStateChanged)
     Q_PROPERTY(sy::ListFilterModel *agents READ agents CONSTANT)
     Q_PROPERTY(sy::ListFilterModel *inbox READ inbox CONSTANT)
-    Q_PROPERTY(sy::ListFilterModel *agentApprovals READ agentApprovals CONSTANT)
     Q_PROPERTY(sy::HostModel *hosts READ hosts CONSTANT)
     Q_PROPERTY(int waitingCount READ waitingCount NOTIFY countsChanged)
     Q_PROPERTY(int inboxUnseen READ inboxUnseen NOTIFY countsChanged)
     Q_PROPERTY(int agentCount READ agentCount NOTIFY countsChanged)
-    Q_PROPERTY(int pendingApprovalCount READ pendingApprovalCount NOTIFY countsChanged)
     Q_PROPERTY(QString selectedAgentId READ selectedAgentId NOTIFY selectedAgentChanged)
     Q_PROPERTY(QVariantMap selectedAgent READ selectedAgent NOTIFY selectedAgentChanged)
     Q_PROPERTY(QString requestedTab READ requestedTab NOTIFY tabRequested)
     Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
-    Q_PROPERTY(QVariantList policies READ policies NOTIFY configChanged)
-    Q_PROPERTY(QStringList policyNames READ policyNames NOTIFY configChanged)
     Q_PROPERTY(QVariantList repos READ repos NOTIFY configChanged)
     Q_PROPERTY(QVariantList credentials READ credentials NOTIFY configChanged)
     Q_PROPERTY(QStringList hostNames READ hostNames NOTIFY configChanged)
@@ -50,7 +45,6 @@ class AppController : public QObject {
     Q_PROPERTY(QString thisComputerNote READ thisComputerNote NOTIFY configChanged)
     Q_PROPERTY(QString notMeasuredNote READ notMeasuredNote NOTIFY countsChanged)
     Q_PROPERTY(QVariantMap loadErrors READ loadErrors NOTIFY loadErrorsChanged)
-    Q_PROPERTY(bool adminUnlocked READ adminUnlocked NOTIFY adminChanged)
     Q_PROPERTY(QVariantMap usageToday READ usageToday NOTIFY configChanged)
     Q_PROPERTY(int hostCount READ hostCount NOTIFY configChanged)
     Q_PROPERTY(QVariantList connectors READ connectors NOTIFY configChanged)
@@ -62,7 +56,7 @@ class AppController : public QObject {
     Q_PROPERTY(sy::UsageController *usageHistory READ usageHistory CONSTANT)
     Q_PROPERTY(sy::MachineController *machine READ machine CONSTANT)
     Q_PROPERTY(sy::ToolFilesController *toolFiles READ toolFiles CONSTANT)
-    // The repository suggested for a new agent (workspace.suggest) and the extra folders of its request.
+    // The repository suggested for a new agent (workspace.suggest).
     Q_PROPERTY(sy::WorkspaceSuggestController *suggest READ suggest CONSTANT)
     // What extensions.list could not read, in plain words (extensions.warnings); empty when everything was read.
     Q_PROPERTY(QStringList extensionWarnings READ extensionWarnings NOTIFY extensionsChanged)
@@ -102,7 +96,6 @@ public:
     explicit AppController(QObject *parent = nullptr);
     ~AppController() override;
 
-    void setAuthenticator(AdminAuthenticator *authenticator);
     /// Not owned. Without one the Theme setting is only remembered.
     void setThemeApplier(ThemeApplier *applier);
     bool windowShown() const { return m_windowShown; }
@@ -169,7 +162,7 @@ public:
     bool directTerminal() const { return m_client.hasCapability(QStringLiteral("direct_terminal")); }
     /// The id this app gives `terminals.register`; yard run is told it with `--client-id`.
     QString clientId() const { return m_clientId; }
-    /// Names of the agents that are working now (planning or running): the ones quitting stops in the middle of a turn.
+    /// Names of the agents that are working now (preparing or running): the ones quitting stops in the middle of a turn.
     QStringList workingAgentNames() const;
     /// Quitting: with the capability, asks first when agents are working (`quitAsked`, answered by confirmQuit() or
     /// cancelQuit()), then stops every run (`runs.stop_all`, waiting at most kQuitWaitMs) and calls `proceed`. Without
@@ -196,28 +189,22 @@ public:
     QString coreVersion() const { return m_client.coreVersion(); }
     sy::ListFilterModel *agents() { return &m_agentsFiltered; }
     sy::ListFilterModel *inbox() { return &m_inboxFiltered; }
-    sy::ListFilterModel *agentApprovals() { return &m_approvalsFiltered; }
     sy::HostModel *hosts() { return &m_hosts; }
     sy::AgentModel *agentModel() { return &m_agents; }
-    sy::ApprovalModel *approvalModel() { return &m_approvals; }
     sy::InboxModel *inboxModel() { return &m_inbox; }
     QString thisComputerNote() const;
     QString notMeasuredNote() const;
     int waitingCount() const { return m_agents.waitingCount(); }
     int inboxUnseen() const { return m_inbox.unseenCount(); }
     int agentCount() const { return m_agents.rowCount(); }
-    int pendingApprovalCount() const { return m_approvals.pendingCount(); }
     QString selectedAgentId() const { return m_selected; }
     QVariantMap selectedAgent() const;
     QString requestedTab() const { return m_requestedTab; }
     QVariantMap settings() const { return m_settings.toJson().toVariantMap(); }
-    QVariantList policies() const;
-    QStringList policyNames() const { return m_policies.keys(); }
     QVariantList repos() const;
     QVariantList credentials() const;
     QStringList hostNames() const;
     QVariantMap loadErrors() const { return m_loadErrors; }
-    bool adminUnlocked() const;
     QVariantMap usageToday() const { return m_usage; }
     int hostCount() const { return m_hosts.rowCount(); }
     QVariantList connectors() const { return m_connectors; }
@@ -227,7 +214,7 @@ public:
     bool coreStarting() const { return m_coreStarting; }
     QString coreStartError() const { return m_coreStartError; }
 
-    /// Low-level call used by the typed helpers and the tests. Adds the admin token when the method needs it.
+    /// Low-level call used by the typed helpers and the tests.
     void callRpc(const QString &method, QJsonObject params, std::function<void(const sy::RpcResult &)> done);
 
     // QML entry points. Callbacks are `function(ok, result, errorMessage)`.
@@ -244,15 +231,7 @@ public:
     Q_INVOKABLE void removeAgents(const QStringList &ids, const QJSValue &callback = {});
     Q_INVOKABLE void openAgent(const QString &id, const QString &tab);
     Q_INVOKABLE void showInbox();
-    /// What approving this request really opens, or empty. Notifications use it: a warning cannot be shown there.
-    Q_INVOKABLE QString approvalWarning(const QString &approvalId) const;
-    /// What allowing this request for the session would open ({path, name, buttonName, isRepo, dirty, opens}), or empty.
-    Q_INVOKABLE QVariantMap approvalFolder(const QString &approvalId) const;
-    /// `openFolder` (only with "session", and only for an approval that has a folder) also opens that folder for the
-    /// rest of the agent's session; otherwise it is ignored and the decision means what it always meant.
-    Q_INVOKABLE void decideApproval(const QString &approvalId, const QString &decision, const QString &note, const QJSValue &callback = {}, bool openFolder = false);
     Q_INVOKABLE void createAgent(const QVariantMap &request, const QJSValue &callback = {});
-    Q_INVOKABLE void unlockAdmin(const QJSValue &callback = {});
     Q_INVOKABLE void refreshAll();
     Q_INVOKABLE void refreshConnectors();
     Q_INVOKABLE void refreshInbox(const QJSValue &callback = {});
@@ -277,8 +256,6 @@ public:
     Q_INVOKABLE bool openLink(const QString &url) const;
     /// Third-party Markdown with remote images and HTML removed, safe for a Text item.
     Q_INVOKABLE QString safeMarkdown(const QString &markdown) const;
-    Q_INVOKABLE QVariantList capabilities() const;
-    Q_INVOKABLE QString capabilityLabel(const QString &wire) const;
     Q_INVOKABLE QVariantMap inboxItem(const QString &id) const;
     Q_INVOKABLE void setInboxFilter(const QString &source, bool unseenOnly, bool showDismissed);
     Q_INVOKABLE void setAgentSearch(const QString &text);
@@ -293,7 +270,6 @@ Q_SIGNALS:
     void settingsChanged();
     void configChanged();
     void loadErrorsChanged();
-    void adminChanged();
     void coreStartChanged();
     void viewChanged();
     void extensionsChanged();
@@ -310,8 +286,8 @@ Q_SIGNALS:
     void quitAsked(const QStringList &agentNames, const QString &reason);
     /// Core asks this app for a terminal for the session (`terminal_wanted`); make one, shown or not.
     void terminalWanted(const QString &sessionId);
-    /// A native notification should be shown. `approvalId` is set for approval requests.
-    void notify(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &approvalId);
+    /// A native notification should be shown.
+    void notify(const QString &kind, const QString &title, const QString &body, const QString &sessionId);
     void agentRemoved(const QString &id);
     /// Something went wrong that the user should see, outside any one screen.
     void errorMessage(const QString &text);
@@ -329,13 +305,11 @@ private:
     void onEvent(const sy::Event &event);
     void load(const char *method, const QString &area, QJsonObject params, std::function<void(const QJsonValue &)> apply);
     void applyResult(const QString &method, const QJsonObject &params, const QJsonValue &result);
-    void withAdminToken(std::function<void(bool, const QString &)> done);
     void emitCounts();
     void dropAgent(const QString &id);
     void probeRemoveSupport();
     QVariantMap agentMap(const sy::Session &session) const;
     void setLoadError(const QString &area, const QString &message);
-    static QVariantList approvalAlso(const sy::Approval &approval);
     static QJsonObject objectFromVariant(const QVariantMap &map);
 
     QString jiraBase() const { return m_settings.jiraBaseUrl; }
@@ -345,9 +319,8 @@ private:
     sy::CoreClient m_client;
     sy::AgentModel m_agents;
     sy::InboxModel m_inbox;
-    sy::ApprovalModel m_approvals;
     sy::HostModel m_hosts;
-    sy::ListFilterModel m_agentsFiltered, m_inboxFiltered, m_approvalsFiltered;
+    sy::ListFilterModel m_agentsFiltered, m_inboxFiltered;
     sy::UsageController m_usageHistory;
     sy::MachineController m_machine;
     sy::ToolFilesController m_toolFiles;
@@ -365,7 +338,6 @@ private:
     bool m_windowShown = true;
     QString m_theme = QStringLiteral("system"), m_themeError;
     sy::Settings m_settings;
-    QMap<QString, sy::PolicyProfile> m_policies;
     QMap<QString, sy::RepoConfig> m_repos;
     QMap<QString, sy::CredentialBinding> m_credentials;
     QVariantMap m_usage, m_loadErrors;
@@ -385,12 +357,6 @@ private:
     QVariantList m_programs;
     QString m_programsState = QStringLiteral("idle");
     QMap<QString, QString> m_tabs; // used when no ViewState is set
-    AdminAuthenticator *m_authenticator = nullptr;
-    QString m_adminToken;
-    QDateTime m_adminExpiry;
-    QTimer m_adminTimer;
-    QList<std::function<void(bool, const QString &)>> m_unlockWaiters;
-    bool m_unlocking = false;
     QStringList m_coreStartCommand{QStringLiteral("systemctl"), QStringLiteral("--user"), QStringLiteral("start"), QStringLiteral("switchyard-core.service")};
     sy::UpdateStatus m_update;
     bool m_updateSupported = false, m_installRequested = false, m_sawInstalling = false, m_installingWhileConnected = false;

@@ -14,10 +14,6 @@
 using namespace sy;
 
 namespace {
-class AllowAll : public AdminAuthenticator {
-public:
-    void authenticate(Done done) override { done(true, {}); }
-};
 QString yardPath() { return qEnvironmentVariable("SY_YARD", "/usr/local/bin/yard"); }
 QByteArray readAll(const QString &path)
 {
@@ -46,12 +42,9 @@ private slots:
         daemon.launch = QJsonObject{{"run_id", "r1"}, {"generation", 1}, {"kind", "local"}, {"argv", QJsonArray{"sh", "-c", script}},
                                     {"env", QJsonObject()}, {"cwd", dir.path()}, {"stop", QJsonObject{{"term_wait_ms", 3000}, {"kill_wait_ms", 1000}}}};
         QVERIFY(server.listen());
-
-        AllowAll auth;
         AppController controller;
-        controller.setAuthenticator(&auth);
         controller.client()->setReconnectDelays(50, 200);
-        MainWindow window(&controller, &auth);
+        MainWindow window(&controller);
         window.setTrayAvailable([] { return true; });
         int quits = 0;
         window.setQuitter([&] { ++quits; });

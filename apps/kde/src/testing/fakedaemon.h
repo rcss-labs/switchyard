@@ -17,13 +17,10 @@ public:
     /// Demo data for screenshots and the manual fake-core tool.
     void seedDemo();
 
-    static constexpr auto kAdminToken = "fake-admin-token";
 
     QMap<QString, sy::Session> sessions;
     QMap<QString, sy::SourceItem> inbox;
-    QMap<QString, sy::Approval> approvals;
     QMap<QString, sy::Host> hosts;
-    QMap<QString, sy::PolicyProfile> policies;
     QMap<QString, sy::CredentialBinding> credentials;
     QMap<QString, sy::RepoConfig> repos;
     QList<sy::Note> notes;
@@ -31,25 +28,20 @@ public:
     QMap<QString, QString> briefs, plans, diffs;
     QList<sy::RuleFile> rules;
     /// Like Core offering a resume to a registered client: the session a client says is on screen gets `terminal_wanted`
-    /// (once) when it is running, planning or waiting on the owner. Tests turn it off to start terminals themselves.
+    /// (once) when it is running or waiting on the owner. Tests turn it off to start terminals themselves.
     bool offerOnScreen = true;
     QSet<QString> offered;
     QStringList attachArgv{"sh", "-c", "echo fake agent; exec sleep 100000"};
+    QStringList lastDismissMany; // the ids of the last inbox.dismiss_many
     QStringList inboxRefreshErrors;
     QMap<QString, bool> connectors{{"jira", false}, {"github", false}, {"slack", false}, {"op-service-account", false}};
     QMap<QString, QString> receivedTokens; // what Core would have stored; tests assert the app sent it once
     QStringList unpricedModels;
-    bool refuseAdminUnlock = false;
     // Skills and plugins (docs/api.md "Skills and plugins"). Plain JSON, shaped like proto::Extension etc.
     QList<QJsonObject> extensions, availablePlugins, marketplaces;
     QMap<QString, QString> extensionMarkdown;
     QMap<QString, QStringList> extensionFiles;
 
-    // What `policies.known_gaps {agent, host?}` answers per agent; `knownGapsMethod` false makes it "method not found" (an older Core).
-    QMap<QString, QStringList> knownGapsByAgent{
-        {"claude", {"The sandbox cannot limit network access on this host."}},
-        {"codex", {"Codex's own sandbox is not used; only the policy gate applies."}}};
-    bool knownGapsMethod = true;
     // sessions.remove (docs/api.md "Removing sessions"). False answers "method not found" (an older Core).
     // `liveAgentIds` are agents whose process is still running: they are kept, with a reason.
     bool removeMethod = true;
@@ -87,7 +79,7 @@ public:
     QMap<QString, QJsonObject> suggestions;
     QJsonObject noSuggestion;
     QList<QJsonObject> suggestAsked;
-    QJsonObject lastCreate, lastDecide; // the params of the last sessions.create and approvals.decide
+    QJsonObject lastCreate; // the params of the last sessions.create
 
     // Direct terminal (docs/api.md "Direct terminal"). `capabilities` is what system.ping answers: empty is an older Core
     // (tests clear it for that),
@@ -107,6 +99,7 @@ public:
 
     /// The params of the last `sessions.retry`, to check what the app asked for.
     QJsonObject lastRetry;
+    QJsonObject lastCredentialSave; // the params of the last credentials.save
 
     // Updates (docs/api.md "Updates"). `update` is what updates.status answers; updates.install walks it through
     // downloading and installing, then either finishes (Core restarts as the new version) or is cancelled.
@@ -128,14 +121,9 @@ public:
 
     /// Change a session and push `session_changed`.
     void setState(const QString &id, sy::SessionState state, std::optional<sy::WaitingReason> reason = std::nullopt);
-    void addApproval(const sy::Approval &approval); // pushes approval_requested, moves the agent to waiting
-    /// A sample request to write outside the workspace. `kind`: "plain" (a clean repository), "dirty", "home" (the home folder, with
-    /// the sentence about it), "agents" (other agents have it open) or "whole" (only the whole folder can be allowed).
-    static sy::Approval folderApproval(const QString &kind, const QString &id, const QString &sessionId);
     void pushSession(const sy::Session &session);
 
 private:
-    FakeReply requireAdmin(const QJsonObject &params, const std::function<FakeReply()> &then);
     FakeReply withSession(const QJsonObject &params, const std::function<FakeReply(sy::Session &)> &then);
     void install();
     void stepInstall(int percent);
