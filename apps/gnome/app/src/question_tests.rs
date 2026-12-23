@@ -111,6 +111,7 @@ pub(crate) fn the_orange_bar_and_its_dropdown() {
     the_dropdown_lies_over_the_terminal();
     an_own_answer_has_a_field_to_type_in();
     a_short_dropdown_shows_all_it_says();
+    the_field_below_the_question_grows_with_its_lines();
     what_is_clicked_and_typed_reaches_core_and_the_terminal();
     nothing_is_typed_into_another_terminal();
     the_next_question_follows_an_answer();
@@ -587,6 +588,15 @@ fn an_own_answer_has_a_field_to_type_in() {
         let height = page.bounds(&named(&page.root(), name)).3;
         assert!(height >= 28, "{name} is {height} high");
     }
+    // A few lines fit without the first one sliding out of the field.
+    let view = named(&page.root(), "sy-ask-own-0")
+        .downcast::<gtk::TextView>()
+        .unwrap();
+    view.buffer().set_text("one\ntwo\nthree");
+    pump_for(&page, Duration::from_millis(300));
+    let scroll = view.vadjustment().expect("a scrolled field");
+    let hidden = scroll.upper() - scroll.page_size();
+    assert!(hidden < 1.0, "{hidden} of the text is out of the field");
     page.close();
 }
 
@@ -614,5 +624,28 @@ fn a_short_dropdown_shows_all_it_says() {
         field.1 + field.3 <= view.1 + view.3,
         "the field {field:?} is below what shows {view:?}"
     );
+    page.close();
+}
+
+fn the_field_below_the_question_grows_with_its_lines() {
+    let page = page("q-command", 1200, |_| {});
+    running_terminal(&page);
+    open(&page);
+    let view = named(&page.root(), "sy-ask-field")
+        .downcast::<gtk::TextView>()
+        .unwrap();
+    // Typed line by line, as by the owner: the view follows the cursor each time.
+    for line in ["one", "\ntwo", "\nthree", "\nfour"] {
+        view.emit_insert_at_cursor(line);
+        pump_for(&page, Duration::from_millis(300));
+        let scroll = view.vadjustment().expect("a scrolled field");
+        assert!(
+            scroll.value() < 1.0 && scroll.upper() - scroll.page_size() < 1.0,
+            "after {line:?}: at {} of {} in {}",
+            scroll.value(),
+            scroll.upper(),
+            scroll.page_size()
+        );
+    }
     page.close();
 }

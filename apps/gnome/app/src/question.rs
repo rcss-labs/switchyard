@@ -566,6 +566,10 @@ impl QuestionView {
             scroller.set_propagate_natural_height(true);
             scroller.set_vexpand(true);
             scroller.set_child(Some(&content));
+            // At their full height, not their least: the fields in it grow with what is typed.
+            if let Some(viewport) = scroller.child().and_downcast::<gtk::Viewport>() {
+                viewport.set_vscroll_policy(gtk::ScrollablePolicy::Natural);
+            }
             // The end of a message is where it asks.
             if matches!(ask.kind, AskKind::Message | AskKind::Finished) {
                 let adjustment = scroller.vadjustment();
@@ -725,6 +729,13 @@ impl QuestionView {
         let shown = hint.clone();
         view.buffer()
             .connect_changed(move |b| shown.set_visible(b.char_count() == 0));
+        // A field that grew can be left scrolled as when it was lower, with its first line cut:
+        // laid out once more, it is right.
+        let grown = view.clone();
+        view.buffer().connect_changed(move |_| {
+            let view = grown.clone();
+            glib::timeout_add_local_once(Duration::from_millis(100), move || view.queue_allocate());
+        });
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
