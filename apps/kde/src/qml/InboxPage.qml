@@ -59,6 +59,11 @@ Item {
     /// The ids as listed when the chosen one was last among them: where to go on when it leaves.
     property var order: []
     property string lastChosen: ""
+    // An item with an agent on it is not to be started again.
+    Connections {
+        target: app.startPlan
+        function onStarted(item) { page.picked = page.picked.filter(other => other !== item) }
+    }
     function refreshChosen() {
         if (listHas(list.chosenId)) {
             const ids = []

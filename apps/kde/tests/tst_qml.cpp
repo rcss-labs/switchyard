@@ -4454,6 +4454,69 @@ private slots:
         inboxPageOf(s)->setProperty("picked", QStringList{});
         QTRY_VERIFY(shown(s, "itemText") && shown(s, "itemAction_status"));
     }
+
+    void afterStartingSeveralThePicksAreCleared()
+    {
+        Harness s;
+        s.daemon.seedInboxSamples();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_VERIFY(s.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(s.controller.repos().size(), 1);
+        QQuickItem *page = inboxPageOf(s);
+        page->setProperty("picked", QStringList{"i2", "i4"});
+        QTRY_VERIFY(shown(s, "startSeveral"));
+        click(s, "startSeveral");
+        QTRY_VERIFY(s.controller.startPlan()->canStart());
+        s.controller.startPlan()->start();
+        QTRY_VERIFY(s.controller.startPlan()->done());
+        QTRY_VERIFY(page->property("picked").toStringList().isEmpty());
+    }
+
+    void anEarlierPersonSearchIsGoneAsSoonAsTheQueryChanges()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        chooseRow(s, "i1");
+        QTRY_VERIFY(shown(s, "itemAction_assign"));
+        click(s, "itemAction_assign");
+        QTRY_VERIFY(shown(s, "personSearch"));
+        s.itemNamed("personSearch")->setProperty("text", "dan");
+        QTRY_VERIFY(shown(s, "person_dana"));
+        s.itemNamed("personSearch")->setProperty("text", "noam");
+        QVERIFY(s.controller.itemActions()->people().isEmpty()); // at once, not after the pause
+        QTRY_VERIFY(shown(s, "person_noam"));
+        s.daemon.peopleFailure = "Jira cannot be reached.";
+        s.itemNamed("personSearch")->setProperty("text", "maya");
+        QTRY_VERIFY(shown(s, "personError"));
+    }
+
+    void leavingWithSomethingTypedAsksFirst()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.itemActions()->setDraft("i1", "half a sen");
+        bool left = false;
+        s.controller.requestLeave([&] { left = true; });
+        QTRY_VERIFY(shown(s, "unsavedWorkButtonsAccept"));
+        QVERIFY(!left);
+        click(s, "unsavedWorkButtonsAccept");
+        QTRY_VERIFY(left);
+    }
+
+    void aComputerThatIsGoneIsNamedAsNotFound()
+    {
+        Harness s;
+        s.daemon.seedTemplates();
+        s.daemon.templates[1].insert("host", "gone-box");
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        s.newAgent();
+        QTRY_VERIFY(shown(s, "templateCard_t2"));
+        click(s, "templateCard_t2");
+        QTRY_COMPARE(s.itemNamed("hostBox")->property("displayText").toString(), QString("gone-box (not found)"));
+    }
 };
 
 int main(int argc, char **argv)

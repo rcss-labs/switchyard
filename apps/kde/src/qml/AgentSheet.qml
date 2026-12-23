@@ -57,7 +57,7 @@ SyDialog {
             name: name.text.trim() !== "" ? name.text.trim() : (sheet.sourced ? sheet.sourceItem.title : "Untitled agent"),
             workspace: kind,
             agent: agentBox.currentIndex === 1 ? "codex" : "claude",
-            host: hostBox.currentText
+            host: chosenHost
         }
         if (kind === "worktree") {
             request.repoPath = repo.editText.trim()
@@ -77,7 +77,7 @@ SyDialog {
             name: name.text.trim() || template.name || "",
             workspace: workspace.current,
             agent: agentName,
-            host: hostBox.currentText === "local" ? "" : hostBox.currentText,
+            host: chosenHost === "local" ? "" : chosenHost,
             repo_path: workspace.current === "folder" ? folder.text.trim() : workspace.current === "worktree" ? repo.editText.trim() : "",
             base_branch: workspace.current === "worktree" ? base.text.trim() : "",
             first_prompt: templateKey !== "" ? template.first_prompt : prompt.text
@@ -88,6 +88,8 @@ SyDialog {
     title: sourced ? "Send to agent" : "New agent"
     preferredWidth: Kirigami.Units.gridUnit * 40
 
+    readonly property string chosenHost: hostChoices[hostBox.currentIndex] || "local"
+    onChosenHostChanged: if (opened) app.suggest.setHost(chosenHost)
     function slug(text) { return (text || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) }
     function suggestedBranch() {
         // A Slack item's number is an internal id: its title alone names the branch.
@@ -306,7 +308,7 @@ SyDialog {
             }
 
             QQC2.ComboBox { id: agentBox; objectName: "agentBox"; Kirigami.FormData.label: "Agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code" }
-            QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: sheet.hostChoices; onCurrentTextChanged: if (sheet.opened) app.suggest.setHost(currentText) }
+            QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: sheet.hostChoices.map(h => app.hostNames.indexOf(h) < 0 ? h + " (not found)" : h) }
 
             ColumnLayout {
                 objectName: "remoteControl"

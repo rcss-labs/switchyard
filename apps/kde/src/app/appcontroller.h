@@ -319,6 +319,8 @@ public:
     /// "Unseen only", and not when it is dismissed elsewhere while a comment on it is half written.
     Q_INVOKABLE void holdInboxItem(const QString &id);
     /// The owner puts these away: they may leave the list.
+    /// What leaving now would lose besides the global files, in words; empty when nothing.
+    Q_INVOKABLE QString unsavedWork() const;
     Q_INVOKABLE void putAway(const QStringList &ids) { m_putAway.unite(QSet<QString>(ids.begin(), ids.end())); }
     Q_INVOKABLE void setAgentSearch(const QString &text);
     Q_INVOKABLE QString formatTime(const QVariant &time) const;

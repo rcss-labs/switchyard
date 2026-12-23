@@ -52,6 +52,12 @@ AppController::AppController(QObject *parent)
                       });
                   },
                   {[this](const QString &id) { return m_inbox.find(id); }, [this](const QString &id) { return m_agents.find(id); },
+                   [this](const QString &item) {
+                       QStringList ids;
+                       for (const Session &s : m_agents.all())
+                           if (s.sourceItemId == item) ids << s.id;
+                       return ids;
+                   },
                    [this] { return m_repos.values(); }, [this] { return m_settings; }},
                   &m_templates)
 {
@@ -600,8 +606,14 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
     } else if (method == QLatin1String(method::SessionsCreate)) {
         upsertSession(result.toObject());
         if (select) selectAgent(result.toObject().value("id").toString());
-        // A sourced agent changes the inbox row ("agent already working on this").
-        if (!params.value("source_item_id").isNull() && params.contains("source_item_id")) refreshInbox();
+        // A sourced agent changes the inbox row ("agent already working on this"): at once, and then as Core lists it.
+        if (const QString source = params.value("source_item_id").toString(); !source.isEmpty()) {
+            if (auto item = m_inbox.find(source)) {
+                item->sessionId = result.toObject().value("id").toString();
+                m_inbox.upsert(*item);
+            }
+            refreshInbox();
+        }
     } else if (method == QLatin1String(method::SessionsRetry) || method == QLatin1String(method::SessionsGraduate)
                || method == QLatin1String(method::SessionsGet)) {
         upsertSession(result.toObject());
@@ -1202,9 +1214,17 @@ void AppController::relaunchFailed()
     Q_EMIT updateChanged();
 }
 
+QString AppController::unsavedWork() const
+{
+    QStringList what;
+    if (m_templates.hasUnsaved()) what << QStringLiteral("A template is not saved.");
+    if (m_itemActions.hasDrafts()) what << QStringLiteral("A comment you typed was not sent.");
+    return what.join(' ');
+}
+
 void AppController::requestLeave(std::function<void()> proceed, std::function<void()> cancelled)
 {
-    if (!m_toolFiles.dirty()) { proceed(); return; }
+    if (!m_toolFiles.dirty() && unsavedWork().isEmpty()) { proceed(); return; }
     if (m_leaveProceed) { if (cancelled) cancelled(); return; } // already asking
     m_leaveProceed = std::move(proceed);
     m_leaveCancelled = std::move(cancelled);
