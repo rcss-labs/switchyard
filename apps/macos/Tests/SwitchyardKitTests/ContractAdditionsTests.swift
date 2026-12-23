@@ -69,10 +69,17 @@ import FakeCoreKit
         _ = await client.states.first { $0 == .connected }
 
         let before = try await client.listConnectors()
-        #expect(before.map(\.name) == ["jira", "github", "slack", "op-service-account"])
+        #expect(before.map(\.name) == ["jira", "github", "slack", "onepassword"])
         #expect(before.first { $0.name == "github" }?.configured == false)
         try await client.setConnectorToken("github", token: "t")
         #expect(try await client.listConnectors().first { $0.name == "github" }?.configured == true)
+    }
+
+    /// As Core writes it (docs/api.md, `connectors.list`).
+    @Test func aConnectorDecodesWhatCoreSends() throws {
+        let sent = Data(#"[{"name":"slack","is_set":true},{"name":"onepassword","is_set":false}]"#.utf8)
+        let read = try JSONDecoder().decode([ConnectorStatus].self, from: sent)
+        #expect(read.map(\.configured) == [true, false])
     }
 
     @Test func methodNotFoundIsRecognised() async throws {

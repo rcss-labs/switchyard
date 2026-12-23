@@ -341,6 +341,30 @@ async fn a_codex_conversation_in_the_owners_home_is_resumed_there() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_claude_conversation_is_found_in_the_folder_the_owners_shell_names() {
+    let mut rig = rig_with(|cfg| {
+        let claude = cfg.home.join("my-claude");
+        owners_shell(
+            cfg,
+            &format!("export CLAUDE_CONFIG_DIR='{}'", claude.display()),
+        );
+    })
+    .await;
+    let (id, yard, _) = launched(&mut rig, json!({"agent": "claude"})).await;
+    rig.event(&id, "SessionStart", json!({"session_id": id}))
+        .await;
+    let left = format!("my-claude/projects/fake/{id}.jsonl");
+    std::fs::create_dir_all(rig.cfg.home.join("my-claude/projects/fake")).unwrap();
+    std::fs::write(rig.cfg.home.join(left), "{}\n").unwrap();
+    let _ = std::fs::remove_dir_all(rig.cfg.home.join(".claude/projects"));
+    yard.close_terminal();
+    yard.ended().await;
+    rig.wait_terminal(&id, "none").await;
+    let again = rig.yard(&id).await.launch();
+    assert!(again.argv.windows(2).any(|w| w == ["--resume", &id]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn events_drive_the_state_and_their_answer_never_decides_anything() {
     let mut rig = rig().await;
     for agent in ["claude", "codex"] {

@@ -34,6 +34,7 @@ public struct ConnectorStatus: Codable, Sendable, Equatable, Identifiable, Hasha
     public var name: String
     public var configured: Bool
     public var id: String { name }
+    enum CodingKeys: String, CodingKey { case name, configured = "is_set" }
     public init(name: String, configured: Bool) { self.name = name; self.configured = configured }
 }
 

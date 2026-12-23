@@ -469,9 +469,10 @@ impl LocalBackend {
                 zone,
                 days,
             } => {
+                let claude_home = self.programs.claude_home(&self.home);
                 let codex_home = self.programs.codex_home(&self.home);
                 let read =
-                    |ask| usage::read(&self.home, &codex_home, &self.data_dir, ask, &zone, &days);
+                    |ask| usage::read(&claude_home, &codex_home, &self.data_dir, ask, &zone, &days);
                 json!(sessions.iter().filter_map(read).collect::<Vec<_>>())
             }
             Op::ForgetSession { session_id } => {
@@ -483,7 +484,7 @@ impl LocalBackend {
                 }
             }
             Op::HasTranscript { id } => {
-                let projects = self.home.join(".claude/projects");
+                let projects = self.programs.claude_home(&self.home).join("projects");
                 let name = format!("{id}.jsonl");
                 let found = id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
                     && std::fs::read_dir(projects)

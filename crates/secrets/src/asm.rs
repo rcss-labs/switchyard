@@ -8,7 +8,9 @@ use crate::broker::check_plain_arg;
 use crate::runner::CommandSpec;
 use crate::{Broker, Secret, SecretsError};
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::value::{to_raw_value, RawValue};
+use serde_json::Value;
+use std::collections::BTreeMap;
 use switchyard_proto::CredentialBinding;
 
 /// What `aws` prints when there is no secret of that name.
@@ -53,8 +55,11 @@ fn target(binding: &CredentialBinding) -> Result<Target<'_>, SecretsError> {
     })
 }
 
+/// The values stay text: a number read and written again may not be the same one.
+type Object = BTreeMap<String, Box<RawValue>>;
+
 /// Parse errors from serde can quote input, so they are replaced by a fixed message.
-fn json_object(secret: &Secret) -> Result<Map<String, Value>, SecretsError> {
+fn json_object(secret: &Secret) -> Result<Object, SecretsError> {
     serde_json::from_str(secret.expose())
         .map_err(|_| SecretsError::InvalidInput("the secret is not a JSON object".into()))
 }
@@ -69,10 +74,13 @@ impl Broker {
         let Some(key) = target.key else {
             return Ok(secret);
         };
-        match json_object(&secret)?.remove(key) {
-            Some(Value::String(value)) => Ok(Secret::new(value)),
-            Some(Value::Null) | None => Err(SecretsError::NotFound),
-            Some(other) => Ok(Secret::new(other.to_string())),
+        let Some(value) = json_object(&secret)?.remove(key) else {
+            return Err(SecretsError::NotFound);
+        };
+        match serde_json::from_str(value.get()) {
+            Ok(Value::String(value)) => Ok(Secret::new(value)),
+            Ok(Value::Null) => Err(SecretsError::NotFound),
+            _ => Ok(Secret::new(value.get().into())),
         }
     }
 
@@ -89,11 +97,15 @@ impl Broker {
             Some(key) => {
                 let mut object = match self.get_secret_string(&target) {
                     Ok(current) => json_object(&current)?,
-                    Err(SecretsError::NotFound) => Map::new(),
+                    Err(SecretsError::NotFound) => Object::new(),
                     Err(e) => return Err(e),
                 };
-                object.insert(key.into(), Value::String(value.expose().into()));
-                Secret::new(Value::Object(object).to_string())
+                let unwritable = |_| SecretsError::InvalidInput("the value is not text".into());
+                object.insert(
+                    key.into(),
+                    to_raw_value(value.expose()).map_err(unwritable)?,
+                );
+                Secret::new(serde_json::to_string(&object).map_err(unwritable)?)
             }
         };
         match self.write_secret(&target, "put-secret-value", "--secret-id", &value) {

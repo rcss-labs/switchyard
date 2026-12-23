@@ -221,7 +221,7 @@ public final class FakeCoreState: @unchecked Sendable {
     public var unpricedModels: [String] = []
     public private(set) var connectors: [ConnectorStatus] = [
         ConnectorStatus(name: "jira", configured: true), ConnectorStatus(name: "github", configured: false),
-        ConnectorStatus(name: "slack", configured: false), ConnectorStatus(name: "op-service-account", configured: false),
+        ConnectorStatus(name: "slack", configured: false), ConnectorStatus(name: "onepassword", configured: false),
     ]
 
     public init(sessions: [Session], inbox: [SourceItem],

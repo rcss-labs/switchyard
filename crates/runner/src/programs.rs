@@ -86,9 +86,18 @@ impl ProgramFinder {
     /// Where the owner's Codex keeps its things, as the last answer of the shell says: this is
     /// looked up every minute, and a shell is not started for that.
     pub fn codex_home(&self, home: &Path) -> PathBuf {
-        match self.ask(|_| true).get("CODEX_HOME") {
+        self.folder_named("CODEX_HOME", home.join(".codex"))
+    }
+
+    /// The same for the owner's Claude Code.
+    pub fn claude_home(&self, home: &Path) -> PathBuf {
+        self.folder_named("CLAUDE_CONFIG_DIR", home.join(".claude"))
+    }
+
+    fn folder_named(&self, variable: &str, default: PathBuf) -> PathBuf {
+        match self.ask(|_| true).get(variable) {
             Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-            _ => home.join(".codex"),
+            _ => default,
         }
     }
 

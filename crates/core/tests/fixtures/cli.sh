@@ -28,8 +28,9 @@ if [ -n "$conv" ] && [ ! -f "$dir/no-conversation" ]; then
     mkdir -p "$sessions"
     echo '{}' > "$sessions/rollout-2026-01-02T03-04-05-$conv.jsonl" ;;
   *)
-    mkdir -p "$HOME/.claude/projects/fake"
-    echo '{}' > "$HOME/.claude/projects/fake/$conv.jsonl" ;;
+    projects="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/fake"
+    mkdir -p "$projects"
+    echo '{}' > "$projects/$conv.jsonl" ;;
   esac
 fi
 touch "$dir/ready"

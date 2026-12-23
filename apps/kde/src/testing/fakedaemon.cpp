@@ -508,7 +508,7 @@ void FakeDaemon::install()
     });
     s.setHandler("connectors.list", [this](const QJsonObject &) {
         QJsonArray out;
-        for (auto it = connectors.cbegin(); it != connectors.cend(); ++it) out.append(QJsonObject{{"name", it.key()}, {"configured", it.value()}});
+        for (auto it = connectors.cbegin(); it != connectors.cend(); ++it) out.append(QJsonObject{{"name", it.key()}, {"is_set", it.value()}});
         return FakeReply::ok(out);
     });
     s.setHandler("connectors.set_token", [this](const QJsonObject &p) {

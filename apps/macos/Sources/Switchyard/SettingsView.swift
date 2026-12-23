@@ -376,7 +376,7 @@ private struct CredentialsPane: View {
                 Button("Add credential…") { editing = CredentialEdit(form: CredentialForm(), isNew: true) }.disabled(store.connection != .connected)
             }.padding(12)
             Divider()
-            Form { ConnectorTokens(names: [("op-service-account", "1Password service account token")]) }
+            Form { ConnectorTokens(names: [("onepassword", "1Password service account token")]) }
                 .formStyle(.grouped).frame(maxHeight: 130)
             Divider()
             if store.credentials.isEmpty {

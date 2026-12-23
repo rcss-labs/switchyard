@@ -168,7 +168,7 @@ void AppController::refreshConnectors()
         m_connectorsSupported = true;
         m_connectors.clear();
         for (const auto &x : r.result.toArray())
-            m_connectors << QVariantMap{{"name", x.toObject().value("name").toString()}, {"configured", x.toObject().value("configured").toBool()}};
+            m_connectors << QVariantMap{{"name", x.toObject().value("name").toString()}, {"configured", x.toObject().value("is_set").toBool()}};
         Q_EMIT configChanged();
     });
 }

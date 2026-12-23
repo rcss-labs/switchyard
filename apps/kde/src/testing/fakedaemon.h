@@ -34,7 +34,7 @@ public:
     QStringList attachArgv{"sh", "-c", "echo fake agent; exec sleep 100000"};
     QStringList lastDismissMany; // the ids of the last inbox.dismiss_many
     QStringList inboxRefreshErrors;
-    QMap<QString, bool> connectors{{"jira", false}, {"github", false}, {"slack", false}, {"op-service-account", false}};
+    QMap<QString, bool> connectors{{"jira", false}, {"github", false}, {"slack", false}, {"onepassword", false}};
     QMap<QString, QString> receivedTokens; // what Core would have stored; tests assert the app sent it once
     QStringList unpricedModels;
     // Skills and plugins (docs/api.md "Skills and plugins"). Plain JSON, shaped like proto::Extension etc.

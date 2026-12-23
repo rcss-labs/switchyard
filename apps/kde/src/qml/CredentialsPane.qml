@@ -112,7 +112,7 @@ SettingsPane {
     }
 
     Kirigami.Heading { level: 4; text: "1Password" }
-    ConnectorTokenRow { connector: "op-service-account"; label: "1Password service account token"; enabled: app.connectorsSupported }
+    ConnectorTokenRow { connector: "onepassword"; label: "1Password service account token"; enabled: app.connectorsSupported }
     QQC2.Label { visible: !app.connectorsSupported; Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.75; text: "This version of Switchyard Core cannot store the service account token. Update Core to set it here." }
 
     SyDialog {

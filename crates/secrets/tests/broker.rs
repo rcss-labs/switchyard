@@ -1031,12 +1031,24 @@ fn saving_one_key_keeps_the_other_keys_of_the_secret() {
     let value: serde_json::Value = serde_json::from_str(stdin_text(&put)).unwrap();
     assert_eq!(value, serde_json::json!({"user": "u", "password": "new"}));
 
+    // The other values stay as they are written, also numbers a float cannot hold.
+    let numbers = r#"{"id":12345678901234567890123,"version":1.10}"#;
+    fake.reply(0, &secret_string(numbers), "");
+    fake.reply(0, "{}", "");
+    broker
+        .save_secret(&asm("db#password"), Secret::new("new".into()))
+        .unwrap();
+    assert_eq!(
+        stdin_text(&fake.calls()[3]),
+        r#"{"id":12345678901234567890123,"password":"new","version":1.10}"#
+    );
+
     // A secret that is not a JSON object is not overwritten.
     fake.reply(0, &secret_string("plain"), "");
     assert!(broker
         .save_secret(&asm("db#password"), Secret::new("new".into()))
         .is_err());
-    assert_eq!(fake.calls().len(), 3);
+    assert_eq!(fake.calls().len(), 5);
 }
 
 #[test]

@@ -81,13 +81,18 @@ fn find_transcript(projects: &Path, session_id: &str) -> Option<PathBuf> {
 /// Claude: the transcript named after the session. Codex: the rollout files of the conversations in
 /// the owner's `CODEX_HOME`, and all that an earlier version kept in a `CODEX_HOME` of the
 /// session's own. Several are read in order as one log, so cumulative totals carry on.
-fn session_logs(home: &Path, codex_home: &Path, data_dir: &Path, ask: &UsageAsk) -> Vec<PathBuf> {
+fn session_logs(
+    claude_home: &Path,
+    codex_home: &Path,
+    data_dir: &Path,
+    ask: &UsageAsk,
+) -> Vec<PathBuf> {
     // a plain id, or no file at all
     let Some(dir) = session_dir(data_dir, &ask.id) else {
         return Vec::new();
     };
     match ask.agent {
-        AgentKind::Claude => find_transcript(&home.join(".claude/projects"), &ask.id)
+        AgentKind::Claude => find_transcript(&claude_home.join("projects"), &ask.id)
             .into_iter()
             .collect(),
         AgentKind::Codex => {
@@ -105,14 +110,14 @@ fn session_logs(home: &Path, codex_home: &Path, data_dir: &Path, ask: &UsageAsk)
 /// Reads the whole log once and cuts it into days of `days`. None when there is no log, it cannot
 /// be read, or it still is what `ask.seen` says. `zone` names the calendar in the mark.
 pub fn read(
-    home: &Path,
+    claude_home: &Path,
     codex_home: &Path,
     data_dir: &Path,
     ask: &UsageAsk,
     zone: &str,
     days: &dyn DayZone,
 ) -> Option<UsageRead> {
-    let files = session_logs(home, codex_home, data_dir, ask);
+    let files = session_logs(claude_home, codex_home, data_dir, ask);
     if files.is_empty() {
         return None;
     }
@@ -157,7 +162,7 @@ mod tests {
     #[test]
     fn totals_leave_the_computer_and_unchanged_logs_are_not_read_again() {
         let home = tempfile::tempdir().unwrap();
-        let project = home.path().join(".claude/projects/p");
+        let project = home.path().join("projects/p");
         std::fs::create_dir_all(&project).unwrap();
         let line = r#"{"type":"assistant","timestamp":"2026-01-02T03:04:05Z","requestId":"r","message":{"id":"m","model":"claude-opus-5-5","content":[{"type":"text","text":"a private word"}],"usage":{"input_tokens":7,"output_tokens":1}}}"#;
         std::fs::write(project.join("s-1.jsonl"), line).unwrap();
