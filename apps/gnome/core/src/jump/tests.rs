@@ -184,3 +184,22 @@ fn five_hundred_entries_are_filtered_without_a_delay() {
         started.elapsed()
     );
 }
+
+#[test]
+fn a_template_is_found_by_its_name() {
+    let mut state = state();
+    let mut template = crate::templates::blank_template();
+    template.id = "write-tests".into();
+    template.name = "Write tests".into();
+    state.templates = crate::state::Remote::Loaded(std::sync::Arc::new(vec![template]));
+    let found = find(&state, "write te");
+    let at = preferred(&found).unwrap();
+    assert_eq!(found[at].title, "New agent: Write tests");
+    assert_eq!(
+        found[at].action,
+        JumpAction::NewFromTemplate("write-tests".into())
+    );
+    assert!(find(&state, "")
+        .iter()
+        .all(|e| !matches!(e.action, JumpAction::NewFromTemplate(_))));
+}

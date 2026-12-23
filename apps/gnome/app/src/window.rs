@@ -9,6 +9,7 @@ use crate::disconnected::DisconnectedView;
 use crate::extensions::ExtensionsView;
 use crate::inbox::InboxView;
 use crate::jump::Jump;
+use crate::leaving::Leaving;
 use crate::machine::MachineView;
 use crate::notify::{Desktop, Notifications};
 use crate::questions_page::QuestionsPage;
@@ -71,6 +72,10 @@ pub struct MainWindow {
     hold: RefCell<Option<gtk::gio::ApplicationHoldGuard>>,
     /// Every way of quitting passes it, so the question about unsaved edits is never skipped.
     quit_gate: QuitGate,
+    /// The question about typed words that are not sent or saved.
+    leaving: Leaving,
+    /// The owner let the typed words go, for the window that is being closed.
+    discarded: Cell<bool>,
     /// The question about unsaved edits was already asked for the automatic restart after an update.
     restart_asked: Cell<bool>,
     /// The terminals of the agents. Core can ask for one while its page is not shown (direct terminal).
@@ -296,6 +301,8 @@ impl MainWindow {
             restart_fallback_armed: Cell::new(false),
             hold: RefCell::new(None),
             quit_gate: QuitGate::default(),
+            leaving: Leaving::new(),
+            discarded: Cell::new(false),
             restart_asked: Cell::new(false),
             terminals,
             stopping: Cell::new(false),
@@ -325,6 +332,16 @@ impl MainWindow {
                             win.quit_gate.answered();
                         }
                         window.close();
+                    });
+                    return gtk::glib::Propagation::Stop;
+                }
+                if !win.discarded.get() && !crate::leaving::unsaved(&win.ctx).is_empty() {
+                    let (weak, window) = (Rc::downgrade(&win), window.clone());
+                    win.leaving.ask(&win.ctx, &window.clone(), move |discard| {
+                        if let Some(win) = weak.upgrade().filter(|_| discard) {
+                            win.discarded.set(true);
+                            window.close();
+                        }
                     });
                     return gtk::glib::Propagation::Stop;
                 }
@@ -419,7 +436,15 @@ impl MainWindow {
             UiCommand::UsageMetric(metric) => self.usage.set_metric(metric),
             UiCommand::UsageSplit(split) => self.usage.set_split(split),
             UiCommand::MachinePeriod(period) => self.machine.set_period(period),
-            UiCommand::NewAgent => dialogs::new_agent(&self.ctx, &self.window, ""),
+            UiCommand::NewAgent => {
+                dialogs::new_agent(&self.ctx, &self.window, "", None);
+            }
+            UiCommand::NewAgentFromTemplate(id) => {
+                dialogs::new_agent(&self.ctx, &self.window, "", Some(&id));
+            }
+            UiCommand::SaveAsTemplate(id) => {
+                crate::tickets::save_as_template(&self.ctx, &self.window, &id)
+            }
             UiCommand::RemoveAgents(ids) => {
                 let selected = match self.selected() {
                     Selection::Agent(id) => Some(id),
@@ -427,7 +452,9 @@ impl MainWindow {
                 };
                 dialogs::remove_agents(&self.ctx, &self.window, ids, selected)
             }
-            UiCommand::SendToAgent(item) => dialogs::send_to_agent(&self.ctx, &self.window, &item),
+            UiCommand::SendToAgent(item) => {
+                dialogs::send_to_agent(&self.ctx, &self.window, &item);
+            }
             UiCommand::FocusSearch => {
                 self.split.set_show_content(false);
                 self.sidebar.search.grab_focus();
@@ -484,7 +511,10 @@ impl MainWindow {
                 self.select(Selection::Inbox, None);
                 self.inbox.show_item(&id);
             }
-            JumpAction::NewAgent { task } => dialogs::new_agent(&self.ctx, &self.window, &task),
+            JumpAction::NewAgent { task } => {
+                dialogs::new_agent(&self.ctx, &self.window, &task, None);
+            }
+            JumpAction::NewFromTemplate(id) => self.command(UiCommand::NewAgentFromTemplate(id)),
             JumpAction::AnswerYes { session_id, key } => {
                 let ctx = self.ctx.clone();
                 self.answering.answer(
@@ -593,7 +623,8 @@ impl MainWindow {
         });
     }
 
-    /// `--screen` for documentation and screenshots: inbox[:ITEM[:PIXELS]], agent:ID[:PANEL], settings[:PAGE], new-agent, send:ITEM.
+    /// `--screen` for documentation and screenshots: inbox[:ITEM[:PIXELS]], agent:ID[:PANEL], settings[:PAGE], new-agent[:TEMPLATE], send:ITEM,
+    /// change:ITEM:comment|status, pick:ITEMS, start:ITEMS[:go].
     fn apply_screen(self: &Rc<Self>, spec: &str) {
         let mut parts = spec.split(':');
         match parts.next() {
@@ -694,9 +725,22 @@ impl MainWindow {
                     .unwrap_or(SettingsPage::General);
                 self.handle(UiCommand::OpenSettings(page));
             }
+            // `change:ITEM:comment|status`, `pick:ITEM,…` and `start:ITEM,…[:go]`.
+            Some(what @ ("change" | "pick" | "start")) => {
+                self.select(Selection::Inbox, None);
+                let ids = parts.next().unwrap_or_default().to_string();
+                let then = parts.next().unwrap_or_default().to_string();
+                let (win, what) = (self.clone(), what.to_string());
+                // Once the list and the templates have arrived.
+                later(1500, move || win.tickets_screen(&what, &ids, &then));
+            }
+            // `new-agent[:TEMPLATE]`
             Some("new-agent") => {
                 self.select(Selection::Inbox, None);
-                self.handle(UiCommand::NewAgent);
+                match parts.next() {
+                    Some(id) => self.handle(UiCommand::NewAgentFromTemplate(id.to_string())),
+                    None => self.handle(UiCommand::NewAgent),
+                }
             }
             Some("send") => {
                 self.select(Selection::Inbox, None);
@@ -791,8 +835,57 @@ impl MainWindow {
         }
     }
 
+    fn tickets_screen(self: &Rc<Self>, what: &str, ids: &str, then: &str) {
+        let ids: Vec<&str> = ids.split(',').collect();
+        match what {
+            "change" => {
+                self.inbox.show_for_screen(ids[0], 0.0);
+                let (win, then) = (self.clone(), then.to_string());
+                later(1500, move || {
+                    let root = win.inbox.root.clone().upcast::<gtk::Widget>();
+                    if then == "status" {
+                        if let Some(menu) = find(&root, "sy-act-status")
+                            .and_then(|w| w.downcast::<gtk::MenuButton>().ok())
+                        {
+                            menu.popup();
+                        }
+                    } else if let Some(field) =
+                        find(&root, "sy-act-text").and_then(|w| w.downcast::<gtk::TextView>().ok())
+                    {
+                        field
+                            .buffer()
+                            .set_text("The alarm is in place. I will watch it for a day.");
+                        field.grab_focus();
+                    }
+                });
+            }
+            "pick" => {
+                self.inbox.show_for_screen(ids[0], 0.0);
+                self.inbox.pick(&ids);
+            }
+            _ => {
+                let state = self.ctx.controller.snapshot();
+                let items = ids
+                    .iter()
+                    .filter_map(|id| crate::tickets::shown_item(&state, id))
+                    .collect();
+                let dialog = crate::start_sheet::open(&self.ctx, &self.window, items, |_| {});
+                if then == "go" {
+                    later(1000, move || {
+                        if let Some(button) = find(dialog.upcast_ref(), "sy-start-all")
+                            .and_then(|w| w.downcast::<gtk::Button>().ok())
+                        {
+                            button.emit_clicked();
+                        }
+                    });
+                }
+            }
+        }
+    }
+
     pub fn refresh(self: &Rc<Self>) {
         let state = self.ctx.controller.snapshot();
+        crate::tickets::sync(&self.ctx, &state);
         // Whatever page is on show: the answers and drafts follow the questions.
         self.answering.sync(&state);
         self.notifications.sync();
@@ -1055,15 +1148,30 @@ impl MainWindow {
         then: impl FnOnce(&Rc<Self>) + 'static,
     ) {
         // Whatever the owner answered about the edits, the agents are dealt with before `then`.
-        let then = move |win: &Rc<Self>| win.stop_agents_then(reason, then);
-        if self.quit_gate.request(self.extensions.files.leaving()) == QuitStep::Quit {
-            then(self);
-            return;
-        }
+        let then = move |win: &Rc<Self>| {
+            let weak = Rc::downgrade(win);
+            win.leaving.ask(&win.ctx, &win.window, move |discard| {
+                let Some(win) = weak.upgrade() else { return };
+                match discard {
+                    true => win.stop_agents_then(reason, then),
+                    false => win.quit_gate.reset(),
+                }
+            });
+        };
+        let files_free = self.quit_gate.request(self.extensions.files.leaving()) == QuitStep::Quit;
         if let Some(asked) = on_ask {
-            if asked.replace(true) {
+            let asks = !files_free || !crate::leaving::unsaved(&self.ctx).is_empty();
+            if asks && asked.replace(true) {
                 return;
             }
+        }
+        if files_free {
+            // The question about typed words needs its window.
+            if !crate::leaving::unsaved(&self.ctx).is_empty() {
+                self.window.present();
+            }
+            then(self);
+            return;
         }
         let win = self.clone();
         self.window.present();

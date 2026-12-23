@@ -20,17 +20,19 @@ pub enum SettingsPage {
     Credentials,
     Hosts,
     FinishDefaults,
+    Templates,
     Obsidian,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 7] = [
+    pub const ALL: [SettingsPage; 8] = [
         SettingsPage::General,
         SettingsPage::Sources,
         SettingsPage::Agents,
         SettingsPage::Credentials,
         SettingsPage::Hosts,
         SettingsPage::FinishDefaults,
+        SettingsPage::Templates,
         SettingsPage::Obsidian,
     ];
     /// As the jump field lists it.
@@ -42,6 +44,7 @@ impl SettingsPage {
             SettingsPage::Credentials => "Credentials",
             SettingsPage::Hosts => "Hosts",
             SettingsPage::FinishDefaults => "Finish defaults",
+            SettingsPage::Templates => "Templates",
             SettingsPage::Obsidian => "Obsidian export",
         }
     }
@@ -53,6 +56,7 @@ impl SettingsPage {
             SettingsPage::Credentials => "credentials",
             SettingsPage::Hosts => "hosts",
             SettingsPage::FinishDefaults => "finish",
+            SettingsPage::Templates => "templates",
             SettingsPage::Obsidian => "obsidian",
         }
     }
@@ -64,6 +68,7 @@ impl SettingsPage {
             SettingsPage::Credentials => "Credentials",
             SettingsPage::Hosts => "Hosts",
             SettingsPage::FinishDefaults => "Finish defaults",
+            SettingsPage::Templates => "Templates",
             SettingsPage::Obsidian => "Obsidian export",
         }
     }
@@ -94,6 +99,10 @@ pub enum UiCommand {
     UsageSplit(app_core::modelusage::Split),
     MachinePeriod(switchyard_proto::MachinePeriod),
     NewAgent,
+    /// The new agent sheet with this template chosen.
+    NewAgentFromTemplate(String),
+    /// A template made of this agent, for the owner to name.
+    SaveAsTemplate(String),
     /// Ask, then take these finished agents off the list (files are never deleted).
     RemoveAgents(Vec<String>),
     SendToAgent(String),
@@ -110,6 +119,10 @@ pub struct Ctx {
     /// What is remembered between runs (selection, filters, sizes).
     pub view: RefCell<ViewState>,
     view_path: PathBuf,
+    /// What is typed on inbox items and what is being sent, by item.
+    pub actions: RefCell<app_core::itemactions::ItemActions>,
+    /// The templates and what was changed of them and not saved.
+    pub templates: RefCell<app_core::templates::Editing>,
 }
 
 impl Ctx {
@@ -126,6 +139,8 @@ impl Ctx {
             toasts,
             view: RefCell::new(view),
             view_path,
+            actions: RefCell::default(),
+            templates: RefCell::default(),
         }
     }
 

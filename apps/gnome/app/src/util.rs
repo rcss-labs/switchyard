@@ -4,6 +4,15 @@ use adw::prelude::*;
 use gtk::glib;
 use gtk::subclass::prelude::ObjectSubclassIsExt;
 
+/// The start of a text from outside: a line of megabytes would be laid out whole, also where
+/// it is cut with "...".
+pub fn cut(text: &str, most: usize) -> std::borrow::Cow<'_, str> {
+    match text.char_indices().nth(most) {
+        Some((at, _)) => format!("{}\u{2026}", &text[..at]).into(),
+        None => text.into(),
+    }
+}
+
 pub fn label(text: &str) -> gtk::Label {
     let l = gtk::Label::new(Some(text));
     l.set_xalign(0.0);
