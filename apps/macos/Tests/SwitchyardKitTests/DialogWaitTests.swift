@@ -22,35 +22,35 @@ import FakeCoreKit
 @Suite struct DialogCommandTests {
     struct Case: CustomTestStringConvertible, Sendable {
         let testDescription: String
-        /// The command or file path of the question that is being answered.
-        let detail: String?
+        /// `dialog_command` of the question that is being answered: the command's first line, none for an edit.
+        let command: String?
         /// The dialog's lines above the closing words.
         let dialog: String
         let isItsOwn: Bool
-        init(_ name: String, detail: String?, dialog: String, isItsOwn: Bool) {
-            testDescription = name; self.detail = detail; self.dialog = dialog; self.isItsOwn = isItsOwn
+        init(_ name: String, command: String?, dialog: String, isItsOwn: Bool) {
+            testDescription = name; self.command = command; self.dialog = dialog; self.isItsOwn = isItsOwn
         }
     }
 
     static let cases: [Case] = [
-        Case("its own command", detail: "ls -la", dialog: "  $ ls -la", isItsOwn: true),
-        Case("another command", detail: "ls -la", dialog: "  $ rm -rf build", isItsOwn: false),
-        Case("the command cut off by the terminal", detail: "aws s3 sync ./build s3://acme-static --delete --profile dev",
+        Case("its own command", command: "ls -la", dialog: "  $ ls -la", isItsOwn: true),
+        Case("another command", command: "ls -la", dialog: "  $ rm -rf build", isItsOwn: false),
+        Case("the command cut off by the terminal", command: "aws s3 sync ./build s3://acme-static --delete --profile dev",
              dialog: "  $ aws s3 sync ./build s3://acme-sta…", isItsOwn: true),
-        Case("the command wrapped onto a second line", detail: "aws s3 sync ./build s3://acme-static --delete --profile dev",
+        Case("the command wrapped onto a second line", command: "aws s3 sync ./build s3://acme-static --delete --profile dev",
              dialog: "  $ aws s3 sync ./build s3://acme-static\n  --delete --profile dev", isItsOwn: true),
-        Case("a command of several lines", detail: "set -e\nmake build\nmake test", dialog: "  $ set -e\n  make build\n  make test", isItsOwn: true),
-        Case("another command of several lines", detail: "set -e\nmake build", dialog: "  $ cd infra\n  make build", isItsOwn: false),
-        Case("one of several command lines fits", detail: "ls -la", dialog: "  $ pwd\n  done\n  $ ls -la", isItsOwn: true),
-        Case("an edit, which has no command line", detail: "/Users/me/infra/eks.tf", dialog: "  Would you like to make these edits?", isItsOwn: true),
-        Case("no detail to compare", detail: nil, dialog: "  $ rm -rf build", isItsOwn: true),
-        Case("an edit while a command's dialog is up", detail: "/Users/me/infra/eks.tf", dialog: "  $ rm -rf build", isItsOwn: false),
+        Case("a command of several lines", command: "set -e", dialog: "  $ set -e\n  make build\n  make test", isItsOwn: true),
+        Case("another command of several lines", command: "set -e", dialog: "  $ cd infra\n  make build", isItsOwn: false),
+        Case("one of several command lines fits", command: "ls -la", dialog: "  $ pwd\n  done\n  $ ls -la", isItsOwn: true),
+        Case("an edit, which has no command line", command: nil, dialog: "  Would you like to make these edits?", isItsOwn: true),
+        Case("an edit while an old command line is on the screen", command: nil, dialog: "  $ rm -rf build\n  Would you like to make these edits?",
+             isItsOwn: true),
     ]
 
     @Test(arguments: cases)
     func theDialogIsOnlyTheCommandsOwn(_ c: Case) {
         let screen = "Would you like to run the following command?\n\n\(c.dialog)\n\n  Press enter to confirm or esc to cancel"
-        #expect(DialogText.isOn(screen, text: "esc to cancel", detail: c.detail) == c.isItsOwn)
+        #expect(DialogText.isOn(screen, text: "esc to cancel", command: c.command) == c.isItsOwn)
     }
 }
 
@@ -71,7 +71,8 @@ import FakeCoreKit
         var core: FakeCoreState { server.state }
     }
 
-    private let asks = Question(id: "c1", kind: .permission, title: "Wants to run a command", text: "Lists files", detail: "ls", yesNo: true, dialog: "esc to cancel")
+    private let asks = Question(id: "c1", kind: .permission, title: "Wants to run a command", text: "Lists files", detail: "ls", yesNo: true, dialog: "esc to cancel",
+                                dialogCommand: "ls")
     private let dialog = "Allow ls?\nPress enter to confirm or esc to cancel"
 
     private func setup(_ body: (Setup) async throws -> Void) async throws {
@@ -203,6 +204,20 @@ import FakeCoreKit
             t.terminal.screen = dialog(of: "ls")
             await t.store.ownerAnsweredInTerminal("s2")
             #expect(t.core.answers.map(\.question) == ["c1"])
+        }
+    }
+
+    /// Core names no command for an edit: what an earlier command left on the screen does not matter.
+    @Test func anEditIsAnsweredWhileAnOldCommandLineIsOnTheScreen() async throws {
+        try await setup { t in
+            var edit = asks
+            edit.id = "e1"; edit.title = "Wants to edit a file"; edit.detail = "/Users/me/infra/eks.tf"; edit.dialogCommand = nil
+            t.core.ask("s2", edit)
+            #expect(await waitUntil { t.store.session("s2")?.question?.id == "e1" })
+            t.store.toggleQuestion()
+            t.terminal.screen = dialog(of: "rm -rf build")
+            await t.store.answer(.yes(auto: false), session: "s2")
+            #expect(t.clock.pauses == 0 && t.terminal.typed == [.key(.y)])
         }
     }
 
