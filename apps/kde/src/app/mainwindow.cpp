@@ -78,15 +78,23 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     connect(controller, &AppController::agentRemoved, this, &MainWindow::withdrawNotices);
     connect(controller, &AppController::updateChanged, this, &MainWindow::rebuildTrayMenu);
     connect(controller, &AppController::relaunchRequested, this, &MainWindow::relaunch);
+    m_jumpReturn.setSingleShot(true);
+    m_jumpReturn.setInterval(50);
+    connect(&m_jumpReturn, &QTimer::timeout, this, [this] {
+        const QPointer<QWidget> before = std::exchange(m_beforeJump, nullptr);
+        if (before && before->isVisible()) before->setFocus();
+    });
     connect(controller, &AppController::jumpRequested, this, [this] {
+        // Opened again before the keyboard went back: it stays with the field.
+        m_jumpReturn.stop();
         QWidget *focus = QApplication::focusWidget();
         if (focus && focus != m_quick) m_beforeJump = focus;
         m_quick->setFocus();
     });
     connect(controller, &AppController::jumpFinished, this, [this](bool restore) {
-        const QPointer<QWidget> before = std::exchange(m_beforeJump, nullptr);
         // After the terminal is on screen again: it hides while the field is open.
-        if (restore && before) QTimer::singleShot(50, this, [before] { if (before && before->isVisible()) before->setFocus(); });
+        if (restore) m_jumpReturn.start();
+        else m_beforeJump = nullptr;
     });
     updateTray();
 }

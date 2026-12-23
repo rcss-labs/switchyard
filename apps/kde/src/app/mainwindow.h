@@ -73,6 +73,7 @@ protected:
     /// A click on the terminal area closes the open panel.
     bool eventFilter(QObject *watched, QEvent *event) override;
     QPointer<QWidget> m_beforeJump; // had the keyboard when the jump field opened
+    QTimer m_jumpReturn;            // hands it back after the field closed
 
 private:
     void quitNow();

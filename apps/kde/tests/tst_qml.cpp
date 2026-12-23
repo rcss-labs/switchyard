@@ -3964,6 +3964,26 @@ private slots:
     }
 
 
+    void openingTheJumpFieldAgainAtOnceKeepsTheKeyboardFromTheTerminal()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        QWidget *terminal = s.window->terminalHost()->display("s3");
+        QVERIFY(terminal);
+        terminal->setFocus();
+        // Opened, closed and opened again before the keyboard was handed back.
+        Q_EMIT s.controller.jumpRequested();
+        QSignalSpy focus(qApp, &QApplication::focusChanged);
+        Q_EMIT s.controller.jumpFinished(true);
+        Q_EMIT s.controller.jumpRequested();
+        QTest::qWait(300);
+        for (const auto &change : focus) QVERIFY(!s.window->terminalHost()->isAncestorOf(qvariant_cast<QWidget *>(change.at(1))));
+        // The next close still returns it.
+        QTRY_VERIFY(s.itemNamed("jumpText")->hasActiveFocus());
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(s.window->terminalHost()->isAncestorOf(QApplication::focusWidget()));
+    }
+
     // ---- answering from the notification (section 2) ----
 
     void aNotificationAnswersOnlyTheQuestionItShowedAndGoesWhenItEnds()
