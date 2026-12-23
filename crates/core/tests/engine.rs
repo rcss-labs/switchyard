@@ -1848,6 +1848,7 @@ async fn an_inbox_item_of_a_removed_session_can_be_sent_again() {
         dismissed: false,
         changes: vec![],
         session_id: None,
+        detail: None,
         updated_at: chrono::Utc::now(),
     };
     rig.store().upsert_source_item(&item).unwrap();
@@ -2031,6 +2032,7 @@ fn inbox_item(
         dismissed: false,
         changes: vec![],
         session_id: None,
+        detail: None,
         updated_at: chrono::Utc::now() - chrono::Duration::days(age_days),
     }
 }

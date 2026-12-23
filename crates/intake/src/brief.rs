@@ -75,6 +75,7 @@ mod tests {
             dismissed: false,
             changes: vec![],
             session_id: None,
+            detail: None,
             updated_at: Utc::now(),
         }
     }

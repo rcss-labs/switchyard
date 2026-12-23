@@ -270,6 +270,7 @@ fn item_from_issue(issue: &Value, repo: &str, number: u64, status: &str) -> Sour
         dismissed: false,
         changes: Vec::new(),
         session_id: None,
+        detail: None,
         updated_at: issue["updated_at"]
             .as_str()
             .and_then(|t| DateTime::parse_from_rfc3339(t).ok())

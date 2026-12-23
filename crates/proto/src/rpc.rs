@@ -169,6 +169,10 @@ pub mod method {
     pub const CREDS_AWS: &str = "creds.aws";
     pub const CREDS_GIT: &str = "creds.git";
     pub const INBOX_LIST: &str = "inbox.list";
+    /// Marks the item seen, reads it whole from its source and answers it with `detail`.
+    pub const INBOX_OPEN: &str = "inbox.open";
+    /// Reads the conversation of a Slack item again and has it summarized again.
+    pub const INBOX_DIGEST: &str = "inbox.digest";
     pub const INBOX_REFRESH: &str = "inbox.refresh";
     pub const INBOX_MARK_SEEN: &str = "inbox.mark_seen";
     pub const INBOX_DISMISS: &str = "inbox.dismiss";

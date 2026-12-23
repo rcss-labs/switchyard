@@ -182,6 +182,7 @@ impl JiraSource {
             dismissed: false,
             changes: Vec::new(),
             session_id: None,
+            detail: None,
             updated_at,
         })
     }

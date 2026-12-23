@@ -20,6 +20,7 @@ fn item(external_id: &str) -> SourceItem {
         dismissed: false,
         changes: vec![],
         session_id: None,
+        detail: None,
         updated_at: ts(),
     }
 }

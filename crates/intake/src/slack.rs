@@ -376,6 +376,7 @@ fn message_item(channel: &str, ts: &str, text: &str, permalink: &str, status: &s
         dismissed: false,
         changes: Vec::new(),
         session_id: None,
+        detail: None,
         updated_at: ts
             .split('.')
             .next()
