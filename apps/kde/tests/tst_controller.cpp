@@ -229,6 +229,74 @@ private slots:
         QCOMPARE(resets.count() + removed.count(), 0); // the rows above stay, so the scroll position does
     }
 
+    void aHugeItemIsDrawnInPartsAndNothingIsLost()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QString list, table = "| n | name |\n|---|---|\n";
+        for (int i = 0; i < 2000; ++i) list += QString("- item %1\n").arg(i);
+        for (int i = 0; i < 1000; ++i) table += QString("| %1 | row |\n").arg(i);
+        SourceItem &item = env.daemon.inbox["i1"];
+        item.detail.insert("sections", QJsonArray{QJsonObject{{"title", "Description"}, {"markdown", table + "\n" + list}}});
+        auto *reader = env.controller.reader();
+        auto *blocks = reader->blocks();
+        reader->open("i1");
+        QTRY_VERIFY(!reader->loading() && drawn(env).contains("text item 1999"));
+        QTRY_VERIFY(blocks->rowCount() > 0 && blocks->hidden() > 0);
+        QTest::qWait(200);
+        const int first = blocks->rowCount();
+        QVERIFY2(first < 600, qPrintable(QString::number(first)));
+        QCOMPARE(first + blocks->hidden(), int(blocks->rows().size()));
+
+        // A table of a thousand rows is several tables, each with the heading, and every row is in one of them.
+        int tableRows = 0;
+        for (const auto &v : blocks->rows()) {
+            const auto row = v.toMap();
+            if (row.value("kind") != "table") continue;
+            const QStringList cells = row.value("cells").toStringList();
+            QCOMPARE(cells.mid(0, 2), QStringList({"n", "name"}));
+            QVERIFY(cells.size() <= 2 * 101);
+            tableRows += cells.size() / 2 - 1;
+        }
+        QCOMPARE(tableRows, 1000);
+
+        // Asked for, the rest comes, part by part.
+        for (int i = 0; i < 20 && blocks->hidden() > 0; ++i) { blocks->showMore(); QTest::qWait(100); }
+        QTRY_COMPARE(blocks->rowCount(), int(blocks->rows().size()));
+        QCOMPARE(blocks->hidden(), 0);
+
+        // Another item, and this one again, start with the first part.
+        reader->open("i2");
+        reader->open("i1");
+        QTest::qWait(300);
+        QCOMPARE(blocks->rowCount(), first);
+    }
+
+    void afterAnAnswerFromANotificationALaterFailureIsNotTakenForTheNotifications()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        Question q;
+        q.id = "p1"; q.kind = "permission"; q.title = "Wants to run a command"; q.text = "Lists"; q.detail = "ls"; q.yesNo = true;
+        env.daemon.ask("s3", q);
+        QTRY_VERIFY(env.controller.question()->ask("s3").has_value());
+        env.controller.selectAgent("s3");
+        env.controller.answerFromNotice("s3", answer::yes());
+        QTRY_COMPARE(env.daemon.answers.size(), 1);
+        QTRY_VERIFY(!env.controller.question()->ask("s3").has_value() && !env.controller.question()->busy("s3"));
+
+        // The next one is answered in the window, and that fails: it is said there, not in a notification.
+        q.id = "p2";
+        env.daemon.ask("s3", q);
+        QTRY_COMPARE(env.controller.question()->ask("s3").value_or(AgentAsk{}).questionId, QString("p2"));
+        env.daemon.failingAnswers.insert("s3");
+        QSignalSpy notices(&env.controller, &AppController::notify);
+        QSignalSpy failures(env.controller.question(), &QuestionsController::failed);
+        env.controller.question()->answerAgent(answer::yes(), "s3");
+        QTRY_COMPARE(failures.count(), 1);
+        QCOMPARE(notices.count(), 0);
+    }
+
     void aSessionChangedEventUpdatesTheSidebarCounts()
     {
         Env env;

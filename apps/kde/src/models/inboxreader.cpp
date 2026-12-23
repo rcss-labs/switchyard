@@ -18,14 +18,22 @@ QHash<int, QByteArray> InboxBlocks::roleNames() const { return {{Qt::UserRole + 
 void InboxBlocks::setRows(const QVariantList &rows)
 {
     m_target = rows;
+    emit hiddenChanged();
+    more();
+}
+
+void InboxBlocks::showMore()
+{
+    m_limit += kPart;
+    emit hiddenChanged();
     more();
 }
 
 void InboxBlocks::more()
 {
     constexpr int kBatch = 60;
-    apply(m_target.mid(0, m_rows.size() + kBatch));
-    if (m_rows.size() >= m_target.size() || m_waiting) return;
+    apply(m_target.mid(0, qMin(qsizetype(m_limit), m_rows.size() + kBatch)));
+    if (m_rows.size() >= qMin(qsizetype(m_limit), m_target.size()) || m_waiting) return;
     m_waiting = true;
     QTimer::singleShot(0, this, [this] {
         m_waiting = false;
@@ -204,6 +212,10 @@ void InboxReader::setOnScreen(bool onScreen) { m_onScreen = onScreen; }
 
 void InboxReader::refresh()
 {
+    if (m_id != m_drawn) {
+        m_drawn = m_id;
+        m_blocks.startOver();
+    }
     const auto item = m_inbox->find(m_id);
     if (!item) {
         m_item.clear();

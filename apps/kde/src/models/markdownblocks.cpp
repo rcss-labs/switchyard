@@ -163,9 +163,17 @@ private:
                 words << all;
             }
         }
-        add(QStringLiteral("table"), 0, 0,
-            {{"columns", table->columns()}, {"cells", cells}, {"longest", longest}, {"longestWord", longestWord},
-             {"plain", words.join(QLatin1Char(' '))}, {"rtl", !words.isEmpty() && words.first().isRightToLeft()}});
+        // A very long table is several, each under the heading row: the Inbox draws only so many rows at a time.
+        constexpr int kRows = 100;
+        const int columns = table->columns(), body = table->rows() - 1;
+        for (int from = 0; from == 0 || from < body; from += kRows) {
+            const int count = qBound(0, body - from, kRows);
+            const QStringList part = cells.mid(0, columns) + cells.mid(columns * (1 + from), columns * count);
+            const QStringList text = words.mid(0, columns) + words.mid(columns * (1 + from), columns * count);
+            add(QStringLiteral("table"), 0, 0,
+                {{"columns", columns}, {"cells", part}, {"longest", longest}, {"longestWord", longestWord},
+                 {"plain", text.join(QLatin1Char(' '))}, {"rtl", !words.isEmpty() && words.first().isRightToLeft()}});
+        }
     }
 
     QString m_tone;

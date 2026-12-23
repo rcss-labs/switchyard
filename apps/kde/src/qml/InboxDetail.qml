@@ -316,6 +316,16 @@ ColumnLayout {
                     model: app.reader.blocks
                     InboxBlock { width: page.width }
                 }
+                // A very long item comes in parts; this says that there is more.
+                Item { visible: more.visible; width: 1; height: detail.step * 3 }
+                QQC2.Button {
+                    id: more
+                    objectName: "inboxShowMore"
+                    visible: app.reader.blocks.hidden > 0
+                    text: "Show more (" + app.reader.blocks.hidden + " parts left)"
+                    icon.name: "view-more-symbolic"
+                    onClicked: app.reader.blocks.showMore()
+                }
             }
         }
     }

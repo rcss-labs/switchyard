@@ -17,7 +17,10 @@ namespace sy {
 /// The rows of the detail. `row.kind`: "section", "comment", "link", "note", or a block of markdownblocks.h.
 class InboxBlocks : public QAbstractListModel {
     Q_OBJECT
+    /// Rows not shown until the reader asks for them: drawing and clearing thousands takes minutes.
+    Q_PROPERTY(int hidden READ hidden NOTIFY hiddenChanged)
 public:
+    static constexpr int kPart = 400;
     using QAbstractListModel::QAbstractListModel;
     int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_rows.size()); }
     QVariant data(const QModelIndex &index, int role) const override;
@@ -27,12 +30,20 @@ public:
     void setRows(const QVariantList &rows);
     /// All rows, also those still on their way.
     const QVariantList &rows() const { return m_target; }
+    int hidden() const { return qMax(0, int(m_target.size()) - m_limit); }
+    Q_INVOKABLE void showMore();
+    /// Another item: its first part.
+    void startOver() { m_limit = kPart; }
+
+signals:
+    void hiddenChanged();
 
 private:
     void apply(const QVariantList &rows);
     void more();
     QVariantList m_rows, m_target;
     bool m_waiting = false;
+    int m_limit = kPart;
 };
 
 class InboxReader : public QObject {
@@ -84,7 +95,7 @@ private:
     RpcFunction m_rpc;
     InboxModel *m_inbox;
     InboxBlocks m_blocks;
-    QString m_id;
+    QString m_id, m_drawn; // m_drawn: the item whose parts are shown
     QVariantMap m_item;
     QHash<QString, QJsonObject> m_read;               // what inbox.open answered, by item: the list has less
     QHash<QString, QString> m_errors, m_listStamps, m_answerStamps;

@@ -1284,10 +1284,20 @@ private slots:
         chooseItem(s, "i4");
         QTRY_VERIFY_WITH_TIMEOUT(inboxText(s, "A sentence with"), 3000);
         const qint64 first = timer.elapsed();
-        QTRY_VERIFY_WITH_TIMEOUT(inboxText(s, "The very end."), 10000);
-        qInfo() << "100 KB ticket: first text after" << first << "ms, all after" << timer.elapsed() << "ms";
-        QVERIFY2(timer.elapsed() < 5000, qPrintable(QString::number(timer.elapsed())));
+        // It comes in parts, and says so.
+        QTRY_COMPARE_WITH_TIMEOUT(s.controller.reader()->blocks()->rowCount(), sy::InboxBlocks::kPart, 10000);
+        QVERIFY(shown(s, "inboxShowMore"));
+        const qint64 part = timer.elapsed();
+        qInfo() << "100 KB ticket: first text after" << first << "ms, first part after" << part << "ms";
+        QVERIFY2(part < 5000, qPrintable(QString::number(part)));
         QCOMPARE(page->property("contentY").toDouble(), 0.0); // another item starts at its top
+        // Every part, one press each, to the end.
+        for (int i = 0; i < 20 && shown(s, "inboxShowMore"); ++i) {
+            QMetaObject::invokeMethod(s.itemNamed("inboxShowMore"), "clicked");
+            s.settle(300);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(inboxText(s, "The very end."), 20000);
+        QVERIFY(!shown(s, "inboxShowMore"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
