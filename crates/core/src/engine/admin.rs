@@ -349,12 +349,10 @@ impl Engine {
                 .iter()
                 .map(|name| {
                     let is_set = match source_kind(name) {
-                        Some(kind) => broker.connector_token(kind),
-                        None => broker.op_service_account_token(),
+                        Some(kind) => broker.has_connector_token(kind),
+                        None => broker.has_op_service_account_token(),
                     }
-                    .ok()
-                    .flatten()
-                    .is_some();
+                    .unwrap_or(false);
                     ConnectorStatus {
                         name: (*name).into(),
                         is_set,
