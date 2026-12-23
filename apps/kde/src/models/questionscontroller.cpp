@@ -430,7 +430,9 @@ void QuestionsController::deliver(std::shared_ptr<Typing> typing)
             refresh();
             emit failed(id, sentence, m_agent == id);
         } else if (!r.ok && r.errorCode == error_code::NoHook) {
-            ended(id, key, {QStringLiteral("terminalOnly"), QStringLiteral("Switchyard can no longer answer this one. Answer it in the terminal.")});
+            const QString sentence = QStringLiteral("Switchyard can no longer answer this one. Answer it in the terminal.");
+            ended(id, key, {QStringLiteral("terminalOnly"), sentence});
+            emit terminalOnly(id, sentence);
         } else if (!r.ok) {
             ended(id, key, {ready, {}});
             report("The answer was not sent: " + r.errorMessage, id, key, typing->answer);

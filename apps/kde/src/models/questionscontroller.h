@@ -135,6 +135,8 @@ signals:
     void closedByItself();
     /// Something was not delivered, or was too late. `onScreen` says whether its agent is the one looked at.
     void failed(const QString &id, const QString &sentence, bool onScreen);
+    /// Core has no hook to hand the answer to: only the terminal can answer this one now.
+    void terminalOnly(const QString &id, const QString &sentence);
 
 private:
     using Place = QPair<QString, QString>;

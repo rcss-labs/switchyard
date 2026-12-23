@@ -256,6 +256,9 @@ public:
     // The jump field (Ctrl+Shift+K). `pages` are the settings pages, {id, label}.
     Q_INVOKABLE QVariantList jump(const QString &query, const QVariantList &pages) const;
     Q_INVOKABLE void answerYes(const QString &id);
+    /// An answer from a notification: a failure is said by another one, also while the agent is on screen.
+    void answerFromNotice(const QString &id, const QJsonObject &answer);
+    std::optional<sy::Session> session(const QString &id) const { return m_agents.find(id); }
     Q_INVOKABLE void requestJump() { Q_EMIT jumpRequested(); }
     /// The field closed; `restore` when nothing was chosen, and the keyboard goes back where it was.
     Q_INVOKABLE void jumpClosed(bool restore) { Q_EMIT jumpFinished(restore); }
@@ -331,7 +334,7 @@ Q_SIGNALS:
     /// Core asks this app for a terminal for the session (`terminal_wanted`); make one, shown or not.
     void terminalWanted(const QString &sessionId);
     /// A native notification should be shown.
-    void notify(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector = {});
+    void notify(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector = {}, const QString &questionId = {});
     void agentRemoved(const QString &id);
     void jumpRequested();
     void jumpFinished(bool restore);
@@ -373,6 +376,7 @@ private:
     sy::ListFilterModel m_inboxFiltered;
     bool m_projectsSupported = false;
     QStringList m_recent; // agents looked at, the latest last
+    QSet<QString> m_fromNotice;
     void loadProjects();
     void applyProjects(const QJsonValue &list);
     sy::UsageController m_usageHistory;

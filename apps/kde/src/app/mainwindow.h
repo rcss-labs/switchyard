@@ -1,6 +1,8 @@
 #pragma once
 
 #include <KNotification>
+#include <KNotificationReplyAction>
+#include <QHash>
 #include <QPointer>
 #include <KStatusNotifierItem>
 #include <QMainWindow>
@@ -13,6 +15,8 @@
 #include "terminalhost.h"
 
 class KNotification;
+
+
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -31,6 +35,15 @@ public:
     int shownNotifications() const { return m_shownNotifications; }
     /// The last one, while it is there.
     KNotification *lastNotification() const { return m_lastNotification; }
+    /// Without it a test's notification is closed at once: there is no server to show it.
+    void setNotificationSender(std::function<void(KNotification *)> sender, std::function<void(KNotification *)> closer)
+    {
+        m_sender = std::move(sender);
+        m_closer = std::move(closer);
+    }
+    /// The buttons and the reply field of an agent's notification, for the tests.
+    QList<QPointer<KNotificationAction>> noticeButtons(const QString &sessionId) const { return m_notices.value(sessionId).buttons; }
+    KNotificationReplyAction *noticeReply(const QString &sessionId) const { return m_notices.value(sessionId).reply; }
     void showAgent(const QString &id, const QString &tab);
     /// Brings the window back from the tray and in front: what activating a notification or the tray entry does.
     void showMainWindow();
@@ -67,7 +80,8 @@ private:
     void relaunchNow(const QString &version);
     void placeTerminal();
     void updateTray();
-    void showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector = {});
+    void showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector = {},
+                          const QString &questionId = {});
     void rebuildTrayMenu();
 
     AppController *m_controller;
@@ -82,6 +96,20 @@ private:
     int m_slotCovered = 0, m_slotCoveredTop = 0;
     bool m_pressedOnTerminal = false;
     int m_shownNotifications = 0;
+    std::function<void(KNotification *)> m_sender = [](KNotification *n) { n->sendEvent(); };
+    std::function<void(KNotification *)> m_closer = [](KNotification *n) { n->close(); };
+    /// The notification of each agent that waits; the ones of a question stay until it ends.
+    struct AgentNotice {
+        QPointer<KNotification> notification;
+        QString questionId;
+        bool stays = false;
+        QList<QPointer<KNotificationAction>> buttons;
+        QPointer<KNotificationReplyAction> reply;
+    };
+    QHash<QString, AgentNotice> m_notices;
+    void openAsked(const QString &sessionId);
+    void answerNotice(const QString &sessionId, const QString &questionId, const QString &title, const QJsonObject &answer);
+    void withdrawNotices();
     QPointer<KNotification> m_lastNotification;
     bool m_quitting = false;
     bool m_relaunchStopped = false;

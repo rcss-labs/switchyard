@@ -69,13 +69,17 @@ AppController::AppController(QObject *parent)
     connect(this, &AppController::panelChanged, this, [this] { if (!m_panel.isEmpty()) m_questions.close(); });
     connect(&m_questions, &QuestionsController::failed, this, [this](const QString &id, const QString &sentence, bool onScreen) {
         const auto s = m_agents.find(id);
-        if (s && m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("questions")) m_questionsPage.report(s->name + ": " + sentence);
+        if (m_fromNotice.remove(id) && s) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
+        else if (s && m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("questions")) m_questionsPage.report(s->name + ": " + sentence);
         else if (s && !onScreen) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
     });
     // The Questions page follows the agents, what is sent for them, and their terminals.
     connect(this, &AppController::countsChanged, &m_questionsPage, &QuestionsPage::refresh);
     connect(&m_questions, &QuestionsController::changed, &m_questionsPage, &QuestionsPage::refresh);
     connect(&m_agentsFiltered, &AgentListModel::groupsChanged, &m_questionsPage, &QuestionsPage::refresh);
+    connect(&m_questions, &QuestionsController::terminalOnly, this, [this](const QString &id, const QString &sentence) {
+        if (const auto s = m_agents.find(id); s && m_fromNotice.remove(id)) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
+    });
     m_agentsFiltered.setSearchRoles({"name", "branch", "host"});
     m_inboxFiltered.setSourceModel(&m_inbox);
     m_inboxFiltered.setSearchRoles({"title", "externalId", "status"});
@@ -484,6 +488,12 @@ void AppController::answerYes(const QString &id)
     if (ask && ask->yesNo) m_questions.answerAgent(sy::answer::yes(), id);
 }
 
+void AppController::answerFromNotice(const QString &id, const QJsonObject &answer)
+{
+    m_fromNotice.insert(id);
+    m_questions.answerAgent(answer, id);
+}
+
 QVariantMap AppController::groupCounts() const
 {
     QVariantMap counts;
@@ -532,7 +542,8 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::Notice:
         Q_EMIT notify(toWire(event.noticeKind), event.title, event.body, event.sessionId,
-                      event.noticeKind == NoticeKind::ConnectorRefused ? m_connectorCards.noticeService(event.connector, event.title) : QString());
+                      event.noticeKind == NoticeKind::ConnectorRefused ? m_connectorCards.noticeService(event.connector, event.title) : QString(),
+                      event.questionId);
         break;
     }
 }

@@ -246,9 +246,11 @@ void FakeDaemon::offerUpdate(const QString &version, const QString &notes, const
 
 void FakeDaemon::pushUpdate() { m_server.pushEvent({{"type", "update_changed"}, {"data", update.toJson()}}); }
 
-void FakeDaemon::pushNotice(const QString &kind, const QString &title, const QString &body)
+void FakeDaemon::pushNotice(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &questionId)
 {
-    m_server.pushEvent({{"type", "notice"}, {"data", QJsonObject{{"kind", kind}, {"title", title}, {"body", body}, {"session_id", QJsonValue()}}}});
+    QJsonObject data{{"kind", kind}, {"title", title}, {"body", body}, {"session_id", sessionId.isEmpty() ? QJsonValue() : QJsonValue(sessionId)}};
+    if (!questionId.isEmpty()) data.insert("question_id", questionId);
+    m_server.pushEvent({{"type", "notice"}, {"data", data}});
 }
 
 void FakeDaemon::stepInstall(int percent)

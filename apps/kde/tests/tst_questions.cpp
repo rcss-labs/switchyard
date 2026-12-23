@@ -8,6 +8,7 @@
 #include "models/question.h"
 #include "models/questionscontroller.h"
 #include "models/questionspage.h"
+#include "models/noticeplan.h"
 
 using namespace sy;
 
@@ -1246,6 +1247,41 @@ private slots:
         const auto chosen = t.core.answers.value(0).second.value("choices").toObject();
         QCOMPARE(chosen.value("Which region?").toString(), QString("us-east-1"));
         QCOMPARE(chosen.value("What to add?").toString(), QString("Logs"));
+    }
+
+
+    void aNotificationOffersWhatTheQuestionCanBeAnsweredWith()
+    {
+        auto labels = [](const NoticePlan &p) { QStringList out; for (const auto &b : p.buttons) out << b.label; return out; };
+        auto plan = [&](const Question &q, bool canType = true, const QString &id = {}) {
+            return noticePlan(waitingSession(q), id.isEmpty() ? q.id : id, "body", canType);
+        };
+        const NoticePlan command = plan(permission());
+        QCOMPARE(labels(command), QStringList({"Yes", "No"}));
+        QVERIFY(command.reply && command.stays);
+        QCOMPARE(command.body, QString("Wants to run a command: ls -la"));
+
+        Question choice = oneChoice();
+        choice.questions[0].options = {{"R&D", ""}, {"Ops", ""}, {"Both", ""}};
+        QCOMPARE(labels(plan(choice)), QStringList({"R\uFF06D", "Ops", "Both"}));
+        QCOMPARE(plan(choice).buttons[0].answer.value("choices").toObject().value("Which database?").toString(), QString("R&D"));
+        choice.questions[0].options << QuestionOption{"Neither", ""};
+        QCOMPARE(labels(plan(choice)), QStringList({"R\uFF06D", "Ops", "Open"}));
+        QVERIFY(plan(choice).buttons[2].answer.isEmpty());
+        QVERIFY(plan(twoChoices()).buttons.isEmpty());
+
+        // Another app runs the terminal: only "Open".
+        QCOMPARE(labels(plan(permission(), false)), QStringList{"Open"});
+        QVERIFY(!plan(permission(), false).reply);
+        // The question is not that one any more: nothing to answer, and it goes by itself.
+        const NoticePlan old = plan(permission("p2"), true, "p1");
+        QVERIFY(old.buttons.isEmpty() && !old.reply && !old.stays);
+
+        const Session finished = waitingSession(std::nullopt, WaitingReason::Question);
+        const NoticePlan turn = noticePlan(finished, {}, "Finished, your turn", true);
+        QVERIFY(turn.reply && turn.buttons.isEmpty() && !turn.stays);
+        QVERIFY(stillAsked(finished, {}));
+        QVERIFY(!stillAsked(waitingSession(permission("p2")), "p1"));
     }
 
 };

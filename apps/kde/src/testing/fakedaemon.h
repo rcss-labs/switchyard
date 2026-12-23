@@ -135,7 +135,7 @@ public:
     void offerUpdate(const QString &version, const QString &notes = "- Faster start\n- Fixes", const QString &url = "https://github.com/rcss-labs/switchyard/releases/tag/v");
     void pushUpdate();                   // push update_changed with `update`
     void finishInstall(bool success);    // the end of the installing phase
-    void pushNotice(const QString &kind, const QString &title, const QString &body);
+    void pushNotice(const QString &kind, const QString &title, const QString &body, const QString &sessionId = {}, const QString &questionId = {});
 
     // sessions.workers and sessions.worker (docs/api.md "Workers"). An agent without an entry has `main` alone.
     // A false `workersMethod` answers "method not found" (an older Core).

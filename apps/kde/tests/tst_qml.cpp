@@ -11,6 +11,8 @@
 #include <QDirIterator>
 #include <QRegularExpression>
 #include <QFile>
+#include <KNotification>
+#include <KNotificationReplyAction>
 #include <KStatusNotifierItem>
 #include <QIcon>
 #include <QLayout>
@@ -3941,6 +3943,55 @@ private slots:
         s.shot("jump-search");
         QTest::keyClick(s.window->quickWidget(), Qt::Key_Return);
         QTRY_COMPARE(s.controller.selectedAgentId(), QString("s1"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+
+    // ---- answering from the notification (section 2) ----
+
+    void aNotificationAnswersOnlyTheQuestionItShowedAndGoesWhenItEnds()
+    {
+        QList<KNotification *> closed; // kept alive: a button can be pressed while its notification goes
+        Harness s;
+        s.window->setNotificationSender([](KNotification *) {}, [&](KNotification *n) { closed << n; });
+        QVERIFY(s.waitConnected());
+        s.daemon.wantTerminal("s3");
+        QTRY_VERIFY(s.window->terminalHost()->typable("s3") != 0);
+        auto ask = [&](const Question &q) {
+            const int before = s.window->shownNotifications();
+            s.daemon.ask("s3", q);
+            s.daemon.pushNotice("waiting_on_you", "Jenkins agent image", q.title, "s3", q.id);
+            QTRY_COMPARE(s.window->shownNotifications(), before + 1);
+        };
+        ask(commandQuestion());
+        const auto first = s.window->noticeButtons("s3");
+        QCOMPARE(first.size(), 2);
+        QCOMPARE(first[0]->label(), QString("Yes"));
+        QVERIFY(s.window->noticeReply("s3"));
+        KNotification *stays = s.window->lastNotification();
+        s.settle(5600);
+        QVERIFY2(!closed.contains(stays), "a notification with a question went after five seconds");
+
+        // Another question takes its place: the old one is withdrawn, and its button sends nothing.
+        s.daemon.ask("s3", commandQuestion("p2", "rm -r build"));
+        QTRY_VERIFY(closed.contains(stays));
+        const int before = s.window->shownNotifications();
+        QVERIFY(first[0]);
+        emit first[0]->activated();
+        QCOMPARE(s.window->shownNotifications(), before + 1);
+        QCOMPARE(s.window->lastNotification()->text(), QString("That question is already answered."));
+        QVERIFY(s.daemon.answers.isEmpty());
+
+        ask(commandQuestion("p3", "make"));
+        emit s.window->noticeButtons("s3").value(0)->activated();
+        QTRY_COMPARE(s.daemon.answers.size(), 1);
+        QCOMPARE(s.daemon.answers[0].value("question_id").toString(), QString("p3"));
+
+        ask(messageQuestion());
+        QVERIFY(s.window->noticeButtons("s3").isEmpty());
+        emit s.window->noticeReply("s3")->replied("not today");
+        QTRY_COMPARE(s.daemon.answers.size(), 2);
+        QCOMPARE(s.daemon.answers[1].value("answer").toObject().value("text").toString(), QString("not today"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
